@@ -186,8 +186,9 @@ CLI sends an access token and no lease, so the server cannot tell the holder of
 the update from another person.
 
 The server does not check these writes yet: a Pulumi update (the create of an
-update, a refresh or a destroy) and a state version with no lock through the
-TFE-compatible API. They keep their earlier behavior. The
+update, a refresh or a destroy) with any credential that is not a job token, and
+a state version with no lock through the TFE-compatible API. They keep their
+earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
 

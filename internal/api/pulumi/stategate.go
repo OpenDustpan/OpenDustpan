@@ -62,10 +62,21 @@ func checkUpdate(kind stack.UpdateKind) (stateCheck, bool) {
 	return stateCheck{action: identity.ActionUnitWrite, op: op}, known
 }
 
-// unknownKindText is the message of the refusal of an update create whose kind
+// unknownKindText is the message of the refusal of a create or a start whose kind
 // has no operation kind at the gates.
 const unknownKindText = "The server does not know the operation kind of this update, so the update is refused. " +
 	"(error " + errcode.GateUnavailable + ")"
+
+// mixedJobTokenText is the message of the refusal of a credential that names a
+// job and is no job token, or that is a job token and names no job.
+const mixedJobTokenText = "The credential does not match one job, so the update is refused. " +
+	"(error " + errcode.GateDenied + ")"
+
+// claimsJobToken reports whether p claims to be a job token: it names a job, or
+// it has the credential of a job token.
+func claimsJobToken(p identity.Principal) bool {
+	return p.JobID != "" || p.Credential == identity.CredentialJobToken
+}
 
 // guardJobCreate asks the state guard about the update of plan before its
 // create with a job token. It returns true when the create may go on. When it
@@ -77,7 +88,7 @@ const unknownKindText = "The server does not know the operation kind of this upd
 func (h *Handler) guardJobCreate(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
 ) bool {
-	return p.Credential != identity.CredentialJobToken || h.guardUpdate(w, r, p, obj, plan)
+	return !claimsJobToken(p) || h.guardUpdate(w, r, p, obj, plan)
 }
 
 // guardJobStart asks the state guard before the update of the path starts with
@@ -91,7 +102,7 @@ func (h *Handler) guardJobCreate(
 func (h *Handler) guardJobStart(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) bool {
-	if p.Credential != identity.CredentialJobToken {
+	if !claimsJobToken(p) {
 		return true
 	}
 
@@ -123,25 +134,32 @@ func (h *Handler) guardJobStart(
 func (h *Handler) guardUpdate(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
 ) bool {
+	check, known := checkUpdate(plan.Kind)
+
+	// Defense in depth: the job token service sets the job and the credential
+	// together, and the authorization rule of the job token refuses a principal
+	// with only one of them. This check does not rely on either. It stays so that
+	// the guard never reads a job token as the credential of a person.
+	if p.JobTokenID() == "" {
+		h.refuseUpdate(w, r, p, obj, updateRefusal{
+			action: check.action, code: errcode.GateDenied, why: "inconsistent job token", text: mixedJobTokenText,
+		})
+
+		return false
+	}
+
 	if plan.Kind == stack.KindPreview {
 		return true
 	}
-
-	check, known := checkUpdate(plan.Kind)
 
 	// Defense in depth: the route table creates only the kinds that
 	// checkUpdate knows. This check does not rely on the route table. It stays
 	// so that a new route with a new kind never creates an update that no gate
 	// saw. It comes before the dry run, so that no option of the client skips it.
 	if !known {
-		ctx := r.Context()
-
-		h.guard.Record(ctx, r, p, refusal.Denial{
-			Action: check.action, Object: obj,
-			Reason:       "state.write refused with " + errcode.GateUnavailable + ": unknown update kind",
-			ReasonWithin: nil, Window: 0,
+		h.refuseUpdate(w, r, p, obj, updateRefusal{
+			action: check.action, code: errcode.GateUnavailable, why: "unknown update kind", text: unknownKindText,
 		})
-		h.writeFailure(ctx, w, coded(http.StatusForbidden, unknownKindText, errcode.GateUnavailable))
 
 		return false
 	}
@@ -151,6 +169,28 @@ func (h *Handler) guardUpdate(
 	}
 
 	return h.guardStateWrite(w, r, p, obj, check)
+}
+
+// updateRefusal is a refusal of an update that this adapter makes itself: the
+// action, the error code, the cause for the audit entry and the message.
+type updateRefusal struct {
+	action identity.Action
+	code   string
+	why    string
+	text   string
+}
+
+// refuseUpdate answers 403 with the refusal and writes its audit entry.
+func (h *Handler) refuseUpdate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, u updateRefusal,
+) {
+	ctx := r.Context()
+
+	h.guard.Record(ctx, r, p, refusal.Denial{
+		Action: u.action, Object: obj, Reason: "state.write refused with " + u.code + ": " + u.why,
+		ReasonWithin: nil, Window: 0,
+	})
+	h.writeFailure(ctx, w, coded(http.StatusForbidden, u.text, u.code))
 }
 
 // guardStateWrite asks the state guard before the write of the route. It

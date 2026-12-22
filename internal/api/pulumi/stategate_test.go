@@ -531,11 +531,16 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 }
 
 // jobAuthenticator authenticates each token as the token of a job.
-type jobAuthenticator struct{ tokenAuthenticator }
+type jobAuthenticator struct {
+	tokenAuthenticator
+
+	credential identity.Credential
+	job        string
+}
 
 func (a jobAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
 	p, err := a.tokenAuthenticator.AuthenticateToken(ctx, token)
-	p.Credential, p.JobID = identity.CredentialJobToken, "job-1"
+	p.Credential, p.JobID = a.credential, a.job
 
 	return p, err
 }
@@ -545,7 +550,16 @@ func (a jobAuthenticator) AuthenticateToken(ctx context.Context, token string) (
 func jobFixture(t *testing.T, guard stategate.Guard) updateFixture {
 	t.Helper()
 
-	return newUpdateFixtureWithAuthenticator(t, allowAll(), jobAuthenticator{tokenAuthenticator{}}, fixtureOptions{
+	return claimFixture(t, guard, identity.CredentialJobToken, "job-1")
+}
+
+// claimFixture is jobFixture for a principal with credential and job.
+func claimFixture(t *testing.T, guard stategate.Guard, credential identity.Credential, job string) updateFixture {
+	t.Helper()
+
+	auth := jobAuthenticator{tokenAuthenticator: tokenAuthenticator{}, credential: credential, job: job}
+
+	return newUpdateFixtureWithAuthenticator(t, allowAll(), auth, fixtureOptions{
 		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
 	})
 }
