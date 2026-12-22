@@ -416,7 +416,7 @@ func (r *gateRun) record() Record {
 	rec.Requirements, rec.Warnings = r.requires, total.warns
 	r.warnings = total.warns
 
-	r.decide(&rec, &total, r.engineErr != nil && hasEnforcedGate(r.gates))
+	r.decide(&rec, &total, r.engineStops())
 
 	return rec
 }
@@ -594,7 +594,7 @@ func (s *Service) recheck(
 
 		diags, err := s.engine.Check(ctx, schema, []Policy{gatePolicy(g)})
 		if err != nil {
-			return nil, fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err)
+			return nil, engineError(fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err), err)
 		}
 
 		if len(diags) > 0 {
@@ -646,7 +646,7 @@ func (s *Service) askEngine(
 
 	answers, err := s.engine.Evaluate(ctx, set, requests)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return nil, engineError(fmt.Errorf("%w: %w", ErrUnavailable, err), err)
 	}
 
 	if len(answers) != len(requests) {
@@ -664,10 +664,50 @@ func (s *Service) askEngine(
 	return answers, nil
 }
 
-// hasEnforcedGate reports whether a valid gate in enforce mode exists. An
-// engine that does not answer matters only then.
-func hasEnforcedGate(gates []Gate) bool {
-	return slices.ContainsFunc(gates, func(g Gate) bool { return g.Mode == ModeEnforce && g.State == StateValid })
+// noAnswerError marks the error of an engine that does not answer. Only such
+// an error counts as no match for a gate with OnErrorSkip.
+type noAnswerError struct{ err error }
+
+// Error returns the text of the marked error.
+func (e noAnswerError) Error() string { return e.err.Error() }
+
+// Unwrap returns the marked error.
+func (e noAnswerError) Unwrap() error { return e.err }
+
+// engineError returns err, and marks it when cause says that the engine does
+// not answer. Each other cause, for example a refused schema, keeps the
+// change closed for each gate.
+func engineError(err, cause error) error {
+	if errors.Is(cause, ErrUnavailable) {
+		return noAnswerError{err: err}
+	}
+
+	return err
+}
+
+// skips reports whether an error of the gate g counts as no match.
+func (r *gateRun) skips(g *Gate) bool {
+	if g.OnError != OnErrorSkip {
+		return false
+	}
+
+	// The error of a gate that is not valid is the error of the gate, and
+	// not of the engine.
+	if r.engineErr == nil || g.State != StateValid {
+		return true
+	}
+
+	_, noAnswer := errors.AsType[noAnswerError](r.engineErr)
+
+	return noAnswer
+}
+
+// engineStops reports whether the error of the engine stops the change: a
+// valid gate in enforce mode exists that does not skip it.
+func (r *gateRun) engineStops() bool {
+	return r.engineErr != nil && slices.ContainsFunc(r.gates, func(g Gate) bool {
+		return g.Mode == ModeEnforce && g.State == StateValid && !r.skips(&g)
+	})
 }
 
 // unitResult evaluates the gates for unit i from its answer.
@@ -716,9 +756,6 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res.Result = eff.result()
-	if r.engineErr != nil && hasEnforcedGate(r.gates) {
-		res.Result = ResultError
-	}
 
 	return res, eff
 }
@@ -803,7 +840,7 @@ func (r *gateRun) readAnswer(pr *PolicyResult, answer *Answer) {
 // to render.
 func (r *gateRun) enforce(pr *PolicyResult, g *Gate, u *unitEval, eff *unitEffect, matched bool) {
 	switch {
-	case pr.Error && g.OnError == OnErrorSkip:
+	case pr.Error && r.skips(g):
 		pr.Skipped = true
 	case pr.Error:
 		// A matched deny or approval gate is not a gate in error for a pass.

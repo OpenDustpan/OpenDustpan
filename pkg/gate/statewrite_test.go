@@ -101,7 +101,8 @@ func (f swFences) Fence(ctx context.Context, ns namespace.Name) (namespace.Fence
 	return n.Fence(), nil
 }
 
-// errEngineDown is the error of an engine that does not answer.
+// errEngineDown is an engine error that is not ErrUnavailable, so it does not
+// say that the engine gives no answer.
 var errEngineDown = errors.New("engine down")
 
 // swEngine wraps an engine and fails the evaluation when fail is set.
@@ -697,12 +698,71 @@ func TestEngineErrorFailsClosed(t *testing.T) {
 
 	_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
 	if !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("GuardStateWrite() = %v, want ErrUnavailable: an engine that does not answer refuses", err)
+		t.Fatalf("GuardStateWrite() = %v, want ErrUnavailable: an unknown engine error never skips", err)
 	}
 
 	recs := e.records(t)
-	if len(recs) != 1 || recs[0].Result != gate.ResultError {
-		t.Fatalf("records = %+v, want one record with the result error", recs)
+	if len(recs) != 1 || recs[0].Result != gate.ResultError || recs[0].Units[0].Gates[0].Skipped {
+		t.Fatalf("records = %+v, want one record with the result error and no skipped gate", recs)
+	}
+}
+
+// noAnswer returns the error of an engine that does not answer, as the Engine
+// port documents it.
+func noAnswer() error { return fmt.Errorf("%w: no answer", gate.ErrUnavailable) }
+
+// TestEngineDoesNotAnswer has an engine that gives no answer. Only a gate with
+// onError fail then stops the write. The record shows each gate in error.
+func TestEngineDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	skip := newSWGate(atUnit, "a", "", gate.OutcomeDeny, "x").skippingErrors()
+	fail := newSWGate(atUnit, "b", "", gate.OutcomeDeny, "x")
+
+	for name, tc := range map[string]struct {
+		gates   []swGate
+		wantErr error
+		result  gate.Result
+	}{
+		"skip":              {gates: []swGate{skip}, wantErr: nil, result: gate.ResultAllow},
+		"skip and evaluate": {gates: []swGate{skip, fail.inEvaluate()}, wantErr: nil, result: gate.ResultAllow},
+		"skip and fail":     {gates: []swGate{skip, fail}, wantErr: gate.ErrUnavailable, result: gate.ResultError},
+		"fail":              {gates: []swGate{fail}, wantErr: gate.ErrUnavailable, result: gate.ResultError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, noAnswer())
+			for _, g := range tc.gates {
+				e.putGate(t, g)
+			}
+
+			_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("GuardStateWrite() = %v, want %v", err, tc.wantErr)
+			}
+
+			rec := e.newestRecord(t)
+			if rec.Result != tc.result || rec.Units[0].Result != tc.result || len(rec.Units[0].Gates) != len(tc.gates) {
+				t.Fatalf("record = %+v, want the result %s", rec, tc.result)
+			}
+
+			checkNoAnswer(t, rec.Units[0].Gates)
+		})
+	}
+}
+
+// checkNoAnswer checks that each gate shows the engine error, and that only
+// the gate a is skipped.
+func checkNoAnswer(t *testing.T, gates []gate.PolicyResult) {
+	t.Helper()
+
+	for i := range gates {
+		pr := &gates[i]
+		if !pr.Error || pr.Matched || !strings.Contains(pr.Diagnostic, "no answer") ||
+			pr.Skipped != (pr.Policy.ID == "a") {
+			t.Errorf("gate = %+v, want an error, and skipped only for the gate a", pr)
+		}
 	}
 }
 
@@ -1575,11 +1635,11 @@ func TestStateWriteEncryptionIsBoundToOpenTofu(t *testing.T) {
 func TestStateWriteEngineErrorFailsOnMissingState(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnitsOfTests(), errEngineDown)
+	e := newSWEnv(t, swUnitsOfTests(), noAnswer())
 	e.putGate(t, newSWGate(atUnit, "keep", "true", gate.OutcomeDeny, "keep").skippingErrors())
 	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
-	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("engine error gave %v, want ErrUnavailable", err)
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("engine error gave %v, want ErrRuleFailed", err)
 	}
 
 	pr := e.newestRecord(t).Units[0].Gates[0]
