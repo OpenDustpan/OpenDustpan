@@ -1559,7 +1559,7 @@ CREATE TABLE source_snapshots (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
     request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
-    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed')),
+    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed', 'deleting')),
     pack_blob     TEXT    NOT NULL,
     pack_sha256   TEXT    NOT NULL,
     pack_size     INTEGER NOT NULL,
@@ -2164,7 +2164,10 @@ CREATE TABLE unmanaged_scans (
 
 CREATE INDEX stack_tags_name_value ON stack_tags (name, value, stack_id);
 
-CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key) WHERE state <> 'failed';
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key)
+    WHERE state IN ('fetching', 'ready');
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs (job_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks (id);
 

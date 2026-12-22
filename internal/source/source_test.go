@@ -60,9 +60,6 @@ func TestRequestValidate(t *testing.T) {
 		{"valid", func(*source.Request) {}, true},
 		{"no namespace", func(r *source.Request) { r.Namespace = "" }, false},
 		{"no connection", func(r *source.Request) { r.Connection = "" }, false},
-		{"a connection that is not UTF-8", func(r *source.Request) { r.Connection = "\xff" }, false},
-		{"a NUL byte in the repository", func(r *source.Request) { r.Repository = "a\x00b" }, false},
-		{"a long repository", func(r *source.Request) { r.Repository = strings.Repeat("a", 1025) }, false},
 		{"a branch, not a commit", func(r *source.Request) { r.Commit = "main" }, false},
 		{
 			"bad filter",
@@ -101,6 +98,28 @@ func TestSnapshotKeyChangesWithTheFilter(t *testing.T) {
 
 	if source.SnapshotKey(&a) != source.SnapshotKey(new(request())) {
 		t.Fatal("one request gives two snapshot keys")
+	}
+}
+
+func TestRequestValidateStored(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(r *source.Request){
+		"not UTF-8":            func(r *source.Request) { r.Connection = "\xff" },
+		"a NUL byte":           func(r *source.Request) { r.Repository = "a\x00b" },
+		"above the limit":      func(r *source.Request) { r.Repository = strings.Repeat("a", 1025) },
+		"no commit, as before": func(r *source.Request) { r.Commit = "" },
+	} {
+		r := request()
+		change(&r)
+
+		if err := r.ValidateStored(); !errors.Is(err, portsource.ErrInvalid) {
+			t.Errorf("ValidateStored of a request with %s = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if r := request(); r.ValidateStored() != nil {
+		t.Error("ValidateStored refused a good request")
 	}
 }
 

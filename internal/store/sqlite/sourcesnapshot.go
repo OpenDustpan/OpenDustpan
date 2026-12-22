@@ -66,12 +66,19 @@ func (x SourceSnapshotStore) Fail(ctx context.Context, id, reason string, fence 
 	})
 }
 
-// Delete implements source.Store.
-func (x SourceSnapshotStore) Delete(
+// Retire implements source.Store.
+func (x SourceSnapshotStore) Retire(
 	ctx context.Context, id string, before time.Time, fence namespace.Fence,
 ) error {
 	return x.write(ctx, fence, func(tx snapshotstore.Tx) error {
-		return snapshotstore.Delete(ctx, tx, id, before, fence)
+		return snapshotstore.Retire(ctx, tx, id, before, fence)
+	})
+}
+
+// Delete implements source.Store.
+func (x SourceSnapshotStore) Delete(ctx context.Context, id string, fence namespace.Fence) error {
+	return x.write(ctx, fence, func(tx snapshotstore.Tx) error {
+		return snapshotstore.Delete(ctx, tx, id, fence)
 	})
 }
 
@@ -101,6 +108,33 @@ func (x SourceSnapshotStore) Get(ctx context.Context, ns namespace.Name, id stri
 	}
 
 	return snapshot, nil
+}
+
+// OfJob implements source.Store.
+func (x SourceSnapshotStore) OfJob(ctx context.Context, ns namespace.Name, job string) (source.Snapshot, error) {
+	var none source.Snapshot
+
+	if !snapshotstore.ValidJobLookup(ns, job) {
+		return none, source.ErrNotFound
+	}
+
+	x.s.mu.RLock()
+	defer x.s.mu.RUnlock()
+
+	stored, err := x.s.queries.GetSourceSnapshotOfJob(ctx, db.GetSourceSnapshotOfJobParams{
+		Namespace: ns.String(), JobID: job,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, source.ErrNotFound
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select source snapshot of job: %w", err)
+	}
+
+	row := snapshotstore.Row(stored)
+
+	return snapshotstore.Decode(&row)
 }
 
 // Expired implements source.Store.
@@ -215,14 +249,14 @@ func (x sourceSnapshotTx) Link(ctx context.Context, id, job string, atMs int64) 
 	return nil
 }
 
-// End implements snapshotstore.Tx.
-func (x sourceSnapshotTx) End(ctx context.Context, r *snapshotstore.Row) error {
-	n, err := x.q.EndSourceSnapshot(ctx, db.EndSourceSnapshotParams{
+// Move implements snapshotstore.Tx.
+func (x sourceSnapshotTx) Move(ctx context.Context, r *snapshotstore.Row, from string) error {
+	n, err := x.q.MoveSourceSnapshot(ctx, db.MoveSourceSnapshotParams{
 		State: r.State, PackBlob: r.PackBlob, PackSha256: r.PackSha256, PackSize: r.PackSize, Reason: r.Reason,
-		EndedAtMs: r.EndedAtMs, ID: r.ID,
+		EndedAtMs: r.EndedAtMs, ID: r.ID, FromState: from,
 	})
 	if err != nil {
-		return fmt.Errorf("end source snapshot: %w", err)
+		return fmt.Errorf("move source snapshot: %w", err)
 	}
 
 	if n != 1 {

@@ -121,6 +121,12 @@ func ValidID(id string) bool {
 	return idPattern.MatchString(id)
 }
 
+// FetchKey returns the start key of the durable operation that fetches the
+// snapshot id. The store reads the end of the operation by this key.
+func FetchKey(id string) string {
+	return string(KindFetch) + "/" + id
+}
+
 // CheckJob returns portsource.ErrInvalid for a text that is not a job ID.
 func CheckJob(job string) error {
 	if !jobPattern.MatchString(job) {
@@ -137,7 +143,8 @@ type Store interface {
 	// Begin returns the live snapshot of r and links the job to it. A job
 	// start calls the rules of Begin in its own transaction, so that a start
 	// that rolls back leaves no snapshot. A live
-	// snapshot is one that did not fail. When none exists, Begin makes one,
+	// snapshot is one that did not fail, whose fetch did not end without a
+	// result, and that Retire did not end. When none exists, Begin makes one,
 	// not ready, and created is true. Two calls with one SnapshotKey in one
 	// namespace give one snapshot, also at the same time. It returns
 	// portsource.ErrInvalid for a request or a job ID that is not valid,
@@ -162,16 +169,26 @@ type Store interface {
 	// Get returns the snapshot id of the namespace ns, or ErrNotFound. It
 	// gives ErrNotFound for a snapshot of another namespace too.
 	Get(ctx context.Context, ns namespace.Name, id string) (Snapshot, error)
+	// OfJob returns the snapshot that the job linked to last, or ErrNotFound.
+	// It gives ErrNotFound for a job of another namespace too.
+	OfJob(ctx context.Context, ns namespace.Name, job string) (Snapshot, error)
 	// Expired returns at most limit snapshots of every namespace, in the
 	// order of their IDs, that nothing used since the time before: no open job
 	// names the snapshot, and its creation, each link of a job to it and the
-	// end of each of these jobs are before that time. It returns
+	// end of each of these jobs are before that time. It also returns each
+	// snapshot that Retire ended and that still has its record, so that a sweep
+	// goes on after a crash. It returns
 	// portsource.ErrInvalid for a limit outside 1 to MaxExpired.
 	Expired(ctx context.Context, before time.Time, limit int) ([]Expired, error)
-	// Delete removes the record of a snapshot and its links to jobs. The
-	// caller deletes the blobs after it. It checks the condition of Expired
-	// again and returns ErrConflict when it does not hold, because a job can
-	// start after the read of Expired. It returns ErrNotFound as Complete,
-	// and namespace.ErrFenced.
-	Delete(ctx context.Context, id string, before time.Time, fence namespace.Fence) error
+	// Retire ends the life of a snapshot, before the caller deletes its blobs.
+	// Begin, Get and OfJob do not find the snapshot after it. It checks the
+	// condition of Expired again and returns ErrConflict when it does not
+	// hold, because a job can start after the read of Expired. A second
+	// Retire changes nothing. It returns ErrNotFound as Complete, and
+	// namespace.ErrFenced.
+	Retire(ctx context.Context, id string, before time.Time, fence namespace.Fence) error
+	// Delete removes the record of a snapshot and its links to jobs, after
+	// the caller deleted the blobs. It returns ErrConflict for a snapshot that
+	// Retire did not end, ErrNotFound as Complete, and namespace.ErrFenced.
+	Delete(ctx context.Context, id string, fence namespace.Fence) error
 }

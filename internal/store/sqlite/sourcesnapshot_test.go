@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -57,6 +58,21 @@ func snapshotHarness() sourcetest.Factory {
 				)
 				if err != nil {
 					t.Fatalf("write job %s: %v", id, err)
+				}
+			},
+			SetFetch: func(t *testing.T, id, state string) {
+				t.Helper()
+
+				_, err := conn.ExecContext(
+					t.Context(),
+					`INSERT INTO durable_operations (id, start_key, kind, input, version, state, attempt, last_error,
+				claim_token, cancel_requested, not_before_ms, created_at_ms, updated_at_ms)
+				VALUES (?, ?, ?, X'7b7d', 1, ?, 1, '', 0, 0, 0, 0, 0)
+				ON CONFLICT (start_key) DO UPDATE SET state = excluded.state`,
+					"op-"+id, source.FetchKey(id), string(source.KindFetch), state,
+				)
+				if err != nil {
+					t.Fatalf("write the fetch of %s: %v", id, err)
 				}
 			},
 		}
