@@ -113,9 +113,9 @@ cannot write again with the same values, for example a `|+` text at the end of
 
 A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
 reads `#b` as a comment, so the server refuses the save. Write a secret that holds
-` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. A
-line that starts with `#` is always a comment and stays in the stored text, so write a
-secret of more than one line in double quotes or after `|`.
+` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. Outside
+quotes and `|`, a line that starts with `#` is a comment and stays in the stored
+text. So write a secret of more than one line in double quotes or after `|`.
 
 A document has at most 256 KiB, with the IDs that the server adds. It has at most
 4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator
