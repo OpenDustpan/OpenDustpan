@@ -1,167 +1,159 @@
----
-version: 9
----
-
-Roadmap: `docs/roadmap.md:153` (SCIM).
+Issue: #4129. Related issues: #2895, #614, #621, #632, #616, #617. Roadmap: `docs/roadmap.md:153` (SCIM).
 
 ## Why
 
-**Persona: site administrator.** As a site administrator I want to provision people and teams from my identity provider, so that each person has only the access they need. Today I create users and groups by hand, and a removal in the identity provider does not reach sessions and access tokens.
+**Persona: site administrator.** As a site administrator I want my identity provider to add and remove people and teams, so that each person has only the access they need. Today I create principals and groups by hand. A person who leaves the company keeps the access tokens until I act.
 
-The user path this change must make work:
+The user path that this change must make work:
 
-1. **API.** The site administrator creates a SCIM credential through a NEW route and gives the SCIM base URL and the credential to the identity provider.
-2. **API.** The SCIM client creates a user and a group and adds the user to the group.
-3. **CLI.** A namespace administrator grants a role on a collection to the group. The user runs the Pulumi CLI and OpenTofu with an access token.
-4. **API.** The SCIM client removes the user. The server disables the sessions and access tokens and keeps them. With the revocation setting on, it revokes them.
-5. **Docs page.** The administrator reads the SCIM docs page and the audit export for each entry.
+1. **API.** The site administrator makes a SCIM connection for one sign-in provider. The answer shows the base URL and the token once.
+2. **Identity provider.** The administrator enters both values. The identity provider creates users and groups.
+3. **API.** The administrator maps a SCIM group to a group of OpenDustpan. The members of the SCIM group join the group.
+4. **CLI.** A person signs in through the same provider and makes an access token. Then `pulumi up` and `tofu apply` work with the grants of the group.
+5. **Identity provider.** The provider deactivates the person. The next CLI command answers 401.
+6. **Docs page.** The page `docs/guides/scim.md` covers steps 1 to 5 for Microsoft Entra ID and Okta.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A CLI command with a token of a removed user fails. | 401 from the server. | `pulumi up` |
-| A SCIM request has no SCIM credential or a wrong one. | 401 in the SCIM error shape and an audit entry. | `GET /api/dustpan/v1/scim/v2/ServiceProviderConfig` (NEW route) |
-| A SCIM create repeats a stored subject. | 409 in the SCIM error shape. | `GET /api/dustpan/v1/scim/v2/Users` (NEW route, with a filter on the user name) |
-| A burst of removals passes the limit. | 429 in the SCIM error shape. | `GET /api/dustpan/v1/settings` |
+| A CLI command with a token of a removed person | 401 from the server | `GET /api/server/principals/{id}` shows who disabled the person |
+| A SCIM request with no token, a wrong token or an expired token | 401 in the SCIM error form | `POST /api/server/scim-connections/{id}/tokens` (NEW route) |
+| A SCIM request after a person revoked the grant of the connection | 403 in the SCIM error form | `GET /api/server/scim-connections/{id}` (NEW route) shows the principal and its grant |
+| A create that repeats an `externalId` or a `userName` | 409 `uniqueness` | `GET /scim/v2/{connectionID}/Users?filter=externalId eq "<value>"` (NEW route) |
+| A write to a break-glass account or a temporary administrator | 403 in the SCIM error form | the message says to exclude the person from the provisioning |
+| A member of a SCIM group does not join a protected group | The SCIM request works. The audit entry names the group and the rule | `PUT /api/server/groups/{id}/trust` |
 
-Evidence for the claims above:
+## What changes
 
-- No e2e test names SCIM. Proof: Pack evidence SCIM: e2e is empty and e2e_count is 0.
-- Two guides name SCIM. Proof: Pack evidence SCIM guides: docs/guides/access-review.md and docs/guides/principals-and-groups.md.
-- The roadmap step asks for create, group grant, disable on removal, 401 and opt-in revocation. Proof: Pack roadmap.step text for item m4-step-03.
-- Group membership and disable races have tests on main. Proof: pkg/access/race_test.go:169 and pkg/access/race_test.go:382.
-
-## What Changes
-
-- NEW routes /api/dustpan/v1/scim/v2/Users and /api/dustpan/v1/scim/v2/Users/{id}, and NEW routes under /api/dustpan/v1/scim/v2: Groups, ServiceProviderConfig, Schemas, ResourceTypes.
-- NEW routes for the SCIM credential: create, rotate, revoke. Each change needs server:manage-sign-in and a fresh authentication, writes an audit entry and a WARN line, and fails with 500 and no change when the audit write fails. (Moved from one-membership-function-identity-provider.)
-- An alert 168 hours before a SCIM credential expires: one audit entry and one WARN line for each credential and expiry value, kept in a stored alert record. (Moved from one-membership-function-identity-provider.)
-- A SCIM PATCH is atomic. A SCIM Bulk request answers a status for each operation. A refused add answers the SCIM error access.denied that names the group and the rule. (Moved from one-membership-function-identity-provider.)
-- A provisioning port with a conformance suite, and a service that writes persons with source scim, groups and memberships.
-- A SCIM removal disables the person, adds 1 to the session generation and disables the access tokens. The revocation setting revokes them.
-- Audit entries for each SCIM write, disable and revocation.
-- A docs page and an e2e step with the real Pulumi CLI and OpenTofu.
+- A SCIM connection, with its routes under `/api/server/scim-connections`: create, list, read, change, delete, and the create and revoke of a token.
+- The SCIM 2.0 routes under `/scim/v2/{connectionID}`: `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups`.
+- A provisioning port with a conformance suite, and one service that owns the writes.
+- A termination: `active: false` or `DELETE` disables the person at once and ends the console sessions. The access tokens stay and do not work.
+- The installation setting `identity.revokeTokensOnRemoval`, off by default. When it is on, a termination revokes the access tokens too.
+- The members of a SCIM group feed the group mapping. A SCIM group gives no right by itself.
+- An alert for each change of a connection or a token, and a warning 14 days and 3 days before a token expires.
 
 Out of scope:
 
-- OIDC, LDAP, SAML, CAS, OAuth 2.0, trusted header, passkeys and MFA.
-- Directory sync schedule and full sync.
-- Access-review export and console views.
-- Placement rules and collections.
+- Bulk, sort, `/Me`, `/Search`, passwords and the Events extension. `/ServiceProviderConfig` says so.
+- A connection of a namespace. Main has no setting `identity.principalHome`. See "Open questions".
+- The pattern rules of a group mapping (ADR 332 decision 6). They come with the change that adds them for each provider. This change uses explicit mappings (ADR 332 decision 7).
+- Console views. The console lives in its own repository.
 
-Depends on:
-
-- groups-roles-grants
-- collections-placement
-- one-membership-function-identity-provider
-- keep-two-working-break-glass
-- add-one-generic-settings-api
+Depends on: nothing that is not on main.
 
 ## Usability
 
-Where the path still costs the person time or surprises them:
-
-- A mass disable is costly: the docs show a list step before DELETE and the re-enable path.
-- SCIM errors use the SCIM shape and the docs show it.
+- The administrator copies two values into the identity provider. The answer gives the full base URL.
+- A termination cannot be previewed, because the identity provider decides it. An enable by an administrator brings the person back with the same tokens and grants, unless the setting revoked the tokens. The docs page says so.
+- The identity provider shows only the SCIM error. So each error text names the cause in one sentence.
 
 ## What main already does
 
-Each fact names its file, line and function on main. The change specifies only the difference.
+Each fact names its file, line and function on main (39dae46c). The change specifies only the difference.
 
-- A race test covers a grant after a membership removal. (`pkg/access/race_test.go:169`)
-- A race test covers a grant after a disable. (`pkg/access/race_test.go:382`)
-- Group grant checks read the access limits. (`pkg/access/group_limits_test.go:91`)
+- Principals have the source `scim`. (`pkg/principal/principal.go (SourceSCIM)`)
+- A membership can have the source `scim` with the SCIM connection as its source ID. (`pkg/principal/groupmapping.go:139 (GroupMapping)`)
+- One function applies the group values of a source. It handles protected groups, closed groups, trust, full sync, suspension and pins. (`internal/store/groupclaims/groupclaims.go:254 (Applier.ApplyGroupClaims)`)
+- The removal alert has the source kind `scim-token`. (`pkg/principal/removal.go:31 (RemovalSourceSCIMToken)`)
+- The removal alert counts members of each source. (`internal/removalalertsvc/removalalertsvc.go:134 (Service.Record)`)
+- The disable of a principal refuses the last enabled break-glass account in the transaction of the write. (`pkg/principal/service.go:482 (Service.DisablePrincipal)`)
+- A sign-in refuses a break-glass account, a temporary administrator and a principal that is not a person. (`pkg/principal/service.go:829 (Service.SignInPrincipal)`)
+- Main has no SCIM route, no port and no token of the kind `scim`. Proof: `rg -n 'KindSCIM|/scim/' pkg internal --glob '*.go'` gives no line.
+- Main has no setting that revokes tokens on a removal. Proof: `rg -n -i 'tokensOnRemoval|removalRevok' pkg internal docs/guides` gives no line.
 
 ## ADR check
 
-Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
+**ADR 55: Sign-in and provisioning methods in milestone 4** (not owner-tagged; changed by ADR 70, 285, 297, 301, 320, 321 and 403; the current rule is this ADR with those).
 
-**ADR 55: Sign-in and provisioning methods in milestone 4** (not owner-tagged).
-
-- Decisions that apply: 2 (changed), 4 (changed), 9 (changed).
-- Changed by: ADR 70 changes decisions 4, 9 and 11; ADR 285 changes decision 5; ADR 297 changes decision 9; ADR 301 extends decisions 6 and 7; ADR 301 extends decision 10; ADR 320 changes decisions 1 and 2; ADR 321 extends decision 1; ADR 321 extends decision 6; ADR 321 extends decision 7; ADR 321 extends decision 9. Chain to the end: ADR 70, ADR 285, ADR 297, ADR 301, ADR 320, ADR 321, ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 332, ADR 354, ADR 369, ADR 312, ADR 333, ADR 149, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 339, ADR 295, ADR 370.
-- Current rule: this ADR, with ADR 70, 285, 297, 301, 320, 321.
-- Quote: "SCIM implements a provisioning port."
-- Quote: "SCIM feeds groups. SCIM 2.0 creates, changes and removes users and groups."
-- Quote: "A removal disables, and revocation is opt-in."
-- Effect: SCIM is an adapter behind a provisioning port. It disables on removal and revokes only when the setting is on.
+- Decision 2: "SCIM implements a provisioning port."
+- Decision 4: "Its groups and memberships are the groups of ADR 52." ADR 376 decision 1 says how: with the group mapping of ADR 332. The identity provider names the members, and the mapping names the group of ADR 52 that they join.
+- Decision 9: "A removal disables, and revocation is opt-in." ADR 297 changes it: the server disables the person and keeps no session.
 - Conflict: none.
 
-**ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
+**ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged; changed by ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354 and 369).
 
-- Decisions that apply: 19 (extended), 22 (extended).
-- Changed by: ADR 142 changes decision 26; ADR 142 extends decision 13; ADR 210 changes; ADR 216 changes decisions 11, 23, 24 and 28; ADR 222 extends decisions 16, 17 and 23; ADR 227 extends decisions 16, 17 and 23; ADR 245 changes decisions 26 and 27; ADR 306 changes decisions 24, 25 and 26; ADR 306 extends decision 21; ADR 320 extends decision 12; ADR 321 extends decision 19; ADR 332 extends decisions 12, 14, 16 and 22; ADR 354 changes decision 13; ADR 369 changes decision 9. Chain to the end: ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 369, ADR 149, ADR 297, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 301, ADR 339, ADR 295, ADR 370, ADR 333.
-- Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369.
-- Quote: "A termination applies at once."
-- Quote: "A change to a trusted identity provider, a claim mapping, an account
-      matching rule or a SCIM token is a sensitive action on the
-      installation. Each change raises an alert."
-- Quote: "The server raises an alert before a SCIM token expires."
-- Effect: A SCIM DELETE disables the person with no delay. A SCIM credential change is a sensitive action with an audit entry and a WARN line. The server writes an alert 168 hours before a SCIM credential expires.
+- Decision 14: "The identity provider cannot add a member to a protected group."
+- Decision 18: "One rule for SCIM and for sign-in claims."
+- Decision 19: "A termination applies at once."
+- Decision 20: "A removal from a protected group suspends the membership."
+- Decision 21: "Mass suspensions raise an alert." The alert never stops a removal, so this change has no limit on terminations. The limits of the alert are those of ADR 306 decision 2.
+- Decision 22: "The server never links a federated sign-in to an account by an attribute that can change." The key of the pairing is the `externalId`, never `userName` or an email.
+- Decision 22: "A change to an identifying attribute of a member of a protected group is a protected action." The service principal of a connection has no such reach, so SCIM cannot change `userName` or `emails` of a member of a protected group.
+- Decision 22: "A change to a trusted identity provider, a claim mapping, an account matching rule or a SCIM token is a sensitive action on the installation. Each change raises an alert."
+- Decision 22: "The server raises an alert before a SCIM token expires."
 - Conflict: none.
 
-**ADR 227: One fresh authentication window** (owner-tagged: decision 2).
+**ADR 376: SCIM comes in milestone 4** (owner-tagged decision 1; changed by none).
 
-- Decisions that apply: 2 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
-- Quote: "One window everywhere (owner)."
-- Effect: A SCIM credential change checks the one fresh authentication window. It adds no window of its own.
+- Decision 1: "SCIM 2.0 provisioning is built in milestone 4, with the group mapping of ADR 332 and ADR 320 decision 13."
 - Conflict: none.
 
-**ADR 320: One sign-in path for every sign-in method** (owner-tagged: decision 14).
+**ADR 332: Group claims map by rule** (owner-tagged; changed by ADR 376).
 
-- Decisions that apply: 10 (current), 13 (current), 14 (current).
-- Changed by: ADR 332 changes decision 12. Chain to the end: ADR 332.
-- Current rule: this ADR, with ADR 332.
-- Quote: "The principal source of each method (PM)."
-- Quote: "One function applies the group values (PM)."
-- Effect: The person has the source scim and each membership goes through the one membership function.
+- Decision 6: "The link names the provider and the claim value. It never names the group by name alone."
+- Decision 7: "An explicit mapping links one claim value of one provider to one group."
+- Decision 8: "A change to a rule or to an explicit mapping is a sensitive setting."
+- Decision 9: "It uses the same mapping, as ADR 320 decision 13 says."
 - Conflict: none.
 
-**ADR 332: SAML starts at the service provider, and group claims map by rule** (owner-tagged (all decisions)).
+**ADR 320: One sign-in path for every sign-in method** (owner-tagged decision 14; changed by ADR 332 and 372).
 
-- Decisions that apply: 9 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
-- Quote: "SCIM comes later (owner, 2026-11-07). This ADR adds no SCIM."
-- Effect: The roadmap puts SCIM in milestone 4. ADR 376 decision 1 lifts the gate: "SCIM comes in milestone 4 (owner, 2026-11-14)."
+- Decision 13: "One function applies the group values (PM)." It also says: "It never makes a group."
+- Decision 15: "SCIM keeps the source `scim`, with the SCIM connection as its source ID."
 - Conflict: none.
 
-**ADR 306: Break-glass: the session limit, the mass-suspension alert and the disable rules** (owner-tagged (all decisions)).
+**ADR 306: Break-glass and the mass-suspension alert** (owner-tagged; changed by none).
 
-- Decisions that apply: 3 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
-- Quote: "The server refuses only a change that leaves no enabled break-glass principal."
-- Effect: A SCIM removal of the last enabled break-glass principal gives 409.
+- Decision 2: "Mass-suspension alert: 10 members or 20 percent in 15 minutes". This replaces the proposal of RFC 21 for the limits.
+- Decision 3: "The server refuses only a change that leaves no enabled break-glass principal." SCIM is stricter: it writes to no break-glass account at all, as each sign-in.
 - Conflict: none.
 
-**ADR 297: Console sessions are sealed cookies, not stored sessions** (owner-tagged (all decisions)).
+**ADR 69: Token lifetime and session defaults** (not owner-tagged; changed by ADR 297 in decision 4 only).
 
-- Decisions that apply: 12 (current).
-- Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4. Chain to the end: ADR 301, ADR 333.
-- Current rule: this ADR, with ADR 301, 333.
-- Quote: "Each principal has a session generation, a count that starts at 1."
-- Effect: A removal adds 1 to the session generation in the same transaction.
+- Decision 5: "The warnings of ADR 53 decision 11 start 14 days and again 3 days before the expiry. Both are settings."
+- Conflict: none. The earlier text of this change had one warning after 168 hours.
+
+**ADR 385: A fresh step is opt-in** (owner-tagged decisions 1 to 3; changed by ADR 431 and 435). It changes ADR 227 decision 3, and ADR 227 is changed by ADR 301, 320, 339, 354, 373, 385, 390 and 435.
+
+- Decision 2: "When the setting is off, the server asks a person for no fresh authentication."
+- Effect: the changes of a connection need a fresh step only when `freshAuthEnabled` is on. The earlier text needed it always.
+- Conflict: none.
+
+**ADR 403: IP allowlists hold for every credential** (owner-tagged; changed by none).
+
+- Decision 2: "They also include a SCIM token, a job token, a runner token and the bootstrap admin token."
+- Conflict: none.
+
+**ADR 362: Stable IDs** (owner-tagged; changed by ADR 363, 424 and 435).
+
+- Effect: a mapping names the ID that the server gives to a SCIM group, and not its `displayName`.
+- Conflict: none.
+
+**ADR 215: The namespace is the tenant** (owner; changed by ADR 248 in decision 21 only).
+
+- Decision 10: "A setting chooses the home of new principals, never a build flag."
+- Effect: a connection has a home. Only the home `installation` exists until the setting exists.
+- Conflict: none.
+
+**ADR 276: Every error answer has a code** (owner; changed by none).
+
+- Effect: the routes under `/api/server` answer codes of the catalog. The routes under `/scim/v2` answer the error form of RFC 7644 section 3.12, because the clients read only that form.
 - Conflict: none.
 
 ## Open questions
 
 none
 
-Questions considered and answered:
+Questions considered and answered. RFC 21 proposal P8 gives the design. The lead answered the first four on 2026-12-22.
 
-- What is the scope of the removal revocation setting? PM decision (rule 16): one installation setting for SCIM and LDAP. ADR 55 decision 9 names one setting; one value is simple and shows in the API.
-- What is the limit of SCIM removals? PM decision (rule 16): 100 DELETEs per 5 minutes for each credential, shown as a setting. A mass disable needs a bound.
-
-- Does the owner allow SCIM in milestone 4 despite ADR 332 decision 9? Yes. ADR 376 decision 1: "SCIM comes in milestone 4 (owner, 2026-11-14)." ADR 332 decision 9 now says so.
-
-- Does SCIM need a new group model? No. ADR 55 decision 4 says SCIM groups are the groups of ADR 52. ADR 332 decision 9 says SCIM uses the same mapping.
-- What happens to sessions and tokens on removal? ADR 55 decision 9 and ADR 70 decision 19: disable at once and keep. ADR 297 decision 12 gives the session generation.
-- Can SCIM remove the last break-glass principal? No. ADR 306 decision 3 refuses it.
-- Is a SCIM PATCH partial or atomic, and what does a Bulk request answer? PM decision: a PATCH is atomic (RFC 7644 section 3.5.2), and a Bulk request answers a status for each operation (RFC 7644 section 3.7). Moved from one-membership-function-identity-provider.
-- Which channel carries a SCIM credential alert? PM decision: an audit entry and a WARN line with the injected logger, and a stored alert record for the expiry alert so that a restart writes no second alert. Moved from one-membership-function-identity-provider.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
+- Does a SCIM group get grants of its own? No. ADR 376 decision 1 (owner) says that SCIM uses the group mapping.
+- How does a SCIM user become the person who signs in? By `externalId`, which equals the subject of the paired sign-in provider.
+- Does a burst of terminations answer 429? No. Each termination applies at once, and the count raises the alert.
+- Can SCIM enable a person again? Only when the same connection disabled the person. It never enables a person that an administrator or another source disabled.
+- What does a mapping of a SCIM group name? The ID that the server gives to the SCIM group. `displayName` can change, and `externalId` is optional for a group.
+- Does the pairing need a decision for each account? No. The administrator decides it when they make the connection. The pairing adds no way to sign in: it lets the connection disable the person and feed the mapped groups.
+- What happens when the namespace home exists? The change that adds `identity.principalHome` adds the connection of a namespace. The table has the column for the home now, and the service refuses each value other than the installation.
+- Does the server need a SCIM module? No. RFC 21 recommends the standard library, because the clients use a small part.
+- Is a `PATCH` partial? No. RFC 7644 section 3.5.2 says that a `PATCH` is atomic.
