@@ -477,7 +477,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		UpdatedAt:      at.Add(time.Minute),
 		Phases: []job.Phase{
 			{
-				Kind: job.PhasePlan, Operation: "dop-internal-operation", Claims: 1, Executor: "runner-1",
+				ProxyLogs: nil,
+				Kind:      job.PhasePlan, Operation: "dop-internal-operation", Claims: 1, Executor: "runner-1",
 				Steps: []job.StepRecord{{
 					Name: "plan", Token: 1, ExitCode: 0, StartedAt: at, FinishedAt: at.Add(time.Second),
 					Log: &job.LogRef{
@@ -529,7 +530,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				Refusals: 0,
 			},
 			{
-				Kind: job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
+				ProxyLogs: nil,
+				Kind:      job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
 				StateVersion: "", Plan: nil, Gates: nil,
 				Approvals: []job.Approval{
 					{
