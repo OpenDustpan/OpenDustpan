@@ -48,10 +48,10 @@ func (h *Handler) guardStateWrite(ctx context.Context, w http.ResponseWriter, c 
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: c.principal, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
-	}, func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, c.request, c.principal, refusal.Denial{
+	}, func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, c.request, c.principal, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	})
 
 	switch {

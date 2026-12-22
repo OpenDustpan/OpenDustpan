@@ -336,8 +336,12 @@ func TestStateWriteJobClaimSetsNoBreakGlass(t *testing.T) {
 		State:      nil,
 		PathSets:   nil,
 	})
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("Evaluate() = %+v, %v, want identity.ErrDenied for a break-glass of a job token", d, err)
+	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, gate.ErrPassRefused) {
+		t.Fatalf(
+			"Evaluate() = %+v, %v, want identity.ErrDenied and gate.ErrPassRefused for a break-glass of a job token",
+			d,
+			err,
+		)
 	}
 
 	if recs := e.records(t); len(recs) != 0 {

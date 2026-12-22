@@ -878,8 +878,8 @@ func TestBreakGlassBadPassIDRefuses(t *testing.T) {
 		c.BreakGlass = id
 
 		_, err := e.svc.Evaluate(t.Context(), c)
-		if !errors.Is(err, gate.ErrInvalid) {
-			t.Errorf("%s: Evaluate = %v, want ErrInvalid", name, err)
+		if !errors.Is(err, gate.ErrInvalid) || !errors.Is(err, gate.ErrPassRefused) {
+			t.Errorf("%s: Evaluate = %v, want ErrInvalid and ErrPassRefused", name, err)
 		}
 
 		var refusal *gate.RefusalError

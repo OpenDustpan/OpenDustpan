@@ -56,10 +56,10 @@ func (h *Handler) admitStateWrite(
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
-	}, func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, r, p, refusal.Denial{
+	}, func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	})
 
 	switch {

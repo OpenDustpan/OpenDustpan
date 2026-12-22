@@ -65,7 +65,7 @@ type recorder struct {
 }
 
 // record implements stategate.Recorder.
-func (r *recorder) record(_ context.Context, reason string) {
+func (r *recorder) record(_ context.Context, reason, _ string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
