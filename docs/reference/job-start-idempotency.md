@@ -2,7 +2,8 @@
 
 An agent can start a job again after a failure without a second job. Send the
 header `Idempotency-Key` with the start request. A retry with the same key and
-the same request returns the answer of the first start.
+the same request returns the answer of the first start. The job keeps its
+commit, also when the branch moved between the two requests.
 
 The route is `POST /api/dustpan/v1/namespaces/{namespace}/jobs`. The
 [jobs API](jobs-api.md) describes the body of the start and the permissions.

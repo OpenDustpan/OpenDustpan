@@ -54,6 +54,8 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 ## 6. The job start and the proof
 
 - [ ] 6.1 The start resolves the ref, stores the commit on the job, links the job to the snapshot, and starts `source.fetch` in its transaction. Check: `TestStartResolvesCommit`; a start that rolls back leaves no snapshot and no operation. `TestStartUnknownRef`: a ref that does not exist gives 422 `job.ref-not-found`, and no job exists.
+  - [x] 6.1.1 SECURITY. The commit and its source on the job, the link to the snapshot and the fetch in the transaction of the start, on both databases, and the answers 422 and 503. Tests: `TestStartResolvesCommit`, `TestStartUnknownRef`, `TestStartKeepsPlannedCommit`, `TestStartRefusesUnknownNamedCommit`, `TestJobStartWithSourceConformance`. Removal tests: remove a guard of the start, and its test fails. Denial entry: a refused connection.
+  - [ ] 6.1.2 The server gives the job service the source filters (`SourceConfig.Filters`) when it runs `source.fetch`. Until then, a start fixes the commit and makes no snapshot. Check: a start through the API makes one snapshot that ends `ready`.
 - [ ] 6.2 The e2e step: a runner runs a real `tofu plan` on a commit of the fake Git host, on both databases.
 - [ ] 6.3 The guides `docs/guides/jobs.md` and the runner guide, and the usability check of the user path.
 - [ ] 6.4 Confirm `make check`. Check: zero findings. Confirmed by: CI.

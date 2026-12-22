@@ -529,6 +529,10 @@ settings of the unit.
   in the location gets `"refProtected":false`, also when the `ref` is a
   protected branch, because the runner checks out the commit and not the
   branch.
+- A commit that the server got from a protected branch keeps
+  `"refProtected":true`. The server checks that the `ref` is the name of a
+  branch. A tag with the name of a protected branch refuses the start with `422`
+  and the code `job.ref-not-found`.
 - If the server cannot read the filter, it refuses the start with `503`, the
   code `job.source-filter-unavailable` and the text `Source filter of
   <namespace> is not available. Retry the start.` It does not start a job as
