@@ -65,6 +65,7 @@ func RunEventSealing(t *testing.T, newStore EventSealFactory) {
 		{name: "a payload moved to another update does not open", test: testEventSwapUpdate},
 		{name: "a payload moved to an update of another stack does not open", test: testEventSwapStack},
 		{name: "a shredded key refuses the write and the read of events", test: testEventsShredded},
+		{name: "the item key of an update seals its events and not its state", test: testUpdateKeySealsNoState},
 	}
 
 	for _, tc := range cases {
@@ -481,5 +482,43 @@ func testEventsShredded(t *testing.T, r *sealRig) {
 
 	if len(rows) != 1 || bytes.Contains(rows[0], []byte(eventCanary)) {
 		t.Fatalf("event rows after a shred = %d, want the one sealed row of before the shred", len(rows))
+	}
+}
+
+// changeKindList is the end of the failure text of the cases that prove that
+// an item key of the kind secret.ItemKindState protects no state.
+const changeKindList = "a restore can go on with a key that it did not prove when only item keys of logs and plans need " +
+	"the key: take secret.ItemKindState out of isLogOrPlan in pkg/backup/restore_item_key.go"
+
+// testUpdateKeySealsNoState saves the state of an update, ends the item key of
+// the update, and reads both again. The events must be gone, and the state
+// must be whole.
+func testUpdateKeySealsNoState(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	s := r.start(t, mutating())
+	r.appendDiagnostics(t, s, "before the shred")
+
+	want := []byte(`{"resources":[]}`)
+
+	err := r.updates.SaveCheckpoint(t.Context(), r.ref, s.Update.ID, s.Token, stack.CheckpointInput{
+		Features: nil, Deployment: want, SchemaVersion: 3, Sequence: 0, Invalid: false,
+	})
+	if err != nil {
+		t.Fatalf("save checkpoint: %v", err)
+	}
+
+	if _, err := r.store.ShredItemKey(t.Context(), r.itemOf(t, s.Update.ID), now(), r.fence); err != nil {
+		t.Fatalf("shred: %v", err)
+	}
+
+	if _, err := r.updates.Events(t.Context(), r.ref, s.Update.ID, -1, 10); !errors.Is(err, secret.ErrShredded) {
+		t.Fatalf("read the events after the shred: err = %v, want ErrShredded", err)
+	}
+
+	got, err := r.updates.Export(t.Context(), r.ref)
+	if err != nil || !bytes.Equal(got.Deployment, want) {
+		t.Fatalf("export the state without the item key = %q, %v, want %q: when an item key seals state, %s",
+			got.Deployment, err, want, changeKindList)
 	}
 }

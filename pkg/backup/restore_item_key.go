@@ -100,7 +100,8 @@ type itemKeyCopies struct {
 //
 // An item key of the kind ItemKindState seals the event log of a Pulumi update
 // and nothing else now. When it starts to seal the state too, it must leave
-// this list.
+// this list. A case of storetest.RunEventSealing and a case of
+// storetest.RunWorkspace fail then.
 func isLogOrPlan(kind secret.ItemKind) bool {
 	switch kind {
 	case secret.ItemKindState, secret.ItemKindPlan, secret.ItemKindJobLog:

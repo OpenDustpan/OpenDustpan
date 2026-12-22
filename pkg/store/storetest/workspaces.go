@@ -73,6 +73,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 func batchReadCases() []workspaceCase {
 	return []workspaceCase{
 		{name: "the read of many state versions returns the versions that exist", test: testGetStateVersions},
+		{name: "a stored state version makes no item key", test: testStateMakesNoItemKey},
 		{name: "the read of many workspaces returns the live workspaces", test: testGetWorkspacesByID},
 	}
 }
@@ -4986,6 +4987,33 @@ func testCurrentStateEvidence(t *testing.T, s WorkspaceStore) {
 	sv := pushThrough(t, svc, w.ID, 5, opaque)
 
 	check("encrypted", workspace.RollbackChange{Current: sv.ID, Removed: nil, Resources: 0, Encrypted: true}, nil)
+}
+
+// testStateMakesNoItemKey pushes a state version and proves that the store holds
+// no item key after it. A store with no item key index has nothing to prove.
+func testStateMakesNoItemKey(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	keys, ok := s.(secret.ItemKeyIndex)
+	if !ok {
+		return
+	}
+
+	svc := serviceOver(t, s)
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+
+	if _, err := svc.Lock(t.Context(), w.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock the workspace: %v", err)
+	}
+
+	pushThrough(t, svc, w.ID, 1, `{"version":4,"lineage":"l1","serial":1,"resources":[]}`)
+
+	ids, err := keys.ListItemKeyWrapperIDs(t.Context())
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("wrapper IDs of item keys after a push = %q, %v, want none: when an item key seals state, %s",
+			ids, err, changeKindList)
+	}
 }
 
 // pushThrough declares and uploads one state version through svc as alice,
