@@ -281,7 +281,7 @@ func TestDoctor(t *testing.T) {
 			args: []string{"doctor", "--database", database, "--key-encryption-key-file", looseKey},
 			env:  nil,
 			exit: 1,
-			want: "fail  key: the key file " + looseKey + " has mode 0660",
+			want: "fail  key: the key file has mode 0660: run chmod 600 on the file",
 		},
 		{
 			name: "a key file that serve cannot read",
