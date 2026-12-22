@@ -262,6 +262,21 @@ type restoreGap struct {
 	hook error
 }
 
+// checkRestoreInGap fails unless the operation of restore id is open with the
+// failures of tc, and a restore that failed still has its staging areas.
+func checkRestoreInGap(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID, tc restoreGap) {
+	t.Helper()
+
+	op, err := setup.live.ops.Get(t.Context(), operationIDOf(t.Context(), t, setup, id))
+	if err != nil || op.State.Terminal() || op.Failures != tc.fail {
+		t.Fatalf("operation in the gap = %+v, %v, want an open operation with %d failures", op, err, tc.fail)
+	}
+
+	if _, cleaned := op.Step(backup.RestoreStepCleanup); cleaned && tc.want == backup.RestoreFailed {
+		t.Fatal("the staging areas of a failed restore are gone before its end is stored")
+	}
+}
+
 // restoreThroughGap runs the restore of tc for more attempts than the runner
 // allows in the gap, then one attempt after the gap.
 func restoreThroughGap(t *testing.T, tc restoreGap) {
@@ -287,14 +302,10 @@ func restoreThroughGap(t *testing.T, tc restoreGap) {
 		}
 	}
 
-	op, err := setup.live.ops.Get(t.Context(), operationIDOf(t.Context(), t, setup, id))
-	if err != nil || op.State.Terminal() || op.Failures != tc.fail {
-		t.Fatalf("operation in the gap = %+v, %v, want an open operation with %d failures", op, err, tc.fail)
-	}
-
+	checkRestoreInGap(t, setup, id, tc)
 	tc.set(setup.live, nil)
 
-	if err = runRestoreTick(t.Context(), t, setup); err != nil {
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
 		t.Fatalf("attempt after the gap: %v", err)
 	}
 
