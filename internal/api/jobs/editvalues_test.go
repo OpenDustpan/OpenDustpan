@@ -3,7 +3,6 @@ package jobs_test
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,18 +43,23 @@ func getEdits(
 ) *httptest.ResponseRecorder {
 	t.Helper()
 
-	return getEditsOf(t, newFakeJobs(editStarter(t, job.SourceAPI).started), authz, viewer, entries, token)
+	return getEditsOf(t, authz, viewDeps(newFakeJobs(editStarter(t, job.SourceAPI).started), entries), viewer, token)
+}
+
+func viewDeps(jobs *fakeJobs, entries *recordingAudit) handlerDeps {
+	return handlerDeps{
+		jobs: jobs, units: unitsOf(testUnit), starter: nil, entries: entries, artifacts: nil, logs: nil, cursors: nil,
+	}
 }
 
 func getEditsOf(
-	t *testing.T, jobs *fakeJobs, authz identity.Authorizer, viewer jobsapi.EditViewer, entries *recordingAudit,
-	token string,
+	t *testing.T, authz identity.Authorizer, deps handlerDeps, viewer jobsapi.EditViewer, token string,
 ) *httptest.ResponseRecorder {
 	t.Helper()
 
-	h := newViewHandler(t, authz, handlerDeps{
-		jobs: jobs, units: unitsOf(testUnit), starter: nil, entries: entries, artifacts: nil, logs: nil, cursors: nil,
-	}, nil, slog.New(slog.DiscardHandler), viewer)
+	cfg := handlerConfig(t, authz, deps)
+	cfg.Edits = viewer
+	h := serveConfig(t, cfg)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, editsURL, nil)
 	if token != "" {
@@ -140,9 +144,13 @@ func TestEditsRouteRecordsADenialOfTheViewer(t *testing.T) {
 	entries := noEntries()
 
 	rec := getEdits(t, newAuthorizer(append(readsNamespace(), readHold, approveHold)...), viewer, entries, testToken)
-	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), editValue) || len(entries.entries) != 1 ||
-		entries.entries[0].Outcome != audit.OutcomeDenied || entries.entries[0].Object != "opentofu:acme/net" {
-		t.Errorf("edits = %d %s with the entries %+v", rec.Code, rec.Body.String(), entries.entries)
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), editValue) {
+		t.Errorf("edits = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if len(entries.entries) != 1 || entries.entries[0].Outcome != audit.OutcomeDenied ||
+		entries.entries[0].Object != "opentofu:acme/net" {
+		t.Errorf("entries = %+v, want one denial", entries.entries)
 	}
 }
 
@@ -160,7 +168,7 @@ func TestEditsRouteOfADamagedJob(t *testing.T) {
 
 	holds := append(readsUnits(testUnit), "job:approve opentofu:acme/net-"+testUnit)
 
-	rec := getEditsOf(t, store, newAuthorizer(holds...), viewer, noEntries(), testToken)
+	rec := getEditsOf(t, newAuthorizer(holds...), viewDeps(store, noEntries()), viewer, testToken)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "job.damaged") ||
 		len(viewer.requests) != 0 {
 		t.Errorf("edits of a damaged job = %d %s", rec.Code, rec.Body.String())

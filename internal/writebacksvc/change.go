@@ -135,14 +135,14 @@ func startError(err error) error {
 type reader func(ctx context.Context, repo, commit, file string) ([]byte, error)
 
 // readerOf returns the reader that asks host one time for each file.
-func readerOf(host contents) reader {
+func readerOf(host Reader) reader {
 	return func(ctx context.Context, repo, commit, file string) ([]byte, error) {
 		return read(ctx, host, repo, commit, file)
 	}
 }
 
 // read returns the file at commit, or nil when the commit does not have it.
-func read(ctx context.Context, host contents, repo, commit, file string) ([]byte, error) {
+func read(ctx context.Context, host Reader, repo, commit, file string) ([]byte, error) {
 	f, err := host.ReadFile(ctx, repo, commit, file, configedit.MaxFileBytes)
 	if errors.Is(err, forge.ErrNotFound) {
 		return nil, checkMissing(ctx, host, repo, commit, file)
@@ -159,7 +159,7 @@ func read(ctx context.Context, host contents, repo, commit, file string) ([]byte
 // checkMissing returns nil only when a directory of the commit does not have
 // file. A Git host answers "not found" also for a repository that the credential
 // cannot see. An edit of a file that is there would then replace all of it.
-func checkMissing(ctx context.Context, host contents, repo, commit, file string) error {
+func checkMissing(ctx context.Context, host Reader, repo, commit, file string) error {
 	want := forge.TreeFile
 
 	for child := file; ; child, want = path.Dir(child), forge.TreeDir {
@@ -224,6 +224,11 @@ func (e *edits) changes(ctx context.Context, get reader) ([]forge.FileChange, er
 
 		content, err := configedit.Apply(f.format, old, f.keys)
 		if err != nil {
+			return nil, fmt.Errorf("file %q: %w", f.path, err)
+		}
+
+		// A person who approves the job must be able to see the old values.
+		if _, err = configedit.Values(f.format, old, slices.Collect(maps.Keys(f.keys))); err != nil {
 			return nil, fmt.Errorf("file %q: %w", f.path, err)
 		}
 

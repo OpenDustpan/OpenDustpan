@@ -211,18 +211,22 @@ So this person can read each value of these files that is not encrypted.
 The edits of a job cannot change after its start. So an approval of the job
 covers the values that this route showed. Each request that the server allows
 writes an audit entry with the action `job:view-edits` and no value, before the
-server reads the Git host. The entry stays when that read fails. The answer has the header
+server reads the Git host. The entry stays when that read fails, and when the answer is 429. The server keeps
+the values in memory for 5 minutes. It checks the permission and writes the audit
+entry for each request all the same. The answer has the header
 `Cache-Control: no-store`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
 | 400 | `job.invalid` | The server cannot read a file at the base commit, for example because it is too large or has a key two times |
-| 403 | `access.denied` | The caller has neither `job:approve` nor `unit:write-back`, or an access limit refuses the caller |
+| 403 | `access.denied` | The caller has neither `job:approve` nor `unit:write-back` |
+| 403 | `gate.limited` | An access limit refuses the caller |
+| 403 | `gate.rule-failed` | The server cannot evaluate an access limit |
 | 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
 | 409 | `job.base-commit-gone` | The Git host does not have the base commit, or the connection cannot see the repository. Check the connection, then start a new job. |
 | 409 | `job.damaged` | The server cannot read the stored job |
 | 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
-| 429 | `job.too-many-edits` | A namespace can read the values of 60 jobs in one minute with one Git host connection, on each server instance. Wait one minute. |
+| 429 | `job.too-many-edits` | The server reads the values of 8 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
 
 A retry with the same `Idempotency-Key` gives the first job, also when the
@@ -268,7 +272,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
-| 429 | `job.too-many-edits` | A namespace can start 30 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
+| 429 | `job.too-many-edits` | A namespace can start 10 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs`, and `feature=job-start` or, for a request with `edits`, `feature=write-back`. |
 | 409 | `job.git-host-refused` | The Git host refused the code location of a write-back, or the namespace does not have the connection. Check the connection, the repository and the branch in the settings of the unit. |
 | 409 | `job.frozen` | A change freeze refuses the start |

@@ -180,8 +180,6 @@ func TestViewHidesAnEncryptedValue(t *testing.T) {
 func TestViewRefuses(t *testing.T) {
 	t.Parallel()
 
-	errRead := errors.New("read")
-
 	for _, tt := range []struct {
 		name  string
 		set   func(w *viewWorld)
@@ -189,11 +187,11 @@ func TestViewRefuses(t *testing.T) {
 		calls int
 	}{
 		{"a reader of the job", func(w *viewWorld) { w.holds = []identity.Action{identity.ActionJobRead} }, identity.ErrDenied, 0},
-		{"a failed check", func(w *viewWorld) { w.authErr = errRead }, errRead, 0},
+		{"a failed check", func(w *viewWorld) { w.authErr = errStore }, errStore, 0},
 		{
 			"a failed check of one action", func(w *viewWorld) {
-				w.authErr, w.failOn, w.holds = errRead, identity.ActionJobApprove, writebacksvc.ViewActions()
-			}, errRead, 0,
+				w.authErr, w.failOn, w.holds = errStore, identity.ActionUnitWriteBack, writebacksvc.ViewActions()
+			}, errStore, 0,
 		},
 		{"a job token", func(w *viewWorld) { w.caller.Credential = identity.CredentialJobToken }, identity.ErrDenied, 0},
 		{"no base commit", func(w *viewWorld) { w.job.Spec.Location.Revision = "main" }, job.ErrInvalid, 0},
@@ -202,7 +200,7 @@ func TestViewRefuses(t *testing.T) {
 			"a path out of the directory",
 			func(w *viewWorld) { w.job.Spec.Edits[0].Path = "../x.tfvars.json" }, job.ErrInvalid, 0,
 		},
-		{"no audit entry", func(w *viewWorld) { w.auditErr = errRead }, errRead, 0},
+		{"no audit entry", func(w *viewWorld) { w.auditErr = errStore }, errStore, 0},
 		{
 			"a host that is down",
 			func(w *viewWorld) { w.fail["ReadFile"] = []error{forge.ErrUnavailable} }, forge.ErrUnavailable, 2,
@@ -234,18 +232,32 @@ func TestViewRefuses(t *testing.T) {
 func TestViewHasABudget(t *testing.T) {
 	t.Parallel()
 
-	const most = 60
+	const most = 8
 
 	w := newView(t)
 
+	// next is a different job, so the view is not in memory.
+	next := func() {
+		w.job.ID += "a"
+	}
+
 	for range most {
+		next()
+
 		if _, err := w.view(); err != nil {
 			t.Fatalf("View = %v", err)
 		}
 	}
 
+	// The last view is in memory, so it needs no budget.
+	if _, err := w.view(); err != nil {
+		t.Errorf("the last view again = %v", err)
+	}
+
+	next()
+
 	_, err := w.view()
-	if !errors.Is(err, writebacksvc.ErrTooManyViews) || w.count("Open") != most || len(w.entries) != most+1 {
+	if !errors.Is(err, writebacksvc.ErrTooManyViews) || w.count("Open") != most || len(w.entries) != most+2 {
 		t.Errorf("View = %v after %d calls and %d entries, want ErrTooManyViews", err, w.count("Open"), len(w.entries))
 	}
 
@@ -259,6 +271,121 @@ func TestViewHasABudget(t *testing.T) {
 
 	if _, err = w.view(); err != nil {
 		t.Errorf("View in the next minute = %v", err)
+	}
+}
+
+// TestViewKeepsTheLastViews checks that a second view of a job calls no Git host,
+// and that it keeps the check of the caller and the audit entry.
+func TestViewKeepsTheLastViews(t *testing.T) {
+	t.Parallel()
+
+	w := newView(t)
+
+	first, err := w.view()
+	if err != nil {
+		t.Fatalf("View = %v", err)
+	}
+
+	w.now = w.now.Add(5*time.Minute - time.Second)
+
+	again, err := w.view()
+	if err != nil || show(again) != show(first) || w.count("Open") != 1 || len(w.entries) != 2 {
+		t.Errorf("View again = %s, %v after %d calls and %d entries", show(again), err, w.count("Open"), len(w.entries))
+	}
+
+	holds := w.holds
+	w.holds = nil
+
+	if got, viewErr := w.view(); !errors.Is(viewErr, identity.ErrDenied) || got.Values != nil {
+		t.Errorf("View without a grant = %s, %v; want ErrDenied", show(got), viewErr)
+	}
+
+	w.holds, w.auditErr = holds, errStore
+
+	if got, viewErr := w.view(); !errors.Is(viewErr, errStore) || got.Values != nil {
+		t.Errorf("View with no audit entry = %s, %v; want no value", show(got), viewErr)
+	}
+
+	// The time of the view in memory ends.
+	w.auditErr, w.now = nil, w.now.Add(time.Second)
+
+	if _, err = w.view(); err != nil || w.count("Open") != 2 {
+		t.Errorf("View later = %v after %d calls, want 2 calls", err, w.count("Open"))
+	}
+}
+
+// TestViewKeepsNoOtherEdits changes one part of the job at a time under the same
+// job ID, as a restore of a backup can do. No answer comes from the view of the first one.
+func TestViewKeepsNoOtherEdits(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(s *job.Spec){
+		"the new value":  func(s *job.Spec) { s.Edits[0].Keys["size"] = []byte("7") },
+		"the commit":     func(s *job.Spec) { s.Location.Revision = strings.Repeat("e", 40) },
+		"the repository": func(s *job.Spec) { s.Location.Repository = "acme/other" },
+		"the directory":  func(s *job.Spec) { s.Location.Directory = "other" },
+	} {
+		w := newView(t)
+
+		if _, err := w.view(); err != nil {
+			t.Fatalf("View = %v", err)
+		}
+
+		change(&w.job.Spec)
+
+		// The changed job can have no file at its commit. Only the read counts.
+		if got, err := w.view(); w.count("Open") != 2 {
+			t.Errorf("%s: View = %s, %v after %d calls, want a new read", name, show(got), err, w.count("Open"))
+		}
+	}
+}
+
+// TestViewMemoryHasALimit checks the number of the views in memory and the size of
+// one.
+func TestViewMemoryHasALimit(t *testing.T) {
+	t.Parallel()
+
+	const most = 64
+
+	w := newView(t)
+	first := w.job.ID
+
+	// Each view uses a connection of its own, so that no budget ends.
+	see := func(i int) {
+		w.job.ID = job.ID(fmt.Sprintf("%s-%d", first, i))
+		w.connection = fmt.Sprintf("con-%d", i)
+		w.job.Spec.Location.Connection = w.connection
+		w.now = w.now.Add(time.Second)
+
+		if _, err := w.view(); err != nil {
+			t.Fatalf("View %d = %v", i, err)
+		}
+	}
+
+	for i := range most + 1 {
+		see(i)
+	}
+
+	// The oldest one made room for the last one.
+	for _, tt := range []struct{ job, calls int }{{1, most + 1}, {most, most + 1}, {0, most + 2}} {
+		see(tt.job)
+
+		if w.count("Open") != tt.calls {
+			t.Errorf("View %d: %d calls, want %d", tt.job, w.count("Open"), tt.calls)
+		}
+	}
+
+	w = newView(t)
+	w.files[base][file] = `{"size": "` + strings.Repeat("a", 256<<10) + `"}`
+
+	for range 2 {
+		if _, err := w.view(); err != nil {
+			t.Fatalf("View of a large value = %v", err)
+		}
+	}
+
+	if w.count("Open") != 2 {
+		t.Errorf("a large view: %d calls, want 2", w.count("Open"))
 	}
 }
 
@@ -289,7 +416,10 @@ func TestViewLimitsAllFiles(t *testing.T) {
 
 	for i := range 4<<20/configedit.MaxFileBytes + 1 {
 		name := fmt.Sprintf("f%d.auto.tfvars.json", i)
-		w.job.Spec.Edits = append(w.job.Spec.Edits, job.FileEdit{Path: name, Keys: map[string][]byte{"size": []byte("1")}})
+		w.job.Spec.Edits = append(
+			w.job.Spec.Edits,
+			job.FileEdit{Path: name, Keys: map[string][]byte{"size": []byte("1")}},
+		)
 		w.files[base]["live/"+name] = content
 	}
 

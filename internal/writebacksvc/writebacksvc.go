@@ -63,11 +63,11 @@ type Host interface {
 // Files reads the repository.
 type Files interface {
 	Head(ctx context.Context, repo, ref string) (forge.Commit, error)
-	contents
+	Reader
 }
 
-// contents reads the files of a commit.
-type contents interface {
+// Reader reads the files of a commit. It writes nothing.
+type Reader interface {
 	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (forge.File, error)
 	Tree(ctx context.Context, repo, commit, dir string, limit int) ([]forge.TreeEntry, error)
 }

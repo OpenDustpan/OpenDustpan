@@ -368,14 +368,14 @@ func newLoggedWorkerHandler(
 ) testHandler {
 	t.Helper()
 
-	return newViewHandler(t, authz, deps, workers, logger, nil)
+	cfg := handlerConfig(t, authz, deps)
+	cfg.Workers, cfg.Logger = workers, logger
+
+	return serveConfig(t, cfg)
 }
 
-// newViewHandler is newLoggedWorkerHandler with the viewer of the edits.
-func newViewHandler(
-	t *testing.T, authz identity.Authorizer, deps handlerDeps, workers admit.Source, logger *slog.Logger,
-	edits jobsapi.EditViewer,
-) testHandler {
+// handlerConfig returns the configuration of a handler over deps. It logs nothing.
+func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jobsapi.Config {
 	t.Helper()
 
 	// The handler needs an audit store; a test that reads the entries passes its own.
@@ -391,9 +391,9 @@ func newViewHandler(
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
+	return jobsapi.Config{
 		AddressGate:    nil,
-		Edits:          edits,
+		Edits:          nil,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
@@ -404,7 +404,7 @@ func newViewHandler(
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
 		Freezes:        nil,
-		Workers:        workers,
+		Workers:        nil,
 		Pools:          nil,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
@@ -413,10 +413,16 @@ func newViewHandler(
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
-		Logger:         logger,
+		Logger:         slog.New(slog.DiscardHandler),
 		Now:            nil,
 		FreshPolicy:    nil,
-	})
+	}
+}
+
+func serveConfig(t *testing.T, cfg jobsapi.Config) testHandler {
+	t.Helper()
+
+	handler, err := jobsapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}

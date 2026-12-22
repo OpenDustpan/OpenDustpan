@@ -24,6 +24,11 @@ func TestValues(t *testing.T) {
 	}{
 		{"a tofu text", configedit.FormatTofuVariables, `{"size": "s"}`, "size", `"s"`},
 		{"a tofu object", configedit.FormatTofuVariables, `{"size": {"a": [1, 2.50]}}`, "size", `{"a":[1,2.50]}`},
+		{"a very large tofu number", configedit.FormatTofuVariables, `{"size": 1e999}`, "size", "1e999"},
+		{
+			"one tofu key in two objects", configedit.FormatTofuVariables, `{"size": [{"a": 1}, {"a": {"a": 2}}]}`, "size",
+			`[{"a":1},{"a":{"a":2}}]`,
+		},
 		{"a tofu null", configedit.FormatTofuVariables, `{"size": null}`, "size", "null"},
 		{"no tofu key", configedit.FormatTofuVariables, `{}`, "size", "absent"},
 		{"a number", configedit.FormatPulumiSettings, pulumi, "app:size", "3"},
@@ -102,6 +107,13 @@ func TestValuesRefuses(t *testing.T) {
 		"a nested key that is a list": {
 			configedit.FormatPulumiSettings, "config:\n  a:b: {[" + canary + "]: 1}\n", "a:b", configedit.ErrFile,
 		},
+		"a nested tofu key two times": {
+			configedit.FormatTofuVariables, `{"size": [{"canary": 1, "canary": 2}]}`, "size", configedit.ErrFile,
+		},
+		"a nested tofu key in two forms": {
+			configedit.FormatTofuVariables, `{"size": {"\u00e9": 1, "e\u0301": 2}}`, "size", configedit.ErrFile,
+		},
+		"a hidden character in a tofu key": {configedit.FormatTofuVariables, "{}", "size\ufe0f", configedit.ErrInvalid},
 		"a large file": {
 			configedit.FormatTofuVariables, `{"size": "` + strings.Repeat("a", configedit.MaxFileBytes) + `"}`, "size",
 			configedit.ErrFile,

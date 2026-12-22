@@ -74,10 +74,70 @@ func valuesTofu(doc []byte, keys []string) (map[string]Value, error) {
 
 	found := make(map[string]Value, len(texts))
 	for k, text := range texts {
+		d := json.NewDecoder(strings.NewReader(text))
+		// A number can be too large for a float.
+		d.UseNumber()
+
+		if err := checkKeys(d); err != nil {
+			return nil, err
+		}
+
 		found[k] = Value{JSON: Visible([]byte(text)), Secret: false}
 	}
 
 	return found, nil
+}
+
+// checkKeys reads one value of d, which is valid JSON. It refuses an object that
+// has a key twice, also in two Unicode forms: a reader of the answer sees only one
+// of the two values.
+func checkKeys(d *json.Decoder) error {
+	open, err := d.Token()
+	if err != nil {
+		return fmt.Errorf("%w: it is not JSON", ErrFile)
+	}
+
+	if open != json.Delim('{') && open != json.Delim('[') {
+		return nil
+	}
+
+	seen := map[string]bool{}
+
+	for d.More() {
+		if open == json.Delim('{') {
+			if err := checkNewKey(d, seen); err != nil {
+				return err
+			}
+		}
+
+		if err := checkKeys(d); err != nil {
+			return err
+		}
+	}
+
+	if _, err := d.Token(); err != nil {
+		return fmt.Errorf("%w: it is not JSON", ErrFile)
+	}
+
+	return nil
+}
+
+// checkNewKey reads a key of d, and adds it to seen.
+func checkNewKey(d *json.Decoder, seen map[string]bool) error {
+	key, err := d.Token()
+	if err != nil {
+		return fmt.Errorf("%w: it is not JSON", ErrFile)
+	}
+
+	name := norm.NFC.String(fmt.Sprint(key))
+	if seen[name] {
+		// The key is a part of the value, so the error does not name it.
+		return fmt.Errorf("%w: a value has a key twice", ErrFile)
+	}
+
+	seen[name] = true
+
+	return nil
 }
 
 func valuesPulumi(doc []byte, keys []string) (map[string]Value, error) {
@@ -149,8 +209,7 @@ func plainOf(n *yaml.Node) (any, error) {
 }
 
 func plainMapping(n *yaml.Node) (map[string]any, error) {
-	m := make(map[string]any, len(n.Content)/2)
-	seen := make(map[string]bool, len(n.Content)/2)
+	m, seen := map[string]any{}, map[string]bool{}
 
 	for _, p := range pairs(n) {
 		name := norm.NFC.String(p.key.Value)
@@ -173,7 +232,7 @@ func plainMapping(n *yaml.Node) (map[string]any, error) {
 
 func scalarOf(n *yaml.Node) any {
 	switch n.Tag {
-	case "!!null":
+	case tagNull:
 		return nil
 	case "!!bool":
 		var b bool
@@ -185,6 +244,8 @@ func scalarOf(n *yaml.Node) any {
 		if json.Valid([]byte(n.Value)) {
 			return json.Number(n.Value)
 		}
+	default:
+		// The value is a text.
 	}
 
 	return n.Value

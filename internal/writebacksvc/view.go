@@ -33,7 +33,7 @@ var ErrBaseGone = errors.New("the Git host does not have the base commit of the 
 // edits of a job. One of them is enough: the principal may approve the job, or may
 // start one like it.
 func ViewActions() []identity.Action {
-	return []identity.Action{identity.ActionJobApprove, identity.ActionUnitWriteBack}
+	return []identity.Action{identity.ActionUnitWriteBack, identity.ActionJobApprove}
 }
 
 // EditValue is one key of the edits of a job.
@@ -74,14 +74,12 @@ type ViewerConfig struct {
 	OpenHost   func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (Reader, error)
 }
 
-// Reader is the part of a forge connection that a view uses. It writes nothing.
-type Reader interface{ contents }
-
 // Viewer shows the values of the edits of one job to a person who may approve or
 // start it.
 type Viewer struct {
 	cfg   ViewerConfig
 	views *budget
+	kept  *viewCache
 }
 
 // NewViewer returns a Viewer. It returns ErrConfig when a dependency is missing.
@@ -90,11 +88,13 @@ func NewViewer(cfg ViewerConfig) (*Viewer, error) {
 		return nil, fmt.Errorf("%w: a dependency of the viewer is missing", ErrConfig)
 	}
 
-	return &Viewer{cfg: cfg, views: newBudget(viewsPerWindow, ErrTooManyViews)}, nil
+	return &Viewer{cfg: cfg, views: newBudget(viewsPerWindow, ErrTooManyViews), kept: newViewCache()}, nil
 }
 
 // View returns the edits of the job of req. It writes the audit entry first, so
-// that no value leaves the server without a record. It returns:
+// that no value leaves the server without a record. It then answers from memory
+// when it read the same edits a short time before. The caller must not change the
+// bytes of the view. It returns:
 //
 //   - identity.ErrDenied when the principal has none of ViewActions on the unit
 //   - job.ErrNotFound for a job with no edits
@@ -127,8 +127,31 @@ func (v *Viewer) View(ctx context.Context, req *ViewRequest) (View, error) {
 		return none, fmt.Errorf("record the view of the edits: %w", err)
 	}
 
+	key, err := viewKeyOf(req.Job)
+	if err != nil {
+		return none, err
+	}
+
+	if kept, ok := v.kept.get(key, v.cfg.Now()); ok {
+		return kept, nil
+	}
+
+	out, err := v.fetch(ctx, req, e, entry)
+	if err != nil {
+		return none, err
+	}
+
+	v.kept.put(key, out, v.cfg.Now())
+
+	return out, nil
+}
+
+// fetch reads the old values from the Git host.
+func (v *Viewer) fetch(ctx context.Context, req *ViewRequest, e *edits, entry audit.Entry) (View, error) {
+	var none View
+
 	ns, connection := req.Job.Spec.Unit.Namespace(), req.Job.Spec.Location.Connection
-	if err = v.views.take(connectionKey(ns, connection), v.cfg.Now()); err != nil {
+	if err := v.views.take(connectionKey(ns, connection), v.cfg.Now()); err != nil {
 		return none, err
 	}
 
@@ -146,13 +169,15 @@ func (v *Viewer) View(ctx context.Context, req *ViewRequest) (View, error) {
 // AuthorizeView returns nil when p has one of ViewActions on unit. An error that
 // is not a refusal ends the check, so a failed read never counts as a refusal of
 // one action only. A job token never sees a value, also with a grant: a job does
-// not approve an edit.
+// not approve an edit. An access limit records each refusal of an action, so
+// a limit on the first action leaves a record also when the second one allows the
+// view.
 func AuthorizeView(ctx context.Context, authz identity.Authorizer, p identity.Principal, unit identity.Object) error {
 	if p.Credential == identity.CredentialJobToken {
 		return fmt.Errorf("%w: a job token cannot see the edits of a job", identity.ErrDenied)
 	}
 
-	denied := identity.ErrDenied
+	var denied error
 
 	for _, action := range ViewActions() {
 		err := authz.Authorize(ctx, p, action, unit)
@@ -164,7 +189,8 @@ func AuthorizeView(ctx context.Context, authz identity.Authorizer, p identity.Pr
 			return fmt.Errorf("authorize the view of the edits: %w", err)
 		}
 
-		denied = err
+		// Each refusal stays, so that the answer names an access limit.
+		denied = errors.Join(denied, err)
 	}
 
 	return denied

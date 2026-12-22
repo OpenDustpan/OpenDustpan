@@ -237,6 +237,30 @@ func TestEditValuesKeepTheAccessLimits(t *testing.T) {
 	}
 }
 
+// TestEditValuesLeaveRoomForAStart uses the sign-in of an app, which has one
+// budget of signed requests for all its namespaces. The reads of the edits and the
+// starts of one connection never use it up, so no answer is 503.
+func TestEditValuesLeaveRoomForAStart(t *testing.T) {
+	t.Parallel()
+
+	w := newEditWorld(t, "")
+
+	for i := range 10 {
+		started := w.start(t, editBody(fmt.Sprintf("size-%d", i), ""))
+		path := jobsPath + "/" + started.ID + "/edits"
+
+		want := http.StatusOK
+		if i >= 8 {
+			want = http.StatusTooManyRequests
+		}
+
+		// Many reads of one job cost one read of the Git host.
+		for range 10 {
+			w.request(t, http.MethodGet, path, "", want)
+		}
+	}
+}
+
 // TestEditPushesDirectly sets the option of the unit: the commit goes to the
 // branch of the code location.
 func TestEditPushesDirectly(t *testing.T) {

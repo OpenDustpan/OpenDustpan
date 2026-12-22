@@ -123,18 +123,10 @@ type Route struct {
 func (h *Handler) buildRoutes() []Route {
 	routes := []Route{
 		{
-			Method:         http.MethodGet,
-			Path:           jobPath,
-			Scope:          ScopeAuthorized,
-			Reads:          []identity.Action{identity.ActionJobRead},
-			Actions:        nil,
-			Filters:        nil,
-			Writes:         nil,
-			IdempotencyKey: false,
-			ETag:           true,
-			ServesDamaged:  false,
-			Resolve:        h.resolveJob,
-			Serve:          h.getJob,
+			Method: http.MethodGet, Path: jobPath,
+			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
+			Actions: nil, Filters: nil, Writes: nil,
+			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getJob,
 		},
 		{
 			// The handler checks job:read on the unit of each job of the page.
