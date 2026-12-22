@@ -1329,8 +1329,9 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
-		// refuseLocalRunDuringApply refused an upload with no job already: each
-		// strict claim names a job, and the claim store refuses one that does not.
+		// refuseLocalRunDuringApply refused an upload with no job already. Each
+		// strict claim names a job: a claim store refuses to store or to read one
+		// that does not, and the finalize refuses the upload if it meets one.
 		if sv.Origin.Job != "" {
 			if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job); heldErr != nil {
 				return StateVersion{}, heldErr
