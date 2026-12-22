@@ -98,9 +98,13 @@ func TestDeltaMakesItsOwnBase(t *testing.T) {
 }
 
 // TestDeltaMemory proves that a base is one time in memory.
-//
-//nolint:paralleltest // The count of the allocated bytes is for the process.
 func TestDeltaMemory(t *testing.T) {
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
 	const size = 32 << 20
 
 	raw := newBuilder(t).object(gitpack.Blob, strings.Repeat("a", size)).
