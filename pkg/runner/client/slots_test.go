@@ -109,7 +109,7 @@ func (s *slotServer) poll(ctx context.Context) (*client.Answer, error) {
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("poll: %w", ctx.Err())
-		case <-time.After(time.Second):
+		case <-time.NewTimer(time.Second).C:
 		}
 	}
 
@@ -231,7 +231,7 @@ func (r *slotRun) handle(ctx context.Context, w protocol.Work) error {
 // want checks the operations whose handler runs, after d.
 func (r *slotRun) want(t *testing.T, d time.Duration, ops ...string) {
 	t.Helper()
-	time.Sleep(d)
+	<-time.NewTimer(d).C
 	synctest.Wait()
 
 	r.mu.Lock()
@@ -432,7 +432,7 @@ func TestLoopNeverRunsOneOperationTwice(t *testing.T) {
 		r.want(t, 2*time.Second, "op-a")
 
 		beat := func() protocol.Heartbeat {
-			time.Sleep(runner.HeartbeatEvery)
+			<-time.NewTimer(runner.HeartbeatEvery).C
 			synctest.Wait()
 
 			return r.srv.lastBeat(t)
@@ -484,7 +484,7 @@ func TestLoopDrains(t *testing.T) {
 				r := startSlots(t, 3, "op-a", "op-b")
 				r.want(t, 0, "op-a", "op-b")
 				r.srv.set(func() { drain(r) })
-				time.Sleep(protocol.MaxPollWait + runner.HeartbeatEvery)
+				<-time.NewTimer(protocol.MaxPollWait + runner.HeartbeatEvery).C
 				r.srv.add("op-c")
 				r.want(t, time.Minute, "op-a", "op-b")
 
