@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +276,7 @@ func runTokenExpiryEnforcementOnStore(t *testing.T, cli e2e.Install, store e2e.S
 
 	checkExpiredTokenEntry(ctx, t, env, tok)
 	checkEndedList(t, env.FreshSession(ctx, t, person.ID), tok.ID)
+	checkEndedListGuide(ctx, t, env, person.ID, tok.ID)
 }
 
 // binaryTokenLifetime is the lifetime of the short token on the server binary.
@@ -347,6 +350,58 @@ func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok
 	}
 
 	t.Fatalf("no entry of token:authenticate with the reason expired for %s in %d entries", tok.ID, len(entries))
+}
+
+// accessTokensPage is the guide that names the command of the ended tokens.
+const accessTokensPage = "docs/guides/access-tokens.md"
+
+// checkEndedListGuide runs the command of the guide that lists the ended own
+// tokens, as written. Only the address of the server and the token are of the
+// test server.
+func checkEndedListGuide(ctx context.Context, t *testing.T, env *e2e.Env, principalID, id string) {
+	t.Helper()
+
+	command := guideCommand(t, accessTokensPage, "/api/dustpan/v1/me/tokens?status=ended")
+	cmd := exec.CommandContext(ctx, "bash", "-s")
+	cmd.Stdin = strings.NewReader(strings.ReplaceAll(command, "https://dustpan.example.com", env.URL))
+	cmd.Env = append(os.Environ(),
+		"TOKEN="+env.PersonalToken(ctx, t, principalID, "guide").Secret, "CURL_CA_BUNDLE="+env.CABundle())
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("the command of %s failed: %v", accessTokensPage, err)
+	}
+
+	var list ownTokenList
+	if err := json.Unmarshal(out, &list); err != nil || len(list.Tokens) != 1 || list.Tokens[0].ID != id {
+		t.Fatalf("the command of %s answers %s (%v), want the one token %s", accessTokensPage, out, err, id)
+	}
+}
+
+// guideCommand returns the shell block of page that holds text.
+func guideCommand(t *testing.T, page, text string) string {
+	t.Helper()
+
+	root, err := os.OpenRoot("..")
+	if err != nil {
+		t.Fatalf("open the repository: %v", err)
+	}
+
+	data, readErr := root.ReadFile(page)
+	if closeErr := root.Close(); readErr != nil || closeErr != nil {
+		t.Fatalf("read %s: %v %v", page, readErr, closeErr)
+	}
+
+	for i, block := range strings.Split(string(data), "```sh\n") {
+		command, _, closed := strings.Cut(block, "```")
+		if i > 0 && closed && strings.Contains(command, text) {
+			return command
+		}
+	}
+
+	t.Fatalf("%s holds no command with %s", page, text)
+
+	return ""
 }
 
 // checkEndedList proves that the own list with status=ended holds the token.

@@ -103,6 +103,7 @@ const pkg/accesstoken.ReasonMakerLostPathAtUse untyped string = "the maker of th
 const pkg/accesstoken.ReasonMakerPath pkg/accesstoken.Reason = "maker without path"
 const pkg/accesstoken.ReasonNamespaceService pkg/accesstoken.Reason = "namespace service principal"
 const pkg/accesstoken.ReasonNotSecret pkg/accesstoken.Reason = "not a secret"
+const pkg/accesstoken.ReasonPrincipalDeleted pkg/accesstoken.Reason = "principal deleted"
 const pkg/accesstoken.ReasonPrincipalDisabled pkg/accesstoken.Reason = "principal disabled"
 const pkg/accesstoken.ReasonRevoked pkg/accesstoken.Reason = "revoked"
 const pkg/accesstoken.ReasonTokenInactive pkg/accesstoken.Reason = "token inactive"
@@ -3532,6 +3533,7 @@ func (pkg/accesstoken.Token).ExpiryWarningAt(now time.Time) pkg/accesstoken.Expi
 func (pkg/accesstoken.Token).IPAllowlist() pkg/ipallow.List
 func (pkg/accesstoken.Token).StatusAt(now time.Time) pkg/accesstoken.Status
 func (pkg/accesstoken.Token).WithIPAllowlist(list pkg/ipallow.List) pkg/accesstoken.Token
+func (pkg/accesstoken.Token).WithUnreadableIPAllowlist() pkg/accesstoken.Token
 func (pkg/audit.ChainSetting).State() pkg/audit.ChainState
 func (pkg/audit.ChainSetting).String() string
 func (pkg/audit.CheckMark).Validate() error
@@ -8128,6 +8130,7 @@ var pkg/accesstoken.ErrNoTempAdminReader error
 var pkg/accesstoken.ErrNoTokenForKind error
 var pkg/accesstoken.ErrNotFound error
 var pkg/accesstoken.ErrNotOwnToken error
+var pkg/accesstoken.ErrOwnerDeleted error
 var pkg/accesstoken.ErrPrincipalNotFound error
 var pkg/accesstoken.ErrReachExceeded error
 var pkg/accesstoken.ErrRestoreRunning error

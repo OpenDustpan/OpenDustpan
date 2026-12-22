@@ -87,7 +87,7 @@ func newRefusalRig(next identity.Authenticator, store *recordingServerStore) ref
 	return refusalRig{
 		store: store, failures: failures,
 		decorator: tokenRefusalAudit{
-			next: next, store: store, logger: slog.New(slog.DiscardHandler),
+			next: next, store: store, limiter: defaultDenialLimiter(), logger: slog.New(slog.DiscardHandler),
 			now:       func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) },
 			onFailure: func() { *failures++ },
 		},
@@ -205,15 +205,13 @@ func checkUnknownEntries(t *testing.T, f *budgetFixture) {
 	}
 
 	entries := rig.store.got()
-	if len(entries) != 50 {
-		t.Fatalf("%d entries, want 50", len(entries))
+	if len(entries) != 1 {
+		t.Fatalf("%d entries, want 1 for one client in one window", len(entries))
 	}
 
-	for i := range entries {
-		e := &entries[i]
-		if e.Reason != string(accesstoken.ReasonUnknown) || e.TokenID != "" || e.Subject != "token:unknown" {
-			t.Fatalf("entry = %+v", *e)
-		}
+	e := &entries[0]
+	if e.Reason != string(accesstoken.ReasonUnknown) || e.TokenID != "" || e.Subject != "token:unknown" {
+		t.Fatalf("entry = %+v", *e)
 	}
 }
 
@@ -469,7 +467,7 @@ func TestRefusalEntrySurvivesACanceledRequest(t *testing.T) {
 
 	decorator := tokenRefusalAudit{
 		next:  answerAuthenticator{err: &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"}},
-		store: store, logger: slog.New(slog.DiscardHandler),
+		store: store, limiter: nil, logger: slog.New(slog.DiscardHandler),
 		now:       func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) },
 		onFailure: func() { failures++ },
 	}

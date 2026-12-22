@@ -192,6 +192,11 @@ type settings struct {
 	// limiter: its one key is the fault of the installation, and its entries
 	// have their own label.
 	breakGlassLimitLimiter *denylimit.Limiter
+	// tokenRefusalLimiter is the limiter of the audit entries of refused access
+	// tokens. It is not the shared limiter: a caller without a valid credential
+	// makes these refusals, so they must not fill the table of the denials of
+	// signed-in principals, and its entries have their own label.
+	tokenRefusalLimiter *denylimit.Limiter
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -856,6 +861,7 @@ func defaultSettings() *settings {
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		breakGlassLimitLimiter:  defaultDenialLimiter(),
+		tokenRefusalLimiter:     defaultDenialLimiter(),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
 		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
@@ -2715,10 +2721,16 @@ func denialFlusher(
 		onAuditFailure: func() { observed.IncAuditAppendFailure() },
 	}
 
+	tokens := tokenRefusalAudit{
+		next: nil, store: serverAudit, limiter: cfg.tokenRefusalLimiter, logger: cfg.logger, now: cfg.now,
+		onFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
 		breakGlass.flush(ctx)
+		tokens.flush(ctx)
 	}, nil
 }
 

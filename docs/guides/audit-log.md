@@ -415,7 +415,7 @@ A server that ends in another way loses these counts, and a restart starts with 
 
 ### Refused access token entries
 
-The server refuses a value that has the form of an access token secret. It then writes one entry in the installation log (`@server`). The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
+The server refuses a value that has the form of an access token secret. It then writes an entry in the installation log (`@server`), within the limit below. The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
 
 - `action`: `token:authenticate`. No role holds this action: it names the refusal only.
 - `outcome`: `denied`. `kind`: `change`. `channel`: `api`.
@@ -430,11 +430,12 @@ An entry never holds the value, its digest or a part of it.
 
 | `reason` | Meaning |
 | --- | --- |
-| `unknown token` | No token of a live principal has the value. A token of a deleted principal gets this reason too, with no token ID. |
+| `unknown token` | No token has the value. |
 | `expired` | The expiry of the token passed. |
 | `revoked` | The token was revoked. |
 | `disabled` | The inactivity sweep disabled the token. |
 | `principal disabled` | The principal of the token is disabled. |
+| `principal deleted` | The principal of the token was deleted. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
@@ -442,9 +443,20 @@ An entry never holds the value, its digest or a part of it.
 | `unknown kind` | The token has a kind that this version does not know. |
 | `maker without path` | A service token whose maker lost access to its principal. |
 
-A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait writes its entry too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
+A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait counts here too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
 A refused job token writes no entry here: only the access tokens write this entry in this version.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
+
+A client that sends many refused values must not fill the log. These entries have a limit of their own, with a window of 1 minute.
+
+- A refusal that names a token counts for the token, the reason and the client. Another client, another reason or another token has its own entry. A flood of unknown values does not hide it.
+- A value that no token has counts for the client. An IPv6 client is its `/64` network.
+- The first refusal of a window writes its entry. The server counts each other refusal of the window.
+- The next entry gives the count at the end of its `reason`: `N further refusals since the last entry`.
+- When the client stops, the next refused token of any client after the window writes an entry with the count: `N further refusals in the last window were not recorded one by one; client 192.0.2.9`. This entry has no `requestID`.
+- For unknown values, the server tracks 512 single clients. A new client after that joins an entry for its network (an IPv4 `/24` or an IPv6 `/48`), and the `reason` names the network. After 512 networks, one entry with the subject `token:unknown` gives the count of all the others.
+
+When the server stops with a signal, it writes the counts that it still holds, within 5 seconds. A server that ends in another way loses these counts. Each server process has its own counts.
 
 To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.
 
