@@ -940,7 +940,9 @@ func (s *Service) refuseLocalRunDuringApply(ctx context.Context, sv StateVersion
 		}
 		return &WholeUnitHeldError{Claim: c.ID, Job: c.JobID, Case: c.StrictCase}
 	}
-	return nil
+	// Defense in depth: the loop refuses each claim of a job. This check stays so
+	// that a strict claim with no job is refused too.
+	return s.refuseAmongClaims(ctx, claims, sv.Workspace, "")
 }
 
 func (s *Service) mergeWorkspace(ctx context.Context, wsID ID) (Workspace, namespace.Fence, error) {
@@ -1329,8 +1331,11 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
-		if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job); heldErr != nil {
-			return StateVersion{}, heldErr
+		// refuseLocalRunDuringApply made this check for an upload with no job.
+		if sv.Origin.Job != "" {
+			if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job); heldErr != nil {
+				return StateVersion{}, heldErr
+			}
 		}
 		// Reuse the version read under this stripe lock. Recheck expiry after
 		// the claim lookup. The store still checks pending status at finalize.

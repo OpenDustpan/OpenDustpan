@@ -1951,10 +1951,6 @@ func (s *Service) restoreChecked(
 		return retried, retryErr
 	}
 
-	if heldErr := s.refuseDuringStrictClaim(ctx, id, ""); heldErr != nil {
-		return StateVersion{}, fmt.Errorf("restore %s: %w", id, heldErr)
-	}
-
 	w, release, err := s.takeRestoreLock(ctx, w, holder)
 	if err != nil {
 		return StateVersion{}, err
@@ -2216,8 +2212,13 @@ func (s *Service) predecessorIn(
 }
 
 // takeRestoreLock holds w for holder: it takes the lock when w is free and
-// reports whether the caller must release it afterwards.
+// reports whether the caller must release it afterwards. It takes no lock while a
+// strict claim is live.
 func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder string) (Workspace, bool, error) {
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, ""); heldErr != nil {
+		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, heldErr)
+	}
+
 	switch {
 	case !w.Lock.Locked():
 		locked, err := s.Lock(ctx, w.ID, holder, "restore")

@@ -62,7 +62,12 @@ func strictFixture(t *testing.T, base string) (fixture, workspace.StateVersion) 
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := tryRegister(t, f, planAnswer("pln-1", true, nil), "job-a", stored.ID); err != nil {
+	if err := tryRegister(
+		t,
+		f,
+		plannedJob{plans: planAnswer("pln-1", true, nil), job: "job-a"},
+		stored.ID,
+	); err != nil {
 		t.Fatalf("register the strict claim: %v", err)
 	}
 
@@ -322,7 +327,7 @@ func TestStrictUploadRefusesAnotherCurrent(t *testing.T) {
 		}, workspace.ErrBaseSuperseded},
 		"ended claim": {func(t *testing.T, f fixture, _ workspace.StateVersion) {
 			t.Helper()
-			endClaimOfJob(t.Context(), t, f, "job-a")
+			endClaimOfJobA(t.Context(), t, f)
 		}, workspace.ErrClaimEnded},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -384,7 +389,7 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 
 			// A refused strict claim holds nothing after the live one ended.
 			refuseStrictClaim(t, f, "job-b", base.ID)
-			endClaimOfJob(t.Context(), t, f, "job-a")
+			endClaimOfJobA(t.Context(), t, f)
 
 			if err := write(t.Context(), f, base.ID); err != nil {
 				t.Fatalf("write after the end of the claim: %v", err)
@@ -402,11 +407,10 @@ func refuseStrictClaim(t *testing.T, f fixture, job string, base workspace.State
 		t.Fatalf("unlock: %v", err)
 	}
 
-	err := tryRegister(t, f, planAnswer("pln-2", true, nil), job, base)
-	if overlap, ok := errors.AsType[*workspace.OverlapError](
-		err,
-	); !ok ||
-		overlap.Refused.StrictCase == workspace.StrictNone {
+	err := tryRegister(t, f, plannedJob{plans: planAnswer("pln-2", true, nil), job: job}, base)
+
+	overlap, ok := errors.AsType[*workspace.OverlapError](err)
+	if !ok || overlap.Refused.StrictCase == workspace.StrictNone {
 		t.Fatalf("register of %s = %v, want a stored refusal of a strict claim", job, err)
 	}
 

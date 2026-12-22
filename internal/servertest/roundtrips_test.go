@@ -1173,6 +1173,10 @@ type requestFlow struct {
 // checkpoints and the journal batches) pay nothing for this check: the store
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
+//
+// The transaction that makes an uploaded state version current reads the live
+// strict claim of the workspace, to refuse the write of another caller. So "lock,
+// upload and unlock" holds 1 round trip for that read.
 func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
@@ -1242,7 +1246,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {

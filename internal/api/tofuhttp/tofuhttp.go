@@ -423,8 +423,8 @@ func classifyNamespace(err error) (int, string, bool) {
 	}
 }
 
-// classifyAccess maps the errors of the sign-in, the names and the lock to a
-// status. ok is false for any other error.
+// classifyAccess maps the errors of the sign-in, the names, the lock and
+// the claims to a status. ok is false for any other error.
 func classifyAccess(err error) (int, string, bool) {
 	switch {
 	case errors.Is(err, identity.ErrRateLimited):
@@ -445,13 +445,22 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusBadRequest, "invalid request", true
 	case errors.Is(err, workspace.ErrLocked), errors.Is(err, workspace.ErrLockedByOther):
 		return http.StatusLocked, "workspace is locked", true
+	case errors.Is(err, workspace.ErrAlreadyExists):
+		return http.StatusConflict, "workspace already exists", true
+	default:
+		return classifyClaim(err)
+	}
+}
+
+// classifyClaim maps the errors of a write that a live claim of a runner job
+// refuses to a status. ok is false for any other error.
+func classifyClaim(err error) (int, string, bool) {
+	switch {
 	case errors.Is(err, workspace.ErrWholeUnitLocked):
 		return http.StatusLocked, wholeUnitLockedText(err), true
 	case errors.Is(err, workspace.ErrBaseSuperseded):
 		return http.StatusConflict, "another state version became current after the base of the claim: " +
 			"plan again in a new job", true
-	case errors.Is(err, workspace.ErrAlreadyExists):
-		return http.StatusConflict, "workspace already exists", true
 	default:
 		return 0, "", false
 	}
