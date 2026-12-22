@@ -213,14 +213,30 @@ var supportedRange = regexp.MustCompile(
 // other than ErrorVersionUnsupported, and for a value of Supported that does
 // not have the exact form of a range or has more than 32 bytes: a server or a
 // proxy can send any text in the field. The limit stays with the pattern,
-// because the pattern accepts a number of any length.
+// because the pattern accepts a number of any length. It also returns "" for
+// a range that no server writes: one with two major releases, or one whose
+// first release is after its last.
 func (e *Error) SupportedRange() string {
-	if e.Code != ErrorVersionUnsupported || len(e.Supported) > maxSupported ||
-		!supportedRange.MatchString(e.Supported) {
+	if e.Code != ErrorVersionUnsupported || len(e.Supported) > maxSupported {
+		return ""
+	}
+
+	m := supportedRange.FindStringSubmatch(e.Supported)
+	if m == nil || m[1] != m[3] || numberAfter(m[2], m[4]) {
 		return ""
 	}
 
 	return e.Supported
+}
+
+// numberAfter reports whether the number a is larger than b. Both are decimal
+// digits with no leading zero, of any length.
+func numberAfter(a, b string) bool {
+	if len(a) != len(b) {
+		return len(a) > len(b)
+	}
+
+	return a > b
 }
 
 // The codes of Error, and the HTTP status of each.

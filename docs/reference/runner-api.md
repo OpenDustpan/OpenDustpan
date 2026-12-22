@@ -96,7 +96,10 @@ sender. Every answer has it with the release of the server. A runner may be up
 to two minor releases older than the server. A newer release gets 426 with the
 code `version-ahead`, and an older one gets 426 with `version-unsupported`.
 The answer `version-unsupported` has the range of releases that the server
-accepts in the field `supported`, for example `1.6.x to 1.8.x`.
+accepts in the field `supported`, for example `1.6.x to 1.8.x`. The runner
+shows a valid range in its error, `the server answered 426 version-unsupported,
+and accepts the releases 1.6.x to 1.8.x`, before the message of the server, and
+in the attribute `error.supported` of its log record.
 
 The rules of a request body apply to each JSON body of `/runner/v1`. The body
 is one JSON object and nothing after it, apart from whitespace. Each member
