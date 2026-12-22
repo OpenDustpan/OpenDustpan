@@ -40,7 +40,7 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:name-lock-prune` | Deletes old counts of failed sign-ins by name. | `housekeeping-name-lock-prune` | none | Each hour. |
 | `housekeeping:profile-purge` | Purges the deleted profiles whose recovery window ended. | none | `housekeeping-profile-purge` | Each hour. |
 | `housekeeping:saved-view-cleanup` | Deletes the saved views of a deleted owner. | none | `housekeeping-saved-view-cleanup` | Not scheduled in this version. |
-| `housekeeping:source-sweep` | Deletes the code of runner jobs that no job used for 7 days. | `housekeeping-source-sweep` | none | Each 6 hours. |
+| `housekeeping:source-sweep` | Deletes the code of runner jobs that no job used for 7 days. | `housekeeping-source-sweep` | none | Each hour. |
 | `housekeeping:temp-admin-expiry` | Ends the temporary administrators whose period ended. | `housekeeping-temp-admin-expiry` | none | Each hour, and at the first use of an ended record. |
 | `housekeeping:token-sweep` | Disables inactive access tokens and accounts under the token policy. | `housekeeping-token-sweep` | none | Each hour. |
 

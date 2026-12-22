@@ -7,8 +7,8 @@ import (
 	"opendustpan.org/opendustpan/internal/sourcesvc"
 )
 
-// TestSourceSweepSchedule proves that a server that keeps code runs the sweep each 6
-// hours, and that a server that keeps none has no schedule for it.
+// TestSourceSweepSchedule proves that a server that keeps code runs the sweep each
+// hour, and that a server that keeps none has no schedule for it.
 func TestSourceSweepSchedule(t *testing.T) {
 	t.Parallel()
 
@@ -25,7 +25,7 @@ func TestSourceSweepSchedule(t *testing.T) {
 	schedules, kinds := 0, 0
 
 	for _, spec := range srv.jobSchedules() {
-		if spec.Name == sourcesvc.SweepName && spec.Kind == sourcesvc.KindSweep && spec.Interval == 6*time.Hour {
+		if spec.Name == sourcesvc.SweepName && spec.Kind == sourcesvc.KindSweep && spec.Interval == time.Hour {
 			schedules++
 		}
 	}

@@ -11,6 +11,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 // errNoSourceSweep reports a store that lacks a port of the sweep.
@@ -22,6 +24,7 @@ type sourceSweepPorts struct {
 	guard     blobguard.Leases
 	clock     blob.DatabaseClock
 	entries   sourcesvc.SweepAudit
+	modes     maintenance.Store
 }
 
 // sourceSweepPortsOf returns the ports, or errNoSourceSweep for a store that lacks one.
@@ -31,8 +34,10 @@ func sourceSweepPortsOf(cfg *settings) (sourceSweepPorts, error) {
 	clock, hasClock := cfg.namespaceStore.(blob.DatabaseClock)
 	entries, hasAudit := cfg.namespaceStore.(sourcesvc.SweepAudit)
 
-	ports := sourceSweepPorts{snapshots: snapshots, guard: guard, clock: clock, entries: entries}
-	if !hasSweep || !hasGuard || !hasClock || !hasAudit {
+	modes, hasModes := cfg.namespaceStore.(maintenance.Store)
+
+	ports := sourceSweepPorts{snapshots: snapshots, guard: guard, clock: clock, entries: entries, modes: modes}
+	if !hasSweep || !hasGuard || !hasClock || !hasAudit || !hasModes {
 		return ports, fmt.Errorf("%w: a port of the store is missing", errNoSourceSweep)
 	}
 
@@ -63,9 +68,9 @@ func (out *assembleWorkersOut) setSourceSweeper(cfg *settings, svc services) err
 	}
 
 	out.sourceSweeper, err = sourcesvc.NewSweeper(sourcesvc.SweepConfig{
-		Store: ports.snapshots, Blobs: blobs, Namespaces: svc.namespaces, Guard: ports.guard,
+		Store: ports.snapshots, Blobs: blobs, Namespaces: svc.namespaces, Modes: ports.modes, Guard: ports.guard,
 		OnDeleteWait: blobDeleteWait(cfg.observed), Clock: ports.clock, Audit: ports.entries, Principal: who,
-		Authorizer: cfg.authorizer, Logger: cfg.logger, Now: cfg.now,
+		Authorizer: cfg.authorizer, Logger: cfg.logger, Now: cfg.now, Limit: 0,
 	})
 	if err != nil {
 		return fmt.Errorf("source sweep: %w", err)
@@ -95,6 +100,11 @@ func (s *Server) sourceSweepKind() []durable.KindSpec {
 
 	run := func(ctx context.Context, _ durable.StepContext) ([]byte, error) {
 		res, err := s.sourceSweeper.Sweep(ctx)
+		if errors.Is(err, identity.ErrDenied) {
+			// The next tick asks again. A retry would only write one more denied entry.
+			return nil, durable.Permanent(err)
+		}
+
 		if err != nil {
 			return nil, fmt.Errorf("source sweep: %w", err)
 		}

@@ -47,3 +47,24 @@ func TestRemoveOtherSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// TestSweptIDs proves that the result lists at most MaxSweptIDs IDs.
+func TestSweptIDs(t *testing.T) {
+	t.Parallel()
+
+	var res SweepResult
+
+	for range MaxSweptIDs {
+		res.add("src-a")
+	}
+
+	if res.Truncated {
+		t.Error("a full list is truncated")
+	}
+
+	res.add("src-b")
+
+	if !res.Truncated || len(res.SnapshotIDs) != MaxSweptIDs {
+		t.Errorf("the list has %d IDs, truncated %v", len(res.SnapshotIDs), res.Truncated)
+	}
+}
