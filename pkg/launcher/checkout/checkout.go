@@ -187,6 +187,9 @@ func packError(err error) error {
 	}
 }
 
+// errRead marks an error of the pack or the spool, and not of the checkout.
+var errRead = errors.New("read the pack or the spool")
+
 // stopReader is a file that gives no more bytes after the end of the context. The
 // reader of an object has no context of its own.
 type stopReader struct {
@@ -197,7 +200,7 @@ type stopReader struct {
 // ReadAt implements io.ReaderAt.
 func (s *stopReader) ReadAt(b []byte, off int64) (int, error) {
 	if err := s.stop(); err != nil {
-		return 0, fmt.Errorf("read the pack or the spool: %w", err)
+		return 0, fmt.Errorf("%w: %w", errRead, err)
 	}
 
 	n, err := s.r.ReadAt(b, off)
@@ -207,7 +210,7 @@ func (s *stopReader) ReadAt(b []byte, off int64) (int, error) {
 	}
 
 	if err != nil {
-		return n, fmt.Errorf("read the pack or the spool: %w", err)
+		return n, fmt.Errorf("%w: %w", errRead, err)
 	}
 
 	return n, nil
@@ -223,12 +226,12 @@ type stopSpool struct {
 // maxQuoted is the largest part of a path in an error, in bytes.
 const maxQuoted = 200
 
-// quote returns a name of the commit for the text of an error, with no character
-// that a person cannot see.
+// quote returns a name of the commit for the text of an error, in ASCII and with no
+// control character. A long name keeps its start and its end.
 func quote(name string) string {
 	if len(name) > maxQuoted {
-		return strconv.Quote(name[:maxQuoted]) + "..."
+		return strconv.QuoteToASCII(name[:maxQuoted/2]) + "..." + strconv.QuoteToASCII(name[len(name)-maxQuoted/2:])
 	}
 
-	return strconv.Quote(name)
+	return strconv.QuoteToASCII(name)
 }

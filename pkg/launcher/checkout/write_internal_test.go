@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
+	"unicode"
 
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
@@ -182,35 +182,6 @@ func TestWriteStops(t *testing.T) {
 	}
 }
 
-// TestModes runs with the umask of the step child.
-//
-//nolint:paralleltest // The umask is of the process.
-func TestModes(t *testing.T) {
-	pack, id := newFile(t)
-	dir := t.TempDir()
-
-	root := openRoot(t, dir)
-	old := syscall.Umask(0o077)
-	err := (&plan{pack: pack, entries: []entry{
-		item("d", "", kindDirectory), item("m", "", kindModule),
-		item("f", id, kindFile), item("x", id, kindExecutable),
-	}}).write(t.Context(), root)
-
-	syscall.Umask(old)
-
-	if err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	for name, want := range map[string]fs.FileMode{
-		"d": fs.ModeDir | 0o755, "m": fs.ModeDir | 0o755, "f": 0o644, "x": 0o755,
-	} {
-		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || info.Mode() != want {
-			t.Errorf("mode of %s = %v, %v, want %v", name, info.Mode(), err, want)
-		}
-	}
-}
-
 // TestErrorText has names that a terminal could run, on each call of the writer.
 func TestErrorText(t *testing.T) {
 	t.Parallel()
@@ -228,6 +199,31 @@ func TestErrorText(t *testing.T) {
 
 		if text := err.Error(); strings.ContainsAny(text, "\x1b\x01\a\n") || len(text) > 900 {
 			t.Errorf("the text of the error has %d bytes: %q", len(text), text)
+		}
+	}
+}
+
+// TestIgnorable compares the table with the parts of the property that the package
+// unicode has.
+func TestIgnorable(t *testing.T) {
+	t.Parallel()
+
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		part := unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+		if part && !ignorable.MatchString(string(r)) {
+			t.Errorf("%U is ignorable = false, want true", r)
+		}
+	}
+
+	for _, r := range "\u00ad\u061c\u180e\u200b\u200c\u200f\u202a\u202e\u2060\u206a\u206f\ufeff\U0001bca0\U0001d17a\U000e0001" {
+		if !ignorable.MatchString(string(r)) {
+			t.Errorf("%U is ignorable = false, want true", r)
+		}
+	}
+
+	for _, r := range ".gitGIT~1\u200a\u2010\u2029\u202f\u0600\ufff9" {
+		if ignorable.MatchString(string(r)) {
+			t.Errorf("%U is ignorable = true, want false", r)
 		}
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
-	"unicode"
 
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
@@ -284,13 +284,7 @@ func (p *planner) checkName(e *entry) error {
 // "git~1" and takes a backslash as a slash. The rule is the same on each platform,
 // so one commit gives one answer.
 func isGitDirectory(name string) bool {
-	name = strings.Map(func(r rune) rune {
-		if isIgnorable(r) {
-			return -1
-		}
-
-		return r
-	}, name)
+	name = ignorable.ReplaceAllString(name, "")
 
 	for part := range strings.SplitSeq(name, `\`) {
 		part, _, _ = strings.Cut(part, ":")
@@ -304,13 +298,13 @@ func isGitDirectory(name string) bool {
 	return false
 }
 
-// isIgnorable reports whether a file system can ignore r in a name. HFS+ ignores
-// some characters of the category Cf, and a directory of Linux that does not tell
-// case apart can ignore each character that Unicode calls default ignorable.
-func isIgnorable(r rune) bool {
-	//nolint:forbidigo // The launcher cannot import internal/ident, and this rule is not about hidden text.
-	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
-}
+// ignorable is the property Default_Ignorable_Code_Point of Unicode. HFS+ ignores
+// some of these characters in a name, and a directory of Linux that does not tell
+// case apart can ignore each of them. The package unicode has only a part of the
+// property.
+var ignorable = regexp.MustCompile(`[\x{ad}\x{34f}\x{61c}\x{115f}-\x{1160}\x{17b4}-\x{17b5}\x{180b}-\x{180f}` +
+	`\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}-\x{206f}\x{3164}\x{fe00}-\x{fe0f}\x{feff}\x{ffa0}` +
+	`\x{fff0}-\x{fff8}\x{1bca0}-\x{1bca3}\x{1d173}-\x{1d17a}\x{e0000}-\x{e0fff}]`)
 
 // checkObject checks the object of an entry and counts its bytes.
 func (p *planner) checkObject(e *entry) error {
