@@ -4,7 +4,7 @@ Status: accepted · 2026-12-22. Records a decision of the project owner of 22 De
 
 Changes:
 
-- Extends ADR 428 decision 1: a job token may also make the read of the user that the Pulumi CLI sends at its start.
+- Extends ADR 428 decision 1: a job token may also make the two reads that the Pulumi CLI sends at its start.
 
 ## Context
 
@@ -40,7 +40,7 @@ approved a change, so that code must not read this from the answer.
 3. **A person sees it (PM, 2026-12-22).** The list of what a job token can do
    names this read, as ADR 428 decision 3 says. The answer to "why was this
    allowed" names the grant and the item of the token limit.
-4. **The read of the default organization (waits for the owner).** A job token
+4. **The read of the default organization (owner, 2026-12-22).** A job token
    of a live job may also call `GET /api/user/organizations/default`, with the
    method `GET` only. The answer is the organization of the job. It is never the
    organization that the server gives to the person who started the job.
@@ -48,6 +48,4 @@ approved a change, so that code must not read this from the answer.
 ## Consequences
 
 - ADR 428 gets a "Changed by" item for this ADR.
-- With decision 4, the Pulumi CLI runs in a job with the job token as its only
-  credential. Without it, the configuration file of the CLI must name the
-  default organization.
+- The Pulumi CLI runs in a job with the job token as its only credential.

@@ -804,6 +804,21 @@ func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.
 	return g.CheckAddress(ctx, r, p)
 }
 
+// callerContext returns ctx with the console session of caller, if there is one,
+// and with the channel of r. The services write the audit entries of work
+// that a request does not ask for, such as a refused blob key, and the entry
+// names that channel.
+func callerContext(ctx context.Context, r *http.Request, caller *sessionauth.Caller) context.Context {
+	if caller != nil {
+		ctx = sessionauth.WithSession(ctx)
+		ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+			At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
+		})
+	}
+
+	return audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
+}
+
 // enforceAuthorized serves a route that needs a signed-in principal and the
 // Authorizer to allow every declared action on the resolved object.
 func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
@@ -817,17 +832,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
-		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-			})
-		}
-
-		// The services write the audit entries of work that a request does not
-		// ask for, such as a refused blob key. The entry names the channel of
-		// the request.
-		ctx = audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
+		ctx = callerContext(ctx, r, caller)
 		r = r.WithContext(ctx)
 
 		if route.Scope == ScopeStartupRead && p.ClaimsJob() {

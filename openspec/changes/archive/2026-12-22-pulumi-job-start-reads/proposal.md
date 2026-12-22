@@ -1,4 +1,4 @@
-# A job token makes the start-up read of the Pulumi CLI
+# A job token makes the start-up reads of the Pulumi CLI
 
 ## Why
 
@@ -24,13 +24,12 @@ The answer to a person does not change.
 ## ADR check
 
 - **ADR 445** decision 1 (owner): "the answer has only the name and the
-  organization of the job." Decisions 2 and 3 (PM) give the limits. This change
-  builds them.
+  organization of the job." Decision 4 (owner) adds the default
+  organization. Decisions 2 and 3 (PM) give the limits. This change builds them.
 - **ADR 428** decision 2 (PM): "The token adds no action." This change keeps it.
 - **ADR 250** (owner): each layer stops the attack alone. The design lists the
   layers.
 
 ## Open questions
 
-1. ADR 445 decision 4: may a job token read the default organization? Decides: the
-   owner. The code of this answer is in a commit of its own.
+none

@@ -9,7 +9,7 @@ Changes:
 
 Changed by:
 
-- ADR 445 extends decision 1: a job token may also make the read of the user that the Pulumi CLI sends at its start.
+- ADR 445 extends decision 1: a job token may also make the two reads that the Pulumi CLI sends at its start.
 
 ## Context
 

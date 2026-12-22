@@ -84,6 +84,21 @@ type startupCase struct {
 	want   error
 }
 
+// checkJobOrganization fails t unless rule names the organization acme for an
+// allowed case, and no organization with a refusal.
+func checkJobOrganization(t *testing.T, rule identity.JobTokenRule, tc startupCase) {
+	t.Helper()
+
+	ns, id, err := rule.JobOrganization(t.Context(), tc.p)
+	if !errors.Is(err, tc.want) || id != tc.wantID {
+		t.Fatalf("JobOrganization = %q, %v; want %q, %v", id, err, tc.wantID, tc.want)
+	}
+
+	if (err == nil && ns != "acme") || (err != nil && ns != "") {
+		t.Fatalf("JobOrganization names %q with the error %v; want acme only without an error", ns, err)
+	}
+}
+
 // TestJobTokenStartupRead sends the start-up read directly to the rule. Only a
 // token of a live job reads its own organization, and only when the starter can.
 func TestJobTokenStartupRead(t *testing.T) {
@@ -161,21 +176,8 @@ func TestJobTokenStartupRead(t *testing.T) {
 
 			// JobOrganization takes no name, so it decides each case but the ones
 			// that name another organization in the same way.
-			if tc.ns != "acme" {
-				return
-			}
-
-			ns, id, err := rule.JobOrganization(t.Context(), tc.p)
-			if !errors.Is(err, tc.want) || id != tc.wantID || (ns == "acme") != (tc.want == nil) ||
-				(err != nil && ns != "") {
-				t.Fatalf(
-					"JobOrganization = %q, %q, %v; want acme only without an error, %q, %v",
-					ns,
-					id,
-					err,
-					tc.wantID,
-					tc.want,
-				)
+			if tc.ns == "acme" {
+				checkJobOrganization(t, rule, tc)
 			}
 		})
 	}
