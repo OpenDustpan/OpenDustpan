@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -207,7 +208,7 @@ func TestFollowsBindingAtWrite(t *testing.T) {
 func TestScheduleBindingAtWrite(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "replace", "reach", "saver"} {
+		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "replace", "reach", "saver", "pool deleted"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				checkLateBinding(t, b, mode, trigger.KindSchedule)
@@ -334,8 +335,12 @@ func (p *followsPlan) checkReplaceDenied(
 	}
 	var info trigger.RequestInfo
 	var zero trigger.Trigger
+	want := trigger.ErrRunAs
+	if mode == "pool deleted" {
+		want = runner.ErrPoolRequired
+	}
 	got, err := m.Replace(ctx, caller, info, p.row.ID, in)
-	if !errors.Is(err, trigger.ErrRunAs) || got != zero || *called != (mode != "clear") {
+	if !errors.Is(err, want) || got != zero || *called != (mode != "clear") {
 		t.Fatal("wrong binding refusal or write stage")
 	}
 	p.checkUnchanged(t)
@@ -404,6 +409,13 @@ func (p *followsPlan) changeBinding(t *testing.T, mode string, row *trigger.Trig
 		}
 	case "disabled":
 		p.disableActor(t)
+	case "pool deleted":
+		// The preflight read its own snapshot of the pools, so only the check
+		// of the write transaction can refuse this save.
+		f, e := storetest.GrantWrite(t, p.records, identity.NamespaceObject(row.Unit.Namespace), followsNow(), "runner-pool:test")
+		if err := poolsOf(t, p.records).DeletePool(t.Context(), p.pool, f, []audit.Entry{e}); err != nil {
+			t.Fatal(err)
+		}
 	case "different row":
 		row.ID = "trg-canary"
 	default:
@@ -539,5 +551,19 @@ func (p *followsPlan) saveScheduleHTTP(
 	stored, err := p.Store.Get(t.Context(), p.row.Unit.Namespace, p.row.ID)
 	if err != nil || stored != p.row {
 		t.Fatal("wrong stored schedule or saver")
+	}
+}
+
+// poolsOf returns the runner pools of the store st. Each store has its own type.
+func poolsOf(t *testing.T, st followsStore) runner.PoolStore {
+	t.Helper()
+	switch s := st.(type) {
+	case *sqlite.Store:
+		return s.Runners()
+	case *postgres.Store:
+		return s.Runners()
+	default:
+		t.Fatalf("no runner pools for %T", st)
+		return nil
 	}
 }
