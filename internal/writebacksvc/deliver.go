@@ -284,6 +284,12 @@ func (r *run) landed(ctx context.Context, err error) (forge.Commit, error) {
 		return forge.Commit{}, err
 	}
 
+	// An error that ends the job keeps err too: err can be a refusal, and the audit
+	// log needs it. After a different error the next claim makes the checks again.
+	if _, final := reasonOf(findErr); findErr != nil && final {
+		return c, errors.Join(findErr, err)
+	}
+
 	return c, findErr
 }
 

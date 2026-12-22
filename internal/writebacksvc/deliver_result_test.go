@@ -150,6 +150,28 @@ func TestDeliverTakeoverDuringAPush(t *testing.T) {
 		}
 	}
 
+	// The Git host stops before the second search, so the job ends. The audit log
+	// has the refusal of the checks.
+	down := takeover(time.Second)
+	down.noPool = true
+	down.after["RequireJobPool"] = func() {
+		down.fail["FindCommit"] = slices.Repeat([]error{forge.ErrUnavailable}, 5)
+	}
+	down.mustFail(unknownPush)
+
+	if len(down.entries) != 1 || !strings.Contains(down.entries[0].Reason, "runner.pool-required") {
+		t.Errorf("entries = %+v, want the refusal", down.entries)
+	}
+
+	// After an error of a store, the next claim makes the checks again.
+	broken := takeover(time.Second)
+	broken.noPool = true
+	broken.after["RequireJobPool"] = func() { broken.fail["FindCommit"] = []error{errStore} }
+
+	if err := broken.runOnce(); !errors.Is(err, errStore) || broken.released != 1 || broken.outcome != nil {
+		t.Errorf("RunOnce = %v, released = %d, outcome = %+v", err, broken.released, broken.outcome)
+	}
+
 	// The push does not land before the checks fail. It can land later.
 	w := takeover(time.Second)
 	w.fail["Head"] = []error{forge.ErrRefused}
