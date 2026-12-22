@@ -82,11 +82,19 @@ func (a tokenRefusalAudit) AuthenticateToken(ctx context.Context, raw string) (i
 		lane = unknownLane
 	}
 
-	a.queue.add(lane, func(ctx context.Context) {
+	a.queue.add(lane, func() {
+		ctx, end := a.queue.hold(ctx)
+		defer end()
+
 		if !a.guarded(ctx, func() { a.write(ctx, addr, refusal, entry) }) {
 			a.queue.countLost(lane)
 		}
-	}, a.writeLost)
+	}, func(lane refusalLane, count int) bool {
+		ctx, end := a.queue.hold(ctx)
+		defer end()
+
+		return a.writeLost(ctx, lane, count)
+	})
 
 	return p, err
 }
@@ -107,20 +115,24 @@ func (a tokenRefusalAudit) writeLost(ctx context.Context, lane refusalLane, coun
 // counts of the refusal go back to the limiter. The jobs of the queue use it
 // again and do not rely on append: a panic in the limiter, or in the code that
 // builds an entry, must not end the server either.
-func (a tokenRefusalAudit) guarded(ctx context.Context, work func()) (ok bool) {
-	defer func() {
-		if v := recover(); v != nil {
-			ok = false
+func (a tokenRefusalAudit) guarded(ctx context.Context, work func()) bool {
+	ended := false
 
-			a.logger.ErrorContext(ctx, "audit write of a refused access token panicked",
-				slog.String("panic", fmt.Sprintf("%T", v)))
-			a.failed()
-		}
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				a.logger.ErrorContext(ctx, "audit write of a refused access token panicked",
+					slog.String("panic", fmt.Sprintf("%T", v)))
+				a.failed()
+			}
+		}()
+
+		work()
+
+		ended = true
 	}()
 
-	work()
-
-	return true
+	return ended
 }
 
 // failed counts a failed audit write.
@@ -215,7 +227,7 @@ func (a tokenRefusalAudit) flush(ctx context.Context) {
 		a.queue.stop(ctx)
 	}
 
-	a.queue.writeLost(ctx, a.writeLost)
+	a.queue.writeLost(func(lane refusalLane, count int) bool { return a.writeLost(ctx, lane, count) })
 
 	left := a.writePendings(ctx, a.queue.limiter.Drain()) + a.queue.unwritten()
 	if left > 0 {

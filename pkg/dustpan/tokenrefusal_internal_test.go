@@ -87,7 +87,8 @@ func newRefusalRig(next identity.Authenticator, store *recordingServerStore) ref
 	return refusalRig{
 		store: store, failures: failures,
 		decorator: tokenRefusalAudit{
-			next: next, store: store, queue: newRefusalQueue(defaultDenialLimiter()), logger: slog.New(slog.DiscardHandler),
+			next: next, store: store, queue: newRefusalQueue(defaultDenialLimiter()),
+			logger:    slog.New(slog.DiscardHandler),
 			now:       func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) },
 			onFailure: func() { *failures++ },
 		},

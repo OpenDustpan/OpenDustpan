@@ -335,7 +335,13 @@ func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok
 	t.Helper()
 
 	// The server writes the entry after the answer of the refusal.
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+
+	for waitCtx.Err() == nil {
 		entries, _ := env.ServerRecords(ctx, t)
 
 		for i := range entries {
@@ -350,13 +356,18 @@ func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok
 
 			return
 		}
+
+		select {
+		case <-tick.C:
+		case <-waitCtx.Done():
+		}
 	}
 
 	t.Fatalf("no entry of token:authenticate with the reason expired for %s", tok.ID)
 }
 
-// accessTokensPage is the guide that names the command of the ended tokens.
-const accessTokensPage = "docs/guides/access-tokens.md"
+// endedListPage is the guide that names the command of the ended tokens.
+const endedListPage = "docs/guides/access-tokens.md"
 
 // checkEndedListGuide runs the command of the guide that lists the ended own
 // tokens, as written. Only the address of the server and the token are of the
@@ -364,7 +375,7 @@ const accessTokensPage = "docs/guides/access-tokens.md"
 func checkEndedListGuide(ctx context.Context, t *testing.T, env *e2e.Env, principalID, id string) {
 	t.Helper()
 
-	command := guideCommand(t, accessTokensPage, "/api/dustpan/v1/me/tokens?status=ended")
+	command := guideCommand(t, endedListPage, "/api/dustpan/v1/me/tokens?status=ended")
 	cmd := exec.CommandContext(ctx, "bash", "-s")
 	cmd.Stdin = strings.NewReader(strings.ReplaceAll(command, "https://dustpan.example.com", env.URL))
 	cmd.Env = append(os.Environ(),
@@ -372,12 +383,12 @@ func checkEndedListGuide(ctx context.Context, t *testing.T, env *e2e.Env, princi
 
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("the command of %s failed: %v", accessTokensPage, err)
+		t.Fatalf("the command of %s failed: %v", endedListPage, err)
 	}
 
 	var list ownTokenList
 	if err := json.Unmarshal(out, &list); err != nil || len(list.Tokens) != 1 || list.Tokens[0].ID != id {
-		t.Fatalf("the command of %s answers %s (%v), want the one token %s", accessTokensPage, out, err, id)
+		t.Fatalf("the command of %s answers %s (%v), want the one token %s", endedListPage, out, err, id)
 	}
 }
 

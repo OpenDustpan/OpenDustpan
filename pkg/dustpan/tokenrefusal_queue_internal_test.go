@@ -408,8 +408,8 @@ func TestQueueRunsAJobThatArrivesAtItsEnd(t *testing.T) {
 
 	ran := false
 
-	q.add(namedLane, func(context.Context) {}, func(context.Context, refusalLane, int) bool {
-		q.add(unknownLane, func(context.Context) { ran = true }, nil)
+	q.add(namedLane, func() {}, func(refusalLane, int) bool {
+		q.add(unknownLane, func() { ran = true }, nil)
 
 		return true
 	})
@@ -433,19 +433,22 @@ func TestStoppedQueueStartsNoJob(t *testing.T) {
 
 	var ran, wrote atomic.Int64
 
-	writeLost := func(context.Context, refusalLane, int) bool {
+	writeLost := func(refusalLane, int) bool {
 		wrote.Add(1)
 
 		return false
 	}
 
-	q.add(namedLane, func(ctx context.Context) {
+	q.add(namedLane, func() {
+		ctx, end := q.hold(t.Context())
+		defer end()
+
 		close(started)
 		<-ctx.Done()
 	}, writeLost)
 	<-started
 
-	job := func(context.Context) { ran.Add(1) }
+	job := func() { ran.Add(1) }
 	q.add(namedLane, job, writeLost)
 	q.stop(t.Context())
 	q.countLost(namedLane)
@@ -462,5 +465,37 @@ func TestStoppedQueueStartsNoJob(t *testing.T) {
 
 	if n := q.unwritten(); n != 3 {
 		t.Errorf("%d unwritten refusals, want 3", n)
+	}
+}
+
+// TestJobThatStartsDuringTheStopHasAnEndedContext takes the context of a job after
+// the stop: the job left its lane before the stop, and asks for its context after
+// it. The context must have ended, or the job writes to a store that is closed.
+func TestJobThatStartsDuringTheStopHasAnEndedContext(t *testing.T) {
+	t.Parallel()
+
+	q := newRefusalQueue(defaultDenialLimiter())
+	q.stop(t.Context())
+
+	ctx, end := q.hold(t.Context())
+	defer end()
+
+	if ctx.Err() == nil {
+		t.Error("a job got a live context after the stop")
+	}
+}
+
+// TestJobOutlivesItsRequest ends the request before its job takes a context.
+func TestJobOutlivesItsRequest(t *testing.T) {
+	t.Parallel()
+
+	request, done := context.WithCancel(t.Context())
+	done()
+
+	ctx, end := newRefusalQueue(defaultDenialLimiter()).hold(request)
+	defer end()
+
+	if err := ctx.Err(); err != nil {
+		t.Errorf("the context of the job ended with the request: %v", err)
 	}
 }
