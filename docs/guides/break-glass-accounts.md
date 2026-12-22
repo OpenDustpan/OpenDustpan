@@ -215,8 +215,8 @@ are not refused. To find the cause, read the setting with
 
 ## No access token
 
-A break-glass account acts only through its console session. An access token
-lives longer than the session and has no typed reason, so the account gets none:
+A break-glass account has no access token. A token lives longer than the console
+session and has no typed reason, so the account gets none:
 
 - `POST /api/dustpan/v1/me/tokens` and
   `POST /api/dustpan/v1/me/tokens/{id}/rotate` answer 403 with the error code
@@ -224,7 +224,8 @@ lives longer than the session and has no typed reason, so the account gets none:
 - The server refuses each request with a token that the account already has. The
   answer is 401, and the
   [entry of the refused token](audit-log.md#refused-access-token-entries) has the
-  reason `break-glass account`.
+  reason `break-glass account`. An update of the Pulumi CLI that such a token
+  started before stops at its next request.
 
 The account can still list its tokens and revoke them. The list can show such a
 token as active, because only its expiry or a revoke ends it.

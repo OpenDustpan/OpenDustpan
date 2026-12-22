@@ -315,6 +315,14 @@ func (s *Service) CheckActive(ctx context.Context, id string) error {
 		return refuse(ReasonPrincipalDisabled, t.ID, nil)
 	}
 
+	// Defense in depth: the check at the use of the token refuses these owners
+	// too. This check stays so that an update that a token started before this
+	// rule, or before a restore, does not keep its lease.
+	reserved := reservedOwner{id: owner.ID, subject: owner.Subject, breakGlass: owner.BreakGlass}
+	if err := refuseReservedTokenOwner(reserved, t.ID); err != nil {
+		return err
+	}
+
 	// Defense in depth: the check at the use of the token runs when an update
 	// starts, and a change of a grant runs RevokeLostMakers. This check stays
 	// so that a path that ends with no such run, during an update that the
@@ -734,7 +742,8 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, refuse(ReasonPrincipalDisabled, m.Token.ID, nil)
 	}
 
-	if err := refuseReservedTokenOwner(m); err != nil {
+	reserved := reservedOwner{id: m.Owner.ID, subject: m.Owner.Subject, breakGlass: m.Owner.BreakGlass}
+	if err := refuseReservedTokenOwner(reserved, m.Token.ID); err != nil {
 		return identity.Principal{}, err
 	}
 
@@ -1146,6 +1155,12 @@ func (s *Service) checkRotateOwner(ctx context.Context, t Token) error {
 	return refuseReservedOwner(p)
 }
 
+// reservedOwner is what refuseReservedTokenOwner reads of the owner of a token.
+type reservedOwner struct {
+	id, subject string
+	breakGlass  bool
+}
+
 // refuseReservedTokenOwner refuses the use of a token of the namespace
 // service principal, of a housekeeping principal or of a break-glass account.
 //
@@ -1153,21 +1168,21 @@ func (s *Service) checkRotateOwner(ctx context.Context, t Token) error {
 // authenticator chain of the server refuses them too. This check stays so
 // that a token row of a restore or of another version never acts as the
 // namespace service principal or a housekeeping principal.
-func refuseReservedTokenOwner(m Match) error {
-	if identity.IsNamespaceServiceSubject(m.Owner.Subject) {
-		return refuse(ReasonNamespaceService, m.Token.ID, nil)
+func refuseReservedTokenOwner(o reservedOwner, tokenID string) error {
+	if identity.IsNamespaceServiceSubject(o.subject) {
+		return refuse(ReasonNamespaceService, tokenID, nil)
 	}
 
-	if err := principal.RefuseHousekeepingCredential(m.Owner.ID, m.Owner.Subject, ""); err != nil {
-		return refuse(ReasonHousekeeping, m.Token.ID, err)
+	if err := principal.RefuseHousekeepingCredential(o.id, o.subject, ""); err != nil {
+		return refuse(ReasonHousekeeping, tokenID, err)
 	}
 
 	// Defense in depth: Create and Rotate make no token for a break-glass
-	// account. This check stays so that a token from before the account became
-	// one, or a token row of a restore, never acts outside the time limit and
-	// the audit of the break-glass session; it does not rely on them.
-	if m.Owner.BreakGlass {
-		return refuse(ReasonBreakGlass, m.Token.ID, ErrBreakGlassToken)
+	// account. This check stays so that a token from before this rule, or a token
+	// row of a restore, never acts outside the time limit and the audit of the
+	// break-glass session; it does not rely on them.
+	if o.breakGlass {
+		return refuse(ReasonBreakGlass, tokenID, ErrBreakGlassToken)
 	}
 
 	return nil

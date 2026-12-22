@@ -144,8 +144,9 @@ func TestBreakGlassSessionMakesNoAccessToken(t *testing.T) {
 			t.Errorf("POST %s = %d %s, want 403 with %s", tc.path, rec.Code, rec.Body, errcode.BreakGlassNoToken)
 		}
 
-		if e := g.lastEntry(t); e.Outcome == audit.OutcomeSuccess || e.Subject != "break-glass:ana" {
-			t.Errorf("POST %s: entry = %+v, want one of the refusal", tc.path, e)
+		if e := g.lastEntry(t); e.Outcome != audit.OutcomeFailure || e.Subject != "break-glass:ana" ||
+			e.Reason != errcode.BreakGlassNoToken {
+			t.Errorf("POST %s: entry = %+v, want a failure with the reason %s", tc.path, e, errcode.BreakGlassNoToken)
 		}
 	}
 

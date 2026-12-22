@@ -278,7 +278,7 @@ func (h *Handler) serveTokenChange(action identity.Action, op tokenOp) RouteHand
 		if err != nil && res.object != "" && h.tokens != nil {
 			h.appendServerChangeReason(r, p, serverChange{
 				at: h.tokens.Now(), action: action, object: res.object, outcome: audit.OutcomeFailure,
-			}, reachReason(err))
+			}, refusalReason(err))
 		}
 
 		if err == nil {

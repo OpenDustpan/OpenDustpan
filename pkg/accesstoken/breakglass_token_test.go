@@ -13,7 +13,7 @@ import (
 
 // glassWithToken stores a break-glass account and a personal token of it, as a
 // restore could bring them. It returns the account and the secret.
-func glassWithToken(t *testing.T, f *fixture, id string) (principal.Principal, accesstoken.Secret) {
+func glassWithToken(t *testing.T, f *fixture) (principal.Principal, accesstoken.Secret) {
 	t.Helper()
 
 	at := f.clock.Now()
@@ -31,7 +31,7 @@ func glassWithToken(t *testing.T, f *fixture, id string) (principal.Principal, a
 		t.Fatalf("create the break-glass account: %v", err)
 	}
 
-	return glass, plantTokenWithID(t, f, glass, id, accesstoken.KindPersonal)
+	return glass, plantTokenWithID(t, f, glass, "tok-planted", accesstoken.KindPersonal)
 }
 
 // TestCreateRefusesABreakGlassAccount proves the layer of the token service at
@@ -40,7 +40,7 @@ func TestCreateRefusesABreakGlassAccount(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	glass, _ := glassWithToken(t, &f, "tok-planted")
+	glass, _ := glassWithToken(t, &f)
 
 	_, _, err := f.svc.Create(t.Context(), as(glass), caller(), accesstoken.ScopeOwn,
 		accesstoken.Input{ExpiresAt: time.Time{}, PrincipalID: "", Name: "escape"})
@@ -57,7 +57,7 @@ func TestRotateRefusesATokenOfABreakGlassAccount(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	glass, _ := glassWithToken(t, &f, "tok-planted")
+	glass, _ := glassWithToken(t, &f)
 
 	_, _, err := f.svc.Rotate(t.Context(), as(glass), caller(), accesstoken.RotateInput{
 		OldEndsAt: nil, ExpiresAt: time.Time{}, ID: "tok-planted", Scope: accesstoken.ScopeOwn,
@@ -76,7 +76,7 @@ func TestAuthenticateRefusesATokenOfABreakGlassAccount(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	glass, secret := glassWithToken(t, &f, "tok-planted")
+	glass, secret := glassWithToken(t, &f)
 
 	got, err := f.svc.AuthenticateToken(t.Context(), secret.Reveal())
 	if !errors.Is(err, identity.ErrUnauthenticated) || !errors.Is(err, accesstoken.ErrBreakGlassToken) {
@@ -111,5 +111,24 @@ func checkGlassTokens(t *testing.T, f *fixture, glass principal.Principal, want 
 	})
 	if err != nil || page.Total != want {
 		t.Errorf("tokens = %d, %v; want %d", page.Total, err, want)
+	}
+}
+
+// TestCheckActiveRefusesATokenOfABreakGlassAccount proves the layer at the lease of
+// an update, without help from the use of the token: an update that the token
+// started before stops.
+func TestCheckActiveRefusesATokenOfABreakGlassAccount(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	glassWithToken(t, &f)
+
+	err := f.svc.CheckActive(t.Context(), "tok-planted")
+	if !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("CheckActive = %v, want ErrUnauthenticated", err)
+	}
+
+	if refusal, ok := accesstoken.AsRefusal(err); !ok || refusal.Reason != accesstoken.ReasonBreakGlass {
+		t.Errorf("refusal = %+v, want the reason %q", refusal, accesstoken.ReasonBreakGlass)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -57,7 +58,8 @@ func reachReason(err error) string {
 // built-in principal, the code access.last-site-administrator for a change that would leave the
 // installation with no site administrator, the code
 // principal.no-working-break-glass for a change that would leave too few
-// working break-glass accounts, and the reason of reachReason for any other
+// working break-glass accounts, the code break-glass.no-access-token for an
+// access token of a break-glass account, and the reason of reachReason for any other
 // error.
 func refusalReason(err error) string {
 	if code := disableFailureCode(err); code != "" {
@@ -73,6 +75,10 @@ func refusalReason(err error) string {
 
 	if errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		return errcode.PrincipalNoWorkingBreakGlass
+	}
+
+	if errors.Is(err, accesstoken.ErrBreakGlassToken) {
+		return errcode.BreakGlassNoToken
 	}
 
 	if errors.Is(err, maintenance.ErrInMaintenance) {
