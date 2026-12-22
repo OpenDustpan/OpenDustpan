@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/textbody"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
@@ -154,7 +153,7 @@ func secretCount(n int) string {
 // output. The write of a rule has committed before this call, so an error is in
 // the log only, and each name shows as unknown.
 func (h *Handler) outputStates(
-	r *http.Request, p identity.Principal, rules []outputshare.Rule, producer identity.Object,
+	r *http.Request, c *ruleCall, rules []outputshare.Rule,
 ) outputsharesvc.OutputStates {
 	named := false
 	for i := range rules {
@@ -165,10 +164,10 @@ func (h *Handler) outputStates(
 		return outputsharesvc.OutputStates{}
 	}
 
-	states, err := h.outputSharing.Rules().OutputStates(r.Context(), p, h.outputs, producer)
+	states, err := c.service.OutputStates(r.Context(), c.caller, h.outputs, c.producer)
 	if err != nil {
 		h.logger.WarnContext(r.Context(), "read the outputs that a sharing rule names",
-			slog.String("unit", producer.String()), slog.Any("error", err))
+			slog.String("unit", c.producer.String()), slog.Any("error", err))
 	}
 
 	return states
@@ -176,9 +175,9 @@ func (h *Handler) outputStates(
 
 // writeRule answers one rule, with its version in the ETag header.
 func (h *Handler) writeRule(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, status int, rule *outputshare.Rule,
+	w http.ResponseWriter, r *http.Request, c *ruleCall, status int, rule *outputshare.Rule,
 ) {
-	states := h.outputStates(r, p, []outputshare.Rule{*rule}, rule.Producer)
+	states := h.outputStates(r, c, []outputshare.Rule{*rule})
 
 	w.Header().Set("ETag", `"`+strconv.FormatInt(rule.Version, 10)+`"`)
 	h.writeJSON(r.Context(), w, status, ruleDocument(rule, states))

@@ -22,11 +22,15 @@ const (
 	oneRuleSuffix       = "/{rule_id}"
 )
 
-// serveRuleFunc serves one route for the rules of obj. Each route names its own
-// function, and no function looks at the method of the request. The mux sends a
-// HEAD request to the route of GET, so a function that looked at the method could
-// change a rule for a HEAD request.
-type serveRuleFunc func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error
+// ruleCall is one call of a route for the rules of producer. The service is not nil.
+type ruleCall struct {
+	service  *outputsharesvc.RuleService
+	caller   identity.Principal
+	producer identity.Object
+}
+
+// serveRuleFunc serves one route for the rules of a producer.
+type serveRuleFunc func(w http.ResponseWriter, r *http.Request, c *ruleCall) error
 
 func (h *Handler) sharingRuleRoutes() []Route {
 	var rows []Route
@@ -72,14 +76,15 @@ func (h *Handler) sharingRuleRoutes() []Route {
 func (h *Handler) serveRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, serve serveRuleFunc,
 ) error {
-	if h.outputSharing.Rules() == nil {
+	svc := h.outputSharing.Rules()
+	if svc == nil {
 		return outputsharesvc.ErrMissingDependency
 	}
 	producer, err := h.ruleProducer(r, obj)
 	if err != nil {
 		return err
 	}
-	return serve(w, r, p, producer)
+	return serve(w, r, &ruleCall{service: svc, caller: p, producer: producer})
 }
 
 func (h *Handler) writeRuleFailure(
@@ -132,25 +137,25 @@ func ruleID(r *http.Request) (outputshare.ID, error) {
 	return id, id.Validate()
 }
 
-func (h *Handler) getRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+func (h *Handler) getRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
 	id, err := ruleID(r)
 	if err != nil {
 		return err
 	}
-	rule, err := h.outputSharing.Rules().Get(r.Context(), p, obj, id)
+	rule, err := c.service.Get(r.Context(), c.caller, c.producer, id)
 	if err != nil {
 		return err
 	}
-	h.writeRule(w, r, p, http.StatusOK, &rule)
+	h.writeRule(w, r, c, http.StatusOK, &rule)
 	return nil
 }
 
-func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
 	id, err := ruleID(r)
 	if err != nil {
 		return err
 	}
-	if err := h.outputSharing.Rules().Remove(r.Context(), p, obj, id, ruleEntry(r, p, obj)); err != nil {
+	if err := c.service.Remove(r.Context(), c.caller, c.producer, id, ruleEntry(r, c.caller, c.producer)); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -161,13 +166,13 @@ func ruleEntry(r *http.Request, p identity.Principal, obj identity.Object) audit
 	return auditEntry(r, p, obj, identity.ActionUnitManageSharing, "")
 }
 
-func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
-	rules, err := h.outputSharing.Rules().List(r.Context(), p, obj)
+func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	rules, err := c.service.List(r.Context(), c.caller, c.producer)
 	if err != nil {
 		return err
 	}
 	// One read of the state serves each rule of the list.
-	states := h.outputStates(r, p, rules, obj)
+	states := h.outputStates(r, c, rules)
 	out := sharingRuleList{Rules: make([]sharingRuleDocument, len(rules))}
 	for i := range rules {
 		out.Rules[i] = ruleDocument(&rules[i], states)
@@ -176,29 +181,29 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, p identity.P
 	return nil
 }
 
-func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
 	var in sharingRuleRequest
 	shares, err := readRuleBody(w, r, &in, &in.sharingRuleOutputs)
 	if err != nil {
 		return err
 	}
-	c, err := h.ruleConsumer(r, obj, in.Consumer)
+	consumer, err := h.ruleConsumer(r, c.producer, in.Consumer)
 	if err != nil {
 		return err
 	}
-	asked := outputsharesvc.NewRule{Producer: obj, Consumer: c, Shares: shares}
-	saved, err := h.outputSharing.Rules().Save(r.Context(), p, asked, ruleEntry(r, p, obj))
+	asked := outputsharesvc.NewRule{Producer: c.producer, Consumer: consumer, Shares: shares}
+	saved, err := c.service.Save(r.Context(), c.caller, asked, ruleEntry(r, c.caller, c.producer))
 	if err != nil {
 		return err
 	}
-	h.writeRule(w, r, p, http.StatusCreated, &saved)
+	h.writeRule(w, r, c, http.StatusCreated, &saved)
 	return nil
 }
 
 // replaceRule changes the outputs of a rule at the version of the If-Match
 // header. The header is required, so a caller cannot undo a change of somebody
 // else that it did not read.
-func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
 	id, err := ruleID(r)
 	if err != nil {
 		return err
@@ -212,12 +217,12 @@ func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, p identity
 	if err != nil {
 		return err
 	}
-	c := outputshare.Change{Producer: obj, ID: id, Version: version, Shares: shares}
-	rule, err := h.outputSharing.Rules().Replace(r.Context(), p, c, ruleEntry(r, p, obj))
+	change := outputshare.Change{Producer: c.producer, ID: id, Version: version, Shares: shares}
+	rule, err := c.service.Replace(r.Context(), c.caller, change, ruleEntry(r, c.caller, c.producer))
 	if err != nil {
 		return err
 	}
-	h.writeRule(w, r, p, http.StatusOK, &rule)
+	h.writeRule(w, r, c, http.StatusOK, &rule)
 	return nil
 }
 
