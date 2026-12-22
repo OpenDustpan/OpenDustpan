@@ -483,10 +483,11 @@ here.
 
 While the setting `freshAuthEnabled` is on, a change needs a console session with
 a recent sign-in. If the sign-in is older than the freshness window of the
-installation, the server answers 401 with the path of a new sign-in, and changes
-nothing. An access token never gives a recent sign-in: a change with an access token answers 403 with the error code
-`mfa.fresh-step-required`, changes nothing, and adds a failure entry to the
-audit log. A read works with an access token.
+installation, the server answers 403 with the error code
+`mfa.fresh-step-required` and the path of a new sign-in, and changes nothing. An
+access token never gives a recent sign-in: a change with an access token answers
+403 with the same code, changes nothing, and adds a failure entry to the audit
+log. A read works with an access token.
 
 ## Errors
 
@@ -494,8 +495,9 @@ audit log. A read works with an access token.
 | --- | --- |
 | 400 | The body is not one JSON object, holds an unknown field, or is larger than 64 KiB. The error code is `request.body-invalid`. |
 | 400 | The `If-Match` value is not one version in quotes, for example `abc` or `"0"`. The error code is `request.if-match-invalid`. |
-| 401 | The request has no valid credential, or a console session must sign in again. |
-| 403 | The caller lacks the action on this namespace or on the installation, or a change came with an access token while `freshAuthEnabled` is on. |
+| 401 | The request has no valid credential. |
+| 403 | The caller lacks the action on this namespace or on the installation. |
+| 403 | `freshAuthEnabled` is on, and a change came with an access token or an old sign-in. |
 | 404 | The namespace, the default or the rule does not exist. |
 | 409 | The stored version changed, or (rule PUT) a wider scope holds a rule with this ID. |
 | 422 | A field is outside its bounds, the ID is not valid, or a stored gate names the rule. The approvers cannot be met, for example a group that does not exist or a count above the people who can approve. |

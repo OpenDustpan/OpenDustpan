@@ -43,9 +43,9 @@ var errNoGatePack = &codedError{
 }
 
 // gatePackRoutes returns the list and the install of the starter packs. An
-// install asks for no fresh sign-in: it only adds a gate in evaluate mode, and
-// such a gate refuses no change. The switch of that gate to enforce is a write of
-// the gate, which asks for one.
+// install never asks for a fresh sign-in: it only adds a gate in evaluate mode,
+// and such a gate refuses no change. The switch of that gate to enforce is a
+// write of the gate, which asks for one while freshAuthEnabled is on.
 func (h *Handler) gatePackRoutes() []Route {
 	manage := identity.ActionNamespaceManageGates
 
@@ -71,6 +71,12 @@ func gatePackInstallLabel() apidesc.Label {
 			apidesc.Named[gatePackBody]("GatePack"), apidesc.Named[gateBody]("Gate")))
 }
 
+// errPackBody reports a body of an install, which takes none.
+var errPackBody = &codedError{
+	status: http.StatusBadRequest, code: errcode.RequestBodyInvalid, args: nil,
+	message: "the install takes no body: send the request again without one",
+}
+
 // packBodyOf returns the wire form of p.
 func packBodyOf(p *gatepack.Pack) gatePackBody {
 	return gatePackBody{ID: p.ID, Version: p.Version, Framework: p.Framework}
@@ -94,7 +100,7 @@ func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p iden
 	// The route takes no body. A body that it ignored could look like an
 	// accepted mode.
 	if n, readErr := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || !errors.Is(readErr, io.EOF) {
-		h.writeError(ctx, w, errInvalidBody)
+		h.writeError(ctx, w, errPackBody)
 		return
 	}
 
@@ -112,7 +118,8 @@ func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p iden
 
 	entry := gateEntry(r, p, obj)
 	// The entry of a console session holds the change sessionId, and PutGate
-	// takes only the changes of held locks. A gate of a pack has none.
+	// takes only the changes of held locks. A gate of a pack has none. The
+	// entry then names the person and the channel, but not the session.
 	entry.Changes = nil
 	entry.Reason = fmt.Sprintf("installed from starter pack %s version %d", pack.ID, pack.Version)
 

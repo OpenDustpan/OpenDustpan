@@ -133,8 +133,10 @@ cannot save a `final` gate with the same ID. To change the gate to `enforce` mod
 
 | Status | Code | Reason |
 | --- | --- | --- |
-| 400 | | The request has a body |
+| 400 | `request.body-invalid` | The request has a body |
+| 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 403 | `access.denied` | The caller does not have `namespace:manage-gates` on the namespace |
+| 404 | `namespace.not-found` | The namespace does not exist |
 | 404 | `gate.not-found` | The server ships no pack with this ID |
 | 409 | `gate.version-conflict` | The namespace has a gate with the ID of the pack gate. The install changes nothing |
 | 409 | `gate.final` | The installation has a `final` gate with the ID of the pack gate |
