@@ -118,7 +118,10 @@ func checkTargetReadFailure(t *testing.T, read string) {
 	checkTargetFailureAudit(t, f, before)
 
 	rec = f.asToken(t, "admin", http.MethodPost, path, []byte(body))
-	if rec.Code != http.StatusCreated || store.reads != 2 {
+	// The retry reads the row of the target for the check of its kind, and again
+	// in the walk. It reads the subjects one time.
+	want := map[string]int{"principal": 3, "subjects": 2}[read]
+	if rec.Code != http.StatusCreated || store.reads != want {
 		t.Fatalf("retry status = %d, target reads = %d", rec.Code, store.reads)
 	}
 	grants, err = f.store.GrantsOf(t.Context(), subject)

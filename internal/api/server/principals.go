@@ -155,6 +155,11 @@ type protectionCauseResponse struct {
 	Action  string   `json:"action"`
 	Object  string   `json:"object"`
 	ActAs   []string `json:"actAs"`
+	// DisabledPrincipals holds the sorted IDs of the disabled service
+	// principals that the group acts as, on any path. They give nothing now.
+	// The flag and the check of a member add count them, because the server
+	// can enable them. An ID that the caller may not read is left out.
+	DisabledPrincipals []string `json:"disabledPrincipals"`
 }
 
 // protection is the protected flag of a group with the cause of the flag on
@@ -169,7 +174,7 @@ type protection struct {
 
 // protectionOf returns the protected flag of the group of reach with its
 // cause. An error of the check returns the error and no flag.
-func protectionOf(ctx context.Context, reach access.Reach) (protection, error) {
+func protectionOf(ctx context.Context, reach access.TargetReach) (protection, error) {
 	var (
 		cause  *protectionCauseResponse
 		object identity.Object
@@ -183,6 +188,7 @@ func protectionOf(ctx context.Context, reach access.Reach) (protection, error) {
 		object = held.Object
 		cause = &protectionCauseResponse{
 			GrantID: grantID, Action: string(held.Action), Object: held.Object.String(), ActAs: actAs,
+			DisabledPrincipals: reach.DisabledPrincipals(),
 		}
 	})
 	if err != nil {
@@ -202,7 +208,8 @@ type causeReadCheck struct {
 // readableProtection returns p without its cause when caller may not read
 // each part of the cause: the grant, through the read action of the object
 // of the grant, and each service principal of the act-as path, through
-// server:read-principals on the principal. The protected flag stays. A
+// server:read-principals on the principal. It leaves out each disabled
+// principal that caller may not read. The protected flag stays. A
 // handler with no authorizer leaves the cause out. A denial leaves the cause
 // out. Any other error of the authorizer answers that error.
 func (h *Handler) readableProtection(
@@ -241,6 +248,33 @@ func (h *Handler) readableProtection(
 			return protection{}, fmt.Errorf("check the read of the cause of a protected group: %w", err)
 		}
 	}
+
+	return h.readableDisabled(ctx, caller, p)
+}
+
+// readableDisabled returns p with the disabled principals of its cause that
+// caller may read. The batch of a list can share the cause, so it changes a
+// copy.
+func (h *Handler) readableDisabled(
+	ctx context.Context, caller identity.Principal, p protection,
+) (protection, error) {
+	cause := *p.cause
+	cause.DisabledPrincipals = []string{}
+
+	for _, id := range p.cause.DisabledPrincipals {
+		err := h.authz.Authorize(ctx, caller, identity.ActionServerReadPrincipals, identity.PrincipalObject(id))
+		if errors.Is(err, identity.ErrDenied) {
+			continue
+		}
+
+		if err != nil {
+			return protection{}, fmt.Errorf("check the read of a disabled principal: %w", err)
+		}
+
+		cause.DisabledPrincipals = append(cause.DisabledPrincipals, id)
+	}
+
+	p.cause = &cause
 
 	return p, nil
 }
@@ -490,7 +524,7 @@ func groupOf(g principal.Group, p protection, trust principal.GroupTrust) groupR
 func (h *Handler) protectedGroupOf(
 	ctx context.Context, caller identity.Principal, g principal.Group,
 ) (groupResponse, error) {
-	reach, err := access.GroupReachOf(ctx, h.reach, g.ID)
+	reach, err := access.GroupTargetReachOf(ctx, h.reach, g.ID)
 	if err != nil {
 		return groupResponse{}, err
 	}

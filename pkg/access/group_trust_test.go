@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,6 +177,44 @@ func TestGroupTrustNeedsTheReachOfTheCaller(t *testing.T) {
 			f := newFixture(t)
 			group := f.group(t, "ops")
 			checkTrustChanges(t, f, trustChange{caller: tc.seed(t, f, group), groupID: group.ID, allow: tc.allow})
+		})
+	}
+}
+
+// TestGroupTrustNamesADisabledPrincipal proves that the refusal of a trust
+// change counts a disabled service principal that the group acts as, and names
+// it only for a caller that can read principals.
+func TestGroupTrustNamesADisabledPrincipal(t *testing.T) {
+	t.Parallel()
+
+	for name, reads := range map[string]bool{"a caller that reads principals": true, "another caller": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			group := f.group(t, "ops")
+			caller, _ := f.signInManager(t)
+			f.installationService(t, "prn-svc-ops", "svc-ops")
+			f.grant(t, prn("svc-ops"), access.RoleInstallationOperator, identity.ServerObject())
+			f.grant(t, group, access.RoleTokenManager, identity.PrincipalObject("prn-svc-ops"))
+
+			if reads {
+				f.grant(t, prn("mia"), access.RoleAccountAdministrator, identity.ServerObject())
+			}
+
+			change := storetest.ServerChange(time.Now().UTC(), principal.Ref("prn-svc-ops"))
+			if err := f.store.DisablePrincipal(t.Context(), "prn-svc-ops", change); err != nil {
+				t.Fatalf("disable: %v", err)
+			}
+
+			err := trustService(t, f, f.svc, nil).TrustGroup(t.Context(), testEntry(), caller, group.ID)
+			if !errors.Is(err, access.ErrEscalation) {
+				t.Fatalf("trust = %v, want ErrEscalation", err)
+			}
+
+			if got := strings.Contains(err.Error(), `disabled principals: "prn-svc-ops"`); got != reads {
+				t.Fatalf("the refusal %q names the principal = %t, want %t", err, got, reads)
+			}
 		})
 	}
 }

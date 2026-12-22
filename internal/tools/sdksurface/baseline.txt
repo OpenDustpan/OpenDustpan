@@ -47,6 +47,7 @@ pkg/access: ServiceConfig is not reachable
 pkg/access: ServicePrincipals is not reachable
 pkg/access: Settings is not reachable
 pkg/access: Store is not reachable
+pkg/access: TargetReach is not reachable
 pkg/access: UnitCollections is not reachable
 pkg/access: UnitRef is not reachable
 pkg/access: UnitState is not reachable

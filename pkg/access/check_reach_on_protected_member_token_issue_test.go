@@ -20,7 +20,7 @@ func TestProtectedMemberReach(t *testing.T) {
 	if err != nil || !protected {
 		t.Fatalf("protected = %t, %v", protected, err)
 	}
-	reach, err := access.GroupReachOf(ctx, f.reach(), group.ID)
+	reach, err := access.GroupTargetReachOf(ctx, f.reach(), group.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

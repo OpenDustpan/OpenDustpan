@@ -80,7 +80,7 @@ func TestProtectedTokenGroupsFailsClosed(t *testing.T) {
 		cfg := f.reach()
 		cfg.Principals = counted
 
-		if _, err := access.GroupReachOf(t.Context(), cfg, group.ID); err != nil {
+		if _, err := access.GroupTargetReachOf(t.Context(), cfg, group.ID); err != nil {
 			t.Fatalf("group reach = %v, want no error", err)
 		}
 

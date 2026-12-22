@@ -67,14 +67,17 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the caller: %w", err))
 	}
 
-	target, err := GroupReachOf(ctx, s.reach, groupID)
+	target, err := GroupTargetReachOf(ctx, s.reach, groupID)
 	if err != nil {
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the group: %w", err))
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
 	if err != nil || len(missing) > 0 {
-		return groupReachRefusal(groupID, missing, err)
+		refusal := groupReachRefusal(groupID, missing, err)
+		refusal.text += target.DisabledText(ctx, holder, missing)
+
+		return refusal
 	}
 
 	// Defense in depth: the missing actions above are empty only when the
@@ -90,7 +93,7 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 // groupReachRefusal returns the refusal of a trust change of the group
 // groupID. Its text never holds cause, which may hold driver detail. missing
 // holds the actions that the caller does not hold, for the audit entry.
-func groupReachRefusal(groupID string, missing []HeldAction, cause error) error {
+func groupReachRefusal(groupID string, missing []HeldAction, cause error) *principalReachError {
 	return &principalReachError{
 		text:    fmt.Sprintf("the reach of group %q is not inside the reach of the caller", groupID),
 		missing: slices.Clone(missing), cause: cause,

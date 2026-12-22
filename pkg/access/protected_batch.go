@@ -42,7 +42,7 @@ func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[st
 	return out, nil
 }
 
-// GroupReaches returns the reach of each group of ids, as GroupReachOf
+// GroupReaches returns the target reach of each group of ids, as GroupTargetReachOf
 // returns it for one group: the same walk, the same rules and the same
 // errors. It reads as ProtectedGroups reads: one GrantsOfSubjects call for
 // the grants of all the groups, and each other read kept for the rest of the
@@ -50,7 +50,7 @@ func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[st
 // the cause of the flag. The checks of ids and the errors are those of
 // ProtectedGroups. Each reach keeps the reads of the call: use it in the
 // same request only.
-func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[string]Reach, error) {
+func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[string]TargetReach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[strin
 	seen := make(map[string]bool, len(ids))
 
 	for _, id := range ids {
-		// Defense in depth: GroupReachOf checks the ID too. This check stays
+		// Defense in depth: GroupTargetReachOf checks the ID too. This check stays
 		// so that no ID reaches the batch read of the grants unchecked.
 		if !validSubjectID(id) {
 			return nil, fmt.Errorf("%w: group ID %q", ErrInvalid, id)
@@ -76,7 +76,7 @@ func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[strin
 	}
 
 	if len(subjects) == 0 {
-		return map[string]Reach{}, nil
+		return map[string]TargetReach{}, nil
 	}
 
 	grants, err := cfg.Grants.GrantsOfSubjects(ctx, subjects)
@@ -96,10 +96,10 @@ func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[strin
 	if err := prefetch(ctx, cached, grants); err != nil {
 		return nil, err
 	}
-	out := make(map[string]Reach, len(subjects))
+	out := make(map[string]TargetReach, len(subjects))
 
 	for _, subject := range subjects {
-		reach, err := GroupReachOf(ctx, cached, subject.ID)
+		reach, err := GroupTargetReachOf(ctx, cached, subject.ID)
 		if err != nil {
 			return nil, fmt.Errorf("protected flag of group %q: %w", subject.ID, err)
 		}
@@ -166,6 +166,7 @@ type reachCache struct {
 	roles      map[string]Role
 	noRoles    map[string]bool
 	subjects   map[string][]Subject
+	targets    map[string][]Subject
 	principals map[string]principal.Principal
 	noPrincip  map[string]bool
 	members    map[namespacePage]namespaceRows
@@ -194,10 +195,18 @@ type collectionAnswer struct {
 
 func newReachCache(cfg ReachConfig) *reachCache {
 	return &reachCache{
-		cfg: cfg, grants: map[string][]Grant{}, roles: map[string]Role{}, noRoles: map[string]bool{},
-		subjects: map[string][]Subject{}, principals: map[string]principal.Principal{}, noPrincip: map[string]bool{},
-		members: map[namespacePage]namespaceRows{}, collection: map[string]collectionAnswer{},
-		units: map[string]identity.Object{}, noUnits: map[string]bool{},
+		cfg:        cfg,
+		grants:     map[string][]Grant{},
+		roles:      map[string]Role{},
+		noRoles:    map[string]bool{},
+		subjects:   map[string][]Subject{},
+		targets:    map[string][]Subject{},
+		principals: map[string]principal.Principal{},
+		noPrincip:  map[string]bool{},
+		members:    map[namespacePage]namespaceRows{},
+		collection: map[string]collectionAnswer{},
+		units:      map[string]identity.Object{},
+		noUnits:    map[string]bool{},
 	}
 }
 
@@ -339,6 +348,28 @@ func (k cachedCallers) SubjectsOf(ctx context.Context, subject string) ([]Subjec
 	}
 
 	k.c.subjects[subject] = slices.Clone(subjects)
+
+	return subjects, nil
+}
+
+// GrantTargetSubjects answers as targetSubjects reads the port, so a disabled
+// principal keeps its subjects in the batch too.
+func (k cachedCallers) GrantTargetSubjects(ctx context.Context, subject string) ([]Subject, error) {
+	reads, ok := k.c.cfg.Callers.(targetCallers)
+	if !ok {
+		return k.SubjectsOf(ctx, subject)
+	}
+
+	if kept, ok := k.c.targets[subject]; ok {
+		return slices.Clone(kept), nil
+	}
+
+	subjects, err := reads.GrantTargetSubjects(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	k.c.targets[subject] = slices.Clone(subjects)
 
 	return subjects, nil
 }

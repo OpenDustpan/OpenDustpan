@@ -115,7 +115,7 @@ func TestCoverProofRefusalOrder(t *testing.T) {
 	want := []HeldAction{{read, alpha}, {read, beta}, {outputs, alpha}}
 
 	for range 50 {
-		proof, missing, err := newCoverProof(t.Context(), orderReach(nil), target)
+		proof, missing, err := newCoverProof(t.Context(), orderReach(nil), targetOf(target))
 		if err != nil || proof != nil || !slices.Equal(missing, want) {
 			t.Fatalf("newCoverProof = %v, %v, %v, want no proof and %v", proof, missing, err, want)
 		}
@@ -137,7 +137,7 @@ func TestCoverProofCaptureOrder(t *testing.T) {
 	target := orderReach([]HeldAction{{outputs, alpha}, {read, beta}, {read, alpha}})
 	want := []HeldAction{{read, alpha}, {read, beta}, {outputs, alpha}}
 
-	proof, missing, err := newCoverProof(t.Context(), holder, target)
+	proof, missing, err := newCoverProof(t.Context(), holder, targetOf(target))
 	if err != nil || proof == nil || len(missing) != 0 {
 		t.Fatalf("newCoverProof = %v, %v, %v, want a proof", proof, missing, err)
 	}

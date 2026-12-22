@@ -135,12 +135,12 @@ func (r Reach) Has(ctx context.Context, action identity.Action, obj identity.Obj
 	return false, nil
 }
 
-// Covers reports whether r holds every action of other on every object of
-// other. An empty reach covers only another empty reach. It returns an
-// error only when a resolver fails.
-func (r Reach) Covers(ctx context.Context, other Reach) (bool, error) {
-	for key := range other.entries {
-		e := other.entries[key]
+// Covers reports whether r, the reach of a caller, holds every action of
+// target on every object of target. An empty reach covers only an empty
+// target. It returns an error only when a resolver fails.
+func (r Reach) Covers(ctx context.Context, target TargetReach) (bool, error) {
+	for key := range target.reach.entries {
+		e := target.reach.entries[key]
 		if e == nil {
 			continue
 		}
@@ -266,15 +266,15 @@ func reasonObjectText(obj identity.Object) string {
 	}
 }
 
-// Missing returns the actions of other that r does not hold, with the
+// Missing returns the actions of target that r does not hold, with the
 // object of each, sorted by action and then by object. An empty result
-// means that r covers other. It returns an error only when a resolver
+// means that r covers target. It returns an error only when a resolver
 // fails.
-func (r Reach) Missing(ctx context.Context, other Reach) ([]HeldAction, error) {
+func (r Reach) Missing(ctx context.Context, target TargetReach) ([]HeldAction, error) {
 	var out []HeldAction
 
-	for key := range other.entries {
-		e := other.entries[key]
+	for key := range target.reach.entries {
+		e := target.reach.entries[key]
 		if e == nil {
 			continue
 		}
@@ -365,31 +365,6 @@ func compareCauses(a, b protectionCause) int {
 	}
 
 	return strings.Compare(string(a.held.Action), string(b.held.Action))
-}
-
-// ProtectedBy reports whether r holds a sensitive action on an object that
-// is not confined to one namespace, as Protected computes it for a group:
-// the same rules and the same errors. When r is protected, it calls cause
-// one time with one grant that makes r protected: the grant ID, the
-// sensitive action that the grant gives on its object, and the act-as path.
-// The act-as path holds the IDs of the service principals that r acts as to
-// reach the holder of the grant, in order. It is empty when r holds the
-// grant itself. Of several grants, it names the one with the shortest
-// act-as path, then the lowest grant ID, so the same reach names the same
-// grant on each call. A nil cause is not called.
-func (r Reach) ProtectedBy(
-	ctx context.Context, cause func(grantID string, held HeldAction, actAs []string),
-) (bool, error) {
-	p, err := r.protected(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	if p.protected && cause != nil {
-		cause(p.cause.grantID, p.cause.held, slices.Clone(p.cause.actAs))
-	}
-
-	return p.protected, nil
 }
 
 // protected reports whether r holds a sensitive action on an object that
@@ -537,7 +512,8 @@ func reachAdd(r *Reach, obj identity.Object, action identity.Action, cause reach
 // principal:manage-tokens on the installation reaches no service principal
 // through that hold: a principal with it reaches the actions of a service
 // principal only through its own grants and its own edges. A disabled
-// principal is never an act-as target: its tokens do not work.
+// principal is never an act-as target: its tokens do not work. ReachOf is
+// the reach of a caller. Use TargetReachOf for the target of a change.
 //
 // An act-as edge comes from a grant that holds principal:manage-tokens on
 // a service principal directly, or from a grant that holds
@@ -580,42 +556,6 @@ func walkPrincipal(ctx context.Context, cfg ReachConfig, id, excluded string) (R
 	return w.finish(ctx)
 }
 
-// GroupReachOf returns the reach of the group with the ID groupID: the
-// actions of the grants of the group alone, and of the grants of each
-// service principal that the group can act as through
-// principal:manage-tokens, followed transitively. It reads no grant of a
-// member as a person. An unknown or deleted group has an empty reach. A
-// grant whose role no longer exists gives nothing, as does a grant on a
-// deleted unit or on a collection with another stable ID.
-//
-// A direct act-as edge and a namespace edge reach every target, and a
-// disabled principal is never an act-as target, as in ReachOf. A group ID
-// that is empty or malformed is ErrInvalid.
-func GroupReachOf(ctx context.Context, cfg ReachConfig, groupID string) (Reach, error) {
-	if err := checkReachConfig(cfg); err != nil {
-		return Reach{}, err
-	}
-
-	if !validSubjectID(groupID) {
-		return Reach{}, fmt.Errorf("%w: group ID %q", ErrInvalid, groupID)
-	}
-
-	w := newReachWalker(cfg, "")
-	if err := w.seedGroup(ctx, groupID); err != nil {
-		return Reach{}, err
-	}
-
-	if err := w.expand(ctx); err != nil {
-		return Reach{}, err
-	}
-
-	if err := w.close(ctx); err != nil {
-		return Reach{}, err
-	}
-
-	return w.finish(ctx)
-}
-
 // checkReachConfig returns ErrMissingDependency for a reach config that
 // lacks a required port.
 func checkReachConfig(cfg ReachConfig) error {
@@ -650,7 +590,7 @@ func checkReachConfig(cfg ReachConfig) error {
 // protected: the check failed, so it cannot say that the group is not
 // protected.
 func Protected(ctx context.Context, cfg ReachConfig, groupID string) (bool, error) {
-	group, err := GroupReachOf(ctx, cfg, groupID)
+	group, err := GroupTargetReachOf(ctx, cfg, groupID)
 	if err != nil {
 		return false, err
 	}
@@ -674,6 +614,7 @@ func emptyReach(cfg ReachConfig) Reach {
 type reachWalker struct {
 	cfg           ReachConfig
 	root          string
+	target        bool
 	excluded      string
 	queue         []string
 	visited       map[string]bool
@@ -695,7 +636,7 @@ type reachWalker struct {
 // newReachWalker returns a walker over cfg for the principal root.
 func newReachWalker(cfg ReachConfig, root string) *reachWalker {
 	return &reachWalker{
-		cfg: cfg, root: root, excluded: "", queue: nil,
+		cfg: cfg, root: root, target: false, excluded: "", queue: nil,
 		visited: map[string]bool{}, queued: map[string]bool{}, disabled: map[string]bool{},
 		grants: map[string]Grant{}, roles: map[string]Role{},
 		namespaceBots: map[namespace.Name][]string{}, namespaces: map[namespace.Name]string{},
@@ -737,7 +678,7 @@ func (w *reachWalker) close(ctx context.Context) error {
 // visit adds the grants of one principal and queues the principals that
 // its new grants can act as. An unknown or deleted principal adds none. A
 // disabled principal other than the root adds none: its tokens do not work,
-// so it is no act-as target.
+// so it is no act-as target. In a target walk it adds its grants.
 func (w *reachWalker) visit(ctx context.Context, id string) error {
 	w.visited[id] = true
 
@@ -750,13 +691,15 @@ func (w *reachWalker) visit(ctx context.Context, id string) error {
 		return fmt.Errorf("read principal %q: %w", id, err)
 	}
 
-	if !rec.DisabledAt.IsZero() && id != w.root {
+	if !rec.DisabledAt.IsZero() {
 		w.disabled[id] = true
 
-		return nil
+		if !w.target && id != w.root {
+			return nil
+		}
 	}
 
-	subjects, err := w.cfg.Callers.SubjectsOf(ctx, rec.Subject)
+	subjects, err := w.subjectsOf(ctx, rec)
 	if err != nil {
 		return fmt.Errorf("read subjects of caller: %w", err)
 	}
@@ -802,6 +745,15 @@ func (w *reachWalker) visit(ctx context.Context, id string) error {
 	}
 
 	return w.follow(ctx, fresh)
+}
+
+// subjectsOf returns the subjects of the principal rec for the kind of walk.
+func (w *reachWalker) subjectsOf(ctx context.Context, rec principal.Principal) ([]Subject, error) {
+	if w.target {
+		return targetSubjects(ctx, w.cfg.Callers, rec.ID, rec.Subject)
+	}
+
+	return w.cfg.Callers.SubjectsOf(ctx, rec.Subject)
 }
 
 // seedGroup adds the grants of the group with the ID groupID and queues
@@ -936,7 +888,7 @@ func (w *reachWalker) expand(ctx context.Context) error {
 
 // namespacePrincipals returns the IDs of the enabled principals of the
 // namespace ns that exist, in subject order. A disabled principal is no
-// act-as target.
+// act-as target of a caller. A target walk includes it.
 func (w *reachWalker) namespacePrincipals(ctx context.Context, ns namespace.Name) ([]string, error) {
 	var out []string
 
@@ -957,7 +909,9 @@ func (w *reachWalker) namespacePrincipals(ctx context.Context, ns namespace.Name
 		}
 
 		for i := range rows {
-			if rows[i].DisabledAt.IsZero() {
+			// Defense in depth: visit also gives a disabled principal nothing
+			// in the reach of a caller. This filter does not rely on it.
+			if w.target || rows[i].DisabledAt.IsZero() {
 				out = append(out, rows[i].ID)
 			}
 		}
@@ -1141,7 +1095,7 @@ func (w *reachWalker) deriveNamespaceTokens(out *Reach, grants []Grant, roles ma
 
 	for ns, grantID := range namespaces {
 		for _, id := range w.namespaceBots[ns] {
-			if !w.disabled[id] {
+			if w.target || !w.disabled[id] {
 				reachAdd(out, identity.PrincipalObject(id), identity.ActionPrincipalManageTokens, w.causeOf(grantID))
 			}
 		}
@@ -1218,7 +1172,7 @@ func ProtectedTokenGroups(
 	ctx context.Context,
 	cfg ReachConfig,
 	recipient principal.Principal,
-) (map[string]Reach, error) {
+) (map[string]TargetReach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -1235,16 +1189,16 @@ func ProtectedTokenGroups(
 	if id == "" || id != recipient.ID {
 		return nil, fmt.Errorf("%w: token recipient changed", ErrInvalid)
 	}
-	groups := make(map[string]Reach)
+	groups := make(map[string]TargetReach)
 	for _, subject := range subjects {
 		if subject.Kind != SubjectGroup {
 			continue
 		}
-		reach, err := GroupReachOf(ctx, cfg, subject.ID)
+		reach, err := GroupTargetReachOf(ctx, cfg, subject.ID)
 		if err != nil {
 			return nil, err
 		}
-		protection, err := reach.protected(ctx)
+		protection, err := reach.reach.protected(ctx)
 		if err != nil {
 			return nil, err
 		}
