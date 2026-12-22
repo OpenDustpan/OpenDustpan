@@ -290,3 +290,49 @@ func TestDynamicOutputsAreCopied(t *testing.T) {
 		t.Errorf("Run = %v, want the outputs of the first answer", err)
 	}
 }
+
+// TestRunGivesEachCallItsOwnInputs has an adapter that changes its inputs in each call.
+func TestRunGivesEachCallItsOwnInputs(t *testing.T) {
+	t.Parallel()
+
+	var seen []any
+
+	// take records the nested value and changes it.
+	take := func(in provider.Value) {
+		tags, ok := in["tags"].Value.([]any)
+		if !ok {
+			t.Errorf("tags = %v, want a list", in["tags"].Value)
+
+			return
+		}
+
+		seen = append(seen, tags[0])
+		tags[0] = "changed"
+	}
+
+	outs := []provider.Output{plain("v")}
+	adapter := newDynamic(nil, outs, nil)
+	adapter.spec.Inputs = append(adapter.spec.Inputs, field("tags", provider.TypeList, true, false))
+	adapter.check = func(in provider.Value) error { take(in); return nil }
+	adapter.outputs = func(in provider.Value) ([]provider.Output, error) { take(in); return outs, nil }
+	adapter.open = func(_ context.Context, r provider.Request) (provider.Result, error) {
+		take(r.Inputs)
+
+		return provider.Result{
+			Value: provider.Value{"v": {Value: "x", Secret: false}}, Expires: time.Time{}, Identity: "",
+		}, nil
+	}
+
+	b := outputsBlock("a")
+	b.Inputs["tags"] = provider.Leaf{Value: []any{"team"}, Secret: false}
+
+	if _, err := registry(t, adapter).Run(t.Context(), []provider.Block{b}, noCall()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	take(b.Inputs)
+
+	if !slices.Equal(seen, []any{"team", "team", "team", "team"}) {
+		t.Errorf("Check, Outputs, Open and the caller see %v, want team each time", seen)
+	}
+}

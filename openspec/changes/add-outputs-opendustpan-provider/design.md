@@ -215,7 +215,7 @@ Only the open fills `Origin`, from the stored job, and never from an input of th
 of this block only. Each adapter gets a copy. An adapter that needs `Origin` refuses the zero
 value with `profile.ErrMissingDependency`. The other adapters ignore it. The runtime refuses with
 `profile.ErrInvalid` an origin that is of a job and of a principal, or of neither, and one whose
-attachment names another block.
+attachment names another block or that has a unit with no stable ID or a key that repeats.
 
 `BlockError` keeps only the classes of the port today. It must also pass the classes of the table
 "Errors": `identity.ErrDenied`, `profile.ErrAttachmentAuthority`, `job.ErrSecretsWithheld`,

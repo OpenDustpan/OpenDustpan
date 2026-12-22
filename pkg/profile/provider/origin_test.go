@@ -73,9 +73,9 @@ func TestRunOrigin(t *testing.T) {
 		}, nil
 	}
 
-	a, b, c := outputsBlock("a"), outputsBlock("b"), outputsBlock("c")
+	a, b, c := outputsBlock("a"), outputsBlock("BlockB"), outputsBlock("c")
 	a.Origin = jobOrigin(t, "a", "network")
-	b.Origin = jobOrigin(t, "b", "db")
+	b.Origin = jobOrigin(t, "BlockB", "db")
 	b.Origin.RefProtected = false
 	b.Inputs["RefProtected"] = provider.Leaf{Value: true, Secret: false}
 	b.Inputs["Units"] = provider.Leaf{Value: []any{"network"}, Secret: false}
@@ -85,7 +85,7 @@ func TestRunOrigin(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	wantB := jobOrigin(t, "b", "db")
+	wantB := jobOrigin(t, "BlockB", "db")
 	wantB.RefProtected = false
 
 	want := []provider.Origin{jobOrigin(t, "a", "network"), wantB, directOrigin(t)}
@@ -118,6 +118,10 @@ func TestRunRefusesABadOrigin(t *testing.T) {
 		{func(o *provider.Origin) { o.Attachment.Block = "b" }, "an attachment of another block", false},
 		{func(o *provider.Origin) { o.Principal = noOrigin().Principal }, "units for nobody", true},
 		{func(o *provider.Origin) { o.Principal.Subject, o.Principal.Admin = "", true }, "no subject", true},
+		{func(o *provider.Origin) { o.Units[0].Key = "" }, "a unit with no key", false},
+		{func(o *provider.Origin) { o.Units = append(o.Units, o.Units[0]) }, "a key that repeats", false},
+		{func(o *provider.Origin) { o.Units[0].Unit = o.Units[0].Unit.WithUnitID("") }, "a unit with no ID", true},
+		{func(o *provider.Origin) { o.Units[0].Unit = identity.CallerObject() }, "an object that is no unit", true},
 		{func(o *provider.Origin) { o.RefProtected = true }, "a direct open with a ref", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

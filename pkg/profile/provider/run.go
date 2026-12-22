@@ -417,7 +417,7 @@ func callCheck(ctx context.Context, p Provider, in Value) ([]Output, error) {
 }
 
 // checkAdapter calls the check of p. For a DynamicOutputs it also returns a copy of
-// the outputs that p declares, after CheckDeclared.
+// the outputs that p declares, after CheckDeclared. in is a copy for this call.
 func checkAdapter(p Provider, in Value) ([]Output, error) {
 	if err := p.Check(cloneValue(in)); err != nil {
 		return nil, err
@@ -428,7 +428,7 @@ func checkAdapter(p Provider, in Value) ([]Output, error) {
 		return nil, nil
 	}
 
-	outs, err := d.Outputs(cloneValue(in))
+	outs, err := d.Outputs(in)
 	if err != nil {
 		return nil, err
 	}

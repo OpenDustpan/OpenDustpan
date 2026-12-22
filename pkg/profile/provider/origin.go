@@ -63,7 +63,8 @@ func zeroPrincipal() identity.Principal {
 
 // check validates the origin of the block called name. An origin that is not zero
 // is of a job, with its claim and its attachment, or of a principal, and never of
-// both. The attachment names the block. The errors wrap profile.ErrInvalid.
+// both. The attachment names the block. Each unit has a key of its own and a stable
+// ID. The errors wrap profile.ErrInvalid.
 func (o *Origin) check(name string) error {
 	if o.IsZero() {
 		return nil
@@ -88,6 +89,28 @@ func (o *Origin) check(name string) error {
 		if o.Attachment.Block != name {
 			return fmt.Errorf("%w: the attachment of the origin names another block", profile.ErrInvalid)
 		}
+	}
+
+	return checkUnits(o.Units)
+}
+
+// checkUnits validates the source units of an origin. The adapter reads each unit by its
+// stable ID, so a unit with a name only is refused.
+func checkUnits(units []SourceUnit) error {
+	keys := make(map[string]bool, len(units))
+
+	for i := range units {
+		u := &units[i]
+		if u.Key == "" || keys[u.Key] {
+			return fmt.Errorf("%w: the key of source unit %d is empty or repeats", profile.ErrInvalid, i)
+		}
+
+		// Only a unit has a unit ID, so this also refuses each other object.
+		if u.Unit.UnitID() == "" {
+			return fmt.Errorf("%w: source unit %d is no unit with a stable ID", profile.ErrInvalid, i)
+		}
+
+		keys[u.Key] = true
 	}
 
 	return nil

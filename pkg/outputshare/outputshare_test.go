@@ -409,6 +409,13 @@ func TestAttachmentRefValidate(t *testing.T) {
 		t.Fatalf("Validate(%+v) = %v", good, err)
 	}
 
+	upper := good
+	upper.Block = "NetworkVPC"
+
+	if err := upper.Validate(); err != nil {
+		t.Errorf("Validate = %v for a block name with uppercase letters", err)
+	}
+
 	zero := outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0}
 	if good.IsZero() || !zero.IsZero() {
 		t.Fatal("IsZero is wrong")
@@ -437,6 +444,7 @@ func TestAttachmentRefValidate(t *testing.T) {
 			with(func(r *outputshare.AttachmentRef) { r.Attachment = strings.Repeat("a", outputshare.MaxIDBytes+1) }),
 		},
 		{"no profile", with(func(r *outputshare.AttachmentRef) { r.Profile = "" })},
+		{"attachment in uppercase", with(func(r *outputshare.AttachmentRef) { r.Attachment = "ATT-7C2D" })},
 		{"no block", with(func(r *outputshare.AttachmentRef) { r.Block = "" })},
 		{"revision 0", with(func(r *outputshare.AttachmentRef) { r.Revision = 0 })},
 		{"negative revision", with(func(r *outputshare.AttachmentRef) { r.Revision = -1 })},
