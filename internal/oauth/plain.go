@@ -197,10 +197,10 @@ func (c *PlainClient) Begin(_ context.Context, opts Options) (string, Pending, e
 // names, with the display fields of the mapped claims. AuthTime is the time
 // of Finish: the provider gives no time of the authentication. As for
 // Client.Finish, the caller checks the state first and uses p once. Finish
-// answers ErrState when p has no PKCE verifier, ErrProvider when the token endpoint refuses the code, the token is
-// not a bearer token, or the user-info endpoint does not answer 200,
-// ErrUserInfo when the answer is not a JSON object, and ErrSubjectMissing
-// when it has no usable sub claim.
+// answers ErrState when p has no PKCE verifier, ErrProvider when the token
+// endpoint refuses the code, the token is not a bearer token, or the
+// user-info endpoint does not answer 200, ErrUserInfo when the answer is not a
+// JSON object, and ErrSubjectMissing when it has no usable sub claim.
 func (c *PlainClient) Finish(ctx context.Context, code string, p Pending) (Identity, error) {
 	// Defense in depth: the start of a sign-in refuses a request with no
 	// verifier too. This check stays because a request to a CAS server has

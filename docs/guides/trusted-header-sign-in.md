@@ -225,5 +225,6 @@ the address of the connection. This address never comes from
 | `identity provider is not available` | The server could not read the keys of the issuer. |
 | `sign-in provider is off` | An administrator disabled the provider during the sign-in. |
 
-A key URL whose name resolves to a private, loopback, link-local or cloud
-metadata address fails. No setting allows a private range for the key URL.
+A create or a change answers 400 for a key URL with the host `localhost`, or
+with a private, loopback, link-local or cloud metadata address. A key URL whose
+name resolves to such an address fails at the sign-in. No setting allows a private range for the key URL.

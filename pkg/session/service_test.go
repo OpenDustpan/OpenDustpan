@@ -620,43 +620,49 @@ func begin(t *testing.T, returnPath string) (session.Secret, session.Begin) {
 	}
 }
 
-// TestBeginRequestProofFitsTheMethod proves that a sign-in request has a nonce
-// and a PKCE verifier for each method but CAS, and none for CAS. An empty or an
-// unknown method needs both.
+// TestBeginRequestProofFitsTheMethod proves that a sign-in request has exactly
+// the nonce and the PKCE verifier of its method: both for OpenID Connect and for
+// plain OAuth 2.0, none for CAS. Each other method starts no request. The check
+// of the stored request does not know the method and answers another error.
 func TestBeginRequestProofFitsTheMethod(t *testing.T) {
 	t.Parallel()
 
 	f := newSessionsFixture(t)
 
-	for _, tc := range []struct {
-		method session.MethodKind
-		proof  bool
-		ok     bool
-	}{
-		{session.MethodOIDC, true, true},
-		{session.MethodOAuth, true, true},
-		{session.MethodCAS, false, true},
-		{session.MethodCAS, true, false},
-		{session.MethodOIDC, false, false},
-		{session.MethodOAuth, false, false},
-		{session.MethodSAML, false, false},
-		{"", false, false},
-		{"CAS", false, false},
+	type proof struct{ nonce, verifier bool }
+
+	want := map[session.MethodKind]proof{
+		session.MethodOIDC: {true, true}, session.MethodOAuth: {true, true}, session.MethodCAS: {false, false},
+	}
+
+	for _, method := range []session.MethodKind{
+		session.MethodOIDC, session.MethodOAuth, session.MethodCAS, session.MethodSAML, session.MethodLDAP,
+		session.MethodHeader, session.MethodLocalPassword, session.MethodPasskey, "", "CAS",
 	} {
-		state, in := begin(t, "/")
-		in.Method = tc.method
+		for _, p := range []proof{{true, true}, {true, false}, {false, true}, {false, false}} {
+			state, in := begin(t, "/")
+			in.Method = method
 
-		if !tc.proof {
-			in.Nonce, in.Verifier = "", ""
-		}
+			if !p.nonce {
+				in.Nonce = ""
+			}
 
-		err := f.svc.BeginRequest(t.Context(), in)
-		if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, session.ErrInvalid)) {
-			t.Errorf("begin with the method %q, proof %t = %v, want ok %t", tc.method, tc.proof, err, tc.ok)
-		}
+			if !p.verifier {
+				in.Verifier = ""
+			}
 
-		if _, takeErr := f.svc.TakeRequest(t.Context(), state); tc.ok != (takeErr == nil) {
-			t.Errorf("take with the method %q, proof %t = %v, want ok %t", tc.method, tc.proof, takeErr, tc.ok)
+			needed, known := want[method]
+			ok := known && needed == p
+
+			err := f.svc.BeginRequest(t.Context(), in)
+			if ok != (err == nil) || (!ok && (!errors.Is(err, session.ErrInvalid) ||
+				!strings.Contains(err.Error(), "do not fit the method"))) {
+				t.Errorf("begin with the method %q and %+v = %v, want ok %t", method, p, err, ok)
+			}
+
+			if _, takeErr := f.svc.TakeRequest(t.Context(), state); ok != (takeErr == nil) {
+				t.Errorf("take with the method %q and %+v = %v, want ok %t", method, p, takeErr, ok)
+			}
 		}
 	}
 }
