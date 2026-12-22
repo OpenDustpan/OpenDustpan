@@ -1,6 +1,7 @@
 package notifydispatch_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -75,6 +76,134 @@ func TestSuspendCreatorWhoLostAccess(t *testing.T) {
 	subs := r.subscriptions()
 	if len(subs) != 1 || subs[0].State != notify.SubscriptionStateSuspended {
 		t.Fatalf("Subscriptions = %+v, want suspended for lost access", subs)
+	}
+}
+
+// partReader refuses the notifications whose ID is in refuse, and the
+// notifications about the subscriptions of a scope when manages is false.
+type partReader struct {
+	refuse  map[string]bool
+	manages bool
+}
+
+func (p partReader) CanRead(_ context.Context, _ string, n notify.Notification) (bool, error) {
+	if n.Object == notify.NotificationsObject(n.Scope) {
+		return p.manages, nil
+	}
+
+	return !p.refuse[n.ID], nil
+}
+
+// TestOneRefusedNotificationSkipsOnlyItsDelivery proves that a notification
+// that the creator cannot read skips its delivery alone: the subscription stays
+// active and sends the next one, and no suspend notice goes out.
+func TestOneRefusedNotificationSkipsOnlyItsDelivery(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+	r.moveCursorPast()
+
+	hidden := r.delivery("dlv-1", "sub-1", "snk-1")
+	r.enqueue(hidden)
+	// The round routes this one itself.
+	r.append(r.note("ntf-2"))
+
+	rec := newRecorder()
+	r.reader = partReader{refuse: map[string]bool{hidden.Notification: true}, manages: true}
+	r.senders = webhookSenders(fakeSender{err: nil, rec: rec})
+	r.runOnce()
+
+	states := map[string]notify.DeliveryState{}
+	for _, d := range r.history("sub-1") {
+		states[d.Notification] = d.State
+	}
+
+	if states[hidden.Notification] != notify.DeliverySkipped || states["ntf-2"] != notify.DeliveryDone {
+		t.Fatalf("delivery states = %v, want %s skipped and ntf-2 delivered", states, hidden.Notification)
+	}
+
+	if got := rec.all(); len(got) != 1 {
+		t.Fatalf("sent messages = %d, want 1", len(got))
+	}
+
+	if subs := r.subscriptions(); len(subs) != 1 || subs[0].State != notify.SubscriptionStateActive {
+		t.Fatalf("Subscriptions = %+v, want active", subs)
+	}
+
+	for _, n := range r.outbox() {
+		if n.Type == notify.SubscriptionSuspended {
+			t.Fatalf("outbox has the suspend notice %+v, want none", n)
+		}
+	}
+}
+
+// TestSuspendCreatorWhoCannotManage proves that a creator who can read the
+// notification and can no longer manage the notifications of the scope
+// suspends the subscription, and that nothing is sent.
+func TestSuspendCreatorWhoCannotManage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+	r.moveCursorPast()
+	r.enqueue(r.delivery("dlv-1", "sub-1", "snk-1"))
+
+	rec := newRecorder()
+	r.reader = partReader{refuse: nil, manages: false}
+	r.senders = webhookSenders(fakeSender{err: nil, rec: rec})
+	r.runOnce()
+
+	if got := rec.all(); len(got) != 0 {
+		t.Fatalf("sent messages = %d, want none", len(got))
+	}
+
+	subs := r.subscriptions()
+	if len(subs) != 1 || subs[0].State != notify.SubscriptionStateSuspended ||
+		subs[0].Reason != notify.ReasonCreatorAccess {
+		t.Fatalf("Subscriptions = %+v, want suspended because the creator lost access", subs)
+	}
+
+	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliverySkipped {
+		t.Fatalf("History = %+v, want skipped", hist)
+	}
+}
+
+// undecidedManager reads each notification, but it cannot decide whether a
+// principal can manage the notifications of a scope.
+type undecidedManager struct{}
+
+func (undecidedManager) CanRead(_ context.Context, _ string, n notify.Notification) (bool, error) {
+	if n.Object == notify.NotificationsObject(n.Scope) {
+		return false, errCannotDecide
+	}
+
+	return true, nil
+}
+
+// TestUndecidedCreatorSendsNothingAndKeepsTheSubscription proves that a failure
+// of the access check sends nothing, keeps the delivery pending for a later
+// attempt, and does not suspend the subscription.
+func TestUndecidedCreatorSendsNothingAndKeepsTheSubscription(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+	r.moveCursorPast()
+	r.enqueue(r.delivery("dlv-1", "sub-1", "snk-1"))
+
+	rec := newRecorder()
+	r.reader = undecidedManager{}
+	r.senders = webhookSenders(fakeSender{err: nil, rec: rec})
+	r.runOnce()
+
+	if got := rec.all(); len(got) != 0 {
+		t.Fatalf("sent messages = %d, want none", len(got))
+	}
+
+	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliveryPending {
+		t.Fatalf("History = %+v, want pending", hist)
+	}
+
+	if subs := r.subscriptions(); len(subs) != 1 || subs[0].State != notify.SubscriptionStateActive {
+		t.Fatalf("Subscriptions = %+v, want active", subs)
 	}
 }
 

@@ -11,7 +11,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// suspendCreator suspends a subscription whose creator lost access.
+// suspendCreator suspends a subscription whose creator can no longer read the
+// scope or manage its notifications.
 func (d *Dispatcher) suspendCreator(
 	ctx context.Context, fence namespace.Fence, scope notify.Scope, sub notify.Subscription, now time.Time,
 ) {
