@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/access/accesstest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -233,19 +234,22 @@ func TestGrantWithATrustDecision(t *testing.T) {
 				t.Fatalf("grant with a decision: %v", err)
 			}
 
-			checkDecided(t, f, g, tc.decide)
+			if trusted := isTrusted(t, f, g.ID); trusted != tc.decide {
+				t.Fatalf("trusted = %t, want %t", trusted, tc.decide)
+			}
+
+			checkDecided(t, f, g)
 		})
 	}
 }
 
-// checkDecided fails unless the group holds the operator role, has the trust
-// want, has one entry of the decision and keeps its member.
-func checkDecided(t *testing.T, f *fixture, g access.Subject, want bool) {
+// checkDecided fails unless the group holds the operator role, has one entry of
+// the decision and keeps its member.
+func checkDecided(t *testing.T, f *fixture, g access.Subject) {
 	t.Helper()
 
-	holds, trusted := f.holds(t, g, access.RoleInstallationOperator), isTrusted(t, f, g.ID)
-	if !holds || trusted != want {
-		t.Fatalf("holds the role = %t, trusted = %t; want true, %t", holds, trusted, want)
+	if !f.holds(t, g, access.RoleInstallationOperator) {
+		t.Fatal("the group does not hold the role")
 	}
 
 	if n := trustEntries(t, f, g); n != 1 {
@@ -384,8 +388,23 @@ func checkDecision(t *testing.T, tc *decisionCase) {
 	}
 }
 
-// TestTrustDecisionOnlyForAGroupOfTheInstallation proves that a decision that
-// no write can apply is refused.
+// noTrustWrites is a store that fails the test on a write with a decision.
+type noTrustWrites struct {
+	access.Store
+
+	t *testing.T
+}
+
+func (s noTrustWrites) CreateGrantWithTrust(
+	context.Context, access.Grant, access.TrustDecision, audit.Entry, access.GrantCheck,
+) error {
+	s.t.Error("the service sent a decision that no write can apply to the store")
+
+	return nil
+}
+
+// TestTrustDecisionOnlyForAGroupOfTheInstallation proves that the service refuses
+// a decision that no write can apply, and does not leave it to the store.
 func TestTrustDecisionOnlyForAGroupOfTheInstallation(t *testing.T) {
 	t.Parallel()
 
@@ -394,12 +413,14 @@ func TestTrustDecisionOnlyForAGroupOfTheInstallation(t *testing.T) {
 	f.person(t, "bob")
 
 	yes := true
+	f.svc = f.serviceOverGrantStore(t, noTrustWrites{Store: f.store, t: t})
+	svc := decisions(t, f, false)
 
 	for _, in := range []access.GrantInput{
 		grantTo(prn("bob"), access.RoleViewer, identity.ServerObject()),
 		grantTo(g, access.RoleViewer, identity.NamespaceObject("acme")),
 	} {
-		_, err := decisions(t, f, false).GrantWithTrust(t.Context(), testEntry(), siteAdmin(), in, &yes)
+		_, err := svc.GrantWithTrust(t.Context(), testEntry(), siteAdmin(), in, &yes)
 		if !errors.Is(err, access.ErrInvalid) {
 			t.Errorf("decision on %s for %s: err = %v, want ErrInvalid", in.Object.String(), in.Subject.String(), err)
 		}
@@ -440,5 +461,51 @@ func TestTrustDecisionIsCheckedInTheWrite(t *testing.T) {
 
 	if f.holds(t, g, in.Role) {
 		t.Fatal("a refused grant is stored")
+	}
+}
+
+// TestTrustDecisionCoversTheNewGrant proves that the check of a decision counts
+// the role that the grant gives, with no help from the escalation check.
+func TestTrustDecisionCoversTheNewGrant(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	group := f.group(t, "ops")
+	caller, _ := f.signInManager(t)
+	at, yes := time.Unix(1, 0), true
+
+	trust, err := principal.NewGroupTrust("mia", at)
+	if err != nil {
+		t.Fatalf("new trust: %v", err)
+	}
+
+	g := access.Grant{
+		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: accesstest.GrantID("new"),
+		Role: access.RoleInstallationOperator, CreatedBy: "mia", Subject: group,
+	}
+
+	err = f.store.CreateGrantWithTrust(t.Context(), g,
+		access.TrustDecision{Trust: trust, Entry: storetest.ServerChange(at, principal.GroupRef(group.ID))},
+		storetest.ServerChange(at, access.GrantRef(g)),
+		f.svc.TrustDecisionCheckForTest(t.Context(), caller, g, &yes))
+	if !isRefusal(err) {
+		t.Fatalf("err = %v, want ErrDenied or ErrEscalation", err)
+	}
+}
+
+// TestTrustDecisionCheckFailsClosed proves that the check refuses when the store
+// gives reads that cannot answer the reach.
+func TestTrustDecisionCheckFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	var g access.Grant
+
+	g.Subject, g.Object = f.group(t, "ops"), identity.ServerObject()
+
+	err := f.svc.TrustDecisionCheckForTest(t.Context(), siteAdmin(), g, nil)(t.Context(), nil)
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
 	}
 }

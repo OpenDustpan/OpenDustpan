@@ -109,3 +109,11 @@ func (s *Service) GrantWithReferenceForTest(
 func (r *grantReference) RoleReachForTest() ([]HeldAction, bool) {
 	return r.roleReach, r.proof == nil
 }
+
+// TrustDecisionCheckForTest returns the check of the decision on the trust of
+// the group of g, without the other checks of a grant.
+func (s *Service) TrustDecisionCheckForTest(
+	ctx context.Context, granter identity.Principal, g Grant, decision *bool,
+) GrantCheck {
+	return s.trustDecisionCheck(ctx, granter, g, decision)
+}

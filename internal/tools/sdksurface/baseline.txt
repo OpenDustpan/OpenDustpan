@@ -48,10 +48,8 @@ pkg/access: ServiceConfig is not reachable
 pkg/access: ServicePrincipals is not reachable
 pkg/access: Settings is not reachable
 pkg/access: Store is not reachable
-pkg/access: UnitCollections is not reachable
 pkg/access: UnitRef is not reachable
 pkg/access: UnitState is not reachable
-pkg/access: Units is not reachable
 pkg/accesstoken/accesstokentest: BaseStore is not reachable
 pkg/accesstoken/accesstokentest: Factory is not reachable
 pkg/accesstoken/accesstokentest: Store is not reachable

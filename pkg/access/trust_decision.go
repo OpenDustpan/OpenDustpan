@@ -134,22 +134,18 @@ func (s *Service) trustDecisionCheck(
 			return s.needsNoDecision(ctx, reads, g, trust)
 		}
 
-		if !*decision && !trust.Trusted() {
-			return nil
-		}
-
-		if granter.Admin {
-			return nil
-		}
-
-		return s.coverInWrite(
-			ctx,
-			granter,
-			g.Subject.ID,
-			grantedReads{ReachReads: reads, grant: g},
-			manageSignIn(granter),
-		)
+		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g}, trust.Trusted() || *decision)
 	}
+}
+
+// mayDecide refuses a decision of granter that changes the trust of the group of
+// the grant in reads, unless granter holds what a trust change needs.
+func (s *Service) mayDecide(ctx context.Context, granter identity.Principal, reads grantedReads, changes bool) error {
+	if !changes || granter.Admin {
+		return nil
+	}
+
+	return s.coverInWrite(ctx, granter, reads.grant.Subject.ID, reads, manageSignIn(granter))
 }
 
 // needsNoDecision returns ErrNoTrustDecision when g needs a decision. trust is
