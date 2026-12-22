@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,29 +48,30 @@ func longOwners() []member {
 	return members
 }
 
-// liveHeap returns the size of all objects that are in use.
-func liveHeap() int64 {
-	runtime.GC() //nolint:revive // Without it, the size counts objects that are not in use.
+// liveHeap returns the size in MiB of all objects that are in use.
+func liveHeap() float64 {
+	// The size must not count objects that are not in use. This call collects them.
+	debug.FreeOSMemory()
 
 	var m runtime.MemStats
 
 	runtime.ReadMemStats(&m)
 
-	return int64(m.HeapAlloc) //nolint:gosec // The heap is far below 1<<63 bytes.
+	return float64(m.HeapAlloc) / (1 << 20)
 }
 
-// allocated returns the size of all objects that the process ever made.
-func allocated() int64 {
+// allocated returns the size in MiB of all objects that the process ever made.
+func allocated() float64 {
 	var m runtime.MemStats
 
 	runtime.ReadMemStats(&m)
 
-	return int64(m.TotalAlloc) //nolint:gosec // The sum is far below 1<<63 bytes.
+	return float64(m.TotalAlloc) / (1 << 20)
 }
 
 // heapSpool records the largest live heap that Convert has when it writes the
 // tar file. No name is in use by the archive reader at that time.
-type heapSpool struct{ live int64 }
+type heapSpool struct{ live float64 }
 
 func (h *heapSpool) Write(p []byte) (int, error) {
 	if h.live == 0 {
@@ -87,12 +89,12 @@ func TestConvertMemory(t *testing.T) {
 	cases := []struct {
 		name        string
 		archive     []byte
-		alloc, live int64
+		alloc, live float64
 		want        error
 	}{
-		{"names above the limit", archiveOf(t, longLinks(5000)...), 60 << 20, 0, fileset.ErrLimit},
-		{"names below the limit", archiveOf(t, longLinks(1000)...), 150 << 20, 0, nil},
-		{"long headers", archiveOf(t, longOwners()...), 0, 30 << 20, nil},
+		{"names above the limit", archiveOf(t, longLinks(5000)...), 60, 0, fileset.ErrLimit},
+		{"names below the limit", archiveOf(t, longLinks(1000)...), 150, 0, nil},
+		{"long headers", archiveOf(t, longOwners()...), 0, 30, nil},
 	}
 
 	for _, tc := range cases {
@@ -111,14 +113,14 @@ func TestConvertMemory(t *testing.T) {
 				t.Errorf("Convert = %v, want %v", err, tc.want)
 			}
 
-			t.Logf("allocated %d MiB, live %d MiB more", alloc>>20, (out.live-live)>>20)
+			t.Logf("allocated %.0f MiB, live %.0f MiB more", alloc, out.live-live)
 
 			if tc.alloc != 0 && alloc > tc.alloc {
-				t.Errorf("Convert allocated %d bytes, want at most %d", alloc, tc.alloc)
+				t.Errorf("Convert allocated %.0f MiB, want at most %.0f", alloc, tc.alloc)
 			}
 
 			if tc.live != 0 && out.live > live+tc.live {
-				t.Errorf("Convert holds %d bytes more, want at most %d", out.live-live, tc.live)
+				t.Errorf("Convert holds %.0f MiB more, want at most %.0f", out.live-live, tc.live)
 			}
 		})
 	}
