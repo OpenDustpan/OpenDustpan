@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	portsource "opendustpan.org/opendustpan/pkg/source"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -139,8 +141,9 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 	return w
 }
 
-// runWorker runs the server, with its worker, until the end of the test.
-func (w *fetchWorld) runWorker(t *testing.T) {
+// runWorker runs the server, with its worker, until the end of the test, or until the
+// call of the function that it returns.
+func (w *fetchWorld) runWorker(t *testing.T) func() {
 	t.Helper()
 
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
@@ -148,13 +151,16 @@ func (w *fetchWorld) runWorker(t *testing.T) {
 
 	go func() { done <- w.srv.Run(ctx) }()
 
-	t.Cleanup(func() {
+	end := sync.OnceFunc(func() {
 		stop()
 
 		if err := <-done; err != nil {
 			t.Errorf("run the server: %v", err)
 		}
 	})
+	t.Cleanup(end)
+
+	return end
 }
 
 // connect registers the app of the fake and makes the connection of acme.
@@ -383,8 +389,8 @@ func waitFor(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// wait waits for the end of the operation id and returns the snapshot.
-func (w *fetchWorld) wait(t *testing.T, snapshot string, id durable.ID) source.Snapshot {
+// until waits until the operation id is as done wants it, and returns it.
+func (w *fetchWorld) until(t *testing.T, id durable.ID, done func(op *durable.Operation) bool) durable.Operation {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), fetchWait)
@@ -395,19 +401,26 @@ func (w *fetchWorld) wait(t *testing.T, snapshot string, id durable.ID) source.S
 	for {
 		op, err := w.st.DurableOperations().Get(ctx, id)
 		if err != nil {
-			t.Fatalf("the fetch did not end: %v, the operation is %+v", err, last)
+			t.Fatalf("the wait for the fetch: %v, the operation is %+v", err, last)
 		}
 
-		last = op
-
-		if op.State == durable.StateSucceeded || op.State == durable.StateFailed {
-			break
+		if last = op; done(&op) {
+			return op
 		}
 
 		if err = waitFor(ctx, 20*time.Millisecond); err != nil {
-			t.Fatalf("the fetch did not end: %v, the operation is %+v", err, last)
+			t.Fatalf("the wait for the fetch: %v, the operation is %+v", err, last)
 		}
 	}
+}
+
+// wait waits for the end of the operation id and returns the snapshot.
+func (w *fetchWorld) wait(t *testing.T, snapshot string, id durable.ID) source.Snapshot {
+	t.Helper()
+
+	w.until(t, id, func(op *durable.Operation) bool {
+		return op.State == durable.StateSucceeded || op.State == durable.StateFailed
+	})
 
 	got, err := w.st.SourceSnapshots().Get(t.Context(), "acme", snapshot)
 	if err != nil {
@@ -585,6 +598,72 @@ func TestFetchLost(t *testing.T) {
 				t.Errorf("the second snapshot = %+v, want a new one that is ready", second)
 			}
 		})
+	}
+}
+
+// TestFetchInMaintenance proves that a fetch in maintenance mode waits, opens no
+// connection, and goes on after the end of the maintenance.
+func TestFetchInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	w := newFetchWorld(t)
+	s, _ := w.begin(t, w.push(t, map[string]string{"main.tf": "\n"}))
+	id := w.start(t, &s)
+
+	if err := w.st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := w.fake.Calls()
+
+	w.runWorker(t)
+
+	op := w.until(t, id, func(op *durable.Operation) bool { return op.Attempt > 1 })
+	if op.Failures != 0 || w.fake.Calls() != calls {
+		t.Errorf("in maintenance: %d failures and %d calls, want none", op.Failures, w.fake.Calls()-calls)
+	}
+
+	if err := w.st.SetState(t.Context(), maintenance.StateNormal); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := w.wait(t, s.ID, id); !got.Ready {
+		t.Errorf("the snapshot after the maintenance = %+v, want a ready one", got)
+	}
+}
+
+// TestFetchStop proves that a server that stops during a fetch gives back its claim, so
+// that another worker goes on at once and the fetch has no failure.
+func TestFetchStop(t *testing.T) {
+	t.Parallel()
+
+	w := newFetchWorld(t)
+	s, _ := w.begin(t, w.push(t, map[string]string{"main.tf": "\n"}))
+	id := w.start(t, &s)
+	reached := make(chan struct{})
+	begin := sync.OnceFunc(func() { close(reached) })
+
+	err := w.fake.ServeGit(fetchRepo, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		begin()
+		<-r.Context().Done()
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stop := w.runWorker(t)
+
+	select {
+	case <-reached:
+	case <-t.Context().Done():
+		t.Fatal("the fetch did not reach the Git host")
+	}
+
+	stop()
+
+	op, err := w.st.DurableOperations().Get(t.Context(), id)
+	if err != nil || op.State != durable.StatePending || op.Failures != 0 || op.Expiries != 0 {
+		t.Errorf("the operation after the stop = %+v, %v; want a pending one with no failure", op, err)
 	}
 }
 
