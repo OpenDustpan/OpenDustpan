@@ -13,8 +13,8 @@ The paths of the API start with `/api/dustpan/v1`.
 
 | Method and path | Action | Fresh sign-in | Answer |
 | --- | --- | --- | --- |
-| `POST /me/passkeys/register/begin` | `caller:manage-sign-in` | Yes | 200 with the creation options |
-| `POST /me/passkeys/register/finish` | `caller:manage-sign-in` | Yes | 201 with the passkey |
+| `POST /me/passkeys/register/begin` | `caller:manage-sign-in` | Yes, except for [the first factor](#the-first-factor) | 200 with the creation options |
+| `POST /me/passkeys/register/finish` | `caller:manage-sign-in` | Yes, except for [the first factor](#the-first-factor) | 201 with the passkey |
 | `GET /me/passkeys` | `caller:read` | No | 200 with the passkeys |
 | `DELETE /me/passkeys/{id}` | `caller:manage-sign-in` | Yes | 204 with no body |
 
