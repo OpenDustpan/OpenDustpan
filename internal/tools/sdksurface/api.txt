@@ -3503,7 +3503,7 @@ func (*pkg/workspace.StateBlobPage).OpenStateBlob(ctx context.Context, key pkg/b
 func (*pkg/workspace.TouchedBaseError).Error() string
 func (*pkg/workspace.TouchedBaseError).Is(target error) bool
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateNamespace(_ context.Context, ns pkg/namespace.Namespace) error
-func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreatePlannedJob(_ context.Context, j pkg/job.Job, _ pkg/namespace.Fence) error
+func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreatePlannedJob(_ context.Context, j *pkg/job.Job, _ pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateStateVersion(_ context.Context, sv pkg/workspace.StateVersion, _ pkg/namespace.Fence, _ int) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateWorkspace(_ context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).DeleteWorkspace(_ context.Context, ref pkg/workspace.Ref, _ pkg/namespace.Fence, _ pkg/inventory.Deletion) error
@@ -5756,7 +5756,7 @@ func pkg/workspace/workspacetest.AcceptEntry(fence pkg/namespace.Fence) pkg/audi
 func pkg/workspace/workspacetest.BlobSweep(tb testing.TB) pkg/workspace.SweepAccess
 func pkg/workspace/workspacetest.BlobSweepPrincipal(tb testing.TB) pkg/identity.Principal
 func pkg/workspace/workspacetest.JobEntry(j *pkg/job.Job) pkg/audit.Entry
-func pkg/workspace/workspacetest.JobWithPlan(t *testing.T, ns pkg/namespace.Name, ws pkg/workspace.ID, jobID string, planID string) pkg/job.Job
+func pkg/workspace/workspacetest.JobWithPlan(t *testing.T, ns pkg/namespace.Name, ws pkg/workspace.ID, jobID string, planID string) *pkg/job.Job
 func pkg/workspace/workspacetest.NewMemoryClaimBackend() *pkg/workspace/workspacetest.MemoryClaimBackend
 func pkg/workspace/workspacetest.NewRefusals() *pkg/workspace/workspacetest.Refusals
 func pkg/workspace/workspacetest.RunClaimStore(t *testing.T, newBackend pkg/workspace/workspacetest.ClaimBackendFactory)
@@ -8107,7 +8107,7 @@ type pkg/workspace.VersionSelector struct{Latest bool; ID pkg/workspace.StateVer
 type pkg/workspace.Workspace struct{CreatedAt time.Time; UpdatedAt time.Time; Lock pkg/workspace.Lock; LastRelease pkg/workspace.Release; ID pkg/workspace.ID; Ref pkg/workspace.Ref; NamespaceID pkg/namespace.ID; InCollection bool; Overrides pkg/namespace.Overrides; Revision int64; Origin pkg/identity.StateOrigin}
 type pkg/workspace/workspacehistorytest.Factory func(t *testing.T) pkg/workspace/workspacehistorytest.Store
 type pkg/workspace/workspacehistorytest.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; pkg/namespace.Store; pkg/workspace.BlameStore}
-type pkg/workspace/workspacetest.ClaimBackend interface{CreatePlannedJob(ctx context.Context, j pkg/job.Job, fence pkg/namespace.Fence) error; pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions; pkg/workspace.ClaimDeleted; pkg/workspace/workspacetest.claimAuditReader; pkg/workspace/workspacetest.claimSeeder}
+type pkg/workspace/workspacetest.ClaimBackend interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions; pkg/workspace.ClaimDeleted; pkg/workspace/workspacetest.claimAuditReader; pkg/workspace/workspacetest.claimSeeder; pkg/workspace/workspacetest.plannedJobSeeder}
 type pkg/workspace/workspacetest.ClaimBackendFactory func(t *testing.T) pkg/workspace/workspacetest.ClaimBackend
 type pkg/workspace/workspacetest.MemoryClaimBackend struct{*pkg/workspace.MemoryClaimStore}
 type pkg/workspace/workspacetest.Refusal struct{Namespace pkg/namespace.ID; Op string; Where internal/scopeaudit.Where}
