@@ -345,22 +345,6 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 	})
 }
 
-// refusedSuccess returns refusal, or ErrClaimLost when another claim replaced
-// pc: the holder of a replaced claim has no end records under the current claim,
-// and it must learn that it lost the phase.
-func (c *DurableClaimer) refusedSuccess(ctx context.Context, pc *PhaseClaim, refusal error) error {
-	op, err := c.operations.Get(ctx, pc.Claim.Operation)
-	if err != nil {
-		return fmt.Errorf("read the operation of job %s: %w", pc.Job, claimError(err))
-	}
-
-	if op.State != durable.StateRunning || op.Claim.Token != pc.Claim.Token || op.Claim.Owner != pc.Claim.Owner {
-		return fmt.Errorf("%w: %w: job %s", ErrClaimLost, durable.ErrClaimLost, pc.Job)
-	}
-
-	return refusal
-}
-
 // releaseEnd returns the end of the phase of j that the holder of claim gives
 // back, or that a claimer finds with a requested cancel: the rule of
 // AfterLostClaim with EventRelease. A step that changes resources and began
@@ -420,10 +404,8 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
-		if o.Succeeded {
-			if err := CheckSuccess(j, pc.Phase, pc.Claim.Token); err != nil {
-				return phaseEnd{}, c.refusedSuccess(ctx, &pc, err)
-			}
+		if err := c.checkOutcome(ctx, j, &pc, o); err != nil {
+			return phaseEnd{}, err
 		}
 
 		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
@@ -643,6 +625,32 @@ func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimReques
 	c.recordSkipped(ctx, maxSkippedClaims, last)
 
 	return Assignment{}, claimError(fmt.Errorf("claim: %d operations skipped: %w", maxSkippedClaims, durable.ErrNoWork))
+}
+
+// checkOutcome refuses a success that the step records of j do not support. It
+// returns ErrClaimLost when another claim replaced pc: the holder of a replaced
+// claim has no end records under the current claim, and it must learn that it
+// lost the phase.
+func (c *DurableClaimer) checkOutcome(ctx context.Context, j *Job, pc *PhaseClaim, o Outcome) error {
+	if !o.Succeeded {
+		return nil
+	}
+
+	refusal := CheckSuccess(j, pc.Phase, pc.Claim.Token)
+	if refusal == nil {
+		return nil
+	}
+
+	op, err := c.operations.Get(ctx, pc.Claim.Operation)
+	if err != nil {
+		return fmt.Errorf("read the operation of job %s: %w", pc.Job, claimError(err))
+	}
+
+	if op.State != durable.StateRunning || op.Claim.Token != pc.Claim.Token || op.Claim.Owner != pc.Claim.Owner {
+		return fmt.Errorf("%w: %w: job %s", ErrClaimLost, durable.ErrClaimLost, pc.Job)
+	}
+
+	return refusal
 }
 
 // requireApplyClaim denies the end of an apply phase without an accepted

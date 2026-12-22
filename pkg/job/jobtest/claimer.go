@@ -1097,8 +1097,9 @@ func testFinishUnproven(t *testing.T, h Harness) {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: tc.steps})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
 
-		for _, r := range tc.write(&a) {
-			record(t, h, &a, r)
+		records := tc.write(&a)
+		for k := range records {
+			record(t, h, &a, records[k])
 		}
 
 		err := h.Claimer.Finish(t.Context(), a.Claim, done)

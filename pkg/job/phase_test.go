@@ -426,3 +426,33 @@ func applyStep(name string, changes bool) job.Step {
 		Timeout: 0, AllowFailure: false, ChangesResources: changes, Outputs: nil,
 	}
 }
+
+// TestCheckSuccessNeedsAStep proves that a phase whose job has no step for it does
+// not succeed, that a phase that the job does not have is refused, and that a
+// deliver phase needs no step.
+//
+// Removal test: remove the case for no step, or the range check, from CheckSuccess.
+func TestCheckSuccessNeedsAStep(t *testing.T) {
+	t.Parallel()
+
+	var j job.Job
+
+	j.Phases = make([]job.Phase, 3)
+	j.Phases[0].Kind, j.Phases[1].Kind, j.Phases[2].Kind = job.PhasePlan, job.PhaseApply, job.PhaseDeliver
+
+	for phase := range 2 {
+		if err := job.CheckSuccess(&j, phase, 1); !errors.Is(err, job.ErrUnprovenSuccess) {
+			t.Errorf("CheckSuccess of the phase %d with no step = %v, want ErrUnprovenSuccess", phase, err)
+		}
+	}
+
+	for _, phase := range []int{-1, 3} {
+		if err := job.CheckSuccess(&j, phase, 1); !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("CheckSuccess of the phase %d = %v, want ErrInvalid", phase, err)
+		}
+	}
+
+	if err := job.CheckSuccess(&j, 2, 1); err != nil {
+		t.Errorf("CheckSuccess of the deliver phase = %v, want nil", err)
+	}
+}

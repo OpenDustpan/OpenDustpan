@@ -2,6 +2,7 @@ package runnerapi_test
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -61,9 +62,7 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 			l := s.launch()
 
 			s.jobs.mu.Lock()
-			for step, exit := range ended {
-				s.jobs.ended[step] = exit
-			}
+			maps.Copy(s.jobs.ended, ended)
 			s.jobs.mu.Unlock()
 
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),

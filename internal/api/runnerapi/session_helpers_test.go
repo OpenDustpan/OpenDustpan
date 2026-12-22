@@ -60,14 +60,6 @@ func newSessionJobs() *sessionJobs {
 	}
 }
 
-// endPlan records the end of each step of the plan phase, with no call.
-func (f *sessionJobs) endPlan() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.ended["init"], f.ended["plan"] = 0, 0
-}
-
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -363,6 +355,14 @@ func (f *sessionJobs) seedLog(step string, chunks int, size int64) {
 	defer f.mu.Unlock()
 
 	f.seed[step] = logSeed{chunks: chunks, bytes: size}
+}
+
+// endPlan records the end of each step of the plan phase, with no call.
+func (f *sessionJobs) endPlan() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ended["init"], f.ended["plan"] = 0, 0
 }
 
 // initChunks returns the chunks that the fake stored for the step init.
