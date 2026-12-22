@@ -177,13 +177,34 @@ func (s *Store) swapStaging(ctx context.Context, plan swapPlan) (backup.KeepAcce
 		CommitQuery:    "",
 	}
 
+	// Only a fenced restore has a durable holder. The two direct staging
+	// methods have no holder and log no wait.
+	wait := &swapWait{logger: nil, holder: nil, locked: false}
+	if plan.before != nil {
+		wait.logger = s.logger
+	}
+
+	defer wait.end()
+
 	var kept backup.KeepAccessResult
 
-	err := s.inLongTx(ctx, backupBound(), opts, func(tx pgx.Tx) error {
-		return s.swapTx(ctx, tx, plan, &kept)
+	// Each attempt for the swap lock is a transaction of its own. An attempt
+	// that does not get the lock rolls back before its first change, and
+	// releases the lock of the scope @server.
+	err := retrySwapLock(ctx, wait, func() error {
+		return s.inLongTx(ctx, backupBound(), opts, func(tx pgx.Tx) error {
+			return s.swapTx(ctx, tx, swapTry{plan: plan, wait: wait}, &kept)
+		})
 	})
 
 	return kept, err
+}
+
+// swapTry is one attempt of the swap of plan. wait counts the wait for the
+// swap lock over all the attempts.
+type swapTry struct {
+	plan swapPlan
+	wait *swapWait
 }
 
 // swapTx is the transaction of swapStaging on tx. It sets kept as swapIn
@@ -192,22 +213,26 @@ func (s *Store) swapStaging(ctx context.Context, plan swapPlan) (backup.KeepAcce
 // The swap takes the advisory lock of the scope @server first, before the swap
 // lock on the revocation journal. A write that runs in maintenance mode takes
 // the same advisory lock before it inserts into the journal, so the swap and
-// those writes cannot deadlock. The lock lasts to the commit of the swap.
-func (s *Store) swapTx(ctx context.Context, tx pgx.Tx, plan swapPlan, kept *backup.KeepAccessResult) error {
+// those writes cannot deadlock. The lock lasts to the end of tx. When a
+// snapshot read holds the swap lock, tx ends with errSwapLockHeld after one
+// short wait, so the other writes of the scope do not wait for that read.
+func (s *Store) swapTx(ctx context.Context, tx pgx.Tx, try swapTry, kept *backup.KeepAccessResult) error {
 	run := func(_ context.Context, fn func(q *db.Queries) error) error {
 		return fn(s.queries.WithTx(tx))
 	}
 
 	return runServerAuditTx(ctx, run, func(srv serverAuditTx) error {
-		return s.swapLockedTx(ctx, tx, srv, plan, kept)
+		return s.swapLockedTx(ctx, tx, srv, try, kept)
 	})
 }
 
 // swapLockedTx is swapTx after the transaction took the advisory lock of the
 // server audit scope.
 func (s *Store) swapLockedTx(
-	ctx context.Context, tx pgx.Tx, srv serverAuditTx, plan swapPlan, kept *backup.KeepAccessResult,
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, try swapTry, kept *backup.KeepAccessResult,
 ) error {
+	plan := try.plan
+
 	var live string
 
 	if err := statementOf("SELECT current_schema()").queryRow(ctx, tx).Scan(&live); err != nil {
@@ -218,16 +243,9 @@ func (s *Store) swapLockedTx(
 		return fmt.Errorf("apply staging schema %q over %q: %w", plan.staging, live, backup.ErrCorrupt)
 	}
 
-	// Only a fenced restore has a durable holder. The two direct staging
-	// methods have no holder and keep their previous logging behavior.
-	var logger *slog.Logger
-	if plan.before != nil {
-		logger = s.logger
-	}
-
 	// The swap lock comes before the swap touches a live table, so that no
 	// snapshot read overlaps the swap.
-	if err := lockSwap(ctx, tx, live, logger); err != nil {
+	if err := lockSwap(ctx, tx, live, try.wait); err != nil {
 		return err
 	}
 
