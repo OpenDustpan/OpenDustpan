@@ -358,8 +358,8 @@ one.
 
 The rules of this section apply when the installation setting
 `freshAuthEnabled` is on. Its default is `false`: the server then asks for no
-fresh sign-in, and an access token that holds the grant may approve a `destroy`
-and make a setting weaker. See "The setting freshAuthEnabled" in
+fresh sign-in, and an access token that holds the grant may make a setting
+weaker. A token approves a job only when a requirement names its principal. See "The setting freshAuthEnabled" in
 [approval rules](approval-rules.md).
 
 A signed-in person can create and rotate access tokens from the console,

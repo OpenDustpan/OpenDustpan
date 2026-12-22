@@ -199,7 +199,9 @@ the request, and the server writes nothing to the job.
    The person who started the job and a person who approved the phase already get the
    answer of rule 5 or 6 instead. A rejection needs no step. These rules apply only
    while `freshAuthEnabled` is on.
-4. An agent cannot approve. An agent can reject.
+4. An agent cannot approve. An agent can reject. An approval with an access token
+   counts only for a gate with no window that names the principal in `machineIds`.
+   Any other token answers 403. A job token and a trust token cannot approve.
 5. The person who started the job cannot approve it, also when an agent started it for that
    person, unless the gate has `allowSelf`. That person can reject.
 6. A person who approved this phase already cannot approve it again. The server answers 409
@@ -257,10 +259,10 @@ The answer is the job document with status 201 and the header `ETag`.
 | 400 | `request.body-invalid` | The body is not one JSON object, has an unknown field, or has an `Idempotency-Key` header |
 | 401 | `auth.unauthenticated` | The caller did not sign in |
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit |
-| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
+| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase, or no requirement names the machine. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
 | 403 | `job.self-approval` | The person who started the job tried to approve it |
-| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step, or the step of the caller does not meet the `freshAuthSeconds` of any requirement |
+| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step. Or the step of the caller does not meet the `freshAuthSeconds` of any requirement. Or each requirement that names the machine has a window |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.already-approved` | The caller approved this phase already |
 | 409 | `job.not-awaiting-approval` | The job waits for no approval |
@@ -440,8 +442,8 @@ the item key of a plan or of a log.
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
-| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced` |
-| `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
+| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `machineIds`, `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced` |
+| `approvals` | The approvals and confirmations that the gates got: `gate`, `for`, `subject`, `machine` (true for an approval with an access token), `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 
 The document holds the metadata of plans and logs. It never holds their

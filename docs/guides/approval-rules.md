@@ -27,8 +27,8 @@ first version of that gate:
 - The author of the job never counts as an approver of an approval default.
 - The strictest default wins. A default of a collection or of a unit can raise
   the count of the namespace. It cannot lower it.
-- A default that names no approvers lets any holder of the approve action, who is
-  not the author, approve.
+- A default that names no approvers lets any person who holds the approve action,
+  and is not the author, approve in a console session.
 - A default that names users or groups accepts a named user or an active
   member of a named group. The server checks the principal ID at approval.
   Reusing a name for a new account gives that account no right to approve
@@ -80,8 +80,8 @@ than the window. The rules are:
 - A step with a second factor, a passkey or an SSO sign-in meets a window. A
   password alone does not. The approval of a `destroy` still needs a second factor or
   a passkey.
-- An access token, a service principal or a workload gives no step. It fills
-  only gates with no window.
+- An access token gives no step. A machine fills only a gate that names it and
+  has no window, also while the setting is off.
 - A person whose step is too old for one gate can still fill a gate with a
   longer window, or with none. The approval then names only those gates in
   `for`. The person cannot approve the phase again, so sign in again first if
@@ -104,6 +104,50 @@ the setting on while a job waits, the earlier approvals of a gate with a window 
 counting. Other people must approve, or cancel the job and start it again.
 
 The job document shows `freshAuthSeconds` and `freshAuthEnforced` for each gate.
+
+## Let a machine approve
+
+An approval with an access token is the approval of a machine. The token can belong
+to a service principal or to a person. The server counts it only when a requirement
+names the principal by its stable ID in `machineIds`. An entry in `users`, a
+membership of a group, an ownership of the unit or a requirement that names no one
+never admits a machine.
+
+Name the machine in the default of the namespace. The ID is in the answer of
+`GET /api/server/principals`:
+
+```json
+{"count": 1, "approvers": {"machineIds": ["prn-4kd9q2m7xw1ztr8bnhyc"]}}
+```
+
+The rules are:
+
+- The machine also needs `job:read` and `job:approve` on the unit of the job.
+- A machine never approves a job that it started. No setting changes this.
+- A requirement with `freshAuthSeconds` accepts no machine, also while the setting
+  `freshAuthEnabled` is off. Remove the window, or name the machine in the default
+  of another scope that has no window.
+- A job token, the trust token of a workload and an agent never approve.
+- If you make a principal again with the same name, it has a new
+  ID. Save the default again with the new ID.
+- The server reads `machineIds` when the job starts. A later change of the default
+  does not remove an ID from a job that waits. To stop the machine, disable the
+  principal, or cancel the job.
+
+The save refuses a value that is not the ID of an enabled service principal or person
+with 422 and the code `gate.approvers-machine-missing`. An approval that the server
+refuses answers 403 and writes an entry with the outcome `denied` to the audit log.
+
+To see each machine that can approve in a namespace, read the default:
+
+```sh
+curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  "https://dustpan.example/api/dustpan/v1/namespaces/acme/approval-default"
+```
+
+Do this for each collection and unit that has a default, too. The job document shows
+`machineIds` for each gate, and `machine` for each approval. The audit entry of an
+approval has the changes `credential`, `machine` and `machineId`, and the ID of the token.
 
 ## A plan whose state changed
 
@@ -131,7 +175,7 @@ The server answers 200 with the stored default:
 ```json
 {
   "count": 2,
-  "approvers": {"groups": ["platform"], "users": [], "unitOwners": false},
+  "approvers": {"groups": ["platform"], "users": [], "machineIds": [], "unitOwners": false},
   "freshAuthSeconds": null,
   "version": 1
 }
@@ -141,6 +185,7 @@ The server answers 200 with the stored default:
 | --- | --- |
 | `count` | The number of approvals. Give 1 to 10. |
 | `approvers.groups`, `approvers.users` | Who may approve. Give none to let any holder of the approve action approve. Give at most 100 names of at most 256 bytes. |
+| `approvers.machineIds` | The stable IDs of the principals that may approve with an access token. Give at most 100 IDs. See [Let a machine approve](#let-a-machine-approve). |
 | `approvers.unitOwners` | Lets the owners of the unit approve. |
 | `freshAuthSeconds` | The age that a sign-in must not exceed for an approval. Give `null` for none, 0 for a new sign-in at each approval, or 60 to 900 seconds. |
 | `version` | The version of the stored default. The server sets it. |
@@ -162,12 +207,11 @@ rule:
   require the group-based setup described above.
 - When `unitOwners` is false, `count` must not be more than the number of
   people who can approve. The server counts each named user once and the
-  enabled members of each named group. A disabled principal does not count,
+  enabled persons of each named group. A disabled principal does not count,
   and a member who left the group does not count. A person in two groups counts
-  twice. When `freshAuthSeconds` is set, also to 0, an approval needs a new
-  sign-in, which only a person gives, so the server counts only the persons
-  among the named users and group members. With `freshAuthSeconds` null, a service principal or a
-  workload with the approve action can approve too, so it counts. With
+  twice. A service principal or a workload in `users` or in a group counts no
+  one. The server counts each ID in `machineIds` once, but only when
+  `freshAuthSeconds` is null: a machine cannot sign in again. With
   `unitOwners` true, or with no approver named, the server checks no count,
   because the owners or the holders of the approve action are not known when
   you save.
@@ -181,7 +225,7 @@ another ID, so it does not become an approver of the rule. To make the new
 group an approver, save the rule again with the name of the group.
 
 With `server:read-principals`, an unknown or ineligible user returns 422 with
-`gate.approvers-user-missing`. Without that permission, a missing user, a
+`gate.approvers-user-missing`. Without that permission, a missing user, a missing machine, a
 missing group and a count above the number of eligible approvers all return
 422 with `gate.approvers-unmet`. The answer omits names and membership counts.
 Lower the count or ask an administrator to check the approvers.
@@ -349,8 +393,9 @@ The rules:
   `freshAuthEnabled` is on (see "The setting freshAuthEnabled"). With the setting
   on, sign in with a passkey or a password and a second factor. A missing
   or stale step gives 403 and `mfa.fresh-step-required`. A rejection needs
-  no step. With the setting off, a person can use an access token that holds
-  the required grants.
+  no step.
+- A person approves in a console session. An approval with an access token is
+  the approval of a machine: see [Let a machine approve](#let-a-machine-approve).
 - One `reject` ends the job in the state `rejected`. A rejection by a person who
   did not start the job needs `job:cancel` on the unit. A namespace
   administrator can add the grant after they check the grant list:
@@ -466,8 +511,8 @@ the new value.
   loopback address). On such a server, an access token with the settings grant
   can turn the setting off. This is a known gap. A later change closes it.
 
-- With the setting off, an access token that holds `job:approve` may approve a
-  `destroy` for a person who meets the approval rules. The server still checks
+- With the setting off, an access token may approve a `destroy` when
+  `machineIds` of the requirement names its principal. The server still checks
   the plan binding. The audit entry of a `destroy` approval records
   `auth: none`. An agent still cannot approve.
 - With the setting on, each step in this guide asks for a fresh authentication,

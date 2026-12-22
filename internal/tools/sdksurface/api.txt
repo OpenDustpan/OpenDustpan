@@ -608,6 +608,7 @@ const pkg/gate.AccessRefusalWindow time.Duration = 60000000000
 const pkg/gate.ApproversCountAbove pkg/gate.ApproversReason = 4
 const pkg/gate.ApproversGroupInvalid pkg/gate.ApproversReason = 1
 const pkg/gate.ApproversGroupMissing pkg/gate.ApproversReason = 2
+const pkg/gate.ApproversMachineMissing pkg/gate.ApproversReason = 6
 const pkg/gate.ApproversUserInvalid pkg/gate.ApproversReason = 3
 const pkg/gate.ApproversUserMissing pkg/gate.ApproversReason = 5
 const pkg/gate.AuditDeleteAccessLimit untyped string = "namespace:delete-access-limit"
@@ -1024,6 +1025,9 @@ const pkg/job.AgentModeReviewRequest pkg/job.AgentMode = "review-request"
 const pkg/job.ApplyDenialCheckFailed untyped string = "claim-check-failed"
 const pkg/job.ApplyDenialOverlap untyped string = "claim-overlap"
 const pkg/job.ApplyDenialRequired untyped string = "claim-required"
+const pkg/job.ApproverMachine pkg/job.ApproverClass = 2
+const pkg/job.ApproverPerson pkg/job.ApproverClass = 1
+const pkg/job.ApproverRefused pkg/job.ApproverClass = 0
 const pkg/job.ArtifactSweepAuditAction untyped string = "job:artifact-sweep"
 const pkg/job.ArtifactSweepInterval time.Duration = 3600000000000
 const pkg/job.ArtifactSweepName untyped string = "job.artifact-sweep"
@@ -3836,12 +3840,15 @@ func (pkg/ipallow.List).Strings() []string
 func (pkg/job.AgentMode).Valid() bool
 func (pkg/job.AgentRef).IsZero() bool
 func (pkg/job.Approval).Clone() pkg/job.Approval
+func (pkg/job.Approval).Machine() bool
 func (pkg/job.ConfirmAuth).Valid() bool
 func (pkg/job.ExecutorKind).Valid() bool
 func (pkg/job.Freeze).ActiveAt(t time.Time) bool
 func (pkg/job.Freeze).Validate() error
 func (pkg/job.FreezePage).Validate() error
+func (pkg/job.Gate).AcceptsMachine(id string) bool
 func (pkg/job.Gate).AcceptsStep(auth pkg/job.ConfirmAuth, authAt time.Time, at time.Time) bool
+func (pkg/job.Gate).NamesMachine(id string) bool
 func (pkg/job.Gate).Status(approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func (pkg/job.Location).IsZero() bool
 func (pkg/job.Location).Validate() error
@@ -4786,6 +4793,7 @@ func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
 func pkg/job.AfterLostClaim(steps []pkg/job.Step, records []pkg/job.StepRecord, ev pkg/job.Event) (pkg/job.Event, string)
 func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, error)
 func pkg/job.AllowsEnd(ev pkg/job.Event) bool
+func pkg/job.ApproverClassOf(p pkg/identity.Principal) pkg/job.ApproverClass
 func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
 func pkg/job.BlockReason(blockerClaimID string, address string) string
@@ -4820,6 +4828,7 @@ func pkg/job.IsCredentialEnv(name string) bool
 func pkg/job.LogChunkAttemptKey(id pkg/job.ID, version string, seq int, attempt string) (pkg/blob.Key, error)
 func pkg/job.LogItem(unit pkg/history.Unit, version string) pkg/history.ItemRef
 func pkg/job.LogVersionOf(j *pkg/job.Job, version string) *pkg/job.LogRef
+func pkg/job.MachineRefusal(id string, gates []pkg/job.Gate, unit pkg/identity.Object) error
 func pkg/job.MarkCustomSteps(steps []pkg/job.Step) []pkg/job.Step
 func pkg/job.NeedsCommitLookup(p *pkg/job.Phase) bool
 func pkg/job.NewApplyClaimer(cfg pkg/job.ApplyClaimerConfig, opts ...pkg/job.ClaimerOption) (*pkg/job.DurableClaimer, error)
@@ -6305,7 +6314,7 @@ type pkg/gate.ApprovalDefault struct{Scope pkg/gate.Scope; Version int64; Count 
 type pkg/gate.ApprovalRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Approvers pkg/gate.Approvers; Count int; AuthorMayApprove bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration}
 type pkg/gate.ApproverDirectory interface{GroupByID(ctx context.Context, id string) (pkg/gate.GroupRef, pkg/gate.MemberCounts, error); pkg/gate.GroupResolver}
 type pkg/gate.ApproverPolicy struct{Production bool "json:\"-\""; IsDev pkg/gate.DevSubjectMatcher "json:\"-\""}
-type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []string "json:\"groupIds\""; Users []string "json:\"users\""; UserIDs []string "json:\"userIds\""; UnitOwners bool "json:\"unitOwners\""}
+type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []string "json:\"groupIds\""; Users []string "json:\"users\""; UserIDs []string "json:\"userIds\""; MachineIDs []string "json:\"machineIds\""; UnitOwners bool "json:\"unitOwners\""}
 type pkg/gate.ApproversError struct{Reason pkg/gate.ApproversReason; Count int64; People int64}
 type pkg/gate.ApproversReason int
 type pkg/gate.BlueprintVersion struct{Name string; Version int}
@@ -6410,7 +6419,7 @@ type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
-type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
+type pkg/gate.UserResolver interface{ResolveMachine(ctx context.Context, id string) (pkg/gate.UserRef, error); ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
 type pkg/gate/approverdirectorytest.Factory func(t *testing.T) pkg/gate/approverdirectorytest.Fixture
 type pkg/gate/approverdirectorytest.Fixture struct{Directory pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Group func(t *testing.T, name string) string; Member func(t *testing.T, group string, subject string, kind pkg/principal.Kind, disabled bool) string; Remove func(t *testing.T, group string, id string); Delete func(t *testing.T, id string); Rename func(t *testing.T, id string, name string)}
 type pkg/gate/cedargo.Engine struct{}
@@ -6574,7 +6583,8 @@ type pkg/job.AgentRef string
 type pkg/job.ApplyClaimGate interface{ApplyClaimHeld(ctx context.Context, c pkg/job.PhaseClaim) error}
 type pkg/job.ApplyClaimerConfig struct{Jobs pkg/job.Store; Operations pkg/durable.Store; Namespaces pkg/job.NamespaceReader; Gates pkg/job.GateGuard; Gate pkg/job.ApplyClaimGate; Denials pkg/job.DenialAuditor}
 type pkg/job.ApplyDenialError struct{Code string; ClaimState string; Blocker string; Err error}
-type pkg/job.Approval struct{Gate pkg/job.GateType; For []string; Subject string; Agent string; Verdict pkg/job.Verdict; Comment string; Plan *pkg/job.PlanBinding; At time.Time; Auth pkg/job.ConfirmAuth; AuthAt time.Time}
+type pkg/job.Approval struct{Gate pkg/job.GateType; For []string; Subject string; Credential pkg/identity.Credential; MachineID string; Agent string; Verdict pkg/job.Verdict; Comment string; Plan *pkg/job.PlanBinding; At time.Time; Auth pkg/job.ConfirmAuth; AuthAt time.Time}
+type pkg/job.ApproverClass int
 type pkg/job.ArtifactBlob struct{Rel string; ModifiedAt time.Time}
 type pkg/job.ArtifactBlobs struct{}
 type pkg/job.ArtifactKey struct{Plan string; Kind pkg/job.OutputKind; Version string; Seq int}
@@ -6635,7 +6645,7 @@ type pkg/job.FreezeCursor struct{StartsAt time.Time; ID string}
 type pkg/job.FreezePage struct{After pkg/job.FreezeCursor; Limit int}
 type pkg/job.FreezeStore interface{CreateFreeze(ctx context.Context, f pkg/job.Freeze, fence pkg/namespace.Fence, e pkg/audit.Entry) error; EndFreeze(ctx context.Context, id string, by string, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListFreezes(ctx context.Context, ns pkg/namespace.Name, since time.Time, page pkg/job.FreezePage) ([]pkg/job.Freeze, error)}
 type pkg/job.FrozenError struct{Freeze string}
-type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
+type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; MachineIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
 type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
 type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error)}
 type pkg/job.GateStatus string
@@ -6683,7 +6693,7 @@ type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
 type pkg/job.Purpose string
-type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
+type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Opened int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
 type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Batch int; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RecordStore interface{BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
@@ -8439,6 +8449,7 @@ var pkg/ipallow.ErrTooManyLists error
 var pkg/job.ErrAgentDenied error
 var pkg/job.ErrAlreadyApproved error
 var pkg/job.ErrApplyClaimRequired error
+var pkg/job.ErrApproverCredential error
 var pkg/job.ErrAuthStale error
 var pkg/job.ErrAuthorizerFailed error
 var pkg/job.ErrCanceled error
@@ -8457,6 +8468,8 @@ var pkg/job.ErrKeyConflict error
 var pkg/job.ErrLimit error
 var pkg/job.ErrLocked error
 var pkg/job.ErrLogDiffers error
+var pkg/job.ErrMachineNotNamed error
+var pkg/job.ErrMachineWindow error
 var pkg/job.ErrNoActiveFreeze error
 var pkg/job.ErrNoFreezeStore error
 var pkg/job.ErrNoPlan error
