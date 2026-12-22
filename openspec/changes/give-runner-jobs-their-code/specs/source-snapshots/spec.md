@@ -52,6 +52,14 @@ The server SHALL give a snapshot only to the job session whose claim names the j
 - **WHEN** another runner took over the claim
 - **THEN** the first session gets `claim-lost` and no byte of the pack
 
+### Requirement: A job with a commit never runs without its code
+
+The server SHALL answer `source-failed` for a job that names a commit and has no snapshot. No step of the job SHALL start.
+
+#### Scenario: A restore while a job waits
+- **WHEN** an operator restores a backup that has a job in the queue
+- **THEN** the phase of the job fails with the reason "the source of this job is not on the server; start the job again"
+
 ### Requirement: Old snapshots are deleted
 
 The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end. It SHALL delete no blob while a backup or a restore runs. It SHALL also delete a blob that belongs to no snapshot and that is older than 7 days.
