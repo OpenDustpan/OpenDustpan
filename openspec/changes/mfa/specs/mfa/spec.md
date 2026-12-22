@@ -78,10 +78,13 @@ The server SHALL take the second factor of a pending sign-in on one route, POST 
 
 - `method` `totp`: the field `code` holds 6 digits.
 - `method` `recovery-code`: the field `code` holds one recovery code.
-- `method` `passkey-options`: no other field. The answer is 200 with the request options of an assertion ceremony that is bound to the pending sign-in.
 - `method` `passkey`: the field `response` holds the response of the authenticator.
 
-The 401 answer is {"code": 401, "message": "The second factor is not valid. Run `opendustpan status` and sign in again."}. The route is public. A request with no pending cookie, an expired or void pending sign-in, an unknown method, or a field that the method does not name gets the 401 answer. Each failure spends one unit of the sign-in budget of the source address, and each refusal appends an audit entry.
+POST /api/dustpan/v1/sign-in/second-factor/passkey-options takes the pending cookie and no body. It SHALL answer 200 with the request options of an assertion ceremony that is bound to the pending sign-in. It has the same checks, the same 401 answer and the same budget, and each call also spends one unit of the budget of the passkey starts.
+
+A store that cannot answer gives 503 with the code `mfa.unavailable`, issues no session and spends no budget.
+
+The 401 answer is {"code": 401, "message": "The second factor is not valid. Run `opendustpan status` and sign in again."}. The routes are public. A request with no pending cookie, an expired or void pending sign-in, an unknown method, or a field that the method does not name gets the 401 answer. Each failure spends one unit of the sign-in budget of the source address, and each refusal appends an audit entry.
 
 #### Scenario: Valid TOTP code
 - **WHEN** a person gives a valid TOTP code with a pending cookie

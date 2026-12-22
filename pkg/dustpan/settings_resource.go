@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -188,6 +189,12 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	// value. A caller that gives none still gets the setting.
 	if fresh := setting.FreshAuthEnabledDeclaration(); !given[fresh.Key] {
 		out = append(out, fresh)
+	}
+
+	for _, d := range mfa.SettingDeclarations() {
+		if !given[d.Key] {
+			out = append(out, d)
+		}
 	}
 
 	out = append(out, ipAllowlistNamespaceDeclarations()...)

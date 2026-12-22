@@ -36,6 +36,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -507,6 +508,13 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 		return
 	}
 
+	// The counts of the name stay until the end of the full sign-in.
+	if res.Pending.Needed {
+		h.answerPending(w, res.Pending)
+
+		return
+	}
+
 	h.clearNameCounts(ctx, in)
 
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
@@ -527,6 +535,7 @@ func (h *Handler) completeLocal(
 	res, err := h.signIn.service.CompleteLocal(ctx, &signinsvc.LocalRequest{
 		Entry: signInEntry(r, "", session.ActionSignIn), PrincipalID: in.PrincipalID, UserID: in.UserID,
 		Assertion: in.Assertion, Generation: in.SessionGeneration, ChangeRequired: in.ChangeRequired,
+		Counts: in.Counts(), SecondFactorRequired: in.SecondFactorRequired,
 	})
 	if err == nil {
 		return res, true
@@ -537,6 +546,10 @@ func (h *Handler) completeLocal(
 		h.writeError(ctx, w, localUserError(localuser.ErrSignInFailed))
 
 		return res, false
+	}
+
+	if errors.Is(err, mfa.ErrUnavailable) {
+		err = errSecondFactorUnavailable
 	}
 
 	h.writeError(ctx, w, err)

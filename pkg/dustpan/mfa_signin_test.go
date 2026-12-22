@@ -1,0 +1,412 @@
+package dustpan_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/totp"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/secret"
+)
+
+const (
+	pendingCookie    = "__Host-dustpan_pending"
+	secondFactorPath = "/api/dustpan/v1/sign-in/second-factor"
+)
+
+// mfaServer is a started server with the local user alice, who has a password.
+type mfaServer struct {
+	localServer
+
+	st     *sqlite.Store
+	person string
+}
+
+func newMFAServer(t *testing.T, extra ...dustpan.Option) mfaServer {
+	t.Helper()
+
+	st, blobs, authn := requireServerPorts(t)
+	opts := append(fullServerOptions(t, st, blobs, authn),
+		localUserSettings(st), dustpan.WithPublicURL(localPublicURL),
+		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))))
+
+	srv, err := dustpan.NewServer(append(opts, extra...)...)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	s := mfaServer{localServer: localServer{handler: startedHandler(t, srv)}, st: st, person: ""}
+
+	// The password sign-in is off by default next to an identity provider.
+	s.set(t, `{"signIn.localPassword.enabled":"true"}`)
+
+	user := s.createLocalUser(t)
+	redeemed := s.do(t, http.MethodPost, "/api/dustpan/v1/local-users/redeem",
+		`{"oneTimeCode":"`+user.code+`","password":"`+localPassword+`"}`, anonymous())
+	wantAnswer(t, "redeem", redeemed, http.StatusNoContent, "")
+
+	p, err := st.GetPrincipalBySubject(t.Context(), user.subject)
+	if err != nil {
+		t.Fatalf("principal of alice: %v", err)
+	}
+
+	s.person = p.ID
+
+	return s
+}
+
+// set changes settings with PATCH /api/dustpan/v1/settings.
+func (s mfaServer) set(t *testing.T, patch string) {
+	t.Helper()
+
+	ts := httptest.NewServer(s.handler)
+	defer ts.Close()
+
+	_, etag := readSettings(t, ts.URL)
+	if status, body := patchSettings(t, ts.URL, etag, patch); status != http.StatusOK {
+		t.Fatalf("PATCH %s = %d: %s", patch, status, body)
+	}
+}
+
+// entry returns an audit entry of a write of the test.
+func (s mfaServer) entry(outcome audit.Outcome) audit.Entry {
+	var e audit.Entry
+
+	e.At, e.Namespace, e.Subject = time.Now().UTC().Truncate(time.Millisecond), audit.ServerScope, "test"
+	e.Action, e.Object, e.Channel = "test", "principal:"+s.person, audit.ChannelAPI
+	e.Kind, e.Outcome = audit.KindChange, outcome
+
+	return e
+}
+
+// enroll gives alice a TOTP factor, sealed with the key of the server, and
+// recovery codes. No route enrolls them yet. It returns the TOTP secret.
+func (s mfaServer) enroll(t *testing.T) []byte {
+	t.Helper()
+
+	secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
+		Keys: s.st, Wrapper: testWrapper(t), Now: time.Now,
+	})
+	if err != nil {
+		t.Fatalf("secrets: %v", err)
+	}
+
+	codes, err := totp.New(secrets)
+	if err != nil {
+		t.Fatalf("codes: %v", err)
+	}
+
+	key, err := totp.NewSecret()
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+
+	ref := stepup.TOTPRef{PersonID: s.person, ID: "tot-alice"}
+
+	sealed, err := codes.Seal(t.Context(), ref, key)
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+
+	at := time.Now().UTC().Truncate(time.Millisecond)
+
+	err = s.st.EnrollTOTP(t.Context(), stepup.TOTP{
+		ID: ref.ID, PersonID: s.person, Sealed: sealed, Pending: true, PendingUntil: at.Add(time.Minute), LastStep: 0,
+		Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+	}, s.entry(audit.OutcomeSuccess), s.entry(audit.OutcomeDenied))
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+
+	err = s.st.ConfirmTOTP(t.Context(), ref, at, s.entry(audit.OutcomeSuccess), s.entry(audit.OutcomeDenied))
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	digests := make([]mfa.Digest, 0, mfa.RecoveryCodeCount)
+	for i := range mfa.RecoveryCodeCount {
+		digests = append(digests, mfa.DigestOf([]byte("recovery-"+string(rune('a'+i)))))
+	}
+
+	err = s.st.ReplaceRecoveryCodes(
+		t.Context(), s.person, digests, s.entry(audit.OutcomeSuccess), s.entry(audit.OutcomeDenied),
+	)
+	if err != nil {
+		t.Fatalf("recovery codes: %v", err)
+	}
+
+	return key
+}
+
+// cookieOf returns the value of the cookie name of rec, or "".
+func cookieOf(rec *httptest.ResponseRecorder, name string) string {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c.Value
+		}
+	}
+
+	return ""
+}
+
+func (s mfaServer) password(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+
+	return s.do(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
+		`{"userName":"alice","password":"`+localPassword+`"}`, anonymous())
+}
+
+// pending gives the password and returns the pending cookie. The answer has no
+// session cookie and no access cookie.
+func (s mfaServer) pending(t *testing.T, what string) string {
+	t.Helper()
+
+	rec := s.password(t)
+	wantAnswer(t, what, rec, http.StatusAccepted, "")
+
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != pendingCookie || cookies[0].Value == "" {
+		t.Fatalf("%s: cookies = %v, want the pending cookie only", what, cookies)
+	}
+
+	c := cookies[0]
+	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge <= 0 ||
+		c.MaxAge > int(mfa.PendingLifetime/time.Second) || rec.Body.Len() != 0 {
+		t.Fatalf("%s: cookie = %+v with the body %q, want a strict cookie of the pending life", what, c, rec.Body)
+	}
+
+	return c.Value
+}
+
+// factor sends body with the pending cookie. change edits the request.
+func (s mfaServer) factor(
+	t *testing.T, cookie, body string, change func(r *http.Request),
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, secondFactorPath, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", localPublicURL)
+
+	if cookie != "" {
+		r.Header.Set("Cookie", pendingCookie+"="+cookie)
+	}
+
+	if change != nil {
+		change(r)
+	}
+
+	rec := httptest.NewRecorder()
+	s.handler.ServeHTTP(rec, r)
+
+	return rec
+}
+
+// wantSession fails unless rec is a 204 with a session of alice and a deleted
+// pending cookie.
+func (s mfaServer) wantSession(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	wantAnswer(t, what, rec, http.StatusNoContent, "")
+
+	if got := s.readSession(t, sessionOf(t, rec)).subject; !strings.HasPrefix(got, "local:") {
+		t.Fatalf("%s: subject = %q", what, got)
+	}
+
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == pendingCookie && c.MaxAge < 0 {
+			return
+		}
+	}
+
+	t.Fatalf("%s: the pending cookie stays: %v", what, rec.Result().Cookies())
+}
+
+// denials counts the refusals in the audit log. The passkey service writes its
+// own action for a refused passkey.
+func (s mfaServer) denials(t *testing.T) int {
+	t.Helper()
+
+	listing, err := s.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	n := 0
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Outcome == audit.OutcomeDenied {
+			n++
+		}
+	}
+
+	return n
+}
+
+// wantRefused fails unless rec is the one answer of a refused second factor,
+// with no cookie and one denial entry since before.
+func (s mfaServer) wantRefused(t *testing.T, what string, rec *httptest.ResponseRecorder, before int) {
+	t.Helper()
+
+	wantAnswer(t, what, rec, http.StatusUnauthorized, "mfa.second-factor-failed")
+
+	var body struct {
+		Message string `json:"message"`
+	}
+
+	const want = "The second factor is not valid. Run `opendustpan status` and sign in again."
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Message != want {
+		t.Errorf("%s: message = %q (%v), want %q", what, body.Message, err, want)
+	}
+
+	if len(rec.Result().Cookies()) != 0 {
+		t.Errorf("%s: the answer sets %v", what, rec.Result().Cookies())
+	}
+
+	if got := s.denials(t) - before; got != 1 {
+		t.Errorf("%s: %d denial entries, want 1", what, got)
+	}
+}
+
+func totpBody(code string) string { return `{"method":"totp","code":"` + code + `"}` }
+
+func recoveryBody(code string) string { return `{"method":"recovery-code","code":"` + code + `"}` }
+
+// TestMfaLocalPasswordNeedsSecondFactor drives each row of the gate rule
+// through the password route, with the settings of the settings route.
+func TestMfaLocalPasswordNeedsSecondFactor(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t)
+
+	wantAnswer(t, "MFA off", s.password(t), http.StatusNoContent, "")
+
+	s.set(t, `{"mfa.enabled":true}`)
+	wantAnswer(t, "MFA on, no factor", s.password(t), http.StatusNoContent, "")
+
+	s.set(t, `{"mfa.requireForAll":true}`)
+	s.pending(t, "required for all, no factor")
+
+	s.set(t, `{"mfa.requireForAll":false}`)
+	key := s.enroll(t)
+	s.pending(t, "a factor")
+
+	cookie := s.pending(t, "a factor, again")
+	code := totp.Code(key, totp.StepOf(time.Now()))
+	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(code), nil))
+
+	// The code and the pending sign-in work once.
+	before := s.denials(t)
+	s.wantRefused(t, "used pending sign-in", s.factor(t, cookie, totpBody(code), nil), before)
+
+	before = s.denials(t)
+	s.wantRefused(t, "replayed code", s.factor(t, s.pending(t, "replay"), totpBody(code), nil), before)
+
+	s.wantSession(t, "recovery code", s.factor(t, s.pending(t, "recovery"), recoveryBody("recovery-a"), nil))
+
+	before = s.denials(t)
+	s.wantRefused(t, "used recovery code",
+		s.factor(t, s.pending(t, "recovery again"), recoveryBody("recovery-a"), nil), before)
+}
+
+// TestSecondFactorAskedNextToSSO checks the password next to an SSO provider:
+// refused while built-in MFA is off, pending while it is on.
+func TestSecondFactorAskedNextToSSO(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t, dustpan.WithOIDCProvider(oidcProvider("corp")))
+
+	wantAnswer(t, "MFA off", s.password(t), http.StatusForbidden, "local-user.second-factor-required")
+
+	s.set(t, `{"mfa.enabled":true}`)
+	s.pending(t, "MFA on, no factor")
+
+	key := s.enroll(t)
+	cookie := s.pending(t, "MFA on, a factor")
+	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(totp.Code(key, totp.StepOf(time.Now()))), nil))
+}
+
+// TestSecondFactorRefusesHostileRequests sends each hostile request with a good
+// pending cookie and, where it fits, a good recovery code. Each one gets the
+// same answer and one denial entry, and the code stays good.
+func TestSecondFactorRefusesHostileRequests(t *testing.T) {
+	t.Parallel()
+
+	good := recoveryBody("recovery-a")
+
+	for name, tc := range map[string]struct {
+		change func(r *http.Request)
+		cookie func(good string) string
+		body   string
+	}{
+		"another site": {
+			func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, nil, good,
+		},
+		"no pending cookie":   {nil, func(string) string { return "" }, good},
+		"changed cookie":      {nil, func(c string) string { return c[:len(c)-4] + "AAAA" }, good},
+		"cookie of no server": {nil, func(string) string { return "x" }, good},
+		"unknown method":      {nil, nil, `{"method":"sms","code":"recovery-a"}`},
+		"no method":           {nil, nil, `{"code":"recovery-a"}`},
+		"field of another method": {
+			nil, nil, `{"method":"recovery-code","code":"recovery-a","response":{}}`,
+		},
+		"passkey start as method":  {nil, nil, `{"method":"passkey-options"}`},
+		"unknown field":            {nil, nil, `{"method":"recovery-code","code":"recovery-a","person":"prn-x"}`},
+		"two objects":              {nil, nil, good + good},
+		"not JSON":                 {nil, nil, `method=recovery-code`},
+		"too large":                {nil, nil, recoveryBody(strings.Repeat("a", 1<<20))},
+		"wrong recovery code":      {nil, nil, recoveryBody("recovery-z")},
+		"recovery code as TOTP":    {nil, nil, totpBody("recovery-a")},
+		"passkey with no ceremony": {nil, nil, `{"method":"passkey","response":{"id":"x"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newMFAServer(t)
+			s.set(t, `{"mfa.enabled":true}`)
+			s.enroll(t)
+
+			held := s.pending(t, name)
+
+			sent := held
+			if tc.cookie != nil {
+				sent = tc.cookie(held)
+			}
+
+			before := s.denials(t)
+			rec := s.factor(t, sent, tc.body, tc.change)
+			s.wantRefused(t, name, rec, before)
+
+			// The refusal used neither the pending sign-in nor the code.
+			s.wantSession(t, "the good factor after the refusal", s.factor(t, held, good, nil))
+		})
+	}
+}
+
+// TestSecondFactorVoidAfterWrongFactors gives 5 wrong factors and then a good
+// one.
+func TestSecondFactorVoidAfterWrongFactors(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t)
+	s.set(t, `{"mfa.enabled":true}`)
+	s.enroll(t)
+
+	cookie := s.pending(t, "password")
+
+	for range mfa.PendingMaxFailures {
+		before := s.denials(t)
+		s.wantRefused(t, "wrong factor", s.factor(t, cookie, recoveryBody("recovery-z"), nil), before)
+	}
+
+	before := s.denials(t)
+	s.wantRefused(t, "good factor on a void sign-in", s.factor(t, cookie, recoveryBody("recovery-a"), nil), before)
+}

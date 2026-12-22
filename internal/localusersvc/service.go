@@ -32,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -116,7 +117,7 @@ type Auditor interface {
 	AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error)
 }
 
-// Config holds the dependencies of a Service. Every field but Now and SSO is
+// Config holds the dependencies of a Service. Every field but Now, SSO and MFA is
 // required. A nil Settings applies the defaults of each setting. A nil SSO
 // means that the installation has no identity provider.
 type Config struct {
@@ -134,6 +135,10 @@ type Config struct {
 	// SSO reports whether the installation has an identity provider: a
 	// provider of the configuration or an enabled stored provider.
 	SSO func(ctx context.Context) (bool, error)
+	// MFA reads the policy of built-in MFA. While it is on, the sign-in
+	// service asks for a second factor, so a password next to an identity
+	// provider is not refused. Nil means that built-in MFA is off.
+	MFA mfa.PolicySource
 	// ConsoleSignIn is the condition that decides whether the server has a
 	// console sign-in. The password sign-in needs one: the session cookie and
 	// the check of the request origin need it. A condition that turns the
@@ -170,6 +175,7 @@ type Service struct {
 	keys          NameKeys
 	settings      Settings
 	sso           func(ctx context.Context) (bool, error)
+	mfa           mfa.PolicySource
 	consoleSignIn consolesignin.Condition
 	reach         access.ReachConfig
 	subjects      Subjects
@@ -225,7 +231,7 @@ func New(cfg Config) (*Service, error) {
 		locks:      cfg.Locks,
 		keys:       cfg.Keys,
 		settings:   cfg.Settings,
-		sso:        cfg.SSO, consoleSignIn: cfg.ConsoleSignIn, reach: cfg.Reach, subjects: cfg.Subjects,
+		sso:        cfg.SSO, mfa: cfg.MFA, consoleSignIn: cfg.ConsoleSignIn, reach: cfg.Reach, subjects: cfg.Subjects,
 		now:     now,
 		kind:    cfg.Kind,
 		dummyMu: sync.Mutex{},
@@ -328,6 +334,17 @@ func (s *Service) Policy(ctx context.Context) (Policy, error) {
 	}
 
 	return p, nil
+}
+
+// NextToSSO reports whether the password sign-in is set to on next to an
+// identity provider. Each password sign-in then needs a second factor.
+func (s *Service) NextToSSO(ctx context.Context) (bool, error) {
+	p, err := s.Policy(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	return p.Enabled && nextToSSO(p), nil
 }
 
 // policyOf builds the policy from the text of each setting. A value that is

@@ -31,6 +31,20 @@ type SignedIn struct {
 	locks             lockKeys
 	SessionGeneration uint64
 	ChangeRequired    bool
+	// SecondFactorRequired reports that the password alone must give no
+	// session. The sign-in service refuses a sign-in with it that asked for no
+	// second factor.
+	SecondFactorRequired bool
+}
+
+// Counts returns the failure counts of the sign-in, for the end of a sign-in
+// with a second factor.
+func (s *SignedIn) Counts() []session.FailureCount {
+	if s.locks.name == "" {
+		return nil
+	}
+
+	return []session.FailureCount{{Name: s.locks.name, Source: s.locks.sub}}
 }
 
 // SignIn checks the user name and the password. It returns
@@ -207,6 +221,7 @@ func (s *Service) verify(ctx context.Context, in *attempt, nfc string, p Policy)
 		},
 		PrincipalID: in.cred.User.PrincipalID, UserID: in.cred.User.ID, locks: keys,
 		SessionGeneration: in.cred.SessionGeneration, ChangeRequired: in.cred.User.ChangeRequired,
+		SecondFactorRequired: nextToSSO(p),
 	}, nil
 }
 
@@ -333,14 +348,30 @@ func (s *Service) principalRefusal(ctx context.Context, cred localuser.Credentia
 		return ReasonBreakGlass
 	case s.kind != installation.KindDev && (cred.User.Demo || principal.IsDevSubject(pr.Subject)):
 		return ReasonDevSubject
-	case p.SSO && p.EnabledSource == SourceSet:
+	case nextToSSO(p) && !s.asksSecondFactor(ctx):
 		// Next to an identity provider, a password sign-in needs a second
-		// factor. The server cannot ask for one yet, so the sign-in fails
-		// closed.
+		// factor. While built-in MFA is off, the server asks for none, so the
+		// sign-in fails closed.
 		return ReasonSecondFactor
 	default:
 		return ""
 	}
+}
+
+// nextToSSO reports that the password sign-in is set to on next to an identity
+// provider. A password alone then gives no session.
+func nextToSSO(p Policy) bool { return p.SSO && p.EnabledSource == SourceSet }
+
+// asksSecondFactor reports whether built-in MFA is on, so that the sign-in
+// service asks for a second factor. A policy that cannot be read gives false.
+func (s *Service) asksSecondFactor(ctx context.Context) bool {
+	if s.mfa == nil {
+		return false
+	}
+
+	p, err := s.mfa.Policy(ctx)
+
+	return err == nil && p.Enabled
 }
 
 // rehash stores a new hash of the password with the current parameters, with

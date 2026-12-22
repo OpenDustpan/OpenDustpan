@@ -405,6 +405,18 @@ type PendingClaims struct {
 	// RefreshKey is the thumbprint of the refresh key that the first factor
 	// proved.
 	RefreshKey Thumbprint
+	// Counts are the failure counts of the first factor. The end of the full
+	// sign-in clears them.
+	Counts []FailureCount
+}
+
+// FailureCount names one failure count of a password sign-in.
+type FailureCount struct {
+	// Name is the keyed digest of the name that the count counts, never the
+	// name.
+	Name string
+	// Source is the source prefix of the attempt.
+	Source string
 }
 
 // Sealer seals and opens the cookies of sessions with the session key ring.

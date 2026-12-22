@@ -90,7 +90,7 @@ func newGateFixture(t *testing.T) *gateFixture {
 	counted := &countingCodes{codes: codes, n: atomic.Int64{}}
 	g := &gateFixture{fixture: f, gate: nil, codes: counted, secret: nil, cfg: mfasvc.GateConfig{
 		Policy: policyOn(false), Store: f.store, TOTP: f.store, Codes: counted, Assertions: f.svc, States: f.store,
-		Sessions: sessions, Sealer: ring.Ring.StateSealer(), Audit: f.store, Log: nil,
+		Sessions: sessions, Sealer: ring.Ring.StateSealer(), Audit: f.store, Locks: nil, Log: nil,
 	}}
 	g.rebuild(t)
 	g.enroll(t)

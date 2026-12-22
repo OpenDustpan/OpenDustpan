@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
@@ -366,6 +367,11 @@ type signInServiceInputs struct {
 	sessions *session.Sessions
 	audit    audit.ServerStore
 	logger   *slog.Logger
+	// secondFactor stands between a correct password and a session. nil means
+	// that the server has no built-in MFA.
+	secondFactor *mfasvc.Gate
+	// nextToSSO reports the password sign-in next to an SSO provider.
+	nextToSSO func(ctx context.Context) (bool, error)
 	// onAuditFailure is called when the audit entry of a refused sign-in is
 	// not written. nil means no call.
 	onAuditFailure func()
@@ -449,7 +455,15 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		nameKeys = keys
 	}
 
+	// A nil gate never goes into the interface.
+	var secondFactor signinsvc.SecondFactor
+	if in.secondFactor != nil {
+		secondFactor = in.secondFactor
+	}
+
 	svc, err := signinsvc.New(signinsvc.Config{
+		SecondFactor:   secondFactor,
+		NextToSSO:      in.nextToSSO,
 		Principals:     in.principals,
 		Disabler:       records,
 		Generations:    generations,

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -26,6 +27,14 @@ func testNow() time.Time { return time.Date(2026, time.November, 5, 12, 0, 0, 0,
 
 // world holds the fake ports of one test and what they saw.
 type world struct {
+	// second is the answer of the second-factor gate, and firsts are the
+	// passwords that it got.
+	second    mfasvc.PendingSignIn
+	secondErr error
+	firsts    []mfasvc.FirstFactor
+	ssoNext   bool
+	ssoErr    error
+
 	mu sync.Mutex
 
 	// What the ports answer.
@@ -101,6 +110,33 @@ func (h *capturedLog) text() string {
 
 	return b.String()
 }
+
+// PrincipalState implements signinsvc.States: each person has the generation 5.
+func (*world) PrincipalState(context.Context, string) (session.PrincipalState, error) {
+	var st session.PrincipalState
+
+	st.Generation = 5
+
+	return st, nil
+}
+
+// fakeGate is the second-factor gate over a world.
+type fakeGate struct{ w *world }
+
+func (w *world) gate() fakeGate { return fakeGate{w: w} }
+
+func (g fakeGate) Begin(
+	_ context.Context, _ audit.Entry, f *mfasvc.FirstFactor,
+) (mfasvc.PendingSignIn, error) {
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+
+	g.w.firsts = append(g.w.firsts, *f)
+
+	return g.w.second, g.w.secondErr
+}
+
+func (w *world) nextToSSO(context.Context) (bool, error) { return w.ssoNext, w.ssoErr }
 
 // newWorld returns the fake ports of a test. By default the principal prn-1
 // exists and each port answers.
@@ -240,7 +276,7 @@ func (w *world) service(t *testing.T) *signinsvc.Service {
 
 	svc, err := signinsvc.New(signinsvc.Config{
 		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: groups,
-		Removals: removals, States: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Removals: removals, States: w, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
 	})
 	if err != nil {

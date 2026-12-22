@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -18,6 +19,9 @@ import (
 
 // Audit actions of the second factor of a sign-in.
 const (
+	// ActionSecondFactorAsked is a correct password that gave a pending sign-in
+	// and no session.
+	ActionSecondFactorAsked = "sign-in.second-factor-asked"
 	// ActionSecondFactorRefused is a second factor that gave no session.
 	ActionSecondFactorRefused = "sign-in.second-factor-refused"
 	// ActionSecondFactorCounted is the count of one attempt, which the server
@@ -96,7 +100,15 @@ type GateConfig struct {
 	Sessions   SessionDrafts
 	Sealer     session.StateSealer
 	Audit      Auditor
-	Log        *slog.Logger
+	// Locks clears the failure counts of the password. Nil leaves them, which is
+	// the safe direction.
+	Locks CountClearer
+	Log   *slog.Logger
+}
+
+// CountClearer clears the failure counts of a password sign-in.
+type CountClearer interface {
+	ClearNameFailures(ctx context.Context, scope, name, sub string) error
 }
 
 // Gate stands between a correct password and a session. It turns the password
@@ -135,7 +147,10 @@ type FirstFactor struct {
 	Method   mfa.FirstMethod
 	// Generation is the session generation that the read of the password
 	// returned.
-	Generation        uint64
+	Generation uint64
+	// Counts are the failure counts of the password. The gate clears them after
+	// the session is stored: only the end of the full sign-in clears a count.
+	Counts            []session.FailureCount
 	SSOProviderExists bool
 	LocalPasswordSet  bool
 }
@@ -164,7 +179,7 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 		return none, nil
 	}
 
-	has, err := g.hasFactor(ctx, f.PersonID)
+	has, err := g.HasFactor(ctx, f.PersonID)
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the factors cannot be read", err)
 	}
@@ -181,6 +196,7 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	cookie, err := g.cfg.Sealer.SealPending(ctx, session.PendingClaims{
 		CreatedAt: at, ExpiresAt: expires, AuthTime: f.AuthTime, PrincipalID: f.PersonID, Provider: f.Provider,
 		Restriction: session.RestrictionNone, Generation: f.Generation, RefreshKey: session.Thumbprint{},
+		Counts: f.Counts,
 	})
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the pending cookie cannot be sealed", err)
@@ -194,6 +210,13 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	denial := g.entry(base, f.PersonID, ActionSecondFactorRefused, audit.OutcomeDenied, "pending sign-in refused")
 	if err := g.cfg.Store.CreatePending(ctx, p, digestOf(cookie), denial); err != nil {
 		return none, fmt.Errorf("%w: store the pending sign-in: %w", mfa.ErrUnavailable, err)
+	}
+
+	// The person sees who has the password: a correct password with no second
+	// factor after it leaves this entry.
+	asked := g.entry(base, f.PersonID, ActionSecondFactorAsked, audit.OutcomeSuccess, "correct password")
+	if _, err := g.cfg.Audit.AppendServer(ctx, asked); err != nil {
+		return none, fmt.Errorf("%w: append the entry of the pending sign-in: %w", mfa.ErrUnavailable, err)
 	}
 
 	return PendingSignIn{ExpiresAt: expires, Cookie: cookie, Needed: true}, nil
@@ -232,6 +255,8 @@ type SecondFactorSignIn struct {
 	Session session.Session
 	Secret  session.Secret
 	Method  mfa.FirstMethod
+	// Factor is the second factor that the person gave.
+	Factor SecondFactor
 }
 
 // Finish checks the second factor of the pending sign-in of cookie and gives
@@ -278,10 +303,10 @@ func (g *Gate) Finish(
 	return g.complete(ctx, base, &o, owner, answer.Method)
 }
 
-// hasFactor reports whether the person has a passkey or an active TOTP factor.
+// HasFactor reports whether the person has a passkey or an active TOTP factor.
 // A suspended passkey and a disabled TOTP factor count: a factor that stops
 // working must never make a password enough.
-func (g *Gate) hasFactor(ctx context.Context, personID string) (bool, error) {
+func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
 	keys, err := g.cfg.Store.Passkeys(ctx, personID)
 	if err != nil {
 		return false, fmt.Errorf("read the passkeys: %w", err)
@@ -503,7 +528,9 @@ func (g *Gate) complete(
 
 	switch {
 	case err == nil:
-		return SecondFactorSignIn{Session: sess, Secret: secret, Method: o.pending.Method}, nil
+		g.clearCounts(ctx, o.claims.Counts)
+
+		return SecondFactorSignIn{Session: sess, Secret: secret, Method: o.pending.Method, Factor: factor}, nil
 	case errors.Is(err, mfa.ErrNotFound), errors.Is(err, mfa.ErrVoid), errors.Is(err, mfa.ErrInvalid),
 		errors.Is(err, session.ErrGenerationChanged), errors.Is(err, session.ErrPrincipalDisabled),
 		errors.Is(err, session.ErrPrincipalNotFound):
@@ -511,6 +538,30 @@ func (g *Gate) complete(
 		return none, ErrSecondFactorFailed
 	default:
 		return none, g.unavailable(ctx, base, person, "the session cannot be stored", err)
+	}
+}
+
+// clearCounts clears the failure counts of the password after the session is
+// stored. A failed clear leaves the count, which is the safe direction, so the
+// sign-in still succeeds.
+func (g *Gate) clearCounts(ctx context.Context, counts []session.FailureCount) {
+	if g.cfg.Locks == nil {
+		return
+	}
+
+	for _, c := range counts {
+		if c.Name == "" {
+			continue
+		}
+
+		for scope, sub := range map[string]string{
+			authgate.ScopePassword: c.Source, authgate.ScopePasswordName: "",
+		} {
+			if err := g.cfg.Locks.ClearNameFailures(ctx, scope, c.Name, sub); err != nil {
+				g.cfg.Log.WarnContext(ctx, "the counts of a sign-in were not cleared",
+					slog.String("scope", scope), slog.String("error", err.Error()))
+			}
+		}
 	}
 }
 

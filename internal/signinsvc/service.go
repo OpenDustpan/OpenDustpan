@@ -41,7 +41,9 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -90,6 +92,7 @@ const (
 	ReasonDisableFailed      = "identity provider reports the person as disabled, and the disable failed"
 	ReasonLocalPrincipalGone = "principal of the local user was not found"
 	ReasonDisableLastAdmin   = "identity provider reports the last administrator as disabled, and the server keeps the person"
+	ReasonSecondFactor       = "password needs a second factor and built-in MFA asked for none"
 	ReasonGenerationChanged  = "session generation changed during the sign-in"
 )
 
@@ -174,12 +177,22 @@ type LocalRequest struct {
 	// Generation is the session generation that the read of the record
 	// returned. The session must carry it.
 	Generation uint64
+	// Counts are the failure counts of the password, for the end of a sign-in
+	// with a second factor.
+	Counts []session.FailureCount
 	// ChangeRequired reports that the person must change the password.
 	ChangeRequired bool
+	// SecondFactorRequired reports a password next to an SSO provider: it
+	// never gives a session alone.
+	SecondFactorRequired bool
 }
 
-// Result is a started session.
+// Result is a started session, or a pending sign-in that needs a second
+// factor.
 type Result struct {
+	// Pending is the pending sign-in. When its field Needed is true, the
+	// Result holds no session, and the adapter sets the pending cookie.
+	Pending mfasvc.PendingSignIn
 	// Session is the new session.
 	Session session.Session
 	// Secret is the secret of the session cookie.
@@ -235,6 +248,14 @@ type Audit interface {
 	AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error)
 }
 
+// SecondFactor decides whether a correct password needs a second factor.
+// *mfasvc.Gate meets it.
+type SecondFactor interface {
+	// Begin makes the pending sign-in of the password f when it needs a
+	// second factor. An error means no session.
+	Begin(ctx context.Context, base audit.Entry, f *mfasvc.FirstFactor) (mfasvc.PendingSignIn, error)
+}
+
 // Removals records the members that a group claim sync removed, for the
 // removal alert. Nil records nothing.
 type Removals interface {
@@ -265,6 +286,12 @@ type Config struct {
 	// States reads the state of a person for the passkey sign-in. Nil means
 	// that the passkey sign-in refuses every request.
 	States States
+	// SecondFactor stands between a correct password and the session. It needs
+	// States. Nil means that the server has no built-in MFA.
+	SecondFactor SecondFactor
+	// NextToSSO reports whether the password sign-in is set to on next to an
+	// SSO provider. Nil means that it is not.
+	NextToSSO func(ctx context.Context) (bool, error)
 	// Locks counts the failed attempts of a password method. Nil, or a nil
 	// NameKeys, means that CompletePassword refuses every request.
 	Locks authgate.NameLockCounter
@@ -297,6 +324,8 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: audit log", ErrMissingDependency)
 	case cfg.TempAdmins == nil:
 		return nil, fmt.Errorf("%w: temporary administrators", ErrMissingDependency)
+	case cfg.SecondFactor != nil && cfg.States == nil:
+		return nil, fmt.Errorf("%w: person states of the second factor", ErrMissingDependency)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: logger", ErrMissingDependency)
 	}
@@ -362,6 +391,11 @@ func IsRefusal(err error) bool {
 // when a stored provider went off between the lookup and the start, and
 // another error when a store fails.
 func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
+	return s.complete(ctx, req, nil)
+}
+
+// complete is Complete with the failure counts of a password method.
+func (s *Service) complete(ctx context.Context, req *Request, counts []session.FailureCount) (Result, error) {
 	var none Result
 
 	if req.MethodErr != nil && checkProviderKind(&req.Provider) == "" {
@@ -428,8 +462,20 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 		e.Changes = append(e.Changes, change("groups", note))
 	}
 
+	at := authTime(a, s.cfg.Sessions.Now())
+
+	if req.Provider.Kind == session.MethodLDAP {
+		pending, beginErr := s.directorySecondFactor(ctx, e, &mfasvc.FirstFactor{
+			AuthTime: at, PersonID: p.ID, Provider: req.Provider.ID, Method: mfa.FirstLDAP, Generation: 0,
+			Counts: counts, SSOProviderExists: false, LocalPasswordSet: false,
+		})
+		if beginErr != nil || pending.Needed {
+			return pendingResult(req, pending), beginErr
+		}
+	}
+
 	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID,
+		AuthTime: at, PrincipalID: p.ID, Provider: req.Provider.ID,
 		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
 	})
 
@@ -479,6 +525,25 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	if req.ChangeRequired {
 		e.Changes = append(e.Changes, change("changeRequired", "true"))
+	}
+
+	pending, err := s.secondFactor(ctx, e, &mfasvc.FirstFactor{
+		AuthTime: a.AuthTime, PersonID: a.PrincipalID, Provider: session.LocalProviderID, Method: mfa.FirstPassword,
+		Generation: req.Generation, Counts: req.Counts,
+		SSOProviderExists: req.SecondFactorRequired, LocalPasswordSet: req.SecondFactorRequired,
+	})
+	if err != nil || pending.Needed {
+		return pendingResult(ref, pending), err
+	}
+
+	// Defense in depth: the service of the local users refuses this password
+	// while built-in MFA is off, and the gate asks for the factor while it is
+	// on. This check stays so that a change of the setting between the two
+	// reads never gives a session for the password alone.
+	if req.SecondFactorRequired {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonSecondFactor, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
@@ -578,6 +643,71 @@ func checkLocal(req *LocalRequest) string {
 	}
 }
 
+// secondFactor asks the gate whether the password f needs a second factor.
+func (s *Service) secondFactor(
+	ctx context.Context, e audit.Entry, f *mfasvc.FirstFactor,
+) (mfasvc.PendingSignIn, error) {
+	var none mfasvc.PendingSignIn
+
+	if s.cfg.SecondFactor == nil {
+		return none, nil
+	}
+
+	p, err := s.cfg.SecondFactor.Begin(ctx, e, f)
+	if err != nil {
+		// The gate wrote the audit entry.
+		return none, fmt.Errorf("begin the second factor: %w", err)
+	}
+
+	return p, nil
+}
+
+// directorySecondFactor is secondFactor for the password of a directory. The
+// directory knows no session generation, so it reads the one of the person.
+func (s *Service) directorySecondFactor(
+	ctx context.Context, e audit.Entry, f *mfasvc.FirstFactor,
+) (mfasvc.PendingSignIn, error) {
+	var none mfasvc.PendingSignIn
+
+	if s.cfg.SecondFactor == nil {
+		return none, nil
+	}
+
+	state, err := s.cfg.States.PrincipalState(ctx, f.PersonID)
+	if err != nil {
+		return none, fmt.Errorf("read the state of the person of a password: %w", err)
+	}
+
+	f.Generation = state.Generation
+
+	if s.cfg.NextToSSO != nil {
+		next, ssoErr := s.cfg.NextToSSO(ctx)
+		if ssoErr != nil {
+			// Fail closed: while built-in MFA is on, the password then needs
+			// a second factor.
+			s.cfg.Logger.WarnContext(ctx, "the facts about the SSO providers cannot be read: "+
+				"the sign-in asks for a second factor while built-in MFA is on",
+				slog.String("cause", causeType(ssoErr)))
+
+			next = true
+		}
+
+		f.SSOProviderExists, f.LocalPasswordSet = next, next
+	}
+
+	return s.secondFactor(ctx, e, f)
+}
+
+// pendingResult returns the Result of a pending sign-in: it has no session.
+func pendingResult(req *Request, p mfasvc.PendingSignIn) Result {
+	var out Result
+
+	out.Pending = p
+	out.Method = req.Provider.Kind
+
+	return out
+}
+
 // startResult is what the store answered to the start of a session.
 type startResult struct {
 	err    error
@@ -600,6 +730,7 @@ func (s *Service) started(ctx context.Context, req *Request, idpSubject string, 
 	switch {
 	case out.err == nil:
 		return Result{
+			Pending: mfasvc.PendingSignIn{ExpiresAt: time.Time{}, Cookie: "", Needed: false},
 			Session: out.sess, Secret: out.secret, Method: req.Assertion.Method, ChangeRequired: false,
 			BreakGlass: false, AuthTimeKnown: req.Assertion.AuthTimeKnown,
 		}, nil

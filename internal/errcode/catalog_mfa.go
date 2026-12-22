@@ -25,6 +25,8 @@ const (
 	MFAKeySuspended = "mfa.passkey-suspended"
 	// MFARateLimited means that the person started too many passkey ceremonies in a short time.
 	MFARateLimited = "mfa.rate-limited"
+	// MFASecondFactorFailed means that the second factor of a sign-in is not valid and the person signs in again.
+	MFASecondFactorFailed = "mfa.second-factor-failed"
 	// MFASessionRequired means that the passkey route needs the console session of a person.
 	MFASessionRequired = "mfa.session-required"
 	// MFASignInSourceLimit means that the source address holds the most open passkey sign-in challenges that one source
@@ -85,6 +87,11 @@ func mfaSpecs() []Spec {
 		{
 			Code:    MFASignInSourceLimit,
 			Meaning: "the source address holds the most open passkey sign-in challenges that one source can hold",
+			Args:    nil,
+		},
+		{
+			Code:    MFASecondFactorFailed,
+			Meaning: "the second factor of the sign-in is not valid and the person signs in again",
 			Args:    nil,
 		},
 		{
