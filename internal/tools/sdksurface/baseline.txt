@@ -555,22 +555,9 @@ pkg/job: StepPlanner is not reachable
 pkg/job: Substitution is not reachable
 pkg/job: SweepFailure is not reachable
 pkg/job: UnitResolver is not reachable
-pkg/jobproxy/jobproxytest: Factory is not reachable
-pkg/jobproxy/jobproxytest: Harness is not reachable
+pkg/jobproxy/jobproxytest: suite parent is outside the SDK
 pkg/jobproxy/rulestore: no type is reachable from pkg/dustpan or a store port
-pkg/jobproxy: Decision is not reachable
-pkg/jobproxy: Mode is not reachable
-pkg/jobproxy: Reason is not reachable
-pkg/jobproxy: Record is not reachable
-pkg/jobproxy: RecordPart is not reachable
-pkg/jobproxy: RecordReason is not reachable
-pkg/jobproxy: Rendered is not reachable
-pkg/jobproxy: RenderedRule is not reachable
-pkg/jobproxy: Request is not reachable
-pkg/jobproxy: Rule is not reachable
-pkg/jobproxy: RuleSet is not reachable
-pkg/jobproxy: Value is not reachable
-pkg/jobproxy: Vars is not reachable
+pkg/jobproxy: no type is reachable from pkg/dustpan or a store port
 pkg/jobtoken/jobtokentest: Factory is not reachable
 pkg/jobtoken/jobtokentest: Harness is not reachable
 pkg/jobtoken/jobtokentest: Operation is not reachable

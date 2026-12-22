@@ -1,12 +1,18 @@
-package jobproxy
+// Package proxyrecord holds the records of the job proxy: one start and one end, or one
+// refusal, for each request of a step. The recorder port of jobs takes a batch of them.
+// The rules of the proxy are in pkg/jobproxy.
+package proxyrecord
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/jobproxy"
 )
 
 // ErrRecord is the error for a batch of records that NewRecordBatch refuses.
@@ -24,14 +30,24 @@ const (
 	maxMethodBytes = 32
 	// maxRecordHostBytes is the longest host in a record: a host name, or an
 	// address in brackets, with a port.
-	maxRecordHostBytes = MaxHostBytes + 8
+	maxRecordHostBytes = jobproxy.MaxHostBytes + 8
 	// recordHostBytes are the bytes that a host in a record can hold.
 	recordHostBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:[]"
+	// ruleIDBytes are the bytes that the ID of a proxy rule can hold.
+	ruleIDBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
 	// maxStatus is the highest HTTP status.
 	maxStatus = 999
 	// maxYear is the last year that the JSON form of a time can hold.
 	maxYear = 9999
 )
+
+// Operation is the operation of the job that made a request, with the values of
+// jobproxy.Operation.
+type Operation string
+
+// Mode is the mode of the proxy rule that matched a request, with the values of
+// jobproxy.Mode. It is empty for a request that no proxy rule matched.
+type Mode string
 
 // RecordPart tells which part of a request a record holds.
 type RecordPart string
@@ -65,10 +81,10 @@ const (
 	RecordReasonBodyTooLarge     RecordReason = "body-too-large"
 	RecordReasonTooBusy          RecordReason = "too-busy"
 	RecordReasonTimeout          RecordReason = "timeout"
-	RecordReasonNoRuleHost                    = RecordReason(ReasonNoRuleHost)
-	RecordReasonNoRuleMatched                 = RecordReason(ReasonNoRuleMatched)
-	RecordReasonPathNotCanonical              = RecordReason(ReasonPathNotCanonical)
-	RecordReasonAuthOverHTTP                  = RecordReason(ReasonPlainHTTPInjection)
+	RecordReasonNoRuleHost                    = RecordReason(jobproxy.ReasonNoRuleHost)
+	RecordReasonNoRuleMatched                 = RecordReason(jobproxy.ReasonNoRuleMatched)
+	RecordReasonPathNotCanonical              = RecordReason(jobproxy.ReasonPathNotCanonical)
+	RecordReasonAuthOverHTTP                  = RecordReason(jobproxy.ReasonPlainHTTPInjection)
 )
 
 // Valid reports whether r is a known reason. The empty reason is known.
@@ -136,13 +152,13 @@ func (r Record) badField() string {
 		{"id", r.ID > 0},
 		{"part", r.Part == PartStart || r.Part == PartEnd || r.Part == PartRefused},
 		{"time", !r.Time.IsZero() && r.Time.Year() >= 1 && r.Time.Year() <= maxYear},
-		{"operation", r.Operation.Valid()},
+		{"operation", jobproxy.Operation(r.Operation).Valid()},
 		// A request that no proxy rule matched has no mode.
-		{"mode", r.Mode == "" || r.Mode.Valid()},
+		{"mode", r.Mode == "" || jobproxy.Mode(r.Mode).Valid()},
 		{"method", recordMethod(r.Method)},
 		{"host", recordHost(r.Host)},
 		{"path", recordPath(r.Path)},
-		{"rule", r.Rule == "" || (len(r.Rule) <= MaxIDBytes && namePattern.MatchString(r.Rule))},
+		{"rule", recordRule(r.Rule)},
 		{fieldReason, r.Reason.Valid()},
 		{"status", r.Status >= 0 && r.Status <= maxStatus},
 		{"bytes", r.Bytes >= 0},
@@ -209,6 +225,21 @@ func recordHost(h string) bool {
 	return true
 }
 
+// recordRule reports whether id is empty or has the form of the ID of a proxy rule.
+func recordRule(id string) bool {
+	if len(id) > jobproxy.MaxIDBytes {
+		return false
+	}
+
+	for i := range len(id) {
+		if !strings.ContainsRune(ruleIDBytes, rune(id[i])) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // recordPath reports whether p is empty or canonical. A canonical path holds
 // no query.
 func recordPath(p string) bool {
@@ -216,7 +247,7 @@ func recordPath(p string) bool {
 		return true
 	}
 
-	canonical, ok := CanonicalPath(p)
+	canonical, ok := jobproxy.CanonicalPath(p)
 
 	return ok && canonical == p
 }
@@ -301,6 +332,9 @@ func (b RecordBatch) Operation() Operation {
 
 	return b.records[0].Operation
 }
+
+// Records returns a copy of the records in b.
+func (b RecordBatch) Records() []Record { return slices.Clone(b.records) }
 
 // RecordCounts is the number of allowed and of refused requests.
 type RecordCounts struct {

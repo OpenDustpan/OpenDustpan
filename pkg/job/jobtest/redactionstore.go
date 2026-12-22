@@ -9,7 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -479,7 +479,7 @@ func testReserveOpen(t *testing.T, f RedactionStoreFixture) {
 func SeededProxyLog(version job.LogRef) job.ProxyLog {
 	return job.ProxyLog{
 		Token: 1, Owner: "runner-1", Session: sessionOne, RulesDigest: proxyDigest, OpenedAt: version.CreatedAt,
-		EndedAt: version.ClosedAt, Counts: jobproxy.RecordCounts{Allowed: 1, Refused: 0}, Log: &version,
+		EndedAt: version.ClosedAt, Counts: proxyrecord.RecordCounts{Allowed: 1, Refused: 0}, Log: &version,
 	}
 }
 

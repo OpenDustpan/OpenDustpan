@@ -11,7 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -416,7 +416,7 @@ func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
 		b := &in[i]
 		out = append(out, job.ProxyLog{
 			Token: b.Token, Owner: b.Owner, Session: b.Session, RulesDigest: b.RulesDigest, OpenedAt: b.OpenedAt,
-			EndedAt: b.EndedAt, Counts: jobproxy.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			EndedAt: b.EndedAt, Counts: proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
 			Log: decodeLog(b.Log),
 		})
 	}
