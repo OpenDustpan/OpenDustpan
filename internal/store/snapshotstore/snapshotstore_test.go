@@ -1,6 +1,7 @@
 package snapshotstore_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // row returns a valid row of a snapshot that is ready.
@@ -70,6 +72,67 @@ func TestDecodeHostile(t *testing.T) {
 
 		if s, err := snapshotstore.Decode(&r); !errors.Is(err, snapshotstore.ErrCorrupt) {
 			t.Errorf("Decode of %s = %+v, %v, want ErrCorrupt", name, s, err)
+		}
+	}
+}
+
+// raceTx is a transaction whose first inserts lose against another one that
+// ends its row before this one reads it.
+type raceTx struct {
+	snapshotstore.Tx
+
+	lost int
+	row  *snapshotstore.Row
+}
+
+func (*raceTx) NowMs(context.Context) (int64, error) { return 1, nil }
+
+func (*raceTx) Link(context.Context, string, string, int64) error { return nil }
+
+func (x *raceTx) Live(context.Context, namespace.Name, string) (snapshotstore.Row, bool, error) {
+	if x.row == nil {
+		return snapshotstore.Row{}, false, nil //nolint:exhaustruct_v5 // No row exists.
+	}
+
+	return *x.row, true, nil
+}
+
+func (x *raceTx) Insert(_ context.Context, r *snapshotstore.Row) (bool, error) {
+	if x.lost > 0 {
+		x.lost--
+
+		return false, nil
+	}
+
+	x.row = r
+
+	return true, nil
+}
+
+// TestBeginRace proves that Begin never inserts a row and hides it from its
+// caller: a job start that does not see created starts no fetch.
+func TestBeginRace(t *testing.T) {
+	t.Parallel()
+
+	r := sourcetest.Request("acme")
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	for lost := range 10 {
+		tx := &raceTx{Tx: nil, lost: lost, row: nil}
+		_, created, err := snapshotstore.Begin(t.Context(), tx, &r, "job-1", fence)
+
+		if inserted := tx.row != nil; created != inserted || (err == nil) != inserted {
+			t.Errorf(
+				"Begin after %d lost inserts: created %v, %v, and the row exists: %v",
+				lost,
+				created,
+				err,
+				inserted,
+			)
+		}
+
+		if lost == 0 && err != nil || lost == 9 && !errors.Is(err, source.ErrConflict) {
+			t.Errorf("Begin after %d lost inserts = %v", lost, err)
 		}
 	}
 }

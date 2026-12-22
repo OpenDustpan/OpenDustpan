@@ -144,7 +144,7 @@ type Store interface {
 	// namespace.ErrNotFound for an unknown namespace, and
 	// namespace.ErrFenced for a stale fence or a fence of another namespace.
 	// It returns ErrConflict when other calls ended the live snapshot again and
-	// again; the caller can call it again.
+	// again. The caller rolls its transaction back before it calls again.
 	Begin(ctx context.Context, r Request, job string, fence namespace.Fence) (s Snapshot, created bool, err error)
 	// Complete records the end of a fetch with success. A second Complete
 	// with the same pack changes nothing. It returns portsource.ErrInvalid
