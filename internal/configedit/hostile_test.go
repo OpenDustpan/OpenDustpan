@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/configedit"
 )
@@ -231,32 +230,51 @@ func TestChangedReportsAnotherForm(t *testing.T) {
 }
 
 // TestApplyCost shows that the editor parses a file one time and not one time
-// for each edit. One parse for each edit needs more than a minute here.
+// for each edit. A parse allocates memory for each entry of the file, so a
+// parse for each edit multiplies the allocations by the number of edits.
+//
+// The test is not parallel: AllocsPerRun panics in a parallel test. The call
+// to t.Setenv marks the test as serial.
 func TestApplyCost(t *testing.T) {
-	t.Parallel()
+	t.Setenv("CONFIGEDIT_SERIAL_TEST", "1")
 
-	const limit = 20 * time.Second
+	const entries, many = 5000, 256
 
-	items := strings.Repeat("1,", configedit.MaxFileBytes/2-10_000) + "1"
+	var members, lines strings.Builder
 
-	for f, doc := range map[configedit.Format]string{
-		tofu: `{"big": [` + items + `]}`, pulumi: "config:\n  a:big: [" + items + "]\n",
+	for i := range entries {
+		fmt.Fprintf(&members, `"m%d": [%d], `, i, i)
+		fmt.Fprintf(&lines, "  a:m%d: [%d]\n", i, i)
+	}
+
+	for f, file := range map[configedit.Format]struct{ doc, key string }{
+		tofu:   {"{" + members.String() + `"last": 1}`, "k"},
+		pulumi: {"config:\n" + lines.String(), "a:k"},
 	} {
-		key := map[configedit.Format]string{tofu: "k", pulumi: "a:k"}[f]
+		allocs := func(edits int) float64 {
+			edit := set{}
+			for i := range edits {
+				edit[fmt.Sprintf("%s%d", file.key, i)] = `1`
+			}
 
-		edit := set{}
-		for i := range 256 {
-			edit[fmt.Sprintf("%s%d", key, i)] = `1`
+			keys := edit.keys()
+
+			return testing.AllocsPerRun(1, func() {
+				if _, err := configedit.Apply(f, []byte(file.doc), keys); err != nil {
+					t.Errorf("Apply = %v", err)
+				}
+			})
 		}
 
-		start := time.Now()
-
-		if _, err := configedit.Apply(f, []byte(doc), edit.keys()); err != nil {
-			t.Fatalf("Apply = %v", err)
-		}
-
-		if took := time.Since(start); took > limit {
-			t.Errorf("format %d: 256 edits took %v, want less than %v", f, took, limit)
+		one, all := allocs(1), allocs(many)
+		if one < entries || all > 2*one {
+			t.Errorf(
+				"format %d: %d edits made %v allocations and one edit made %v, want less than twice",
+				f,
+				many,
+				all,
+				one,
+			)
 		}
 	}
 }
