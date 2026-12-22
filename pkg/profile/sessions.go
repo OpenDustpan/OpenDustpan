@@ -35,7 +35,7 @@ const (
 	// MaxSessionPaths is the largest number of paths that one open asks.
 	MaxSessionPaths = 1024
 	// MaxSessionPathBytes is the longest path that one open asks.
-	MaxSessionPathBytes = 1024
+	MaxSessionPathBytes = MaxPathBytes
 	// MaxSessionOwnerBytes is the longest subject of an owner.
 	MaxSessionOwnerBytes = 256
 

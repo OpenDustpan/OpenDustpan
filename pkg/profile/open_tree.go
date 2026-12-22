@@ -39,6 +39,23 @@ func newProfileTree(paths *pathBudget) *profileTree {
 // stores each path of the first profile once for each level.
 type pathBudget struct {
 	left int
+	// text is the bytes that the paths of the own values can still take.
+	text int
+}
+
+// takeText takes the bytes of path from b, and returns ErrLimit when too few are
+// left.
+//
+// Defense in depth: a document refuses a path above MaxPathBytes. This budget
+// does not rely on it: a stored document of another source, or many profiles at
+// that limit, cannot fill the memory with the text of their paths.
+func (b *pathBudget) takeText(path string) error {
+	b.text -= len(path)
+	if b.text < 0 {
+		return fmt.Errorf("%w: the paths of the profiles of an open have at most %d bytes", ErrLimit, MaxOpenPathBytes)
+	}
+
+	return nil
 }
 
 // take takes one path from b, and returns ErrLimit when none is left.

@@ -100,8 +100,8 @@ server writes the document again from its tree when the document has a
 `$secret`. Comments and the order of keys stay, and the spacing can change.
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
-levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
-has at most 1,000 profiles. An answer with status 422 names the limit.
+levels, 64 provider blocks, 16 rotator blocks and 32 imports. The path of a
+value has at most 1,024 bytes. A namespace has at most 1,000 profiles. An answer with status 422 names the limit.
 
 ## Exports
 
@@ -272,8 +272,9 @@ An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
 same limit of 4 MiB in total. Each computed value also counts 24 bytes of
 overhead, so many small values reach the limit earlier. The profiles that one
-open reads store at most 500,000 paths together, and each profile also stores
-the paths of its imports. An open takes at most 60 seconds. After that, it
+open reads store at most 500,000 paths together. Each profile also stores the
+paths of its imports, so one path can count more than once. The paths of the own
+values of these profiles have at most 32 MiB in total. An open takes at most 60 seconds. After that, it
 answers 422 with the code `profile.limit`. The server sets no limit on the number of live
 sessions of an owner.
 

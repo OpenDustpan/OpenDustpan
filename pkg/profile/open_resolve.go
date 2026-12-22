@@ -117,7 +117,7 @@ func (s *Service) newOpenResolver(a *Actor, in OpenInput) (*openResolver, error)
 		svc: s, actor: a, ns: in.Namespace, ref: in.Ref, consumer: consumer,
 		asked: nilIfEmpty(asked), duration: duration,
 		revisions: 0, visiting: nil, names: nil, cache: map[profileRevision]*profileTree{},
-		budget: MaxResultBytes, paths: pathBudget{left: MaxOpenPaths}, reads: nil,
+		budget: MaxResultBytes, paths: pathBudget{left: MaxOpenPaths, text: MaxOpenPathBytes}, reads: nil,
 	}, nil
 }
 
@@ -585,6 +585,11 @@ func (r *openResolver) ownLeaves(
 	own, templates := newProfileTree(&r.paths), []templateLeaf{}
 
 	for _, l := range doc.leaves {
+		// Before the split, which copies the path.
+		if err := r.paths.takeText(l.entry.Path); err != nil {
+			return nil, nil, err
+		}
+
 		leaf := mergeLeaf{
 			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
 			never: l.entry.NeverStore, final: l.entry.Final, from: p.ID, fromRev: rev, fromName: p.Name,

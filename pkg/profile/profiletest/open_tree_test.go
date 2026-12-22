@@ -157,3 +157,39 @@ func TestOpenLimitsTheStoredPaths(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenLimitsTheTextOfThePaths opens ten imports whose leaves share one long
+// key. Each path is within the limit of a document, but together they take more
+// memory than an open can have.
+func TestOpenLimitsTheTextOfThePaths(t *testing.T) {
+	t.Parallel()
+
+	const (
+		imports = 10
+		leaves  = 4000
+	)
+
+	fx := newOpenFixture(t)
+	names := make([]string, 0, imports)
+
+	for i := range imports {
+		var doc strings.Builder
+
+		doc.WriteString("schemaVersion: 1\nvalues:\n  " + strings.Repeat("k", 1000) + ":\n")
+
+		for n := range leaves {
+			fmt.Fprintf(&doc, "    a%d: 1\n", n)
+		}
+
+		name := fmt.Sprintf("imp%d", i)
+		createOpenProfile(t, fx, name, doc.String())
+		names = append(names, name)
+	}
+
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: ["+strings.Join(names, ", ")+"]\n")
+
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, profile.ErrLimit) || !strings.Contains(err.Error(), "33554432 bytes") {
+		t.Fatalf("open error = %v, want ErrLimit for the bytes of the paths", err)
+	}
+}

@@ -381,37 +381,45 @@ func checkNoEntryKeys(top map[string]*yaml.Node) error {
 }
 
 func noEntryKeys(n *yaml.Node, path string) error {
-	if n.Kind == yaml.MappingNode {
-		return noEntryKeysInMap(n, path)
-	}
-
-	if n.Kind != yaml.SequenceNode {
+	under, found := entryKeyUnder(n)
+	if !found {
 		return nil
 	}
 
-	for i, c := range n.Content {
-		if err := noEntryKeys(c, fmt.Sprintf("%s[%d]", path, i)); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return fmt.Errorf("%w: %s%s: entry keys such as $secret are allowed only under values: "+
+		"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, under)
 }
 
-func noEntryKeysInMap(n *yaml.Node, path string) error {
+// entryKeyUnder returns the path from n to the first key that starts with "$".
+// It makes the text of the path only for a key that it found: a long key with
+// many keys under it would else be copied once for each of them.
+func entryKeyUnder(n *yaml.Node) (string, bool) {
+	if n.Kind == yaml.SequenceNode {
+		for i, c := range n.Content {
+			if under, found := entryKeyUnder(c); found {
+				return fmt.Sprintf("[%d]%s", i, under), true
+			}
+		}
+
+		return "", false
+	}
+
+	if n.Kind != yaml.MappingNode {
+		return "", false
+	}
+
 	for i := 0; i+1 < len(n.Content); i += pairSize {
 		k := n.Content[i].Value
 		if strings.HasPrefix(k, "$") {
-			return fmt.Errorf("%w: %s.%s: entry keys such as $secret are allowed only under values: "+
-				"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, k)
+			return "." + k, true
 		}
 
-		if err := noEntryKeys(n.Content[i+1], path+"."+k); err != nil {
-			return err
+		if under, found := entryKeyUnder(n.Content[i+1]); found {
+			return "." + k + under, true
 		}
 	}
 
-	return nil
+	return "", false
 }
 
 func (d *Document) encode() ([]byte, error) {
