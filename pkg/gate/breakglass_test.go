@@ -650,8 +650,9 @@ func TestBreakGlassStoreErrorRefuses(t *testing.T) {
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 	e.store.failWith = errDiskGone
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t)); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate = %v, want ErrUnavailable", err)
+	_, err := e.svc.Evaluate(t.Context(), e.change(t))
+	if !errors.Is(err, gate.ErrUnavailable) || !errors.Is(err, gate.ErrPassRefused) {
+		t.Fatalf("Evaluate = %v, want ErrUnavailable and ErrPassRefused", err)
 	}
 }
 
@@ -803,8 +804,8 @@ func checkHostileStore(t *testing.T, h hostileStore) {
 	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	_, err := e.svc.Evaluate(t.Context(), e.change(t))
-	if !errors.Is(err, gate.ErrUnavailable) {
-		t.Errorf("%s (skip check %v): Evaluate = %v, want ErrUnavailable", name, skip, err)
+	if !errors.Is(err, gate.ErrUnavailable) || !errors.Is(err, gate.ErrPassRefused) {
+		t.Errorf("%s (skip check %v): Evaluate = %v, want ErrUnavailable and ErrPassRefused", name, skip, err)
 	}
 
 	var refusal *gate.RefusalError
