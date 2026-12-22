@@ -881,7 +881,7 @@ func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect
 		return
 	}
 
-	req := requirementOfRule(*rule, r.policy.ruleApprovers(rule.Approvers))
+	req := requirementOfRule(rule, r.policy.ruleApprovers(rule.Approvers))
 
 	if !r.addRequirement(req, rule.Scope) {
 		pr.Error, pr.Matched = true, false
@@ -922,23 +922,21 @@ func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect
 // when no scope or more than one scope of the unit has a rule with that ID. A
 // gate names a rule by its ID only, so a choice between two could ask for the
 // weaker approval.
-func (r *gateRun) findRule(u *unitEval, id ID) (*ApprovalRule, bool) {
-	var found *ApprovalRule
+func (r *gateRun) findRule(u *unitEval, id ID) (ApprovalRule, bool) {
+	var (
+		found ApprovalRule
+		count int
+	)
 
 	for i := range r.cfg.ApprovalRules {
 		rule := &r.cfg.ApprovalRules[i]
-		if rule.ID != id || !slices.Contains(u.scopes, rule.Scope) {
-			continue
+		if rule.ID == id && slices.Contains(u.scopes, rule.Scope) {
+			found = *rule
+			count++
 		}
-
-		if found != nil {
-			return nil, false
-		}
-
-		found = rule
 	}
 
-	return found, found != nil
+	return found, count == 1
 }
 
 // requirementOfRule returns the requirement that rule gives, with the
