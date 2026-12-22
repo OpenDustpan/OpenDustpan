@@ -77,7 +77,7 @@ func TestGroupWithHalfATrustGivesNoTrust(t *testing.T) {
 		}
 	}
 
-	tx := claimTx{claimReads: claimReads{q: s.queries}, srv: serverAuditTx{q: s.queries}}
+	tx := claimTx{q: s.queries, srv: serverAuditTx{q: s.queries}}
 
 	info, ok, err := tx.Group(t.Context(), "grp-half")
 	if err != nil || !ok {

@@ -109,6 +109,17 @@ type dirGroups struct {
 	client ldapClient
 }
 
+// groupTrust is the trust of a group in the API.
+type groupTrust struct {
+	SetBy string `json:"setBy"`
+	SetAt string `json:"setAt"`
+}
+
+// trustedGroup is a group with its trust in the API.
+type trustedGroup struct {
+	Trust *groupTrust `json:"identityProviderTrust"`
+}
+
 // checkGroupTrust marks the protected group and the closed group as trusted
 // from the identity provider with the access token of a site administrator. The
 // next sign-in adds the membership of the protected group. The closed group
@@ -126,12 +137,8 @@ func checkGroupTrust(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroup
 	principalCallWithToken(ctx, t, env, principalStep{http.MethodPut, trust, "", http.StatusNoContent}, nil)
 	principalCallWithToken(ctx, t, env, principalStep{http.MethodPut, closed, "", http.StatusNoContent}, nil)
 
-	var group struct {
-		Trust *struct {
-			SetBy string `json:"setBy"`
-			SetAt string `json:"setAt"`
-		} `json:"identityProviderTrust"`
-	}
+	var group trustedGroup
+
 	read := principalStep{http.MethodGet, "/api/server/groups/" + g.ids[claimProtected], "", http.StatusOK}
 	principalCallWithToken(ctx, t, env, read, &group)
 
