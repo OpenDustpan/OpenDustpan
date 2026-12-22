@@ -369,8 +369,8 @@ func (w *fetchWorld) fetch(t *testing.T, commit string) source.Snapshot {
 	return w.wait(t, s.ID, w.start(t, &s))
 }
 
-// pause waits for d, or until ctx ends.
-func pause(ctx context.Context, d time.Duration) error {
+// waitFor waits for d, or until ctx ends.
+func waitFor(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 
@@ -403,7 +403,7 @@ func (w *fetchWorld) wait(t *testing.T, snapshot string, id durable.ID) source.S
 			break
 		}
 
-		if err = pause(ctx, 20*time.Millisecond); err != nil {
+		if err = waitFor(ctx, 20*time.Millisecond); err != nil {
 			t.Fatalf("the fetch did not end: %v, the operation is %+v", err, last)
 		}
 	}
@@ -555,7 +555,7 @@ func TestFetchLost(t *testing.T) {
 		},
 		"holders that stopped": {
 			durable.DefaultExpiryLimit, time.Millisecond, func(ctx context.Context, _ durable.Store, _ durable.Claim) error {
-				return pause(ctx, 5*time.Millisecond)
+				return waitFor(ctx, 5*time.Millisecond)
 			},
 		},
 		"holders that did not renew the claim in time": {
