@@ -870,6 +870,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 				GitCredentials: gitModeOf(sp.pool.GitCredentials),
 				GitHelper:      sp.pool.GitCredentials.Helper,
 				Profile:        "",
+				Profiles:       nil,
 			},
 		}, nil
 	}
@@ -900,26 +901,18 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
 			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: neededProfile(j.Spec.Profiles),
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: "",
+			Profiles: assignmentProfiles(j.Spec.Profiles),
 		},
 	}
+
+	markValueSteps(&resp.Assignment)
 
 	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
 		return none, planErr
 	}
 
 	return resp, nil
-}
-
-// neededProfile returns the name of the first profile of a job, or "" for a job
-// with none. A launcher that cannot deliver a profile refuses each tool step of
-// an assignment that names one, so no tool runs without its credentials.
-func neededProfile(pins []job.ProfilePin) string {
-	if len(pins) == 0 {
-		return ""
-	}
-
-	return pins[0].Params().Root.Name
 }
 
 // gitModeOf returns the git credential mode of g with its default made
@@ -954,7 +947,7 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			Outputs: outputs,
+			Outputs: outputs, TakesValues: false,
 		})
 	}
 

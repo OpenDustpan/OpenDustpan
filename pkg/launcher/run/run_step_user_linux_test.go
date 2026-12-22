@@ -338,7 +338,7 @@ func stepUserRun(t *testing.T, f *fakeServer, removeBody string) (runConfig, rec
 // credentialFile answers the credentials request with one file.
 func credentialFile(string) *session.Response {
 	return answer(200, &protocol.CredentialsResponse{
-		Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil,
+		Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Variables: nil, Values: nil, Secrets: nil,
 		Files: []protocol.CredentialFile{
 			{Name: "aws", Content: []byte("aws-secret-0123456789"), PathVariable: "AWS_SHARED_CREDENTIALS_FILE"},
 		},

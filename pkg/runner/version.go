@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // ProtocolVersion is the version of the runner protocol in the path
@@ -25,7 +27,10 @@ const MaxSkew = 2
 // that it reads, and the claim never takes an operation above it
 // (durable.ClaimRequest.MaxVersions). So a new field that an old launcher
 // cannot honor never reaches an old launcher.
-const AssignmentVersion = 1
+//
+// Version 2 adds the profiles of the job. It is the version of the phases that
+// the job service dispatches, so the two never differ.
+const AssignmentVersion = job.PhaseVersion
 
 // Release is a release of OpenDustpan: major, minor and patch, and an
 // optional pre-release tag. A runner, a launcher and the server of one

@@ -20,6 +20,10 @@ func assignmentFields() map[int][]string {
 			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "steps", "plan",
 			"gitCredentials", "gitHelper", "profile",
 		},
+		2: {
+			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "steps", "plan",
+			"gitCredentials", "gitHelper", "profile", "profiles",
+		},
 	}
 }
 
@@ -31,11 +35,6 @@ func TestAssignmentVersionFields(t *testing.T) {
 	want, ok := assignmentFields()[runner.AssignmentVersion]
 	if !ok {
 		t.Fatalf("assignment version %d has no row", runner.AssignmentVersion)
-	}
-
-	if runner.AssignmentVersion != 1 {
-		t.Errorf("runner.AssignmentVersion = %d, want 1: the proxy session adds no field to the assignment",
-			runner.AssignmentVersion)
 	}
 
 	fields := reflect.VisibleFields(reflect.TypeFor[protocol.Assignment]())

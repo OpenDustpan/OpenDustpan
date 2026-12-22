@@ -103,6 +103,11 @@ func (r *phaseRun) openToolHelper(
 		return nil, err
 	}
 
+	err = r.addProfile(step, &creds, files, cmd, log)
+	if err != nil {
+		return nil, err
+	}
+
 	helper, err := r.identity.startStepHelper(sDir, server, creds.Token, git)
 	if err != nil {
 		return nil, err

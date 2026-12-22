@@ -100,12 +100,13 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 }
 
 // toolEnv holds the variables that a tool step gets from its credentials: the
-// path of the helper socket and the paths of its credential files. Each value
-// is a path, never a credential. A nil toolEnv adds nothing.
+// path of the helper socket, the paths of its credential files and the
+// variables of its profiles. No value is a credential. A nil toolEnv adds nothing.
 type toolEnv struct {
 	// socket is the path of the helper socket.
 	socket string
-	// files are the variables of the credential files, with their paths.
+	// files are the variables of the credential files, with their paths, and the
+	// variables of the profiles.
 	files map[string]string
 }
 

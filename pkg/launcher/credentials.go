@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,6 +74,9 @@ const (
 	// FileGitConfig is the git configuration that names the git credential
 	// helper. It holds no credential.
 	FileGitConfig = "gitconfig"
+	// FileProfileValues holds the values of the profiles for the variables of
+	// OpenTofu, as one JSON object.
+	FileProfileValues = "profile.tfvars.json"
 	// DirProfile holds the credential files of the profile.
 	DirProfile = "profile"
 	// SocketHelper is the Unix socket on which the launcher answers its
@@ -118,6 +122,16 @@ func DeliveryFor(t Tool) (Delivery, error) {
 		return "", fmt.Errorf("%w: tool %q", ErrNoCredentials, t)
 	}
 }
+
+// TakesValues reports whether args is a command of OpenTofu that reads a values
+// file: tofu, then plan, refresh, apply or destroy.
+func TakesValues(args []string) bool {
+	return len(args) > 1 && args[0] == tofuProgram &&
+		slices.Contains([]string{"plan", "refresh", "apply", "destroy"}, args[1])
+}
+
+// tofuProgram is the program of OpenTofu.
+const tofuProgram = "tofu"
 
 // OpenTofuConfig returns the OpenTofu CLI configuration of a tool step: it
 // names the launcher as the credentials helper "dustpan", and nothing

@@ -767,7 +767,7 @@ func TestToolCredentialMasks(t *testing.T) {
 		return nil
 	})
 	creds := protocol.CredentialsResponse{
-		Token: "sample-job-value", ExpiresAt: time.Time{}, Git: nil,
+		Token: "sample-job-value", ExpiresAt: time.Time{}, Git: nil, Variables: nil, Values: nil, Secrets: nil,
 		Files: []protocol.CredentialFile{
 			cfFile("key.json", "GOOGLE_APPLICATION_CREDENTIALS", []byte("first\nsecond\n")),
 			cfFile("config", "KUBECONFIG", []byte("another file")),
@@ -825,7 +825,7 @@ func TestToolCredentialMasksFull(t *testing.T) {
 	}
 
 	creds := protocol.CredentialsResponse{
-		Token: "last-slot", ExpiresAt: time.Time{}, Git: nil,
+		Token: "last-slot", ExpiresAt: time.Time{}, Git: nil, Variables: nil, Values: nil, Secrets: nil,
 		Files: []protocol.CredentialFile{cfFile("config", "KUBECONFIG", []byte("one too many"))},
 	}
 

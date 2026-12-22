@@ -820,6 +820,13 @@ func prepareToolFiles(
 		}
 	}
 
+	for i, secret := range creds.Secrets {
+		// The error names the place only, because the text is a secret.
+		if err := log.Add(secret); err != nil {
+			return nil, fmt.Errorf("mask secret %d of the profile: %w", i, err)
+		}
+	}
+
 	lines, err := writeProfileFiles(creds.Files, id, stepDir)
 	if err != nil {
 		return nil, err
@@ -831,9 +838,8 @@ func prepareToolFiles(
 // refuseStep returns the fail-closed result of a step that this release must
 // not start, and whether the step is refused. It starts no process.
 func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepResult, bool) {
-	// This release cannot deliver the credentials of a tool step that needs
-	// a profile, so the step fails closed before its program starts. A tool
-	// step with no profile needs no credentials, and it runs.
+	// A server of an older release sets this name for a profile that it does
+	// not deliver, so the step fails closed before its program starts.
 	if step.Role == string(job.RoleTool) && r.profile != "" {
 		// The profile name comes from the assignment, so it may hold CR or
 		// LF: remove both before the name goes into the reason and the log.

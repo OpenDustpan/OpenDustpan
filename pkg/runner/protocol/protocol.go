@@ -426,9 +426,19 @@ type Assignment struct {
 	// the helper of the mode custom.
 	GitCredentials string `json:"gitCredentials"`
 	GitHelper      string `json:"gitHelper,omitempty"`
-	// Profile names the profile whose credentials the tool steps need, or is
-	// empty when they need none.
+	// Profile is a profile that the server cannot deliver. A server of this
+	// release leaves it empty, and a launcher refuses each tool step when it is
+	// set.
 	Profile string `json:"profile,omitempty"`
+	// Profiles are the profiles that the server opens for each tool step, in
+	// their order.
+	Profiles []AssignmentProfile `json:"profiles,omitempty"`
+}
+
+// AssignmentProfile names one revision of a profile that a job fixed.
+type AssignmentProfile struct {
+	Name     string `json:"name"`
+	Revision int64  `json:"revision"`
 }
 
 // Source names one source snapshot.
@@ -472,6 +482,9 @@ type Step struct {
 	AllowFailure     bool              `json:"allowFailure,omitempty"`
 	ChangesResources bool              `json:"changesResources,omitempty"`
 	Outputs          []Output          `json:"outputs,omitempty"`
+	// TakesValues is true when the launcher gives the step the file of
+	// CredentialsResponse.Values with the flag -var-file.
+	TakesValues bool `json:"takesValues,omitempty"`
 }
 
 // Output is one file that a step leaves.
