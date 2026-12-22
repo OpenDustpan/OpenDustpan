@@ -14,7 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/egress"
 )
 
@@ -200,6 +202,12 @@ type URLPattern string
 // No path part can be empty.
 // A "*" must be the whole last path part.
 func (u URLPattern) Validate() error {
+	// A database and JSON can change a text that is not UTF-8, and then the
+	// stored pattern is another one.
+	if !utf8.ValidString(string(u)) || ident.HasHidden(string(u)) {
+		return fmt.Errorf("%w: pattern %q has a character that a person cannot see", ErrInvalid, u)
+	}
+
 	h, ok := SplitHTTPS(string(u))
 	if !ok || h.Host == "" || len(h.Parts) == 0 {
 		if hostRefused(string(u)) {

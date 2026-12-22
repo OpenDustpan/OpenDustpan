@@ -50,7 +50,9 @@ type Row struct {
 }
 
 // Tx is the access of the rules to the rows, in one write transaction that
-// checked the fence of its namespace.
+// checked the fence of its namespace. The isolation of a PostgreSQL transaction
+// must be READ COMMITTED, so that each statement sees the rows that other
+// transactions committed.
 type Tx interface {
 	// NowMs returns the time of the database.
 	NowMs(ctx context.Context) (int64, error)
@@ -141,16 +143,24 @@ const beginTries = 5
 // row.
 func liveRow(ctx context.Context, tx Tx, r *source.Request) (Row, bool, error) {
 	key := source.SnapshotKey(r)
-	made := false
 
 	for range beginTries {
 		row, found, err := tx.Live(ctx, r.Namespace, key)
 		if err != nil || found {
-			return row, made, err
+			return row, false, err
 		}
 
-		if made, err = insert(ctx, tx, r, key); err != nil {
+		made, err := insert(ctx, tx, r, key)
+		if err != nil {
 			return Row{}, false, err
+		}
+
+		if made {
+			// The transaction holds the new row, so no other one ends it
+			// before this read.
+			row, _, err = tx.Live(ctx, r.Namespace, key)
+
+			return row, true, err
 		}
 	}
 
