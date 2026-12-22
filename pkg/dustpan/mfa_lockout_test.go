@@ -61,14 +61,16 @@ func TestServerRefusesTheMFALockout(t *testing.T) {
 
 // lockoutStart builds and starts a server on st, with static as its static
 // layer, and returns its log.
-func lockoutStart(t *testing.T, st *sqlite.Store, static settingtest.StaticMap) (*dustpan.Server, string, error) {
+func lockoutStart(
+	t *testing.T, st *sqlite.Store, static settingtest.StaticMap, extra ...dustpan.Option,
+) (*dustpan.Server, string, error) {
 	t.Helper()
 
 	var log bytes.Buffer
 
 	_, blobs, authn := requireServerPorts(t)
 
-	srv, err := dustpan.NewServer(append(
+	opts := append(
 		fullServerOptions(t, st, blobs, authn),
 		dustpan.WithSettings(
 			st.SettingStore(),
@@ -78,7 +80,9 @@ func lockoutStart(t *testing.T, st *sqlite.Store, static settingtest.StaticMap) 
 		dustpan.WithPublicURL(localPublicURL),
 		dustpan.WithLogger(slog.New(slog.NewTextHandler(&log, nil))),
 		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))),
-	)...)
+	)
+
+	srv, err := dustpan.NewServer(append(opts, extra...)...)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -116,6 +120,32 @@ func TestStartRefusesAStaticMFALockout(t *testing.T) {
 	}
 }
 
+// TestHiddenValueCountsForTheMFALockout turns MFA on while a static "false" hides
+// a stored "true" of the password sign-in. A start without the static value
+// would use the stored one.
+func TestHiddenValueCountsForTheMFALockout(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t)
+	s.set(t, localSignInOn)
+
+	static := settingtest.StaticMap{localuser.SettingEnabled: settingtest.File("false")}
+
+	srv, _, err := lockoutStart(t, s.st, static, dustpan.WithOIDCProvider(oidcProvider("corp")))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	_, etag := readSettings(t, ts.URL)
+
+	if status, body := patchSettings(t, ts.URL, etag, mfaOn); status != http.StatusBadRequest {
+		t.Errorf("PATCH = %d %s, want 400", status, body)
+	}
+}
+
 // TestStartWarnsAboutStoredSettings stores values through a server that takes
 // them, as a restored backup does, and then starts a server that refuses them.
 // The server starts, so that a person can change them.
@@ -129,6 +159,9 @@ func TestStartWarnsAboutStoredSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+
+	next := mfaServer{handler: srv.Handler(), st: old.st, person: old.person}
+	next.set(t, `{"password.minLength":20}`)
 
 	for want, line := range map[string]string{
 		"the ignored value": "key=" + mfa.SettingRequireForAll,
