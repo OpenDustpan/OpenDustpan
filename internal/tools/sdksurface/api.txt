@@ -3208,6 +3208,9 @@ func (*pkg/runner.Runner).CheckRotation(signer string, next pkg/runner.Key, now 
 func (*pkg/runner.Runner).ProofKeys(now time.Time) []pkg/runner.Key
 func (*pkg/runner.Runner).RotationKeys(now time.Time) []pkg/runner.Key
 func (*pkg/runner.Runner).StatusAt(now time.Time) pkg/runner.Status
+func (*pkg/runner.VersionUnsupportedError).Error() string
+func (*pkg/runner.VersionUnsupportedError).Supported() string
+func (*pkg/runner.VersionUnsupportedError).Unwrap() error
 func (*pkg/runner/client.Error).Error() string
 func (*pkg/runner/client.Error).Is(target error) bool
 func (*pkg/runner/client.Loop).Run(ctx context.Context, handle pkg/runner/client.Handler) error
@@ -7470,6 +7473,7 @@ type pkg/runner.SweepOperationStore interface{Extend(ctx context.Context, c pkg/
 type pkg/runner.SweepReportStore interface{StoreSweepReport(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, r io.Reader) error}
 type pkg/runner.SweepScopeReader interface{Fence(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); Scope(ctx context.Context, kind pkg/durable.Kind) (pkg/runner.Pool, pkg/namespace.Fence, error)}
 type pkg/runner.SweepStateStore interface{MarkClaimed(ctx context.Context, sweep string, c pkg/durable.Claim, fence pkg/namespace.Fence) error; MarkReleased(ctx context.Context, sweep string, c pkg/durable.Claim, fence pkg/namespace.Fence) error}
+type pkg/runner.VersionUnsupportedError struct{}
 type pkg/runner.Work struct{Operation string; Token int64; ExpiresAt time.Time; Lease time.Duration; Job pkg/job.ID; Phase int; Sweep string; Image string; ServiceAccount string; UntrustedPreview bool; Deadline time.Duration; Grace time.Duration}
 type pkg/runner/client.Answer struct{Status int; RetryAfter time.Duration; Body io.ReadCloser}
 type pkg/runner/client.Config struct{Server string; Transport pkg/runner/client.Transport; RunnerID string; Key crypto/ed25519.PrivateKey; NextKey crypto/ed25519.PrivateKey; Keys pkg/runner/client.KeyStore; Release string; Lease time.Duration; Wait time.Duration; Ticker func(d time.Duration) (<-chan time.Time, func()); Now func() time.Time; Random func(n int64) int64; Logger *log/slog.Logger}

@@ -95,21 +95,45 @@ func (r Release) String() string {
 //   - ErrVersionAhead for a client of a newer minor or major release than
 //     the server. A rolling deploy or a rollback of the server causes it,
 //     so the client retries with backoff.
-//   - ErrVersionUnsupported, with the range that the server accepts, for a
-//     client more than MaxSkew minor releases older, or of an older major
-//     release.
+//   - A *VersionUnsupportedError, which wraps ErrVersionUnsupported and has
+//     the range that the server accepts, for a client more than MaxSkew
+//     minor releases older, or of an older major release.
 func CheckSkew(server, client Release) error {
-	lowest := max(server.Minor-MaxSkew, 0)
-
 	switch {
 	case client.Major > server.Major || (client.Major == server.Major && client.Minor > server.Minor):
 		return fmt.Errorf("%w: release %s, the server is %s", ErrVersionAhead, client, server)
-	case client.Major != server.Major || client.Minor < lowest:
-		return fmt.Errorf("%w: release %s, the server %s accepts %d.%d.x to %d.%d.x",
-			ErrVersionUnsupported, client, server, server.Major, lowest, server.Major, server.Minor)
+	case client.Major != server.Major || client.Minor < lowestMinor(server):
+		return &VersionUnsupportedError{server: server, client: client}
 	default:
 		return nil
 	}
+}
+
+// lowestMinor returns the oldest minor release that a server of release
+// server accepts, in the major release of the server.
+func lowestMinor(server Release) int { return max(server.Minor-MaxSkew, 0) }
+
+// VersionUnsupportedError is the refusal of CheckSkew for a client that is
+// too old. It wraps ErrVersionUnsupported.
+type VersionUnsupportedError struct {
+	server, client Release
+}
+
+// Error returns the release of the client, the release of the server and the
+// range that the server accepts.
+func (e *VersionUnsupportedError) Error() string {
+	return fmt.Sprintf("%v: release %s, the server %s accepts %s", ErrVersionUnsupported, e.client, e.server,
+		e.Supported())
+}
+
+// Unwrap returns ErrVersionUnsupported.
+func (*VersionUnsupportedError) Unwrap() error { return ErrVersionUnsupported }
+
+// Supported returns the range of releases that the server accepts, for
+// example "1.6.x to 1.8.x". It holds numbers of the release of the server
+// only, never text of the client.
+func (e *VersionUnsupportedError) Supported() string {
+	return fmt.Sprintf("%d.%d.x to %d.%d.x", e.server.Major, lowestMinor(e.server), e.server.Major, e.server.Minor)
 }
 
 // VersionAheadLimit is the longest time for which a runner or a launcher

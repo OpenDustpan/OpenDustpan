@@ -192,8 +192,8 @@ type Error struct {
 	Code string `json:"code"`
 	// Message says what failed, in plain words, with no secret.
 	Message string `json:"message"`
-	// Supported is the range of releases that the server accepts, with
-	// ErrorVersionUnsupported.
+	// Supported is the range of releases that the server accepts, for
+	// example "1.6.x to 1.8.x", with ErrorVersionUnsupported only.
 	Supported string `json:"supported,omitempty"`
 }
 

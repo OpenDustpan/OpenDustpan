@@ -71,6 +71,11 @@ unknown code`. A 429 or a 5xx answer with no error body of the protocol, for
 example from a load balancer, gets the code `unavailable` from the launcher
 itself. The launcher does not show the message of the server, because a
 server or a reverse proxy can send the handoff token back in it.
+When the launcher is too old for the server, the line also has the releases
+that the server accepts, for example `the server answered with the status 426
+and the code version-unsupported, and accepts the releases 1.6.x to 1.8.x`.
+The launcher shows the range only when it has exactly this form and at most 32
+bytes. Install a launcher of a release in the range.
 When a library writes its own log message, the launcher writes one line with
 the size of the message and does not show its text.
 
