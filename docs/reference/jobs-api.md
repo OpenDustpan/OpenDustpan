@@ -422,7 +422,7 @@ the values that the list leaves out because it is full.
 | 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
 | 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing |
-| 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now |
+| 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now. The code also covers 4 open requests of the principal, or 32 of the server |
 
 Each answer has `Cache-Control: no-store`.
 
