@@ -630,13 +630,23 @@ func launchBinaryBackend(
 	tb.Helper()
 
 	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
-		return spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
-	})
+		cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
+		if err != nil {
+			return nil, nil, err
+		}
 
-	owner.Cleanup(func() {
-		_ = cmd.Process.Kill() //nolint:errcheck // The serve process ends with the kill signal.
-		_ = cmd.Wait()         //nolint:errcheck // The killed process always reports an error.
-		owner.Logf("server binary output:\n%s", out.String())
+		// Register the cleanup before the wait for the port: that wait can end
+		// the test, and only this cleanup then ends the process.
+		owner.Cleanup(func() {
+			// StopServer and KillServer already waited for a process that they ended.
+			if cmd.ProcessState == nil {
+				reapProcess(owner, cmd)
+			}
+
+			owner.Logf("server binary output:\n%s", out.String())
+		})
+
+		return cmd, out, nil
 	})
 
 	if port == "0" {
@@ -754,7 +764,8 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	// Set before Start: os/exec reads WaitDelay in its context watcher.
+	// Set before Start. Wait stops the copy of the output this long after the
+	// process exits, when a child of the process still holds the pipe.
 	cmd.WaitDelay = stepLogWaitDelay
 
 	if err := cmd.Start(); err != nil {
