@@ -66,6 +66,11 @@ owner accepts it.
    A backup above a limit fails before it copies the first blob. The snapshot
    stops at the limit, before the list in memory grows above it. The error names
    the list and the limit. The guide gives the limit of 10 million blobs.
+
+   The server warns before the limit. From 80 percent of a limit on, so from 8
+   million blobs on, each backup succeeds with a warning that has the list, the
+   number and the limit. The API and the CLI show it, the server log has one line
+   for the backup, and a metric gives the number and the limit.
 6. **The place of an authentication.** An authentication of a backup covers the
    exact bytes of `manifest.json`. The manifest holds the SHA-256 of each table
    file and of each part, and each blob entry in a part holds the SHA-256 of its

@@ -24,7 +24,8 @@ After this change:
 
 | Case | Answer | What helps |
 | --- | --- | --- |
-| An installation has more than 10 million blobs | The backup fails before the first copy. The text names the list and the limit | Delete old history with the retention settings, then run `opendustpan backup` again |
+| An installation has more than 10 million blobs | The backup fails before the first copy. The text names the list and the limit | Delete and purge the stacks and workspaces that nobody needs, or set a shorter `--plan-retention` or `--job-log-retention`. Then run `opendustpan backup` again |
+| An installation has 8 million blobs or more, up to the limit | The backup succeeds with the warning `backup-list-near-limit`. It names the list, the number and the limit | Delete and purge the stacks and workspaces that nobody needs, set a shorter `--plan-retention` or `--job-log-retention`, or move units to a second installation |
 | A part is missing, cut, changed or in the place of another part | `opendustpan backup check` and the restore stop with `backup.corrupt`. The live data does not change | Restore another backup |
 | The backup has format 3 | The restore stops, as now for each unknown format | Run `opendustpan backup` again on the source installation |
 
@@ -35,6 +36,7 @@ After this change:
 - One function reads and checks all parts of the three lists. The end step of a backup, the check and the stage step of a restore call it, so no bad part is found first in maintenance mode.
 - The writer decodes each part and the manifest with the function of the reader before it stores them.
 - Each other list of the manifest gets a limit that the writer and the reader share.
+- From 80 percent of a limit on, a backup warns: in the API, in the CLI, in the log and in a metric.
 - A restore and a check read the blob list one part at a time.
 - The manifest format goes from 3 to 4, one time. The place for an authentication is decided now, so #5708 needs no new format.
 - The API answers give numbers and no list. The CLI reads these numbers.
@@ -59,9 +61,15 @@ This is the result of reading the writer and the reader on main.
 - The authentication of a backup (#5708). The project owner decides it.
 - The memory for the references of all blobs in the writer and in the check of the staged data. The limit of 10 million blobs is there for this reason. The design gives the number.
 - The objects that a failed or canceled backup leaves in the target (issue #5853).
-- The backup before a restore that stops at a lost registry file (issue #5878). It is a fault on main. The rule of this change for the registry files accepts such a backup.
-- The read of the manifest after the swap with no comparison (issue #5852). It has a pull request of its own, before this change.
-- The console. Its repository needs a change of its own. It reads only `manifest.blobs`, for the number and the sum of the bytes, and it shows an error without that list. It must accept the two forms before a server without the list goes out.
+- A setting that deletes old versions of a state. No such setting exists on main: the retention settings are for deleted units, plans, job logs and decision records. So the ways to get below the limit are the ones in the table above.
+
+## Conditions
+
+These merge first. Without them, this change is not complete or breaks a user:
+
+- **#5852**, the read of the manifest after the swap with no comparison. Pull request #5896.
+- **#5878**, the backup before a restore that stops at a lost registry file. It is a fault on main. The scenario "Lost release file" needs its fix.
+- **The console** accepts the two forms of the answer: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`. It reads only `manifest.blobs` today, for the number and the sum of the bytes, and shows an error without that list. This is a condition for pull request 3, which changes the format.
 
 ## ADR check
 

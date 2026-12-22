@@ -110,6 +110,26 @@ When an installation has more entries for a list of a backup than the limit, the
 - **WHEN** a manifest names more than 10,000 unverified keys
 - **THEN** `backup check` and the restore report `backup.corrupt`
 
+### Requirement: Warning before the limit of a list
+
+When a list of a backup has 80 percent of its limit or more, the backup SHALL succeed with a warning that has the code `backup-list-near-limit`, the list, the number of entries and the limit. The API answer of the backup and the CLI SHALL show the warning, the server SHALL write one log line for the backup, and the metrics SHALL give the number and the limit of each list with no label from a user. The number for the warning SHALL come from the constant of the limit.
+
+#### Scenario: One entry below the warning
+- **WHEN** a backup has 7,999,999 blobs
+- **THEN** the backup succeeds with no warning and no log line about the limit
+
+#### Scenario: First number with a warning
+- **WHEN** a backup has 8,000,000 blobs
+- **THEN** the backup succeeds, and the API answer, the CLI and one log line name the list `blobs`, the number 8000000 and the limit 10000000
+
+#### Scenario: Above the limit
+- **WHEN** an installation has 10,000,001 blobs
+- **THEN** the backup fails with `backup.list-too-long` and copies no blob
+
+#### Scenario: Each other list with a limit
+- **WHEN** the damaged blobs, the registry files, the unverified keys, the key IDs or the primary installations of a backup reach 80 percent of their limit
+- **THEN** the backup succeeds with the warning for that list, and with one entry less it has no warning
+
 ### Requirement: Pinned manifest bytes
 
 A restore SHALL pin the SHA-256 of the exact bytes of `manifest.json`, SHALL refuse a manifest whose bytes are not the bytes that the server writes for it, and SHALL refuse a manifest whose bytes changed after the pin.

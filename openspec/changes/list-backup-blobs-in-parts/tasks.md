@@ -1,5 +1,7 @@
 # Tasks
 
+Issue #5852 and issue #5878 are closed before task 1.1 starts.
+
 ## 1. The users of the list read pages
 
 - [ ] 1.1 Add `BlobPages`, `StageWant` and `CompareBlobs` to the NEW file `pkg/backup/blob_pages.go`, and change `StagePortable` in `pkg/backup/portable_read.go`. Check: `TestCompareBlobs` has a missing key, an extra key, another size, another MD5 and another seal flag, each for a key of `blobs` and for a key of `damaged`.
@@ -29,7 +31,10 @@
 - [ ] 3.11 Read the numbers in `internal/cli/client/backup.go` and `internal/cli/client/restore.go`. Check: the output tests keep their text.
 - [ ] 3.12 Add the parts to the model in `internal/servertest/roundtrips_test.go`. Check: `TestRoundTripsOfBackup` and `TestRoundTripsOfRestore`.
 - [ ] 3.13 Update "Layout of a backup" in, and add the limit of 10 million blobs with its error, its command and the memory near it to, `docs/guides/backup-restore-upgrade.md`. Check: `make docs-lint`.
-- [ ] 3.14 Add an e2e step that changes one byte of a part, runs `opendustpan backup check`, and gets the refusal. Check: `make e2e`.
+- [ ] 3.14 Add `warnFrom` and `nearLimits` to `pkg/backup/manifest_limits.go`, and give the warnings in the API, the CLI and the log. Check: `TestNearLimits` runs for each list of the table one below the warning, at the warning, at the limit and one above it. `TestBackupWarnsNearALimit` uses a small limit and reads the API answer, the CLI output and the one log line.
+- [ ] 3.15 Add the two gauges to `internal/metrics` and to `docs/guides/observe.md`. Check: `TestBackupListGauges` reads the two values for each list, and refuses a list name that is not in the table.
+- [ ] 3.16 Say in `docs/guides/backup-restore-upgrade.md` what a person can do at the warning: delete and purge the stacks and workspaces that nobody needs, set a shorter `--plan-retention` or `--job-log-retention`, give the server more memory, or move units to a second installation. Check: `make docs-lint` and a usability check of each step.
+- [ ] 3.17 Add an e2e step that changes one byte of a part, runs `opendustpan backup check`, and gets the refusal. Check: `make e2e`.
 
 ## 4. Finish
 

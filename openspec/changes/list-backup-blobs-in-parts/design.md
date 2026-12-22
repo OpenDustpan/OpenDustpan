@@ -81,6 +81,25 @@ One table of constants in `pkg/backup/manifest_limits.go`. `maxBackupLimits` is 
 | `unverified` | 10,000 | `MaxUnverifiedKeys`. At most about 5.2 MB |
 | Manifest | 16 MiB | Above the sum of the lists above and the table files. A test makes the largest manifest that the other limits allow, and the reader accepts it |
 
+### Warning before a limit
+
+`backupLimits` has one function for the warning: `warnFrom(limit) = limit / 10 * 8`. So the number for the warning has no constant of its own. A list warns when its number of entries is `warnFrom` or more.
+
+| List | Warns from | Limit |
+| --- | --- | --- |
+| `blobs`, `damaged`, `registryFiles` | 8,000,000 | 10,000,000 |
+| `unverified` | 8,000 | 10,000 |
+| `wrapperIds`, `primaryInstallations` | 800 | 1,000 |
+
+`sqlFiles` and `rowCounts` have one entry for each table of the server, so they have no warning.
+
+One function, `nearLimits(manifest)`, gives the warnings from the numbers in the manifest. The backup row stores nothing new. These places use it:
+
+- **API.** The answer of `GET /api/dustpan/v1/backups/{id}` has `warnings`. The list is empty when there is none.
+- **CLI.** `opendustpan backup` prints one line for each warning and exits with 0.
+- **Log.** The end step of a backup writes one line with the level warn. It has the backup ID and each list with its number and its limit. A backup with no warning writes no such line.
+- **Metric.** `dustpan_backup_list_entries` and `dustpan_backup_list_limit` are gauges with the label `list`. The label has only the 6 names of the table, so it holds no text of a user (ADR 32). A process sets them when it ends a backup with success, and has no value before that. With several instances, the instance that ran the last backup has the value. `docs/guides/observe.md` gives an alert for the two.
+
 ### Memory
 
 The encoded lists need one part in memory. The references of all blobs do not get smaller with this change.
@@ -162,7 +181,7 @@ StagePortable(ctx context.Context, open PortableOpener, want StageWant, files []
 func CompareBlobs(ctx context.Context, staged []BlobRef, want BlobPages) error
 ```
 
-New sentinel: `ErrListTooLong`. A `*ListTooLongError` matches it and has `List` and `Limit`. It has no number of entries, because the collector stops at the limit. The code of the failed backup is `backup.list-too-long`, with the arguments `list` and `limit`. The text is: "The installation has more than <limit> entries for the list "<list>" of a backup. The backup copied no blob. Delete old history with the retention settings, then run opendustpan backup again."
+New sentinel: `ErrListTooLong`. A `*ListTooLongError` matches it and has `List` and `Limit`. It has no number of entries, because the collector stops at the limit. The code of the failed backup is `backup.list-too-long`, with the arguments `list` and `limit`. The text is: "The installation has more than <limit> entries for the list "<list>" of a backup. The backup copied no blob. Delete and purge the stacks and workspaces that nobody needs, then run opendustpan backup again."
 
 The audit entries of a restore, on the object text that they have now:
 
@@ -189,7 +208,21 @@ The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GE
 | `damagedCount` | - | number |
 | `registryFileCount`, `registryFileBytes` | - | number, bytes |
 
-The CLI output does not change. The CLI reads the two registry file numbers from the answer. `MaxManifestAnswerBytes` goes from 64 MiB to 16 MiB, the limit of a manifest.
+The answer of `GET /api/dustpan/v1/backups/{id}` also gets `warnings`, next to `manifest`:
+
+```json
+"warnings": [{
+  "code": "backup-list-near-limit",
+  "list": "blobs",
+  "count": 8000000,
+  "limit": 10000000,
+  "text": "The list \"blobs\" of this backup has 8000000 entries. A backup with more than 10000000 entries fails. Delete and purge the stacks and workspaces that nobody needs."
+}]
+```
+
+The CLI prints the text of each warning on stderr, with "warning: " before it.
+
+The CLI output does not change, except for the warnings. The CLI reads the two registry file numbers from the answer. `MaxManifestAnswerBytes` goes from 64 MiB to 16 MiB, the limit of a manifest.
 
 ## Round trips
 
@@ -205,4 +238,4 @@ Each one is safe alone on main.
 
 The console change is in its own repository. The console must accept the two forms before pull request 3 merges: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`.
 
-The fix of issue #5852 merges before pull request 1.
+The fixes of issue #5852 and of issue #5878 merge before pull request 1.
