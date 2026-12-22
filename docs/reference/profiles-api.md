@@ -130,7 +130,7 @@ values for it:
 | The read of a revision shows | Meaning |
 | --- | --- |
 | `none` | The expression reads a `read` secret and a `write` secret. No job can get the value |
-| `unknown` | The expression reads a value that this document does not hold, for example from an import. The read of a revision resolves no import |
+| `unknown` | The expression reads a value that this document does not hold, for example from an import, or a map with a later expression. The read of a revision resolves no import |
 
 No job opens a profile yet, so today `$access` is a record only. It does not
 limit a person: a person with `profile:open` sees every secret.

@@ -10,8 +10,8 @@ const (
 	// AccessNone is the access of an expression that reads a secret for plans only
 	// and a secret for applies only: no job can get it.
 	AccessNone = "none"
-	// AccessUnknown is the access of an expression that reads a value of an import.
-	// A read of a revision resolves no import.
+	// AccessUnknown is the access of an expression that reads a value that the document
+	// does not show: a value of an import, or a map with a later expression.
 	AccessUnknown = "unknown"
 )
 
@@ -60,13 +60,17 @@ func (r reach) access(secret bool) string {
 // computedAccess returns the access of each value of an expression, by its path. It
 // computes no expression: it follows the reads, in the order of the open.
 func (d *Document) computedAccess(reads readsOf) map[string]string {
-	in := accessReader{doc: d, order: d.leafOrder(), known: map[*yaml.Node]marked{}, imports: len(importsOf(d)) > 0}
+	in := accessReader{
+		doc: d, order: d.leafOrder(), imports: len(importsOf(d)) > 0,
+		computed: map[*yaml.Node]marked{}, fixed: map[*yaml.Node]marked{},
+	}
 	reads = readOnce(reads)
 	out := map[string]string{}
 
 	for _, l := range d.leaves {
 		if _, ok := l.expression(); !ok {
-			in.known[l.node] = marked{reach: reachOf(l.entry.Access), secret: l.entry.Secret}
+			value := marked{reach: reachOf(l.entry.Access), secret: l.entry.Secret}
+			in.computed[l.node], in.fixed[l.node] = value, value
 		}
 	}
 
@@ -82,7 +86,7 @@ func (d *Document) computedAccess(reads readsOf) map[string]string {
 			got = got.and(in.read(p, i))
 		}
 
-		in.known[l.node] = got
+		in.computed[l.node] = got
 		out[l.entry.Path] = got.reach.access(got.secret)
 	}
 
@@ -104,34 +108,69 @@ type accessReader struct {
 	doc     *Document
 	order   leafOrder
 	imports bool
-	known   map[*yaml.Node]marked
+	// computed holds each node that an earlier expression can read, and fixed the
+	// values of a node that are no expression.
+	computed, fixed map[*yaml.Node]marked
 }
 
 // read returns the reach of the value at p for the expression at the position at.
 func (in *accessReader) read(p []string, at int) marked {
 	n, _ := in.doc.resolve(p)
-	if n == nil || in.order.latest(n) >= at {
+
+	switch {
+	case n == nil:
 		// The value comes from an import, or an open fails.
-		return marked{reach: reach{plan: true, apply: true, unknown: true}, secret: false}
+		return unknownValue()
+	case in.order.latest(n) >= at:
+		// An open computes that expression later. The limits of the secrets that the
+		// map holds count at once.
+		return in.known(n).and(unknownValue())
+	default:
+		return in.under(n)
+	}
+}
+
+// unknownValue is a value that the document does not show.
+func unknownValue() marked {
+	return marked{reach: reach{plan: true, apply: true, unknown: true}, secret: false}
+}
+
+// known returns the reach of the values at or under n that are no expression.
+func (in *accessReader) known(n *yaml.Node) marked {
+	if _, ok := in.order.at[n]; ok {
+		return marked{reach: everyJob(), secret: false}
 	}
 
-	return in.under(n)
+	if got, ok := in.fixed[n]; ok {
+		return got
+	}
+
+	got := in.join(n, in.known)
+	in.fixed[n] = got
+
+	return got
 }
 
 // under returns the reach of all the values at or under n.
 func (in *accessReader) under(n *yaml.Node) marked {
-	if got, ok := in.known[n]; ok {
+	if got, ok := in.computed[n]; ok {
 		return got
 	}
 
+	got := in.join(n, in.under)
+	in.computed[n] = got
+
+	return got
+}
+
+// join returns the reach of all the values of the map n.
+func (in *accessReader) join(n *yaml.Node, of func(*yaml.Node) marked) marked {
 	// An import can add values to a map.
 	got := marked{reach: reach{plan: true, apply: true, unknown: in.imports}, secret: false}
 
 	for i := 1; i < len(n.Content); i += pairSize {
-		got = got.and(in.under(n.Content[i]))
+		got = got.and(of(n.Content[i]))
 	}
-
-	in.known[n] = got
 
 	return got
 }
