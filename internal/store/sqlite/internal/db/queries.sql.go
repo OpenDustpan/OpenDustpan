@@ -13966,6 +13966,18 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	return source, err
 }
 
+const hasSourceSnapshot = `-- name: HasSourceSnapshot :one
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = ?1)
+`
+
+// Also reports a snapshot in the state deleting.
+func (q *Queries) HasSourceSnapshot(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasSourceSnapshot, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT CAST(COALESCE(MAX(version), 0) AS INTEGER)
 FROM updates
@@ -17606,7 +17618,12 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 
 const linkSourceSnapshotJob = `-- name: LinkSourceSnapshotJob :exec
 INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
-VALUES (?1, ?2, ?3)
+VALUES (
+    ?1, ?2,
+    max(CAST(?3 AS INTEGER), (
+        SELECT COALESCE(max(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = ?2
+    ))
+)
 ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms
 `
 
@@ -17616,6 +17633,8 @@ type LinkSourceSnapshotJobParams struct {
 	LinkedAtMs int64
 }
 
+// The new link of a job is always later than its other links, also in one
+// millisecond and after a step back of the clock.
 func (q *Queries) LinkSourceSnapshotJob(ctx context.Context, arg LinkSourceSnapshotJobParams) error {
 	_, err := q.db.ExecContext(ctx, linkSourceSnapshotJob, arg.SnapshotID, arg.JobID, arg.LinkedAtMs)
 	return err
@@ -19324,19 +19343,20 @@ const listExpiredSourceSnapshots = `-- name: ListExpiredSourceSnapshots :many
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.state = 'deleting' OR s.created_at_ms < ?1 AND NOT EXISTS (
+WHERE s.id > ?1 AND (s.state = 'deleting' OR s.created_at_ms < ?2 AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
-      AND (l.linked_at_ms >= ?1
+      AND (l.linked_at_ms >= ?2
         OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
-        OR j.state_changed_at_ms >= ?1)
-)
+        OR j.state_changed_at_ms >= ?2)
+))
 ORDER BY s.id
-LIMIT ?2
+LIMIT ?3
 `
 
 type ListExpiredSourceSnapshotsParams struct {
+	AfterID   string
 	BeforeMs  int64
 	PageLimit int64
 }
@@ -19351,7 +19371,7 @@ type ListExpiredSourceSnapshotsRow struct {
 // than the given time and that IsSourceSnapshotInUse does not report. It reads no
 // request, so a row that is not valid never stops the retention.
 func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpiredSourceSnapshotsParams) ([]ListExpiredSourceSnapshotsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listExpiredSourceSnapshots, arg.BeforeMs, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listExpiredSourceSnapshots, arg.AfterID, arg.BeforeMs, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}

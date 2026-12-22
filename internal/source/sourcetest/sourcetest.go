@@ -22,6 +22,7 @@ import (
 // Harness is one empty store and the rows around it that a case needs.
 type Harness struct {
 	Store source.Store
+	Sweep source.SweepStore
 	// Namespace makes the namespace name when it does not exist, and returns
 	// its current fence.
 	Namespace func(t *testing.T, name namespace.Name) namespace.Fence
@@ -76,14 +77,15 @@ func allCases() []suiteCase {
 		{testExpiredPage, "expired lists the oldest IDs of every namespace up to the limit"},
 		{testDelete, "retire ends a snapshot and delete removes it"},
 		{testLostFetch, "a fetch with no result does not block its commit"},
+		{testExpiredPages, "expired gives pages"},
 		{testOfJob, "a job has the snapshot that it linked to last"},
 	}
 }
 
-// never is a time after every time of a case.
-//
-//nolint:gochecknoglobals // A constant of a type that Go has no constant for.
-var never = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+// never returns a time after every time of a case.
+func never() time.Time {
+	return time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+}
 
 const (
 	nsAcme   namespace.Name = "acme"
@@ -328,8 +330,8 @@ func testFence(t *testing.T, h Harness) {
 
 	wantErr(t, "Complete", h.Store.Complete(t.Context(), s.ID, Pack(), stale), namespace.ErrFenced)
 	wantErr(t, "Fail", h.Store.Fail(t.Context(), s.ID, "no access", stale), namespace.ErrFenced)
-	wantErr(t, "Delete", h.Store.Delete(t.Context(), s.ID, stale), namespace.ErrFenced)
-	wantErr(t, "Retire", h.Store.Retire(t.Context(), s.ID, never, stale), namespace.ErrFenced)
+	wantErr(t, "Delete", h.Sweep.Delete(t.Context(), s.ID, stale), namespace.ErrFenced)
+	wantErr(t, "Retire", h.Sweep.Retire(t.Context(), s.ID, never(), stale), namespace.ErrFenced)
 
 	if got := getAcme(t, h, s.ID); got.Ready || got.Failed != "" {
 		t.Errorf("a refused write changed the snapshot: %+v", got)
@@ -349,8 +351,8 @@ func testForeignNamespace(t *testing.T, h Harness) {
 		wantErr(t, "Get", err, source.ErrNotFound)
 		wantErr(t, "Complete", h.Store.Complete(t.Context(), each, Pack(), globex), source.ErrNotFound)
 		wantErr(t, "Fail", h.Store.Fail(t.Context(), each, "no access", globex), source.ErrNotFound)
-		wantErr(t, "Delete", h.Store.Delete(t.Context(), each, globex), source.ErrNotFound)
-		wantErr(t, "Retire", h.Store.Retire(t.Context(), each, never, globex), source.ErrNotFound)
+		wantErr(t, "Delete", h.Sweep.Delete(t.Context(), each, globex), source.ErrNotFound)
+		wantErr(t, "Retire", h.Sweep.Retire(t.Context(), each, never(), globex), source.ErrNotFound)
 	}
 
 	if got := getAcme(t, h, id); got.Ready || got.Failed != "" {
@@ -448,7 +450,7 @@ func testFailInvalid(t *testing.T, h Harness) {
 func expired(t *testing.T, h Harness, at time.Time, limit int) []string {
 	t.Helper()
 
-	list, err := h.Store.Expired(t.Context(), at, limit)
+	list, err := h.Sweep.Expired(t.Context(), at, "", limit)
 	if err != nil {
 		t.Fatalf("Expired: %v", err)
 	}
@@ -478,9 +480,9 @@ func testStates(t *testing.T, h Harness) {
 			t.Errorf("Expired = %v for a job in the state %s, want the snapshot: %v", ids, state, state.Terminal())
 		}
 
-		err := h.Store.Retire(t.Context(), s.ID, later, fence)
+		err := h.Sweep.Retire(t.Context(), s.ID, later, fence)
 		if state.Terminal() && err == nil {
-			err = h.Store.Delete(t.Context(), s.ID, fence)
+			err = h.Sweep.Delete(t.Context(), s.ID, fence)
 		}
 
 		if state.Terminal() && err != nil {
@@ -511,7 +513,7 @@ func testExpired(t *testing.T, h Harness) {
 			t.Errorf("Expired = %v %s, want none", ids, what)
 		}
 
-		wantErr(t, "Retire "+what, h.Store.Retire(t.Context(), s.ID, before, fence), source.ErrConflict)
+		wantErr(t, "Retire "+what, h.Sweep.Retire(t.Context(), s.ID, before, fence), source.ErrConflict)
 	}
 
 	h.SetJob(t, nsAcme, "job-2", string(job.StateRunning), s.CreatedAt)
@@ -520,7 +522,7 @@ func testExpired(t *testing.T, h Harness) {
 	h.SetJob(t, nsAcme, "job-2", string(job.StateCanceled), end)
 	unused("at the end of the last job", end)
 
-	list, err := h.Store.Expired(t.Context(), end.Add(time.Millisecond), page)
+	list, err := h.Sweep.Expired(t.Context(), end.Add(time.Millisecond), "", page)
 	want := source.Expired{ID: s.ID, NamespaceID: s.NamespaceID, Namespace: nsAcme}
 
 	if err != nil || len(list) != 1 || list[0] != want {
@@ -570,7 +572,7 @@ func testExpiredLink(t *testing.T, h Harness) {
 		t.Errorf("Expired = %v just after a job linked to it, want no %s", ids, s.ID)
 	}
 
-	wantErr(t, "Retire just after a job linked to it", h.Store.Retire(t.Context(), s.ID, before, fence),
+	wantErr(t, "Retire just after a job linked to it", h.Sweep.Retire(t.Context(), s.ID, before, fence),
 		source.ErrConflict)
 }
 
@@ -589,16 +591,16 @@ func testExpiredPage(t *testing.T, h Harness) {
 		t.Errorf("Expired = %v at the creation, want none", ids)
 	}
 
-	if ids := expired(t, h, never, page); !slices.Equal(ids, want) {
+	if ids := expired(t, h, never(), page); !slices.Equal(ids, want) {
 		t.Errorf("Expired = %v, want %v", ids, want)
 	}
 
-	if ids := expired(t, h, never, 1); !slices.Equal(ids, want[:1]) {
+	if ids := expired(t, h, never(), 1); !slices.Equal(ids, want[:1]) {
 		t.Errorf("Expired with the limit 1 = %v, want %v", ids, want[:1])
 	}
 
 	for _, limit := range []int{-1, 0, source.MaxExpired + 1} {
-		_, err := h.Store.Expired(t.Context(), never, limit)
+		_, err := h.Sweep.Expired(t.Context(), never(), "", limit)
 		wantErr(t, fmt.Sprintf("Expired with the limit %d", limit), err, portsource.ErrInvalid)
 	}
 }
@@ -619,29 +621,45 @@ func testDelete(t *testing.T, h Harness) {
 		}
 
 		h.SetJob(t, nsAcme, "job-1", string(job.StateExpired), s.CreatedAt)
-		wantErr(t, "Delete before Retire of a snapshot that is "+name, h.Store.Delete(t.Context(), s.ID, fence),
+		wantErr(t, "Delete before Retire of a snapshot that is "+name, h.Sweep.Delete(t.Context(), s.ID, fence),
 			source.ErrConflict)
 
 		// A second sweep finds a retired snapshot at any time.
-		for _, before := range []time.Time{never, time.UnixMilli(0)} {
-			if err := h.Store.Retire(t.Context(), s.ID, before, fence); err != nil {
+		for _, before := range []time.Time{never(), time.UnixMilli(0)} {
+			if err := h.Sweep.Retire(t.Context(), s.ID, before, fence); err != nil {
 				t.Fatalf("Retire of a snapshot that is %s: %v", name, err)
 			}
 		}
 
 		checkRetired(t, h, s.ID, fence)
 
-		if err := h.Store.Delete(t.Context(), s.ID, fence); err != nil {
+		if err := h.Sweep.Delete(t.Context(), s.ID, fence); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
 
-		wantErr(t, "a second Delete", h.Store.Delete(t.Context(), s.ID, fence), source.ErrNotFound)
-		wantErr(t, "Retire after Delete", h.Store.Retire(t.Context(), s.ID, never, fence), source.ErrNotFound)
+		if exists(t, h, s.ID) || exists(t, h, "job-1") {
+			t.Error("Exists after Delete = true, want false")
+		}
+
+		wantErr(t, "a second Delete", h.Sweep.Delete(t.Context(), s.ID, fence), source.ErrNotFound)
+		wantErr(t, "Retire after Delete", h.Sweep.Retire(t.Context(), s.ID, never(), fence), source.ErrNotFound)
 
 		if ids := expired(t, h, s.CreatedAt, page); len(ids) != 0 {
 			t.Errorf("Expired after Delete = %v, want none", ids)
 		}
 	}
+}
+
+// exists returns the answer of Exists.
+func exists(t *testing.T, h Harness, id string) bool {
+	t.Helper()
+
+	got, err := h.Sweep.Exists(t.Context(), id)
+	if err != nil {
+		t.Errorf("Exists(%q): %v", id, err)
+	}
+
+	return got
 }
 
 // checkRetired checks that nothing uses a snapshot whose blobs a sweep deletes,
@@ -654,6 +672,10 @@ func checkRetired(t *testing.T, h Harness, id string, fence namespace.Fence) {
 
 	_, err = h.Store.OfJob(t.Context(), nsAcme, "job-1")
 	wantErr(t, "OfJob after Retire", err, source.ErrNotFound)
+	if !exists(t, h, id) {
+		t.Error("Exists after Retire = false, want true")
+	}
+
 	wantErr(t, "Complete after Retire", h.Store.Complete(t.Context(), id, Pack(), fence), source.ErrConflict)
 	wantErr(t, "Fail after Retire", h.Store.Fail(t.Context(), id, "no access", fence), source.ErrConflict)
 
@@ -670,11 +692,11 @@ func checkRetired(t *testing.T, h Harness, id string, fence namespace.Fence) {
 
 	h.SetJob(t, nsAcme, "job-2", string(job.StateExpired), again.CreatedAt)
 
-	if err = h.Store.Retire(t.Context(), again.ID, never, fence); err != nil {
+	if err = h.Sweep.Retire(t.Context(), again.ID, never(), fence); err != nil {
 		t.Errorf("Retire of the new snapshot: %v", err)
 	}
 
-	if err = h.Store.Delete(t.Context(), again.ID, fence); err != nil {
+	if err = h.Sweep.Delete(t.Context(), again.ID, fence); err != nil {
 		t.Errorf("Delete of the new snapshot: %v", err)
 	}
 }
@@ -688,7 +710,7 @@ func testLostFetch(t *testing.T, h Harness) {
 	fence := h.Namespace(t, nsAcme)
 	last := begin(t, h, Request(nsAcme), "job-0")
 
-	for i, state := range []durable.State{durable.StateFailed, durable.StateCanceled, durable.StateSucceeded} {
+	for _, state := range []durable.State{durable.StateFailed, durable.StateCanceled, durable.StateSucceeded} {
 		for _, open := range []durable.State{durable.StatePending, durable.StateRunning} {
 			h.SetFetch(t, last.ID, string(open))
 
@@ -697,8 +719,22 @@ func testLostFetch(t *testing.T, h Harness) {
 			}
 		}
 
-		last = loseFetch(t, h, last.ID, state, fmt.Sprintf("job-%d", i+page))
+		last = loseFetch(t, h, last.ID, state, "job-1")
 	}
+
+	// A worker that is late does not replace the reason that Get gave.
+	h.SetFetch(t, last.ID, string(durable.StateFailed))
+
+	reason := getAcme(t, h, last.ID).Failed
+	if err := h.Store.Fail(t.Context(), last.ID, "a late worker", fence); err != nil {
+		t.Errorf("Fail after a lost fetch: %v", err)
+	}
+
+	if got := getAcme(t, h, last.ID).Failed; got != reason {
+		t.Errorf("the reason after a late Fail = %q, want %q", got, reason)
+	}
+
+	last = begin(t, h, Request(nsAcme), "job-1")
 
 	// The operation of a fetch with a result ends too, and changes nothing.
 	if err := h.Store.Complete(t.Context(), last.ID, Pack(), fence); err != nil {
@@ -714,7 +750,7 @@ func testLostFetch(t *testing.T, h Harness) {
 
 // loseFetch ends the operation of the snapshot id with no result, and returns
 // the snapshot that the next job start makes.
-func loseFetch(t *testing.T, h Harness, id string, state durable.State, nextJob string) source.Snapshot {
+func loseFetch(t *testing.T, h Harness, id string, state durable.State, jobID string) source.Snapshot {
 	t.Helper()
 
 	h.SetFetch(t, id, string(state))
@@ -723,16 +759,69 @@ func loseFetch(t *testing.T, h Harness, id string, state durable.State, nextJob 
 		t.Errorf("Get with a fetch that is %s: failed %q, ready %v, want a reason", state, got.Failed, got.Ready)
 	}
 
-	next, created, err := h.Store.Begin(t.Context(), Request(nsAcme), nextJob, h.Namespace(t, nsAcme))
+	reason := getAcme(t, h, id).Failed
+
+	// The launcher finds the snapshot by its job.
+	if got, err := h.Store.OfJob(t.Context(), nsAcme, jobID); err != nil || got.Failed != reason {
+		t.Errorf("OfJob with a fetch that is %s = %q, %v, want %q", state, got.Failed, err, reason)
+	}
+
+	wantErr(t, "Complete after a fetch that is "+string(state),
+		h.Store.Complete(t.Context(), id, Pack(), h.Namespace(t, nsAcme)), source.ErrConflict)
+
+	next, created, err := h.Store.Begin(t.Context(), Request(nsAcme), jobID, h.Namespace(t, nsAcme))
 	if err != nil || !created || next.ID == id {
 		t.Fatalf("Begin with a fetch that is %s = %s, %v, %v, want a new snapshot", state, next.ID, created, err)
 	}
 
-	if getAcme(t, h, id).Failed == "" {
-		t.Error("the old snapshot has no reason after a new Begin")
+	if got := getAcme(t, h, id).Failed; got != reason {
+		t.Errorf("the reason after a new Begin = %q, want %q", got, reason)
 	}
 
 	return next
+}
+
+// testExpiredPages proves that a page starts after an ID, so that snapshots
+// that a sweep cannot delete do not hide the others.
+func testExpiredPages(t *testing.T, h Harness) {
+	t.Helper()
+
+	const (
+		snapshots = 5
+		perPage   = 2
+	)
+
+	h.Namespace(t, nsAcme)
+
+	for i := range snapshots {
+		r := Request(nsAcme)
+		r.Repository = fmt.Sprintf("acme/repo-%d", i)
+		begin(t, h, r, "job-1")
+	}
+
+	h.SetJob(t, nsAcme, "job-1", string(job.StateFailed), time.UnixMilli(1))
+
+	got := make([]string, 0, snapshots)
+	after := ""
+
+	for range snapshots {
+		list, err := h.Sweep.Expired(t.Context(), never(), after, perPage)
+		if err != nil {
+			t.Fatalf("Expired after %q: %v", after, err)
+		}
+
+		for i := range list {
+			after = list[i].ID
+			got = append(got, after)
+		}
+	}
+
+	if all := expired(t, h, never(), page); len(all) != snapshots || !slices.Equal(got, all) {
+		t.Errorf("pages = %v, want %v", got, all)
+	}
+
+	_, err := h.Sweep.Expired(t.Context(), never(), "job-1", perPage)
+	wantErr(t, "Expired after a text that is not an ID", err, portsource.ErrInvalid)
 }
 
 func testOfJob(t *testing.T, h Harness) {
@@ -768,8 +857,11 @@ func testOfJob(t *testing.T, h Harness) {
 		t.Fatalf("Fail: %v", err)
 	}
 
-	laterTime(t, h)
-
-	second := begin(t, h, Request(nsAcme), "job-1")
-	check(second.ID)
+	// The links are in one millisecond or two, and the IDs are random. The
+	// order must not depend on them.
+	for i := range 40 {
+		r := Request(nsAcme)
+		r.Repository = fmt.Sprintf("acme/repo-%d", i%len(nsAcme))
+		check(begin(t, h, r, "job-1").ID)
+	}
 }

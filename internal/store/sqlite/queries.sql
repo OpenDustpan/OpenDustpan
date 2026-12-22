@@ -248,6 +248,10 @@ WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id)
 ORDER BY l.linked_at_ms DESC, s.id
 LIMIT 1;
 
+-- name: HasSourceSnapshot :one
+-- Also reports a snapshot in the state deleting.
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = sqlc.arg(id));
+
 -- name: InsertSourceSnapshot :execrows
 -- Inserts nothing when a live snapshot of the namespace has the key.
 INSERT INTO source_snapshots (
@@ -273,8 +277,15 @@ SELECT EXISTS (
 );
 
 -- name: LinkSourceSnapshotJob :exec
+-- The new link of a job is always later than its other links, also in one
+-- millisecond and after a step back of the clock.
 INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
-VALUES (sqlc.arg(snapshot_id), sqlc.arg(job_id), sqlc.arg(linked_at_ms))
+VALUES (
+    sqlc.arg(snapshot_id), sqlc.arg(job_id),
+    max(CAST(sqlc.arg(linked_at_ms) AS INTEGER), (
+        SELECT COALESCE(max(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = sqlc.arg(job_id)
+    ))
+)
 ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms;
 
 -- name: ListExpiredSourceSnapshots :many
@@ -284,14 +295,14 @@ ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_a
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
+WHERE s.id > sqlc.arg(after_id) AND (s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
       AND (l.linked_at_ms >= sqlc.arg(before_ms)
         OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
         OR j.state_changed_at_ms >= sqlc.arg(before_ms))
-)
+))
 ORDER BY s.id
 LIMIT sqlc.arg(page_limit);
 

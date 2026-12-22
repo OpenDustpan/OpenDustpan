@@ -69,8 +69,9 @@ type Tx interface {
 	// Insert stores r, and reports false when a live row of the namespace has
 	// the key. It reads the namespace ID from the name.
 	Insert(ctx context.Context, r *Row) (bool, error)
-	// Link links the snapshot to the job at the time atMs. A second call
-	// changes the time only.
+	// Link links the snapshot to the job at the time atMs, or just after
+	// the last link of the job when that is later. A second call changes the
+	// time only.
 	Link(ctx context.Context, id, job string, atMs int64) error
 	// Move writes the state, the pack, the reason and the end time of r. It
 	// returns source.ErrConflict when the state of the row is not from.
@@ -226,6 +227,12 @@ func Complete(ctx context.Context, tx Tx, id string, p source.Pack, fence namesp
 		return err
 	}
 
+	// A job can have the failure of a lost fetch already, so the snapshot never
+	// gets ready after it.
+	if lostFetch(&row) {
+		return fmt.Errorf("%w: the fetch of snapshot %s is at its end", source.ErrConflict, id)
+	}
+
 	switch row.State {
 	case stateFetching:
 	case stateReady:
@@ -262,12 +269,17 @@ func Fail(ctx context.Context, tx Tx, id, reason string, fence namespace.Fence) 
 		return fmt.Errorf("%w: snapshot %s is %s", source.ErrConflict, id, row.State)
 	}
 
+	// A job can have the reason of a lost fetch already, so it stays.
+	if lostFetch(&row) {
+		reason = reasonLostFetch
+	}
+
 	row.State, row.Reason = stateFailed, reason
 
 	return end(ctx, tx, &row)
 }
 
-// Retire implements source.Store.Retire over tx. The lock of the row makes a
+// Retire implements source.SweepStore.Retire over tx. The lock of the row makes a
 // concurrent Begin wait, so no job links to a snapshot that Retire ends.
 func Retire(ctx context.Context, tx Tx, id string, before time.Time, fence namespace.Fence) error {
 	row, err := lockedRow(ctx, tx, id, fence)
@@ -296,7 +308,7 @@ func Retire(ctx context.Context, tx Tx, id string, before time.Time, fence names
 	return tx.Move(ctx, &row, from)
 }
 
-// Delete implements source.Store.Delete over tx.
+// Delete implements source.SweepStore.Delete over tx.
 func Delete(ctx context.Context, tx Tx, id string, fence namespace.Fence) error {
 	row, err := lockedRow(ctx, tx, id, fence)
 	if err != nil {
@@ -431,13 +443,13 @@ func Decode(row *Row) (source.Snapshot, error) {
 
 	r, err := decodeRequest(row.Namespace, row.Request)
 	if err != nil {
-		return none, fmt.Errorf("snapshot %s: %w", row.ID, err)
+		return none, fmt.Errorf("read source snapshot %s: %w", row.ID, err)
 	}
 
 	// Two jobs share a snapshot by its key, so a row whose request does not
 	// give its key would run the code of another commit.
 	if !source.ValidID(row.ID) || row.SnapshotKey != source.SnapshotKey(&r) {
-		return none, fmt.Errorf("snapshot %s: %w: key", row.ID, ErrCorrupt)
+		return none, fmt.Errorf("read source snapshot %s: %w: key", row.ID, ErrCorrupt)
 	}
 
 	s := source.Snapshot{
@@ -472,7 +484,7 @@ func Decode(row *Row) (source.Snapshot, error) {
 	}
 
 	if err != nil {
-		return none, fmt.Errorf("snapshot %s: %w: state", row.ID, ErrCorrupt)
+		return none, fmt.Errorf("read source snapshot %s: %w: state", row.ID, ErrCorrupt)
 	}
 
 	return s, nil

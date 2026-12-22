@@ -45,6 +45,15 @@ func TestDecode(t *testing.T) {
 	}
 }
 
+// repository gives the row another repository with the correct key, so only the
+// check of the request can refuse it.
+func repository(r *snapshotstore.Row, name string) {
+	request := sourcetest.Request("acme")
+	request.Repository = name
+	r.Request = strings.Replace(r.Request, "acme/infra", name, 1)
+	r.SnapshotKey = source.SnapshotKey(&request)
+}
+
 // TestDecodeHostile gives rows to Decode that the CHECKs of a table may let
 // pass, as if another version or a person wrote them.
 func TestDecodeHostile(t *testing.T) {
@@ -54,18 +63,20 @@ func TestDecodeHostile(t *testing.T) {
 		"another commit in the request": func(r *snapshotstore.Row) {
 			r.Request = strings.Replace(r.Request, "0123", "4567", 1)
 		},
-		"another repository":      func(r *snapshotstore.Row) { r.Request = strings.Replace(r.Request, "infra", "x", 1) },
-		"the key of another row":  func(r *snapshotstore.Row) { r.SnapshotKey = strings.Repeat("0", 64) },
-		"an unknown field":        func(r *snapshotstore.Row) { r.Request = `{"x":1,` + r.Request[1:] },
-		"data after the request":  func(r *snapshotstore.Row) { r.Request += "{}" },
-		"no namespace":            func(r *snapshotstore.Row) { r.Namespace = "" },
-		"an ID with a path":       func(r *snapshotstore.Row) { r.ID = "src-1/../src-2" },
-		"an unknown state":        func(r *snapshotstore.Row) { r.State = "other" },
-		"a blob with a path":      func(r *snapshotstore.Row) { r.PackBlob = "pack-1/../x" },
-		"a hash that is not hex":  func(r *snapshotstore.Row) { r.PackSha256 = strings.Repeat("zz", 32) },
-		"a size above the limit":  func(r *snapshotstore.Row) { r.PackSize = source.MaxPack + 1 },
-		"a reason with a newline": func(r *snapshotstore.Row) { failed(r, "a\nb") },
-		"failed with no reason":   func(r *snapshotstore.Row) { failed(r, "") },
+		"another repository":           func(r *snapshotstore.Row) { r.Request = strings.Replace(r.Request, "infra", "x", 1) },
+		"the key of another row":       func(r *snapshotstore.Row) { r.SnapshotKey = strings.Repeat("0", 64) },
+		"a character that nobody sees": func(r *snapshotstore.Row) { repository(r, "acme/in\u200bfra") },
+		"an address above the limit":   func(r *snapshotstore.Row) { repository(r, strings.Repeat("a", 1025)) },
+		"an unknown field":             func(r *snapshotstore.Row) { r.Request = `{"x":1,` + r.Request[1:] },
+		"data after the request":       func(r *snapshotstore.Row) { r.Request += "{}" },
+		"no namespace":                 func(r *snapshotstore.Row) { r.Namespace = "" },
+		"an ID with a path":            func(r *snapshotstore.Row) { r.ID = "src-1/../src-2" },
+		"an unknown state":             func(r *snapshotstore.Row) { r.State = "other" },
+		"a blob with a path":           func(r *snapshotstore.Row) { r.PackBlob = "pack-1/../x" },
+		"a hash that is not hex":       func(r *snapshotstore.Row) { r.PackSha256 = strings.Repeat("zz", 32) },
+		"a size above the limit":       func(r *snapshotstore.Row) { r.PackSize = source.MaxPack + 1 },
+		"a reason with a newline":      func(r *snapshotstore.Row) { failed(r, "a\nb") },
+		"failed with no reason":        func(r *snapshotstore.Row) { failed(r, "") },
 	} {
 		r := row()
 		change(&r)
@@ -90,8 +101,10 @@ func (*raceTx) NowMs(context.Context) (int64, error) { return 1, nil }
 func (*raceTx) Link(context.Context, string, string, int64) error { return nil }
 
 func (x *raceTx) Live(context.Context, namespace.Name, string) (snapshotstore.Row, bool, error) {
+	var none snapshotstore.Row
+
 	if x.row == nil {
-		return snapshotstore.Row{}, false, nil //nolint:exhaustruct_v5 // No row exists.
+		return none, false, nil
 	}
 
 	return *x.row, true, nil

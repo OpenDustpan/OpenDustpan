@@ -10496,64 +10496,6 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 	return i, err
 }
 
-const getLiveSourceSnapshot = `-- name: GetLiveSourceSnapshot :one
-SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
-       (CASE WHEN EXISTS (
-           SELECT 1 FROM durable_operations AS d
-           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
-       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
-FROM source_snapshots AS s
-JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE n.name = $1 AND s.snapshot_key = $2 AND s.state IN ('fetching', 'ready')
-FOR UPDATE OF s
-`
-
-type GetLiveSourceSnapshotParams struct {
-	Namespace   string
-	SnapshotKey string
-}
-
-type GetLiveSourceSnapshotRow struct {
-	ID          string
-	NamespaceID string
-	Namespace   string
-	SnapshotKey string
-	Request     string
-	State       string
-	PackBlob    string
-	PackSha256  string
-	PackSize    int64
-	Reason      string
-	CreatedAtMs int64
-	EndedAtMs   int64
-	FetchEnded  int64
-}
-
-// The live snapshot of a namespace with a key. fetch_ended tells that the durable
-// operation of the fetch is at its end. The index
-// source_snapshots_live holds at most one.
-func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSnapshotParams) (GetLiveSourceSnapshotRow, error) {
-	row := q.db.QueryRow(ctx, getLiveSourceSnapshot, arg.Namespace, arg.SnapshotKey)
-	var i GetLiveSourceSnapshotRow
-	err := row.Scan(
-		&i.ID,
-		&i.NamespaceID,
-		&i.Namespace,
-		&i.SnapshotKey,
-		&i.Request,
-		&i.State,
-		&i.PackBlob,
-		&i.PackSha256,
-		&i.PackSize,
-		&i.Reason,
-		&i.CreatedAtMs,
-		&i.EndedAtMs,
-		&i.FetchEnded,
-	)
-	return i, err
-}
-
 const getLocalUser = `-- name: GetLocalUser :one
 SELECT id, principal_id, user_name, password_hash, password_set_at_ms, change_required, demo, created_by, created_at_ms
 FROM local_users WHERE id = $1
@@ -13274,62 +13216,6 @@ func (q *Queries) GetSourceSnapshot(ctx context.Context, arg GetSourceSnapshotPa
 	return i, err
 }
 
-const getSourceSnapshotForUpdate = `-- name: GetSourceSnapshotForUpdate :one
-SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
-       (CASE WHEN EXISTS (
-           SELECT 1 FROM durable_operations AS d
-           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
-       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
-FROM source_snapshots AS s
-JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE n.name = $1 AND s.id = $2
-FOR UPDATE OF s
-`
-
-type GetSourceSnapshotForUpdateParams struct {
-	Namespace string
-	ID        string
-}
-
-type GetSourceSnapshotForUpdateRow struct {
-	ID          string
-	NamespaceID string
-	Namespace   string
-	SnapshotKey string
-	Request     string
-	State       string
-	PackBlob    string
-	PackSha256  string
-	PackSize    int64
-	Reason      string
-	CreatedAtMs int64
-	EndedAtMs   int64
-	FetchEnded  int64
-}
-
-// Locks the row, so that a link to it and its delete wait for each other.
-func (q *Queries) GetSourceSnapshotForUpdate(ctx context.Context, arg GetSourceSnapshotForUpdateParams) (GetSourceSnapshotForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getSourceSnapshotForUpdate, arg.Namespace, arg.ID)
-	var i GetSourceSnapshotForUpdateRow
-	err := row.Scan(
-		&i.ID,
-		&i.NamespaceID,
-		&i.Namespace,
-		&i.SnapshotKey,
-		&i.Request,
-		&i.State,
-		&i.PackBlob,
-		&i.PackSha256,
-		&i.PackSize,
-		&i.Reason,
-		&i.CreatedAtMs,
-		&i.EndedAtMs,
-		&i.FetchEnded,
-	)
-	return i, err
-}
-
 const getSourceSnapshotOfJob = `-- name: GetSourceSnapshotOfJob :one
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
        s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
@@ -14811,6 +14697,18 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	var source string
 	err := row.Scan(&source)
 	return source, err
+}
+
+const hasSourceSnapshot = `-- name: HasSourceSnapshot :one
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = $1)
+`
+
+// Also reports a snapshot in the state deleting.
+func (q *Queries) HasSourceSnapshot(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSourceSnapshot, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
@@ -18429,7 +18327,12 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 
 const linkSourceSnapshotJob = `-- name: LinkSourceSnapshotJob :exec
 INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
-VALUES ($1, $2, $3)
+VALUES (
+    $1, $2,
+    GREATEST($3::bigint, (
+        SELECT COALESCE(MAX(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = $2
+    ))
+)
 ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms
 `
 
@@ -18439,6 +18342,8 @@ type LinkSourceSnapshotJobParams struct {
 	LinkedAtMs int64
 }
 
+// The new link of a job is always later than its other links, also in one
+// millisecond and after a step back of the clock.
 func (q *Queries) LinkSourceSnapshotJob(ctx context.Context, arg LinkSourceSnapshotJobParams) error {
 	_, err := q.db.Exec(ctx, linkSourceSnapshotJob, arg.SnapshotID, arg.JobID, arg.LinkedAtMs)
 	return err
@@ -20233,19 +20138,20 @@ const listExpiredSourceSnapshots = `-- name: ListExpiredSourceSnapshots :many
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.state = 'deleting' OR s.created_at_ms < $1 AND NOT EXISTS (
+WHERE s.id COLLATE "C" > $1 AND (s.state = 'deleting' OR s.created_at_ms < $2 AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
-      AND (l.linked_at_ms >= $1
+      AND (l.linked_at_ms >= $2
         OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
-        OR j.state_changed_at_ms >= $1)
-)
+        OR j.state_changed_at_ms >= $2)
+))
 ORDER BY s.id COLLATE "C"
-LIMIT $2
+LIMIT $3
 `
 
 type ListExpiredSourceSnapshotsParams struct {
+	AfterID   string
 	BeforeMs  int64
 	PageLimit int32
 }
@@ -20260,7 +20166,7 @@ type ListExpiredSourceSnapshotsRow struct {
 // than the given time and that IsSourceSnapshotInUse does not report. It reads no
 // request, so a row that is not valid never stops the retention.
 func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpiredSourceSnapshotsParams) ([]ListExpiredSourceSnapshotsRow, error) {
-	rows, err := q.db.Query(ctx, listExpiredSourceSnapshots, arg.BeforeMs, arg.PageLimit)
+	rows, err := q.db.Query(ctx, listExpiredSourceSnapshots, arg.AfterID, arg.BeforeMs, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -26872,6 +26778,30 @@ func (q *Queries) LockJobForClaimEnd(ctx context.Context, id string) (LockJobFor
 	return i, err
 }
 
+const lockLiveSourceSnapshot = `-- name: LockLiveSourceSnapshot :one
+SELECT s.id
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = $1 AND s.snapshot_key = $2 AND s.state IN ('fetching', 'ready')
+FOR UPDATE OF s
+`
+
+type LockLiveSourceSnapshotParams struct {
+	Namespace   string
+	SnapshotKey string
+}
+
+// Locks the live snapshot of a namespace with a key. The index
+// source_snapshots_live holds at most one. The caller reads the row with a second
+// statement: a statement that waited for the lock still sees the operation of
+// the fetch as it was before the wait.
+func (q *Queries) LockLiveSourceSnapshot(ctx context.Context, arg LockLiveSourceSnapshotParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockLiveSourceSnapshot, arg.Namespace, arg.SnapshotKey)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockNamespaceCreatesExclusive = `-- name: LockNamespaceCreatesExclusive :exec
 SELECT pg_advisory_xact_lock(
   hashtextextended('namespace-creates:' || current_schema() || ':' || $1::text, 0))
@@ -26999,6 +26929,28 @@ SELECT pg_advisory_xact_lock(418581342580)
 func (q *Queries) LockServerAuditScope(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockServerAuditScope)
 	return err
+}
+
+const lockSourceSnapshot = `-- name: LockSourceSnapshot :one
+SELECT s.id
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = $1 AND s.id = $2
+FOR UPDATE OF s
+`
+
+type LockSourceSnapshotParams struct {
+	Namespace string
+	ID        string
+}
+
+// Locks the row, so that a link to it and its delete wait for each other. The
+// caller reads the row after it, as for LockLiveSourceSnapshot.
+func (q *Queries) LockSourceSnapshot(ctx context.Context, arg LockSourceSnapshotParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockSourceSnapshot, arg.Namespace, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockStackForUpdates = `-- name: LockStackForUpdates :one

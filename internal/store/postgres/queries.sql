@@ -216,16 +216,12 @@ SET state = sqlc.arg(state), pack_blob = sqlc.arg(pack_blob), pack_sha256 = sqlc
     pack_size = sqlc.arg(pack_size), reason = sqlc.arg(reason), ended_at_ms = sqlc.arg(ended_at_ms)
 WHERE id = sqlc.arg(id) AND state = sqlc.arg(from_state);
 
--- name: GetLiveSourceSnapshot :one
--- The live snapshot of a namespace with a key. fetch_ended tells that the durable
--- operation of the fetch is at its end. The index
--- source_snapshots_live holds at most one.
-SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
-       (CASE WHEN EXISTS (
-           SELECT 1 FROM durable_operations AS d
-           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
-       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
+-- name: LockLiveSourceSnapshot :one
+-- Locks the live snapshot of a namespace with a key. The index
+-- source_snapshots_live holds at most one. The caller reads the row with a second
+-- statement: a statement that waited for the lock still sees the operation of
+-- the fetch as it was before the wait.
+SELECT s.id
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.snapshot_key = sqlc.arg(snapshot_key) AND s.state IN ('fetching', 'ready')
@@ -242,14 +238,10 @@ FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
 
--- name: GetSourceSnapshotForUpdate :one
--- Locks the row, so that a link to it and its delete wait for each other.
-SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
-       (CASE WHEN EXISTS (
-           SELECT 1 FROM durable_operations AS d
-           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
-       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
+-- name: LockSourceSnapshot :one
+-- Locks the row, so that a link to it and its delete wait for each other. The
+-- caller reads the row after it, as for LockLiveSourceSnapshot.
+SELECT s.id
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id)
@@ -269,6 +261,10 @@ JOIN source_snapshot_jobs AS l ON l.snapshot_id = s.id
 WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id)
 ORDER BY l.linked_at_ms DESC, s.id
 LIMIT 1;
+
+-- name: HasSourceSnapshot :one
+-- Also reports a snapshot in the state deleting.
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = sqlc.arg(id));
 
 -- name: InsertSourceSnapshot :execrows
 -- Inserts nothing when a live snapshot of the namespace has the key.
@@ -295,8 +291,15 @@ SELECT EXISTS (
 );
 
 -- name: LinkSourceSnapshotJob :exec
+-- The new link of a job is always later than its other links, also in one
+-- millisecond and after a step back of the clock.
 INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
-VALUES (sqlc.arg(snapshot_id), sqlc.arg(job_id), sqlc.arg(linked_at_ms))
+VALUES (
+    sqlc.arg(snapshot_id), sqlc.arg(job_id),
+    GREATEST(sqlc.arg(linked_at_ms)::bigint, (
+        SELECT COALESCE(MAX(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = sqlc.arg(job_id)
+    ))
+)
 ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms;
 
 -- name: ListExpiredSourceSnapshots :many
@@ -306,14 +309,14 @@ ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_a
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
+WHERE s.id COLLATE "C" > sqlc.arg(after_id) AND (s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
       AND (l.linked_at_ms >= sqlc.arg(before_ms)
         OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
         OR j.state_changed_at_ms >= sqlc.arg(before_ms))
-)
+))
 ORDER BY s.id COLLATE "C"
 LIMIT sqlc.arg(page_limit);
 
