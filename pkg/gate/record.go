@@ -186,6 +186,12 @@ type Record struct {
 	// decision tried, or empty. Result says whether it passed.
 	BreakGlass string `json:"breakGlass"`
 	Result     Result `json:"result"`
+	// OnlyGateErrors is true when gates in error are the only reason of the
+	// refusal. It is false when a gate matched but its message did not render,
+	// when an approval rule or a state fact is missing and when the engine did
+	// not answer, although the gates of such a record show an error too. A
+	// person gets a break-glass pass only for a record where it is true.
+	OnlyGateErrors bool `json:"onlyGateErrors"`
 	// Action is the authorization action of the refused call. It is empty
 	// for every other record.
 	Action string `json:"action"`

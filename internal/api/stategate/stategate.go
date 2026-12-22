@@ -525,7 +525,14 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		record(ctx, "state.write refused with "+code)
+		reason := "state.write refused with " + code
+		if errors.Is(refused, gate.ErrPassRefused) {
+			// A pass that someone else sends, or sends again, must differ from
+			// a plain refusal in the audit log.
+			reason += ", and the break-glass pass of the request was refused"
+		}
+
+		record(ctx, reason)
 	}
 
 	return Outcome{

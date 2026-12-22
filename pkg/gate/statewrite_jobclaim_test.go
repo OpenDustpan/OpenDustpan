@@ -288,6 +288,7 @@ func TestStateWriteTypedNilRefusal(t *testing.T) {
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -330,6 +331,7 @@ func TestStateWriteJobClaimSetsNoBreakGlass(t *testing.T) {
 		Holders:    nil,
 		PlanLock:   false,
 		BreakGlass: "audit-1",
+		Caller:     nil,
 		Fence:      e.fence,
 		State:      nil,
 		PathSets:   nil,

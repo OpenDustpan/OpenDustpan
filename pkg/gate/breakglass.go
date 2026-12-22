@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -279,7 +280,8 @@ func BreakGlassUseEntry(rec Record, key BreakGlassKey) audit.Entry {
 // BreakGlassIssueEntry returns the audit entry of the issue of p for the
 // refused write of rec. e holds the facts of the request: the time, the
 // subject, the client and the channel. The entry has the kind override, the
-// reason of p, and the changes pass.id, record.id, operation.kind and gates,
+// reason of p, and the changes pass.id, record.id, operation.kind,
+// pass.expiresAt, pass.finalGates and gates,
 // which names each gate in error of rec.
 func BreakGlassIssueEntry(e audit.Entry, p BreakGlassPass, rec Record) audit.Entry {
 	e.Namespace = p.key.Namespace
@@ -294,6 +296,7 @@ func BreakGlassIssueEntry(e audit.Entry, p BreakGlassPass, rec Record) audit.Ent
 		{Key: "record.id", Old: nil, New: string(p.record), Layer: "", TakesEffect: ""},
 		{Key: "operation.kind", Old: nil, New: string(p.key.Kind), Layer: "", TakesEffect: ""},
 		{Key: "pass.expiresAt", Old: nil, New: p.ExpiresAt().UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
+		{Key: "pass.finalGates", Old: nil, New: strconv.FormatBool(p.finalGates), Layer: "", TakesEffect: ""},
 		{Key: changeKeyGates, Old: nil, New: gateList(rec.GatesInError()), Layer: "", TakesEffect: ""},
 	}
 

@@ -238,7 +238,8 @@ func (s *Service) noteLimitRefusal(
 			},
 		},
 		Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "", Result: result,
-		Action: string(lc.call.Action), Count: 1, LastAt: at,
+		OnlyGateErrors: false,
+		Action:         string(lc.call.Action), Count: 1, LastAt: at,
 	}
 
 	fence, err := s.fences.Fence(ctx, rec.Namespace)
