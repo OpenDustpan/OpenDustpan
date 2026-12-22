@@ -47,6 +47,10 @@ followed as it is written.
 - ADR 133 decisions 11 (owner) and 12: the job session and the credentials of each step. The RFC
   builds on them and changes nothing.
 
+- ADR 353: the server derives the consumer `job-proxy` from the proxy session. ADR 451 does not decide
+  the source of the job for a proxy session, and says so.
+- ADR 386 (owner): the launcher asks for the job token of a step. The order does not change.
+
 ## Open questions
 
 none

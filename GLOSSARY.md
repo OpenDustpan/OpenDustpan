@@ -1531,7 +1531,7 @@ The mark of a value that no consumer may store in a plan or in state. The data s
 _Avoid_: Ephemeral (alone), transient
 
 **Open**:
-The resolve of a profile for one caller: imports, provider blocks, types and checks, with the secret marks (ADR 203). Each open writes one audit entry. An open needs `profile:open`, or a job token for a profile that the job fixed.
+The resolve of a profile for one caller: imports, provider blocks, types and checks, with the secret marks (ADR 203). Each open writes one audit entry. An open needs `profile:open`, or a job session or a job token, for a profile that the job fixed (ADR 451).
 _Avoid_: Read (a read of a profile gives sealed secrets), decrypt
 
 **Open session**:

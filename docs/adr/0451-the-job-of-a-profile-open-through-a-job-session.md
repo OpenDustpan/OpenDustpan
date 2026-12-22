@@ -10,9 +10,10 @@ Changes:
 ## Context
 
 The launcher asks the server for the credentials of each step with its job
-session (ADR 133 decisions 11 and 12). The server opens the profiles of the
-step in that request, before it issues the job token of the step. So a refused
-open gives the launcher no token.
+session (ADR 133 decisions 11 and 12). ADR 203 decision 6 puts the open of the
+profiles in that request. The design of the change `open-profiles-in-runner-jobs`
+puts it before the issue of the job token, so that a refused open gives the
+launcher no token.
 
 A profile block `outputs/opendustpan` reads the outputs of another unit. ADR 273
 decision 5 took the job of that read from the job token. For this open, no job
@@ -38,8 +39,8 @@ RFC 148 gives the options and their costs.
    the help of the route. It denies when the claim is not live, the job is not
    live, or the job runs another operation. The claim does not authenticate a
    caller. The proof of the session key at the route does that.
-4. **A claim that ends during the open.** The server checks the claim again after
-   the open. When it is not live, no value leaves the server. The issue of the
+4. **A claim that ends during the open.** The server checks the claim and the job
+   again after the open. When one of them is not live, no value leaves the server. The issue of the
    job token makes this check. A renewal of credentials (ADR 203 decision 7)
    issues no job token, so it makes the check itself.
 
@@ -52,5 +53,8 @@ Decisions 3 and 4 are the rules of option A in RFC 148.
 - Each other check of ADR 273 decision 5 stays: the sharing rule, the reference
   and the attachment authority.
 - A read from another namespace does not change. ADR 393 decides it.
+- This ADR covers the job session of the launcher. It does not decide the source
+  of the job for a proxy session (ADR 353). Until a decision does, an open
+  through a proxy session cannot read `outputs/opendustpan`.
 - When the claim ends after the open and before the issue of the job token, the
   audit log has an allowed read whose values nobody got.
