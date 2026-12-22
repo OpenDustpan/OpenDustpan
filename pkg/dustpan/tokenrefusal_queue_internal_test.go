@@ -254,6 +254,66 @@ func TestFlushStopsAWriteThatDoesNotEnd(t *testing.T) {
 	}
 }
 
+// stuckStore keeps the first entry. Each later write ends only with its context.
+type stuckStore struct {
+	*recordingServerStore
+
+	writes atomic.Int64
+	stuck  chan struct{}
+}
+
+// AppendServer implements audit.ServerStore.
+func (s *stuckStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	n := s.writes.Add(1)
+	if n == 1 {
+		return s.recordingServerStore.AppendServer(ctx, e)
+	}
+
+	if n == 2 {
+		close(s.stuck)
+	}
+
+	<-ctx.Done()
+
+	return audit.Entry{}, fmt.Errorf("stuck store: %w", ctx.Err())
+}
+
+// TestFlushStopsAWriteOfALostCount flushes while the write of a lost count does not
+// end. The stop of the queue must end that write too, and the log must give the
+// count.
+func TestFlushStopsAWriteOfALostCount(t *testing.T) {
+	t.Parallel()
+
+	rig := newRefusalRig(nil, newRecordingStore(nil))
+	store := &stuckStore{recordingServerStore: rig.store, writes: atomic.Int64{}, stuck: make(chan struct{})}
+	rig.decorator.store = store
+	rig.decorator.queue.lost[unknownLane] = 7
+
+	var logs lockedBuffer
+
+	rig.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-1")
+	<-store.stuck
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	rig.decorator.flush(ctx)
+
+	if rig.decorator.queue.idle != nil {
+		t.Error("the queue runs after the flush")
+	}
+
+	if n := len(rig.got()); n != 1 {
+		t.Errorf("%d entries, want only the one of the stored token", n)
+	}
+
+	if !strings.Contains(logs.String(), "refusals=7") {
+		t.Errorf("log = %q, want refusals=7", logs.String())
+	}
+}
+
 // panickingStore panics at its first writes.
 type panickingStore struct {
 	*recordingServerStore
