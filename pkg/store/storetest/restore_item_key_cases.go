@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -55,6 +56,10 @@ func restoreItemKeyCases() []restoreCase {
 		{
 			name: "a restore of the backup before a restore names a key whose item keys are all damaged",
 			test: testWorkerPreBackupNamesUnprovenKey,
+		},
+		{
+			name: "a restore of the backup before a restore needs a data key that opens when all item keys are damaged",
+			test: testWorkerPreBackupDamagedDataKey,
 		},
 		{
 			name: "a restore refuses an item key blob that the backup neither holds nor lists as damaged",
@@ -373,6 +378,96 @@ func testWorkerPreBackupNamesUnprovenKey(t *testing.T, newStore RestoreFactory) 
 	if n := r.restoreEntries(t, entry); n != 1 {
 		t.Errorf("audit entries of the unproven key = %d, want 1", n)
 	}
+}
+
+// testWorkerPreBackupDamagedDataKey loses the blob of each item key, so that
+// only a data key can prove the key-encryption key. A data key that opens is
+// enough. A data key or an installation data key that does not open refuses
+// the restore: the server never goes on with a key that it could not prove
+// when a record other than a log or a plan needs the key.
+func testWorkerPreBackupDamagedDataKey(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRigOf(t, newStore, seedDataAndItemKeys)
+	r.restoreAfterLoss(t, r.seed.liveBlob)
+
+	// The wrapper has the ID of the key and other key bytes.
+	held := r.key
+	r.mustRefuseUnopened(t, renamedWrapper{Wrapper: randomWrapper(t), id: held.ID()})
+
+	row := r.restoreWithKey(t, held)
+	if row.State != backup.RestoreSucceeded || row.DevReport == nil || row.DevReport.UnprovenKey != nil {
+		t.Fatalf("restore with a data key that opens = %q (%s) with the report %+v, want succeeded with a proven key",
+			row.State, row.Error, row.DevReport)
+	}
+
+	garbage := bytes.Repeat([]byte{1}, 60)
+
+	for name, damage := range map[string]func(r *workerRig) error{
+		"data key": func(r *workerRig) error {
+			ns, err := r.st.GetNamespace(t.Context(), "acme")
+			if err != nil {
+				return fmt.Errorf("get namespace acme: %w", err)
+			}
+
+			_, err = r.st.CreateKey(t.Context(), secret.WrappedKey{
+				CreatedAt: now(), Scope: r.seed.liveRef.Scope, WrapperID: r.key.ID(), Ciphertext: garbage,
+			}, ns.Fence())
+			if err != nil {
+				return fmt.Errorf("create a damaged data key: %w", err)
+			}
+
+			return nil
+		},
+		"installation data key": func(r *workerRig) error {
+			keys, ok := r.st.(secret.InstallationKeyStore)
+			if !ok {
+				return errNoInstallationKeys
+			}
+
+			_, err := keys.CreateInstallationKey(t.Context(), secret.WrappedKey{
+				CreatedAt: now(), Scope: secret.Scope{Namespace: "", ID: installationKeyScope}, WrapperID: r.key.ID(),
+				Ciphertext: garbage,
+			})
+			if err != nil {
+				return fmt.Errorf("create a damaged installation data key: %w", err)
+			}
+
+			return nil
+		},
+	} {
+		// The key goes into the live store after the backup of the rig, so only
+		// the backup before the first restore holds it.
+		r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+		if err := damage(r); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		r.restoreAfterLoss(t, r.seed.liveBlob)
+		r.mustRefuseUnopened(t, r.key)
+	}
+}
+
+// errNoInstallationKeys reports a store with no installation data keys.
+var errNoInstallationKeys = errors.New("the store does not implement secret.InstallationKeyStore")
+
+// mustRefuseUnopened proves that a restore with key fails before the backup
+// before it, and that its report names no unproven key.
+func (r *workerRig) mustRefuseUnopened(t *testing.T, key secret.Wrapper) {
+	t.Helper()
+
+	row := r.restoreWithKey(t, key)
+	if row.State != backup.RestoreFailed || row.PreBackupID != "" ||
+		!strings.Contains(row.Error, "DUSTPAN_KEY_ENCRYPTION_KEY") {
+		t.Fatalf("restore with a data key that does not open = %q %q with the backup %q before it, "+
+			"want failed before the backup", row.State, row.Error, row.PreBackupID)
+	}
+
+	if row.DevReport != nil && row.DevReport.UnprovenKey != nil {
+		t.Errorf("the refused restore names the unproven key %+v, want none", row.DevReport.UnprovenKey)
+	}
+
+	mustState(t, r.st, maintenance.StateNormal)
 }
 
 func testWorkerPreBackupUnlistedItemKey(t *testing.T, newStore RestoreFactory) {

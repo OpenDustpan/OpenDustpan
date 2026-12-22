@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,6 +176,7 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 		var record secret.ItemKey
 
 		record.ID = secret.NewItemKeyID()
+		record.Ref.Kind = secret.ItemKindPlan
 		record.Blob = secret.ItemKeyBlobInfo{Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij0123456789"}
 
 		key, err := secret.ItemKeyBlobKey(ns, record)
@@ -188,6 +190,15 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 		records, damaged = append(records, record), append(damaged, entry)
 	}
 
+	// withKind returns the records with the kind of the second one changed.
+	withKind := func(kind secret.ItemKind) []secret.ItemKey {
+		out := slices.Clone(records)
+		out[1].Ref.Kind = kind
+
+		return out
+	}
+
+	isCorrupt := func(err error) bool { return errors.Is(err, ErrCorrupt) && permanentRestoreError(err) }
 	errRead := errors.New("read failed")
 
 	for _, tc := range []struct {
@@ -201,6 +212,22 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 		{
 			name: "each one is damaged", records: records, damaged: damaged, readErr: nil, want: 2,
 			wantErr: func(err error) bool { return err == nil },
+		},
+		{
+			name: "one is the key of an event log", records: withKind(secret.ItemKindState), damaged: damaged,
+			readErr: nil, want: 2, wantErr: func(err error) bool { return err == nil },
+		},
+		{
+			name: "one is the key of a job log", records: withKind(secret.ItemKindJobLog), damaged: damaged,
+			readErr: nil, want: 2, wantErr: func(err error) bool { return err == nil },
+		},
+		{
+			name: "one has another kind", records: withKind("checkpoint"), damaged: damaged,
+			readErr: nil, want: 0, wantErr: isCorrupt,
+		},
+		{
+			name: "one has no kind", records: withKind(""), damaged: damaged,
+			readErr: nil, want: 0, wantErr: isCorrupt,
 		},
 		{
 			name: "one is in no list", records: records, damaged: damaged[:1], readErr: nil, want: 0,
@@ -290,4 +317,21 @@ func (namedWrapper) Wrap(context.Context, []byte, []byte) ([]byte, error) {
 // Unwrap implements secret.Wrapper.
 func (namedWrapper) Unwrap(context.Context, []byte, []byte) ([]byte, error) {
 	return nil, secret.ErrDecrypt
+}
+
+// TestKeyNotProvenSaysWhatToDo proves that the warning tells the operator to
+// open an old item before a copy of the key goes away.
+func TestKeyNotProvenSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+
+	warning, ok := WarningFor(WarnKeyNotProven)
+	if !ok {
+		t.Fatal("the warning has no text")
+	}
+
+	for _, want := range []string{"compared only the ID", "old plan or an old job log", "before you delete another copy of the key"} {
+		if !strings.Contains(warning.Text, want) {
+			t.Errorf("the warning %q does not say %q", warning.Text, want)
+		}
+	}
 }

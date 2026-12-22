@@ -89,6 +89,25 @@ type itemKeyCopies struct {
 	notHeld int64
 	// missing is the first blob key that neither list of the manifest names.
 	missing string
+	// other is the first record that the damaged list names and whose key is
+	// not the key of a log or a plan. It is empty when there is none.
+	other secret.ItemKeyID
+}
+
+// isLogOrPlan reports whether an item key of kind seals only an event log, a
+// plan or a job log. The restore goes on with a key that it could not prove
+// only for these. A kind that is not here refuses the restore.
+//
+// An item key of the kind ItemKindState seals the event log of a Pulumi update
+// and nothing else now. When it starts to seal the state too, it must leave
+// this list.
+func isLogOrPlan(kind secret.ItemKind) bool {
+	switch kind {
+	case secret.ItemKindState, secret.ItemKindPlan, secret.ItemKindJobLog:
+		return true
+	default:
+		return false
+	}
 }
 
 // findItemKeys reads the item keys of the key-encryption key of c and looks
@@ -129,6 +148,10 @@ func (c backupKeyCheck) findItemKeys(ctx context.Context, open PortableOpener) (
 			if _, ok := damaged[live.String()]; ok {
 				out.notHeld++
 
+				if out.other == "" && !isLogOrPlan(record.Ref.Kind) {
+					out.other = record.ID
+				}
+
 				return
 			}
 
@@ -149,7 +172,9 @@ func (c backupKeyCheck) findItemKeys(ctx context.Context, open PortableOpener) (
 // lists. When there is none, and the damaged list of the manifest names the
 // blob of each record, the backup has nothing that this key can open or lose:
 // it returns an UnprovenKey. Every other record with no blob in the backup
-// refuses the restore.
+// refuses the restore, and so does an item key that does not seal a log or a
+// plan. The caller looks for a data key and an installation data key first: a
+// backup with one of them never gets here, also when that key does not open.
 func (c backupKeyCheck) openItemKey(ctx context.Context, open PortableOpener) (UnprovenKey, error) {
 	none := UnprovenKey{WrapperID: "", ItemKeys: 0}
 
@@ -170,6 +195,12 @@ func (c backupKeyCheck) openItemKey(ctx context.Context, open PortableOpener) (U
 		return none, &MissingObjectError{Key: key}
 	case found.notHeld == 0:
 		return none, fmt.Errorf("the backup holds no key of %q: %w", c.key.ID(), ErrNoDataKey)
+	case found.other != "":
+		// Defense in depth: the store adapter refuses a record of an unknown
+		// kind too. This check stays so that a new kind does not pass before
+		// isLogOrPlan names it.
+		return none, fmt.Errorf("the backup holds no copy of the item key %s, which is not the key of a log or a plan, "+
+			"so the restore cannot check the key-encryption key %q: %w", found.other, c.key.ID(), ErrCorrupt)
 	default:
 		return UnprovenKey{WrapperID: c.key.ID(), ItemKeys: found.notHeld}, nil
 	}
