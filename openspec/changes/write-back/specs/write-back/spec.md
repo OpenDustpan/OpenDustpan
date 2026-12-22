@@ -68,6 +68,10 @@ When the forge reports the merge of the review request of a job, the server SHAL
 - **WHEN** the review request merged, the event did not arrive, and a person cancels the job
 - **THEN** the job records the merge and the server refuses the cancel
 
+#### Scenario: Cancel after a merge into a different branch
+- **WHEN** the review request merged into a different branch, the event did not arrive, and a person cancels the job
+- **THEN** the job ends `rejected` and records no merge
+
 #### Scenario: Cancel while the forge does not answer
 - **WHEN** a person cancels the job and the read of the review request fails
 - **THEN** the job ends `canceled`, and when the review request merged, the audit log has one entry that names the merge commit
@@ -122,7 +126,7 @@ When a job with a review request ends in a state other than `succeeded` after a 
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push after the first claim of its deliver phase and the job has no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
+When a person cancels a job with a direct push and its deliver phase had a claim and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
@@ -178,7 +182,7 @@ When a principal reads the edits of one job, the server SHALL return each file a
 
 #### Scenario: Job answer tells the approver what to read
 - **WHEN** a principal who may read a job with edits reads the job
-- **THEN** the answer has the delivery and its origin, the files, the keys and the route of the edits, and no value
+- **THEN** the answer has the delivery and who chose it, the files, the keys and the route of the edits, and no value
 
 #### Scenario: Reader of the job gets no value
 - **WHEN** a principal who may read the job, and may not approve or start it, reads its edits
