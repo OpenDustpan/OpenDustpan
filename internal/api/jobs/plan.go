@@ -47,10 +47,11 @@ const (
 var (
 	errPlanNotAvailable = errors.New("the job has no complete plan: if its plan phase still runs, " +
 		"send the request again when the phase ends. If the phase failed, read its log")
-	errPlanRedacted = errors.New("the plan was redacted or has expired: start a new job to get a new plan")
-	errPlanTooLarge = errors.New("the plan is too large to show: read the log of the plan phase")
-	errPlanFormat   = errors.New("the server cannot read the stored plan: read the log of the plan phase")
-	errPlanBusy     = errors.New("too many plan reads run: send the request again later")
+	errPlanNoDisplay = errors.New("the runner stored no readable plan for the job, so nobody can see what it changes")
+	errPlanRedacted  = errors.New("the plan was redacted or has expired: start a new job to get a new plan")
+	errPlanTooLarge  = errors.New("the plan is too large to show: read the log of the plan phase")
+	errPlanFormat    = errors.New("the server cannot read the stored plan: read the log of the plan phase")
+	errPlanBusy      = errors.New("too many plan reads run: send the request again later")
 )
 
 // planSummaryResponse is one page of the summary of a stored plan.
@@ -293,6 +294,8 @@ func storedPlan(j *job.Job) (*job.PlanRef, error) {
 			return nil, errPlanNotAvailable
 		case plan != nil && !plan.RedactedAt.IsZero():
 			return nil, errPlanRedacted
+		case plan != nil && part == nil:
+			return nil, errPlanNoDisplay
 		case part == nil:
 			return nil, errPlanNotAvailable
 		case part.Size > maxPlanDisplay:
@@ -364,6 +367,8 @@ func classifyPlan(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errPlanNotAvailable):
 		return problem.New(http.StatusNotFound, errcode.JobPlanNotAvailable, errPlanNotAvailable.Error()), true
+	case errors.Is(err, errPlanNoDisplay):
+		return problem.New(http.StatusNotFound, errcode.JobPlanNotAvailable, errPlanNoDisplay.Error()), true
 	case errors.Is(err, errPlanRedacted):
 		return problem.New(http.StatusGone, errcode.JobPlanRedacted, errPlanRedacted.Error()), true
 	case errors.Is(err, errPlanTooLarge):

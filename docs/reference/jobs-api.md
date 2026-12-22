@@ -416,7 +416,7 @@ the values that the list leaves out because it is full.
 | 400 | `request.page-token-invalid` | The page token is not valid, or it belongs to another plan. Start again without it |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
-| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete |
+| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
 | 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
