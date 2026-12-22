@@ -20,17 +20,37 @@ The server SHALL store the email address of a person only from a sign-in whose p
 - **WHEN** the verified claim holds a line break, a display name or two addresses
 - **THEN** the server stores no address, and the sign-in continues
 
-### Requirement: address-follows-its-provider
+### Requirement: address-follows-a-verified-statement
 
-The server SHALL remove a stored address when a later sign-in through the same provider states no verified address, and when the link of the person to that provider ends.
+The server SHALL replace a stored address when a later sign-in states another verified address, SHALL keep it when a sign-in states none, and SHALL remove it when the link of the person to its provider ends.
 
-#### Scenario: address removed at the provider
-- **WHEN** the person signs in again through the same provider with no verified address
-- **THEN** the server holds no address for the person
-
-#### Scenario: other provider without an address
-- **WHEN** the person signs in through another provider that states no address
+#### Scenario: sign-in without a verified address
+- **WHEN** the person signs in again with no verified address
 - **THEN** the stored address stays
+
+#### Scenario: another verified address
+- **WHEN** the person signs in and the provider states another verified address
+- **THEN** the next notice goes to the new address
+
+### Requirement: change-is-announced-to-the-old-address
+
+When a stored address is replaced or removed, the server SHALL write an audit entry, SHALL send one notice to the old address, and SHALL record that no fresh step confirmed the change.
+
+#### Scenario: account taken over at the provider
+- **WHEN** another person signs in through the account of the person with a new verified address
+- **THEN** the old address gets one email that says when the address changed, and the email does not hold the new address in full
+
+#### Scenario: unlink before the change
+- **WHEN** the link ends, and a later sign-in states a new address
+- **THEN** the old address gets a notice, and the change is not confirmed
+
+#### Scenario: first address
+- **WHEN** a person with no stored and no previous address signs in with a verified address
+- **THEN** the server stores it and sends no notice
+
+#### Scenario: other notices
+- **WHEN** a token warning has the old address as its contact
+- **THEN** the server does not send it
 
 ### Requirement: no-route-writes-the-address
 

@@ -16,9 +16,13 @@ The server SHALL read the SMTP settings only from a flag, an environment variabl
 - **WHEN** the server starts with a relay and no sender address
 - **THEN** it does not start, and the error names the missing setting and holds no value
 
-#### Scenario: plain relay with a sign-in
-- **WHEN** the server starts with `smtp.tls` equal to `none` and a user name or a password
-- **THEN** it does not start, and the error names both settings and holds no value
+#### Scenario: plain relay that is not allowed
+- **WHEN** the server starts with `smtp.tls` equal to `none`, a relay that is not a loopback address, and `egress.allowPlainConnections` off
+- **THEN** it does not start, and the error names the setting and the command that changes it
+
+#### Scenario: plain relay that is allowed
+- **WHEN** `egress.allowPlainConnections` is on and `smtp.tls` is `none`, with a user name and a password
+- **THEN** the server starts and sends, and the settings API shows both values
 
 #### Scenario: effective values
 - **WHEN** a Site administrator reads the installation settings

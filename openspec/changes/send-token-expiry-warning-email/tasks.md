@@ -1,5 +1,3 @@
-No task starts while "Open questions" of the proposal holds a question.
-
 Each guard task names its removal test. The removal test sends the hostile input straight to that layer and fails when the guard is removed.
 
 ## 0. Confirm
@@ -16,15 +14,16 @@ Each guard task names its removal test. The removal test sends the hostile input
 - [ ] 1.4 Add the message with its two parts. Check: NEW `TestMessageRefusesInjection` and NEW `TestMessageShowsHostileTextAsText`. Removal: the first test fails without the check in `newHeader`.
 - [ ] 1.5 Add the classes of the answers and the limits. Check: NEW `TestSendClasses`, NEW `TestSendIsBounded` with a silent relay and an endless line, and NEW `TestSendErrorHoldsNoRelayText`.
 - [ ] 1.6 Run the sender suite of `notifytest` for the sender. Check: `go test ./internal/smtpsend/...` passes.
-- [ ] 1.7 Change the two texts that say an SMTP login sends its password in clear text on a plain connection: `pkg/egress/plainconn/plainconn.go` and `docs/reference/settings-api.md`. Check: `rg -n -i "smtp" pkg/egress/plainconn docs/reference/settings-api.md` prints no such claim.
+- [ ] 1.7 Refuse a plain relay at the start and at each send while the setting is off, and show the state on the settings route. Check: NEW `TestPlainRelayNeedsTheSetting` at both points: a loopback address, another host with the setting off and on, a setting that cannot be read, and a setting that changes while the server runs. Removal: it fails without either check. The error text holds the relay, the setting and the command.
 
 ## 2. Verified address
 
 - [ ] 2.1 Add the columns to the baseline of each dialect, the port methods and their conformance tests. Check: the principal suite passes on SQLite and PostgreSQL, with the hostile addresses straight to the adapter.
 - [ ] 2.2 Read `email_verified` in the OpenID Connect client, and set `Assertion.EmailVerified` there and in the LDAP method. Check: NEW `TestEmailVerifiedClaim`: missing, `false`, `"true"`, `1` and `null` give false. Removal: it fails when the claim is not read as a strict boolean.
-- [ ] 2.3 Store and remove the address in the transaction of the sign-in, and at the end of the link to the provider. Check: NEW `TestSignInStoresTheVerifiedAddress` for the four scenarios of the spec. Each write has an audit entry that names the provider and not the address.
+- [ ] 2.3 Store, replace and remove the address in the transaction of the sign-in and of the unlink. Check: NEW `TestSignInStoresTheVerifiedAddress` for each scenario of the spec. Each write has an audit entry that names the provider and not the address.
 - [ ] 2.4 Add the route `GET /api/dustpan/v1/me/contact`. Check: a route test for the value, for `null`, for a call with no sign-in (401) and for each other method (405). The API description is regenerated.
 - [ ] 2.5 Add `Contacts.FormatOf` with its conformance test. Check: a person with a time zone, with none, and with a zone that the server does not know (UTC).
+- [ ] 2.6 Store the old address, the time and the confirmation of a change, and send `principal.email-changed` to the old address. Check: NEW `TestOldAddressGetsTheNotice`: a replace, a remove, an unlink before a new address, a first address, and a rollback of the transaction that leaves no notice. NEW `TestOldAddressGetsNothingElse`. Removal: each fails without its guard.
 
 ## 3. Delivery to a person
 

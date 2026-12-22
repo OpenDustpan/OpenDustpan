@@ -27,12 +27,14 @@ Errors that a person can meet, and the one command that helps:
 | The installation has no SMTP relay | The own delivery has the state `skipped` and the reason `no-sender`. | `GET /api/dustpan/v1/me/notification-deliveries` |
 | The Developer has no verified address | The own delivery has the state `skipped` and the reason `no-contact`. | `GET /api/dustpan/v1/me/contact` |
 | The relay offers no TLS | The delivery fails with the class `refused`. The log names the relay and the setting. | `GET /api/dustpan/v1/settings` |
+| `smtp.tls` is `none`, the relay is not a loopback address, and plain connections are not allowed | The server does not start. The error names `egress.allowPlainConnections`. | `opendustpan serve --allow-plain-connections` |
 
 ## What Changes
 
 - **Settings.** Add the SMTP settings of the installation (the names are under "Considered and answered"). All of them are static: a flag, an environment variable or the configuration file. The password comes only from an environment variable or a `*_FILE` file.
-- **Sender.** Add an SMTP sender for the sink kind `email`, with `net/smtp` of the standard library. It uses TLS with a full certificate check. It refuses a plain connection, except to a loopback address or when `egress.allowPlainConnections` is on, and never with a user name or a password. It reads that setting for each connection.
-- **Verified address.** Store the email address of a person when the sign-in states that it is verified. A later sign-in of the same provider replaces it (open question 1) or, with no verified address, removes it.
+- **Sender.** Add an SMTP sender for the sink kind `email`, with `net/smtp` of the standard library. It uses TLS with a full certificate check. It refuses a plain connection, except to a loopback address or when `egress.allowPlainConnections` is on. It reads that setting for each connection.
+- **Verified address.** Store the email address of a person when the sign-in states that it is verified. A later sign-in with another verified address replaces it. A sign-in with no verified address changes nothing.
+- **Notice of a change.** The old address gets one email when the address changes, so that a person sees when someone else moves the later warnings away. The change writes an audit entry.
 - **Own address.** Add `GET /api/dustpan/v1/me/contact`, so that a person sees the address that the server uses. No route writes it.
 - **Contacts.** Implement `notify.Contacts.ContactsOf` on the stored address. A person who is disabled or deleted has no contact.
 - **Routing.** The dispatcher makes one delivery for each contact of each person that a notification names in `Recipients`. It records a skipped delivery with a reason when no contact or no sender exists.
@@ -115,12 +117,13 @@ The chains come from `docs/adr/INDEX.md`.
 
 - Quote (1): "Refused by default (owner). The server refuses an LDAP connection and an SMTP connection that has no TLS, except to a loopback address. (owner)"
 - Quote (2): "An installation can allow plain connections with one setting."
-- Effect: the sender applies both for each connection. One rule is stricter than decision 2: a plain relay with a user name or a password is refused, also when the setting is on. Open question 2 asks the owner to confirm it.
+- Quote (5): "A refusal names the address, the setting to change and the one command or call that changes it."
+- Effect: the sender applies these decisions at the start and for each connection. The settings API and the settings page show the state (decision 3). Conflict: none.
 
 **ADR 301: Fresh step for OAuth and trusted-header sign-in** (decision 15 is owner-tagged).
 
 - Quote (15): "The address comes from the identity provider or the directory, never from the session. A session alone cannot change it. A change needs a fresh step with an existing factor, or an administrator with the checks of an MFA reset."
-- Effect: only the assertion of a sign-in writes the address. No route changes it. The decision is about the address that gets an enrollment code. Whether its last sentence also covers the address of a notice is open question 1.
+- Effect: only the assertion of a sign-in writes the address. No route changes it. The decision is about the address that gets an enrollment code, and it stays as it is. This change sends no code. It stores whether a fresh step confirmed the last change, so that the enrollment code can refuse the address. Conflict: none.
 
 **ADR 362: Stable IDs for stored references** (applies to the new column).
 
@@ -128,14 +131,12 @@ The chains come from `docs/adr/INDEX.md`.
 
 ## Open questions
 
-1. **A new address of the same provider (the project owner, through the project lead).** A sign-in can state another verified address than the stored one. ADR 301 decision 15 asks for a fresh step or an administrator before a change, for the address that gets an enrollment code. The proposal is: a notice uses the new address at once, because a notice holds no secret and gives no access. The server stores the time of the last change, and the later work on the enrollment code must refuse an address that changed with no fresh step. The other choice is that the old address stays in use until a fresh step.
-
-2. **A plain relay with a sign-in (the project owner, through the project lead).** ADR 292 decision 2 lets an installation allow plain connections with one setting. The project lead wants the server to refuse a plain SMTP connection with a user name or a password in each case, because it sends the password in clear text (2026-12-22). This narrows the decision of the owner. The proposal is to confirm the stricter rule for SMTP. LDAP does not change.
-
-No task starts before the answers.
+none
 
 Considered and answered:
 
+- Can a notice use a new verified address at once? Yes (project lead, 2026-12-22). ADR 301 decision 15 is about the address that gets an enrollment code, and it stays as it is. The change writes an audit entry, and the server sends one notice to the old address. The row records that no fresh step confirmed the change, so the later enrollment code work can refuse the address.
+- Can a relay be plain? Only as ADR 292 says: to a loopback address, or while `egress.allowPlainConnections` is on, with or without a user name and a password (project lead, 2026-12-22). In each other case the start and each send refuse.
 - What are the names of the settings? The project lead accepted these on 2026-12-22. They follow `ldap.*`:
 
   | Key | Flag and environment variable | Default |
@@ -148,7 +149,6 @@ Considered and answered:
   | `smtp.tls` | `--smtp-tls`, `DUSTPAN_SMTP_TLS`: `starttls`, `implicit` or `none` | `starttls` |
   | `smtp.caFile` | `--smtp-ca-file`, `DUSTPAN_SMTP_CA_FILE` | none: the certificate authorities of the system |
 
-- Can a relay with a sign-in be plain? No. The server refuses `smtp.tls: none` together with `smtp.username` or `smtp.password` at the start, because it would send the password in clear text (project lead, 2026-12-22). This holds for a loopback address and with `egress.allowPlainConnections` on too.
 - Where does an address come from, and who marked it as verified? From a sign-in only. The OpenID Connect provider marks it with `email_verified`, or the directory of LDAP holds it. The row names the provider. An address that no sign-in method verified is not stored, so it gets no email (project lead, 2026-12-22).
 
 - Does email need TLS? ADR 292 answers it.
