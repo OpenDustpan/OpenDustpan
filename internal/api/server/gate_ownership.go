@@ -210,7 +210,7 @@ func (h *Handler) writeOwnershipRule(
 
 	stored, err := h.putOwnershipRule(w, r, p, obj)
 	if err != nil {
-		h.refuseOwnership(w, r, err)
+		h.refuseOwnership(w, r, obj, err)
 
 		return
 	}
@@ -313,7 +313,7 @@ func (h *Handler) removeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	if err := h.deleteOwnershipRule(r, p, obj); err != nil {
-		h.refuseOwnership(w, r, err)
+		h.refuseOwnership(w, r, obj, err)
 
 		return
 	}
@@ -361,7 +361,7 @@ func (h *Handler) deleteOwnershipRule(r *http.Request, p identity.Principal, obj
 // refuseOwnership answers err, and gives the audit entry of the refusal the rule
 // and the cause. A refusal of the service for a missing step answers as the check
 // of the handler does, with the path of a new sign-in for a session.
-func (h *Handler) refuseOwnership(w http.ResponseWriter, r *http.Request, err error) {
+func (h *Handler) refuseOwnership(w http.ResponseWriter, r *http.Request, obj identity.Object, err error) {
 	ctx := r.Context()
 
 	if errors.Is(err, gate.ErrFreshRequired) {
@@ -372,7 +372,13 @@ func (h *Handler) refuseOwnership(w http.ResponseWriter, r *http.Request, err er
 		}
 	}
 
-	detail := "ownership rule " + r.PathValue("id")
+	// Two scopes can hold a rule with one ID, so the entry names the scope too.
+	name := r.PathValue("id")
+	if scope, id, keyErr := h.gateObjectKey(r, obj); keyErr == nil {
+		name = gate.PolicyID{Scope: scope, ID: id}.String()
+	}
+
+	detail := "ownership rule " + name
 	if errors.Is(err, gate.ErrInvalid) {
 		detail += ": " + err.Error()
 	}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -418,6 +419,11 @@ func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.St
 // h. Call it before h serves a request.
 func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
 	h.signIn.admin = admin
+}
+
+// OwnershipEntriesForTest calls ownershipEntries, the read of the text of when.
+func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error) {
+	return ownershipEntries(raw)
 }
 
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry

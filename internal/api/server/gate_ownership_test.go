@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +13,8 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -78,10 +82,15 @@ func runOwnershipLifecycle(t *testing.T, base string) {
 	refused(gateCall{http.MethodDelete, item, "", ""}, http.StatusNotFound, errcode.GateNotFound)
 	refused(gateCall{http.MethodPut, item, ownersDoc, `"1"`}, http.StatusNotFound, errcode.GateNotFound)
 
-	rec := serveGate(t, h, gateCall{http.MethodPut, item, ownersDoc, ""})
-	wantStatus(t, rec, http.StatusOK)
+	for _, version := range []string{`"0"`, ""} {
+		rec := serveGate(t, h, gateCall{http.MethodPut, item, ownersDoc, version})
+		wantStatus(t, rec, http.StatusOK)
+		checkCreatedOwners(t, rec)
 
-	checkCreatedOwners(t, rec)
+		if version != "" {
+			wantStatus(t, serveGate(t, h, gateCall{http.MethodDelete, item, "", `"1"`}), http.StatusNoContent)
+		}
+	}
 
 	update := ownersWith("evaluate", neverEntry, autoEntry)
 
@@ -184,7 +193,7 @@ func TestOwnershipRuleRoutesFreshStep(t *testing.T) {
 			wantStatus(t, rec, http.StatusForbidden)
 			wantCode(t, rec, errcode.MFAFreshStepRequired)
 			checkStoredOwners(t, g, version)
-			checkOwnershipRefusal(t, g, errcode.MFAFreshStepRequired+": ownership rule net")
+			checkOwnershipRefusal(t, g, errcode.MFAFreshStepRequired+": ownership rule namespace/acme/net", "")
 
 			wantStatus(t, serveGate(t, g, call), ok)
 		})
@@ -209,8 +218,8 @@ func checkStoredOwners(t *testing.T, h http.Handler, version int64) {
 }
 
 // checkOwnershipRefusal checks that acme has one denied entry, with a reason that
-// starts with want.
-func checkOwnershipRefusal(t *testing.T, g gateEnv, want string) {
+// starts with want and holds cause.
+func checkOwnershipRefusal(t *testing.T, g gateEnv, want, cause string) {
 	t.Helper()
 
 	var reasons []string
@@ -222,8 +231,8 @@ func checkOwnershipRefusal(t *testing.T, g gateEnv, want string) {
 		}
 	}
 
-	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], want) {
-		t.Errorf("reasons of the denied entries = %q, want one that starts with %q", reasons, want)
+	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], want) || !strings.Contains(reasons[0], cause) {
+		t.Errorf("reasons of the denied entries = %q, want one that starts with %q and holds %q", reasons, want, cause)
 	}
 }
 
@@ -321,6 +330,10 @@ func TestOwnershipRuleRoutesRefusals(t *testing.T) {
 		"path with a parent segment": {
 			`{"count":1,"approvers":{"groups":["ops"]},"paths":["../../etc/passwd"]}`, invalid, errcode.GateInvalid, "",
 		},
+		"condition above 4 KiB": {
+			ownersWith("evaluate", `{"if":"`+strings.Repeat("a", gate.MaxConditionBytes+1)+`","result":"never"}`),
+			invalid, errcode.GateLimit, "",
+		},
 		"unit owners":   {`{"count":1,"approvers":{"unitOwners":true}}`, invalid, errcode.GateInvalid, ""},
 		"no approvers":  {`{"count":1}`, invalid, errcode.GateInvalid, ""},
 		"unknown mode":  {ownersWith("warn"), invalid, errcode.GateInvalid, "unknown mode"},
@@ -347,7 +360,129 @@ func TestOwnershipRuleRoutesRefusals(t *testing.T) {
 			}
 
 			checkStoredOwners(t, g, 0)
-			checkOwnershipRefusal(t, g, tt.code+": ownership rule net")
+			want := tt.code + ": ownership rule namespace/acme/net"
+			if tt.cause != "" {
+				want += ": "
+			}
+
+			checkOwnershipRefusal(t, g, want, tt.cause)
 		})
+	}
+}
+
+// TestOwnershipRuleRoutesAuthorization proves that a read needs the read action
+// and a write the manage action, on the namespace of the path.
+func TestOwnershipRuleRoutesAuthorization(t *testing.T) {
+	t.Parallel()
+
+	read, manage := identity.ActionNamespaceReadGates, identity.ActionNamespaceManageGates
+
+	cases := map[string]struct {
+		allow map[identity.Action]namespace.Name
+		call  gateCall
+	}{
+		"list needs read": {map[identity.Action]namespace.Name{manage: "acme"}, gateCall{http.MethodGet, "", "", ""}},
+		"get needs read": {
+			map[identity.Action]namespace.Name{manage: "acme"},
+			gateCall{http.MethodGet, "/net", "", ""},
+		},
+		"put needs manage": {
+			map[identity.Action]namespace.Name{read: "acme"}, gateCall{http.MethodPut, "/net", ownersDoc, ""},
+		},
+		"delete needs manage": {
+			map[identity.Action]namespace.Name{read: "acme"}, gateCall{http.MethodDelete, "/net", "", `"1"`},
+		},
+		"manage on another namespace": {
+			map[identity.Action]namespace.Name{read: "beta", manage: "beta"},
+			gateCall{http.MethodPut, "/net", ownersDoc, ""},
+		},
+	}
+
+	for level, base := range gateScopeURLs() {
+		for name, tt := range cases {
+			t.Run(level+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				st, h := newGateHandler(t, gateAuthorizer{allow: tt.allow})
+				call := tt.call
+				call.target = base + "/ownership-rules" + call.target
+
+				rec := serveGate(t, h, call)
+				wantStatus(t, rec, http.StatusForbidden)
+				wantCode(t, rec, errcode.AccessDenied)
+
+				if call.method != http.MethodGet {
+					checkOneRefusalEntry(t, listNamespaceEntries(t, st, "acme"), audit.OutcomeDenied)
+				}
+			})
+		}
+	}
+}
+
+// openOwnershipConfig is a gate configuration port that asks for no fresh step.
+type openOwnershipConfig struct {
+	apiserver.GateConfig
+}
+
+func (openOwnershipConfig) PutOwnershipRule(
+	_ context.Context, rule gate.OwnershipRule, prev int64, _ audit.Entry,
+) (gate.OwnershipRule, error) {
+	rule.Version = prev + 1
+
+	return rule, nil
+}
+
+// TestOwnershipRuleRoutesStepOfTheHandler proves that the handler alone refuses
+// the writes whose request shows that they need a fresh step: the service of
+// this test asks for none.
+func TestOwnershipRuleRoutesStepOfTheHandler(t *testing.T) {
+	t.Parallel()
+
+	g := newGateEnvWrapped(t, adminGates(), false, func(inner apiserver.GateConfig) apiserver.GateConfig {
+		return openOwnershipConfig{GateConfig: inner}
+	})
+	item := gateBase + "acme/ownership-rules/net"
+
+	for _, c := range []gateCall{
+		{http.MethodPut, item, ownersWith("evaluate", neverEntry, autoEntry), ""},
+		{http.MethodPut, item, ownersWith("enforce"), `"1"`},
+	} {
+		rec := serveGate(t, g.env.handler, c)
+		wantStatus(t, rec, http.StatusForbidden)
+		wantCode(t, rec, errcode.MFAFreshStepRequired)
+	}
+
+	// The service of this test accepts the write that the request does not show.
+	wantStatus(t, serveGate(t, g.env.handler, gateCall{http.MethodPut, item, ownersDoc, ""}), http.StatusOK)
+}
+
+// TestOwnershipEntriesRefuseASecondValue sends the text of when to its reader
+// with no decode of a body before it.
+func TestOwnershipEntriesRefuseASecondValue(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{`[] []`, `[` + neverEntry + `] {"if":"true"}`, `[]]`} {
+		if got, err := apiserver.OwnershipEntriesForTest([]byte(raw)); !errors.Is(err, gate.ErrInvalid) {
+			t.Errorf("entries of %s = %v, %v, want ErrInvalid", raw, got, err)
+		}
+	}
+}
+
+// TestOwnershipRuleRoutesHiddenUserOfTheHandler proves that the handler alone
+// refuses a hidden character in the name of a user: the service of this test
+// accepts each rule.
+func TestOwnershipRuleRoutesHiddenUserOfTheHandler(t *testing.T) {
+	t.Parallel()
+
+	g := newGateEnvWrapped(t, adminGates(), false, func(inner apiserver.GateConfig) apiserver.GateConfig {
+		return openOwnershipConfig{GateConfig: inner}
+	})
+	item := gateBase + "acme/ownership-rules/net"
+
+	for _, name := range []string{`al\u0001ice`, `alice\u202e`, `ali\u200bce`} {
+		body := `{"count":1,"approvers":{"users":["` + name + `"]}}`
+		rec := serveGate(t, g, gateCall{http.MethodPut, item, body, ""})
+		wantStatus(t, rec, http.StatusUnprocessableEntity)
+		wantCode(t, rec, errcode.GateApproversUserInvalid)
 	}
 }

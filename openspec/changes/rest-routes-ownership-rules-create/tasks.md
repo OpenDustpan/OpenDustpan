@@ -18,7 +18,7 @@
 - [x] 2.4 Publish the routes in the API description in internal/api/apidesc/openapi.json (generated; never edit by hand). Check: `make clients-check` passes.
 - [x] 2.5 Document the routes and the writes that an access token can make in docs/reference/gate-config-api.md. The page says that an access token can create a rule in `enforce` mode, and that such a rule can block each merge of the units that it covers. Check: `make docs-lint` passes.
 - [ ] 2.6 Take the `Idempotency-Key` header on put and delete (ADR 210 decision 6). The store of the gate objects keeps the answer in the transaction of the write. No route of the gate configuration takes the header on main. Check: route tests for a replay, a reused key with another body and the same key of another principal.
-- [ ] 2.7 BLOCKED: no review mode exists on main. Refuse the save of a rule at a scope that has review mode 4 below it (ADR 299 decision 2). Check: a service test names each scope with mode 4.
+- [ ] 2.7 BLOCKED: the package `reviewrequest` defines the four review modes, but main stores no review mode of a unit or a scope. Refuse the save of a rule at a scope that has review mode 4 below it (ADR 299 decision 2). Check: a service test names each scope with mode 4.
 
 ## 3. Side effects (computed from main)
 

@@ -93,7 +93,8 @@ A change (`PUT` or `DELETE`) works with a console session or an access token
 while the installation setting
 [`freshAuthEnabled`](../guides/approval-rules.md#the-setting-freshauthenabled)
 is off, which is the default. While the setting is on, a change needs a console
-session with a recent sign-in. An access token never gives one, so a change with
+session with a recent sign-in. Some changes of an ownership rule are the only
+exception (see [the changes that an access token can make](#changes-that-an-access-token-can-make)). An access token never gives one, so a change with
 a token then fails with 403 and the code `mfa.fresh-step-required`. Sign in to
 the console again and repeat the call with the session (see
 [Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
@@ -183,7 +184,8 @@ of versions, IDs, bodies and fresh sign-in on this page hold for these routes to
 
 ## Sign in for a change
 
-While `freshAuthEnabled` is on, a change needs a console session. While it is
+While `freshAuthEnabled` is on, a change needs a console session, except
+[some changes of an ownership rule](#changes-that-an-access-token-can-make). While it is
 off, a change can use an access token as a read does. This example uses a local user with a password
 ([Local users with a password](../guides/local-users.md)). The person needs a role
 that holds the action of the route, for example `admin` on the namespace or
@@ -559,11 +561,12 @@ no approval today.
 | `paths` | At most 64 globs, with the grammar of [the path set document](#the-path-set-document). No glob means each path. |
 | `when` | At most 20 entries, in order. Each entry has `if` and `result`. `if` is a condition over the facts of `change.planned`, with at most 4 KiB. The `result` `auto` asks for no approval of this rule, and `never` asks for one. The first entry that matches gives the result. |
 | `approvers` | One or more names in `groups` or `users`. An ownership rule cannot use `unitOwners`. |
-| `count` | The number of approvals, 1 or more |
-| `freshAuthSeconds` | How recent the sign-in of an approver must be, or `null` |
+| `count` | The number of approvals, 1 to 10 |
+| `freshAuthSeconds` | How recent the sign-in of an approver must be: `0`, or 60 to 900 seconds. `null` asks for no recent sign-in. |
 
 An answer also holds `id`, `version` and `enforced`. The value of `enforced` is
-false when the installation setting `freshAuthEnabled` is off. The body holds at
+false when `freshAuthSeconds` is `null` or when the installation setting
+`freshAuthEnabled` is off. The body holds at
 most 64 KiB.
 
 This rule asks for two approvals of the group `platform` for a change of the
@@ -648,9 +651,14 @@ mode, as the change `gate/<id>.mode`.
 
 When a set of an ownership rule adds or changes an `auto` entry, the entry in the
 audit log holds the condition, as the change
-`ownership-rule/<id>.when[<position>].auto`. A refused write of an ownership rule
-has the outcome `denied`. Its reason holds the error code, the ID of the rule and,
-for a rule that is not valid, the cause.
+`ownership-rule/<id>.when[<position>].auto`. For a changed entry, it holds the old
+condition too. When a set changes the mode of an ownership rule, the entry holds the
+old and the new mode, as the change `ownership-rule/<id>.mode`.
+
+A refused write of an ownership rule has the outcome `denied`, or `failure` when
+the answer is a 5xx status. Its reason starts with the error code. After the
+action is allowed, the reason also holds the scope and the ID of the rule, for
+example `namespace/acme/net`, and, for a rule that is not valid, the cause.
 
 ## Errors
 
@@ -670,6 +678,6 @@ Each answer holds the field `errorCode`.
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
 | 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
-| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
+| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set, or the `paths` of an ownership rule, are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
 | 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |
