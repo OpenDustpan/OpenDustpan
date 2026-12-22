@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/triggers"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -17,13 +18,15 @@ func TestRefuseRunAsBeforeSource(t *testing.T) {
 		for _, id := range []string{"prn-private-canary", "bad/id"} {
 			t.Run(method+"/"+id, func(t *testing.T) {
 				t.Parallel()
-				refuseSelection(t, method, `"`+id+`"`)
+				for _, kind := range []trigger.Kind{trigger.KindFollows, trigger.KindSchedule} {
+					refuseSelection(t, method, `"`+id+`"`, kind)
+				}
 			})
 		}
 	}
 }
 
-func refuseSelection(t *testing.T, method, id string) {
+func refuseSelection(t *testing.T, method, id string, kind trigger.Kind) {
 	t.Helper()
 	var log recordingAudit
 	r := newRigGuarded(
@@ -36,7 +39,11 @@ func refuseSelection(t *testing.T, method, id string) {
 	path := basePath
 	pattern := "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers"
 	if method == http.MethodPut {
-		seedFollows(r, "")
+		if kind == trigger.KindSchedule {
+			seedScheduleSelection(r)
+		} else {
+			seedFollows(r, "")
+		}
 		path += "/trg-follows"
 		pattern += "/{trigger_id}"
 	}
@@ -50,12 +57,16 @@ func refuseSelection(t *testing.T, method, id string) {
 		t.Fatal(err)
 	}
 	r.h = h
+	doc := `{"kind":"follows","source":{"id":"` + appID + `"},"runAsPrincipal":` + id + `}`
+	if kind == trigger.KindSchedule {
+		doc = strings.TrimSuffix(scheduleDoc, "}") + `,"runAsPrincipal":` + id + `}`
+	}
 	code, body, hdr := do(
 		t,
 		r,
 		method,
 		path,
-		`{"kind":"follows","source":{"id":"`+appID+`"},"runAsPrincipal":`+id+`}`,
+		doc,
 	)
 	if code != http.StatusForbidden ||
 		body != `{"message":"forbidden","code":403,"errorCode":"access.denied"}`+"\n" ||
@@ -105,6 +116,37 @@ func TestHiddenRunAs(t *testing.T) {
 func TestMalformedRunAs(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{`null`, `""`, `{}`, `"prn-one","runAsPrincipal":"prn-two"`} {
-		refuseSelection(t, http.MethodPost, value)
+		refuseSelection(t, http.MethodPost, value, trigger.KindFollows)
+		refuseSelection(t, http.MethodPost, value, trigger.KindSchedule)
+	}
+}
+
+const scheduleActor = "prn-private-canary"
+
+func seedScheduleSelection(r *rig) {
+	var row trigger.Trigger
+	row.ID, row.Unit, row.Kind, row.Frequency.Preset, row.Enabled = "trg-follows", unitNet(), trigger.KindSchedule, "daily", true
+	row.LastSaver, row.LastSaverID, row.RunAsID = ada, "prn-"+ada, scheduleActor
+	r.store.plant(row)
+}
+
+func TestScheduleRunAsVisibility(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{basePath, basePath + "/trg-follows"} {
+		auth := newAuthorizer(holdsAll()...)
+		r := newRig(t, auth)
+		seedScheduleSelection(r)
+		code, hidden, _ := do(t, r, http.MethodGet, path, "")
+		if code != http.StatusOK || strings.Contains(hidden, "private-canary") ||
+			strings.Contains(hidden, "runAsPrincipal") {
+			t.Fatal("disclosed schedule binding")
+		}
+		auth.holds[string(identity.ActionPrincipalManageTokens)+" "+identity.PrincipalObject(scheduleActor).String()] = true
+		code, visible, _ := do(t, r, http.MethodGet, path, "")
+		field := `"runAsPrincipal":"` + scheduleActor + `",`
+		if code != http.StatusOK || strings.Count(visible, field) != 1 ||
+			strings.Replace(visible, field, "", 1) != hidden {
+			t.Fatalf("unexpected selection response: %s", visible)
+		}
 	}
 }

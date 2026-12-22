@@ -608,10 +608,11 @@ func (h *Handler) toResponse(
 		out.Frequency = &frequencyAnswer{Preset: got.Frequency.Preset, Cron: got.Frequency.Cron, Expression: expr}
 	}
 
+	if (got.Kind == trigger.KindFollows || got.Kind == trigger.KindSchedule) &&
+		got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
+		out.RunAsID = got.RunAsID
+	}
 	if got.Kind == trigger.KindFollows {
-		if got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
-			out.RunAsID = got.RunAsID
-		}
 		out.Source = h.sourceResponse(r, p, got.Source)
 	}
 

@@ -90,7 +90,7 @@ API gives. The body is one JSON object:
 | `kind` | `follows`, `schedule` or `review-request-push` |
 | `frequency` | For `schedule` only. Either `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron`, a custom expression of 5 fields in UTC. A custom expression cannot start a plan more than once an hour. |
 | `source` | For `follows` only. `id`: the stable ID of the source, which must be in the same namespace. |
-| `runAsPrincipal` | Optional for `follows` only. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
+| `runAsPrincipal` | Optional for `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
 | `enabled` | Optional. The default is `true`. A trigger that is off keeps its rule and starts nothing. |
 
 A field that is not in the table fails the request with 400. A trigger belongs
@@ -197,8 +197,8 @@ In this version, a start that no person makes does not reach the job service:
 
 - A `follows` trigger can name its run-as principal, but the job service cannot
   check it yet, so an apply of the source starts no plan.
-- A `schedule` trigger has no run-as principal, so a time of its frequency
-  starts no plan.
+- A `schedule` trigger can name its run-as principal. The server still refuses
+  each scheduled start, even with that selection.
 
 Each such refusal writes a denied audit entry with the reason
 `trigger.run-as-denied`. A fire by hand acts as the caller.

@@ -82,6 +82,23 @@ func TestCheckStagedTriggers(t *testing.T) {
 			t.Fatalf("check = %v, want nil", err)
 		}
 	})
+	t.Run("bound schedule passes", func(t *testing.T) {
+		t.Parallel()
+
+		s := openInternalTemplated(t)
+		seedTriggers(t, s)
+		_, err := s.conn.ExecContext(
+			t.Context(),
+			`UPDATE triggers SET run_as_id = 'prn-ci' WHERE id = 's1'`,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := checkStagedTriggers(t.Context(), s.conn); err != nil {
+			t.Fatalf("check = %v, want nil", err)
+		}
+	})
 
 	for _, tc := range []struct{ name, update string }{
 		{"unknown preset", `UPDATE triggers SET preset = 'yearly' WHERE id = 's1'`},
@@ -94,7 +111,7 @@ func TestCheckStagedTriggers(t *testing.T) {
 		},
 		{"empty saver", `UPDATE triggers SET last_saver_subject = '' WHERE id = 's1'`},
 		{"malformed service ID", `UPDATE triggers SET run_as_id = 'bad/id' WHERE id = 'f1'`},
-		{"service ID on a schedule", `UPDATE triggers SET run_as_id = 'prn-ci' WHERE id = 's1'`},
+		{"malformed schedule service ID", `UPDATE triggers SET run_as_id = 'bad/id' WHERE id = 's1'`},
 		{"empty saver ID", `UPDATE triggers SET last_saver_id = '' WHERE id = 's1'`},
 		{"saver is a service principal", `UPDATE triggers SET last_saver_subject = 'system:namespace-service:acme'`},
 		{"source in another namespace", `UPDATE triggers SET source_namespace = 'other' WHERE id = 'f1'`},
