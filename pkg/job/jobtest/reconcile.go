@@ -261,31 +261,25 @@ func testReconcileLocked(t *testing.T, h Harness) {
 	}
 }
 
-// testReconcileFrozen checks that a job in a freeze shows the freeze. Each pass
-// writes the denied entry of the freeze, and only the first pass changes the job.
+// testReconcileFrozen checks that a job in a freeze shows the freeze. The first pass
+// changes the job and writes one denied entry, and the next passes write nothing.
+// Another freeze gets its own entry.
 func testReconcileFrozen(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
 	queued := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
-	fr := freeze(t, h, f)
 
-	for run := range 2 {
-		if res := runReconcile(t, h, 0); res.Waiting != 1 || res.Dispatched != 0 || res.Failed != 0 {
-			t.Fatalf("reconcile %d in a freeze = %+v; want one waiting job", run, res)
-		}
+	first := freeze(t, h, f)
+	waitsAt(t, h, f, queued.ID, job.WaitHold{Reason: job.WaitFrozen, For: first.ID})
 
-		got := jobOf(t, h, queued.ID)
-		if got.State != job.StateQueued || got.Wait != job.WaitFrozen || got.WaitsFor != fr.ID ||
-			got.Version != queued.Version+1 {
-			t.Fatalf("job after reconcile %d = %s at version %d, waits at %q for %q; want queued at version %d, "+
-				"frozen for %q", run, got.State, got.Version, got.Wait, got.WaitsFor, queued.Version+1, fr.ID)
-		}
-
-		if n := reconcileEntries(t, h, f, queued.ID); n != run+1 {
-			t.Fatalf("reconcile %d wrote %d denied entries in all, want %d", run, n, run+1)
-		}
+	e := entry(f.unit, job.ActionNamespaceManageFreezes)
+	if err := h.Freezes.EndFreeze(t.Context(), first.ID, "bo", f.fence, e); err != nil {
+		t.Fatalf("EndFreeze = %v", err)
 	}
+
+	second := freeze(t, h, f)
+	waitsAt(t, h, f, queued.ID, job.WaitHold{Reason: job.WaitFrozen, For: second.ID})
 }
 
 // testReconcileNewHolder checks that a job shows the lock after the unit is free,

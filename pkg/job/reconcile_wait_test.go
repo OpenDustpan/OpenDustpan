@@ -246,6 +246,46 @@ func TestReconcileRecordsAFreezeOfTheStore(t *testing.T) {
 	}, 1, []string{"frz-1"}}, 0)
 }
 
+// TestReconcileRecordsAFreezeOneTime checks that a job that shows the freeze gets no
+// second entry, and that another freeze and a failed read of the freezes do.
+//
+// Removal test: remove the check of shows in denyFrozen.
+func TestReconcileRecordsAFreezeOneTime(t *testing.T) {
+	t.Parallel()
+
+	shows := func(s *queuedStore, freeze string) { s.queued.Wait, s.queued.WaitsFor = job.WaitFrozen, freeze }
+
+	for _, tc := range []guardCase{
+		{"the same freeze", func(c *job.ReconcilerConfig, s *queuedStore) {
+			shows(s, "frz-1")
+			c.Store = frozenBy(s)
+		}, 0, nil},
+		{"the same freeze from the store", func(c *job.ReconcilerConfig, s *queuedStore) {
+			shows(s, "frz-1")
+
+			frozen := new(job.FrozenError)
+			frozen.Freeze = "frz-1"
+			c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: frozen}
+		}, 0, nil},
+		{"another freeze", func(c *job.ReconcilerConfig, s *queuedStore) {
+			shows(s, "frz-0")
+			c.Store = frozenBy(s)
+		}, 1, []string{"frz-1"}},
+		{"a failed read", func(c *job.ReconcilerConfig, s *queuedStore) {
+			shows(s, "frz-1")
+
+			store := defaultsFixture(s)
+			store.err = errFreezeRead
+			c.Store = store
+		}, 0, []string{"could not be read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			guardPass(t, tc, 0)
+		})
+	}
+}
+
 // TestReconcileGoesOnWhenTheDenialFails checks that a denied entry of a freeze that
 // the store cannot write counts one failed job and does not end the pass.
 func TestReconcileGoesOnWhenTheDenialFails(t *testing.T) {

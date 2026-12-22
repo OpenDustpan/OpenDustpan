@@ -466,8 +466,15 @@ func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
 // counted for the job: the dispatch stays refused.
 //
 // The job shows the wait and the freeze. A freeze that the job does not show yet
-// is written with the denial entry, in one transaction.
+// is written with the denial entry, in one transaction. A job that shows the freeze
+// already has that entry, so the next passes write none. A job that cannot show the
+// freeze gets an entry at each pass, and so does a refusal that is not ErrFrozen.
 func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
+	frozen := errors.Is(refusal, ErrFrozen)
+	if frozen && j.shows(holdOf(refusal)) {
+		return
+	}
+
 	action, err := reconcileAction(j)
 	if err != nil {
 		run.fail(j, "dispatch", err)
@@ -483,7 +490,7 @@ func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) 
 	}
 
 	reason := "dispatch refused: "
-	if errors.Is(refusal, ErrFrozen) {
+	if frozen {
 		reason += frozenReason(refusal)
 	} else {
 		reason += gateFailureReason(refusal)
@@ -493,7 +500,7 @@ func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) 
 	denial := run.entry(j, action, reason)
 	denial.Outcome = audit.OutcomeDenied
 
-	if errors.Is(refusal, ErrFrozen) && run.hold(ctx, j, holdOf(refusal), fence, &denial) {
+	if frozen && run.hold(ctx, j, holdOf(refusal), fence, &denial) {
 		return
 	}
 
@@ -593,8 +600,8 @@ func (run *reconcileRun) hold(
 	return err == nil
 }
 
-// dispatch applies EventDispatch to j. A freeze leaves the job queued and
-// writes one denial entry for each refusal, with the reason of the refusal.
+// dispatch applies EventDispatch to j. A freeze leaves the job queued, and
+// denyFrozen records the refusal.
 func (run *reconcileRun) dispatch(ctx context.Context, j *Job) error {
 	if err := run.checkFreeze(ctx, j); err != nil {
 		run.res.Waiting++

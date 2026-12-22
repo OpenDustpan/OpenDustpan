@@ -447,9 +447,8 @@ runs each tick. The schedule does these steps in this order:
    job back: start a new job. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
    what holds it. The server writes them, with one audit entry with outcome
-   `denied`, when the reason or the holder changes, and not at each run. A change
-   freeze also writes one `denied` entry at each run. The dispatch of the job
-   clears both fields.
+   `denied`, when the reason or the holder changes, and not at each run. A second
+   change freeze is another holder. The dispatch of the job clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `@server`, the principal kind is `service`, and the entry holds the

@@ -90,7 +90,7 @@ While a namespace has an active freeze, the server SHALL refuse each phase dispa
 
 ### Requirement: Audit each dispatch refusal
 
-The server SHALL write one denial audit entry for each refusal of a start or phase dispatch by the freeze check, and SHALL keep the refusal if the entry write fails.
+The server SHALL write one denial audit entry for each refusal of a start by the freeze check. For a queued job, the server SHALL write one denial audit entry when a freeze first holds the job and one more when another freeze holds it, and SHALL show the freeze in the job. The server SHALL keep the refusal if the entry write fails.
 
 #### Scenario: Gate refusal before the transaction writes its own entry
 - **WHEN** a gate before the store transaction refuses a dispatch because of an active freeze
@@ -104,9 +104,18 @@ The server SHALL write one denial audit entry for each refusal of a start or pha
 - **WHEN** the freeze check returns an error other than the frozen error (no freeze store, a failed read of the active freeze, or a read that exceeds its bound) and refuses the dispatch
 - **THEN** the server writes one denial audit entry that names the reason of that error
 
-#### Scenario: Reconcile writes one entry for each refused job in each pass
-- **WHEN** the reconcile loop refuses a queued job because of an active freeze in two passes
-- **THEN** the server writes one denial audit entry for that job in each pass, two entries in all, and does not dedupe them
+#### Scenario: Reconcile writes one entry for each freeze that holds a job
+- **WHEN** the reconcile loop refuses a queued job because of the same active freeze in two passes
+- **THEN** the server writes one denial audit entry for that job in the first pass, and none in the second pass
+- **AND** the job shows the wait reason and the freeze ID until its dispatch
+
+#### Scenario: Another freeze writes another entry
+- **WHEN** the freeze that holds a queued job ends, and another freeze holds the job in the next pass
+- **THEN** the server writes one more denial audit entry, with the ID of the other freeze
+
+#### Scenario: Job that cannot show the freeze
+- **WHEN** the reconcile loop refuses a queued job because of an active freeze, and the write of the wait into the job fails or is not permitted
+- **THEN** the server writes one denial audit entry in that pass, and tries the write of the wait again in the next pass
 
 ### Requirement: Permit break-glass start
 
