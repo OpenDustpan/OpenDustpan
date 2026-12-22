@@ -1,0 +1,17 @@
+## Context
+
+A canceling job has two ends: the executor finishes the phase, or the server ends it without the executor. Only the second path read the step records.
+
+## Decisions
+
+1. **One question on the job.** `Job.ChangeBegan` in `pkg/job/phase.go` reads the phases up to the current one. It returns true for a deliver phase, a step that changes resources, a step that the job does not have, a phase other than a plan phase with no record, and a job with no current phase.
+2. **The claimer selects the event.** `DurableClaimer.Finish` uses the event `release` for a failed phase of a canceling job when `ChangeBegan` is false. The table of transitions does not change, so each other caller keeps its rule.
+3. **The reason.** `Service.Cancel` writes the reason to the job when the job goes to `canceling`. `job.SetsReason` is the one rule for when a change writes the reason, and the store and the memory store both use it.
+
+## Security
+
+| Layer | Rule | Hostile test |
+| --- | --- | --- |
+| domain | Only the records of the server decide. Unknown or missing records count as a change. | An unknown step, no record, a phase out of range. |
+| claimer | The store checks the live claim and the fence before the end. | A failed phase after a change began, with a message that says "canceled". |
+| reason | The subject and the reason have a length limit and no control character. | A subject with a line break, a reason above the limit. |

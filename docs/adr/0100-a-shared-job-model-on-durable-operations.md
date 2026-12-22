@@ -31,6 +31,7 @@ Changed by:
 - ADR 314 extends: what a job is for.
 - ADR 353 extends decision 4: a fifth phase kind, check.
 - ADR 428 changes decision 20: the job token may also make the two start-up organization reads of OpenTofu, for its own organization only.
+- ADR 464 changes decision 7: a phase that fails during a cancel ends the job `canceled` when no change began.
 .
 ## Context
 
