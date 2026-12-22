@@ -620,9 +620,9 @@ func TestChangePlannedDocumentAboveTheLimit(t *testing.T) {
 	}}
 	e := newPlannedEnv(t, nil, changeProducer("region"), checks)
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) ||
-		!strings.Contains(err.Error(), string(gate.CauseDocumentLimit)) {
-		t.Fatalf("Evaluate() = %v, want ErrUnavailable with the cause", err)
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrLimit) ||
+		errors.Is(err, gate.ErrUnavailable) || !strings.Contains(err.Error(), string(gate.CauseDocumentLimit)) {
+		t.Fatalf("Evaluate() = %v, want ErrLimit and not ErrUnavailable, with the cause", err)
 	}
 }
 

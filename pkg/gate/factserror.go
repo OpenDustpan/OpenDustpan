@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Cause says why no gate decided on a unit. It is a fixed text for each class
@@ -134,11 +136,18 @@ func (s *Service) refuseWithoutFacts(ctx context.Context, c Change, err error) e
 
 // factsSentinel returns the sentinel of a refusal because of err. It is never
 // err itself, so that a caller that prints the refusal shows no text of a store
-// or a producer.
+// or a producer. It keeps a limit apart from an outage, because a retry does not
+// help for a limit. It keeps namespace.ErrUnavailable, which tells a caller that
+// the database does not answer and that a retry can help.
 func factsSentinel(err error) error {
-	if errors.Is(err, ErrRuleFailed) {
+	switch {
+	case errors.Is(err, ErrRuleFailed):
 		return ErrRuleFailed
+	case errors.Is(err, ErrLimit):
+		return ErrLimit
+	case errors.Is(err, namespace.ErrUnavailable):
+		return fmt.Errorf("%w: %w", ErrUnavailable, namespace.ErrUnavailable)
+	default:
+		return ErrUnavailable
 	}
-
-	return ErrUnavailable
 }

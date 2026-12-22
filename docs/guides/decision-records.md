@@ -39,7 +39,7 @@ of these texts:
 | `The path sets of the unit are not valid together.` | Two scopes of the unit have a path set with the same ID. Give one of them another ID. |
 | `This server cannot make the facts of the change.` | This version of the server cannot check such a change. |
 | `The server could not make the facts of the change.` | Read the server log. |
-| `The facts of the unit are above the size limit.` | The facts of this one unit are too large also with each list empty. Shorten its largest value, for example its labels. |
+| `The facts of the unit are above the size limit.` | The facts of this one unit are too large, also after the server emptied each list that it can empty. Shorten what stays, for example the labels of the unit or the names of its external checks. |
 | `The server could not prepare the check of the gates.` | Read the server log. |
 | `The check of another unit of the change failed.` | Read the cause of the other unit in the same record. |
 

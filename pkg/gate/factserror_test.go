@@ -1,9 +1,11 @@
 package gate_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // errReadDetail is the error of a store or of a unit source. No record may hold
@@ -28,6 +31,27 @@ func (u failingUnits) Unit(ctx context.Context, obj identity.Object) (gate.UnitI
 	}
 
 	return u.swUnits.Unit(ctx, obj)
+}
+
+// unknownWeb knows each unit but web.
+type unknownWeb struct{ swUnits }
+
+func (u unknownWeb) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
+	if strings.HasSuffix(obj.String(), "/web") {
+		return gate.UnitInfo{Collection: "", Labels: nil}, gate.ErrNotFound
+	}
+
+	return u.swUnits.Unit(ctx, obj)
+}
+
+// errHostile is an error with a line break and an escape sequence.
+var errHostile = errors.New("detail\nlevel=ERROR forged\x1b[2J")
+
+// hostileUnits fails each read with errHostile.
+type hostileUnits struct{}
+
+func (hostileUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Collection: "", Labels: nil}, errHostile
 }
 
 // isWeb reports whether the unit at index i of c is the unit web.
@@ -96,6 +120,28 @@ func noFactsCases(t *testing.T) map[string]noFactsCase {
 			web:       gate.CauseUnitUnknown,
 			other:     gate.CauseAnotherUnit,
 		},
+		"one unit not known": {
+			units: unknownWeb{
+				known,
+			},
+			configErr: nil,
+			sameID:    false,
+			bothFail:  false,
+			producers: []gate.Producer{changeProducer()},
+			wantErr:   gate.ErrUnavailable,
+			web:       gate.CauseUnitUnknown,
+			other:     gate.CauseAnotherUnit,
+		},
+		"database does not answer": {
+			units:     known,
+			configErr: fmt.Errorf("%w: %w", namespace.ErrUnavailable, errReadDetail),
+			sameID:    false,
+			bothFail:  false,
+			producers: []gate.Producer{changeProducer()},
+			wantErr:   namespace.ErrUnavailable,
+			web:       gate.CauseGatesUnread,
+			other:     gate.CauseGatesUnread,
+		},
 		"gates not read": {
 			units:     known,
 			configErr: errReadDetail,
@@ -130,7 +176,7 @@ func noFactsCases(t *testing.T) map[string]noFactsCase {
 			sameID:    false,
 			bothFail:  false,
 			producers: []gate.Producer{changeProducer(), long},
-			wantErr:   gate.ErrUnavailable,
+			wantErr:   gate.ErrLimit,
 			web:       gate.CauseDocumentLimit,
 			other:     gate.CauseAnotherUnit,
 		},
@@ -241,6 +287,38 @@ func checkRecordHides(t *testing.T, rec gate.Record, texts ...string) {
 		if strings.Contains(string(raw), hidden) {
 			t.Errorf("record %s holds %q", raw, hidden)
 		}
+	}
+}
+
+// TestChangePlannedWithoutFactsLogsTheError proves that the log line, which is the
+// only place with the text of the error, names the record and holds no control
+// character of the error.
+func TestChangePlannedWithoutFactsLogsTheError(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.NewJSONHandler(&out, nil)),
+		units: hostileUnits{}, engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
+		producers: []gate.Producer{changeProducer()}, breakGlass: nil, now: plannedNow, wrap: nil,
+	})}
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	}
+
+	var line struct{ Record, Error string }
+	if err := json.Unmarshal(out.Bytes(), &line); err != nil {
+		t.Fatalf("log = %q, want one line: %v", out.String(), err)
+	}
+
+	if line.Record != string(e.onlyRecord(t).ID) {
+		t.Errorf("the log names the record %q, want the stored record", line.Record)
+	}
+
+	if !strings.Contains(line.Error, "detail level=ERROR forged [2J") {
+		t.Errorf("the log has the error %q, want the text with no control character", line.Error)
 	}
 }
 
