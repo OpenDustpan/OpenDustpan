@@ -806,10 +806,9 @@ func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.
 }
 
 // callerContext returns ctx with the console session of caller, if there is one,
-// with the right of p to see the names of principals, and with the channel of r. The services write the audit entries
-// of work
-// that a request does not ask for, such as a refused blob key, and the entry
-// names that channel.
+// with the right of p to see the names of principals, and with the channel of r.
+// The services write the audit entries of work that a request does not ask for,
+// such as a refused blob key, and the entry names that channel.
 func callerContext(
 	ctx context.Context, r *http.Request, p identity.Principal, caller *sessionauth.Caller,
 ) context.Context {

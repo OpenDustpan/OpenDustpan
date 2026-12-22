@@ -196,3 +196,52 @@ func TestJobTokenSeesTheJobOfALock(t *testing.T) {
 		}
 	}
 }
+
+// TestJobTokenWritesUnderALockWithNoName sends the writes of a job on the workspace
+// that a person locked. Each refusal says that another principal holds the lock and
+// has no login.
+func TestJobTokenWritesUnderALockWithNoName(t *testing.T) {
+	t.Parallel()
+
+	declare := `{"data":{"type":"state-versions","attributes":{"serial":2,"lineage":"l1",` +
+		`"md5":"d41d8cd98f00b204e9800998ecf8427e"}}}`
+
+	for name, req := range map[string]func(gateEnv) gateReq{
+		"declare": tfeReq(http.MethodPost, "/workspaces/{ws}/state-versions", declare),
+		"unlock":  tfeReq(http.MethodPost, "/workspaces/{ws}/actions/unlock", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.setApplyPhase(t, "job-1")
+			personLock(t, e)
+
+			status, body := e.send(t, e.token, req(e))
+			if status != http.StatusConflict || !strings.Contains(body, "another-principal") ||
+				strings.Contains(body, personName) {
+				t.Errorf("answer = %d %s, want 409 with another-principal and no login", status, body)
+			}
+		})
+	}
+}
+
+// TestJobTokenSeesTheJobOfAnUpdate reads the history of a stack with an update that
+// a job made. The entry names the job and not the person who started it.
+func TestJobTokenSeesTheJobOfAnUpdate(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.bindJobToStack(t)
+	e.setApplyPhase(t, "job-1")
+
+	start := e.createdUpdate(t, e.token, "update")
+	if status, body := e.send(t, e.token, stackReq(http.MethodPost, start, `{}`)); status != http.StatusOK {
+		t.Fatalf("start the update of the job = %d %s, want 200", status, body)
+	}
+
+	status, body := e.send(t, e.token, stackReq(http.MethodGet, "/updates", ""))
+	if !strings.Contains(body, `"requestedBy":"job-1"`) || strings.Contains(body, "alice") {
+		t.Errorf("history = %d %s, want job-1 and not its starter", status, body)
+	}
+}

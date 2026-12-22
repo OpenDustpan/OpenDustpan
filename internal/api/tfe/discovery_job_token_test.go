@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,9 +15,11 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var errStartupRead = errors.New("startup read failed")
@@ -175,5 +178,76 @@ func TestOneJobMarkIsNoPerson(t *testing.T) {
 				t.Errorf("%s reads %s: %d with %d denied entries, want 404 and 1", caller, route, rec.Code, got)
 			}
 		}
+	}
+}
+
+// TestJobTokenListsNoFenceWriter lists state versions with one that a person wrote
+// from an old fence. The list for a job token does not name the person.
+func TestJobTokenListsNoFenceWriter(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	newListStateHandlerFor(t, jobAuthenticator{}).ServeHTTP(rec, stateRequest(t, listTarget("")))
+
+	doc := decodeStateList(t, rec)
+
+	for _, item := range doc.Data {
+		if item.ID == "sv-2" && item.Attributes.FenceBy == "another-principal" {
+			return
+		}
+	}
+
+	t.Errorf("list = %+v, want sv-2 with fence-by another-principal", doc.Data)
+}
+
+// racedRestoreWorkspaces refuses a restore as the domain does when the lock that
+// refused it is gone at the second read.
+type racedRestoreWorkspaces struct {
+	stubWorkspaces
+}
+
+func (racedRestoreWorkspaces) Restore(
+	context.Context, workspace.ID, workspace.StateVersionID, string, audit.Entry,
+) (workspace.StateVersion, error) {
+	var none workspace.StateVersion
+
+	return none, heldByBob(workspace.ErrLocked)
+}
+
+func heldByBob(sentinel error) error {
+	return &workspace.LockRefusedError{
+		Lock: workspace.Lock{
+			LockedAt: time.Unix(1, 0), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: "",
+		},
+		Err: fmt.Errorf("%w by bob", sentinel),
+	}
+}
+
+// TestJobTokenRestoreNamesNoHolder restores a version while a person takes and
+// releases the lock. The refusal has no login.
+func TestJobTokenRestoreNamesNoHolder(t *testing.T) {
+	t.Parallel()
+
+	authz := allowAll()
+
+	handler, err := tfe.NewHandler(tfe.Config{
+		Registry: nil, Authenticator: jobAuthenticator{}, Authorizer: authz, AddressGate: nil,
+		Logger: slog.New(slog.DiscardHandler), Namespaces: newTestNamespaces(t),
+		Workspaces:    racedRestoreWorkspaces{stubWorkspaces: stubWorkspaces{}},
+		OutputChecker: newTestOutputChecker(t, authz, stubWorkspaces{}), BaseURL: baseurl.Resolver{},
+		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
+		SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(), Pools: nil,
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, restoreRequest(t, "sv-test123"))
+
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || !strings.Contains(body, "held by another-principal") ||
+		strings.Contains(body, "bob") {
+		t.Errorf("restore = %d %s, want 409 with another-principal and no login", rec.Code, body)
 	}
 }
