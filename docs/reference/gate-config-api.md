@@ -100,6 +100,41 @@ The example gate in version 1 uses `evaluate` mode. It matches at
 `change.planned` when the plan summary is unavailable for review.
 The pack has no approval rule.
 
+## Install a starter pack
+
+`POST /namespaces/{namespace}/gate-packs/{id}/install` needs
+`namespace:manage-gates` on the namespace. It takes no body. It adds the gate of
+the pack to the namespace in `evaluate` mode, so the gate records its result and
+refuses nothing.
+
+```sh
+curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/gate-packs/change-plan/install"
+```
+
+The answer has status 201, the pack, and the stored gate:
+
+```json
+{
+  "pack": {"id": "change-plan", "version": 1, "framework": "designed against SOC 2 CC8.1"},
+  "gate": {"id": "require-plan", "decisionPoint": "change.planned", "mode": "evaluate", "version": 1}
+}
+```
+
+The example shows some of the fields of the gate. An install works with an access
+token and asks for no recent sign-in, because it only adds a gate that refuses
+nothing. To change the gate to `enforce` mode, use
+`PUT {scope}/gates/require-plan`, which needs a recent sign-in.
+
+| Status | Code | Reason |
+| --- | --- | --- |
+| 403 | | The caller does not have `namespace:manage-gates` on the namespace |
+| 404 | `gate.not-found` | The server ships no pack with this ID |
+| 409 | `gate.version-conflict` | The namespace has a gate with the ID of the pack gate. The install changes nothing. To install the pack again, delete that gate first |
+
+The server writes one audit entry for each install. The entry names the caller
+and the gate, and its reason names the pack and the version.
+
 ## The installation
 
 The installation holds gates, access limits and approval rules. They act on every

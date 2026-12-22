@@ -36,6 +36,35 @@ func List() ([]Pack, error) {
 	return []Pack{p}, nil
 }
 
+// Find returns a fresh copy of the shipped pack id, and false for an ID that no
+// pack has.
+func Find(id string) (*Pack, bool, error) {
+	packs, err := List()
+	if err != nil {
+		return nil, false, err
+	}
+	for i := range packs {
+		if packs[i].ID == id {
+			return &packs[i], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// GateAt returns the gate of the pack as a new gate of scope. It returns
+// gate.ErrInvalid for a pack that Validate refuses.
+//
+// Defense in depth: List refuses such a pack too. This check does not rely on
+// it, so a pack that comes another way cannot install a gate in enforce mode.
+func (p *Pack) GateAt(scope gate.Scope) (gate.Gate, error) {
+	if err := p.Validate(); err != nil {
+		return gate.Gate{}, err
+	}
+	g := p.File.Gate
+	g.Scope = scope
+	return g, nil
+}
+
 // Validate accepts only the shipped wording and evaluate mode. An exact
 // comparison also excludes extra claims after the framework name.
 func (p *Pack) Validate() error {
