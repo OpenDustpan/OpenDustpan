@@ -32,13 +32,13 @@ approved a change, so that code must not read this from the answer.
 1. **The read of the user (owner, 2026-12-22).** A job token of a live job may
    call `GET /api/user`. "the answer has only the name and the organization of
    the job. It extends ADR 428 decision 1."
-2. **The limits of the read (PM, 2026-12-22).** The limit holds one route, and
-   only the method `GET`, not `HEAD`. The answer has no other organization, no email address
+2. **The limits of each read (PM, 2026-12-22).** The limit names each route, and
+   allows only the method `GET`, not `HEAD`. The answer has no other organization, no email address
    and no other field. It has a type of its own, so that a new field of the
    answer to a person does not reach a job. The stored grants of the person who
    started the job must still open the namespace, as ADR 428 decision 2 says.
 3. **A person sees it (PM, 2026-12-22).** The list of what a job token can do
-   names this read, as ADR 428 decision 3 says. The answer to "why was this
+   names each read, as ADR 428 decision 3 says. The answer to "why was this
    allowed" names the grant and the item of the token limit.
 4. **The read of the default organization (owner, 2026-12-22).** A job token
    of a live job may also call `GET /api/user/organizations/default`, with the
