@@ -1,8 +1,10 @@
 package planreport
 
 import (
+	"cmp"
 	"fmt"
 	"html"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -17,17 +19,19 @@ const (
 	listClose = "</details>"
 	noList    = "-"
 	shortSHA  = 12
-	// maxShownAddress is the most bytes of an address in the comment.
-	maxShownAddress = 200
-	moreFormat      = "<br>and %d more. Open the details."
-	rowsFormat      = "\n%d more stacks and workspaces are not in this table, because the comment is too long.\n"
+	// halfShownText is the most bytes that the comment shows of the start and of
+	// the end of a name or an address.
+	halfShownText = 100
+	moreFormat    = "<br>and %d more. Open the details."
+	rowsFormat    = "\n%d more stacks and workspaces are not in this table, because the comment is too long.\n"
 	// reservedBytes keeps room for the notice of the rows that do not fit.
 	reservedBytes = 200
 )
 
 // Comment returns the plan comment as Markdown, with at most MaxCommentBytes
 // bytes. When the text is too long, it cuts the lists of resources first and then
-// the rows, and it says how many it left out. Units with no good plan come first.
+// the rows, and it says how many it left out. Units with no good
+// plan come first, then the units that wait for a preview approval.
 //
 // A unit name and a resource address come from code that a stranger may have
 // written. Comment encodes them, so that they add no link, no mention, no table
@@ -69,18 +73,32 @@ type row struct {
 	before, after string
 }
 
-// rows returns the rows: first the units with no good plan, then the others.
+// rows returns the rows: first the units with no good plan, then the units that
+// wait for a preview approval, then the others.
 func (r *Report) rows() []row {
-	out := make([]row, 0, len(r.units))
+	const (
+		rankBad = iota
+		rankWaits
+		rankOther
+	)
 
-	for _, wantBad := range []bool{true, false} {
-		for i := range r.units {
-			u := &r.units[i]
-			if (u.status() == forge.StatusFailure) == wantBad {
-				out = append(out, u.row())
-			}
+	rank := func(u *Unit) int {
+		switch {
+		case u.status() == forge.StatusFailure:
+			return rankBad
+		case u.State == StateNeedsApproval:
+			return rankWaits
+		default:
+			return rankOther
 		}
 	}
+
+	out := make([]row, 0, len(r.units))
+	for i := range r.units {
+		out = append(out, r.units[i].row())
+	}
+
+	slices.SortStableFunc(out, func(a, b row) int { return cmp.Compare(rank(a.unit), rank(b.unit)) })
 
 	return out
 }
@@ -109,7 +127,7 @@ func (u *Unit) row() row {
 
 	return row{
 		unit:   u,
-		before: fmt.Sprintf("| %s | %s | %s | ", code(u.Name), state, u.counts()),
+		before: fmt.Sprintf("| %s | %s | %s | ", code(shorten(u.Name)), state, u.counts()),
 		after:  " | <a href=\"" + escape(u.URL) + "\">Open</a> |\n",
 	}
 }
@@ -135,7 +153,7 @@ func (u *Unit) shortList() string {
 	switch {
 	case len(u.Changes) > 0:
 		return fmt.Sprintf("%d not shown. Open the details.", len(u.Changes))
-	case u.State == StateChanged:
+	case u.OutputsOnly:
 		return "No resource changes"
 	default:
 		return noList
@@ -157,7 +175,7 @@ func (u *Unit) resourceList(room int) string {
 	reserve := len(listClose) + len(moreFormat) + len(strconv.Itoa(len(u.Changes)))
 
 	for i := range u.Changes {
-		line := "<br>" + kindWord(u.Changes[i].Kind) + " " + code(shortAddress(u.Changes[i].Address))
+		line := "<br>" + kindWord(u.Changes[i].Kind) + " " + code(shorten(u.Changes[i].Address))
 		if b.Len()+len(line)+reserve > room+len(short) {
 			if i == 0 {
 				return short
@@ -179,13 +197,19 @@ func (u *Unit) resourceList(room int) string {
 // sentence returns s with a capital first letter. s is a text of this package.
 func sentence(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
 
-// shortAddress cuts a long address, so that it does not take the room of others.
-func shortAddress(s string) string {
-	if len(s) <= maxShownAddress {
+// shorten cuts the middle of a long name or address, so that it does not take the
+// room of others. The end stays, because it names the resource.
+func shorten(s string) string {
+	if len(s) <= halfShownText+halfShownText {
 		return s
 	}
 
-	return cutText(s, maxShownAddress) + ellipsis
+	tail := len(s) - halfShownText
+	for tail < len(s) && !utf8.RuneStart(s[tail]) {
+		tail++
+	}
+
+	return cutText(s, halfShownText) + ellipsis + s[tail:]
 }
 
 // code returns s as code. A Git host makes no mention and no reference to an

@@ -76,8 +76,12 @@ type Unit struct {
 	Name  string
 	State State
 	// Changes are the resources that the plan changes. Only a unit in
-	// StateChanged has them. It has none when only an output changes.
+	// StateChanged has them.
 	Changes []Change
+	// OutputsOnly is true for a unit in StateChanged whose plan changes only
+	// outputs. A changed unit with no Changes and with false is an error, so that
+	// a list that the caller could not read is never shown as empty.
+	OutputsOnly bool
 	// Approvers says who can approve the preview, for example "a person with the
 	// role operator". Only a unit in StateNeedsApproval has it.
 	Approvers string
@@ -120,14 +124,16 @@ func New(commit string, units []Unit) (*Report, error) {
 	}
 
 	sorted := slices.Clone(units)
-	slices.SortFunc(sorted, func(a, b Unit) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(sorted, func(a, b Unit) int { return cmp.Compare(strings.ToLower(a.ID), strings.ToLower(b.ID)) })
 
+	// The name of a check is not case-sensitive on each Git host, so two IDs that
+	// differ only in case are one ID here.
 	for i := range sorted {
 		if err := sorted[i].check(); err != nil {
 			return nil, err
 		}
 
-		if i > 0 && sorted[i-1].ID == sorted[i].ID {
+		if i > 0 && strings.EqualFold(sorted[i-1].ID, sorted[i].ID) {
 			return nil, fmt.Errorf("%w: the unit %q is in the report two times", ErrInvalid, sorted[i].ID)
 		}
 
@@ -164,11 +170,15 @@ func (u *Unit) check() error {
 }
 
 // checkChanges returns an error that wraps ErrInvalid for changes that do not fit
-// the state. A plan can change only an output, so StateChanged needs no resource.
+// the state.
 func (u *Unit) checkChanges() error {
-	if u.State != StateChanged && (len(u.Changes) > 0 || u.ApprovalDue) {
+	if u.State != StateChanged && (len(u.Changes) > 0 || u.OutputsOnly || u.ApprovalDue) {
 		return fmt.Errorf("%w: the unit %q has changes or an approval that is due, and its state is %s",
 			ErrInvalid, u.ID, u.State)
+	}
+
+	if u.State == StateChanged && u.OutputsOnly != (len(u.Changes) == 0) {
+		return fmt.Errorf("%w: the unit %q must have changed resources or only changed outputs", ErrInvalid, u.ID)
 	}
 
 	for i := range u.Changes {
@@ -183,8 +193,10 @@ func (u *Unit) checkChanges() error {
 // checkApprovers returns an error that wraps ErrInvalid for a unit that needs an
 // approval and does not say who can give it, and for the reverse.
 func (u *Unit) checkApprovers() error {
-	if (u.State == StateNeedsApproval) != (u.Approvers != "") || len(u.Approvers) > maxApproversBytes ||
-		!utf8.ValidString(u.Approvers) || ident.HasHidden(u.Approvers) {
+	if (u.State == StateNeedsApproval) != (strings.TrimSpace(u.Approvers) != "") ||
+		len(u.Approvers) > maxApproversBytes ||
+		!utf8.ValidString(u.Approvers) ||
+		ident.HasHidden(u.Approvers) {
 		return fmt.Errorf(
 			"%w: the unit %q must say who can approve, in at most %d bytes, only when it needs an approval",
 			ErrInvalid,

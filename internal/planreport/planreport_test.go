@@ -20,7 +20,7 @@ const (
 
 func unit(id string, state planreport.State) planreport.Unit {
 	u := planreport.Unit{
-		ID: id, Name: "acme/" + id, State: state, Changes: nil, Approvers: "", ApprovalDue: false,
+		ID: id, Name: "acme/" + id, State: state, Changes: nil, OutputsOnly: false, Approvers: "", ApprovalDue: false,
 		URL: "https://dustpan.example.com/changes/" + id,
 	}
 	if state == planreport.StateNeedsApproval {
@@ -336,6 +336,13 @@ func TestNewRefuses(t *testing.T) {
 		"URL with a fragment":               func(u *planreport.Unit) { u.URL = "https://example.com/#/c/1" },
 		"URL with a space":                  func(u *planreport.Unit) { u.URL = "https://example.com/a b" },
 		"URL with a hidden character":       func(u *planreport.Unit) { u.URL = "http://example.com/\u202ea" },
+		"unchanged and a list":              func(u *planreport.Unit) { u.State = planreport.StateUnchanged },
+		"running and a list":                func(u *planreport.Unit) { u.State = planreport.StateRunning },
+		"unchanged and an approval":         func(u *planreport.Unit) { u.State, u.Changes, u.ApprovalDue = planreport.StateUnchanged, nil, true },
+		"unchanged and outputs":             func(u *planreport.Unit) { u.State, u.Changes, u.OutputsOnly = planreport.StateUnchanged, nil, true },
+		"changed and no list":               func(u *planreport.Unit) { u.Changes = nil },
+		"a list and only outputs":           func(u *planreport.Unit) { u.OutputsOnly = true },
+		"approvers of only spaces":          func(u *planreport.Unit) { needApproval(u, "  ") },
 		"no URL":                            func(u *planreport.Unit) { u.URL = "" },
 		"script URL":                        func(u *planreport.Unit) { u.URL = "javascript:alert(1)" },
 		"relative URL":                      func(u *planreport.Unit) { u.URL = "/changes/1" },
@@ -352,9 +359,10 @@ func TestNewRefuses(t *testing.T) {
 
 	one := unit("u1", planreport.StateUnchanged)
 	for name, err := range map[string]error{
-		"two of one ID":  newErr(commit, one, one),
-		"a branch name":  newErr("main", one),
-		"too many units": newErr(commit, manyUnits(planreport.MaxUnits+1)...),
+		"IDs that differ in case": newErr(commit, unit("abc", planreport.StateUnchanged), unit("ABC", planreport.StateUnchanged)),
+		"two of one ID":           newErr(commit, one, one),
+		"a branch name":           newErr("main", one),
+		"too many units":          newErr(commit, manyUnits(planreport.MaxUnits+1)...),
 	} {
 		if !errors.Is(err, planreport.ErrInvalid) {
 			t.Errorf("%s: New = %v, want ErrInvalid", name, err)
@@ -408,6 +416,13 @@ func TestApprovers(t *testing.T) {
 		t.Errorf("the approvers are %d times in code, want 2:\n%s", n, got)
 	}
 
+	three := unit("u3", planreport.StateNeedsApproval)
+	three.Approvers = one.Approvers
+
+	if s := report(t, one, two, three).Summary(); !strings.HasSuffix(s.Description, "and others.") {
+		t.Errorf("Description of the approvers A, B, A = %q", s.Description)
+	}
+
 	one.Approvers, two.Approvers = strings.Repeat("a", 80), strings.Repeat("b", 80)
 	if err := forge.ValidateStatus(report(t, one, two).Summary()); err != nil {
 		t.Errorf("ValidateStatus: %v", err)
@@ -429,7 +444,11 @@ func TestResourcesAreNeverHidden(t *testing.T) {
 		t.Errorf("a long address hides the next one:\n%s", got)
 	}
 
-	if got := report(t, long).Comment(); strings.Count(got, "&#124;") != 200 {
+	if got := report(
+		t,
+		long,
+	).Comment(); strings.Count(got, "&#124;") != 200 ||
+		!strings.Contains(got, "&#124;&#46;&#46;&#46;&#124;") {
 		t.Error("the long address is not cut")
 	}
 
@@ -439,11 +458,75 @@ func TestResourcesAreNeverHidden(t *testing.T) {
 	}
 
 	outputs := unit("u1", planreport.StateChanged)
-	outputs.Changes = nil
+	outputs.Changes, outputs.OutputsOnly = nil, true
 
 	got := report(t, outputs).Comment()
 	if !strings.Contains(got, "| Changes | 0 | 0 | 0 | 0 | No resource changes |") {
 		t.Errorf("the row of a plan that changes only an output is wrong:\n%s", got)
+	}
+}
+
+// TestLongTextsKeepTheirEnd shows the end of a long address and of a long name, and
+// a long name does not take the rows of others.
+func TestLongTextsKeepTheirEnd(t *testing.T) {
+	t.Parallel()
+
+	const rows = 40
+
+	units := make([]planreport.Unit, 0, rows)
+
+	for i := range rows {
+		u := unit(fmt.Sprintf("u%02d", i), planreport.StateFailed)
+		if i < 7 {
+			u.Name = strings.Repeat("@", 508) + "-end"
+		}
+
+		units = append(units, u)
+	}
+
+	if got := report(
+		t,
+		units...,
+	).Comment(); strings.Count(got, "-end</code>") != 7 ||
+		!strings.Contains(got, "acme/u39") {
+		t.Error("a long name hides its end or another row")
+	}
+
+	u := unit("u1", planreport.StateChanged)
+	u.Changes[0].Address = strings.Repeat("\u00e9", 300) + "x-db"
+
+	if got := report(t, u).Comment(); !strings.Contains(got, "x-db</code>") || !utf8.ValidString(got) ||
+		strings.Contains(got, "&#92;") {
+		t.Errorf("the end of the address is not in the comment:\n%s", got)
+	}
+}
+
+// TestWaitingUnitIsShown puts one unit that waits for an approval after more units
+// than the table can show.
+func TestWaitingUnitIsShown(t *testing.T) {
+	t.Parallel()
+
+	units := manyUnits(planreport.MaxUnits - 1)
+	if got := report(
+		t,
+		append(units, unit("z1", planreport.StateNeedsApproval))...,
+	).Comment(); !strings.Contains(
+		got,
+		"acme/z1",
+	) {
+		t.Error("the unit that waits is not in the table")
+	}
+}
+
+// TestNewKeepsTheOrderOfTheCaller proves that New sorts a copy.
+func TestNewKeepsTheOrderOfTheCaller(t *testing.T) {
+	t.Parallel()
+
+	units := []planreport.Unit{unit("u2", planreport.StateRunning), unit("u1", planreport.StateRunning)}
+	report(t, units...)
+
+	if units[0].ID != "u2" {
+		t.Error("New sorted the slice of the caller")
 	}
 }
 
