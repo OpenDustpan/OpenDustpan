@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,6 +67,12 @@ func TestCheckLauncherCapabilities(t *testing.T) {
 			sets(both, bitSetgid, 0, true),
 			true,
 			"capability CAP_SETUID is missing from the effective set.",
+		},
+		{
+			"step user, setgid missing from both sets",
+			sets(bitSetuid, bitSetuid, 0, true),
+			true,
+			"capability CAP_SETGID is missing from the effective set.",
 		},
 		{
 			"step user, setgid missing from permitted",
@@ -151,6 +158,47 @@ func TestReadCapabilitySets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReadCapabilitySetsNamesTheMissingLine checks the text of the error for
+// each line that is not there: it names the line and an old gVisor. The last
+// row has the lines that an old gVisor writes, as its source shows them.
+//
+// Removal test: remove the name of the line or of gVisor from the error, and
+// each row fails.
+func TestReadCapabilitySetsNamesTheMissingLine(t *testing.T) {
+	t.Parallel()
+
+	const zero = "0000000000000000"
+
+	lines := []string{"CapPrm:\t" + zero, "CapEff:\t" + zero, "CapAmb:\t" + zero, "NoNewPrivs:\t1"}
+	texts := map[string]string{}
+
+	for i, line := range lines {
+		key, _, _ := strings.Cut(line, ":")
+		texts[key] = strings.Join(slices.Concat(lines[:i], lines[i+1:]), "\n")
+	}
+
+	check := func(name, status, missing string) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			want := "the capability sets cannot be read: the line " + missing +
+				" is missing. In a gVisor sandbox, the gVisor version may be too old"
+
+			_, err := runner.ReadCapabilitySets(status)
+			if !errors.Is(err, runner.ErrCapabilityStatus) || err.Error() != want {
+				t.Fatalf("read = %v, want %q", err, want)
+			}
+		})
+	}
+
+	for key, status := range texts {
+		check("no "+key, status, key)
+	}
+
+	check("an old gVisor", "Name:\tx\nCapInh:\t"+zero+"\nCapPrm:\t"+zero+"\nCapEff:\t"+zero+
+		"\nCapBnd:\t"+zero+"\nSeccomp:\t0\n", "CapAmb")
 }
 
 // TestCapabilityString checks the names of the capabilities.

@@ -52,6 +52,12 @@ type Namespaces interface {
 	Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 }
 
+// GrantHolders tells whether a principal holds a grant that applies to a
+// namespace. The Authorizer of package access implements it.
+type GrantHolders interface {
+	HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error)
+}
+
 // Bounds of the text that an entry takes from a request. Each value is cut
 // after it is cleaned.
 const (
@@ -85,6 +91,10 @@ const unknownScope = "@unknown"
 // the connection cannot make an entry get lost.
 const writeTimeout = 5 * time.Second
 
+// grantTimeout bounds the read of the grants of a refused caller. It is a part
+// of writeTimeout.
+const grantTimeout = 2 * time.Second
+
 // suppressedSubject is the subject of the entries that count denials which
 // no entry of their own carries.
 const suppressedSubject = "denial-limiter"
@@ -104,6 +114,9 @@ type Recorder struct {
 	surface    string
 	pause      *backoff
 	now        func() time.Time
+	// scoped is true for a Recorder that WithGrantScope made.
+	scoped  bool
+	holders GrantHolders
 }
 
 // Denial is what a refusal was about: the action, the object and the reason.
@@ -181,6 +194,20 @@ func (r *Recorder) WithSurface(name string) *Recorder {
 	return r
 }
 
+// WithGrantScope returns a copy of r that writes a refusal about a namespace in
+// the log of that namespace only when the caller holds a grant that applies to
+// it. Every other refusal goes to the installation scope, so a caller with no
+// grant cannot add entries to the log of a namespace. The count of a window
+// follows the entry of its key. The copy shares the limiter and the back-off of
+// r. With a nil h no caller is known to hold a grant, so each refusal goes to
+// the installation scope.
+func (r *Recorder) WithGrantScope(h GrantHolders) *Recorder {
+	c := *r
+	c.scoped, c.holders = true, h
+
+	return &c
+}
+
 // New returns a Recorder. OnFailure runs when an append fails. Nil means no
 // counter. It returns ErrNoStore when store is nil.
 func New(
@@ -206,6 +233,8 @@ func New(
 		surface:    "",
 		pause:      new(backoff),
 		now:        time.Now,
+		scoped:     false,
+		holders:    nil,
 		limiter: denylimit.New(
 			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
 		),
@@ -291,7 +320,6 @@ func (r *Recorder) RecordVersion(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, keyInfo VersionKey,
 ) bool {
 	hint := keyInfo.Hint
-	obj := d.Object
 
 	// A guest has no subject. The adapters authenticate a caller before they
 	// check its routes, so a guest reaches here only through a bug, and it
@@ -305,14 +333,7 @@ func (r *Recorder) RecordVersion(
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 
-	// An object with no namespace (the installation, a person) lands in the
-	// installation scope.
-	scope := obj.Namespace()
-	if obj.IsServer() || scope == "" {
-		scope = audit.ServerScope
-	}
-
-	target := r.resolve(ctx, scope)
+	scope, target := r.scopeOf(ctx, p, d.Object, hint)
 	key := r.limiterKey(req, p, d, hint, target)
 
 	var decision denylimit.Decision
@@ -430,6 +451,55 @@ func (r *Recorder) Flush(ctx context.Context) {
 	r.writeAll(ctx, r.limiter.Drain())
 }
 
+// scopeOf returns the log of a refusal on obj, and its target. An object with
+// no namespace (the installation, a person) lands in the installation log. With
+// WithGrantScope, so does a refusal in a namespace where p holds no grant.
+func (r *Recorder) scopeOf(
+	ctx context.Context, p identity.Principal, obj identity.Object, hint KeyHint,
+) (namespace.Name, target) {
+	scope := obj.Namespace()
+	if obj.IsServer() || scope == "" {
+		scope = audit.ServerScope
+	}
+
+	found := r.resolve(ctx, scope)
+
+	if r.scoped && !found.unknown && scope != audit.ServerScope && !r.holdsGrant(ctx, p, hint, scope) {
+		installation := r.resolve(ctx, audit.ServerScope)
+		installation.about = scope
+
+		return audit.ServerScope, installation
+	}
+
+	return scope, found
+}
+
+// holdsGrant reports whether p holds a grant that applies to ns. It fails
+// closed: a caller that no credential verified, a Recorder with no holders and a
+// failed read give false. The log has the cause of a failed read.
+func (r *Recorder) holdsGrant(
+	ctx context.Context, p identity.Principal, hint KeyHint, ns namespace.Name,
+) bool {
+	if hint.ByClient || r.holders == nil {
+		return false
+	}
+
+	// The read gets a part of the time only, so a slow grant store leaves time
+	// for the append of the entry.
+	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
+	defer cancel()
+
+	held, err := r.holders.HoldsGrantIn(ctx, p, ns)
+	if err != nil {
+		faultlog.LogFault(ctx, r.logger, "read of the grants failed for a refused request",
+			faultlog.Cause(err), "refusal.grants")
+
+		return false
+	}
+
+	return held
+}
+
 // limiterKey returns the key of the limiter for one refusal.
 func (r *Recorder) limiterKey(
 	req *http.Request, p identity.Principal, d Denial, hint KeyHint, t target,
@@ -442,6 +512,13 @@ func (r *Recorder) limiterKey(
 	kind := r.keyKind(d.Object)
 	if hint.Code != "" {
 		kind += ":" + Clean(hint.Code, MaxCodeBytes)
+	}
+
+	// A refusal in the log of the installation keeps its namespace in the key.
+	// So the refusals of one caller in two namespaces give two entries, and the
+	// entry with a count names the namespace.
+	if t.about != "" {
+		kind += " in " + t.about.String()
 	}
 
 	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
@@ -485,13 +562,16 @@ type target struct {
 	ns *namespace.Namespace
 	// unknown is true when the namespace does not exist.
 	unknown bool
+	// about is the namespace of a refusal that goes to the log of the
+	// installation because the caller holds no grant there. It exists.
+	about namespace.Name
 }
 
 // resolve reads the namespace of scope once. The key of a namespace that does
 // not exist is one fixed value, so the names that a caller makes up do not make
 // keys.
 func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
-	t := target{key: scope.String(), ns: nil, unknown: false}
+	t := target{key: scope.String(), ns: nil, unknown: false, about: ""}
 
 	if scope == audit.ServerScope || r.namespaces == nil {
 		return t
@@ -849,6 +929,8 @@ func kindOf(action identity.Action) audit.Kind {
 	switch {
 	case action == identity.ActionUnitReadSecrets:
 		return audit.KindReveal
+	case action == identity.ActionProfileOpen:
+		return audit.KindAccess
 	case action == identity.ActionUnitWriteForced, action == identity.ActionUnitWriteUnlocked:
 		return audit.KindOverride
 	case strings.HasSuffix(string(action), ":read"):

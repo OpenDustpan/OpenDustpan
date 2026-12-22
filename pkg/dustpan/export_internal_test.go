@@ -161,7 +161,7 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, nil, func() {})
+	_, err := newRegistryService(cfg, nil, nil, func() {})
 
 	return err
 }
@@ -175,7 +175,7 @@ func NewRegistryProtocolWithoutRingForTest(publicURL string, opts ...Option) err
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, publicURL, nil, func() {})
+	_, err := newRegistryProtocol(cfg, nil, publicURL, nil, func() {})
 
 	return err
 }
