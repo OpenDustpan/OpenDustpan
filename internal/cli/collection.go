@@ -198,8 +198,18 @@ func readAdminTokenFile(path string) ([]string, error) {
 
 // loadAdminTokens reads the admin tokens from the process environment, as
 // namespace create does: the variable holds comma-separated tokens; the file
-// holds tokens separated by commas or new lines.
-func loadAdminTokens() ([]string, error) {
+// holds tokens separated by commas or new lines. It hides the tokens from what
+// the command of ctx prints.
+func loadAdminTokens(ctx context.Context) ([]string, error) {
+	tokens, err := readAdminTokens()
+	servertext.Hide(ctx, tokens...)
+
+	return tokens, err
+}
+
+// readAdminTokens is loadAdminTokens with no effect on the output. Only
+// loadAdminTokens calls it.
+func readAdminTokens() ([]string, error) {
 	if raw := os.Getenv("DUSTPAN_ADMIN_TOKEN"); strings.TrimSpace(raw) != "" {
 		return strings.Split(raw, ","), nil
 	}
@@ -220,9 +230,7 @@ func loadAdminTokens() ([]string, error) {
 // DUSTPAN_ADMIN_TOKEN, or from the file in DUSTPAN_ADMIN_TOKEN_FILE when the
 // variable is empty: the first token, as namespace create does.
 func inventoryToken(ctx context.Context, command string) (string, error) {
-	tokens, err := loadAdminTokens()
-	servertext.Hide(ctx, tokens...)
-
+	tokens, err := loadAdminTokens(ctx)
 	if err != nil && !errors.Is(err, ErrInventoryNoToken) {
 		return "", err
 	}

@@ -79,6 +79,6 @@ func backupToken(ctx context.Context) (string, error) {
 }
 
 // loadAdminTokensFrom reads the admin tokens through the client package.
-func loadAdminTokensFrom(lookup func(key string) (string, bool)) ([]string, error) {
-	return client.LoadAdminTokensFrom(lookup)
+func loadAdminTokensFrom(ctx context.Context, lookup func(key string) (string, bool)) ([]string, error) {
+	return client.LoadAdminTokensFrom(ctx, lookup)
 }

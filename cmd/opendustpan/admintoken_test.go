@@ -105,7 +105,7 @@ func TestLoadAdminTokensFrom(t *testing.T) {
 				return value, ok
 			}
 
-			got, err := loadAdminTokensFrom(lookup)
+			got, err := loadAdminTokensFrom(t.Context(), lookup)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("load admin tokens: err = %v, want %v", err, tc.wantErr)
 			}
@@ -120,7 +120,7 @@ func TestLoadAdminTokensFrom(t *testing.T) {
 func TestLoadAdminTokensClearsVariable(t *testing.T) {
 	t.Setenv(adminTokenEnvVar, tokenA)
 
-	got, err := loadAdminTokens(os.LookupEnv)
+	got, err := loadAdminTokens(t.Context(), os.LookupEnv)
 	if err != nil {
 		t.Fatalf("load admin tokens: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestLoadAdminTokensKeepsFileVariable(t *testing.T) {
 
 	t.Setenv(adminTokenFileEnvVar, path)
 
-	got, err := loadAdminTokens(os.LookupEnv)
+	got, err := loadAdminTokens(t.Context(), os.LookupEnv)
 	if err != nil {
 		t.Fatalf("load admin tokens: %v", err)
 	}

@@ -48,8 +48,8 @@ func WithWriters(ctx context.Context, writers ...*Writer) context.Context {
 	return context.WithValue(ctx, writersKey{}, writers)
 }
 
-// Hide adds access tokens to the filter of each writer in ctx. A command calls
-// it when it loads its tokens. With no writer in ctx, it does nothing.
+// Hide adds access tokens to the filter of each writer in ctx. Each
+// function that loads the admin tokens calls it. With no writer in ctx, it does nothing.
 func Hide(ctx context.Context, tokens ...string) {
 	writers, ok := ctx.Value(writersKey{}).([]*Writer)
 	if !ok {

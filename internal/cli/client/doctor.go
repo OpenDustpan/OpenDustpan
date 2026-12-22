@@ -90,7 +90,7 @@ func Doctor(ctx context.Context, args []string, stdout, stderr io.Writer, binary
 		return err
 	}
 
-	results := localChecks(settings)
+	results := localChecks(ctx, settings)
 
 	if server := settings.value("server"); server != "" {
 		results = append(results, remoteChecks(ctx, settings, server, binaryVersion, stderr)...)

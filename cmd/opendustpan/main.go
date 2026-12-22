@@ -228,9 +228,9 @@ func main() {
 
 // execute runs the command of args with command, prints its error and returns the
 // exit code. It removes the admin tokens from what a client command prints, and
-// from each error. It knows the tokens of the variable from the start. A command
-// that reads the token file adds the tokens with servertext.Hide: a file can be
-// a pipe that gives its text one time, so only the command reads it.
+// from each error. It knows the tokens of the variable from the start. The
+// function that loads the tokens for a command adds those of the token file: the
+// file can be a pipe that gives its text one time, so execute does not read it.
 //
 // Defense in depth: the transport of the client commands removes the
 // credentials of a request from its answer. This layer does not rely on it.
@@ -821,7 +821,7 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 
 	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{URL: f.database, AllowInsecure: f.allowInsecureDatabase})
 
-	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
+	authn, authErr := adminAuthenticator(ctx, cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
 		return authErr
 	}

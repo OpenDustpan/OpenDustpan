@@ -262,9 +262,7 @@ func BackupToken(ctx context.Context) (string, error) {
 // backupTokenFor is BackupToken with the one command that helps given by the
 // caller, so that the error of each command names that command.
 func backupTokenFor(ctx context.Context, rerun string) (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
-	servertext.Hide(ctx, tokens...)
-
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}

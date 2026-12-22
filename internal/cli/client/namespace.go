@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
-	"opendustpan.org/opendustpan/internal/servertext"
 )
 
 // Sentinel errors of the namespace create subcommand. Each error text names
@@ -161,9 +160,7 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
 func namespaceToken(ctx context.Context) (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
-	servertext.Hide(ctx, tokens...)
-
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}
