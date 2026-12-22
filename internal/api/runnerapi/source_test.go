@@ -348,9 +348,7 @@ func TestSourceRefusals(t *testing.T) {
 			l.expect(t, "a lost claim", via(l.get(protocol.PathSessionSource), url), http.StatusConflict,
 				protocol.ErrorClaimLost)
 
-			if got := log.withReason("runner.session.refused", "session-expired"); len(got) != 1 {
-				t.Errorf("the lost claim wrote %d entries, want 1", len(got))
-			}
+			requireSessionRefusal(t, log, "session-expired")
 
 			if got := f.calls(); len(got) != 0 {
 				t.Errorf("a refused call asked for %q", got)
