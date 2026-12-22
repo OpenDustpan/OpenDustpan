@@ -24,9 +24,13 @@ const (
 	GiveBackGatesUnread = "gates-unread"
 )
 
-// giveBackAuditTimeout bounds the append of the entry of one give-back. The
-// claim is already given back when the append starts.
-const giveBackAuditTimeout = 5 * time.Second
+const (
+	// giveBackTimeout bounds all the give-backs of one poll together.
+	giveBackTimeout = 5 * time.Second
+	// giveBackAuditTimeout bounds all the entries of one poll together. The
+	// claims are already given back when the first append starts.
+	giveBackAuditTimeout = 5 * time.Second
+)
 
 // giveBackAudit writes the denied audit entry of the claim give-backs on read
 // errors. It goes through a denial limiter (the counter): the first give-back of a
@@ -114,18 +118,14 @@ func FlushGiveBacks(
 
 // record writes, or counts, the denied entry of one give-back of the claim of
 // job on the read error with code. A failed append is logged and the count goes
-// back to the counter, so a failed write never hides a give-back.
+// back to the counter, so a failed write never hides a give-back. ctx has the
+// deadline of all the entries of the poll.
 //
 // Defense in depth: the callers pass a code from the constants above, and the
 // counter bounds its keys. This function does not rely on either: the entry
 // carries the code only as text, and a full table of the counter counts the
 // give-back in its overflow entry.
 func (g *giveBackAudit) record(ctx context.Context, at time.Time, job ID, code string) {
-	// The append has a short timeout of its own: a stuck audit store delays the
-	// answer to the poll by at most giveBackAuditTimeout.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackAuditTimeout)
-	defer cancel()
-
 	g.count(code, string(job), g.emitter(ctx, at))
 }
 

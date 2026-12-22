@@ -265,20 +265,16 @@ func (c *DurableClaimer) Claim(ctx context.Context, req ClaimRequest) (Assignmen
 	// Take one snapshot before the first claim changes the queue. A poll
 	// can return the first assignment without examining the other candidates.
 	if c.pollSkipped == nil {
-		return c.claimNext(ctx, dreq)
+		return c.claimNext(ctx, dreq, 0)
 	}
 
 	n, err := c.operations.CountClaimable(ctx, dreq, pollCountLimit)
 	if err != nil {
 		c.log.WarnContext(ctx, "cannot count job poll candidates", slog.Any("error", err))
-		return c.claimNext(ctx, dreq)
+		return c.claimNext(ctx, dreq, 0)
 	}
 
-	a, err := c.claimNext(ctx, dreq)
-	if n > maxSkippedClaims && (err == nil || errors.Is(err, durable.ErrNoWork)) {
-		c.pollSkipped(n - maxSkippedClaims)
-	}
-	return a, err
+	return c.claimNext(ctx, dreq, n)
 }
 
 // Renew implements Claimer.
@@ -586,14 +582,19 @@ func (c *DurableClaimer) Block(
 // claimNext claims one operation that can run. It gives back the operations that
 // it could not run only at the end: the store orders the queue by age, so an
 // operation that is given back at once is the next one again, and one job that
-// no poll can read would stop every job behind it.
+// no poll can read would stop every job behind it. The limit is one poll: with
+// maxSkippedClaims such jobs at the head of the queue, no poll gets behind them.
 //
-// A poll that finds no other work returns the cause of the first operation that
+// queued is the number of operations before the poll, or 0 to count no poll. A
+// poll that finds no other work returns the cause of the first operation that
 // it could not run, so a store that fails is not reported as an empty queue.
-func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimRequest) (Assignment, error) {
+func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimRequest, queued int64) (Assignment, error) {
 	var held []*heldError
 
 	a, err := c.claimRunnable(ctx, dreq, &held)
+	if queued > maxSkippedClaims && (err == nil || errors.Is(err, durable.ErrNoWork)) {
+		c.pollSkipped(queued - maxSkippedClaims)
+	}
 
 	given := c.giveBackAll(ctx, held)
 	if given != nil && errors.Is(err, durable.ErrNoWork) {
@@ -1133,10 +1134,13 @@ func hold(claim durable.Claim, id ID, code string, cause error) error {
 }
 
 // giveBackAll gives back the claims of held, and returns the cause of the first
-// one, or nil when held is empty. The give-backs share the context of
-// endContext, so a canceled request does not leave the leases on the
-// operations, and a database that hangs does not hold the poll for longer than
-// endTimeout. The leases that it could not give back expire.
+// one, or nil when held is empty. A canceled request does not stop it, so it
+// leaves no lease on the operations. The leases that it could not give back
+// expire.
+//
+// The poll can hold the new claim of the runner at this time. So all the
+// give-backs share giveBackTimeout, and all the entries giveBackAuditTimeout: a
+// store that hangs must not use up the lease before the runner gets the answer.
 //
 // It does not give back an operation with a requested cancel: a release
 // would end the operation canceled and leave the job canceling with no
@@ -1148,38 +1152,53 @@ func (c *DurableClaimer) giveBackAll(ctx context.Context, held []*heldError) err
 		return nil
 	}
 
-	endCtx, cancel := endContext(ctx)
-	defer cancel()
-
 	first := held[0].cause
 
+	giveCtx, cancelGive := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
+	defer cancelGive()
+
 	for i, h := range held {
-		c.log.WarnContext(ctx, "the claim gave back an operation that cannot run now",
-			slog.String("operation", string(h.claim.Operation)), slog.String("job", logText(string(h.job))),
-			slog.String("error", logText(h.cause.Error())))
-
-		err := c.operations.GiveBack(endCtx, h.claim)
-		if err == nil || errors.Is(err, durable.ErrClaimLost) || errors.Is(err, durable.ErrCanceled) {
-			continue
-		}
-
-		c.log.WarnContext(ctx, "the claim could not give back an operation: its lease must expire",
-			slog.String("operation", string(h.claim.Operation)), slog.String("error", logText(err.Error())))
-
-		if i == 0 {
-			first = errors.Join(first, claimError(err))
+		err := c.giveBack(giveCtx, h)
+		if i == 0 && err != nil {
+			first = errors.Join(first, err)
 		}
 	}
 
+	auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), giveBackAuditTimeout)
+	defer cancelAudit()
+
 	// The entries come after all give-backs, so a slow audit store never holds
-	// the lease of a phase.
+	// the lease of an operation that is given back.
 	for _, h := range held {
 		if h.code != "" {
-			c.auditGiveBack(ctx, h.job, h.code)
+			c.auditGiveBack(auditCtx, h.job, h.code)
 		}
 	}
 
 	return first
+}
+
+// giveBack gives back the claim of h and logs the result. It returns no error
+// for a claim that is lost or has a requested cancel.
+func (c *DurableClaimer) giveBack(ctx context.Context, h *heldError) error {
+	log := c.log.With(slog.String("operation", string(h.claim.Operation)), slog.String("job", logText(string(h.job))),
+		slog.String("cause", logText(h.cause.Error())))
+
+	err := c.operations.GiveBack(ctx, h.claim)
+	if err == nil {
+		log.WarnContext(ctx, "the claim gave back an operation that cannot run now")
+
+		return nil
+	}
+
+	log.WarnContext(ctx, "the claim could not give back an operation: its lease must expire",
+		slog.String("error", logText(err.Error())))
+
+	if errors.Is(err, durable.ErrClaimLost) || errors.Is(err, durable.ErrCanceled) {
+		return nil
+	}
+
+	return claimError(err)
 }
 
 // fence returns the current fence of the namespace of the unit of j. It
