@@ -4,7 +4,7 @@ Status: proposed · 2026-12-22. The project owner did not decide yet
 
 Changes:
 
-- Changes ADR 100 decision 20: a job token does not get each action that its starter holds on the unit. It gets the actions of a fixed list for the phase of the job, and only when the starter holds them.
+- Changes ADR 100 decision 20: a job token does not get each action that its starter holds on the unit. It gets the actions of a fixed list for the phase of the job, on a fixed list of routes. The starter must hold these actions too.
 
 ## Context
 
@@ -33,18 +33,26 @@ its creator, had no expiry, and stayed after the job ended.
    | `unit:decrypt` | yes | yes | A plan reads the secrets of its own unit. |
    | `unit:write` | lock only | yes | A plan takes and releases its own lock or update lease. An apply writes state. |
    | `unit:claim-register` | yes | yes | A job registers the apply claim of a plan before the apply phase opens. |
-   | `job:read`, `job:read-logs`, `job:read-plans` | yes | yes | A step reads the jobs of its unit. |
+   | `job:read` | own job only | own job only | A step reads the state of its job. The answer names no person. |
    | `unit:encrypt` | no | yes | The Pulumi CLI encrypts the secrets that it writes. |
 
 3. **Each other action is refused.** This includes access, principals, tokens,
    trust rules, approvals, gates, unit settings, sharing rules, tags, manual
    locks, delete, rename, move, forced writes, profiles, and the start or cancel
-   of a job. A new action is refused until a change adds it to a list. A test
+   of a job. It also includes the logs and the plans of jobs. A new action is refused until a change adds it to a list. A test
    reads the catalog of actions and fails for an action with no decision.
-4. **More than one layer.** The services that write state, tags and locks refuse
-   the same writes of a job token without help from the lists.
-5. **A refusal.** The server answers 403 with a text that names the job token as
-   the reason, and writes a denied audit entry with the job ID.
+4. **A list of routes.** One action can open many routes, for example `unit:read`.
+   So a job token reaches only the routes that its tool uses, the claim routes, the
+   shared outputs of ADR 213 and the document of its own job. A new route is closed
+   until a change adds it to the list.
+5. **Only its own work.** A job acts only on what it started itself: its claim, its
+   lock, its update lease and its upload. It never restores an older state version.
+   It never starts or cancels an update of another job or of a person.
+6. **More than one layer.** The services that write state, tags, locks and access
+   refuse the same writes of a job token without help from the lists.
+7. **A refusal.** The server answers 403 with a text that names the job token as
+   the reason, and writes a denied audit entry with the job ID. A request for an
+   object that the token must not know about gets 404.
 
 ## Consequences
 
