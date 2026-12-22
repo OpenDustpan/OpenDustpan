@@ -24,6 +24,10 @@ const (
 	// maxRecordLine is the longest line of a proxy log that a read takes. The
 	// longest path is 2048 bytes, and JSON can write a byte as 6.
 	maxRecordLine = 16 * 1024
+	// maxLinesPastPage is the largest number of lines that a read takes after a full
+	// page to find the ends of its requests. A step can start a request that never
+	// ends, and each read would then take the whole log.
+	maxLinesPastPage = 50_000
 )
 
 // recordEnd says whether the server has the end of a request.
@@ -32,10 +36,21 @@ type recordEnd string
 const (
 	endRecorded    recordEnd = "recorded"
 	endNotRecorded recordEnd = "not-recorded"
+	// endNotRead is the end of a request that the read did not find in
+	// maxLinesPastPage lines after the page. The server can have the end.
+	endNotRead recordEnd = "not-read"
 )
 
 // errRecordsGone reports records whose retention period ended.
 var errRecordsGone = errors.New("the records of the phase are gone: their retention period ended")
+
+// errRecordsStopped reports a read that reached its time limit, or that the stop of the
+// server ended.
+var errRecordsStopped = errors.New("the server stopped the read of the records before the page was complete. Send the request again")
+
+// errRecordsMissing reports a proxy log whose stored content is missing. It does not
+// wrap job.ErrNotFound: the job exists, so the answer must not say that it does not.
+var errRecordsMissing = errors.New("the content of a proxy log is missing")
 
 // proxyRecordsResponse is one page of the requests of a phase.
 type proxyRecordsResponse struct {
@@ -67,7 +82,7 @@ type proxyRecordResponse struct {
 	Allowed bool      `json:"allowed"`
 	Reason  string    `json:"reason"`
 	// End is endNotRecorded for an allowed request whose end the server does not
-	// have. Status and Bytes are then absent, because 0 would be a false value.
+	// have, and endNotRead for one whose end the read did not reach. Status and Bytes are then absent, because 0 would be a false value.
 	End    recordEnd `json:"end"`
 	Status *int      `json:"status,omitempty"`
 	Bytes  *int64    `json:"bytes,omitempty"`
@@ -115,14 +130,17 @@ func (h *Handler) getProxyRecords(w http.ResponseWriter, r *http.Request, p iden
 
 	defer release()
 
+	ctx, cancel := context.WithTimeout(ctx, h.logs.MaxLife)
+	defer cancel()
+
 	out, err := h.readProxyRecords(ctx, t, phase, q)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(r.Context(), w, err)
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, out)
+	h.writeJSON(r.Context(), w, http.StatusOK, out)
 }
 
 // parseRecordsQuery reads the query of a read of proxy records.
@@ -157,7 +175,7 @@ func parseRecordsQuery(r *http.Request) (recordsQuery, error) {
 func (h *Handler) readProxyRecords(
 	ctx context.Context, t *target, p *job.Phase, q recordsQuery,
 ) (*proxyRecordsResponse, error) {
-	page := &recordsPage{q: q, seq: 0, open: nil, out: &proxyRecordsResponse{
+	page := &recordsPage{q: q, seq: 0, past: 0, open: nil, out: &proxyRecordsResponse{
 		Proxied: len(p.ProxyLogs) > 0, RulesDigest: "", Allowed: 0, Refused: 0,
 		Records: []proxyRecordResponse{}, Last: q.after, More: false,
 	}}
@@ -175,6 +193,12 @@ func (h *Handler) readProxyRecords(
 		err := h.readProxyLog(ctx, t, l.Log.ID, page)
 
 		switch {
+		case err != nil && ctx.Err() != nil:
+			// The error of the store keeps its text only, so that no rule for another
+			// error can match it.
+			return nil, fmt.Errorf("%w: %s", errRecordsStopped, err.Error())
+		case errors.Is(err, job.ErrNotFound):
+			return nil, fmt.Errorf("%w: %s", errRecordsMissing, l.Log.ID)
 		case errors.Is(err, secret.ErrShredded):
 			return nil, fmt.Errorf("%w: %w", errRecordsGone, err)
 		case err != nil:
@@ -186,8 +210,18 @@ func (h *Handler) readProxyRecords(
 	return page.out, nil
 }
 
+// recordsLimit returns errRecordsStopped when the read must end: its time passed, the
+// client left, or the server stops.
+func (h *Handler) recordsLimit(ctx context.Context) error {
+	if stopping := h.logs.Stopping; ctx.Err() != nil || (stopping != nil && stopping()) {
+		return errRecordsStopped
+	}
+
+	return nil
+}
+
 // readProxyLog adds the requests of one proxy log to the page. It stops when the
-// page is full and has the end of each of its requests.
+// page is full and has the end of each of its requests, or at a limit.
 func (h *Handler) readProxyLog(ctx context.Context, t *target, version string, page *recordsPage) (err error) {
 	rc, err := h.artifacts.OpenLog(ctx, t.ns.Name, version)
 	if err != nil {
@@ -201,6 +235,10 @@ func (h *Handler) readProxyLog(ctx context.Context, t *target, version string, p
 	br := bufio.NewReaderSize(failClosed{r: rc}, maxRecordLine)
 
 	for !page.done() {
+		if stopErr := h.recordsLimit(ctx); stopErr != nil {
+			return stopErr
+		}
+
 		line, readErr := br.ReadSlice('\n')
 		if errors.Is(readErr, io.EOF) && len(line) == 0 {
 			return nil
@@ -216,6 +254,7 @@ func (h *Handler) readProxyLog(ctx context.Context, t *target, version string, p
 		}
 
 		page.add(&recs[0])
+		page.giveUp()
 	}
 
 	return nil
@@ -226,6 +265,8 @@ type recordsPage struct {
 	q recordsQuery
 	// seq is the number of the last request that the read saw.
 	seq int64
+	// past counts the lines that the read took after the page was full.
+	past int
 	// open holds the index in out.Records of each request with no end yet. The
 	// key is the ID of the request in the current proxy log.
 	open map[int64]int
@@ -240,6 +281,10 @@ func (p *recordsPage) done() bool { return p.full() && len(p.open) == 0 }
 
 // add adds one part of a request.
 func (p *recordsPage) add(r *jobproxy.Record) {
+	if p.full() {
+		p.past++
+	}
+
 	if r.Part == jobproxy.PartEnd {
 		// The start of the request can be on another page.
 		if i, ok := p.open[r.ID]; ok {
@@ -280,6 +325,20 @@ func (p *recordsPage) add(r *jobproxy.Record) {
 
 	p.out.Last = p.seq
 	p.out.Records = append(p.out.Records, rec)
+}
+
+// giveUp ends the search for the ends of the open requests at maxLinesPastPage lines after
+// the page. The answer then says that the end was not read, and not that it is missing.
+func (p *recordsPage) giveUp() {
+	if p.past < maxLinesPastPage {
+		return
+	}
+
+	for _, i := range p.open {
+		p.out.Records[i].End = endNotRead
+	}
+
+	clear(p.open)
 }
 
 // setEnd takes the status and the bytes of the part that ends the request.

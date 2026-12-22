@@ -156,7 +156,8 @@ blocked by the job proxy: GET registry.example.com/admin: no-rule-matched
 The reason `no-rule-host` says that no proxy rule has this host. The reason
 `no-rule-matched` says that a rule has the host, but no rule allows this
 method and path. The line does not name a rule, because a job log can be
-read by people who cannot read the rules.
+read by people who cannot read the rules. The
+[records of the job proxy](job-proxy-records.md) do name it.
 
 The reason `session-refused` says that a connection did not send the session
 credential of its own claim. The reason `proxy-lost` says that the proxy

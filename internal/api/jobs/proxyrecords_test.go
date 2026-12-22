@@ -1,20 +1,25 @@
 package jobs_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -262,6 +267,7 @@ func TestProxyRecordsRefusesBadQueries(t *testing.T) {
 		"?phase=plan&limit=0":                           http.StatusBadRequest,
 		"?phase=plan&limit=1001":                        http.StatusBadRequest,
 		"?phase=plan&limit=x":                           http.StatusBadRequest,
+		"?phase=plan&after=%zz":                         http.StatusBadRequest,
 		"?phase=deliver":                                http.StatusNotFound,
 		"?phase=plan&limit=1000&after=0":                http.StatusOK,
 	} {
@@ -284,6 +290,7 @@ func TestProxyRecordsBadLogs(t *testing.T) {
 		code   string
 	}{
 		"gone":             {fakeLog{data: "", bad: "", err: secret.ErrShredded}, http.StatusGone, errcode.JobLogGone},
+		"a missing chunk":  {fakeLog{data: good, bad: "", err: job.ErrNotFound}, http.StatusInternalServerError, ""},
 		"a failed check":   {fakeLog{data: good, bad: good, err: secret.ErrDecrypt}, http.StatusInternalServerError, ""},
 		"a changed line":   {fakeLog{data: good + "{\"id\":2}\n", bad: "", err: nil}, http.StatusInternalServerError, ""},
 		"no line end":      {fakeLog{data: good + good[:len(good)-1], bad: "", err: nil}, http.StatusInternalServerError, ""},
@@ -297,7 +304,7 @@ func TestProxyRecordsBadLogs(t *testing.T) {
 
 		// A page that is full must not hide the fault of the next line.
 		status, got := readRecords(t, h, "?phase=plan&limit=1")
-		if status != tt.status || (tt.code != "" && got.ErrorCode != tt.code) || len(got.Records) != 0 {
+		if status != tt.status || got.ErrorCode == errcode.JobNotFound || (tt.code != "" && got.ErrorCode != tt.code) || len(got.Records) != 0 {
 			t.Errorf("%s = %d %+v, want %d %s and no record", name, status, got, tt.status, tt.code)
 		}
 	}
@@ -346,5 +353,143 @@ func TestProxyRecordsShareTheStreamLimit(t *testing.T) {
 	if status, got := readRecords(t, h, "?phase=plan"); status != http.StatusTooManyRequests ||
 		got.ErrorCode != errcode.JobLimit {
 		t.Errorf("a read with an open stream = %d %s, want 429 %s", status, got.ErrorCode, errcode.JobLimit)
+	}
+}
+
+// slowLogs waits before each read of a log.
+type slowLogs struct {
+	*fakeLogs
+
+	wait time.Duration
+}
+
+func (s slowLogs) OpenLog(ctx context.Context, ns namespace.Name, version string) (io.ReadCloser, error) {
+	rc, err := s.fakeLogs.OpenLog(ctx, ns, version)
+
+	return slowReader{ReadCloser: rc, wait: s.wait}, err
+}
+
+// slowReader gives one byte after each wait.
+type slowReader struct {
+	io.ReadCloser
+
+	wait time.Duration
+}
+
+func (s slowReader) Read(p []byte) (int, error) {
+	time.Sleep(s.wait)
+
+	return s.ReadCloser.Read(p[:1])
+}
+
+// TestProxyRecordsReadStops checks that a read ends at the time limit of a log stream and
+// when the server stops, and that no part of a page leaves the server.
+//
+// Guards under test: the timeout of the context and the check of Stopping.
+func TestProxyRecordsReadStops(t *testing.T) {
+	t.Parallel()
+
+	for name, mutate := range map[string]func(o *jobsapi.LogOptions){
+		"the time limit": func(o *jobsapi.LogOptions) { o.MaxLife = 20 * time.Millisecond },
+		"a server stop":  func(o *jobsapi.LogOptions) { o.Stopping = func() bool { return true } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newWorkerHandler(t, newAuthorizer(logHolds()...), handlerDeps{
+				jobs: newFakeJobs(proxiedJob(t, "jlv-p1")), units: nil, starter: nil, entries: nil,
+				artifacts: slowLogs{fakeLogs: twoLogs(t), wait: time.Millisecond}, logs: logOptions(mutate), cursors: nil,
+			}, nil)
+
+			status, got := readRecords(t, h, "?phase=plan")
+			if status != http.StatusServiceUnavailable || got.ErrorCode != errcode.JobRecordsReadStopped ||
+				got.Records != nil {
+				t.Errorf("read = %d %+v, want 503 %s and no record", status, got, errcode.JobRecordsReadStopped)
+			}
+		})
+	}
+}
+
+// TestProxyRecordsStopLookingForAnEnd checks that a request with no end does not make each
+// read take the whole log, and that the answer then says so.
+//
+// Guard under test: giveUp.
+func TestProxyRecordsStopLookingForAnEnd(t *testing.T) {
+	t.Parallel()
+
+	const past = 50_000
+
+	open := proxyLines(t, recordPart(1, jobproxy.PartStart, "a.example.com"))
+	end := proxyLines(t, recordPart(1, jobproxy.PartEnd, "a.example.com"))
+	other := proxyLines(t, recordPart(2, jobproxy.PartRefused, "b.example.com"))
+
+	for _, tt := range []struct {
+		name  string
+		lines int
+		want  string
+	}{
+		// The first line after the page makes it full and does not count.
+		{"the end at the limit", past, "1 a true 200 7 recorded"},
+		{"the end after the limit", past + 1, "1 a true - - not-read"},
+	} {
+		logs := newFakeLogs(fakeLog{data: "a step log\n", bad: "", err: nil})
+		logs.put("jlv-p1", fakeLog{data: open + strings.Repeat(other, tt.lines) + end, bad: "", err: nil})
+
+		h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1")), logs)
+
+		status, got := readRecords(t, h, "?phase=plan&limit=1")
+		if status != http.StatusOK || len(got.Records) != 1 || got.Records[0].text() != tt.want || !got.More {
+			t.Errorf("%s = %d %+v, want %s", tt.name, status, got, tt.want)
+		}
+	}
+}
+
+// TestProxyRecordsFullPageOpensNoLaterLog checks that a full page does not fail on a log
+// that it does not need, and that a needed log with no content is not an unknown job.
+//
+// Guards under test: the check of full in readProxyRecords, and errRecordsMissing.
+func TestProxyRecordsFullPageOpensNoLaterLog(t *testing.T) {
+	t.Parallel()
+
+	const refused = jobproxy.PartRefused
+
+	logs := newFakeLogs(fakeLog{data: "a step log\n", bad: "", err: nil})
+	logs.put("jlv-p1", fakeLog{data: proxyLines(t,
+		recordPart(1, refused, "a.example.com"), recordPart(2, refused, "b.example.com"),
+	), bad: "", err: nil})
+
+	h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1", "jlv-missing")), logs)
+
+	if status, got := readRecords(t, h, "?phase=plan&limit=1"); status != http.StatusOK || len(got.Records) != 1 {
+		t.Errorf("a full page = %d %+v, want 200 and one record", status, got)
+	}
+
+	if status, got := readRecords(t, h, "?phase=plan"); status != http.StatusInternalServerError ||
+		got.ErrorCode == errcode.JobNotFound {
+		t.Errorf("a missing log = %d %s, want 500 and not %s", status, got.ErrorCode, errcode.JobNotFound)
+	}
+}
+
+// TestProxyRecordsDenialIsAudited checks that a refused read writes one denied entry with
+// the action that the caller does not hold.
+func TestProxyRecordsDenialIsAudited(t *testing.T) {
+	t.Parallel()
+
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newWorkerHandler(t, newAuthorizer(holdsBoth()...), handlerDeps{
+		jobs: newFakeJobs(proxiedJob(t, "jlv-p1")), units: nil, starter: nil, entries: entries,
+		artifacts: twoLogs(t), logs: fastLogs(), cursors: nil,
+	}, nil)
+
+	if status, _ := readRecords(t, h, "?phase=plan"); status != http.StatusForbidden {
+		t.Fatalf("a read with only job:read = %d, want 403", status)
+	}
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 1 || entries.entries[0].Outcome != audit.OutcomeDenied ||
+		entries.entries[0].Action != string(identity.ActionJobReadLogs) {
+		t.Errorf("entries = %+v, want one denied entry of job:read-logs", entries.entries)
 	}
 }

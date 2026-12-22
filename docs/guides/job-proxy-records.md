@@ -12,7 +12,9 @@ has `"proxied": false`. See
 
 You need `job:read` and `job:read-logs` on the stack or workspace of the job. A
 path of a request can show the names of your resources, so the records have the
-same permission as the job log.
+same permission as the job log. The records also name the proxy rule of each
+request. A person can see this name here without the permission to read the
+rules.
 
 The examples use these values:
 
@@ -52,19 +54,25 @@ The answer has one record for each request, in the order of the requests:
 }
 ```
 
-- `proxied` is `false` when no job proxy ran for the phase. That is not the same
+- `proxied` is `false` when no job proxy ran for the phase, or when the phase did
+  not start yet. That is not the same
   as a job proxy that got no request: then `proxied` is `true` and `records` is
   empty.
 - `allowed` and `refused` count the requests of the whole phase, not of the page.
+  While the phase runs, they can be behind the records for a moment.
 - `reason` tells why the proxy refused or ended a request. See
   [Read the blocked line](job-proxy-runtime.md#read-the-blocked-line).
 - `end` is `not-recorded` for an allowed request whose end the server did not
   get. The request can still run, or the phase ended first. The record then has
   no `status` and no `bytes`.
+- `end` is `not-read` for an allowed request whose end is more than 50,000 lines
+  after the page. The server stops the search there. It can have the end.
 
 A record never holds a header, a body, a query value or a credential that the
 proxy added. It holds the whole path. If a path has a secret, for example the URL
 of a webhook, the record shows the secret to each person who can read the job log.
+The redaction of a job log does not change the records. Replace such a secret with
+a new one.
 
 ## Read the next page
 
@@ -77,7 +85,12 @@ curl -H "Authorization: Bearer $TOKEN" \
 ```
 
 You can read the records while the phase runs. Read again with the same `after`
-value to get the new ones.
+value to get the new ones. That read does not show the end of a request that you
+have already. To get an end that came later, read the page of the request again.
+
+Each read starts at the first record of the phase, so a later page of a long log
+takes more time. A read that takes more than 10 minutes gets 503 with the code
+`job.records-read-stopped`.
 
 ## What the records do not have
 

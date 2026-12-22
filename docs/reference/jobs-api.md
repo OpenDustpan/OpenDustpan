@@ -309,12 +309,14 @@ for an example and the fields of the answer.
 | --- | --- |
 | `phase` | `plan`, `apply` or `deliver`. Required. |
 | `after` | The `seq` of the last record that the client has. The default is `0`. |
-| `pageSize` | The largest number of records on the page, from 1 to 1000. The default is 100. |
+| `limit` | The largest number of records on the page, from 1 to 1000. The default is 100. |
 
 A value that is not valid gets 400 with the code `request.invalid-query`. A phase
 that the job does not have gets 404 with the code `job.log-not-available`. Records
 whose retention period ended get 410 with the code `job.log-gone`. A read counts
-as an open stream while it runs, so it has the limits of the job log.
+as an open stream while it runs, so it has the two limits of open log streams. It also
+has the time limit of a log stream, 10 minutes. At this limit, or when the server
+stops, the answer is 503 with the code `job.records-read-stopped` and no record.
 
 ## Read a job log
 
@@ -366,13 +368,14 @@ of a chunk that failed its check.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `after` value, or the `phase` or the `pageSize` of the proxy records, is not valid |
+| 400 | `request.invalid-query` | The `after` value, or the `phase` or the `limit` of the proxy records, is not valid |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-logs` |
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
+| 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
 ## What the server does with a job on its own
 

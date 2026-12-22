@@ -39,7 +39,8 @@ var operationLabels = map[string]apidesc.Label{
 	).WithBodies(apidesc.NoBody, apidesc.Typed[proxyRecordsResponse](
 		"JobProxyRecords",
 		apidesc.Named[proxyRecordResponse]("JobProxyRecord"),
-		apidesc.DeclareOpenEnum[recordEnd]("JobProxyRecordEnd", string(endRecorded), string(endNotRecorded)),
+		apidesc.DeclareOpenEnum[recordEnd]("JobProxyRecordEnd", string(endRecorded), string(endNotRecorded),
+			string(endNotRead)),
 	)),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",

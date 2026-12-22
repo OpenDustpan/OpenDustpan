@@ -3585,6 +3585,7 @@
           "job.plan-changed",
           "job.plan-stale",
           "job.policy-denied",
+          "job.records-read-stopped",
           "job.self-approval",
           "job.source-filter-unavailable",
           "job.unsupported",
@@ -5423,7 +5424,8 @@
       "JobProxyRecordEnd": {
         "enum": [
           "recorded",
-          "not-recorded"
+          "not-recorded",
+          "not-read"
         ],
         "type": "string"
       },
