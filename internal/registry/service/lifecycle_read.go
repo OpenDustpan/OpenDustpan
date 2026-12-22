@@ -5,14 +5,16 @@ import (
 	"fmt"
 	"slices"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
 // checkRead checks that c may read the registry of ns. Each refusal writes
-// one entry in the installation scope through the denial limiter: a caller
-// without the read action must not write into the audit log of the namespace.
+// one entry through the denial limiter: in the log that denyInNamespace selects
+// for a refusal of the authorizer, and in the installation scope for a caller
+// with no subject.
 func (s *Service) checkRead(ctx context.Context, c *Caller, ns namespace.Name) error {
 	if err := c.check(); err != nil {
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonUnauthenticated)
@@ -26,7 +28,9 @@ func (s *Service) checkRead(ctx context.Context, c *Caller, ns namespace.Name) e
 	// does not rely on the route.
 	obj := identity.NamespaceObject(ns)
 	if err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryRead, obj); err != nil {
-		s.refuseAuthorize(ctx, c, identity.ActionRegistryRead, reasonReadDenied, err)
+		s.refuseAuthorize(ctx, c, ns, authorizeRefusal{
+			action: identity.ActionRegistryRead, denied: reasonReadDenied, err: err,
+		})
 
 		return fmt.Errorf("authorize registry read: %w", err)
 	}
@@ -58,7 +62,12 @@ func (s *Service) ShowRelease(
 	// request that is not valid writes its refusal before any store read. It
 	// does not rely on the adapter or on releaseAt.
 	if addr.Validate() != nil || registry.ValidateVersion(version) != nil {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
+		s.denyInNamespace(ctx, c, addr.Namespace, serverDenial{
+			action:  identity.ActionRegistryRead,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonInvalidRequest,
+			changes: nil,
+		})
 
 		return registry.Release{}, fmt.Errorf("%w: release address or version", registry.ErrInvalid)
 	}
