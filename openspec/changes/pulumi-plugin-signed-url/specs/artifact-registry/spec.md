@@ -134,11 +134,19 @@ When a client requests `GET /api/dustpan/v1/plugin-downloads/{token}/{file}`, th
 
 #### Scenario: Install succeeds
 - **WHEN** a developer runs `opendustpan registry plugin install acme/payments 1.0.0` with a token that holds `registry:read`
-- **THEN** the command prints the plugin, the version, the platform and the SHA-256, runs the Pulumi CLI, deletes the temporary directory, and exits with the exit code of the Pulumi CLI.
+- **THEN** the command prints the plugin, the version, the platform and the SHA-256, prints the full path of the Pulumi CLI, runs it, deletes the temporary directory, and exits with the exit code of the Pulumi CLI.
 
 #### Scenario: Checksum mismatch stops the install
 - **WHEN** the downloaded bytes do not match `X-Dustpan-Archive-SHA256`, or the header is missing
 - **THEN** the command does not run the Pulumi CLI and exits with code 1.
+
+#### Scenario: Pulumi CLI of the current directory refused
+- **WHEN** `--pulumi` has no path separator and `PATH` finds the program at a relative path or in the current directory
+- **THEN** the command sends no request, runs no program and exits with code 1.
+
+#### Scenario: Pulumi CLI gets no token
+- **WHEN** a variable of the command, or `PULUMI_ACCESS_TOKEN`, holds an access token of the command
+- **THEN** the environment of the Pulumi CLI holds no such variable.
 
 #### Scenario: Bad argument refused before a request
 - **WHEN** an argument is outside its allowlist

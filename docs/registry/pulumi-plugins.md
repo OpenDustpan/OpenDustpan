@@ -267,6 +267,66 @@ The Pulumi CLI shows only the status of a refused download, not its text:
 | 409 at the download | The version was revoked after the lookup. | Install another version. |
 | 503 | The server cannot sign or check a URL now, or it sends the largest number of downloads. | Run the command again after the `Retry-After` time. |
 
+## Install without the registry lookup
+
+An older Pulumi CLI does not ask the registry lookup. Use one of these two ways
+with it. They also work with a new one. Both use the download of step 3, which
+needs the access token, and give the checked file to
+`pulumi plugin install --file`.
+
+### With the opendustpan command
+
+```bash
+opendustpan registry plugin install --server https://dustpan.example.com acme/payments 1.0.0
+```
+
+The command reads the access token from `DUSTPAN_ADMIN_TOKEN`, or from the file
+in `DUSTPAN_ADMIN_TOKEN_FILE`. The token needs only `registry:read` in the
+namespace. The flags come before the plugin:
+
+| Flag | Default | Use |
+| --- | --- | --- |
+| `--server` | `DUSTPAN_SERVER` | The base URL of the server. |
+| `--ca-file` | none | A PEM bundle of CA certificates for the server. |
+| `--os`, `--arch` | the platform of this machine | The platform of the archive, for example `linux` and `amd64`. |
+| `--pulumi` | `pulumi` | The Pulumi CLI to run. |
+
+The command does these steps:
+
+1. It finds the Pulumi CLI. A name without `/` comes from `PATH`. The command
+   refuses a program that `PATH` finds in the current directory or at a
+   relative path, because a project that you downloaded can hold a file named
+   `pulumi`. A value with `/` is your choice: a relative path starts at the
+   current directory.
+2. It downloads the archive, at most 512 MiB, and compares its SHA-256 with the
+   header `X-Dustpan-Archive-SHA256`. When they are different, or the header is
+   missing, it runs nothing and exits with code 1.
+3. It prints the SHA-256 and the full path of the Pulumi CLI, and runs
+   `pulumi plugin install resource payments 1.0.0 --file <archive>`. It exits
+   with the exit code of the Pulumi CLI.
+
+The Pulumi CLI does not get the variables whose names start with `DUSTPAN_`. It
+does not get another variable that holds one of the access tokens of the
+command either, for example `PULUMI_ACCESS_TOKEN` with the same token. The
+install of a file needs no token.
+
+The command deletes the archive at the end. On Linux the archive has no name
+while the Pulumi CLI reads it. On macOS it is in a directory that only your
+user can open, so another program of your user can still change it.
+
+### With curl
+
+```bash
+name=pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz
+curl --fail -H "Authorization: token $TOKEN" -D headers.txt -o "$name" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/$name"
+sum=$(tr -d '\r' < headers.txt | awk 'tolower($1) == "x-dustpan-archive-sha256:" { print $2 }')
+echo "$sum  $name" | sha256sum -c && pulumi plugin install resource payments 1.0.0 --file "$name"
+```
+
+On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`. When the check
+fails, the last command does not run. Delete the file and download it again.
+
 ## What the registry refuses at download
 
 - A stored archive that fails its SHA-256 check: 403. The server sends no

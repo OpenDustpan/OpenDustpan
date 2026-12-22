@@ -38,10 +38,10 @@
 
 ## 4. OpenDustpan CLI (`internal/cli`)
 
-- [ ] 4.1 Add `opendustpan registry plugin install` in NEW file `internal/cli/registry_plugin.go`, with the rules of design decision 14. Check: TestRegistryPluginInstall_Success runs a fake server and a fake `pulumi` binary and reads the arguments that the fake received.
-- [ ] 4.2 Guard: the argument allowlists before a request. Removal test: TestRegistryPluginInstall_HostileArgs (the fake server records no request; fails when the allowlist is removed). No denial entry: the CLI refuses before it sends a request, so the server writes none. Check: the test passes and fails with the guard removed.
-- [ ] 4.3 Guard: the SHA-256 check before the Pulumi CLI runs. Removal test: TestRegistryPluginInstall_ChecksumMismatch (wrong header, missing header; the fake `pulumi` is not run). Check: the test fails when the check is removed.
-- [ ] 4.4 Guard: no token variable in the environment of the Pulumi CLI, and the size bound. Removal tests: TestRegistryPluginInstall_CleanEnvironment and TestRegistryPluginInstall_SizeBound. Check: each fails when its guard is removed.
+- [x] 4.1 Add `opendustpan registry plugin install` in NEW file `internal/cli/registry_plugin.go`, with the rules of design decision 14. Check: TestRegistryPluginInstall_Success runs a fake server and a fake `pulumi` binary and reads the arguments that the fake received. Done, with _ExitCode, _NoRedirect and TestPulumiPath.
+- [x] 4.2 Guard: the argument allowlists before a request. Removal test: TestRegistryPluginInstall_HostileArgs (the fake server records no request; fails when the allowlist is removed). No denial entry: the CLI refuses before it sends a request, so the server writes none. Check: the test passes and fails with the guard removed. Done.
+- [x] 4.3 Guard: the SHA-256 check before the Pulumi CLI runs. Removal test: TestRegistryPluginInstall_ChecksumMismatch (wrong header, missing header; the fake `pulumi` is not run). Check: the test fails when the check is removed. Done, with _NoChecksumReadsNothing.
+- [x] 4.4 Guard: no token variable in the environment of the Pulumi CLI, and the size bound. Removal tests: TestRegistryPluginInstall_CleanEnvironment and TestRegistryPluginInstall_SizeBound. Check: each fails when its guard is removed. Done, with _ArchiveCannotBeSwapped and TestNewArchiveFile_StaysInside.
 
 ## 5. Docs and glossary
 
@@ -53,7 +53,7 @@
 
 - [x] 6.1 E2e step: `pulumi login` against the test server over TLS, then `pulumi plugin install resource acme/payments 1.0.0` on each pinned Pulumi CLI version of `e2e/tool.go`. Check: the plugin is in `PULUMI_HOME/plugins`, and the request log of the test server shows the registry call with a token and the download with none. Done: TestPulumiPluginSignedURL on Pulumi CLI 3.250.0, 3.262.0 and 3.268.0; 3.200.0 does not ask the backend lookup, and the docs page says so.
 - [ ] 6.2 E2e step: the three-part form and the bare form with one readable namespace; the bare form with two readable namespaces gives the ambiguity error of the CLI. Check: the e2e test asserts the output.
-- [ ] 6.3 E2e step: fallback A (the curl commands of the docs page, run as written) and fallback B (`opendustpan registry plugin install acme/payments 1.0.0`). Check: the plugin is installed in each case.
+- [x] 6.3 E2e step: fallback A (the curl commands of the docs page, run as written) and fallback B (`opendustpan registry plugin install acme/payments 1.0.0`). Check: the plugin is installed in each case. Done: TestPulumiPluginFileInstall runs both blocks of the page as written on Pulumi CLI 3.200.0, 3.250.0 and 3.262.0.
 - [ ] 6.4 E2e step: `pulumi up` of a project whose SDK names the plugin, after `pulumi plugin install`, downloads nothing; the same project with a `packages` entry in `Pulumi.yaml` and no installed plugin records whether the language host calls the registry route. Write the result on the docs page. Check: the e2e test asserts the request log.
 - [ ] 6.5 E2e step: a revoke after the issue gives 409 at download; an expired URL gives 403; a URL whose session key version is retired gives 403 within 1 minute; a URL issued before a new version still downloads; a URL issued before a restore is refused after the restore. Check: the e2e test asserts each status.
 

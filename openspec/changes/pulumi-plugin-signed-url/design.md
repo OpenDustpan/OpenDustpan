@@ -207,7 +207,11 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
 14. **Fallback B, `opendustpan registry plugin install`.** The command takes
     `<namespace>/<name> <version>`, with `--os` and `--arch` (default: the
     platform of the process) and `--pulumi` (default: `pulumi` from `PATH`,
-    through `exec.LookPath`). It checks each argument with the allowlists of
+    through `exec.LookPath`). It refuses a program that `PATH` finds at a
+    relative path or in the current directory, also through a full path or a
+    link. A `--pulumi` value with `/` is the choice of the person, and a
+    relative one starts at the current directory. It prints the full path of
+    the program before it runs it. It checks each argument with the allowlists of
     decision 2 before it sends a request. It downloads from the existing token
     route into a file of mode 0600 in a new directory from `os.MkdirTemp`, with
     a bound of 512 MiB and the timeout of the client. It compares the SHA-256 of
@@ -215,7 +219,11 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
     missing header. It then runs
     `exec.Command(pulumi, "plugin", "install", "resource", name, version, "--file", path)`
     with an argument list, never a shell, and with an environment that holds no
-    variable of the OpenDustpan CLI that carries a token. It deletes the
+    variable of the OpenDustpan CLI, and no other variable that holds one of its
+    tokens. On Linux it deletes the name of the archive first and gives the open
+    file as `/dev/fd/3`: Pulumi CLI 3.200.0, 3.250.0 and 3.262.0 read it. On
+    macOS nothing proves this read, so `path` stays in the directory of mode
+    0700, and another process of the same user can still change it. It deletes the
     directory at the end, also on failure. It prints the plugin, the version,
     the platform and the SHA-256, and it exits with the exit code of the Pulumi
     CLI.
@@ -408,11 +416,12 @@ of the session key ring.
 ### CLI output
 
 `opendustpan registry plugin install acme/payments 1.0.0` on success prints
-one line to standard error before the Pulumi CLI runs, and the output of the
+two lines to standard error before the Pulumi CLI runs, and the output of the
 Pulumi CLI after it:
 
 ```text
 downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 <hex>
+running /usr/local/bin/pulumi
 ```
 
 On a SHA-256 mismatch it prints, exit code 1:
