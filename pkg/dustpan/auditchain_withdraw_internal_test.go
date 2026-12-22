@@ -259,7 +259,7 @@ func TestMigrationOfAnEarlierVersionNeedsANewApproval(t *testing.T) {
 		t.Fatalf("chain record: %v", err)
 	}
 
-	op := startOperation(t, chain, audit.ChainChange{At: time.Now(), By: "alice", To: audit.ChainStateOff})
+	op := startOperation(t, chain, audit.ChainChange{At: before.ChangedAt.Add(time.Hour), By: "alice", To: audit.ChainStateOff})
 
 	if got := runTakeoverChainRunner(t, chain).Load(); got != 1 {
 		t.Fatalf("the step ran %d times, want 1", got)
