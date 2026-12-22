@@ -2,8 +2,11 @@ package jobtest
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -72,4 +75,82 @@ func bumpInventoryFence(t *testing.T, h Harness, old namespace.Fence) namespace.
 	}
 
 	return next
+}
+
+func testInventoryApprovalFence(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := awaitingApproval(t, h, f)
+	apply(t, h, f, verdict(&j, "cy", job.VerdictApprove, job.EventApprovalRecorded))
+	before := jobOf(t, h, j.ID)
+	checkApprovals(t, "first approval", &before, approvalsWant{
+		state: job.StateAwaitingApproval, count: 1, status: job.GateWaiting,
+	})
+	waiting := inventory.StateSince{State: inventory.StateAwaitingApproval, Since: j.StateChangedAt}
+	checkApprovalInventory(t, s, f, waiting)
+
+	final := verdict(&before, "di", job.VerdictApprove, job.EventApproved)
+	current := bumpInventoryFence(t, h, f.fence)
+	count := auditCount(t, h, f)
+	entries := []audit.Entry{entry(f.unit, job.ActionJobRead)}
+	got, err := h.Jobs.Apply(t.Context(), final, f.fence, entries)
+	if !errors.Is(err, namespace.ErrFenced) || !reflect.ValueOf(got).IsZero() {
+		t.Fatalf("old fence returned job %q, %v, want an empty job and namespace.ErrFenced", got.ID, err)
+	}
+
+	if !reflect.DeepEqual(before, jobOf(t, h, j.ID)) {
+		t.Fatal("the refused final approval changed the stored job")
+	}
+
+	if after := auditCount(t, h, f); after != count {
+		t.Fatalf("audit count after refused final approval = %d, want %d", after, count)
+	}
+
+	checkApprovalInventory(t, s, f, waiting)
+
+	f.fence = current
+	apply(t, h, f, final)
+	approved := jobOf(t, h, j.ID)
+	checkApprovals(t, "final approval", &approved, approvalsWant{
+		state: job.StateQueued, count: needApprovals, status: job.GateOpen,
+	})
+
+	if approved.Version != before.Version+1 {
+		t.Fatalf("version after final approval = %d, want %d", approved.Version, before.Version+1)
+	}
+
+	if a := approved.Phases[1].Approvals; a[0].Subject != "cy" || a[1].Subject != "di" {
+		t.Fatal("want one approval each from cy and di, in order")
+	}
+
+	checkApprovalInventory(t, s, f, inventory.StateSince{State: inventory.StateQueued, Since: approved.StateChangedAt})
+}
+
+func checkApprovalInventory(t *testing.T, s inventory.Reader, f fixture, want inventory.StateSince) {
+	t.Helper()
+
+	checkJobStates(t, s, f, want)
+
+	for _, state := range []inventory.State{inventory.StateAwaitingApproval, inventory.StateQueued} {
+		rows, err := s.QueryUnits(t.Context(), inventory.UnitQuery{
+			Namespace: f.fence.Namespace, After: "", Limit: 1, Labels: nil,
+			Units: nil, RestrictUnits: false, States: []inventory.State{state}, RestrictStates: true,
+		})
+		if err != nil {
+			t.Fatalf("QueryUnits(%s) = %v", state, err)
+		}
+
+		if state != want.State {
+			if len(rows) != 0 {
+				t.Fatalf("%s filter returned %d units, want none", state, len(rows))
+			}
+
+			continue
+		}
+
+		if len(rows) != 1 || rows[0].UnitID != f.unit.UnitID() || !slices.Contains(rows[0].StatesOf(), want) {
+			t.Fatalf("%s filter returned %v, want unit %s with %v", state, rows, f.unit.UnitID(), want)
+		}
+	}
 }

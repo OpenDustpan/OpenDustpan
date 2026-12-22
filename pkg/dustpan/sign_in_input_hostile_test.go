@@ -11,9 +11,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// TestNewServerRefusesAHostileLDAPSubject sends a DN, a user name or an email
-// attribute to NewServer as the LDAP subject, as if the flag parser did not
-// check it.
+// TestNewServerRefusesAHostileLDAPSubject sends each attribute other than
+// entryUUID and objectGUID to NewServer as the LDAP subject, as if the flag
+// parser did not check it.
 func TestNewServerRefusesAHostileLDAPSubject(t *testing.T) {
 	t.Parallel()
 
@@ -33,13 +33,19 @@ func TestNewServerRefusesAHostileLDAPSubject(t *testing.T) {
 		"employeeNumber":                  func(p *dustpan.LDAPProvider) { p.Subject = "employeeNumber" },
 		"telephoneNumber":                 func(p *dustpan.LDAPProvider) { p.Subject = "telephoneNumber" },
 		"krbPrincipalName":                func(p *dustpan.LDAPProvider) { p.Subject = "krbPrincipalName" },
+		"nsUniqueId":                      func(p *dustpan.LDAPProvider) { p.Subject = "nsUniqueId" },
+		"ipaUniqueID":                     func(p *dustpan.LDAPProvider) { p.Subject = "ipaUniqueID" },
+		"GUID":                            func(p *dustpan.LDAPProvider) { p.Subject = "GUID" },
+		"orclGUID":                        func(p *dustpan.LDAPProvider) { p.Subject = "orclGUID" },
+		"ibm-entryUUID":                   func(p *dustpan.LDAPProvider) { p.Subject = "ibm-entryUUID" },
+		"OID entryUUID":                   func(p *dustpan.LDAPProvider) { p.Subject = "1.3.6.1.1.16.4" },
 		"leading space":                   func(p *dustpan.LDAPProvider) { p.Subject = " uid" },
 		"trailing space":                  func(p *dustpan.LDAPProvider) { p.Subject = "uid " },
 		"leading space on a listed name":  func(p *dustpan.LDAPProvider) { p.Subject = " entryUUID" },
 		"trailing space on a listed name": func(p *dustpan.LDAPProvider) { p.Subject = "entryUUID " },
-		"user name attribute":             func(p *dustpan.LDAPProvider) { p.Subject, p.UserNameAttribute = "nsUniqueId", "nsUniqueId" },
-		"email attribute":                 func(p *dustpan.LDAPProvider) { p.Subject, p.EmailAttribute = "nsUniqueId", "NSUNIQUEID" },
-		"display name":                    func(p *dustpan.LDAPProvider) { p.Subject, p.NameAttribute = "nsUniqueId", "nsUniqueId" },
+		"user name attribute":             func(p *dustpan.LDAPProvider) { p.Subject, p.UserNameAttribute = "entryUUID", "entryUUID" },
+		"email attribute":                 func(p *dustpan.LDAPProvider) { p.Subject, p.EmailAttribute = "objectGUID", "OBJECTGUID" },
+		"display name of the default":     func(p *dustpan.LDAPProvider) { p.Subject, p.NameAttribute = "", "entryUUID" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -55,7 +61,7 @@ func TestNewServerRefusesAHostileLDAPSubject(t *testing.T) {
 				t.Fatalf("NewServer error = %v, want ErrSubjectAttribute", err)
 			}
 
-			// The refusal of a space comes from checkLDAPSubject itself, not
+			// The refusal of a space comes from ldapSubject itself, not
 			// from the allowlist of ldapauth.
 			if strings.Contains(name, "space") && !strings.Contains(err.Error(), "space at its start") {
 				t.Fatalf("NewServer error = %v, want one about the space", err)
