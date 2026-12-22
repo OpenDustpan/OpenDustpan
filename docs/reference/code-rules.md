@@ -449,6 +449,22 @@ records `unit:write` with outcome `denied` in the audit log.
   (`namespace.ErrUnreachable`), or an error that the `Deferred` function of the
   runner matches. The server releases the operation with no count, and the
   count goes to 0. A database gap does not fail an operation with this limit.
+- A step that fails because the database cannot be reached
+  (`namespace.ErrUnreachable`) gives its attempt back. The server counts no
+  failure, and the operation runs again. This holds for every background
+  operation. A statement timeout and a full connection pool count as a failure,
+  and at 5 failures the operation ends failed.
+- An expiry is a claim that ends with no end write of its holder. The server
+  counts the expiries of each operation, and at 3 it ends the operation failed.
+  An expiry does not count when the instance that held the claim wrote a
+  heartbeat after the claim expired: that instance lived through a gap, and it
+  did not crash. The server compares the two times when an instance takes the
+  operation over. It compares them again for each counted expiry before it ends
+  an operation with this limit. The log has a line when the count goes down. No grant, setting or
+  administrator changes the limit of 3.
+- Before each batch of 100 units or records, the retention sweep sends a query on
+  the database connection that holds its lock. When the query fails, the sweep
+  stops, and the next sweep does the rest.
 
 ## Credential file variables
 
