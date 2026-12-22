@@ -82,7 +82,8 @@ func (f locationJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 
 // fakeForge is the forge of the git credential tests. It implements the three
 // methods that the path calls, and counts the calls of each. Any other method
-// stops the test with a nil call.
+// stops the test with a nil call, also SharedRepoToken: its token is of the
+// server, and a step must never get it.
 type fakeForge struct {
 	forge.Forge
 
@@ -560,6 +561,60 @@ func TestGitCredential(t *testing.T) {
 			}
 
 			checkGitSecretStaysIn(t, s, body, inAnswer)
+		})
+	}
+}
+
+// TestGitCredentialPassesTheWaitOn fails the call of the forge with a time to
+// wait. The launcher gets that time, in seconds and rounded up, and no text of
+// the forge.
+func TestGitCredentialPassesTheWaitOn(t *testing.T) {
+	t.Parallel()
+
+	spent := func(wait time.Duration) error {
+		return fmt.Errorf("%w: %w", forge.ErrAppBudget, forge.Unavailable(wait, "hostile text"))
+	}
+
+	for name, tt := range map[string]struct {
+		fail   func(c *gitCase)
+		status int
+		header string
+	}{
+		"the budget of the app": {
+			func(c *gitCase) { c.tokenErr = spent(42 * time.Second) }, http.StatusServiceUnavailable, "42",
+		},
+		"a part of a second": {
+			func(c *gitCase) { c.tokenErr = spent(41*time.Second + time.Millisecond) }, http.StatusServiceUnavailable, "42",
+		},
+		"a wait of the open": {
+			func(c *gitCase) { c.openErr = spent(time.Minute) }, http.StatusServiceUnavailable, "60",
+		},
+		"a forge that gave no time": {
+			func(c *gitCase) { c.tokenErr = forge.ErrUnavailable }, http.StatusInternalServerError, "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var tc gitCase
+
+			tt.fail(&tc)
+
+			s := newGitEnv(t, &tc)
+			status, body := s.ask("plan")
+			checkGitFailed(t, s, status, body)
+
+			if got := s.last.Load().Get("Retry-After"); status != tt.status || got != tt.header {
+				t.Errorf("credentials = %d with Retry-After %q, want %d and %q", status, got, tt.status, tt.header)
+			}
+
+			var answer protocol.Error
+
+			decode(t, body, &answer)
+
+			if answer.Code != protocol.ErrorUnavailable || strings.Contains(string(body), "hostile") {
+				t.Errorf("the answer = %s, want the code %s and no text of the forge", body, protocol.ErrorUnavailable)
+			}
 		})
 	}
 }

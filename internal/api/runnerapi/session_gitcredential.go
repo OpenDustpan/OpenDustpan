@@ -82,9 +82,11 @@ type gitRefusal struct {
 // gitFailureError is a failure of the forge that a retry can pass. It keeps
 // the text of its cause and hides the chain, so that the answer is the 5xx of
 // an unknown error whatever the forge wrapped: the launcher asks again, and
-// the request gets no job token.
+// the request gets no job token. wait is the time that the forge or the budget
+// of its app asks to wait, or 0: the answer passes it on as Retry-After.
 type gitFailureError struct {
 	cause error
+	wait  time.Duration
 }
 
 // Error returns the text of the cause. A forge error holds no token.
@@ -94,7 +96,9 @@ func (e *gitFailureError) Error() string {
 
 // gitFailure returns the failure of the credentials request for cause.
 func gitFailure(jobID string, cause error) *credentialsFailure {
-	return &credentialsFailure{err: &gitFailureError{cause: cause}, job: jobID, reason: ""}
+	wait, _ := forge.RetryAfter(cause)
+
+	return &credentialsFailure{err: &gitFailureError{cause: cause, wait: wait}, job: jobID, reason: ""}
 }
 
 // gitCredential returns the git credential of the step of in, for a pool with
