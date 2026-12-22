@@ -1462,6 +1462,8 @@ func freshAuthRoutes() []string {
 		"POST /api/server/groups/{id}/members",
 		"DELETE /api/server/groups/{id}/members/{principal}",
 		"DELETE /api/server/groups/{id}",
+		"PUT /api/server/groups/{id}/trust",
+		"DELETE /api/server/groups/{id}/trust",
 		"POST /api/dustpan/v1/audit/chain",
 		"POST /api/dustpan/v1/local-users/reset",
 		"POST /api/dustpan/v1/me/password",
