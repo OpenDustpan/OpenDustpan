@@ -43,15 +43,18 @@ type jobEval struct {
 	path    []fixedProfile
 	// budget is the size that the computed values may still take.
 	budget int
-	// work is what the expressions may still cost.
+	// work is what the merges and the expressions may still cost.
 	work int
+	// limit is the longest time that computeInTime computes.
+	limit time.Duration
 }
 
 const (
-	// MaxJobWork limits what the expressions of the profiles of one job cost.
-	// Each expression costs expressionWork, and each value that it reads costs 1.
-	// The size of the results does not limit this: an expression that reads a
-	// large map can give a small result.
+	// MaxJobWork limits the work on the profiles of one job. Each expression costs
+	// expressionWork, each value that it reads costs 1, and a merge costs 1 for
+	// each key and value that it copies. The size of the results does not limit
+	// this: an expression that reads a large map can give a small result, and a
+	// chain of imports copies the same values at each level.
 	MaxJobWork     = 1 << 20
 	expressionWork = 256
 	// jobComputeTime is the longest time that one start computes profiles.
@@ -60,12 +63,12 @@ const (
 
 // computeInTime is compute with the time limit of a job start.
 func (e *jobEval) computeInTime(ctx context.Context, roots []fixedProfile) (*jobTrees, error) {
-	limited, cancel := context.WithTimeout(ctx, jobComputeTime)
+	limited, cancel := context.WithTimeout(ctx, e.limit)
 	defer cancel()
 
 	out, err := e.compute(limited, roots)
 	if err != nil && limited.Err() != nil && ctx.Err() == nil {
-		return nil, fmt.Errorf("%w: the profiles of the job take more than %s to compute", ErrLimit, jobComputeTime)
+		return nil, fmt.Errorf("%w: the profiles of the job take more than %s to compute", ErrLimit, e.limit)
 	}
 
 	return out, err
@@ -75,7 +78,7 @@ func (e *jobEval) computeInTime(ctx context.Context, roots []fixedProfile) (*job
 func (e *jobEval) pay(cost int) error {
 	e.work -= cost
 	if e.work < 0 {
-		return fmt.Errorf("%w: the expressions of the profiles of a job read too many values", ErrLimit)
+		return fmt.Errorf("%w: the profiles of a job have too many values, imports and expressions to compute", ErrLimit)
 	}
 
 	return nil
@@ -92,7 +95,7 @@ func (e *jobEval) compute(ctx context.Context, roots []fixedProfile) (*jobTrees,
 			return nil, err
 		}
 
-		if err := out.merge(got, root.Name); err != nil {
+		if err := e.merge(ctx, out, got, root.Name); err != nil {
 			return nil, err
 		}
 	}
@@ -100,12 +103,22 @@ func (e *jobEval) compute(ctx context.Context, roots []fixedProfile) (*jobTrees,
 	return out, nil
 }
 
-func (t *jobTrees) merge(src *jobTrees, by Name) error {
-	if err := t.values.merge(src.values, nil, by); err != nil {
+// merge merges src into dst, and takes the size of src from the work of the job
+// first.
+func (e *jobEval) merge(ctx context.Context, dst, src *jobTrees, by Name) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("compute the profiles of a job: %w", err)
+	}
+
+	if err := e.pay(src.values.size() + src.exports.size()); err != nil {
 		return err
 	}
 
-	return t.exports.merge(src.exports, nil, by)
+	if err := dst.values.merge(src.values, nil, by); err != nil {
+		return err
+	}
+
+	return dst.exports.merge(src.exports, nil, by)
 }
 
 // revision computes the own tree of one revision: its imports in list order,
@@ -141,7 +154,7 @@ func (e *jobEval) revision(ctx context.Context, at fixedProfile) (*jobTrees, err
 			return nil, err
 		}
 
-		if err := out.merge(sub, at.Name); err != nil {
+		if err := e.merge(ctx, out, sub, at.Name); err != nil {
 			return nil, err
 		}
 

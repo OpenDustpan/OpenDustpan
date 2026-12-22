@@ -6,6 +6,7 @@ package startrefusal
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -17,6 +18,7 @@ import (
 const (
 	reasonWithheld = "the code is not a protected branch of the repository of the unit, and a profile covers the unit"
 	reasonProfile  = "a job cannot open a profile of the unit"
+	reasonGate     = "an enforced gate covers the unit"
 )
 
 // profileRefusal is the answer to one refusal of the profiles of a unit.
@@ -70,6 +72,26 @@ func Reason(err error) (string, bool) {
 
 	if _, refused := Classify(err); refused {
 		return reasonProfile, true
+	}
+
+	return "", false
+}
+
+// GateReason returns the reason for the audit entry of a start that an enforced
+// gate refuses, with the IDs of the gates when err names them, and false for any
+// other error. A gate that the server cannot read has no ID.
+func GateReason(err error) (string, bool) {
+	if gates, ok := errors.AsType[*job.GateError](err); ok {
+		ids := make([]string, 0, len(gates.Gates))
+		for _, g := range gates.Gates {
+			ids = append(ids, g.ID)
+		}
+
+		return reasonGate + ": " + strings.Join(ids, ", "), true
+	}
+
+	if errors.Is(err, job.ErrGateEnforced) {
+		return reasonGate, true
 	}
 
 	return "", false

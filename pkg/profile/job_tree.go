@@ -79,6 +79,16 @@ func (n *jobNode) put(path []string, leaf *jobLeaf) error {
 	return n.merge(src, nil, leaf.from.Name)
 }
 
+// size is the number of the nodes at and below n.
+func (n *jobNode) size() int {
+	out := 1
+	for _, kid := range n.kids {
+		out += kid.size()
+	}
+
+	return out
+}
+
 // merge merges src into n. A later item wins, a map merges key by key, a list
 // or a scalar replaces, and a plain null removes. A replace or a remove of a
 // final value fails with ErrFinal, which names the path and both profiles. The

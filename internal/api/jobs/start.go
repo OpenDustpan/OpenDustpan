@@ -229,7 +229,6 @@ const (
 	// whose reason is not valid.
 	reasonBreakGlassReason = "the break-glass reason is not valid"
 	reasonLimit            = "too many open jobs"
-	reasonGate             = "an enforced gate covers the unit"
 	reasonUnsupported      = "the server cannot start this job"
 	reasonUnavailable      = "the approval defaults need more than a job enforces"
 	reasonNoSourceFilter   = "the server cannot read the source filter"
@@ -244,7 +243,7 @@ const (
 // exception is a server that cannot read the freezes: the start fails closed
 // with status 500, and the entry records that the start was refused.
 func refusalReason(err error) (string, bool) {
-	if reason, ok := enforcedGateReason(err); ok {
+	if reason, ok := startrefusal.GateReason(err); ok {
 		return reason, true
 	}
 
@@ -255,8 +254,6 @@ func refusalReason(err error) (string, bool) {
 	switch {
 	case errors.Is(err, identity.ErrDenied):
 		return refusal.ReasonPolicy, true
-	case errors.Is(err, job.ErrGateEnforced):
-		return reasonGate, true
 	case errors.Is(err, job.ErrPolicyDenied):
 		return reasonPolicyDenied, true
 	case errors.Is(err, job.ErrAgentDenied):
@@ -292,22 +289,6 @@ func failClosedReason(err error) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-// enforcedGateReason returns the reason for the audit entry of an enforced
-// gate, with the IDs of its gates, and false for an error that names none.
-func enforcedGateReason(err error) (string, bool) {
-	var gates *job.GateError
-	if !errors.As(err, &gates) {
-		return "", false
-	}
-
-	ids := make([]string, 0, len(gates.Gates))
-	for _, g := range gates.Gates {
-		ids = append(ids, g.ID)
-	}
-
-	return reasonGate + ": " + strings.Join(ids, ", "), true
 }
 
 // idempotencyKey returns the key of the request, or "" for a request with no
