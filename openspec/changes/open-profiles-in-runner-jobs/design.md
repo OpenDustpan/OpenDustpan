@@ -192,8 +192,9 @@ Request of `POST`:
 ```
 
 `kind` is `namespace`, `collection` or `unit`. `id` is absent for `namespace`.
-The answer adds `id`, `profileID`, `authority` (`id` and `subject`), `createdBy`
-and `createdAt` (RFC 3339). A missing `If-Match` answers 428, a stale one 412.
+The answer has `id`, `profileID`, `object` (`kind`, `id` and `name`, the name at the
+time of the read), `tag`, `position`, `authorityID` (the stable ID of the principal),
+`createdBy` and `createdAt` (RFC 3339). A missing `If-Match` answers 428, a stale one 412.
 
 A caller with no principal record, for example the bootstrap admin token, has no
 stable ID. An attach or a re-authorize by this caller answers 409
