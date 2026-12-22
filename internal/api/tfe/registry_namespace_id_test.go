@@ -407,7 +407,9 @@ func TestRegistryAddressWithUnknownIDStops(t *testing.T) {
 		}
 
 		// The same request with a known ID reaches the service.
-		if f.get(t, withNamespace(target, acmeID)); svc.lookups.Load() == 0 {
+		f.get(t, withNamespace(target, acmeID))
+
+		if svc.lookups.Load() == 0 {
 			t.Errorf("GET %s with a known ID made no lookup", target)
 		}
 	}
