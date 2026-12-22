@@ -397,28 +397,6 @@ func (m *memDB) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entr
 	return slices.Clone(m.audit[ns]), nil
 }
 
-// dispatchNew dispatches the first phase of a new job, with the checks of the
-// event of a dispatch.
-func (m *memDB) dispatchNew(ctx context.Context, j *job.Job, d *durable.StartRequest, now time.Time) error {
-	if err := checkGates(j, job.EventDispatch); err != nil {
-		return err
-	}
-
-	if err := m.checkDispatch(j, time.Time{}, now); err != nil {
-		return err
-	}
-
-	op, err := m.startPhaseOp(ctx, j, d)
-	if err != nil {
-		return err
-	}
-
-	j.State = job.StateDispatched
-	j.Phases[j.Current].Operation = op
-
-	return nil
-}
-
 // Create implements job.Store.
 //
 //nolint:gocritic // hugeParam: the signature of job.Store takes the job by value.
@@ -1305,6 +1283,28 @@ func countRefusal(next *job.Job, c *job.Change) error {
 	}
 
 	next.Phases[next.Current].Refusals++
+
+	return nil
+}
+
+// dispatchNew dispatches the first phase of a new job, with the checks of the
+// event of a dispatch.
+func (m *memDB) dispatchNew(ctx context.Context, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	if err := checkGates(j, job.EventDispatch); err != nil {
+		return err
+	}
+
+	if err := m.checkDispatch(j, time.Time{}, now); err != nil {
+		return err
+	}
+
+	op, err := m.startPhaseOp(ctx, j, d)
+	if err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+	j.Phases[j.Current].Operation = op
 
 	return nil
 }
