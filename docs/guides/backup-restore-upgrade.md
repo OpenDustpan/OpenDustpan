@@ -393,8 +393,9 @@ in `limit` and the reason of the last wait in `lastWait`. The audit log gets
 one entry at the first wait and one entry at the tenth. At the tenth wait the
 restore ends `failed` with the error `restore cleanup stopped after 10 waits
 for a lock on the old data`. The swap stays: the restored data is live. The
-old data stays in the schema `restore_prev_<id>` until the cleanup of a later
-restore drops it.
+old data stays in the schema `restore_prev_<id>`, where `<id>` is the restore
+ID without `rst-`. The error names the command that drops it. The schema uses
+disk space, and it does not stop a later restore or an upgrade.
 
 To find the session that holds the lock, run this query on the database as a
 role that can read `pg_stat_activity`:
@@ -410,7 +411,15 @@ WHERE n.nspname LIKE 'restore\_prev\_%' AND l.granted;
 
 End the transaction in that client, or end the session with
 `SELECT pg_terminate_backend(<pid>);`. Before the tenth wait, the next try
-of the cleanup then drops the old data.
+of the cleanup then drops the old data. After the tenth wait, drop the schema
+as its owner, or let the cleanup of the next restore drop it:
+
+```sql
+DROP SCHEMA "restore_prev_<id>" CASCADE;
+```
+
+This command deletes the data from before the restore. Make sure that you do not
+need it, and that the restore ended.
 
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end

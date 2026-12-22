@@ -39,6 +39,11 @@ func TestRestoreDropWaits(t *testing.T) {
 
 	ctx := t.Context()
 	env := newPostgresEnv(ctx, t)
+
+	if env.InProcess() {
+		t.Skip("needs E2E_SERVER=binary: the restore worker runs in the server binary")
+	}
+
 	backupID := runBackupCommand(ctx, t, env)
 
 	// The restore must take this stack away, so its absence shows the swap.
@@ -74,6 +79,57 @@ func TestRestoreDropWaits(t *testing.T) {
 	}
 
 	expectStatus(ctx, t, env, apiCall{http.MethodGet, stack + "/after-the-backup", ""}, http.StatusNotFound)
+
+	// The command of the guide drops an old schema that stayed.
+	leaveOldSchema(ctx, t, env.DatabaseURL(t), old)
+	execDatabase(ctx, t, env.DatabaseURL(t), "DROP SCHEMA "+pgx.Identifier{old}.Sanitize()+" CASCADE")
+
+	// An old schema that stays harms no start of the server and no later
+	// restore, and that restore drops it.
+	leaveOldSchema(ctx, t, env.DatabaseURL(t), old)
+	env.StopServer(ctx, t)
+	env.StartServer(ctx, t)
+	waitRestoreSucceeded(ctx, t, env, startRestoreAs(ctx, t, env, env.TokenA(), backupID))
+
+	if schemaExists(ctx, t, env.DatabaseURL(t), old) {
+		t.Errorf("schema %s of the old data still exists after a later restore", old)
+	}
+}
+
+// leaveOldSchema makes the schema name with a copy of each live table and its
+// rows, as a restore leaves it when its cleanup reached the limit of waits.
+func leaveOldSchema(ctx context.Context, t *testing.T, database, name string) {
+	t.Helper()
+
+	execDatabase(ctx, t, database, "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize())
+	execDatabase(ctx, t, database, `DO $$
+DECLARE live record;
+BEGIN
+	FOR live IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema() LOOP
+		EXECUTE format('CREATE TABLE '||'`+name+`'||'.%I (LIKE %I INCLUDING ALL)', live.tablename, live.tablename);
+		EXECUTE format('INSERT INTO '||'`+name+`'||'.%I OVERRIDING SYSTEM VALUE SELECT * FROM %I', live.tablename, live.tablename);
+	END LOOP;
+END $$`)
+}
+
+// execDatabase runs one statement on the database as an operator does.
+func execDatabase(ctx context.Context, t *testing.T, database, statement string) {
+	t.Helper()
+
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to the database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(ctx); closeErr != nil {
+			t.Errorf("close the database connection: %v", closeErr)
+		}
+	}()
+
+	if _, execErr := conn.Exec(ctx, statement); execErr != nil {
+		t.Fatalf("run %q: %v", statement, execErr)
+	}
 }
 
 // apiCall is one request to the API.

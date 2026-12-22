@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/internal/store/migrate"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -126,5 +129,56 @@ func assertRestoreSchemaCount(ctx context.Context, t *testing.T, s *Store, names
 
 	if got != want {
 		t.Fatalf("found %d restore schemas, want %d", got, want)
+	}
+}
+
+// TestMigrateAppliesBesideAnOldSchema proves that the old schema that a restore
+// left behind stops no upgrade: a migration that changes a table applies to
+// the live schema only, and the store opens again.
+func TestMigrateAppliesBesideAnOldSchema(t *testing.T) {
+	t.Parallel()
+
+	url := pgtest.MigratedURL(t, testPostgresURL(t))
+	s := openAt(t, url, "v0.5.0")
+	old := pgIdent(previousPrefix + "abcdefghijklmnopqrst")
+
+	for _, statement := range []string{
+		"CREATE SCHEMA " + old,
+		"CREATE TABLE " + old + ".workspaces (LIKE workspaces INCLUDING ALL)",
+		"CREATE TABLE " + old + ".schema_migrations (LIKE schema_migrations INCLUDING ALL)",
+	} {
+		if _, err := s.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("leave the old schema: %q: %v", statement, err)
+		}
+	}
+
+	all, err := migrate.Load(migrations, "migrations")
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+
+	next := contractMigration("v0.5.0")
+	next.SQL = "ALTER TABLE workspaces ADD COLUMN added_later integer"
+
+	err = pgx.BeginFunc(t.Context(), s.pool, func(tx pgx.Tx) error {
+		return migrateTx(
+			t.Context(),
+			tx,
+			append(all, next),
+			migrateRules{binaryVersion: "v0.5.0", kind: "", noMigrate: false},
+		)
+	})
+	if err != nil {
+		t.Fatalf("migrate beside the old schema: %v", err)
+	}
+
+	requireApplied(t, s, 9999)
+
+	var changed []string
+
+	err = s.pool.QueryRow(t.Context(), `SELECT array_agg(table_schema::text = current_schema())::text[]
+		FROM information_schema.columns WHERE column_name = 'added_later'`).Scan(&changed)
+	if err != nil || !slices.Equal(changed, []string{"true"}) {
+		t.Fatalf("the migration changed the tables %v, error %v, want the live table only", changed, err)
 	}
 }

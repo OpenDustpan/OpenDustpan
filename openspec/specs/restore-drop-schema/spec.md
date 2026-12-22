@@ -35,7 +35,11 @@ While a lock blocks the cleanup of a restore, the server SHALL count at most 10 
 
 #### Scenario: Tenth wait ends the restore
 - **WHEN** a cleanup waits for the tenth time
-- **THEN** the restore ends `failed` with an error that says that the restored data is live, the swap stays, the server tries the drop one more time, and the audit log gets one more entry. An old schema that still stays goes with the cleanup of a later restore
+- **THEN** the restore ends `failed` with an error that says that the restored data is live, the swap stays, the server tries the drop one more time, and the audit log gets one more entry. The error names the command that drops the old schema. An old schema that still stays goes with the cleanup of a later restore
+
+#### Scenario: Old schema harms nothing
+- **WHEN** the old schema of a restore that ended still exists
+- **THEN** a later restore succeeds and drops it, and a migration applies
 
 ### Requirement: The drop refuses a schema that is not its own
 
