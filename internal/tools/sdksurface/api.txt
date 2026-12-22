@@ -2907,6 +2907,7 @@ func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
+func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
@@ -3125,6 +3126,7 @@ func (*pkg/profile.RoutingError).Error() string
 func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Removal) error
+func (*pkg/profile.Service).EndDeniedSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string)
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
 func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
@@ -6316,7 +6318,7 @@ type pkg/gate.BudgetLevel string
 type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string "json:\"digest\""; At time.Time "json:\"at\""; Scope pkg/gate.Scope "json:\"scope\""}
 type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
-type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceKind; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange}
+type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
 type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
@@ -7210,8 +7212,8 @@ type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
 type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
-type pkg/profile.Evaluation struct{Value any; Kind string; Paths [][]string}
-type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error)}
+type pkg/profile.Evaluation struct{Value any; Kind string}
+type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error); Reads(source string) ([][]string, error)}
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}

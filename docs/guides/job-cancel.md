@@ -37,9 +37,10 @@ job_request -H 'Content-Type: application/json' \
   -d '{"reason":"wrong branch"}' "$job_url/cancel"
 ```
 
-The server returns the job. A queued job or a dispatched job with no runner
-claim goes to `canceled` at once. A running job goes to `canceling` while
-the runner stops. A second request during `canceling` has no effect.
+The server returns the job. A queued job, a job that waits for approval, or a
+dispatched job with no runner claim goes to `canceled` at once. A running job
+goes to `canceling` while the runner stops. A second request during
+`canceling` has no effect.
 
 ## Check the result
 
@@ -55,7 +56,7 @@ Read `state` in the response.
 | `canceled` | The job stopped. No further cancel request is necessary. |
 | `succeeded` | The last phase finished before the runner saw the request. Check the result. |
 | `failed` | Check the job logs and the resources before you retry. |
-| `awaiting-state` | The job already pushed a commit. Wait for the state version and read the job again. |
+| `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
 
 ## If the request fails
 
@@ -64,6 +65,6 @@ Read `state` in the response.
 | 400 | Send only the reason in the JSON body. Remove any `Idempotency-Key` header. |
 | 403 | Ask the unit administrator for `job:cancel`. |
 | 404 | Check the namespace and job ID. Ask the administrator to check your `job:read` grant. |
-| 409 with `job.wrong-state` | Read the job again. A job that ended or already delivered its commit cannot be canceled. |
+| 409 with `job.wrong-state` | Read the job again. You cannot cancel a job that ended, that pushed its commit directly to the branch, or whose pull request or merge request is merged. You can still cancel a job whose pull request or merge request is not merged. |
 
 For a damaged job, see [Damaged jobs](jobs.md#damaged-jobs).
