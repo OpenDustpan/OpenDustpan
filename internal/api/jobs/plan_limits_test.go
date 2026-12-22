@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -95,5 +97,30 @@ func fillPlanLimit(
 
 	for range limit {
 		<-done
+	}
+}
+
+// TestPlanWriteLimit checks the length of the time limit of an answer. The
+// time of a synctest bubble starts at the first second of 2000 and stands
+// still while the handler runs, so the limit is exact.
+func TestPlanWriteLimit(t *testing.T) {
+	t.Parallel()
+
+	for method, target := range map[string]string{http.MethodGet: planURL, http.MethodPost: revealURL} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				w := newDeadlineWriter(false)
+				req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(revealBody))
+				req.Header.Set("Authorization", "token "+testToken)
+				newRevealRig(t, false, nil).h.ServeHTTP(w, req)
+
+				want := time.Date(2000, time.January, 1, 0, 0, 30, 0, time.UTC)
+				if len(w.deadlines) != 2 || !w.deadlines[0].Equal(want) || !w.deadlines[1].IsZero() {
+					t.Errorf("write deadlines = %v, want %v and then none", w.deadlines, want)
+				}
+			})
+		})
 	}
 }

@@ -97,29 +97,120 @@ the code `job.conflict`. Send the request again.
 
 ## Read what a job will change
 
-Read the plan before you approve it. You need `job:read-plans` on the stack or
-workspace:
+Read the plan before you approve it. This version starts plan jobs only, and a
+plan job waits for no approval.
+
+You need `namespace:read`, `job:read` and `job:read-plans`. The role `planner` holds
+them. Set `DUSTPAN_ADMIN_TOKEN` to an access token with these permissions, then run the
+command. The token does not need to be the token of an administrator.
 
 ```sh
-curl -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
-  "$OPENDUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
+DUSTPAN_ADMIN_TOKEN="$TOKEN" opendustpan job plan --server "$SERVER" --namespace acme <job_id>
 ```
 
-Look at the changes with `"needsAttention": true` first. A value with
-`"state": "masked"` is hidden, and `reason` tells why. The
-[jobs API reference](../reference/jobs-api.md#read-what-a-job-will-change) lists
+The command prints the changes that need attention first, each with the mark `!`:
+
+```text
+Plan pln-0123456789abcdefghij of job job-0123456789abcdefghij (OpenTofu)
+Created: 2026-12-21T10:00:00Z
+Expires: 2027-01-20T10:00:00Z
+State version: sv-0123456789abcdefghij
+SHA-256 of the readable plan: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+SHA-256 of the plan to apply: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
+
+! replace aws_instance.web (type aws_instance, delete-first)
+    /id: "i-0123" -> (unknown until the apply)
+    values of this change that are unknown until the apply: 1
+
+  update aws_db_instance.main (type aws_db_instance)
+    /password: (masked: sensitive) -> (masked: sensitive)
+
+End of plan pln-0123456789abcdefghij
+Changes: 1 replace, 1 update
+Changes that need attention: 1
+Values that are unknown until the apply: 1
+Outputs that change (not listed): 0
+Resources with drift (not listed): 0
+```
+
+The command compares the changes with the counts on the last lines. When they
+do not match, it prints no plan. Run it again then.
+
+A create, an update or a read has no mark `!`, unless it also moves or imports a
+resource. Each other change has it. `Expires` is the end of the storage time. You can
+approve a plan in its first 24 hours only.
+
+| Text | Meaning |
+| --- | --- |
+| `(masked: sensitive)` | The value is a secret, or it holds a copy of one. To see it, use the reveal below. |
+| `(masked: unclassified)` | The server cannot tell if the value is a secret. The reveal shows it when the plan holds it. |
+| `(masked: not-stored)` | The plan does not hold the value, so nobody can see it. It can also be unknown. |
+| `(unknown until the apply)` | The tool knows the value only after the apply. |
+| `(no value)` | The value does not exist on this side. |
+| `(too large to show: 20000 bytes)` | The value is larger than 16 KiB. No answer shows it, and the reveal does not show it either. |
+| `(the whole resource)` | The value is the resource, and not one of its fields. |
+| `also imports` | The tool also takes a resource that exists into its state. |
+| `old copy` | The change is about a copy that a failed replacement left behind. |
+| `values that are not listed` | A change lists at most 200 values. This counts the others. |
+| `drift` | The resource changed outside the tool. The command counts such resources only. |
+
+The text of a plan comes from the runner, so the command prints it as ASCII. A
+space shows as `\u0020` in a value and as `\x20` in a name, and other letters show as
+escapes too. An address or a path with an unusual character is in quotes. The
+command shows 200 characters of a long value, from the first difference of its
+two sides, and tells how many it leaves out.
+
+With `--output json`, the command prints the fields of the API with all of the
+changes, and it does not cut a value. The API gives the same summary in pages. Send
+`nextPageToken` as `pageToken` until an answer has no `nextPageToken`:
+
+```sh
+url="$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
+page=
+while :; do
+  body=$(curl -fsS -G -H "Authorization: Bearer $TOKEN" -d pageSize=200 \
+    ${page:+--data-urlencode "pageToken=$page"} "$url") ||
+    { page=failed; break; }
+  printf '%s\n' "$body" | jq -ac '.changes[] | [.needsAttention, .kind, .address]' &&
+    page=$(printf '%s\n' "$body" |
+      jq -er 'if .changes then .nextPageToken // "" else error("no plan") end') ||
+    page=failed
+  case $page in "" | failed) break ;; esac
+done
+[ -z "$page" ] || { echo "The plan is not complete. Start again." >&2; false; }
+```
+
+The option `-a` of `jq` prints ASCII only. Keep it, because the text of a plan can
+hold characters that change what your terminal shows. For an approval, use the
+command `job plan`: it also compares the changes with the counts.
+
+The [jobs API reference](../reference/jobs-api.md#read-what-a-job-will-change) lists
 each field and each error.
 
-To see the masked values, you also need `unit:read-secrets`. Send the plan ID from
-`planBinding.plan` of the summary. The audit log records each reveal:
+To see the masked values, you also need `unit:read-secrets`. The command cannot show
+them, so use the API. Send the plan ID from `planBinding.plan` of the summary. Each page
+writes one entry to the audit log:
 
 ```sh
-curl -X POST -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
   -d '{"plan":"<plan_id>"}' \
-  "$OPENDUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal"
+  "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal" | jq -a .
 ```
 
+With the setting `freshAuthEnabled` on, an access token cannot see the values. Use a
+console session with a [fresh sign-in](../reference/jobs-api.md#read-the-plain-values).
+
 ## Approve a job
+
+To approve the plan that you read, copy `planBinding` from the answer of
+`job plan --output json` or of the summary. If the job has another plan by then, the server
+refuses the approval:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"verdict":"approve","planBinding":{"plan":"<plan>","displaySha256":"<displaySha256>","applySha256":"<applySha256>","stateVersion":"<stateVersion>"}}' \
+  "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals"
+```
 
 Send a JSON body with these fields:
 
