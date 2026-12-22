@@ -3817,6 +3817,17 @@ func newPrincipalService(cfg *settings, grants *access.Service) (*principal.Serv
 		svc = svc.WithInstallationReach(noInstallationReach{})
 	}
 
+	// Without grants there is no reach to compare, so the service has no trust
+	// port and refuses each trust change.
+	if grants != nil {
+		fresh, err := tokenFreshGuardOf(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("group trust freshness: %w", err)
+		}
+
+		svc = svc.WithGroupTrust(grants, fresh)
+	}
+
 	if settingsSvc := newSettingService(cfg, cfg.namespaceStore); settingsSvc != nil {
 		svc = svc.WithBreakGlassTestPeriod(breakGlassTestPeriodOf(settingsSvc))
 	}
