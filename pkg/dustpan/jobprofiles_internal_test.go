@@ -150,7 +150,7 @@ func TestJobProfilesOwnLocation(t *testing.T) {
 func TestNoJobProfilesFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	var port noJobProfiles
+	var port jobProfiles
 
 	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 
