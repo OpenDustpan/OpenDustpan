@@ -404,92 +404,80 @@ func ParseScope(key string) (gate.Scope, error) {
 	return scope, nil
 }
 
-// CheckJoin runs the checks across scopes for a unit that joins a collection. It
-// returns gate.ErrFinal when the unit holds a gate with the ID of a final gate of
-// the collection: the unit falls under its final gates, so it must not shadow
-// one. It returns gate.ErrInvalid when the two scopes hold an ownership rule or a
-// path set with the same ID, because one ID names one object in a chain. Put
-// enforces the same rules.
+// CheckJoin returns collection.ErrGateConflict when the unit cannot take the
+// collection coll into its scope chain. Put enforces the same rules when an
+// object is saved, but a join changes the chain of the unit with no Put.
+//
+// A unit that joins a collection falls under its final gates, so it must not
+// shadow one. That error wraps gate.ErrFinal too. An approval rule and a path
+// set never shadow another one: a gate names them by ID only, so two with one
+// ID in a chain do not say which one holds. An ownership rule never shadows
+// another one either: Put refuses the ID of a rule of a wider scope.
 func CheckJoin(ctx context.Context, tx Tx, unit, coll gate.Scope) error {
-	if err := checkJoinFinal(ctx, tx, unit, coll); err != nil {
-		return err
-	}
-
-	for _, kind := range []string{KindOwnershipRule, RefPathSet} {
-		id, found, err := sharedID(ctx, tx, kind, unit, coll)
+	for _, kind := range []string{KindApprovalRule, KindOwnershipRule, KindPathSet} {
+		held, err := sharedIDs(ctx, tx, kind, unit, coll)
 		if err != nil {
 			return err
 		}
 
-		if found {
-			return fmt.Errorf("%w: the unit and the collection %s both hold the %s %s",
-				gate.ErrInvalid, coll.Key(), kind, id)
+		if len(held) > 0 {
+			return fmt.Errorf(
+				"%w: both have the %s %q: delete one of them",
+				collection.ErrGateConflict,
+				kind,
+				held[0].ID,
+			)
 		}
 	}
 
-	return nil
-}
-
-// sharedID returns the first ID of an object of kind that both scopes hold.
-func sharedID(ctx context.Context, tx Tx, kind string, unit, coll gate.Scope) (string, bool, error) {
-	held, err := tx.List(ctx, unit, kind)
-	if err != nil || len(held) == 0 {
-		return "", false, err
-	}
-
-	joined, err := tx.List(ctx, coll, kind)
-	if err != nil {
-		return "", false, err
-	}
-
-	ids := make(map[string]bool, len(joined))
-	for _, row := range joined {
-		ids[row.ID] = true
-	}
-
-	for _, row := range held {
-		if ids[row.ID] {
-			return row.ID, true, nil
-		}
-	}
-
-	return "", false, nil
-}
-
-// checkJoinFinal returns gate.ErrFinal when unit holds a gate with the ID of a
-// final gate of coll.
-func checkJoinFinal(ctx context.Context, tx Tx, unit, coll gate.Scope) error {
-	held, err := tx.List(ctx, unit, KindGate)
+	gates, err := sharedIDs(ctx, tx, KindGate, coll, unit)
 	if err != nil {
 		return err
 	}
 
-	if len(held) == 0 {
-		return nil
-	}
-
-	finals, err := tx.List(ctx, coll, KindGate)
-	if err != nil {
-		return err
-	}
-
-	for _, row := range finals {
+	for _, row := range gates {
 		g, derr := decodeGate(coll, row)
 		if derr != nil {
 			return derr
 		}
 
-		if !g.Final {
-			continue
-		}
-
-		for _, h := range held {
-			if h.ID == row.ID {
-				return fmt.Errorf("%w: the unit holds a gate with the ID of the final gate %s of the collection",
-					gate.ErrFinal, g.PolicyID())
-			}
+		if g.Final {
+			return fmt.Errorf(
+				"%w: %w: the unit has a gate with the ID of the final gate %s of the collection: delete it",
+				collection.ErrGateConflict,
+				gate.ErrFinal,
+				g.PolicyID(),
+			)
 		}
 	}
 
 	return nil
+}
+
+// sharedIDs returns the rows of kind in scope whose ID the scope other has too.
+func sharedIDs(ctx context.Context, tx Tx, kind string, scope, other gate.Scope) ([]Row, error) {
+	rows, err := tx.List(ctx, scope, kind)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+
+	others, err := tx.List(ctx, other, kind)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make(map[string]bool, len(others))
+	for _, o := range others {
+		ids[o.ID] = true
+	}
+
+	var out []Row
+
+	for _, row := range rows {
+		if ids[row.ID] {
+			out = append(out, row)
+		}
+	}
+
+	return out, nil
 }

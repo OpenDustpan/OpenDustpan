@@ -406,6 +406,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	accessTokens := newAccessTokens(t, st, clock)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		Cursors:            testCursors(t),
@@ -1369,6 +1370,7 @@ func TestSignInProviderDown(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

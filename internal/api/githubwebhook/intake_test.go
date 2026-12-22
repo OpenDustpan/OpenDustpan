@@ -43,7 +43,8 @@ func allReasons() []string {
 		forge.EventReasonUnknownHook, forge.EventReasonNoRegistration, forge.EventReasonSignature,
 		forge.EventReasonTooLarge, forge.EventReasonMalformed, forge.EventReasonUnsupported,
 		forge.EventReasonDuplicate, forge.EventReasonNotAssigned, forge.EventReasonNotPrimary,
-		forge.EventReasonSecretNotOpened, forge.EventReasonReceiptsFull, forge.EventReasonOther,
+		forge.EventReasonSecretNotOpened, forge.EventReasonReceiptsFull, forge.EventReasonHandled,
+		forge.EventReasonOther,
 	}
 }
 
@@ -167,6 +168,7 @@ func (c *clock) advance(d time.Duration) { c.now.Add(int64(d)) }
 
 type env struct {
 	handler  *githubwebhook.Handler
+	limiter  *denylimit.Limiter
 	receiver *fakeReceiver
 	audit    *fakeAudit
 	clock    *clock
@@ -186,7 +188,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 
 	e := &env{
-		handler: nil, receiver: &fakeReceiver{err: nil, mu: sync.Mutex{}, calls: nil},
+		handler: nil, limiter: nil, receiver: &fakeReceiver{err: nil, mu: sync.Mutex{}, calls: nil},
 		audit: &fakeAudit{err: nil, mu: sync.Mutex{}, entries: nil}, clock: newClock(),
 		mu: sync.Mutex{}, rejected: nil, failures: atomic.Int64{},
 	}
@@ -213,7 +215,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatalf("handler: %v", err)
 	}
 
-	e.handler = h
+	e.handler, e.limiter = h, limiter
 
 	return e
 }
@@ -499,6 +501,26 @@ func (c *countingReader) Read(p []byte) (int, error) {
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errReset }
+
+// TestHeldCountsNameTheInstallationScope proves that no adapter that shares the
+// limiter can write a held count to the audit log of a namespace.
+func TestHeldCountsNameTheInstallationScope(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.receiver.setErr(refusalOf(forge.EventReasonSignature))
+
+	for range 3 {
+		e.deliver(t, validHook, []byte(`{}`))
+	}
+
+	// Another adapter that shares the limiter writes these counts. It takes the
+	// scope of the key as the name of a namespace.
+	held := e.limiter.Drain()
+	if len(held) != 1 || held[0].Suppressed != 2 || held[0].Key.Scope != audit.ServerScope.String() {
+		t.Fatalf("held counts = %+v, want 2 refusals in the scope %s", held, audit.ServerScope)
+	}
+}
 
 // TestIntakeRejectsAreCountedAndLimited proves that a burst of rejects counts
 // every one, writes one entry for the reason, and carries the count of the
