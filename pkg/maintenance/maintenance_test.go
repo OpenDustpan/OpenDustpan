@@ -770,7 +770,7 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 	})
 
 	f.updates.updates[id] = stack.Update{
-		JobClaim:        stack.JobClaim{Operation: "", Token: 0},
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		TokenID:         "",
 		JournalVersion:  0,
 		CLIVersion:      "",

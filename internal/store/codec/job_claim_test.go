@@ -14,7 +14,7 @@ func TestJobClaimRowLive(t *testing.T) {
 
 	good := codec.JobClaimRow{
 		JobState: "running", Operation: "op-1", OperationState: "running", Owner: "runner-a", Token: 1,
-		ExpiresAtMs: nowMs + 1,
+		ExpiresAtMs: nowMs + 1, Fence: 7,
 	}
 
 	for _, tc := range []struct {
@@ -45,9 +45,9 @@ func TestJobClaimRowLive(t *testing.T) {
 			row := good
 			tc.change(&row)
 
-			want := stack.JobClaim{Operation: "", Token: 0}
+			want := stack.JobClaim{Operation: "", Token: 0, Fence: 0}
 			if tc.live {
-				want = stack.JobClaim{Operation: "op-1", Token: 1}
+				want = stack.JobClaim{Operation: "op-1", Token: 1, Fence: 7}
 			}
 
 			if got, live := row.Live(nowMs); live != tc.live || got != want {

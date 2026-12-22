@@ -90,6 +90,7 @@ func (s *Store) CreateUpdate(
 			JobID:            row.JobID,
 			JobOperation:     row.JobOperation,
 			JobClaim:         row.JobClaim,
+			JobFence:         row.JobFence,
 			GitHead:          row.GitHead,
 			CliVersion:       row.CLIVersion,
 		})
@@ -168,6 +169,7 @@ func fromUpdateRow(row db.GetUpdateRow, ref stack.Ref) (stack.Update, error) {
 		JobID:            row.JobID,
 		JobOperation:     row.JobOperation,
 		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
 		GitHead:          row.GitHead,
 		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
@@ -367,36 +369,35 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 	out := make([]stack.Update, 0, len(rows))
 
 	for i := range rows {
-		row := rows[i]
-
-		ref, err := stack.ParseRef(ns.String(), row.Project, row.StackName)
+		ref, err := stack.ParseRef(ns.String(), rows[i].Project, rows[i].StackName)
 		if err != nil {
-			return nil, fmt.Errorf("decode stack of update %s: %w", row.ID, err)
+			return nil, fmt.Errorf("decode stack of update %s: %w", rows[i].ID, err)
 		}
 
 		u, err := codec.FromUpdateRow(codec.UpdateRow{
-			StackID:          row.StackID,
-			ID:               row.ID,
-			Kind:             row.Kind,
-			Status:           row.Status,
-			LeaseDigest:      row.LeaseDigest,
-			Version:          row.Version,
-			Revision:         row.Revision,
-			LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-			CreatedAtMs:      row.CreatedAtMs,
-			StartedAtMs:      row.StartedAtMs,
-			EndedAtMs:        row.EndedAtMs,
-			DryRun:           row.DryRun,
-			CreatedBy:        row.CreatedBy,
-			RestoredFrom:     row.RestoredFrom,
-			TokenID:          row.TokenID,
-			JobID:            row.JobID,
-			JobOperation:     row.JobOperation,
-			JobClaim:         row.JobClaim,
-			GitHead:          row.GitHead,
-			CLIVersion:       row.CliVersion,
-			JournalVersion:   row.JournalVersion,
-			CheckpointBytes:  row.CheckpointBytes,
+			StackID:          rows[i].StackID,
+			ID:               rows[i].ID,
+			Kind:             rows[i].Kind,
+			Status:           rows[i].Status,
+			LeaseDigest:      rows[i].LeaseDigest,
+			Version:          rows[i].Version,
+			Revision:         rows[i].Revision,
+			LeaseExpiresAtMs: rows[i].LeaseExpiresAtMs,
+			CreatedAtMs:      rows[i].CreatedAtMs,
+			StartedAtMs:      rows[i].StartedAtMs,
+			EndedAtMs:        rows[i].EndedAtMs,
+			DryRun:           rows[i].DryRun,
+			CreatedBy:        rows[i].CreatedBy,
+			RestoredFrom:     rows[i].RestoredFrom,
+			TokenID:          rows[i].TokenID,
+			JobID:            rows[i].JobID,
+			JobOperation:     rows[i].JobOperation,
+			JobClaim:         rows[i].JobClaim,
+			JobFence:         rows[i].JobFence,
+			GitHead:          rows[i].GitHead,
+			CLIVersion:       rows[i].CliVersion,
+			JournalVersion:   rows[i].JournalVersion,
+			CheckpointBytes:  rows[i].CheckpointBytes,
 		}, ref)
 		if err != nil {
 			return nil, err
@@ -459,35 +460,18 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 		return nil, fmt.Errorf("select updates: %w", err)
 	}
 
-	converted := make([]codec.UpdateRow, 0, len(rows))
+	updates := make([]stack.Update, 0, len(rows))
+
 	for i := range rows {
-		converted = append(converted, codec.UpdateRow{
-			StackID:          rows[i].StackID,
-			ID:               rows[i].ID,
-			Kind:             rows[i].Kind,
-			Status:           rows[i].Status,
-			LeaseDigest:      rows[i].LeaseDigest,
-			Version:          rows[i].Version,
-			Revision:         rows[i].Revision,
-			LeaseExpiresAtMs: rows[i].LeaseExpiresAtMs,
-			CreatedAtMs:      rows[i].CreatedAtMs,
-			StartedAtMs:      rows[i].StartedAtMs,
-			EndedAtMs:        rows[i].EndedAtMs,
-			DryRun:           rows[i].DryRun,
-			CreatedBy:        rows[i].CreatedBy,
-			RestoredFrom:     rows[i].RestoredFrom,
-			TokenID:          rows[i].TokenID,
-			JobID:            rows[i].JobID,
-			JobOperation:     rows[i].JobOperation,
-			JobClaim:         rows[i].JobClaim,
-			GitHead:          rows[i].GitHead,
-			CLIVersion:       rows[i].CliVersion,
-			JournalVersion:   rows[i].JournalVersion,
-			CheckpointBytes:  rows[i].CheckpointBytes,
-		})
+		u, err := fromUpdateRow(db.GetUpdateRow(rows[i]), ref)
+		if err != nil {
+			return nil, err
+		}
+
+		updates = append(updates, u)
 	}
 
-	return codec.FromUpdateRows(converted, ref)
+	return updates, nil
 }
 
 // PutCheckpoint implements stack.CheckpointStore. The row keeps the blob key
@@ -616,7 +600,7 @@ func (s *Store) writeBuiltCheckpoint(
 func checkCheckpointWrite(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (updateJob, error) {
-	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0}}
+	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0, Fence: 0}}
 
 	if keyErr := checkCheckpointKey(ctx, tx.q, stackID, cp); keyErr != nil {
 		return none, keyErr
@@ -1291,6 +1275,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JobID:            row.JobID,
 		JobOperation:     row.JobOperation,
 		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
 		CliVersion:       row.CLIVersion,
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1321,7 +1306,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 func readLease(
 	ctx context.Context, q *db.Queries, stackID string, id stack.UpdateID, lease []byte,
 ) (updateJob, error) {
-	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0}}
+	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0, Fence: 0}}
 
 	row, err := q.GetUpdateLeaseForShare(ctx, db.GetUpdateLeaseForShareParams{StackID: stackID, ID: id.String()})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1338,7 +1323,7 @@ func readLease(
 	}
 
 	return updateJob{
-		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim},
+		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
 	}, nil
 }
 

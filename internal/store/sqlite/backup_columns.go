@@ -146,6 +146,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColJobID,
 				"job_operation",
 				"job_claim",
+				"job_fence",
 				"git_head",
 				"cli_version",
 			},

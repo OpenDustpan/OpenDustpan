@@ -146,6 +146,7 @@ func portableSpec() []PortableTable {
 				{Name: "git_head", Kind: KindText},
 				{Name: "job_operation", Kind: KindText},
 				{Name: "job_claim", Kind: KindInteger},
+				{Name: "job_fence", Kind: KindInteger},
 			},
 		},
 		{

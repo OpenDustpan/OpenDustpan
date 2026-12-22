@@ -50,6 +50,7 @@ type UpdateRow struct {
 	// and 0 for an update that no job started.
 	JobOperation string
 	JobClaim     int64
+	JobFence     int64
 }
 
 // CheckpointRow is the column representation of a checkpoint. Features is a
@@ -132,6 +133,7 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
 		GitHead:          u.GitHead,
 		JobOperation:     u.JobClaim.Operation,
 		JobClaim:         u.JobClaim.Token,
+		JobFence:         u.JobClaim.Fence,
 	}, nil
 }
 
@@ -181,7 +183,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		TokenID:         row.TokenID,
 		JobID:           row.JobID,
 		GitHead:         row.GitHead,
-		JobClaim:        stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim},
+		JobClaim:        stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
 	}, nil
 }
 

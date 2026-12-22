@@ -48,7 +48,7 @@ func (s *Store) CheckJobClaim(ctx context.Context, u stack.Update) error {
 // holds the one write lock of the database, so no cancel, takeover or move to
 // another phase can commit between the check and the write.
 func bindJobClaim(ctx context.Context, q *db.Queries, stackID, jobID string) (stack.JobClaim, error) {
-	none := stack.JobClaim{Operation: "", Token: 0}
+	none := stack.JobClaim{Operation: "", Token: 0, Fence: 0}
 
 	if jobID == "" {
 		return none, nil
@@ -139,7 +139,7 @@ func checkLeaseHolder(ctx context.Context, q *db.Queries, stackID string, id sta
 	}
 
 	return checkUpdateJob(ctx, q, stackID, updateJob{
-		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim},
+		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
 	})
 }
 
@@ -158,5 +158,6 @@ func jobClaimRow(row db.GetJobClaimRow) codec.JobClaimRow {
 	return codec.JobClaimRow{
 		JobState: row.JobState, Operation: row.OperationID, OperationState: row.OperationState,
 		Owner: row.ClaimOwner.String, Token: row.ClaimToken, ExpiresAtMs: row.ClaimExpiresAtMs.Int64,
+		Fence: row.FailoverVersion,
 	}
 }

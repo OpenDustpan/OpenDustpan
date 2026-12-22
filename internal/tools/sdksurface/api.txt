@@ -7698,7 +7698,7 @@ type pkg/stack.EventBatch struct{Events []pkg/stack.Event; Ref pkg/stack.Ref; Up
 type pkg/stack.EventStore interface{AppendEvents(ctx context.Context, batch pkg/stack.EventBatch, fence pkg/namespace.Fence) error; ListEvents(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)}
 type pkg/stack.Filter struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName}
 type pkg/stack.ID string
-type pkg/stack.JobClaim struct{Operation string; Token int64}
+type pkg/stack.JobClaim struct{Operation string; Token int64; Fence int64}
 type pkg/stack.JournalBatch struct{Ref pkg/stack.Ref; Namespace pkg/namespace.ID; StackID pkg/stack.ID; Update pkg/stack.UpdateID; Lease internal/token.Digest; Content []byte; Version int; StartedAt time.Time}
 type pkg/stack.JournalBatchRef struct{Key pkg/blob.Key; SHA256 [32]byte; Size int64}
 type pkg/stack.JournalEntries struct{}

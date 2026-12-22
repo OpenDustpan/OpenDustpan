@@ -1173,6 +1173,11 @@ type requestFlow struct {
 // checkpoints and the journal batches) pay nothing for this check: the store
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
+//
+// The end of an update reads the job that started it, in the transaction of the
+// write, so that a job that ended cannot write. This is 1 round trip
+// (GetUpdateJob) in "pulumi update cycle" and in "pulumi stack restore". An update
+// that a job started pays 2 more, for its claim and for the clock.
 func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
@@ -1274,7 +1279,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			70 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			71 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1326,7 +1331,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 78 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 79 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)

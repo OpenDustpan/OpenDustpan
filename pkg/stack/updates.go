@@ -530,7 +530,7 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		// The job whose token starts the update and its claim come later, with
 		// the start.
 		JobID:    "",
-		JobClaim: JobClaim{Operation: "", Token: 0},
+		JobClaim: JobClaim{Operation: "", Token: 0, Fence: 0},
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
 		GitHead: plan.GitHead,

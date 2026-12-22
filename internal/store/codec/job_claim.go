@@ -17,6 +17,8 @@ type JobClaimRow struct {
 	Owner          string
 	Token          int64
 	ExpiresAtMs    int64
+	// Fence is the failover version of the namespace of the job.
+	Fence int64
 }
 
 // Live returns the claim, and true when it lives at the time nowMs of the
@@ -28,8 +30,8 @@ func (r JobClaimRow) Live(nowMs int64) (stack.JobClaim, bool) {
 		r.OperationState == string(durable.StateRunning) &&
 		r.Operation != "" && r.Owner != "" && r.Token > 0 && r.ExpiresAtMs > nowMs
 	if !live {
-		return stack.JobClaim{Operation: "", Token: 0}, false
+		return stack.JobClaim{Operation: "", Token: 0, Fence: 0}, false
 	}
 
-	return stack.JobClaim{Operation: r.Operation, Token: r.Token}, true
+	return stack.JobClaim{Operation: r.Operation, Token: r.Token, Fence: r.Fence}, true
 }

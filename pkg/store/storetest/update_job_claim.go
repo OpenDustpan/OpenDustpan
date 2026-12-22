@@ -149,6 +149,7 @@ func jobClaimLosses() []jobClaimLoss {
 		{name: "no runner holds the claim", keepsStart: false, lose: setClaim("claim_owner = NULL")},
 		{name: "the operation ended", keepsStart: false, lose: setClaim("state = 'succeeded'")},
 		{name: "the job is missing", keepsStart: true, lose: setUpdates("job_id = 'job-missing'")},
+		{name: "the update is from before a restore", keepsStart: true, lose: setUpdates("job_fence = job_fence - 1")},
 		{name: "the update names no claim", keepsStart: true, lose: setUpdates("job_operation = '', job_claim = 0")},
 	}
 }
@@ -246,7 +247,7 @@ func leaseWrites() []leaseWrite {
 		}},
 		{name: "SaveLeasedUpdate of a copy with no job", write: save(func(u stack.Update) stack.Update {
 			u = renewedUpdate(u)
-			u.JobID, u.JobClaim = "", stack.JobClaim{Operation: "", Token: 0}
+			u.JobID, u.JobClaim = "", stack.JobClaim{Operation: "", Token: 0, Fence: 0}
 
 			return u
 		})},
@@ -293,10 +294,12 @@ func testJobClaimLive(t *testing.T, j jobUpdateWorld) {
 func testJobClaimBound(t *testing.T, j jobUpdateWorld) {
 	t.Helper()
 
-	want := stack.JobClaim{Operation: string(j.claim.Operation), Token: j.claim.Token}
+	want := stack.JobClaim{
+		Operation: string(j.claim.Operation), Token: j.claim.Token, Fence: j.f.fence.FailoverVersion,
+	}
 
 	u := j.f.create(t, j.f.ref, "u1", mutating())
-	u.JobID, u.JobClaim = j.jobID, stack.JobClaim{Operation: "op-forged", Token: 99}
+	u.JobID, u.JobClaim = j.jobID, stack.JobClaim{Operation: "op-forged", Token: 99, Fence: 99}
 	u = j.f.start(t, u)
 
 	if u.JobClaim != want {
@@ -313,10 +316,10 @@ func testJobClaimNoJob(t *testing.T, j jobUpdateWorld) {
 	t.Helper()
 
 	u := j.f.create(t, j.f.ref, "u1", mutating())
-	u.JobClaim, u.JournalVersion = stack.JobClaim{Operation: "op-forged", Token: 99}, 1
+	u.JobClaim, u.JournalVersion = stack.JobClaim{Operation: "op-forged", Token: 99, Fence: 99}, 1
 	u = j.f.start(t, u)
 
-	if u.JobClaim != (stack.JobClaim{Operation: "", Token: 0}) {
+	if u.JobClaim != (stack.JobClaim{Operation: "", Token: 0, Fence: 0}) {
 		t.Fatalf("claim of an update that no job started = %+v, want none", u.JobClaim)
 	}
 
@@ -382,11 +385,14 @@ func testJobClaimCheckUnknown(t *testing.T, j jobUpdateWorld) {
 		job   string
 		claim stack.JobClaim
 	}{
-		"an unknown job":    {"job-missing", u.JobClaim},
-		"a hostile job ID":  {"' OR 1=1 --", u.JobClaim},
-		"no claim":          {u.JobID, stack.JobClaim{Operation: "", Token: 0}},
-		"an older token":    {u.JobID, stack.JobClaim{Operation: u.JobClaim.Operation, Token: 0}},
-		"another operation": {u.JobID, stack.JobClaim{Operation: "op-other", Token: u.JobClaim.Token}},
+		"an unknown job":   {"job-missing", u.JobClaim},
+		"a hostile job ID": {"' OR 1=1 --", u.JobClaim},
+		"no claim":         {u.JobID, stack.JobClaim{Operation: "", Token: 0, Fence: 0}},
+		"an older fence": {u.JobID, stack.JobClaim{
+			Operation: u.JobClaim.Operation, Token: u.JobClaim.Token, Fence: u.JobClaim.Fence - 1,
+		}},
+		"an older token":    {u.JobID, stack.JobClaim{Operation: u.JobClaim.Operation, Token: 0, Fence: u.JobClaim.Fence}},
+		"another operation": {u.JobID, stack.JobClaim{Operation: "op-other", Token: u.JobClaim.Token, Fence: u.JobClaim.Fence}},
 	} {
 		err := j.f.s.CheckJobClaim(t.Context(), withJob(u, change.job, change.claim))
 		if !errors.Is(err, stack.ErrJobClaimEnded) {

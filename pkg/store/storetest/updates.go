@@ -348,7 +348,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		RestoredFrom:    restoredFrom,
 		CheckpointBytes: 0,
 		JobID:           "",
-		JobClaim:        stack.JobClaim{Operation: "", Token: 0},
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		GitHead:         "",
 		CLIVersion:      "",
 	}

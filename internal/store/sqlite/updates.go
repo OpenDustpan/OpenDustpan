@@ -81,6 +81,7 @@ func (s *Store) CreateUpdate(
 			JobID:            row.JobID,
 			JobOperation:     row.JobOperation,
 			JobClaim:         row.JobClaim,
+			JobFence:         row.JobFence,
 			GitHead:          row.GitHead,
 			CliVersion:       row.CLIVersion,
 		})
@@ -386,6 +387,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			JobID:            row.JobID,
 			JobOperation:     row.JobOperation,
 			JobClaim:         row.JobClaim,
+			JobFence:         row.JobFence,
 			GitHead:          row.GitHead,
 			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
@@ -576,7 +578,7 @@ func writeBuiltCheckpoint(
 func checkCheckpointWrite(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (updateJob, error) {
-	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0}}
+	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0, Fence: 0}}
 
 	if keyErr := checkCheckpointKey(ctx, tx.q, stackID, cp); keyErr != nil {
 		return none, keyErr
@@ -1226,6 +1228,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JobID:            row.JobID,
 		JobOperation:     row.JobOperation,
 		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
 		CliVersion:       row.CLIVersion,
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1256,7 +1259,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 func readLease(
 	ctx context.Context, q *db.Queries, stackID string, id stack.UpdateID, lease []byte,
 ) (updateJob, error) {
-	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0}}
+	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0, Fence: 0}}
 
 	row, err := q.GetUpdateLease(ctx, db.GetUpdateLeaseParams{StackID: stackID, ID: id.String()})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1273,7 +1276,7 @@ func readLease(
 	}
 
 	return updateJob{
-		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim},
+		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
 	}, nil
 }
 
@@ -1397,6 +1400,7 @@ func fromUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 		JobID:            row.JobID,
 		JobOperation:     row.JobOperation,
 		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
 		GitHead:          row.GitHead,
 		JournalVersion:   row.JournalVersion,
 		CLIVersion:       row.CliVersion,

@@ -317,14 +317,19 @@ type Update struct {
 
 // JobClaim names one claim of a job on the durable operation of one of its
 // phases. Another phase of the job has another operation, and a runner that
-// takes the phase over has a higher token, so the pair names one runner that
-// runs one phase.
+// takes the phase over has a higher token, so the operation and the token name
+// one runner that runs one phase.
 type JobClaim struct {
 	// Operation is the ID of the durable operation of the phase.
 	Operation string
 	// Token is the claim token of the claim. The first claim of an operation
 	// has the token 1.
 	Token int64
+	// Fence is the failover version of the namespace when the update started. A
+	// restore can bring back an operation with a claim token that a runner took
+	// before the restore, so the first two fields do not tell the two claims
+	// apart. A restore and a failover raise this version.
+	Fence int64
 }
 
 // Mutates reports whether the update may change the stack's state: neither a
