@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,9 @@ type sessionLeaf struct {
 // sessionPayload is the sealed answer of an open.
 type sessionPayload struct {
 	Values map[string]sessionLeaf `json:"values"`
+	// Profiles are the IDs of the profiles that the open read, the root
+	// profile too. Each read of the session checks the action on each.
+	Profiles []ID `json:"profiles"`
 }
 
 // Open checks profile:open on the root profile, merges the root profile with
@@ -98,7 +102,7 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 		return Opened{}, err
 	}
 
-	text, err := json.Marshal(sessionPayload{Values: values})
+	text, err := json.Marshal(sessionPayload{Values: values, Profiles: readIDs(resolver.reads)})
 	if err != nil {
 		s.recordAccessRefused(ctx, a, in.Namespace, root, audit.OutcomeFailure)
 
@@ -115,6 +119,19 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 	o := openStore{fence: fence, root: root, duration: resolver.duration, reads: resolver.reads}
 
 	return s.storeOpen(ctx, a, in, o, text)
+}
+
+// readIDs answers the ID of each profile in reads, once.
+func readIDs(reads []profileRead) []ID {
+	out := make([]ID, 0, len(reads))
+
+	for _, read := range reads {
+		if !slices.Contains(out, read.id) {
+			out = append(out, read.id)
+		}
+	}
+
+	return out
 }
 
 // refusalOutcome answers the outcome of the entry of a refused open: denied
@@ -240,19 +257,19 @@ func (s *Service) ReadSession(
 
 	id = sid
 
-	if len(paths) > MaxSessionPaths {
-		return SessionData{}, fmt.Errorf("%w: a read asks at most %d paths", ErrInvalid, MaxSessionPaths)
-	}
-
-	for _, p := range paths {
-		if err := CheckOpenPath(p); err != nil {
-			return SessionData{}, err
-		}
+	if err := checkReadPaths(paths); err != nil {
+		return SessionData{}, err
 	}
 
 	owner := PrincipalOwner(a.Principal.Subject)
 
 	sess, getErr := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
+
+	// A failed read of the store is no denial: it must not end a session that
+	// the caller may still read.
+	if getErr != nil && !errors.Is(getErr, ErrNotFound) {
+		return SessionData{}, fmt.Errorf("read open session: %w", getErr)
+	}
 
 	// The check names the root profile of the session, and the namespace
 	// when there is no session.
@@ -270,7 +287,75 @@ func (s *Service) ReadSession(
 		return SessionData{}, fmt.Errorf("read open session: %w", getErr)
 	}
 
-	return s.openSessionValues(ctx, ns, sess, paths)
+	return s.readAuthorized(ctx, a, sess, paths)
+}
+
+// readAuthorized opens the sealed answer of sess, checks each profile that it
+// names and answers the values at paths.
+func (s *Service) readAuthorized(ctx context.Context, a *Actor, sess Session, paths []string) (SessionData, error) {
+	payload, err := s.openPayload(ctx, sess.Namespace(), sess)
+	if err != nil {
+		return SessionData{}, err
+	}
+
+	if err := s.authorizeSessionProfiles(ctx, a, sess, payload.Profiles); err != nil {
+		return SessionData{}, err
+	}
+
+	return selectSessionValues(payload, paths)
+}
+
+// checkReadPaths checks the count and the text of the paths of a read.
+func checkReadPaths(paths []string) error {
+	if len(paths) > MaxSessionPaths {
+		return fmt.Errorf("%w: a read asks at most %d paths", ErrInvalid, MaxSessionPaths)
+	}
+
+	for _, p := range paths {
+		if err := CheckOpenPath(p); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// authorizeSessionProfiles checks profile:open on each profile that the open
+// of sess read. The session holds values of each of them, so a grant that
+// ended on one import ends the session. A payload that names no profile, or
+// that does not name the root profile, is not valid. A denial deletes the
+// session.
+func (s *Service) authorizeSessionProfiles(ctx context.Context, a *Actor, sess Session, profiles []ID) error {
+	if !slices.Contains(profiles, sess.Root()) {
+		return fmt.Errorf("open session: the stored answer names no root profile: %w", ErrInvalid)
+	}
+
+	for _, id := range profiles {
+		if err := s.authorizeSessionRead(ctx, a, sess.Namespace(), sess.ID(), &id); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// EndDeniedSession deletes the open session id of the caller a after another
+// layer refused its read with identity.ErrDenied, and writes the denied entry.
+// It changes nothing for a session that a does not own or that does not read.
+// The caller already answers the denial, so it returns nothing.
+func (s *Service) EndDeniedSession(ctx context.Context, a *Actor, ns namespace.Name, id string) {
+	if a == nil || a.Principal.Subject == "" {
+		return
+	}
+
+	// Defense in depth: the store reads an ID that is not a session ID as not
+	// found too; this check stays so that a hostile ID never reaches it.
+	sid, err := ParseSessionID(id)
+	if err != nil {
+		return
+	}
+
+	s.endSession(ctx, a, ns, sid)
 }
 
 // authorizeSessionRead checks profile:open for a read of the session id.
@@ -298,66 +383,118 @@ func (s *Service) authorizeSessionRead(ctx context.Context, a *Actor, ns namespa
 	return nil
 }
 
-// denySessionRead deletes the session after a refused read and answers the
-// denial. The delete and the denied entry share one transaction. A session
-// that does not read writes no entry and deletes nothing. A delete that fails
-// leaves the denial as the answer, and no value leaves.
+// endSessionTimeout is the limit for the delete of a session after a denial.
+const endSessionTimeout = 10 * time.Second
+
+// reasonSessionEnded is the reason of the entry of a refused read. It tells
+// this entry from the entry that a refused check writes.
+const reasonSessionEnded = "the server deletes the open session after a denied read"
+
+// reasonSessionNotEnded is the reason of the entry when the delete failed.
+const reasonSessionNotEnded = "the server could not delete the open session after a denied read"
+
+// reasonSessionGone is the reason of the entry when the session ended between
+// the read and the delete, for example through another denied read.
+const reasonSessionGone = "the open session ended before the denied read could delete it"
+
+// denySessionRead ends the session after a refused read and answers the denial.
 func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
-	denied := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
+	s.endSession(ctx, a, ns, id)
+
+	return fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
+}
+
+// endSession deletes the session after a refused read. The delete and the
+// denied entry share one transaction. A session
+// that does not read writes no entry and deletes nothing. A step that fails
+// leaves the denial as the answer, no value leaves, and the log names the step.
+func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, id string) {
+	// A client that disconnects must not keep the session alive.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSessionTimeout)
+	defer cancel()
 
 	owner := PrincipalOwner(a.Principal.Subject)
 
 	// The read names the root profile of the entry before the delete: after
 	// the delete the session reads as not found.
 	sess, err := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
+	if errors.Is(err, ErrNotFound) {
+		return
+	}
+
 	if err != nil {
-		return denied
+		s.warnSessionStays(ctx, "read the session")
+
+		return
 	}
 
 	p, err := s.store.Get(ctx, ns, RefByID(sess.Root()))
 	if err != nil {
-		return denied
+		// A deleted profile has no live name, and a failed read gives none.
+		// The session must end all the same, so the entry names the ID.
+		p.ID, p.Name = sess.Root(), Name(sess.Root())
 	}
 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
-		return denied
+		s.warnSessionStays(ctx, "read the namespace")
+
+		return
 	}
 
 	// Defense in depth: the store deletes only the session of the owner in
 	// the namespace, so a refused read cannot remove a session of another
 	// owner or namespace.
 	// The delete is best effort: the denial is the answer either way.
-	entry := s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied)
+	entry := s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionEnded)
 
-	if delErr := s.sessions.Delete(ctx, id, owner, fence, []audit.Entry{entry}); delErr != nil {
+	delErr := s.sessions.Delete(ctx, id, owner, fence, []audit.Entry{entry})
+
+	switch {
+	case delErr == nil:
+	case errors.Is(delErr, ErrNotFound):
+		s.appendRefused(ctx, fence, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionGone))
+	default:
 		// The delete and its entry share one transaction, so a failed delete
-		// wrote no entry. The denial still needs its record: write it alone.
-		s.appendRefused(ctx, fence, entry)
+		// wrote no entry. The denial still needs its record: write it alone, with
+		// the reason that the session stays.
+		s.warnSessionStays(ctx, "delete the session")
+		s.appendRefused(ctx, fence, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
 	}
-
-	return denied
 }
 
-// openSessionValues opens the sealed answer of sess and selects paths.
-func (s *Service) openSessionValues(
-	ctx context.Context, ns namespace.Name, sess Session, paths []string,
-) (SessionData, error) {
+// warnSessionStays logs the step that failed at the end of a session. Each read
+// of the session checks the grants again, so the session gives no value. The
+// line holds no error text, because it can hold data of the store.
+func (s *Service) warnSessionStays(ctx context.Context, step string) {
+	s.logger.LogAttrs(ctx, slog.LevelWarn, "profile: could not end an open session after a denied read",
+		slog.String("step", step))
+}
+
+// openPayload opens the sealed answer of sess.
+func (s *Service) openPayload(ctx context.Context, ns namespace.Name, sess Session) (sessionPayload, error) {
+	var none sessionPayload
+
 	sc, err := scopeOf(ns, sess.Root())
 	if err != nil {
-		return SessionData{}, err
+		return none, err
 	}
 
 	plain, err := s.sealer.Decrypt(ctx, sc, [][]byte{sess.Sealed()})
 	if err != nil || len(plain) != 1 {
-		return SessionData{}, fmt.Errorf("open session: %w", errOrInvalid(err))
+		return none, fmt.Errorf("open session: %w", errOrInvalid(err))
 	}
 
 	var payload sessionPayload
 	if err = json.Unmarshal(plain[0], &payload); err != nil {
-		return SessionData{}, fmt.Errorf("open session: stored answer is not valid: %w", ErrInvalid)
+		return none, fmt.Errorf("open session: stored answer is not valid: %w", ErrInvalid)
 	}
 
+	return payload, nil
+}
+
+// selectSessionValues answers the values of payload at paths, or all of them.
+func selectSessionValues(payload sessionPayload, paths []string) (SessionData, error) {
 	out := SessionData{Values: map[string]any{}, Secrets: map[string]bool{}}
 
 	if len(paths) == 0 {

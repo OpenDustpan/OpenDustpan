@@ -128,6 +128,68 @@ be read, produces a denial with the action `runner.body.refused`, the subject
 plan commit, finish and credentials, the session check records the same
 refusal with the reason `body`.
 
+A request on one of these paths, or on `/claims/{operation}/...`, that the
+server refuses for its release or for the proof of the runner key also writes
+one denial entry in the installation scope. The action is
+`runner.request.refused`, and the reason is one of these codes:
+
+| Reason | What the server refused | Subject of the entry |
+| --- | --- | --- |
+| `release` | no header `Dustpan-Release`, a release that does not parse, or a release outside the skew | `unverified-caller` |
+| `proof-header` | the header `Dustpan-Proof` is missing or does not parse | `unverified-caller` |
+| `runner-unknown` | no runner has the ID of the proof | `unverified-caller` |
+| `proof-key` | the signature or the time of the proof | `unverified-caller` |
+| `runner-retired` | the runner is retired | the runner ID |
+| `key-expired` | the runner key is older than 30 days | the runner ID |
+| `nonce-replay` | the server saw the nonce before | the runner ID |
+| `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
+
+A join that the server refuses after the release check and the decode of the
+body writes one entry with the action `runner.join.refused`. The subject is the
+ID of the join token when the server knows the token, so you can revoke it, and
+`unverified-runner` if not. The reason is one of these codes:
+
+| Reason | What the server refused |
+| --- | --- |
+| `join-request` | a field of the join is not valid |
+| `token-unknown` | the server does not know the token, or its pool is gone |
+| `token-used`, `token-expired` | the token |
+| `pool-mismatch` | the token is for another pool |
+| `challenge` | the signature does not match the key |
+| `runner-online` | a runner with this name is online |
+| `limit` | the pool has no room for another runner |
+| `namespace-not-home` | another installation holds the namespace |
+| `join-store` | the server could not read or write the join |
+
+A join with a refused release writes `runner.request.refused`, and a join with a
+body that does not decode writes `runner.join.refused` with the reason
+`invalid-body`.
+
+For one client, the refused joins with the same reason share one entry in a
+window. The entry names the token of the first of them, and the count of the next
+entry can include joins with other tokens.
+
+A runner whose proof verified can also get these entries, with the runner ID as
+the subject:
+
+| Action | Reason | What the server refused |
+| --- | --- | --- |
+| `runner.rotate.refused` | `new-key` | the new key is not valid |
+| `runner.rotate.refused` | `new-key-proof` | the signature of the new key |
+| `runner.claim.renew.refused` | `wrong-runner` | another runner holds the claim |
+| `runner.claim.release.refused` | `wrong-runner` | another runner holds the claim |
+
+The reason `wrong-runner` is not always an attack. A runner that lost its network
+can send its renewal after its lease passed. If another runner took the operation
+before that, the server writes this entry.
+
+These entries never hold a runner ID that no proof verified, a join token, a
+proof or the text of an error. The server limits the entries as for the session
+exchange below. For one client, `runner-unknown` and `proof-key` share one entry
+in a window, so that the time of the answer does not tell whether a runner ID
+exists. The answer to the runner does not depend on the entry. A client that
+closes its request during a read of the store writes no entry.
+
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /join` | join request | the runner ID, the pool, the lease |
@@ -137,7 +199,7 @@ refusal with the reason `body`.
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
 | `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
-| `POST /claims/{operation}/release` | the reason, and `exitCode` for the reason `launcher-exit` | 204, 400 `invalid`, or 409 when the claim has a job session |
+| `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
 `v1 sub=<runner ID> t=<Unix milliseconds> n=<nonce in hex> sig=<signature in base64url>`.
@@ -214,7 +276,8 @@ A poll checks for work at once. When a job phase or a cloud sweep for the
 pool starts on the same server instance, the poll checks again after the
 transaction commits. It also checks every 5 seconds for work from other
 instances or a missed signal. With no work, the poll returns 204 at the end
-of the requested wait (at most 50 seconds). A draining runner waits without
+of the requested wait (at most 50 seconds), or at once when the server shuts
+down. A draining runner waits without
 a claim. If an administrator retires the runner, the wait ends at the
 next check.
 
@@ -267,7 +330,15 @@ The server checks the `reason` of a release with an allowlist:
 | --- | --- | --- |
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
+| `operation-pod-refused` | none | Releases the claim, then writes the audit entry `claim-refused` with the change `refusal`. |
 | Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
+
+The reason `operation-pod-refused` is for the pod of an operation. No user can
+start a job in that pod yet, so no coordinator sends this reason. The field
+`refusal` holds one of the refusal codes of
+[the pod of an operation](../guides/runners.md#refusals-of-the-pod). A release
+with this reason and no `refusal`, an unknown code or an `exitCode` gets 400
+`invalid`. A `refusal` with another reason gets 400 `invalid`. The claim stays.
 
 A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
 and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
@@ -287,11 +358,12 @@ fails, the answer is an error and the release stays.
 
 The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `denied` and the runner as subject. Its changes are `event`, `reason`,
-`exitCode` (only with `launcher-exit`) and `release`. The change `release` is
+`exitCode` (only with `launcher-exit`), `refusal` (only with
+`operation-pod-refused`) and `release`. The change `release` is
 `released`, `failed` or `phase-failed`. If the append fails, the answer is an
 error and the release stays.
 
-Each release with one of the two reasons adds 1 to the count of refusals of the
+Each release with one of the three refusal reasons adds 1 to the count of refusals of the
 phase. The third one fails the phase with the reason
 `the runner refused this phase 3 times.`, and the change `release` is
 `phase-failed`.
@@ -433,8 +505,11 @@ helper socket refused during the step. Each entry has a `reason` and a
 `count`. The `reason` is `peer` (the peer is not the step user), `peercred`
 (the launcher could not read the peer credentials), `request` (the request or
 the answer write failed a check), `limit` (more than 16 open connections) or
-`deadline` (no full line in 5 seconds). The list has at most 5 entries, one
-for each reason, and each `count` is from 1 to 2147483647. The server answers
+`deadline` (no full line in 5 seconds). The server also accepts `key`, `step`
+and the reasons that start with `shared-`. They are for
+[the pod of an operation](../guides/runners.md#refusals-of-the-helper), and no
+launcher sends them yet. The list has at most one entry for each reason, 14 in
+all, and each `count` is from 1 to 2147483647. The server answers
 400 with the code `invalid` for an unknown reason, a reason twice, a list that
 is too long or a count outside the range, and writes one
 `runner.step.end-refused` entry. For each step end with at least one entry,
