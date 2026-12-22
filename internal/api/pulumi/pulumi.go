@@ -1353,7 +1353,7 @@ func classifyAuth(err error) (failure, bool) {
 			errcode.AuthRateLimited), true
 	case errors.Is(err, identity.ErrUnauthenticated), errors.Is(err, token.ErrInvalid),
 		errors.Is(err, stack.ErrAccessTokenUnchecked):
-		return coded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return coded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, sessionauth.ErrCSRF), errors.Is(err, sessionauth.ErrOtherSite):
 		return coded(http.StatusForbidden, err.Error(), errcode.Forbidden(err)), true
 	case errors.Is(err, errSessionUpdate):

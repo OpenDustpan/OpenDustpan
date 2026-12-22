@@ -4109,6 +4109,8 @@ func (pkg/secret.Scope).String() string
 func (pkg/session.CSRF).GoString() string
 func (pkg/session.CSRF).String() string
 func (pkg/session.Digest).String() string
+func (pkg/session.EndedByTimeError).Error() string
+func (pkg/session.EndedByTimeError).Unwrap() error
 func (pkg/session.ForgeToken).GoString() string
 func (pkg/session.ForgeToken).Reveal() string
 func (pkg/session.ForgeToken).String() string
@@ -7589,6 +7591,7 @@ type pkg/session.CookieSessions interface{Authenticate(ctx context.Context, r pk
 type pkg/session.Credentials struct{ProviderID string; UserName string; Password pkg/session.Password}
 type pkg/session.Digest [32]byte
 type pkg/session.EndReason string
+type pkg/session.EndedByTimeError struct{Subject string; Status pkg/session.Status}
 type pkg/session.Factor string
 type pkg/session.ForgeClaims struct{ExpiresAt time.Time; ConnectionID string; ForgeUserID string; SignInID string; KeyID string; Generation uint64; Token pkg/session.ForgeToken}
 type pkg/session.ForgeToken struct{}

@@ -312,7 +312,13 @@ the limits and the reasons for a failure are in
 - `POST /api/server/sign-out` ends the session.
 
 The session policy sets the idle limit and the maximum length: 15 minutes
-and 12 hours by default.
+and 12 hours by default. A request with the cookie of a session that ended
+only because of one of these limits gets `401` with the code
+`session.ended-by-time`. The cookie does not work again. Each other `401` has
+the code `auth.unauthenticated` and one same text, for example after a sign-out,
+after the end of all sessions of the person or for an unknown cookie, also when
+the session is past its time too. After a restore, the server knows only the
+sessions of the backup, with the last use that the backup holds.
 
 A request with the session cookie must send the CSRF value in the
 `X-Dustpan-CSRF` header, unless its method is GET, HEAD or OPTIONS. The

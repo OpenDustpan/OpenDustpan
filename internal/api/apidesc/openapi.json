@@ -3801,6 +3801,7 @@
           "server.method-not-allowed",
           "server.route-not-found",
           "session.csrf",
+          "session.ended-by-time",
           "session.other-site",
           "session.reason-required",
           "settings.key-unknown",

@@ -1,0 +1,49 @@
+package sessionauth_test
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// TestEndedByTime proves that a session that ended by time authenticates nobody,
+// and that an owner that no session can act as gets the plain refusal.
+func TestEndedByTime(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		subject string
+		want    bool
+	}{
+		{subject: "corp:alice", want: true},
+		{subject: "dev:admin", want: false},
+	} {
+		sessions := &fakeSessions{
+			err: session.EndedByTimeError{
+				Subject: tc.subject,
+				Status:  session.StatusIdle,
+			},
+			match: aliceMatch(),
+			calls: 0,
+		}
+
+		c, err := sessionauth.New(sessions, []string{consoleOrigin}, sessionauth.RefuseDevSubjects())
+		if err != nil {
+			t.Fatalf("new checker: %v", err)
+		}
+
+		p, caller, err := c.Authenticate(request(t, http.MethodGet, newSecret(t).Reveal(), nil))
+		if !errors.Is(err, identity.ErrUnauthenticated) || p.Subject != "" || caller.Match.Session.ID != "" {
+			t.Fatalf("%s: principal %q, session %q, %v; want none and ErrUnauthenticated", tc.subject, p.Subject,
+				caller.Match.Session.ID, err)
+		}
+
+		if got := errors.Is(err, sessionauth.ErrEndedByTime); got != tc.want {
+			t.Errorf("%s: ended by time = %t, want %t", tc.subject, got, tc.want)
+		}
+	}
+}

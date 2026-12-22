@@ -451,6 +451,7 @@ const (
 	ErrorCodeServerMethodNotAllowed                ErrorCode = "server.method-not-allowed"
 	ErrorCodeServerRouteNotFound                   ErrorCode = "server.route-not-found"
 	ErrorCodeSessionCsrf                           ErrorCode = "session.csrf"
+	ErrorCodeSessionEndedByTime                    ErrorCode = "session.ended-by-time"
 	ErrorCodeSessionOtherSite                      ErrorCode = "session.other-site"
 	ErrorCodeSessionReasonRequired                 ErrorCode = "session.reason-required"
 	ErrorCodeSettingsKeyUnknown                    ErrorCode = "settings.key-unknown"
