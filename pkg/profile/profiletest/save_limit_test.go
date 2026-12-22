@@ -81,6 +81,56 @@ func withSuffix(names []string, suffix string) []string {
 	return out
 }
 
+// saveLimitCase is one row of TestSaveLimitsTheRevisionsOfADocument.
+type saveLimitCase struct {
+	leaves int
+	reads  []string
+	// forms is the number of revision forms of each name that the save resolves.
+	forms int
+	want  error
+}
+
+// checkSaveLimit saves a document with the reads of tc over tc.leaves profiles.
+func checkSaveLimit(t *testing.T, tc saveLimitCase) {
+	t.Helper()
+
+	fx := newOpenFixture(t)
+	for _, leaf := range numbered("leaf", tc.leaves) {
+		createOpenProfile(t, fx, leaf, importDoc())
+	}
+
+	createOpenProfile(t, fx, "root", importDoc())
+
+	var reads atomic.Int64
+
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Store = countingStore{Store: cfg.Store, reads: &reads}
+	})
+
+	_, err := saveAs(t, fx, "admin", "root", readsDoc(tc.reads))
+	if !errors.Is(err, tc.want) {
+		t.Fatalf("save error = %v, want %v", err, tc.want)
+	}
+
+	// Two reads for each form of a name, and the ones of the saved profile
+	// itself.
+	if got := reads.Load(); got > int64(2*tc.forms*profile.MaxOpenRevisions+8) {
+		t.Errorf("the save read the store %d times, want at most two reads for each form of a name", got)
+	}
+
+	if tc.want == nil {
+		return
+	}
+
+	if !strings.Contains(err.Error(), "at most 64 revisions") {
+		t.Errorf("save error = %q, want it to name the limit", err)
+	}
+
+	if e := lastEntry(t, fx); e.Outcome != audit.OutcomeFailure {
+		t.Errorf("audit entry with outcome %s, want failure", e.Outcome)
+	}
+}
+
 // TestSaveLimitsTheRevisionsOfADocument saves documents that name many profiles.
 // The save must stop at MaxOpenRevisions revisions, before it reads the next one,
 // and must count each revision once.
@@ -89,13 +139,7 @@ func TestSaveLimitsTheRevisionsOfADocument(t *testing.T) {
 
 	const others = profile.MaxOpenRevisions - 1
 
-	for name, tc := range map[string]struct {
-		leaves int
-		reads  []string
-		// forms is the number of revision forms of each name that the save resolves.
-		forms int
-		want  error
-	}{
+	for name, tc := range map[string]saveLimitCase{
 		"at the limit":            {others, numbered("leaf", others), 1, nil},
 		"above the limit":         {others + 1, numbered("leaf", others+1), 1, profile.ErrLimit},
 		"thousands of names":      {others, append(numbered("leaf", others), numbered("no", 4000)...), 1, profile.ErrLimit},
@@ -106,41 +150,7 @@ func TestSaveLimitsTheRevisionsOfADocument(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			fx := newOpenFixture(t)
-			for _, leaf := range numbered("leaf", tc.leaves) {
-				createOpenProfile(t, fx, leaf, importDoc())
-			}
-
-			createOpenProfile(t, fx, "root", importDoc())
-
-			var reads atomic.Int64
-
-			fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
-				cfg.Store = countingStore{Store: cfg.Store, reads: &reads}
-			})
-
-			_, err := saveAs(t, fx, "admin", "root", readsDoc(tc.reads))
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("save error = %v, want %v", err, tc.want)
-			}
-
-			// Two reads for each form of a name, and the ones of the saved profile
-			// itself.
-			if got := reads.Load(); got > int64(2*tc.forms*profile.MaxOpenRevisions+8) {
-				t.Errorf("the save read the store %d times, want at most two reads for each form of a name", got)
-			}
-
-			if tc.want == nil {
-				return
-			}
-
-			if !strings.Contains(err.Error(), "at most 64 revisions") {
-				t.Errorf("save error = %q, want it to name the limit", err)
-			}
-
-			if e := lastEntry(t, fx); e.Outcome != audit.OutcomeFailure {
-				t.Errorf("audit entry with outcome %s, want failure", e.Outcome)
-			}
+			checkSaveLimit(t, tc)
 		})
 	}
 }

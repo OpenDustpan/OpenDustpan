@@ -41,6 +41,15 @@ func (r reference) Number() int {
 	return n
 }
 
+// String returns the reference as the document writes it.
+func (r reference) String() string {
+	if r.At == "" {
+		return string(r.Name)
+	}
+
+	return string(r.Name) + "@" + r.At
+}
+
 // at returns the revision that r names. No tag and the tag latest name the same
 // one.
 func (r reference) at() At {
@@ -49,15 +58,6 @@ func (r reference) at() At {
 	}
 
 	return At{Number: 0, Tag: TagName(r.At)}
-}
-
-// String returns the reference as the document writes it.
-func (r reference) String() string {
-	if r.At == "" {
-		return string(r.Name)
-	}
-
-	return string(r.Name) + "@" + r.At
 }
 
 var (

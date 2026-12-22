@@ -32,7 +32,7 @@ func TestRoutingChangesWithManyReferencesToOneValue(t *testing.T) {
 	}
 }
 
-// memoryOfRoutingChanges compares two documents with references references to one
+// memoryOfRoutingChanges compares two documents with that many references to one
 // value, and returns the bytes that the comparison asked for.
 func memoryOfRoutingChanges(t *testing.T, references int) uint64 {
 	t.Helper()

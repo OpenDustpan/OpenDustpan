@@ -131,7 +131,9 @@ func (r *saveReads) next(ctx context.Context, id ID) (readTarget, bool, error) {
 	if errors.Is(err, ErrNotFound) {
 		r.gone[id] = true
 
-		return readTarget{}, false, nil
+		var none readTarget
+
+		return none, false, nil
 	}
 
 	if err != nil {
