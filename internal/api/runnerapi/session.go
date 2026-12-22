@@ -900,7 +900,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
 			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: "",
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: neededProfile(j.Spec.Profiles),
 		},
 	}
 
@@ -909,6 +909,17 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	return resp, nil
+}
+
+// neededProfile returns the name of the first profile of a job, or "" for a job
+// with none. A launcher that cannot deliver a profile refuses each tool step of
+// an assignment that names one, so no tool runs without its credentials.
+func neededProfile(pins []job.ProfilePin) string {
+	if len(pins) == 0 {
+		return ""
+	}
+
+	return pins[0].Params().Root.Name
 }
 
 // gitModeOf returns the git credential mode of g with its default made

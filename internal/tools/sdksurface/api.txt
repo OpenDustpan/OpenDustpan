@@ -1118,6 +1118,7 @@ const pkg/job.MaxLogChunks untyped int = 65536
 const pkg/job.MaxOpenPerNamespace untyped int = 1000
 const pkg/job.MaxOpenPerUnit untyped int = 16
 const pkg/job.MaxPlanPart untyped int = 268435456
+const pkg/job.MaxProfileImports untyped int = 2048
 const pkg/job.MaxProfilePins untyped int = 60
 const pkg/job.MaxProfileRevisions untyped int = 64
 const pkg/job.MaxRedactLogBytes untyped int = 67108864
@@ -4826,7 +4827,7 @@ func pkg/job.CheckLogRedaction(v *pkg/job.LogRef, current bool, c pkg/history.Ca
 func pkg/job.CheckPlan(p *pkg/job.PlanRef, bound *pkg/job.PlanBinding, current string, notBefore time.Time) error
 func pkg/job.CheckPlanParts(parts []pkg/job.PlanPart) error
 func pkg/job.CheckPlanRedaction(s pkg/job.State) error
-func pkg/job.CheckProfilePins(pins []pkg/job.ProfilePin) error
+func pkg/job.CheckProfilePins(unit pkg/identity.Object, pins []pkg/job.ProfilePin) error
 func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error

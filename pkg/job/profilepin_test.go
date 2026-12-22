@@ -97,19 +97,31 @@ func TestProfilePinHostile(t *testing.T) {
 		"collection with no ID": func(p *job.ProfilePinParams) {
 			p.Object = identity.CollectionObject("acme", "team")
 		},
-		"no root":            func(p *job.ProfilePinParams) { p.Root.ID = "" },
-		"root revision 0":    func(p *job.ProfilePinParams) { p.Root.Revision = 0 },
-		"root with no name":  func(p *job.ProfilePinParams) { p.Root.Name = "" },
-		"target revision -1": func(p *job.ProfilePinParams) { p.Reads[0].Target.Revision = -1 },
-		"hidden rune":        func(p *job.ProfilePinParams) { p.Reads[0].Target.Name = "a\u202eb" },
-		"not UTF-8":          func(p *job.ProfilePinParams) { p.Reads[0].Reference = "a\xff" },
-		"long reference":     func(p *job.ProfilePinParams) { p.Reads[0].Reference = strings.Repeat("a", 513) },
-		"space at the end":   func(p *job.ProfilePinParams) { p.Reads[0].Reference = "aws " },
-		"no reference":       func(p *job.ProfilePinParams) { p.Reads[0].Reference = "" },
+		"no root":              func(p *job.ProfilePinParams) { p.Root.ID = "" },
+		"root revision 0":      func(p *job.ProfilePinParams) { p.Root.Revision = 0 },
+		"root with no name":    func(p *job.ProfilePinParams) { p.Root.Name = "" },
+		"target revision -1":   func(p *job.ProfilePinParams) { p.Reads[0].Target.Revision = -1 },
+		"hidden rune":          func(p *job.ProfilePinParams) { p.Reads[0].Target.Name = "a\u202eb" },
+		"not UTF-8":            func(p *job.ProfilePinParams) { p.Reads[0].Reference = "a\xff" },
+		"long reference":       func(p *job.ProfilePinParams) { p.Reads[0].Reference = strings.Repeat("a", 513) },
+		"space at the end":     func(p *job.ProfilePinParams) { p.Reads[0].Reference = "aws " },
+		"no reference":         func(p *job.ProfilePinParams) { p.Reads[0].Reference = "" },
+		"authority is a name":  func(p *job.ProfilePinParams) { p.Authority = "admin" },
+		"attachment is a name": func(p *job.ProfilePinParams) { p.Attachment = "base" },
+		"root ID is a name":    func(p *job.ProfilePinParams) { p.Root.ID, p.Reads = "base", nil },
+		"bad root ID":          func(p *job.ProfilePinParams) { p.Root.ID, p.Reads = "prf-1 x", nil },
+		"bad target ID":        func(p *job.ProfilePinParams) { p.Reads[1].Target.ID = "prf-3' x" },
+		"import of itself":     func(p *job.ProfilePinParams) { p.Reads[1].Target = p.Root },
+		"imports apart from the root": func(p *job.ProfilePinParams) {
+			p.Reads = append(p.Reads, readOf("prf-8", "x", revisionOf("prf-9", 1)), readOf("prf-9", "y", revisionOf("prf-8", 1)))
+		},
+		"import that vouches for itself": func(p *job.ProfilePinParams) {
+			p.Reads = append(p.Reads, readOf("prf-9", "x", revisionOf("prf-9", 1)))
+		},
 		"read of a stranger": func(p *job.ProfilePinParams) { p.Reads[1].By = "prf-9" },
 		"one import twice":   func(p *job.ProfilePinParams) { p.Reads = append(p.Reads, p.Reads[0]) },
 		"too many imports": func(p *job.ProfilePinParams) {
-			for i := range 32*job.MaxProfileRevisions + 1 {
+			for i := range job.MaxProfileImports + 1 {
 				p.Reads = append(p.Reads, readOf("prf-1", fmt.Sprintf("a-%d", i), revisionOf("prf-2", 1)))
 			}
 		},
@@ -151,6 +163,42 @@ func TestCheckProfilePins(t *testing.T) {
 		many = append(many, pinOf(t, p))
 	}
 
+	at := func(attachment string, object identity.Object) job.ProfilePin {
+		p := goodPin(t)
+		p.Attachment, p.Object, p.Reads = attachment, object, nil
+
+		return pinOf(t, p)
+	}
+
+	unit := first.Object
+	inNamespace := at("pat-n", identity.NamespaceObject("acme"))
+	inCollection := at("pat-c", identity.CollectionObject("acme", "team").WithCollectionID("col-1"))
+	inUnit := at("pat-u", unit)
+
+	renamed, err := identity.UnitObject("opentofu", "acme", "old-name")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	otherTool, err := identity.UnitObject("pulumi", "acme", "web/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two pins that are each under the limit of the imports.
+	heavy := make([]job.ProfilePin, 0, 2)
+
+	for _, id := range []string{"pat-1", "pat-2"} {
+		p := goodPin(t)
+		p.Attachment = id
+
+		for i := range job.MaxProfileImports / 2 {
+			p.Reads = append(p.Reads, readOf("prf-1", fmt.Sprintf("a-%d", i), revisionOf("prf-2", 1)))
+		}
+
+		heavy = append(heavy, pinOf(t, p))
+	}
+
 	for name, row := range map[string]struct {
 		pins []job.ProfilePin
 		bad  bool
@@ -162,10 +210,33 @@ func TestCheckProfilePins(t *testing.T) {
 		"one attachment twice":         {[]job.ProfilePin{pinOf(t, first), pinOf(t, first)}, true},
 		"an import with two revisions": {[]job.ProfilePin{pinOf(t, first), pinOf(t, moved)}, true},
 		"too many revisions":           {[]job.ProfilePin{pinOf(t, wide)}, true},
-		"a pin with no constructor":    {make([]job.ProfilePin, 1), true},
+		"the merge order":              {[]job.ProfilePin{inNamespace, inCollection, inUnit}, false},
+		"the unit first":               {[]job.ProfilePin{inUnit, inNamespace}, true},
+		"the collection first":         {[]job.ProfilePin{inCollection, inNamespace}, true},
+		"the unit with its old name":   {[]job.ProfilePin{at("pat-1", renamed.WithUnitID("ws-1"))}, false},
+		"another unit, same name":      {[]job.ProfilePin{at("pat-1", unit.WithUnitID("ws-2"))}, true},
+		"another tool, same ID":        {[]job.ProfilePin{at("pat-1", otherTool.WithUnitID("ws-1"))}, true},
+		"another namespace":            {[]job.ProfilePin{at("pat-1", identity.NamespaceObject("victim"))}, true},
+		"a collection elsewhere": {[]job.ProfilePin{
+			at("pat-1", identity.CollectionObject("victim", "team").WithCollectionID("col-1")),
+		}, true},
+		"too many imports in all":   {heavy, true},
+		"a pin with no constructor": {make([]job.ProfilePin, 1), true},
 	} {
-		if err := job.CheckProfilePins(row.pins); errors.Is(err, job.ErrInvalid) != row.bad {
-			t.Errorf("%s: CheckProfilePins() = %v, want refused %v", name, err, row.bad)
+		if checkErr := job.CheckProfilePins(unit, row.pins); errors.Is(checkErr, job.ErrInvalid) != row.bad {
+			t.Errorf("%s: CheckProfilePins() = %v, want refused %v", name, checkErr, row.bad)
 		}
+	}
+}
+
+// TestProfilePinNamesACycle proves that the refusal of a cycle says so.
+func TestProfilePinNamesACycle(t *testing.T) {
+	t.Parallel()
+
+	p := goodPin(t)
+	p.Reads[1].Target = p.Root
+
+	if _, err := job.NewProfilePin(p); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Errorf("NewProfilePin() = %v, want the cycle in the text", err)
 	}
 }

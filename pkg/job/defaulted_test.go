@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -142,9 +143,9 @@ func TestDefaultedStaysAfterTheSettingsChange(t *testing.T) {
 	}
 }
 
-// TestStartDropsThePinsOfThePlanner proves that a planner cannot give a job a
+// TestStartRefusesThePinsOfThePlanner proves that a planner cannot give a job a
 // profile.
-func TestStartDropsThePinsOfThePlanner(t *testing.T) {
+func TestStartRefusesThePinsOfThePlanner(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
@@ -157,13 +158,11 @@ func TestStartDropsThePinsOfThePlanner(t *testing.T) {
 		}
 	}
 
-	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan(""))
-	if err != nil {
-		t.Fatalf("StartOnce = %v", err)
+	if _, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("")); !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("StartOnce = %v, want ErrInvalid", err)
 	}
 
-	stored, err := r.store.Get(t.Context(), j.ID)
-	if err != nil || len(stored.Spec.Profiles) != 0 {
-		t.Errorf("pins of the job = %+v, %v, want none", stored.Spec.Profiles, err)
+	if len(r.store.creates) != 0 {
+		t.Errorf("creates = %d, want none", len(r.store.creates))
 	}
 }

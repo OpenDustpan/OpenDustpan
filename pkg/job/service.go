@@ -479,8 +479,11 @@ func fixServerFacts(
 	spec.Defaulted = DefaultedValues(req, spec)
 	spec.LocationSource = locationSource(req, spec)
 
-	// A planner reads no attachment, so it cannot pin a profile.
-	spec.Profiles = nil
+	// A planner reads no attachment, so it cannot pin a profile. Refuse the
+	// start: a dropped pin would hide a fault of the planner.
+	if len(spec.Profiles) != 0 {
+		return startRefusal(spec, fmt.Errorf("%w: the planner gave a profile", ErrInvalid))
+	}
 
 	err = fixRefProtected(ctx, port, unit, req, spec)
 	if err != nil {

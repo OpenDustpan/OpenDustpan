@@ -22,9 +22,12 @@ const (
 	maxPinTextBytes = 512
 	// maxPinIDLength is the longest stable ID of a pin.
 	maxPinIDLength = 64
-	// maxPinReads is the largest number of imports of one pin: 32 imports in
-	// each revision.
-	maxPinReads = 32 * MaxProfileRevisions
+	// MaxProfileImports is the largest number of imports of one job, over all
+	// its pins: 32 imports in each revision.
+	MaxProfileImports = 32 * MaxProfileRevisions
+	// The prefixes of the stable IDs of a pin.
+	pinAttachmentPrefix = "pat-"
+	pinProfilePrefix    = "prf-"
 )
 
 // ProfileRevision is one revision of one profile. Name is the name at the start
@@ -62,9 +65,10 @@ type ProfilePin struct {
 }
 
 // NewProfilePin returns a pin, or ErrInvalid for one that names no attachment,
-// no authority, no stable object, or a revision that no part of the pin reads.
+// no authority, no stable object, or an import that the attached profile does
+// not reach.
 func NewProfilePin(p ProfilePinParams) (ProfilePin, error) {
-	if !validPinID(p.Attachment) || !validPinID(p.Authority) {
+	if !hasPinID(p.Attachment, pinAttachmentPrefix) || !hasPinID(p.Authority, ident.PrincipalPrefix) {
 		return ProfilePin{}, fmt.Errorf(
 			"%w: a profile pin needs the ID of its attachment and of its authority",
 			ErrInvalid,
@@ -110,12 +114,21 @@ func (p ProfilePin) Revisions() []ProfileRevision {
 	return out
 }
 
-// CheckProfilePins refuses the pins of one job that are over a limit, that name
-// one attachment two times, or in which one import of one profile names two
-// revisions. It returns ErrInvalid.
-func CheckProfilePins(pins []ProfilePin) error {
-	if len(pins) > MaxProfilePins {
-		return fmt.Errorf("%w: a job holds at most %d profile attachments", ErrInvalid, MaxProfilePins)
+// CheckProfilePins refuses the pins of one job of unit that are over a limit,
+// that name one attachment two times, or in which one import of one profile
+// names two revisions. It refuses a pin whose object cannot cover the unit, and
+// pins that are not in merge order: the namespace, then the collection, then
+// the unit. It returns ErrInvalid.
+//
+// A pin of a collection is checked for its namespace only: a job does not hold
+// the collection of its unit.
+func CheckProfilePins(unit identity.Object, pins []ProfilePin) error {
+	if err := checkPinCount(pins); err != nil {
+		return err
+	}
+
+	if err := checkPinObjects(unit, pins); err != nil {
+		return err
 	}
 
 	attachments := map[string]bool{}
@@ -151,8 +164,72 @@ func CheckProfilePins(pins []ProfilePin) error {
 	return nil
 }
 
+// checkPinCount checks the number of pins and of imports, before a check that
+// reads each of them.
+func checkPinCount(pins []ProfilePin) error {
+	if len(pins) > MaxProfilePins {
+		return fmt.Errorf("%w: a job holds at most %d profile attachments", ErrInvalid, MaxProfilePins)
+	}
+
+	imports := 0
+	for i := range pins {
+		imports += len(pins[i].p.Reads)
+	}
+
+	if imports > MaxProfileImports {
+		return fmt.Errorf("%w: a job holds at most %d profile imports", ErrInvalid, MaxProfileImports)
+	}
+
+	return nil
+}
+
+// checkPinObjects checks that each pin can cover unit, and the merge order.
+func checkPinObjects(unit identity.Object, pins []ProfilePin) error {
+	last := rankNamespace
+
+	for i := range pins {
+		o := pins[i].p.Object
+		if o.Namespace() != unit.Namespace() {
+			return fmt.Errorf("%w: a profile pin is of another namespace than the job", ErrInvalid)
+		}
+
+		// The ID decides: a unit can have a new name since the attachment.
+		if o.IsUnit() && (o.Tool() != unit.Tool() || o.UnitID() != unit.UnitID()) {
+			return fmt.Errorf("%w: a profile pin is of another unit than the job", ErrInvalid)
+		}
+
+		rank := pinRank(o)
+		if rank < last {
+			return fmt.Errorf("%w: the profile pins are not in merge order", ErrInvalid)
+		}
+
+		last = rank
+	}
+
+	return nil
+}
+
+// The places of the kinds of object in the merge order.
+const (
+	rankNamespace = iota
+	rankCollection
+	rankUnit
+)
+
+// pinRank returns the place of the kind of o in the merge order.
+func pinRank(o identity.Object) int {
+	switch {
+	case o.IsUnit():
+		return rankUnit
+	case o.IsCollection():
+		return rankCollection
+	default:
+		return rankNamespace
+	}
+}
+
 func (r ProfileRevision) check() error {
-	if !validPinID(r.ID) || !validPinText(r.Name) || r.Revision < 1 {
+	if !hasPinID(r.ID, pinProfilePrefix) || !validPinText(r.Name) || r.Revision < 1 {
 		return fmt.Errorf("%w: a profile pin needs the ID, the name and the revision of each profile", ErrInvalid)
 	}
 
@@ -175,19 +252,15 @@ func checkPinObject(o identity.Object) error {
 	}
 }
 
-// checkPinReads checks that each read belongs to the root or to the target of
-// another read, and that no import is there two times.
+// checkPinReads checks that the root reaches each read, that no import is there
+// two times, and that no profile imports itself through others.
 func checkPinReads(root ProfileRevision, reads []ProfilePinRead) error {
-	if len(reads) > maxPinReads {
-		return fmt.Errorf("%w: a profile pin holds at most %d imports", ErrInvalid, maxPinReads)
-	}
-
-	known := map[string]bool{root.ID: true}
-	for i := range reads {
-		known[reads[i].Target.ID] = true
+	if len(reads) > MaxProfileImports {
+		return fmt.Errorf("%w: a profile pin holds at most %d imports", ErrInvalid, MaxProfileImports)
 	}
 
 	seen := map[[2]string]bool{}
+	targets := map[string][]string{}
 
 	for i := range reads {
 		r := &reads[i]
@@ -196,19 +269,68 @@ func checkPinReads(root ProfileRevision, reads []ProfilePinRead) error {
 		}
 
 		key := [2]string{r.By, r.Reference}
-		if !validPinText(r.Reference) || !known[r.By] || seen[key] {
-			return fmt.Errorf("%w: a profile pin holds an import that no profile of the pin names once", ErrInvalid)
+		if !validPinText(r.Reference) || seen[key] {
+			return fmt.Errorf("%w: a profile pin holds each import once, with its reference", ErrInvalid)
 		}
 
 		seen[key] = true
+		targets[r.By] = append(targets[r.By], r.Target.ID)
+	}
+
+	walk := pinWalk{targets: targets, open: map[string]bool{}, done: map[string]bool{}}
+	if !walk.visit(root.ID) {
+		return fmt.Errorf("%w: the imports of a profile pin make a cycle", ErrInvalid)
+	}
+
+	for by := range targets {
+		if !walk.done[by] {
+			return fmt.Errorf("%w: a profile pin holds an import that its profile does not reach", ErrInvalid)
+		}
 	}
 
 	return nil
 }
 
+// pinWalk follows the imports of a pin. The depth is at most the number of its
+// imports, which has a limit.
+type pinWalk struct {
+	targets map[string][]string
+	open    map[string]bool
+	done    map[string]bool
+}
+
+// visit marks each profile that id reaches, and reports whether it met no cycle.
+func (w *pinWalk) visit(id string) bool {
+	if w.done[id] {
+		return true
+	}
+
+	if w.open[id] {
+		return false
+	}
+
+	w.open[id] = true
+
+	for _, target := range w.targets[id] {
+		if !w.visit(target) {
+			return false
+		}
+	}
+
+	w.done[id] = true
+
+	return true
+}
+
 // validPinID reports whether s is a stable ID. The IDs come from other
 // packages, so only their common form is checked.
 func validPinID(s string) bool { return ident.Valid(s, maxPinIDLength) }
+
+// hasPinID reports whether s is a stable ID that starts with prefix. A name of a
+// principal or of a profile is not one.
+func hasPinID(s, prefix string) bool {
+	return len(s) > len(prefix) && strings.HasPrefix(s, prefix) && validPinID(s)
+}
 
 // validPinText reports whether s is safe to show in the API and in a log.
 func validPinText(s string) bool {

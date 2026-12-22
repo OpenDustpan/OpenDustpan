@@ -58,9 +58,19 @@ func encodePins(pins []job.ProfilePin) []profilePinBody {
 // Defense in depth: the pins were checked when the job started. This check
 // stays so that a row that a restore or another version wrote cannot open a
 // profile with a pin that no start makes.
-func decodePins(bodies []profilePinBody) ([]job.ProfilePin, error) {
+func decodePins(unit identity.Object, bodies []profilePinBody) ([]job.ProfilePin, error) {
 	if len(bodies) == 0 {
 		return nil, nil
+	}
+
+	// The counts come first, so that a hostile row costs no check of each part.
+	imports := 0
+	for i := range bodies {
+		imports += len(bodies[i].Reads)
+	}
+
+	if len(bodies) > job.MaxProfilePins || imports > job.MaxProfileImports {
+		return nil, fmt.Errorf("%w: profiles", errBodyValue)
 	}
 
 	out := make([]job.ProfilePin, 0, len(bodies))
@@ -74,7 +84,7 @@ func decodePins(bodies []profilePinBody) ([]job.ProfilePin, error) {
 		out = append(out, pin)
 	}
 
-	if err := job.CheckProfilePins(out); err != nil {
+	if err := job.CheckProfilePins(unit, out); err != nil {
 		return nil, fmt.Errorf("%w: profiles", errBodyValue)
 	}
 
@@ -92,6 +102,8 @@ func decodePin(b *profilePinBody) (job.ProfilePin, error) {
 		obj = obj.WithUnitID(b.ObjectID)
 	case obj.IsCollection():
 		obj = obj.WithCollectionID(b.ObjectID)
+	case b.ObjectID != "":
+		return job.ProfilePin{}, fmt.Errorf("object of a profile: %w", errBodyValue)
 	default:
 	}
 

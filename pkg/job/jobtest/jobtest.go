@@ -227,6 +227,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"create stores a queued job and get returns it", testCreateGet},
 		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
 		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
+		{"a create with the pin of another unit", testCreateForeignPins},
 		{"a repeat of a create with other profile pins gives the first job", testCreateKeyOtherPins},
 		{"create keeps the ref protected flag, and an absent flag reads false", testCreateRefProtected},
 		{"get of an unknown ID is ErrNotFound", testGetUnknown},
@@ -466,7 +467,7 @@ func spec(unit identity.Object, op job.Operation) job.Spec {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}},
 		Pool:         "rpl-default",
-		Profiles:     testPins(),
+		Profiles:     testPins(unit),
 		Edits:        nil,
 		Delivery:     "",
 		Defaulted:    nil,
@@ -671,30 +672,35 @@ func freeze(t *testing.T, h Harness, f fixture) job.Freeze {
 	return fr
 }
 
+// baseProfile is the ID of the profile that the tests attach to the namespace.
+const baseProfile = "prf-1"
+
 // testPins returns the profile pins of a test job: a profile of the namespace
 // with one import, and a profile of a unit.
-func testPins() []job.ProfilePin {
+func testPins(unit identity.Object) []job.ProfilePin {
 	const imported = 7
 
-	unit, err := identity.UnitObject("opentofu", "acme", "network")
-	if err != nil {
-		panic(err)
-	}
-
 	read := job.ProfilePinRead{
-		By: "prf-1", Reference: "aws@stable", Target: job.ProfileRevision{ID: "prf-2", Name: "aws", Revision: imported},
+		By:        baseProfile,
+		Reference: "aws@stable",
+		Target:    job.ProfileRevision{ID: "prf-2", Name: "aws", Revision: imported},
 	}
 
-	return []job.ProfilePin{
-		mustPin(&job.ProfilePinParams{
-			Attachment: "pat-1", Authority: "prn-base", Object: identity.NamespaceObject("acme"),
-			Root: job.ProfileRevision{ID: "prf-1", Name: "shared/base", Revision: 1}, Reads: []job.ProfilePinRead{read},
-		}),
-		mustPin(&job.ProfilePinParams{
-			Attachment: "pat-2", Authority: "prn-network", Object: unit.WithUnitID("ws-1"),
-			Root: job.ProfileRevision{ID: "prf-3", Name: "network", Revision: 1}, Reads: nil,
-		}),
+	base := mustPin(&job.ProfilePinParams{
+		Attachment: "pat-1", Authority: "prn-base", Object: identity.NamespaceObject(unit.Namespace()),
+		Root:  job.ProfileRevision{ID: baseProfile, Name: "shared/base", Revision: 1},
+		Reads: []job.ProfilePinRead{read},
+	})
+
+	// A unit of a fake can have no ID, and then no attachment names it.
+	if unit.UnitID() == "" {
+		return []job.ProfilePin{base}
 	}
+
+	return []job.ProfilePin{base, mustPin(&job.ProfilePinParams{
+		Attachment: "pat-2", Authority: "prn-network", Object: unit,
+		Root: job.ProfileRevision{ID: "prf-3", Name: "network", Revision: 1}, Reads: nil,
+	})}
 }
 
 func mustPin(p *job.ProfilePinParams) job.ProfilePin {

@@ -1,6 +1,7 @@
 package jobstore_test
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -68,14 +69,20 @@ func TestBodyRefusesDamagedPins(t *testing.T) {
 	}
 
 	for name, row := range map[string][2]string{
-		"attachment":              {`"attachment":"pat-b"`, `"attachment":"hostile' OR 1=1"`},
-		"attachment twice":        {`"attachment":"pat-b"`, `"attachment":"pat-a"`},
-		"no authority":            {`"authority":"prn-bo"`, `"authority":""`},
-		"object text":             {`"object":"opentofu:acme/net"`, `"object":"hostile:"`},
-		"object of a unit, no ID": {`"objectID":"unt-1"`, `"objectID":""`},
-		"object of a collection":  {`"objectID":"col-1"`, `"objectID":"hostile 1"`},
-		"revision 0":              {`"revision":7`, `"revision":0`},
-		"import of a stranger":    {`"by":"prf-a"`, `"by":"prf-hostile"`},
+		"attachment":                  {`"attachment":"pat-b"`, `"attachment":"hostile' OR 1=1"`},
+		"attachment twice":            {`"attachment":"pat-b"`, `"attachment":"pat-a"`},
+		"no authority":                {`"authority":"prn-bo"`, `"authority":""`},
+		"object text":                 {`"object":"opentofu:acme/net"`, `"object":"hostile:"`},
+		"object of a unit, no ID":     {`"objectID":"unt-1"`, `"objectID":""`},
+		"object of a collection":      {`"objectID":"col-1"`, `"objectID":"hostile 1"`},
+		"revision 0":                  {`"revision":7`, `"revision":0`},
+		"object of another namespace": {`"object":"acme"`, `"object":"hostile"`},
+		"ID on a namespace":           {`"object":"acme"`, `"object":"acme","objectID":"hostile 1"`},
+		"another namespace of a unit": {`"object":"opentofu:acme/net"`, `"object":"opentofu:hostile/net"`},
+		"another unit ID":             {`"objectID":"unt-1"`, `"objectID":"unt-hostile"`},
+		"authority is a name":         {`"authority":"prn-bo"`, `"authority":"hostile"`},
+		"import that reads itself":    {`"by":"prf-a"`, `"by":"prf-9"`},
+		"import of a stranger":        {`"by":"prf-a"`, `"by":"prf-hostile"`},
 	} {
 		if !strings.Contains(body, row[0]) {
 			t.Fatalf("%s: the body lacks %s: %s", name, row[0], body)
@@ -115,5 +122,18 @@ func TestBodyWithNoPins(t *testing.T) {
 
 	if err = jobstore.DecodeJobBody(body, &got); err != nil || !reflect.DeepEqual(got.Spec, in.Spec) {
 		t.Errorf("DecodeBody = %+v, %v, want the spec", got.Spec, err)
+	}
+}
+
+// TestBodyRefusesToWriteForeignPins proves that the writer refuses the pin of
+// another unit, so that it never stores a job that no read accepts.
+func TestBodyRefusesToWriteForeignPins(t *testing.T) {
+	t.Parallel()
+
+	in := fullJob(t)
+	in.Spec.Unit = in.Spec.Unit.WithUnitID("unt-other")
+
+	if _, err := jobstore.EncodeJobBody(&in); !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("EncodeBody = %v, want ErrInvalid", err)
 	}
 }

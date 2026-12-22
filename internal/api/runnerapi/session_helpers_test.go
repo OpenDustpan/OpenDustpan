@@ -42,6 +42,8 @@ type sessionJobs struct {
 	// seed holds log counters above the bytes that the case sent, so a case of
 	// a cap does not write 256 MiB. The reserve adds them to the stored chunks.
 	seed map[string]logSeed
+	// pins are the profiles of the job.
+	pins []job.ProfilePin
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -56,7 +58,7 @@ var _ job.CheckedRecorder = (*sessionJobs)(nil)
 func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
-		failure: map[string]error{}, seed: map[string]logSeed{},
+		failure: map[string]error{}, seed: map[string]logSeed{}, pins: nil,
 	}
 }
 
@@ -202,7 +204,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	spec := job.Spec{
 		Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
 		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-		LocationSource: "", Steps: steps, Pool: "", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
+		LocationSource: "", Steps: steps, Pool: "", Profiles: f.pins, Edits: nil, Delivery: "", Defaulted: nil,
 		RefProtected: false,
 	}
 	phase := job.Phase{
