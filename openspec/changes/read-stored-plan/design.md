@@ -17,12 +17,12 @@
 
 ## Structure
 
-`changeorder.PlanValue` has unexported fields, and only its constructors make one. The zero value is masked. No structure can prove that a reader classifies each value well, so the conformance suite gives each reader hostile plans and searches the whole summary for the secret.
+`plansummary.PlanValue` has unexported fields, and only its constructors make one. The zero value is masked. No structure can prove that a reader classifies each value well, so the conformance suite gives each reader hostile plans and searches the whole summary for the secret.
 
 ## Contract
 
 ```go
-// pkg/changeorder
+// internal/plansummary
 type PlanReader interface {
     Tool() string
     // Errors: ErrPlanFormat, ErrPlanTooLarge, or the error of display.
@@ -90,7 +90,7 @@ CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. Th
 | Reader | Size, depth and count limits | A plan above each limit is refused |
 | Port type | `MaskedValue` holds no content | The text and the JSON of a masked value hold the marker only |
 | Store | SHA-256 at the end of the part | A changed part gives an error and no summary |
-| CLI | A check of hidden characters before the print | An address with an escape sequence is not printed |
+| CLI | Quotes, escapes and a length limit for each text of the plan. A check that the pages hold the whole plan | An address with an escape sequence, with a run of spaces or with letters that look like another line prints in quotes, with escapes |
 
 ## Risks
 
