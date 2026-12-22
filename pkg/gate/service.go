@@ -454,10 +454,8 @@ func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
 		return nil
 	}
 
-	if limitsErr != nil {
-		return limitsErr
-	}
-
+	// checkLimits reads the limits, so a read that failed above fails the call
+	// here, or succeeds now and decides.
 	return s.checkLimits(ctx, subject, call)
 }
 
