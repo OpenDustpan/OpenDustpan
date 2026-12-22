@@ -19,11 +19,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// tokenWarningKind and tokenWarningVersion name the hourly check for tokens
+// expiryCheckKind and expiryCheckVersion name the hourly check for tokens
 // that expire soon, as the server registers it.
 const (
-	tokenWarningKind    durable.Kind = "token-expiry-warning"
-	tokenWarningVersion              = 1
+	expiryCheckKind    durable.Kind = "token-expiry-warning"
+	expiryCheckVersion int          = 1
 )
 
 var (
@@ -31,24 +31,43 @@ var (
 	errNoTokens            = errors.New("the store keeps no access tokens")
 )
 
-// SeedServiceToken stores an access token of the service principal principalID
-// that somebody made 60 days ago and that expires after left, with the ID id and the name name. It returns the
-// digest that the store keeps. A create through the API needs a fresh sign-in,
+// ServiceToken is a service token that SeedServiceToken stores.
+type ServiceToken struct {
+	ID          string
+	PrincipalID string
+	Name        string
+	// Left is the time to the expiry.
+	Left time.Duration
+}
+
+// SeedServiceToken stores the token seed of a service principal, which somebody
+// made 60 days ago. It returns the digest that the store keeps. A create through the API needs a fresh sign-in,
 // which the server with its own listener does not have, so this is a direct
 // store write. Nobody knows a secret of the token.
-func (e *Env) SeedServiceToken(
-	ctx context.Context, tb testing.TB, principalID, id, name string, left time.Duration,
-) string {
+func (e *Env) SeedServiceToken(ctx context.Context, tb testing.TB, seed ServiceToken) string {
 	tb.Helper()
 
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	never := time.Time{}
 	tok := accesstoken.Token{
-		LastUsedAt: never, RevokedAt: never, DisabledAt: never, ReplacedBy: "",
-		CreatedAt: at.AddDate(0, 0, -60), ExpiresAt: at.Add(left), ID: id, PrincipalID: principalID, Name: name,
-		Kind: accesstoken.KindService, CreatedBy: "e2e-token-seed", MakerID: MemberPrincipalID,
+		LastUsedAt: never,
+		RevokedAt:  never,
+		DisabledAt: never,
+		ReplacedBy: "",
+		CreatedAt: at.AddDate(
+			0,
+			0,
+			-60,
+		),
+		ExpiresAt:   at.Add(seed.Left),
+		ID:          seed.ID,
+		PrincipalID: seed.PrincipalID,
+		Name:        seed.Name,
+		Kind:        accesstoken.KindService,
+		CreatedBy:   "e2e-token-seed",
+		MakerID:     MemberPrincipalID,
 	}
-	digest := accesstoken.Digest(sha256.Sum256([]byte(tb.Name() + id)))
+	digest := accesstoken.Digest(sha256.Sum256([]byte(tb.Name() + seed.ID)))
 
 	e.withStore(ctx, tb, func(st namespace.Store) error {
 		tokens, ok := st.(accesstoken.Store)
@@ -60,7 +79,7 @@ func (e *Env) SeedServiceToken(
 			ctx,
 			tok,
 			digest,
-			storetest.ServerChange(at, "token:"+id),
+			storetest.ServerChange(at, "token:"+seed.ID),
 			accesstokentest.AllowFixture,
 		)
 		if err != nil {
@@ -80,7 +99,7 @@ func (e *Env) SeedServiceToken(
 func (e *Env) StartTokenWarnings(ctx context.Context, tb testing.TB, key string) {
 	tb.Helper()
 
-	req := durable.StartRequest{Key: key, Kind: tokenWarningKind, Version: tokenWarningVersion, Input: nil}
+	req := durable.StartRequest{Key: key, Kind: expiryCheckKind, Version: expiryCheckVersion, Input: nil}
 
 	e.withStore(ctx, tb, func(st namespace.Store) error {
 		var ops durable.Store

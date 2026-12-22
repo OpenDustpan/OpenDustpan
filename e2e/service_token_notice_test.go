@@ -17,9 +17,9 @@ import (
 
 // The IDs of the two tokens of the test.
 const (
-	soonTokenID  = "tok-e2e-soon"
-	laterTokenID = "tok-e2e-later"
-	day          = 24 * time.Hour
+	soonID  = "tok-e2e-soon"
+	laterID = "tok-e2e-later"
+	day     = 24 * time.Hour
 )
 
 // TestServiceTokenNotice makes a token of a service principal that expires in
@@ -88,12 +88,16 @@ func serviceTokenScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		http.StatusCreated,
 	}, &bot)
 
-	env.SeedServiceToken(ctx, t, bot.ID, laterTokenID, "later", 30*day)
-	digest := env.SeedServiceToken(ctx, t, bot.ID, soonTokenID, "soon", 5*day)
+	env.SeedServiceToken(ctx, t, e2e.ServiceToken{ID: laterID, PrincipalID: bot.ID, Name: "later", Left: 30 * day})
+	digest := env.SeedServiceToken(
+		ctx,
+		t,
+		e2e.ServiceToken{ID: soonID, PrincipalID: bot.ID, Name: "soon", Left: 5 * day},
+	)
 
 	env.StartTokenWarnings(ctx, t, "e2e-first")
 
-	got := recv.waitForAttribute(t, "service-token.expiry-warning", "token.id", soonTokenID)
+	got := recv.waitForAttribute(t, "service-token.expiry-warning", "token.id", soonID)
 	if got.Scope != e2e.Namespace || got.Object != e2e.Namespace || got.Attributes["level"] != "soon" ||
 		got.Attributes["principal.id"] != bot.ID || got.Attributes["token.name"] != "soon" {
 		t.Fatalf("warning = %+v, want the level soon of the token of %s", got, bot.Subject)
@@ -103,7 +107,7 @@ func serviceTokenScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 	defer recv.mu.Unlock()
 
 	if all := strings.Join(recv.raw, "\n"); len(recv.raw) != 1 || strings.Contains(all, digest) ||
-		strings.Contains(all, laterTokenID) {
+		strings.Contains(all, laterID) {
 		t.Fatalf(
 			"the receiver got %d requests, want one, for the token that expires soon and with no digest",
 			len(recv.raw),

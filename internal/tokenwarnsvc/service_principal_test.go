@@ -3,7 +3,7 @@ package tokenwarnsvc_test
 import (
 	"context"
 	"errors"
-	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,12 +49,27 @@ func TestServiceTokenWarning(t *testing.T) {
 		t.Fatalf("warning = %+v, want one of the namespace shop with no personal recipient", n)
 	}
 
-	want := map[string]string{
-		"token.id": "tok-test", "token.name": "build", "token.expires-at": "2026-08-14T05:00:00Z", "level": "soon",
-		"principal.id": "prn-owner", "principal.subject": "svc:shop/deploy",
+	checkServiceAttributes(t, n)
+}
+
+// checkServiceAttributes checks that n names the token, its expiry and its
+// service principal, and nothing else.
+func checkServiceAttributes(t *testing.T, n notify.Notification) {
+	t.Helper()
+
+	got := make([]string, 0, len(n.Attributes))
+	for name, value := range n.Attributes {
+		got = append(got, name+"="+value)
 	}
-	if !maps.Equal(n.Attributes, want) {
-		t.Fatalf("attributes = %v, want %v", n.Attributes, want)
+
+	slices.Sort(got)
+
+	want := []string{
+		"level=soon", "principal.id=prn-owner", "principal.subject=svc:shop/deploy",
+		"token.expires-at=2026-08-14T05:00:00Z", "token.id=tok-test", "token.name=build",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("attributes = %v, want %v", got, want)
 	}
 }
 
