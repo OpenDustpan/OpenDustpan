@@ -39,6 +39,7 @@ Errors the person may hit, and the one command that helps:
 Out of scope:
 
 - An open with the access `read` or `write`. Main has only opens of a person, and their access is `open` (ADR 205 decision 4). The change that adds the open of a job uses the access of this change. Proof: `profile.OpenInput` has no access, and `Service.Open` refuses a job token.
+- The open of a person. It gives every entry, as on main. The new facts limit no person yet.
 - The preview approval, the setting `reviewRequestPlans.profiles`, and the setting `reviewUnits`. They read the flags of this change.
 - The console page.
 
@@ -70,7 +71,7 @@ Where the path still costs the person time or surprises them:
 - Quote: "This flag is separate from the flag \"allowed for untrusted previews\"."
 - Quote: "The names and the syntax of the access and of the flag in the profile document. The OpenSpec change gives them, inside the entry rules of ADR 201."
 - Effect: this change gives the names, the syntax and the guard.
-- Conflict: possible. The recommendation of question 1 reads decision 1 as a rule for plans and applies only. The owner decides.
+- Conflict: none in this change. It exports nothing and changes no open. The words of decision 1 and the open of a person on main differ. The owner has that question, see "Open questions".
 
 **ADR 201: The profile document, imports and expressions** (not owner-tagged).
 
@@ -101,7 +102,7 @@ Where the path still costs the person time or surprises them:
 - Decisions that apply: 4 (changed by ADR 263).
 - Changed by: ADR 263, 286 and 354. Current rule: this ADR, with those.
 - Quote: "`open`: every other open, for example a person in the console"
-- Effect: the access of an open of a person is `open`. See question 1.
+- Effect: the access of an open of a person is `open`. This change does not change what that open gets.
 - Conflict: none.
 
 **ADR 362: Owner decisions of 8 November 2026: stable IDs** (owner-tagged: decision 1).
@@ -111,12 +112,14 @@ Where the path still costs the person time or surprises them:
 - Effect: a consumer names an entry by its ID and never by its path.
 - Conflict: none.
 
-## Answered questions
-
-- **Who is "the profile owner"?** ADR 413 uses the words, and main has no such role or grant. Answer (lead, 2026-12-21): a principal with `profile:manage` on the profile. This holds also for a rollback, a retract and a tag move that brings a flag back. Of the built-in roles, `admin`, `account-administrator` and `site-administrator` hold `profile:manage`. Each of them also holds `profile:write` and `profile:open`, so the new refusals reach only a principal with a custom role. The docs page names the roles.
-
 ## Open questions
 
-1. **What does an open of a person get?** For the project owner. ADR 413 decision 1 says that the server exports a secret with an access "only to an open with that access". The open of a person has the access `open`. Recommendation: such an open gets every entry, as today. The action `profile:open` is the right to read every secret of the profile, so the access of an entry does not limit a person. The access limits a plan.
-2. **Can a login block carry the flag for the applies of review units?** For the project owner. ADR 413 names a login block only for the flag of previews. Recommendation: no. Only a static secret with `$access: write` carries it.
-3. **Does a flag count through an import or an attachment?** For the project owner. ADR 413 decision 4 keeps imports as a way to split credentials, and does not say if a flag travels. Recommendation: through an import, no. Each profile owner decides for their own profile only, and an imported entry has no flag. For an attachment, yes: each attached profile keeps its own flags, because its own owner set them and no profile takes them over. A sandbox profile then holds its flagged entries itself.
+none
+
+Questions considered and answered:
+
+- **Who is "the profile owner"?** ADR 413 uses the words, and main has no such role or grant. Answer (lead, 2026-12-21): a principal with `profile:manage` on the profile. This holds also for a rollback, a retract and a tag move that brings a flag back. Of the built-in roles, `admin`, `account-administrator` and `site-administrator` hold `profile:manage`. Each of them also holds `profile:write` and `profile:open`, so the new refusals reach only a principal with a custom role. The docs page names the roles.
+- **What does an open of a person get?** This change leaves the open of a person as main has it (lead, 2026-12-22). The literal words of ADR 413 decision 1 differ, so the lead asked the project owner for the final rule. The change that adds the open of a job carries that rule.
+- **Can a login block carry the flag for the applies of review units?** No, only a static secret with `$access: write` (lead, 2026-12-22). ADR 413 decision 7 names a write entry, and decision 2 names a login block. The save refuses the flag on a block, and the error says why. A later change can add it without a break.
+- **Does a flag count through an import or an attachment?** Through an import, no. An attached profile keeps its own flags (lead, 2026-12-22).
+- **Can a person with only `profile:write` lose the three actions under "Usability"?** Yes (lead, 2026-12-22). A rollback can undo the change of a secret from read and write to write only, and the access must protect that case. A rollback or a tag move between revisions with the same secrets, IDs and accesses still needs only `profile:write`.

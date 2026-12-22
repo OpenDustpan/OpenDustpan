@@ -1,12 +1,12 @@
 ## 0. Before the code
 
-- [ ] 0.1 Get the answers to the open questions of the proposal and write "none" with the answers. Do not start task 1 before. Check: the section "Open questions" says "none".
+- [x] 0.1 Get the answers to the open questions of the proposal and write "none" with the answers. Check: the section "Open questions" says "none".
 - [ ] 0.2 Read each fact of "What main already does" on the current main, and record each difference in the pull request body. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests
 
-- [ ] 1.1 Add the parser cases in NEW file `pkg/profile/entry_access_test.go`: each value of the access, each flag on each access, a flag on a plain value, a bad ID, one ID two times, base64 that is not canonical, a flagged block that reads an import, another block or a write secret. Check: `go test ./pkg/profile -run TestEntryAccess` fails on main.
-- [ ] 1.2 Add the comparison cases in the same file: set, clear, removal, rename, move, a copied `$sealed` text, a `$sealed` text of an older revision, swapped IDs, a new `$secret`, an import with a flag, an expression that reads a write secret, a changed login block, a changed path that the block reads, and a document before with no IDs. Check: `go test ./pkg/profile -run TestFlagChanges` fails on main.
+- [ ] 1.1 Add the parser cases in NEW file `pkg/profile/entry_access_test.go`: each value of the access, each flag on each access, a flag on a plain value, a bad ID, one ID two times, base64 that is not canonical, a flagged block that reads an import, another block or a write secret, and the apply flag on a block. Check: `go test ./pkg/profile -run TestEntryAccess` fails on main.
+- [ ] 1.2 Add the comparison cases in the same file: set, clear, removal, rename, move, a copied `$sealed` text, a `$sealed` text of an older revision, swapped IDs, a new `$secret`, an import with a flag, an expression that reads a write secret, a changed login block, a changed path that the block reads, a document before with no IDs, and a rollback and a tag move with the same secrets, IDs and accesses that need only `profile:write`. Check: `go test ./pkg/profile -run TestFlagChanges` fails on main.
 - [ ] 1.3 Add the handler cases in NEW file `internal/api/profile/entry_access_test.go`: the fields of a read, the warning, and each error with its code. Check: `go test ./internal/api/profile -run TestEntryAccess` fails on main.
 
 ## 2. Build
@@ -21,6 +21,6 @@
 
 ## 3. Done
 
-- [ ] 3.1 Add the keys, the rules, the errors, the roles that can change a flag and the note about a document in Git to `docs/reference/profiles-api.md`. Check: `make docs-lint` passes.
+- [ ] 3.1 Add the keys, the rules, the errors, the roles that can change a flag and the note about a document in Git to `docs/reference/profiles-api.md`. The page says that `$access` limits plans and applies, and that a person with `profile:open` sees every secret. The page and `docs/release-notes/unreleased.md` name the three actions that now need `profile:open`. Check: `make docs-lint` passes.
 - [ ] 3.2 Add an e2e step to the profiles step in `e2e/`: save two accesses, read the IDs, set a flag as a manager, and show the 403 of a writer. Check: `make e2e` passes for that step on both stores.
 - [ ] 3.3 Run the usability check from the docs page alone, and run `make check`. Check: zero findings.

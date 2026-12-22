@@ -44,6 +44,22 @@ If a create, a save, a rollback, a tag move or a retract puts a stored secret un
 - **WHEN** a caller with only `profile:write` deletes a tag and creates it again on a revision with a secret
 - **THEN** the server answers 403 with `profile.routing-change-needs-open`
 
+#### Scenario: Refusal says what to do
+- **WHEN** the server refuses a stored secret that is not bound to its entry
+- **THEN** the message names the entry and the missing action `profile:open`, and for a `$sealed` text with no `$id` it says to read the profile again and to keep the `$id` line
+
+#### Scenario: Same secrets
+- **WHEN** a caller with only `profile:write` rolls back, or moves a tag, between two revisions whose secrets have the same bytes, IDs and accesses, and whose exports and login blocks are the same
+- **THEN** the server accepts the change
+
+### Requirement: The open of a person does not change
+
+The server SHALL give an open of a person each entry of the profile, whatever the access of the entry is.
+
+#### Scenario: Open with a read and a write secret
+- **WHEN** a person with `profile:open` opens a profile with a read secret and a write secret
+- **THEN** the session has both values
+
 ### Requirement: The access follows an expression
 
 The server SHALL give a value of an expression only to an access that each secret it reads allows. A value of an expression SHALL have no flag.
@@ -67,6 +83,10 @@ The server SHALL count only the flags of the document that holds them. The serve
 #### Scenario: Import of a flagged entry
 - **WHEN** a profile imports a profile with a flagged entry
 - **THEN** the entry has its access and no flag in the profile that imports it
+
+#### Scenario: Attached profile
+- **WHEN** a unit has an attached profile with a flagged entry
+- **THEN** the read of that profile shows the flag, and no other profile changes it
 
 #### Scenario: Flagged block that reads an import
 - **WHEN** a caller sets the flag on a login block with an input that reads a value of an import
@@ -95,6 +115,10 @@ The server SHALL accept `$allowUntrustedPreviews: true` only on a static secret 
 #### Scenario: Flag that does not fit
 - **WHEN** a caller sets the preview flag on a write entry or on an entry with no access, or the apply flag on a read entry
 - **THEN** the server answers 400 with `profile.invalid`, and the message names the path and the access that the flag needs
+
+#### Scenario: Apply flag on a login block
+- **WHEN** a caller sets the flag for the applies of review units on a login block
+- **THEN** the server answers 400 with `profile.invalid`, and the message says that only a static secret with `$access: write` can hold the flag
 
 #### Scenario: Show the flags
 - **WHEN** a caller reads a profile with one flag of each kind
