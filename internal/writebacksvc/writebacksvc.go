@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"sync"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -178,7 +177,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Service{cfg: cfg, starts: &budget{mu: sync.Mutex{}, used: map[string]usage{}}}, nil
+	return &Service{cfg: cfg, starts: newBudget(startsPerWindow, ErrTooManyStarts)}, nil
 }
 
 // Kind implements job.Executor.
@@ -194,7 +193,7 @@ func (s *Service) Base(ctx context.Context, spec *job.Spec) (string, error) {
 
 	ns := spec.Unit.Namespace()
 
-	err := s.starts.take(ns.String()+"/"+spec.Location.Connection, s.cfg.Now())
+	err := s.starts.take(connectionKey(ns, spec.Location.Connection), s.cfg.Now())
 	if err != nil {
 		return "", err
 	}

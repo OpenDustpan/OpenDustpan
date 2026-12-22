@@ -21,8 +21,12 @@ import (
 // editsPath is the path of the values of the edits of a job.
 const editsPath = jobPath + "/edits"
 
-const baseGoneText = "The Git host does not have the base commit of the job, so the server cannot show the old " +
-	"values. Start a new job."
+const (
+	baseGoneText = "The Git host does not have the base commit of the job, or the connection cannot see the " +
+		"repository, so the server cannot show the old values. Check the connection, then start a new job."
+	tooManyViewsText = "The namespace read the values of too many edits with this Git host connection. Wait one " +
+		"minute, then retry the request."
+)
 
 // EditViewer shows the values of the edits of one job. *writebacksvc.Viewer
 // implements it.
@@ -76,13 +80,7 @@ func (h *Handler) getEdits(w http.ResponseWriter, r *http.Request, p identity.Pr
 	// a viewer with a wrong check cannot show a value.
 	err := writebacksvc.AuthorizeView(ctx, h.authz, p, t.obj)
 	if err != nil {
-		h.guard.Record(ctx, r, p, refusal.Denial{
-			Action:       identity.ActionJobApprove,
-			Object:       t.obj,
-			Reason:       refusal.ReasonFor(err),
-			ReasonWithin: nil,
-			Window:       0,
-		})
+		h.recordRefusedView(r, p, t, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -92,6 +90,12 @@ func (h *Handler) getEdits(w http.ResponseWriter, r *http.Request, p identity.Pr
 		Principal: p, Job: &t.job, Fence: t.ns.Fence(), Entry: h.viewEntry(r, p),
 	})
 	if err != nil {
+		// The viewer checks the access limits of the unit too, so it can refuse a
+		// caller that the check above allowed.
+		if errors.Is(err, identity.ErrDenied) {
+			h.recordRefusedView(r, p, t, err)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
@@ -105,6 +109,18 @@ func (h *Handler) getEdits(w http.ResponseWriter, r *http.Request, p identity.Pr
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
+}
+
+// recordRefusedView writes the audit entry of a caller that may not see the edits
+// of the job of t.
+func (h *Handler) recordRefusedView(r *http.Request, p identity.Principal, t *target, err error) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action:       identity.ActionJobApprove,
+		Object:       t.obj,
+		Reason:       refusal.ReasonFor(err),
+		ReasonWithin: nil,
+		Window:       0,
+	})
 }
 
 // viewEntry returns the audit entry of a view with the caller and the facts of
@@ -131,6 +147,10 @@ func editsPathOf(j *job.Job) string {
 func classifyView(err error) (problem.Problem, bool) {
 	if errors.Is(err, writebacksvc.ErrBaseGone) {
 		return problem.RefusedText(baseGoneText, http.StatusConflict, errcode.JobBaseCommitGone), true
+	}
+
+	if errors.Is(err, writebacksvc.ErrTooManyViews) {
+		return problem.RefusedText(tooManyViewsText, http.StatusTooManyRequests, errcode.JobTooManyEdits), true
 	}
 
 	return problem.Pass()

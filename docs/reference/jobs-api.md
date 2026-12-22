@@ -192,21 +192,37 @@ of each key, so that an approver can read an edit before the approval. The field
 ```
 
 `before` is the value at the base commit. It is not there when the file does not
-have the key. `after` is not there when the edit deletes the key. For an
-encrypted value of a Pulumi stack settings file, `before` is not there and
-`secret` is `true`.
+have the key. A `before` of `null` is a key with the value null. `after` is not
+there when the edit deletes the key. For an encrypted value of a Pulumi stack
+settings file, `before` is not there and `secret` is `true`. A number that JSON
+cannot write, for example `017`, `1_000` or `.inf`, is a text.
+
+A character that shows as nothing is a JSON escape in the answer, for example
+`\u202e`, which changes the direction of the text. A JSON decoder turns the
+escape back into the character. A client that shows the values must make such
+characters visible again.
+
+The caller needs `job:read`, and `job:approve` or `unit:write-back`. The
+[access limits](gate-config-api.md) of the unit apply. A job token cannot read the
+values. A person with `unit:write-back` can start an edit of any key of the
+files in `writeBack.files`, and can then read the old value of that key here.
+So this person can read each value of these files that is not encrypted.
 
 The edits of a job cannot change after its start. So an approval of the job
-covers the values that this route showed. Each read writes an audit entry with
-the action `job:view-edits` and no value. The answer has the header
+covers the values that this route showed. Each request that the server allows
+writes an audit entry with the action `job:view-edits` and no value, before the
+server reads the Git host. The entry stays when that read fails. The answer has the header
 `Cache-Control: no-store`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 403 | `access.denied` | The caller has neither `job:approve` nor `unit:write-back` |
+| 400 | `job.invalid` | The server cannot read a file at the base commit, for example because it is too large or has a key two times |
+| 403 | `access.denied` | The caller has neither `job:approve` nor `unit:write-back`, or an access limit refuses the caller |
 | 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
-| 409 | `job.base-commit-gone` | The Git host does not have the base commit. Start a new job. |
+| 409 | `job.base-commit-gone` | The Git host does not have the base commit, or the connection cannot see the repository. Check the connection, then start a new job. |
+| 409 | `job.damaged` | The server cannot read the stored job |
 | 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
+| 429 | `job.too-many-edits` | A namespace can read the values of 60 jobs in one minute with one Git host connection, on each server instance. Wait one minute. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
 
 A retry with the same `Idempotency-Key` gives the first job, also when the

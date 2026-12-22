@@ -12,6 +12,7 @@ import (
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/writebacksvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -43,9 +44,17 @@ func getEdits(
 ) *httptest.ResponseRecorder {
 	t.Helper()
 
-	j := editStarter(t, job.SourceAPI).started
+	return getEditsOf(t, newFakeJobs(editStarter(t, job.SourceAPI).started), authz, viewer, entries, token)
+}
+
+func getEditsOf(
+	t *testing.T, jobs *fakeJobs, authz identity.Authorizer, viewer jobsapi.EditViewer, entries *recordingAudit,
+	token string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
 	h := newViewHandler(t, authz, handlerDeps{
-		jobs: newFakeJobs(j), units: nil, starter: nil, entries: entries, artifacts: nil, logs: nil, cursors: nil,
+		jobs: jobs, units: unitsOf(testUnit), starter: nil, entries: entries, artifacts: nil, logs: nil, cursors: nil,
 	}, nil, slog.New(slog.DiscardHandler), viewer)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, editsURL, nil)
@@ -122,6 +131,58 @@ func TestEditsRouteRefuses(t *testing.T) {
 	}
 }
 
+// TestEditsRouteRecordsADenialOfTheViewer checks a caller that only the viewer
+// refuses, for example because of an access limit.
+func TestEditsRouteRecordsADenialOfTheViewer(t *testing.T) {
+	t.Parallel()
+
+	viewer := &fakeViewer{requests: nil, err: fmt.Errorf("%w: a limit", identity.ErrDenied)}
+	entries := noEntries()
+
+	rec := getEdits(t, newAuthorizer(append(readsNamespace(), readHold, approveHold)...), viewer, entries, testToken)
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), editValue) || len(entries.entries) != 1 ||
+		entries.entries[0].Outcome != audit.OutcomeDenied || entries.entries[0].Object != "opentofu:acme/net" {
+		t.Errorf("edits = %d %s with the entries %+v", rec.Code, rec.Body.String(), entries.entries)
+	}
+}
+
+// TestEditsRouteOfADamagedJob checks that the route shows no value of a job that
+// the store cannot read.
+func TestEditsRouteOfADamagedJob(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeJobs()
+	store.damaged = map[job.ID]fakeDamaged{testJob: {
+		row: job.DamagedRow{ID: testJob, UnitID: testUnit, Reason: "the body is not JSON", State: "", Version: 0},
+		ns:  "acme",
+	}}
+	viewer := &fakeViewer{requests: nil, err: nil}
+
+	holds := append(readsUnits(testUnit), "job:approve opentofu:acme/net-"+testUnit)
+
+	rec := getEditsOf(t, store, newAuthorizer(holds...), viewer, noEntries(), testToken)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "job.damaged") ||
+		len(viewer.requests) != 0 {
+		t.Errorf("edits of a damaged job = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestEditsRouteOfAnUnreadableFile checks the answer when the server cannot read
+// a file at the base commit.
+func TestEditsRouteOfAnUnreadableFile(t *testing.T) {
+	t.Parallel()
+
+	viewer := &fakeViewer{requests: nil, err: fmt.Errorf("%w: file %q", job.ErrInvalid, "a.tfvars.json")}
+
+	rec := getEdits(
+		t, newAuthorizer(append(readsNamespace(), readHold, approveHold)...), viewer, noEntries(), testToken,
+	)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "job.invalid") ||
+		strings.Contains(rec.Body.String(), editValue) {
+		t.Errorf("edits = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestEditsRouteErrors checks the answer to each error of the viewer.
 func TestEditsRouteErrors(t *testing.T) {
 	t.Parallel()
@@ -135,6 +196,7 @@ func TestEditsRouteErrors(t *testing.T) {
 	}{
 		{job.ErrNotFound, http.StatusNotFound, "job.not-found"},
 		{writebacksvc.ErrBaseGone, http.StatusConflict, "job.base-commit-gone"},
+		{writebacksvc.ErrTooManyViews, http.StatusTooManyRequests, "job.too-many-edits"},
 		{forge.ErrUnavailable, http.StatusServiceUnavailable, "job.git-host-unavailable"},
 		{forge.ErrAuth, http.StatusConflict, "job.git-host-refused"},
 		{errDriver, http.StatusInternalServerError, ""},

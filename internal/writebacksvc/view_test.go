@@ -7,7 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/configedit"
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -23,6 +26,22 @@ type viewWorld struct {
 
 	holds   []identity.Action
 	authErr error
+	// failOn is an action whose check fails with authErr. Empty means each one.
+	failOn identity.Action
+	// caller is the principal of each view, and slow makes a read of the host wait
+	// until its context ends.
+	caller identity.Principal
+	slow   bool
+	viewer *writebacksvc.Viewer
+}
+
+// slowHost never answers a read of a file.
+type slowHost struct{ host }
+
+func (slowHost) ReadFile(ctx context.Context, _, _, _ string, _ int64) (forge.File, error) {
+	<-ctx.Done()
+
+	return forge.File{}, fmt.Errorf("read: %w", ctx.Err())
 }
 
 func (w *viewWorld) Authorize(_ context.Context, _ identity.Principal, a identity.Action, o identity.Object) error {
@@ -30,7 +49,7 @@ func (w *viewWorld) Authorize(_ context.Context, _ identity.Principal, a identit
 		w.t.Errorf("Authorize got the object %s", o)
 	}
 
-	if w.authErr != nil {
+	if w.authErr != nil && (w.failOn == "" || w.failOn == a) {
 		return w.authErr
 	}
 
@@ -44,11 +63,31 @@ func (w *viewWorld) Authorize(_ context.Context, _ identity.Principal, a identit
 func (w *viewWorld) view() (writebacksvc.View, error) {
 	w.t.Helper()
 
+	if w.viewer == nil {
+		w.viewer = w.newViewer()
+	}
+
+	var req writebacksvc.ViewRequest
+
+	req.Job = &w.job
+	req.Principal = w.caller
+	req.Entry.Subject, req.Entry.At, req.Entry.Channel = "ada", w.now, audit.ChannelAPI
+
+	return w.viewer.View(w.t.Context(), &req)
+}
+
+func (w *viewWorld) newViewer() *writebacksvc.Viewer {
+	w.t.Helper()
+
 	v, err := writebacksvc.NewViewer(writebacksvc.ViewerConfig{
-		Authorizer: w, Audit: auditor{w.delivery},
+		Authorizer: w, Audit: auditor{w.delivery}, Now: func() time.Time { return w.now },
 		OpenHost: func(_ context.Context, _ audit.Entry, ns namespace.Name, id string) (writebacksvc.Reader, error) {
-			if ns != "acme" || id != "con-1" {
+			if ns != w.namespace || id != w.connection {
 				w.t.Errorf("OpenHost(%s, %s)", ns, id)
+			}
+
+			if w.slow {
+				return slowHost{host{w.delivery}}, w.call("Open")
 			}
 
 			return host{w.delivery}, w.call("Open")
@@ -58,23 +97,19 @@ func (w *viewWorld) view() (writebacksvc.View, error) {
 		w.t.Fatalf("NewViewer = %v", err)
 	}
 
-	var req writebacksvc.ViewRequest
-
-	req.Job = &w.job
-	req.Principal.Subject = "ada"
-	req.Entry.Subject, req.Entry.At, req.Entry.Channel = "ada", w.now, audit.ChannelAPI
-
-	return v.View(w.t.Context(), &req)
+	return v
 }
 
 func newView(t *testing.T) *viewWorld {
 	t.Helper()
 
+	var caller identity.Principal
+
+	caller.Subject, caller.Kind = "ada", identity.KindPerson
+
 	return &viewWorld{
-		Authorizer: nil,
-		delivery:   newDelivery(t),
-		holds:      []identity.Action{identity.ActionJobApprove},
-		authErr:    nil,
+		Authorizer: nil, delivery: newDelivery(t), holds: []identity.Action{identity.ActionJobApprove}, authErr: nil,
+		failOn: "", caller: caller, slow: false, viewer: nil,
 	}
 }
 
@@ -155,6 +190,13 @@ func TestViewRefuses(t *testing.T) {
 	}{
 		{"a reader of the job", func(w *viewWorld) { w.holds = []identity.Action{identity.ActionJobRead} }, identity.ErrDenied, 0},
 		{"a failed check", func(w *viewWorld) { w.authErr = errRead }, errRead, 0},
+		{
+			"a failed check of one action", func(w *viewWorld) {
+				w.authErr, w.failOn, w.holds = errRead, identity.ActionJobApprove, writebacksvc.ViewActions()
+			}, errRead, 0,
+		},
+		{"a job token", func(w *viewWorld) { w.caller.Credential = identity.CredentialJobToken }, identity.ErrDenied, 0},
+		{"no base commit", func(w *viewWorld) { w.job.Spec.Location.Revision = "main" }, job.ErrInvalid, 0},
 		{"no edits", func(w *viewWorld) { w.job.Spec.Edits = nil }, job.ErrNotFound, 0},
 		{
 			"a path out of the directory",
@@ -183,6 +225,104 @@ func TestViewRefuses(t *testing.T) {
 			len(w.calls) != tt.calls {
 			t.Errorf("%s: View = %s, %v with the calls %v; want %v", tt.name, show(got), err, w.calls, tt.want)
 		}
+	}
+}
+
+// TestViewHasABudget checks that the views of one connection stop at the limit,
+// that each view has an audit entry, and that a different connection has a budget
+// of its own.
+func TestViewHasABudget(t *testing.T) {
+	t.Parallel()
+
+	const most = 60
+
+	w := newView(t)
+
+	for range most {
+		if _, err := w.view(); err != nil {
+			t.Fatalf("View = %v", err)
+		}
+	}
+
+	_, err := w.view()
+	if !errors.Is(err, writebacksvc.ErrTooManyViews) || w.count("Open") != most || len(w.entries) != most+1 {
+		t.Errorf("View = %v after %d calls and %d entries, want ErrTooManyViews", err, w.count("Open"), len(w.entries))
+	}
+
+	w.connection, w.job.Spec.Location.Connection = "con-2", "con-2"
+	if _, err = w.view(); err != nil {
+		t.Errorf("View with a different connection = %v", err)
+	}
+
+	w.connection, w.job.Spec.Location.Connection = "con-1", "con-1"
+	w.now = w.now.Add(time.Minute)
+
+	if _, err = w.view(); err != nil {
+		t.Errorf("View in the next minute = %v", err)
+	}
+}
+
+// TestViewStopsASlowHost checks that a host that never answers does not hold the
+// request.
+func TestViewStopsASlowHost(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newView(t)
+		w.slow = true
+
+		if _, err := w.view(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("View = %v, want DeadlineExceeded", err)
+		}
+	})
+}
+
+// TestViewLimitsAllFiles checks that the files of one view have a limit together.
+func TestViewLimitsAllFiles(t *testing.T) {
+	t.Parallel()
+
+	w := newView(t)
+	w.job.Spec.Edits = nil
+	w.files[base] = map[string]string{}
+
+	content := `{"size": "` + strings.Repeat("a", configedit.MaxFileBytes-20) + `"}`
+
+	for i := range 4<<20/configedit.MaxFileBytes + 1 {
+		name := fmt.Sprintf("f%d.auto.tfvars.json", i)
+		w.job.Spec.Edits = append(w.job.Spec.Edits, job.FileEdit{Path: name, Keys: map[string][]byte{"size": []byte("1")}})
+		w.files[base]["live/"+name] = content
+	}
+
+	if got, err := w.view(); !errors.Is(err, job.ErrInvalid) || got.Values != nil {
+		t.Errorf("View of %d files = %d values, %v; want ErrInvalid", len(w.job.Spec.Edits), len(got.Values), err)
+	}
+}
+
+// TestViewShowsHiddenCharacters checks that a character that shows as nothing is
+// an escape in the old and in the new value.
+func TestViewShowsHiddenCharacters(t *testing.T) {
+	t.Parallel()
+
+	w := newView(t)
+	w.files[base][file] = "{\"size\": \"a\u202eb\"}"
+	w.job.Spec.Edits[0].Keys["size"] = []byte("\"c\u200bd\"")
+
+	got, err := w.view()
+	if err != nil || show(got) != `net.auto.tfvars.json size "a\u202eb">"c\u200bd" false` {
+		t.Fatalf("View = %s, %v", show(got), err)
+	}
+}
+
+// TestViewOfAService checks the kind of the audit entry of a caller that is no
+// person.
+func TestViewOfAService(t *testing.T) {
+	t.Parallel()
+
+	w := newView(t)
+	w.caller.Kind = identity.KindWorkload
+
+	if _, err := w.view(); err != nil || len(w.entries) != 1 || w.entries[0].Kind != audit.KindToolOperation {
+		t.Fatalf("View = %v with the entries %+v", err, w.entries)
 	}
 }
 

@@ -34,6 +34,18 @@ func TestValues(t *testing.T) {
 		{"a long number", configedit.FormatPulumiSettings, pulumi, "app:big", "12345678901234567890123"},
 		{"a list", configedit.FormatPulumiSettings, pulumi, "app:list", `[1,"a"]`},
 		{"a mapping", configedit.FormatPulumiSettings, pulumi, "app:map", `{"b":1}`},
+		{"an octal number", configedit.FormatPulumiSettings, "config:\n  a:b: 017\n", "a:b", `"017"`},
+		{"a number with a separator", configedit.FormatPulumiSettings, "config:\n  a:b: 1_000\n", "a:b", `"1_000"`},
+		{"an infinite number", configedit.FormatPulumiSettings, "config:\n  a:b: .inf\n", "a:b", `".inf"`},
+		{
+			"a hidden character", configedit.FormatPulumiSettings, "config:\n  a:b: \"x\\u202Ey\"\n", "a:b",
+			`"x\u202ey"`,
+		},
+		{"a hidden character of tofu", configedit.FormatTofuVariables, "{\"size\": \"x\u200by\"}", "size", `"x\u200by"`},
+		{
+			"a hidden character above U+FFFF", configedit.FormatTofuVariables, "{\"size\": \"x\U000e0041\"}", "size",
+			`"x\udb40\udc41"`,
+		},
 		{"no key", configedit.FormatPulumiSettings, pulumi, "app:gone", "absent"},
 		{"an encrypted value", configedit.FormatPulumiSettings, pulumi, "app:token", "secret"},
 		{"an encrypted value inside", configedit.FormatPulumiSettings, pulumi, "app:deep", "secret"},
@@ -79,6 +91,16 @@ func TestValuesRefuses(t *testing.T) {
 		"an alias":  {configedit.FormatPulumiSettings, "config:\n  a:b: &x " + canary + "\n  a:c: *x\n", "a:c", configedit.ErrFile},
 		"a key two times": {
 			configedit.FormatPulumiSettings, "config:\n  a:b: " + canary + "\n  a:b: 2\n", "a:b", configedit.ErrFile,
+		},
+		"a nested key two times": {
+			configedit.FormatPulumiSettings, "config:\n  a:b: {c: 1, c: " + canary + "}\n", "a:b", configedit.ErrFile,
+		},
+		"a nested key in two forms": {
+			configedit.FormatPulumiSettings, "config:\n  a:b: [{\"\\u00e9\": 1, \"e\\u0301\": " + canary + "}]\n", "a:b",
+			configedit.ErrFile,
+		},
+		"a nested key that is a list": {
+			configedit.FormatPulumiSettings, "config:\n  a:b: {[" + canary + "]: 1}\n", "a:b", configedit.ErrFile,
 		},
 		"a large file": {
 			configedit.FormatTofuVariables, `{"size": "` + strings.Repeat("a", configedit.MaxFileBytes) + `"}`, "size",

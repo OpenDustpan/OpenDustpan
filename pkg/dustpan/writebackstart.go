@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -365,10 +366,11 @@ func checkEditRequest(req *job.StartRequest) error {
 var errWriteBackPorts = errors.New("write-back: the namespace store has no audit log, no principals or no state " +
 	"of the installation")
 
-// newEditViewer returns the viewer of the edits of a job. It returns false on a
-// server with no Git host service.
+// newEditViewer returns the viewer of the edits of a job. The access limits of the
+// unit hold for a view as for an approval. It returns false on a server with no
+// Git host service or no gate service, which starts no write-back.
 func newEditViewer(svc services, cfg *settings) (*writebacksvc.Viewer, bool, error) {
-	if svc.forgeSvc == nil || cfg.authorizer == nil {
+	if svc.forgeSvc == nil || svc.gates == nil || cfg.authorizer == nil {
 		return nil, false, nil
 	}
 
@@ -378,7 +380,10 @@ func newEditViewer(svc services, cfg *settings) (*writebacksvc.Viewer, bool, err
 	}
 
 	viewer, err := writebacksvc.NewViewer(writebacksvc.ViewerConfig{
-		Authorizer: cfg.authorizer, Audit: log,
+		Authorizer: unitLimits{
+			grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates),
+		},
+		Audit: log, Now: cfg.now,
 		OpenHost: func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Reader, error) {
 			return svc.forgeSvc.Open(ctx, e, ns, id)
 		},

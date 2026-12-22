@@ -3,13 +3,16 @@ package configedit
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Value is the value of one key of a config file.
 type Value struct {
-	// JSON is the value as JSON. It is nil for a secret.
+	// JSON is the value as JSON. It is nil for a secret. See Visible for its
+	// escapes.
 	JSON []byte
 	// Secret reports whether the file has the value in its encrypted form, or
 	// an encrypted value inside it.
@@ -19,7 +22,7 @@ type Value struct {
 // Values returns the value of each key of keys that doc has. A nil doc is a file
 // that does not exist, and has no key. It never returns a value that the file
 // has in its encrypted form. A number that JSON cannot write, for example 0x10,
-// is its text. The errors wrap ErrInvalid or ErrFile, and name no value.
+// 017, 1_000 or .inf, is its text. The errors wrap ErrInvalid or ErrFile, and name no value.
 func Values(f Format, doc []byte, keys []string) (map[string]Value, error) {
 	ed, err := f.editor()
 	if err != nil {
@@ -43,6 +46,26 @@ func Values(f Format, doc []byte, keys []string) (map[string]Value, error) {
 	return ed.values(doc, keys)
 }
 
+// Visible returns the JSON text raw with a JSON escape in place of each
+// character that shows as nothing, for example one that changes the direction of
+// the text, so that a person who reads raw sees it. The value stays the same.
+func Visible(raw []byte) []byte {
+	var b strings.Builder
+
+	// Such a character is only in a text: JSON allows no other place for it. The
+	// spaces between the tokens stay.
+	for _, r := range string(raw) {
+		switch {
+		case r == '\n' || r == '\t' || r == '\r' || !isBlank(r):
+			b.WriteRune(r)
+		default:
+			escapeJSON(&b, r)
+		}
+	}
+
+	return []byte(b.String())
+}
+
 func valuesTofu(doc []byte, keys []string) (map[string]Value, error) {
 	texts, err := lookupTofu(doc, keys)
 	if err != nil {
@@ -51,7 +74,7 @@ func valuesTofu(doc []byte, keys []string) (map[string]Value, error) {
 
 	found := make(map[string]Value, len(texts))
 	for k, text := range texts {
-		found[k] = Value{JSON: []byte(text), Secret: false}
+		found[k] = Value{JSON: Visible([]byte(text)), Secret: false}
 	}
 
 	return found, nil
@@ -82,40 +105,70 @@ func valuesPulumi(doc []byte, keys []string) (map[string]Value, error) {
 			continue
 		}
 
-		text, err := json.Marshal(plainOf(n))
+		plain, err := plainOf(n)
+		if err != nil {
+			return nil, err
+		}
+
+		text, err := json.Marshal(plain)
 		if err != nil {
 			return nil, fmt.Errorf("%w: the value of key %s has no form in JSON", ErrFile, shown(key))
 		}
 
-		found[key] = Value{JSON: text, Secret: false}
+		found[key] = Value{JSON: Visible(text), Secret: false}
 	}
 
 	return found, nil
 }
 
 // plainOf returns the data of n for a JSON encoder. The parser of the file
-// refuses an alias and a tag, so n is a scalar, a list or a mapping.
-func plainOf(n *yaml.Node) any {
+// refuses an alias and a tag, so n is a scalar, a list or a mapping. A mapping
+// that has a key twice, or a key that is not a scalar, has no one form in JSON.
+func plainOf(n *yaml.Node) (any, error) {
 	switch n.Kind {
 	case yaml.MappingNode:
-		m := make(map[string]any, len(n.Content)/2)
-		for _, p := range pairs(n) {
-			m[p.key.Value] = plainOf(p.value)
-		}
-
-		return m
+		return plainMapping(n)
 	case yaml.SequenceNode:
 		list := make([]any, 0, len(n.Content))
+
 		for _, c := range n.Content {
-			list = append(list, plainOf(c))
+			item, err := plainOf(c)
+			if err != nil {
+				return nil, err
+			}
+
+			list = append(list, item)
 		}
 
-		return list
+		return list, nil
 	case yaml.DocumentNode, yaml.AliasNode, yaml.ScalarNode:
-		return scalarOf(n)
+		return scalarOf(n), nil
 	}
 
-	return n.Value
+	return n.Value, nil
+}
+
+func plainMapping(n *yaml.Node) (map[string]any, error) {
+	m := make(map[string]any, len(n.Content)/2)
+	seen := make(map[string]bool, len(n.Content)/2)
+
+	for _, p := range pairs(n) {
+		name := norm.NFC.String(p.key.Value)
+		if p.key.Kind != yaml.ScalarNode || seen[name] {
+			return nil, fmt.Errorf("%w: a value has a key twice, or a key that is not a text", ErrFile)
+		}
+
+		seen[name] = true
+
+		item, err := plainOf(p.value)
+		if err != nil {
+			return nil, err
+		}
+
+		m[p.key.Value] = item
+	}
+
+	return m, nil
 }
 
 func scalarOf(n *yaml.Node) any {

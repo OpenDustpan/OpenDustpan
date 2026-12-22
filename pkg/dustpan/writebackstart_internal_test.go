@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -197,9 +198,42 @@ func TestEditThroughTheServer(t *testing.T) {
 	}
 
 	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
-	if  strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) ||
+	if strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) ||
 		!strings.Contains(log, "job:view-edits") {
 		t.Fatal("the audit log has the value of the edit, or does not name its file")
+	}
+}
+
+// TestEditValuesKeepTheAccessLimits sets an access limit after the start of an
+// edit. The grants of the caller still allow a view, and the limit refuses it.
+func TestEditValuesKeepTheAccessLimits(t *testing.T) {
+	t.Parallel()
+
+	w := newEditWorld(t, "")
+	started := w.start(t, editBody(editCanary, ""))
+	path := jobsPath + "/" + started.ID + "/edits"
+
+	w.request(t, http.MethodGet, path, "", http.StatusOK)
+
+	limits, ok := w.cfg.namespaceStore.(gate.Store)
+	if !ok {
+		t.Fatal("the store keeps no access limits")
+	}
+
+	_, err := limits.AccessLimits().Put(t.Context(), gate.AccessLimit{
+		Scope: gate.NamespaceScope("acme"), ID: "no-values", Version: 0, Policy: `forbid (principal, action, resource);`,
+	}, 0, w.fence, abandonEntry("acme", "namespace:manage-gates", "acme"))
+	if err != nil {
+		t.Fatalf("store the access limit: %v", err)
+	}
+
+	if got := string(w.request(t, http.MethodGet, path, "", http.StatusForbidden)); strings.Contains(got, editCanary) {
+		t.Errorf("a refused view = %s", got)
+	}
+
+	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
+	if !strings.Contains(log, `"denied"`) {
+		t.Errorf("the audit log has no denial of the view: %s", log)
 	}
 }
 

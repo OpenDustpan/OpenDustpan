@@ -24,7 +24,10 @@ const viewTime = 30 * time.Second
 const ActionViewEdits = "job:view-edits"
 
 // ErrBaseGone means that the Git host does not have the base commit of the job.
-var ErrBaseGone = errors.New("the Git host does not have the base commit of the job")
+// The Git host gives the same answer when the connection cannot see the
+// repository.
+var ErrBaseGone = errors.New("the Git host does not have the base commit of the job, or the connection cannot " +
+	"see the repository")
 
 // ViewActions returns the actions that let a principal see the values of the
 // edits of a job. One of them is enough: the principal may approve the job, or may
@@ -38,7 +41,8 @@ type EditValue struct {
 	Path string
 	Key  string
 	// Before is the value at the base commit as JSON. It is nil when the file or
-	// the key does not exist there, and when Secret is true.
+	// the key does not exist there, and when Secret is true. In Before and After, a
+	// character that shows as nothing is a JSON escape.
 	Before []byte
 	// Secret reports whether the value at the base commit is encrypted.
 	Secret bool
@@ -66,6 +70,7 @@ type ViewRequest struct {
 type ViewerConfig struct {
 	Authorizer identity.Authorizer
 	Audit      Auditor
+	Now        func() time.Time
 	OpenHost   func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (Reader, error)
 }
 
@@ -75,16 +80,17 @@ type Reader interface{ contents }
 // Viewer shows the values of the edits of one job to a person who may approve or
 // start it.
 type Viewer struct {
-	cfg ViewerConfig
+	cfg   ViewerConfig
+	views *budget
 }
 
 // NewViewer returns a Viewer. It returns ErrConfig when a dependency is missing.
 func NewViewer(cfg ViewerConfig) (*Viewer, error) {
-	if cfg.Authorizer == nil || cfg.Audit == nil || cfg.OpenHost == nil {
+	if cfg.Authorizer == nil || cfg.Audit == nil || cfg.Now == nil || cfg.OpenHost == nil {
 		return nil, fmt.Errorf("%w: a dependency of the viewer is missing", ErrConfig)
 	}
 
-	return &Viewer{cfg: cfg}, nil
+	return &Viewer{cfg: cfg, views: newBudget(viewsPerWindow, ErrTooManyViews)}, nil
 }
 
 // View returns the edits of the job of req. It writes the audit entry first, so
@@ -92,6 +98,7 @@ func NewViewer(cfg ViewerConfig) (*Viewer, error) {
 //
 //   - identity.ErrDenied when the principal has none of ViewActions on the unit
 //   - job.ErrNotFound for a job with no edits
+//   - ErrTooManyViews when the views used the budget of the connection
 //   - ErrBaseGone when the base commit is not in the repository
 //   - job.ErrInvalid when the server cannot read a file at the base commit
 //   - the errors of the Git host.
@@ -120,10 +127,15 @@ func (v *Viewer) View(ctx context.Context, req *ViewRequest) (View, error) {
 		return none, fmt.Errorf("record the view of the edits: %w", err)
 	}
 
+	ns, connection := req.Job.Spec.Unit.Namespace(), req.Job.Spec.Location.Connection
+	if err = v.views.take(connectionKey(ns, connection), v.cfg.Now()); err != nil {
+		return none, err
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, viewTime)
 	defer cancel()
 
-	host, err := v.cfg.OpenHost(ctx, entry, req.Job.Spec.Unit.Namespace(), req.Job.Spec.Location.Connection)
+	host, err := v.cfg.OpenHost(ctx, entry, ns, connection)
 	if err != nil {
 		return none, fmt.Errorf("open the Git host connection: %w", err)
 	}
@@ -133,8 +145,13 @@ func (v *Viewer) View(ctx context.Context, req *ViewRequest) (View, error) {
 
 // AuthorizeView returns nil when p has one of ViewActions on unit. An error that
 // is not a refusal ends the check, so a failed read never counts as a refusal of
-// one action only.
+// one action only. A job token never sees a value, also with a grant: a job does
+// not approve an edit.
 func AuthorizeView(ctx context.Context, authz identity.Authorizer, p identity.Principal, unit identity.Object) error {
+	if p.Credential == identity.CredentialJobToken {
+		return fmt.Errorf("%w: a job token cannot see the edits of a job", identity.ErrDenied)
+	}
+
 	denied := identity.ErrDenied
 
 	for _, action := range ViewActions() {
@@ -157,6 +174,7 @@ func (e *edits) view(ctx context.Context, host Reader) (View, error) {
 	var none View
 
 	out := View{BaseCommit: e.base, Values: nil}
+	total := 0
 
 	for i := range e.files {
 		f := &e.files[i]
@@ -170,6 +188,11 @@ func (e *edits) view(ctx context.Context, host Reader) (View, error) {
 
 		if err != nil {
 			return none, err
+		}
+
+		total += len(old)
+		if total > maxTotalBytes {
+			return none, fmt.Errorf("%w: the files of the edits have more than %d bytes", job.ErrInvalid, maxTotalBytes)
 		}
 
 		keys := slices.Sorted(maps.Keys(f.keys))
@@ -196,7 +219,7 @@ func newValue(raw []byte) []byte {
 		return nil
 	}
 
-	return raw
+	return configedit.Visible(raw)
 }
 
 func viewEntry(req *ViewRequest) audit.Entry {
