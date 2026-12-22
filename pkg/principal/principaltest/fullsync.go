@@ -32,7 +32,7 @@ func fullSyncChange(t *testing.T, fx GroupClaimsFixture, value string) func(ctx 
 	return func(ctx context.Context) error {
 		_, patchErr := svc.Patch(ctx, setting.InstallationScope(),
 			setting.Patch{{Key: principal.SettingFullSync, Value: value, Delete: false}},
-			setting.PatchRequest{Entry: entry(), IfMatch: current.Revision, Fresh: true})
+			setting.PatchRequest{Entry: entry(), IfMatch: current.Revision, Fresh: setting.FreshStepPassed})
 
 		return patchErr
 	}

@@ -26,6 +26,7 @@ func TestOnlyKnownSettingsTakeDatabaseValues(t *testing.T) {
 		"accessReview.collectionUnitCap",
 		"branding.preset",
 		"egress.allowPlainConnections",
+		"freshAuthEnabled",
 		"ipAllowlist.enabled",
 		"ipAllowlist.installation",
 		"password.minLength",

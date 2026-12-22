@@ -1992,6 +1992,18 @@ WHERE namespace = $1 AND sequence < $2
 ORDER BY sequence DESC
 LIMIT $3;
 
+-- name: ListAuditEntriesOfObjectBefore :many
+-- One page of the entries of one object of a namespace below a sequence,
+-- newest first. It reads the index audit_entries_ns_object, so a page reads no
+-- entry of another object.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND object_id = $2 AND sequence < $3
+ORDER BY sequence DESC
+LIMIT $4;
+
 -- name: ListAuditChainPage :many
 -- One bounded page of the chain of a namespace oldest first, for the chain
 -- check. The check reads the chain with this query in pages of
@@ -3822,6 +3834,9 @@ SELECT ciphertext
 FROM agent_secret_items
 WHERE ref = $1;
 
+-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = $1);
+
 -- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES ($1, $2);
@@ -3834,6 +3849,13 @@ VALUES ($1, $2, $3, $4);
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
 VALUES ($1, $2, $3, 'pending')
 ON CONFLICT (probe_id) DO NOTHING;
+
+-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES ($1, $2, $3, 'probe', $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
@@ -6963,6 +6985,31 @@ FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
          (unit_tool || ':' || namespace || '/' || unit_id) COLLATE "C"
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListDeclaredFollowersOfSource :many
+-- List the dependents that CountDeclaredFollowers counts. The delete runs it
+-- under its locks. The subquery lets the planner search the triggers of one
+-- namespace instead of a scan of all of them.
+WITH ranked AS (
+    SELECT n.name AS namespace, t.*,
+        row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = sqlc.arg(namespace))
+      AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY unit_tool COLLATE "C", unit_id COLLATE "C"
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListEnabledFollowTriggers :many
