@@ -458,10 +458,8 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later", true
 	case errors.Is(err, identity.ErrJobTokenEnded):
 		return http.StatusUnauthorized, identity.JobTokenEndedText, true
-	case errors.Is(err, identity.ErrJobTokenOtherUnit):
-		return http.StatusForbidden, identity.JobTokenOtherUnitText, true
-	case errors.Is(err, identity.ErrJobTokenPhase):
-		return http.StatusForbidden, identity.JobTokenPhaseText, true
+	case identity.JobTokenRefusalText(err) != "":
+		return http.StatusForbidden, identity.JobTokenRefusalText(err), true
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return http.StatusUnauthorized, "unauthenticated", true
 	case errors.Is(err, identity.ErrDenied):

@@ -9,8 +9,8 @@ import (
 )
 
 // ErrJobWrite reports a job that may not write the stack: a mutating update, a
-// cancel or any change of tags. It wraps identity.ErrDenied.
-var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrDenied)
+// cancel or any change of tags. It wraps identity.ErrJobTokenWrite.
+var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrJobTokenWrite)
 
 // jobWrites is the job model of a write to a stack. The services ask it before
 // the start of each mutating update and before each cancel that names a job.

@@ -87,7 +87,7 @@ func (a textAuthz) Authorize(ctx context.Context, p identity.Principal, action i
 // that ended with 401 and the text of a token that ended, and a job token of
 // another unit with 403 and the text of a token for one unit, and a job token
 // whose phase may not do the action with 403 and the text of the phase. Each answer
-// holds the fixed text only: no subject, no job, no unit and no reason.
+// holds the fixed text and the action only: no subject, no job, no unit and no reason.
 func TestJobTokenAnswerTexts(t *testing.T) {
 	t.Parallel()
 
@@ -110,7 +110,10 @@ func TestJobTokenAnswerTexts(t *testing.T) {
 	}{
 		{"ended job token", endedJobToken, http.StatusUnauthorized, identity.JobTokenEndedText},
 		{"job token of another unit", jobToken, http.StatusForbidden, identity.JobTokenOtherUnitText},
-		{"job token of a plan phase", planPhaseToken, http.StatusForbidden, identity.JobTokenPhaseText},
+		{
+			"job token of a plan phase", planPhaseToken, http.StatusForbidden,
+			"job token may not do the action unit:read " + identity.JobTokenPhaseText,
+		},
 		{"unknown access token", "nope", http.StatusUnauthorized, "unauthenticated"},
 	} {
 		rec := do(h, http.MethodGet, unitPath, "", bearer(tc.token))
