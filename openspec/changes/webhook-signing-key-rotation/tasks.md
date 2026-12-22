@@ -12,6 +12,9 @@
 - [x] 2.3 The routes, the error codes and the API description.
 - [x] 2.4 The second read of the dispatcher.
 
+- [x] 2.5 The notice `sink.signing-key-changed`. Check: the conformance case "a change of a signing key tells the administrators".
+- [ ] 2.6 The owner decides RFC 148. An ADR then records the decision.
+
 ## 3. A user can reach it
 
 - [x] 3.1 E2e: the receiver moves to the new key, on both stores: `e2e/job_notices_test.go`.

@@ -171,6 +171,10 @@ type Subscriptions interface {
 	// Record. A replace that changes only the name, or only the signing
 	// keys of a webhook sink, suspends and skips nothing.
 	//
+	// A replace that adds or deletes a signing key of a webhook sink appends
+	// the notification s.SigningKeyNotice in its transaction, also when it
+	// sends to another place.
+	//
 	// It returns ErrInvalid for a sink that fails Validate, for secrets
 	// that fail s.ValidateSealed (an item sealed for another sink or
 	// scope included), for a new secret item whose ref the scope holds or

@@ -35,3 +35,19 @@ A change of only the signing keys of a webhook destination SHALL suspend no subs
 #### Scenario: A rotation during a send
 - **WHEN** the keys change between the two reads of a send
 - **THEN** the delivery stays pending for its next attempt
+
+#### Scenario: A key and the URL change together
+- **WHEN** one write changes the URL and a signing key
+- **THEN** the subscriptions suspend and the pending deliveries skip
+
+#### Scenario: A deleted key
+- **WHEN** a delivery waits for its next attempt and a person deletes a key
+- **THEN** the next attempt has no signature of that key
+
+### Requirement: The administrators learn of each change of a signing key
+
+Each write that adds or deletes a signing key of a webhook destination SHALL append one `sink.signing-key-changed` for the administrators of the scope in the same transaction. The notification SHALL name the key by its ID and SHALL hold no value.
+
+#### Scenario: Add and delete
+- **WHEN** a person adds a key and deletes another
+- **THEN** the outbox holds one notification for each change, with the ID of the key and the person who made it

@@ -280,6 +280,15 @@ func (m *memStore) PutSink(
 			return err
 		}
 
+		if notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e); changed {
+			add, err := m.planAppend([]notify.Notification{notice})
+			if err != nil {
+				return err
+			}
+
+			m.commitAppend(add)
+		}
+
 		if ok && destinationChanged(old, s) {
 			if err := m.suspendSubscriptionsOf(s.ID, s.Version+1, e); err != nil {
 				return err

@@ -34,6 +34,7 @@ func TestSendsElsewhere(t *testing.T) {
 		{"a new chat token", notify.SinkChat, "a.example", []string{"url", "tok"}, []string{"url", "tok2"}, true},
 		{"no chat token", notify.SinkChat, "a.example", []string{"url", "tok"}, []string{"url"}, true},
 		{"a first chat token", notify.SinkChat, "a.example", []string{"url"}, []string{"url", "tok"}, true},
+		{"a new item of an unknown kind", "pager", "a.example", []string{"url", "k1"}, []string{"url", "k2"}, true},
 		{"a new email address", notify.SinkEmail, "b@example.com", nil, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

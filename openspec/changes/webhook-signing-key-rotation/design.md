@@ -9,6 +9,8 @@ A sink names its secret items by refs in a fixed order: the URL first, then the 
 3. **The ID of a key is its ref.** A ref is random, names one value for good, and is no secret.
 4. **The dispatcher reads again.** The sink and its secrets are two reads. When the secrets do not open and the sink has another version by then, or the read of the version fails, the attempt is temporary.
 
+5. **The store appends the notice.** `notify.Sink.SigningKeyNotice` makes it from the refs before and after the write, and `PutSink` appends it in its transaction. So no change of a key commits without its notice, whichever caller makes it.
+
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |

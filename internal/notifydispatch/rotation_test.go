@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -29,7 +32,12 @@ func (s *rotatingStore) Sinks(ctx context.Context, scope notify.Scope) ([]notify
 		return nil, s.readErr
 	}
 
-	return s.notifStore.Sinks(ctx, scope) //nolint:wrapcheck // The double passes the error of the store.
+	list, err := s.notifStore.Sinks(ctx, scope)
+	if err != nil {
+		return nil, fmt.Errorf("the store of the double: %w", err)
+	}
+
+	return list, nil
 }
 
 func (s *rotatingStore) SinkSecrets(
@@ -43,7 +51,12 @@ func (s *rotatingStore) SinkSecrets(
 		return nil, fmt.Errorf("rotate: %w", err)
 	}
 
-	return s.notifStore.SinkSecrets(ctx, scope, id) //nolint:wrapcheck // The double passes the error of the store.
+	sealed, err := s.notifStore.SinkSecrets(ctx, scope, id)
+	if err != nil {
+		return nil, fmt.Errorf("the store of the double: %w", err)
+	}
+
+	return sealed, nil
 }
 
 // errSinkRead is a short fault of the database.
@@ -89,7 +102,11 @@ func checkRotationDuringASend(t *testing.T, readErr error) {
 				return fmt.Errorf("seal: %w", err)
 			}
 
-			return inner.PutSink(t.Context(), s, sealed, r.fence, r.entry()) //nolint:wrapcheck // The test prints it.
+			if err = inner.PutSink(t.Context(), s, sealed, r.fence, r.entry()); err != nil {
+				return fmt.Errorf("put the sink: %w", err)
+			}
+
+			return nil
 		},
 	}
 
@@ -102,5 +119,78 @@ func checkRotationDuringASend(t *testing.T, readErr error) {
 
 	if got := len(rec.all()); got != 0 {
 		t.Fatalf("the sender got %d messages, want none before the next attempt", got)
+	}
+}
+
+// keySender keeps a copy of the signing keys of each send, because the
+// dispatcher clears them after it.
+type keySender struct {
+	err  error
+	keys *[]string
+}
+
+func (keySender) Kind() notify.SinkKind { return notify.SinkWebhook }
+
+func (s keySender) Send(_ context.Context, m notify.Message) error {
+	// The notices of the key changes go to the same sink.
+	if m.Notification.ID != "ntf-1" {
+		return nil
+	}
+
+	names := make([]string, 0, len(m.Secrets))
+	for _, k := range m.Secrets {
+		names = append(names, string(k))
+	}
+
+	*s.keys = append(*s.keys, strings.Join(names, "+"))
+
+	return s.err
+}
+
+// TestAPendingDeliveryUsesTheActiveKeys proves that each attempt of a delivery
+// that waits signs with the keys that the sink has at that time, so no attempt
+// uses a deleted key.
+func TestAPendingDeliveryUsesTheActiveKeys(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+
+	var used []string
+
+	attempt := func(err error) {
+		r.senders = webhookSenders(keySender{err: err, keys: &used})
+		r.runOnce()
+		r.now = r.now.Add(notify.RetryWait(len(used)) + time.Second)
+	}
+
+	s := r.sink("snk-1")
+	url, first := s.SecretRefs[0], s.SecretRefs[1]
+
+	put := func(version int64, refs []string, added ...notify.SinkSecret) {
+		s.Version, s.SecretRefs = version, refs
+
+		sealed, err := testSealer().Seal(t.Context(), s, added)
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+
+		if err = r.st.PutSink(t.Context(), s, sealed, r.fence, r.entry()); err != nil {
+			t.Fatalf("PutSink: %v", err)
+		}
+	}
+
+	attempt(notify.ErrTemporary)
+	put(1, []string{url, first, "itm-second"}, notify.SinkSecret{Ref: "itm-second", Value: []byte("key-2")})
+	attempt(notify.ErrTemporary)
+	put(2, []string{url, "itm-second"})
+	attempt(nil)
+
+	if want := []string{"key", "key+key-2", "key-2"}; !slices.Equal(used, want) {
+		t.Fatalf("keys of the attempts = %v, want %v", used, want)
+	}
+
+	if hist := r.history("sub-1"); len(hist) != 3 {
+		t.Fatalf("History = %+v, want the message and the two notices", hist)
 	}
 }

@@ -593,7 +593,7 @@ func (k NotificationStore) PutSink(
 	w := scopedWrite{scope: known(s.Scope), mismatch: notify.ErrInvalid, label: "", entry: &e}
 
 	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ notify.Scope) error {
-		changed, err := sinkDestinationChanged(ctx, q, s)
+		before, err := storedSink(ctx, q, s)
 		if err != nil {
 			return err
 		}
@@ -607,7 +607,13 @@ func (k NotificationStore) PutSink(
 			return secretsErr
 		}
 
-		if changed {
+		if notice, ok := s.SigningKeyNotice(before.refs, stored.Version, e); ok {
+			if noticeErr := appendNotifications(ctx, q, s.Scope, []notify.Notification{notice}); noticeErr != nil {
+				return noticeErr
+			}
+		}
+
+		if before.exists && s.SendsElsewhere(before.target, before.refs) {
 			suspendErr := suspendSubscriptionsOf(
 				ctx,
 				q,
@@ -623,29 +629,38 @@ func (k NotificationStore) PutSink(
 	})
 }
 
-// sinkDestinationChanged reports whether the write of s sends to another place
-// than the stored sink, by the rule of notify.Sink.SendsElsewhere. The kind
-// cannot change. A new sink changes nothing.
-func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (bool, error) {
+// sinkBefore is the part of a stored sink that decides what a write of the
+// sink changes: whether it sends to another place, and its signing keys.
+type sinkBefore struct {
+	target string
+	refs   []string
+	exists bool
+}
+
+// storedSink returns the stored sink that the write of s replaces, and a zero
+// sinkBefore for a new sink.
+func storedSink(ctx context.Context, q *db.Queries, s notify.Sink) (sinkBefore, error) {
+	none := sinkBefore{target: "", refs: nil, exists: false}
+
 	old, err := q.GetNotificationSink(ctx, s.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return none, nil
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("select sink: %w", err)
+		return none, fmt.Errorf("select sink: %w", err)
 	}
 
 	// A sink of another scope is notify.ErrNotFound at the write.
 	if old.Namespace != s.Scope.ID().String() {
-		return false, nil
+		return none, nil
 	}
 
 	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
 		Namespace: s.Scope.ID().String(), SinkID: s.ID,
 	})
 	if err != nil {
-		return false, fmt.Errorf("select sink secrets: %w", err)
+		return none, fmt.Errorf("select sink secrets: %w", err)
 	}
 
 	refs := make([]string, 0, len(rows))
@@ -653,7 +668,7 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 		refs = append(refs, r.Ref)
 	}
 
-	return s.SendsElsewhere(old.Target, refs), nil
+	return sinkBefore{target: old.Target, refs: refs, exists: true}, nil
 }
 
 // sinkChange names the sink whose destination a write changed, and the version

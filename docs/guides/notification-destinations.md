@@ -161,6 +161,10 @@ Each subscription stays active during the rotation.
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
    ```
 
+Each change of a key writes an audit entry and gives the administrators of the
+namespace one `sink.signing-key-changed`, with the ID of the key. A subscription
+to `sink.*` sends it to a destination.
+
 If your receiver refuses a message with 400, 401 or 403, the server does not
 send that message again. Fix the receiver, then
 [redeliver the message](#send-a-delivery-again).

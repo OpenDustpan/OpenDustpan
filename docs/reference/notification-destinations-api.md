@@ -269,6 +269,16 @@ A cancel of a job whose stored record is damaged sends no notification,
 because the server cannot read which workspace or stack the job is for. The
 audit log holds the cancel.
 
+### Signing key changes
+
+`sink.signing-key-changed` says that a person added a signing key to a webhook
+or deleted one. `object` is `notifications:<namespace>`, `objectId` is the ID of
+the destination and `subject` is the person. The attribute `sink` has the ID of
+the destination, `signing-key.added` the ID of a new key and
+`signing-key.deleted` the ID of a deleted key. No attribute has the value of a
+key. The creator of a subscription needs `namespace:read` and
+`namespace:manage-notifications` to receive it.
+
 ### Service token warnings
 
 `service-token.expiry-warning` says that an access token of a service principal

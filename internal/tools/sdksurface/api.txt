@@ -1605,6 +1605,7 @@ const pkg/notify.SeverityInfo pkg/notify.Severity = 1
 const pkg/notify.SeverityWarning pkg/notify.Severity = 2
 const pkg/notify.SignInLocked pkg/notify.Type = "sign-in.locked"
 const pkg/notify.SignatureTolerance time.Duration = 300000000000
+const pkg/notify.SigningKeyChanged pkg/notify.Type = "sink.signing-key-changed"
 const pkg/notify.SinkChat pkg/notify.SinkKind = "chat"
 const pkg/notify.SinkEmail pkg/notify.SinkKind = "email"
 const pkg/notify.SinkIDPrefix untyped string = "snk-"
@@ -3938,6 +3939,7 @@ func (pkg/notify.Severity).String() string
 func (pkg/notify.Sink).HostNeedsUpdate() bool
 func (pkg/notify.Sink).SendsElsewhere(target string, refs []string) bool
 func (pkg/notify.Sink).SigningKeyIDs() []string
+func (pkg/notify.Sink).SigningKeyNotice(refs []string, version int64, e pkg/audit.Entry) (pkg/notify.Notification, bool)
 func (pkg/notify.Sink).Validate() error
 func (pkg/notify.Sink).ValidateSealed(secrets []pkg/notify.SealedSecret) error
 func (pkg/notify.Sink).ValidateSecrets(secrets []pkg/notify.SinkSecret) error

@@ -36,6 +36,7 @@ Evidence for the claims above:
 - Two routes: add a signing key, and delete one by its ID.
 - A read of a webhook destination lists the IDs of its keys, the oldest first. It never holds a value.
 - A change of the signing keys only is no change of the place that a webhook sends to. The subscriptions stay active and the pending deliveries stay pending. A new URL, and a new access token of a chat destination, suspend as before.
+- Each change of a key gives the administrators of the scope one `sink.signing-key-changed`, with the ID of the key.
 - A send that reads the sink before a change and its secrets after it tries again later. Before, it abandoned the delivery.
 
 Out of scope:
