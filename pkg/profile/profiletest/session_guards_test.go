@@ -244,12 +244,13 @@ func TestSessionReadNeedsTheRootInItsProfiles(t *testing.T) {
 	}
 }
 
-// brokenEnd fails one step of the end of a session, and counts the reads.
+// brokenEnd answers readErr and deleteErr at the end of a session, and counts
+// the reads.
 type brokenEnd struct {
 	profile.Sessions
 
-	gets      *int
-	failsRead bool
+	gets               *int
+	readErr, deleteErr error
 }
 
 func (s brokenEnd) Get(
@@ -257,33 +258,53 @@ func (s brokenEnd) Get(
 ) (profile.Session, error) {
 	*s.gets++
 
-	if s.failsRead {
-		return profile.Session{}, errGetFault
+	if s.readErr != nil {
+		return profile.Session{}, s.readErr
 	}
 
 	return s.Sessions.Get(ctx, ns, id, owner, now)
 }
 
-func (brokenEnd) Delete(
+func (s brokenEnd) Delete(
 	context.Context, string, profile.SessionOwner, namespace.Fence, []audit.Entry,
 ) error {
-	return errGetFault
+	return s.deleteErr
 }
 
-// TestEndDeniedSessionReportsAFailure fails the read and the delete of a session
-// after a denial. The log names the step, and no entry says that the server
-// deleted the session.
+// faultNamespaces fails each read of a namespace.
+type faultNamespaces struct{ namespace.Store }
+
+func (faultNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
+	return namespace.Namespace{}, errGetFault
+}
+
+// TestEndDeniedSessionReportsAFailure fails each step of the end of a session
+// after a denial. The log names the step and never the fault, and the entry
+// says what happened to the session.
 func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		step, reason string
-		failsRead    bool
+		readErr, deleteErr error
+		noNamespace        bool
+		step, reason       string
 	}{
-		"read": {step: "read the session", reason: "", failsRead: true},
-		"delete": {
-			step: "delete the session", reason: "the server could not delete the open session after a denied read",
-			failsRead: false,
+		"the read fails": {
+			readErr: errGetFault, deleteErr: nil, noNamespace: false, step: "read the session", reason: "",
+		},
+		"the session is gone before the read": {
+			readErr: profile.ErrNotFound, deleteErr: nil, noNamespace: false, step: "", reason: "",
+		},
+		"the namespace read fails": {
+			readErr: nil, deleteErr: nil, noNamespace: true, step: "read the namespace", reason: "",
+		},
+		"the delete fails": {
+			readErr: nil, deleteErr: errGetFault, noNamespace: false, step: "delete the session",
+			reason: "the server could not delete the open session after a denied read",
+		},
+		"another read deleted the session": {
+			readErr: nil, deleteErr: profile.ErrNotFound, noNamespace: false, step: "",
+			reason: "the open session ended before the denied read could delete it",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -291,6 +312,7 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 
 			fx := newOpenFixture(t)
 			createOpenProfile(t, fx, "root", docWithSecret())
+
 			opened, err := openRoot(t, fx)
 			if err != nil {
 				t.Fatalf("open: %v", err)
@@ -299,19 +321,37 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 			var logs strings.Builder
 
 			svc := rebuildOpenService(t, fx, func(c *profile.Config) {
-				c.Sessions = brokenEnd{Sessions: c.Sessions, gets: new(int), failsRead: tc.failsRead}
+				c.Sessions = brokenEnd{
+					Sessions: c.Sessions, gets: new(int), readErr: tc.readErr, deleteErr: tc.deleteErr,
+				}
 				c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+				if tc.noNamespace {
+					c.Namespaces = faultNamespaces{Store: c.Namespaces}
+				}
 			})
 
 			before := len(fx.m.entries[fx.ns])
 			svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
-
-			if !strings.Contains(logs.String(), tc.step) || strings.Contains(logs.String(), "hunter2") {
-				t.Errorf("log = %q, want the step %q", logs.String(), tc.step)
-			}
-
+			checkEndLog(t, logs.String(), tc.step)
 			checkReasons(t, fx.m.entries[fx.ns][before:], tc.reason)
 		})
+	}
+}
+
+// checkEndLog checks that text names step and no detail, or that it is empty
+// when step is empty.
+func checkEndLog(t *testing.T, text, step string) {
+	t.Helper()
+
+	if (step == "") != (text == "") || !strings.Contains(text, step) {
+		t.Errorf("log = %q, want the step %q", text, step)
+	}
+
+	for _, detail := range []string{errGetFault.Error(), openSecret} {
+		if strings.Contains(text, detail) {
+			t.Errorf("log = %q holds %q", text, detail)
+		}
 	}
 }
 
@@ -341,7 +381,7 @@ func TestEndDeniedSessionRefusesHostileInput(t *testing.T) {
 	fx := newOpenFixture(t)
 	gets := 0
 	svc := rebuildOpenService(t, fx, func(c *profile.Config) {
-		c.Sessions = brokenEnd{Sessions: c.Sessions, gets: &gets, failsRead: false}
+		c.Sessions = brokenEnd{Sessions: c.Sessions, gets: &gets, readErr: nil, deleteErr: nil}
 	})
 
 	svc.EndDeniedSession(t.Context(), nil, fx.ns, profile.NewSessionID())
