@@ -2,7 +2,7 @@ Each guard task names its removal test. The removal test sends the hostile input
 
 ## 0. Confirm
 
-- [ ] 0.1 Read each fact of "What main already does" on the current main. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Read each fact of "What main already does" on the current main. Check: the pull request body lists the differences, or says that there are none.
 - [x] 0.2 Agree the contract with the owner of #1211, task 2.3.2, and move the sub-item for the count out of that task. The project lead confirmed the contract and the split on 2026-12-22, and this change moved the sub-item.
 
 ## 1. Service and store
@@ -20,6 +20,6 @@ Each guard task names its removal test. The removal test sends the hostile input
 
 - [ ] 3.1 Add e2e steps on each supported OpenTofu version: `workspace delete -force` with resources as a maintainer (403, and the text that OpenTofu prints) and as an admin; `workspace delete` with no `-force` for an empty workspace and for an encrypted empty state, with the `cloud` block and with `backend "remote"`. Call the safe-delete route directly for a workspace with resources, because OpenTofu stops before the call. Check: the steps pass on both stores. The steps with the `cloud` block and the direct call need the safe-delete routes of #1211.
 - [x] 3.2 Change `docs/guides/deleted-units.md`, `docs/guides/migrate-out.md`, `docs/guides/audit-log.md`, the Purpose of `openspec/specs/unit-delete-guard/spec.md` and the release notes. Check: `make docs-lint` passes, and no page says that the delete of a workspace does not check the action.
-- [ ] 3.3 Run the usability check. Check: a Developer who gets the refusal finds the reason and the next command from the message and the guide. The transcript is in the pull request body.
+- [x] 3.3 Run the usability check. Check: a Developer who gets the refusal finds the reason and the next command from the message and the guide. The transcript is in the pull request body.
 - [ ] 3.4 Get an independent security review of the final head. Check: the pull request body names the reviewed commit and the result.
 - [ ] 3.5 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI.
