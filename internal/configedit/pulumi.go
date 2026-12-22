@@ -693,7 +693,7 @@ func verifyEdited(was, now parts, edits []edit) error {
 
 		n := held[e.key]
 		if (n == nil) != (e.value == nil) || n != nil && !sameYAML(n, e.value) {
-			return fmt.Errorf("%w: key %q would not have the new value", ErrFile, e.key)
+			return fmt.Errorf("%w: key %s would not have the new value", ErrFile, shown(e.key))
 		}
 	}
 

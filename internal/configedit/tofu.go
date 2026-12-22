@@ -216,7 +216,7 @@ func verifyTofu(before, after []byte, edits []edit) error {
 		i, found := at[e.key]
 		if found == (e.value == nil) ||
 			found && !sameJSON(after[now.members[i].valueStart:now.members[i].valueEnd], e.value) {
-			return fmt.Errorf("%w: key %q would not have the new value", ErrFile, e.key)
+			return fmt.Errorf("%w: key %s would not have the new value", ErrFile, shown(e.key))
 		}
 	}
 
