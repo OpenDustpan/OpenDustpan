@@ -459,7 +459,9 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   `BASH_ENV`, `IFS`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONSTARTUP`, `PERL5OPT`,
   `RUBYOPT`, each proxy variable in both cases, each name of `CheckFileVariable`, and
   each name that starts with `LD_`, `DYLD_`, `GIT_`, `SSH_`, `TF_`, `TOFU_`, `PULUMI_`,
-  `DUSTPAN_`, `OPENDUSTPAN_`, `RUNNER_` or `BASH_FUNC_`. One function,
+  `DUSTPAN_`, `OPENDUSTPAN_`, `RUNNER_`, `BASH_FUNC_`, `XDG_` or `NPM_CONFIG_`. It also
+  refuses the other variables that load code into an interpreter or a library, for
+  example `PERL5LIB` and `OPENSSL_CONF`. One function,
   `profile.CheckRunVariable`, holds the rule. The job start and the launcher call it.
   A value for a `TF_VAR_` variable goes into `exports.opentofu`.
 - **A clash with a step.** A variable that `Step.Env` sets too fails the step before

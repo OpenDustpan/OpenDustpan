@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // maxDerivedTexts is the most texts that one expression may make from secrets.
@@ -186,14 +185,10 @@ func addTexts(out map[string]bool, v any) error {
 }
 
 // formsOf returns text as a tool can print it: as it is, and in its two JSON forms.
-// Some tools write <, > and & with an escape in JSON, and some do not. JSON has no
-// invalid UTF-8, so a tool gets such a byte as the replacement character.
+// Some tools write <, > and & with an escape in JSON, and some do not. The encoder
+// writes a byte that is not UTF-8 as the replacement character, as the tool gets it.
 func formsOf(text string) ([]string, error) {
 	forms := []string{text}
-	if !utf8.ValidString(text) {
-		forms = append(forms, string([]rune(text)))
-	}
-
 	for _, html := range []bool{true, false} {
 		var buf bytes.Buffer
 

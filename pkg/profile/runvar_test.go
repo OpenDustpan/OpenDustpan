@@ -23,6 +23,9 @@ func TestCheckRunVariable(t *testing.T) {
 		"PERL5OPT", "RUBYOPT", "HTTP_PROXY", "https_proxy", "ALL_PROXY", "no_proxy", "FTP_PROXY", "KUBECONFIG",
 		"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "GIT_CONFIG_COUNT", "SSH_AUTH_SOCK", "TF_CLI_ARGS", "TF_VAR_x",
 		"TOFU_X", "PULUMI_ACCESS_TOKEN", "DUSTPAN_X", "OPENDUSTPAN_X", "RUNNER_X", "BASH_FUNC_x", "Path", "ld_preload",
+		"NODE_PATH", "PYTHONHOME", "PYTHONUSERBASE", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYLIB", "JAVA_TOOL_OPTIONS",
+		"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "GOFLAGS", "GCONV_PATH", "OPENSSL_CONF",
+		"OPENSSL_MODULES", "OPENSSL_ENGINES", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "npm_config_node_options",
 	} {
 		if err := profile.CheckRunVariable(name); !errors.Is(err, profile.ErrInvalid) {
 			t.Errorf("CheckRunVariable(%q) = %v, want ErrInvalid", name, err)
