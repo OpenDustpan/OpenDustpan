@@ -1,14 +1,13 @@
 package run
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"opendustpan.org/opendustpan/pkg/launcher/checkout"
 )
@@ -38,22 +37,29 @@ func sourcePhase(t *testing.T) *phaseRun {
 func TestStopEndsTheSource(t *testing.T) {
 	t.Parallel()
 
-	stop := make(chan struct{})
 	r := sourcePhase(t)
-	r.cfg.Stop = stop
 
-	limited, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		stop := make(chan struct{})
+		r.cfg.Stop = stop
 
-	work, end := r.untilStopped(limited)
-	defer end()
+		work, end := r.untilStopped(t.Context())
+		defer end()
 
-	close(stop)
-	<-work.Done()
+		// The watcher waits now, so only the stop can wake it.
+		synctest.Wait()
 
-	if limited.Err() != nil {
-		t.Error("the work ended only at the time limit")
-	}
+		if work.Err() != nil {
+			t.Fatal("the work ended before the stop")
+		}
+
+		close(stop)
+		synctest.Wait()
+
+		if work.Err() == nil {
+			t.Error("the work goes on after the stop")
+		}
+	})
 }
 
 // TestEndSource proves that a stop that comes after the last read of the context still
@@ -81,11 +87,8 @@ func TestEndSource(t *testing.T) {
 		t.Errorf("the checkout after a late cancel: %v, want none", err)
 	}
 
-	if err := r.endSource(
-		t.Context(),
-		errCheckoutStuck,
-	); !errors.Is(err, errSourceStopped) ||
-		!errors.Is(err, errCheckoutStuck) {
+	err := r.endSource(t.Context(), errCheckoutStuck)
+	if !errors.Is(err, errSourceStopped) || !errors.Is(err, errCheckoutStuck) {
 		t.Errorf("a cancel of a stuck checkout = %v, want both errors", err)
 	}
 }
