@@ -71,7 +71,7 @@ The worker runs in each server process and asks for work every 5 seconds, as the
 | The grants | the run-as principal holds the start action on the target and `unit:read` on the source, under the grant lock as `PutBound` does | checked before the transaction only, as each start by hand on main |
 | `started_by` | writes `worker` | writes `person` |
 
-A fire by hand does not take the grant lock. A failed check of a fire gives `trigger.ErrVersionProcessed` (the row is `started`), `trigger.ErrDeliveryPending` (the row is pending) or `trigger.ErrVersionMismatch` (another final version). A changed trigger gives `trigger.ErrNotFound` or `trigger.ErrDisabled`, or `trigger.ErrVersionMismatch` for another source. So the second one of two people who fire at once gets 409 `trigger.version-processed`. `job.ErrDeliveryLost` goes only to the worker.
+A fire by hand does not take the grant lock. A failed check of a fire gives a `*job.DeliveryStateError` from the store, and the trigger manager maps it to `trigger.ErrVersionProcessed` (the row is `started`), `trigger.ErrDeliveryPending` (the row is pending) or `trigger.ErrVersionMismatch` (another final version). A changed trigger gives `trigger.ErrNotFound` or `trigger.ErrDisabled`, or `trigger.ErrVersionMismatch` for another source. So the second one of two people who fire at once gets 409 `trigger.version-processed`. `job.ErrDeliveryLost` goes only to the worker.
 
  For the worker, this closes the interval of task 2.5. A plan that is committed first stands. A grant that is revoked later still blocks the reads of that plan.
 
@@ -90,7 +90,7 @@ A job row alone proves nothing: a restore can bring it back, and its source kind
 1. The delivery row of the trigger of the job has the outcome `started`, `started_by` is `worker`, and `job_id` is this job.
 2. The source, the target and the run-as principal of the row are the producer of the read, the unit of the job and the starter of the job. All are stable IDs.
 3. The trigger exists, is enabled and has the same three values.
-4. The job has a live claim, and the token of the read belongs to that claim.
+4. The job has a live claim, and the job token or the job session of the read belongs to that claim (ADR 451 decision 1).
 5. The run-as principal holds the grants, and the sharing rule matches, as for each read.
 
 A fire by hand writes `person`, so its row never proves an automatic start. A restore clears `started_by` of each row, so a restored job reads nothing, also when it was running at the time of the backup. A person starts a new plan.
@@ -165,7 +165,7 @@ The fire starts one plan, for the trigger in the path. It never starts the other
 
 ## Retention
 
-A `started` row stays as long as its job. No code deletes a job today. A change that deletes jobs must delete the row in the same transaction. A row with another outcome stays for 30 days, which is more than the 24 hours of a delivery. The newest row of a trigger that exists always stays, because the trigger shows it. Each publication deletes the oldest rows of its namespace with another outcome than `started` that are past the 30 days, also of deleted triggers and of other sources. It deletes at most 100 rows, or the number of rows that it writes when that is more. On PostgreSQL the statement skips a row that another publication locks (`FOR UPDATE SKIP LOCKED`), so two publications cannot wait for each other. The index holds only the rows that can go, so the `started` rows, which stay, cost the statement nothing. In a namespace with no publication, old rows can stay longer, but their number does not grow. The audit entry stays when the row goes.
+A `started` row stays as long as its job. No code deletes a job today. A change that deletes jobs must delete the row in the same transaction. A row with another outcome stays for 30 days, which is more than the 24 hours of a delivery. The newest row of a trigger that exists always stays, because the trigger shows it. Each publication deletes the oldest rows of its namespace with another outcome than `started` that are past the 30 days, also of deleted triggers and of other sources. It deletes at most 100 rows, or the number of rows that it writes when that is more. On PostgreSQL the statement skips a row that another publication locks (`FOR UPDATE SKIP LOCKED`), so two publications cannot wait for each other. The index leaves out the `started` rows, so they cost the statement nothing. Of the rows in it, only the newest one of each trigger stays. In a namespace with no publication, old rows can stay longer, but their number does not grow. The audit entry stays when the row goes.
 
 ## Notification of an outage
 
@@ -223,7 +223,7 @@ CreateForDelivery(ctx context.Context, j Job, dispatch *durable.StartRequest, fe
 	e []audit.Entry, d DeliveryRef) (stored Job, created bool, err error)
 ```
 
-`DeliveryRef` names the trigger ID, the version ID and the claim ID, and says whether a person fires. A fire has no claim ID. It returns the new sentinels `job.ErrDeliveryLost`, `job.ErrDeliveryChanged` (the trigger changed) and `job.ErrDeliverySuperseded` (a newer final version). `job.ErrCheckUnavailable` reports a check that could not read, here and in `StartForDelivery`. On each error it stores nothing. The type `*job.LimitError` wraps `job.ErrLimit` and names the limit that is full (`unit` or `namespace`) and its value.
+`DeliveryRef` names the trigger ID, the version ID and the claim ID, and says whether a person fires. A fire has no claim ID. It returns the new sentinels `job.ErrDeliveryLost`, `job.ErrDeliveryChanged` (the trigger changed) and `job.ErrDeliverySuperseded` (a newer final version). `job.ErrCheckUnavailable` reports a check that could not read, here and in `StartForDelivery`. For a fire by hand, a check of the row or the version that fails gives the new type `*job.DeliveryStateError`. It holds the outcome of the row, the job ID, the time of the next try and whether the version is still the last one. `pkg/job` cannot name the errors of `pkg/trigger`, so the trigger manager maps the type. On each error it stores nothing. The type `*job.LimitError` wraps `job.ErrLimit` and names the limit that is full (`unit` or `namespace`) and its value.
 
 **The other types.**
 
