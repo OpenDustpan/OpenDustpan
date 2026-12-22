@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/url"
 	"testing"
 	"time"
@@ -78,10 +79,9 @@ func TestFullServerIsNoGap(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 
-	if _, err := admin.Exec(
-		t.Context(), "CREATE ROLE "+name+" LOGIN CONNECTION LIMIT 1 PASSWORD '"+password+"'",
-	); err != nil {
-		t.Fatalf("create the role: %v", err)
+	create := "CREATE ROLE " + name + " LOGIN CONNECTION LIMIT 1 PASSWORD '" + password + "'"
+	if _, execErr := admin.Exec(t.Context(), create); execErr != nil {
+		t.Fatalf("create the role: %v", execErr)
 	}
 
 	u, err := url.Parse(base)
@@ -111,9 +111,11 @@ func TestFullServerIsNoGap(t *testing.T) {
 
 // dropRole drops the role name when its sessions ended.
 func dropRole(ctx context.Context, admin *pgx.Conn, name string) error {
-	_, err := admin.Exec(ctx, "DROP ROLE "+name)
+	if _, err := admin.Exec(ctx, "DROP ROLE "+name); err != nil {
+		return fmt.Errorf("drop the role: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // TestWaitForAPoolSlotIsNoGap proves that the statement deadline of a call that

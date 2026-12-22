@@ -186,7 +186,10 @@ type slotWait struct {
 
 // slotWaitOf returns the wait of the round trip of ctx, or nil.
 func slotWaitOf(ctx context.Context) *slotWait {
-	wait, _ := ctx.Value(slotWaitKey{}).(*slotWait)
+	wait, ok := ctx.Value(slotWaitKey{}).(*slotWait)
+	if !ok {
+		return nil
+	}
 
 	return wait
 }
@@ -241,14 +244,12 @@ func (rt roundTrip) report(cause func() error, err error) error {
 // to the round trip and all connections of the pool are in use.
 func causeOf(ctx context.Context) func() error {
 	return func() error {
-		cause := context.Cause(ctx)
-
 		wait := slotWaitOf(ctx)
-		if errors.Is(cause, errStatementDeadline) && wait != nil && !wait.over.Load() && wait.full() {
+		if errors.Is(context.Cause(ctx), errStatementDeadline) && wait != nil && !wait.over.Load() && wait.full() {
 			return errSlotDeadline
 		}
 
-		return cause
+		return context.Cause(ctx)
 	}
 }
 

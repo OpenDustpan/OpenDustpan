@@ -344,7 +344,10 @@ func TestStatementDeadlineClosesStalledConnection(t *testing.T) {
 			proxy, proxied := startHoldProxy(t, base)
 			pool := testPool(t, proxied, nil, withCheck)
 			warmFirstConn(t, pool)
-			g := guardedPool{pool: pool, rt: roundTrip{deadline: shortDeadline, watch: nil, readOnlyTx: false, full: nil}}
+			g := guardedPool{
+				pool: pool,
+				rt:   roundTrip{deadline: shortDeadline, watch: nil, readOnlyTx: false, full: nil},
+			}
 			ctx := context.WithoutCancel(t.Context())
 
 			tx := tc.prepare(ctx, t, g)
@@ -515,7 +518,10 @@ func TestReadOnlyErrorResetsPool(t *testing.T) {
 			warmPool(t, pool, tc.warm)
 
 			guard := newPoolGuard(pool, logger)
-			g := guardedPool{pool: pool, rt: roundTrip{deadline: time.Minute, watch: guard, readOnlyTx: false, full: nil}}
+			g := guardedPool{
+				pool: pool,
+				rt:   roundTrip{deadline: time.Minute, watch: guard, readOnlyTx: false, full: nil},
+			}
 
 			for range tc.errors {
 				failWrite(t, g, tc.txOptions)

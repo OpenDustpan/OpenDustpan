@@ -272,10 +272,13 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		tlsPolicy:           tlspolicy.Policy{},
-		starts:              startsignal.Hub{},
-		pool:                nil,
-		txs:                 guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil}},
+		tlsPolicy: tlspolicy.Policy{},
+		starts:    startsignal.Hub{},
+		pool:      nil,
+		txs: guardedPool{
+			pool: nil,
+			rt:   roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil},
+		},
 		queries:             nil,
 		stagingMu:           sync.Mutex{},
 		stagingSchema:       "",
@@ -297,9 +300,12 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		failover:            failover,
 		guard:               nil,
 		marks:               newLongMarks(),
-		reads:               guardedDB{inner: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil}},
-		attemptDeadline:     secret.AttemptDeadline,
-		now:                 time.Now,
+		reads: guardedDB{
+			inner: nil,
+			rt:    roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil},
+		},
+		attemptDeadline: secret.AttemptDeadline,
+		now:             time.Now,
 	}
 
 	pool, err := s.openPool(ctx, cfg, opts)
