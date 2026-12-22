@@ -691,7 +691,11 @@ func TestChainSetEntry(t *testing.T) {
 }
 
 // errFakeRead is the read failure of the fake chain store.
-var errFakeRead = errors.New("read failed")
+var (
+	errFakeRead = errors.New("read failed")
+	// errRefusedChange is the answer of a change that refuses a record.
+	errRefusedChange = errors.New("refused")
+)
 
 // TestMigrationKeepsTheMarksOfAnotherWriter runs a migration to each state
 // while another writer sets the two marks that the migration does not own,
@@ -708,7 +712,9 @@ func TestMigrationKeepsTheMarksOfAnotherWriter(t *testing.T) {
 			f.beforeSwap = func() { f.rec.EnteredMaintenance, f.rec.LogReplaced = true, true }
 
 			change := audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: state}
-			if err := audit.MigrateChain(t.Context(), f, []namespace.Fence{{Namespace: "acme"}}, change); err != nil {
+			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
+
+			if err := audit.MigrateChain(t.Context(), f, fences, change); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 
@@ -737,15 +743,17 @@ func TestUpdateChainRecordStops(t *testing.T) {
 		return r, nil
 	})
 	if !errors.Is(err, audit.ErrChainRecordChanged) || reads != 10 {
-		t.Fatalf("update that always loses: err = %v after %d attempts, want ErrChainRecordChanged after 10", err, reads)
+		t.Fatalf(
+			"update that always loses: err = %v after %d attempts, want ErrChainRecordChanged after 10",
+			err,
+			reads,
+		)
 	}
 
-	refused := errors.New("refused")
-
 	_, err = audit.UpdateChainRecord(t.Context(), f, func(r audit.ChainRecord) (audit.ChainRecord, error) {
-		return r, refused
+		return r, errRefusedChange
 	})
-	if !errors.Is(err, refused) || reads != 10 {
+	if !errors.Is(err, errRefusedChange) || reads != 10 {
 		t.Fatalf("update with a refused change: err = %v, attempts %d, want the refusal and no write", err, reads)
 	}
 }

@@ -135,6 +135,8 @@ func testChainRecordSwapRace(t *testing.T, ts ChainTestStore) {
 			t.Errorf("writers %d and %d both swapped one record", winner, i)
 		case !errors.Is(err, audit.ErrChainRecordChanged):
 			t.Errorf("writer %d: err = %v, want ErrChainRecordChanged", i, err)
+		default:
+			// Another writer won, as the port requires.
 		}
 	}
 
