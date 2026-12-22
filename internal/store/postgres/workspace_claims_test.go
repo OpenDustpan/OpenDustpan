@@ -14,8 +14,10 @@ import (
 
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -34,7 +36,7 @@ func TestClaimStoreConformance(t *testing.T) {
 	workspacetest.RunClaimStore(t, func(t *testing.T) workspacetest.ClaimBackend {
 		t.Helper()
 
-		return open(t, base)
+		return claimBackend{Store: open(t, base)}
 	})
 }
 
@@ -551,4 +553,15 @@ func wantRenewalsRefused(t *testing.T, q *db.Queries, claim *workspace.Claim, ok
 			t.Errorf("%s: statement = %v, want no rows", name, renewErr)
 		}
 	}
+}
+
+// claimBackend is a store that also creates a job for the claim suite.
+type claimBackend struct {
+	*postgres.Store
+}
+
+func (b claimBackend) CreatePlannedJob(ctx context.Context, j *job.Job, fence namespace.Fence) error {
+	_, _, err := b.Jobs().Create(ctx, *j, nil, fence, []audit.Entry{workspacetest.JobEntry(j)})
+
+	return err
 }

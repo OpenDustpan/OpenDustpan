@@ -23,6 +23,7 @@ type worldPlans struct {
 	mu   sync.Mutex
 	data map[string]bool
 	gone map[string]bool
+	down map[string]bool
 }
 
 func (p *worldPlans) ReadClaimPlan(
@@ -30,6 +31,10 @@ func (p *worldPlans) ReadClaimPlan(
 ) (string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	if p.down[jobID] {
+		return "", false, namespace.ErrUnavailable
+	}
 
 	if p.gone[jobID] {
 		return "", false, claimplan.ErrUnproven
@@ -63,6 +68,45 @@ func TestRegisterStrictClaimHostile(t *testing.T) {
 			tc.set(w.plans)
 
 			w.wantTurns(t, tc.want)
+		})
+	}
+}
+
+// TestRegisterTriesAgain proves that a job store that does not answer, and a job
+// that is planning again, give 503. The claim of the job stays, and the job is
+// not blocked.
+func TestRegisterTriesAgain(t *testing.T) {
+	t.Parallel()
+
+	const holder = "job-1"
+
+	for name, set := range map[string]func(p *worldPlans){
+		"the job store does not answer": func(p *worldPlans) { p.down[holder] = true },
+		"the job is planning again":     func(p *worldPlans) { p.gone[holder] = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newClaimWorld(t, allowAllAuthorizer{})
+			first := w.registerClaim(t, holder, "aws_instance.a")
+			before := w.jobOf(t, holder).State
+
+			set(w.plans)
+
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(holder),
+				registerBody(w, holder, "aws_instance.a"))
+			if status != http.StatusServiceUnavailable || !strings.Contains(string(raw), protocol.ErrorUnavailable) {
+				t.Fatalf("register = %d %s, want 503 %s", status, raw, protocol.ErrorUnavailable)
+			}
+
+			if got := w.jobOf(t, holder).State; got != before {
+				t.Fatalf("job after the answer = %s, want %s", got, before)
+			}
+
+			list, err := w.registry.List(t.Context(), workspace.ID(w.wsID))
+			if err != nil || len(list) != 1 || list[0].ID != first.ID || list[0].State != workspace.ClaimAccepted {
+				t.Fatalf("claims = %+v, %v; want the first claim alone", list, err)
+			}
 		})
 	}
 }

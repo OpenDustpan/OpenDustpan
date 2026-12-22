@@ -12,7 +12,7 @@ Job A holds an accepted claim and applies. The saved plan of job D reads a data 
 6. **A strict claim needs the current state version as its base.** The upload commits the whole document, with the serial of the current state version plus 1. A touch of every address is recorded, so a later claim on an older base is refused.
 7. **The refusal is final for the job.** The person starts a new job after the blocking claim ends.
 8. **A claim holds for one plan.** The claim of a job stores the ID of its newest plan, also when the server cannot read that plan, or empty when the job has no plan. The apply gate compares it with the newest plan of the job. A retry matches on the plan ID and not on the case, so a store that failed for a moment never turns a retry into a refusal.
-9. **A new plan ends the old claim of its job.** The apply of the old plan can never start. Without this rule, the old claim refuses the new one, and the refusal blocks the job for good. The end, its audit entry and the new claim commit together. The end needs a newer stored plan, so a second register for the same plan cannot make a live claim smaller.
+9. **A new plan ends the old claim of its job.** The apply of the old plan can never start. Without this rule, the old claim refuses the new one, and the refusal blocks the job for good. The end, its audit entry and the new claim commit together. The end needs another stored plan, so a second register for the same plan cannot make a live claim smaller. The server reads the plan before the transaction, so a slow call can hold an older plan than the claim. `ClaimTx.EndSuperseded` therefore reads the newest plan of the job again in the transaction. When it is another plan, or the job is planning again and has no newest plan, the server ends and stores nothing and answers 503 `ErrClaimPlanChanged`. The caller sends the registration again.
 10. **A job store that does not answer is an error.** The server answers 503 and stores nothing. The claim would name no plan, and the job could never apply.
 
 ## Structure
@@ -52,6 +52,7 @@ Stored schema, in the baseline of each dialect. Table `workspace_claims`:
 | Adapter (`internal/claimplan`) | The job is a job of the same workspace, namespace and tool. Each error means "not proven". | `claimplantest.Run`, `TestReaderHostile` |
 | Domain (`ClaimRegistry.Register`) | An error or no reader is strict. The conflict check runs in the claim transaction. | `TestRegisterStrictHostile` |
 | Store (both dialects) | The constraints of the three columns. A row with an unknown case does not decode. | the claim suite of `workspacetest` |
+| End of an old claim (`ClaimTx.EndSuperseded`, all stores) | The plan of the call is the newest plan of the job, read in the claim transaction. | the cases `a plan that changed keeps the claim of its job` and `hostile` of the claim suite |
 | Apply gate (`ClaimRegistry.ApplyClaim`) | The claim is of the newest plan of the job. | `TestApplyClaimOfAnotherPlan` |
 | HTTP handler | The answer names a claim and a case, never a plan value. The refusal is in the audit log. | `TestRegisterStrictClaimHostile` |
 | Upload (`MergeStateUpload`) | A strict claim is live, its base is the current state version, and the managed changes are in the claim. | `TestStrictUploadHostile` |

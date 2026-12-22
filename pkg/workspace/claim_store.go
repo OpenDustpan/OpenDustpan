@@ -189,9 +189,12 @@ type ClaimTx interface {
 	Insert(ctx context.Context, c Claim, entry audit.Entry) error
 	// EndSuperseded ends the accepted claim claimID of the workspace at the time
 	// at, for the cause ClaimEndedByNewPlan, and appends its ClaimEndEntry in the
-	// same transaction. A claim that is not an accepted claim of a job on the
-	// workspace changes nothing and returns ErrClaimNotFound.
-	EndSuperseded(ctx context.Context, claimID string, at time.Time) error
+	// same transaction. planID is the plan that replaces the plan of the claim. A
+	// claim that is not an accepted claim of a job on the workspace changes
+	// nothing and returns ErrClaimNotFound. It reads the job in the transaction:
+	// when planID is not the newest plan of the job of the claim, it changes
+	// nothing and returns ErrClaimPlanChanged.
+	EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error
 }
 
 // MemoryClaimStore is the ClaimStore that keeps claims in memory. A restart
@@ -210,6 +213,8 @@ type MemoryClaimStore struct {
 	// current returns the current state version of a workspace. Nil means that
 	// no workspace has one.
 	current func(ctx context.Context, ws ID) StateVersionID
+	// newestPlan returns the ID of the newest plan of a job.
+	newestPlan func(jobID string) string
 	// workspaces resolves the namespace of a workspace, so a fence of
 	// another namespace is refused as an adapter with a workspaces table
 	// refuses it.
@@ -228,6 +233,7 @@ func NewMemoryClaimStore(workspaces ClaimWorkspaces) *MemoryClaimStore {
 		workspaces:  workspaces,
 		manualLocks: nil,
 		current:     nil,
+		newestPlan:  nil,
 	}
 }
 
@@ -248,6 +254,16 @@ func (m *MemoryClaimStore) SetCurrentVersions(current func(ctx context.Context, 
 	defer m.mu.Unlock()
 
 	m.current = current
+}
+
+// SetNewestPlans sets the function that returns the ID of the newest plan of a
+// job, or empty for none. Without it, EndSuperseded ends no claim. Call it
+// before the first use.
+func (m *MemoryClaimStore) SetNewestPlans(newest func(jobID string) string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.newestPlan = newest
 }
 
 // Entries returns a copy of the audit entries that the store appended.
@@ -650,7 +666,7 @@ func (t *memoryClaimTx) Insert(_ context.Context, c Claim, entry audit.Entry) er
 }
 
 // EndSuperseded implements ClaimTx.
-func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID string, at time.Time) error {
+func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
 	list := t.store.claims[t.ws]
 
 	i := slices.IndexFunc(list, func(c Claim) bool {
@@ -658,6 +674,11 @@ func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID string, at ti
 	})
 	if _, done := t.ended[claimID]; i < 0 || done {
 		return fmt.Errorf("%w: accepted claim %s", ErrClaimNotFound, claimID)
+	}
+
+	// A store that cannot read the plans of the job ends no claim.
+	if t.store.newestPlan == nil || planID == "" || t.store.newestPlan(list[i].JobID) != planID {
+		return fmt.Errorf("%w: job %s", ErrClaimPlanChanged, list[i].JobID)
 	}
 
 	w, err := t.Workspace(ctx)

@@ -367,7 +367,7 @@ func newClaimWorldWith(
 	store := workspace.NewMemoryClaimStore(spaces)
 	store.SetCurrentVersions(func(context.Context, workspace.ID) workspace.StateVersionID { return base })
 
-	plans := &worldPlans{mu: sync.Mutex{}, data: map[string]bool{}, gone: map[string]bool{}}
+	plans := &worldPlans{mu: sync.Mutex{}, data: map[string]bool{}, gone: map[string]bool{}, down: map[string]bool{}}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: spaces,

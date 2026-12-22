@@ -167,6 +167,9 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	f := newClaimFixture()
 	first := f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
 	r := f.registryWith(t, planAnswer("pln-2", false, nil))
+	newest := "pln-2"
+
+	f.store.SetNewestPlans(func(string) string { return newest })
 
 	second := f.register(t, r, "job-1", "aws_instance.a")
 	if second.ID == first.ID || second.PlanID != "pln-2" {
@@ -185,6 +188,7 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	}
 
 	// A third plan ends the second claim alone: the first one ended before.
+	newest = "pln-3"
 	third := f.register(t, f.registryWith(t, planAnswer("pln-3", false, nil)), "job-1", "aws_instance.a")
 
 	list = f.list(t, r)

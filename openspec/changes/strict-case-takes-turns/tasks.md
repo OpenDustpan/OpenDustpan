@@ -15,7 +15,7 @@
 - [x] 2.7 Store the plan ID on the claim, and refuse the apply of a job whose newest plan is another one, in `ClaimRegistry.ApplyClaim` (NEW test `TestApplyClaimOfAnotherPlan`). Check: a job that planned again is refused before its apply. Removal test: `TestApplyClaimOfAnotherPlan`. Denial entry: `TestApplyClaimGateDeniesLostLease` reads the entry that each denial of the gate writes.
 - [x] 2.8 Add the term "strict claim" to `GLOSSARY.md`. Check: `make docs-lint` passes.
 - [x] 2.9 Add an e2e step with two jobs on a real server: the claim of a job whose stored plan reads a data source is refused while a claim with other addresses is live (NEW test `TestDataSourceClaimTakesTurns`). Check: `go test -tags e2e ./e2e -run TestDataSourceClaimTakesTurns` passes.
-- [x] 2.10 End the old claim of a job in the claim transaction when the job registers a claim for a newer plan, with `ClaimTx.EndSuperseded` (NEW). Answer 503 and store nothing when the job store does not answer. Check: the cases `new plan` of the claim suite pass on both stores, and `TestRegisterRetryReadsThePlanAgain` passes. Removal test: the same cases. The end writes an audit entry by the server. It is no denial, so it writes no denial entry.
+- [x] 2.10 End the old claim of a job in the claim transaction when the job registers a claim for a newer plan, with `ClaimTx.EndSuperseded` (NEW). Answer 503 and store nothing when the job store does not answer, or when the plan of the call is not the newest plan of the job. Check: the cases `new plan` of the claim suite pass on both stores, and `TestRegisterRetryReadsThePlanAgain` passes. Removal test: the same cases. The end writes an audit entry by the server. It is no denial, so it writes no denial entry.
 
 ## 3. The upload and the history
 
