@@ -538,6 +538,11 @@ const (
 	// ActionJobReconcile allows the reconcile of a job that a person
 	// started. Its object is a unit.
 	ActionJobReconcile Action = "job:reconcile"
+	// ActionJobCleanUp allows the cleanup of a write-back job that ended
+	// without success: the server closes its review request and deletes its
+	// branch. Only the housekeeping role of the cleanup holds it. Its object is
+	// a unit.
+	ActionJobCleanUp Action = "job:clean-up"
 	// ActionNamespaceManageFreezes allows creating and ending the change
 	// freezes of a namespace. Its object is a namespace.
 	ActionNamespaceManageFreezes Action = "namespace:manage-freezes"
@@ -779,6 +784,7 @@ func Actions() []Action {
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
+		ActionJobCleanUp,
 		ActionNamespaceManageFreezes, ActionNamespaceBreakFreeze, ActionNamespaceManageRunners,
 		ActionRunnerClaim, ActionAgentUse, ActionAgentStartRun, ActionNamespaceManageAgentRuns,
 		ActionNamespaceManageAgent, ActionServerManageAgent, ActionServerAcceptAgentSecretAccess,
