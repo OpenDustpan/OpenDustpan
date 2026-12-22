@@ -83,9 +83,9 @@ func TestTrustedHeaderThroughTheServer(t *testing.T) {
 
 	found := 0
 
-	for i := range list {
-		if strings.HasPrefix(list[i].Reason, "sign-in.untrusted-proxy") &&
-			strings.Contains(list[i].Reason, "peer 203.0.113.9") {
+	for i := range list.Entries {
+		if strings.HasPrefix(list.Entries[i].Reason, "sign-in.untrusted-proxy") &&
+			strings.Contains(list.Entries[i].Reason, "peer 203.0.113.9") {
 			found++
 		}
 	}
