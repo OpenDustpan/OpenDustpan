@@ -1,7 +1,7 @@
 # output-sharing Specification
 
 ## Purpose
-This capability covers the namespace setting that gives each new stack or workspace its output sharing rule, and the removal of the rules that name a unit or a collection when the server purges or deletes it.
+This capability covers the namespace setting that gives each new stack or workspace its output sharing rule, and the removal of the rules that name a unit or a collection when the server purges or deletes it. It also covers the audit entry of a refused output read: its request fields and the limit on the number of entries.
 
 ## Requirements
 
@@ -259,14 +259,14 @@ When one job token repeats a denied outputs read past the limit, the server SHAL
 
 ### Requirement: Fail closed on audit failure
 
-If the audit write for an outputs read or denial fails, then the server SHALL fail the request with 500 and return no outputs.
+If the audit write for an outputs read fails, or the audit write for a denial of a job by the sharing check fails, then the server SHALL fail the request with 500 and return no outputs. A personal denial keeps its status, as "Append failure stays refused" says.
 
 #### Scenario: Audit write fails on read
 - **WHEN** the audit write fails during a successful outputs read
 - **THEN** the server fails the read with 500 and returns no outputs.
 
 #### Scenario: Audit write fails on denial
-- **WHEN** the audit write fails during a denied outputs read
+- **WHEN** the audit write fails while the sharing check denies an outputs read of a job
 - **THEN** the server returns 500 with no outputs.
 
 ### Requirement: ReadOutputs
@@ -348,3 +348,67 @@ When an output read races the completion of a running update, the server SHALL s
 #### Scenario: Restart mid-journal
 - **WHEN** the server restarts during a journaled update and a consumer reads before the update completes
 - **THEN** the server serves the last completed checkpoint and never the partial journal
+
+### Requirement: Denial entry carries request fields
+
+When the server refuses an output read, the server SHALL write SourceIP, UserAgent and RequestID in the denial audit entry.
+
+#### Scenario: Denied read without rule records request fields
+- **WHEN** the server refuses an output read with 403 for no sharing rule
+- **THEN** the denial audit entry holds the SourceIP, UserAgent and RequestID of the request
+
+#### Scenario: Denied read of client-encrypted state records request fields
+- **WHEN** the server refuses an output read with 409 for client-encrypted state
+- **THEN** the denial audit entry holds the SourceIP, UserAgent and RequestID of the request
+
+### Requirement: Bounded request fields
+
+When the server writes the denial audit entry, the server SHALL store the observed request fields within the existing audit bounds.
+
+#### Scenario: Empty fields stay empty
+- **WHEN** the observed request fields are empty
+- **THEN** the denial audit entry holds empty values and the read stays refused
+
+#### Scenario: Overlong user agent stays bounded
+- **WHEN** the observed user agent exceeds the audit bounds
+- **THEN** the denial audit entry holds the bounded values and the read stays refused
+
+### Requirement: Denial flood is limited
+
+When denied output reads exceed the recorder budget, the server SHALL stop denial audit writes through the limiter.
+
+#### Scenario: Flood of denied reads is limited
+- **WHEN** denied output reads exceed the recorder budget
+- **THEN** further denial entries stop while reads stay refused
+
+### Requirement: Dropped denials are counted
+
+If the limiter drops the denial audit entry, then the server SHALL still refuse the output read, write no entry for that denial, and carry the number of dropped denials in a later entry.
+
+#### Scenario: A dropped denial writes no entry of its own
+- **WHEN** the limiter drops the denial audit entry
+- **THEN** the server writes no entry for that denial and the read stays refused
+
+#### Scenario: A later entry carries the count
+- **WHEN** the window of a caller ends with dropped denials
+- **THEN** the next denial entry of that caller, or a separate entry of the limiter, holds the number of dropped denials
+
+### Requirement: Append failure stays refused
+
+If the denial audit append fails, then the server SHALL still refuse the output read.
+
+#### Scenario: Audit append failure stays refused
+- **WHEN** a personal read denial audit append fails for a reason other than the limiter
+- **THEN** the read answers 403 or 409 with no output values
+
+#### Scenario: Job denial audit cannot be saved
+- **WHEN** the sharing check denies a read of a job, and the job has exhausted its denial budget or the denial append fails
+- **THEN** the server returns 429 for the exhausted budget or 500 for the failed append and releases no outputs
+
+### Requirement: Allowed read after rule writes no denial
+
+When a sharing rule allows the output read, the server SHALL return the outputs without a denial audit entry.
+
+#### Scenario: Read allowed after sharing rule
+- **WHEN** a sharing rule names the consumer after an earlier refusal
+- **THEN** the server returns the outputs and writes no denial entry
