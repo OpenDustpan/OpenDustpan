@@ -78,6 +78,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 409 | `collection.already-exists` | A collection with this name exists |
 | 409 | `collection.not-empty` | The collection holds units |
 | 409 | `collection.changed` | The collection changed during the request |
+| 409 | `collection.gate-conflict` | The gate configuration of the unit conflicts with the target collection |
 | 409 | `unit.no-collection` | The unit is in no collection |
 | 409 | `collection.move-out-locked` | The unit cannot leave a locked collection |
 | 409 | `unit.name-taken` | A live unit holds the name: send a new name in the restore body |

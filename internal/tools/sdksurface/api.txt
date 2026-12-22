@@ -8284,6 +8284,7 @@ var pkg/changeorder.ErrReasonRequired error
 var pkg/changeorder.ErrTransition error
 var pkg/collection.ErrAlreadyExists error
 var pkg/collection.ErrCollectionChanged error
+var pkg/collection.ErrGateConflict error
 var pkg/collection.ErrInvalidName error
 var pkg/collection.ErrInvalidPattern error
 var pkg/collection.ErrInvalidPlacementTool error
