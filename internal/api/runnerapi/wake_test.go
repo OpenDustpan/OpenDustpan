@@ -252,3 +252,50 @@ func TestCommitBeforeSubscribe(t *testing.T) {
 		t.Fatal("initial claim missed queued work")
 	}
 }
+
+// TestPollEndsWhenTheServerStops checks that a waiting poll answers 204 at the
+// stop signal: an HTTP shutdown waits for the open requests.
+//
+// Removal test: remove the case of h.stopping from waitForWork.
+func TestPollEndsWhenTheServerStops(t *testing.T) {
+	t.Parallel()
+
+	stopping := make(chan struct{})
+	e, attempt := observedPollEnv(t, func(cfg *runnerapi.Config) {
+		cfg.PollInterval = time.Minute
+		cfg.Stopping = stopping
+	})
+	r := joinedBuilder(t, e, e.createPool(), "builder-1")
+	done := openWaitingPoll(t, r, attempt, protocol.MaxPollWait)
+
+	close(stopping)
+
+	select {
+	case w := <-done:
+		if w != nil {
+			t.Fatalf("poll = %v, want no work", w)
+		}
+	case <-pollTimeout(t, 10*time.Second):
+		t.Fatal("the poll still waits after the stop signal")
+	}
+}
+
+// TestPollTakesNoClaimAfterTheStop checks that a server that shuts down gives no
+// queued work to a runner: the runner gets it from the next server.
+//
+// Removal test: remove the check of h.stopping before pollOnce.
+func TestPollTakesNoClaimAfterTheStop(t *testing.T) {
+	t.Parallel()
+
+	stopping := make(chan struct{})
+	e, _ := observedPollEnv(t, func(cfg *runnerapi.Config) { cfg.Stopping = stopping })
+	pool := e.createPool()
+	r := joinedBuilder(t, e, pool, "builder-1")
+
+	e.startOperation(pool)
+	close(stopping)
+
+	if w := r.poll(time.Second); w != nil {
+		t.Fatalf("poll after the stop = %v, want no work", w)
+	}
+}

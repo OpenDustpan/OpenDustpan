@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/trigger/triggertest"
 )
@@ -227,5 +228,81 @@ func TestTriggerDispatcherReadsFinalVersionFromJobStore(t *testing.T) {
 				t.Fatalf("Upstream error = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+type wiredFollower struct {
+	trigger.Store
+
+	row trigger.Trigger
+}
+
+func (s wiredFollower) Followers(context.Context, graph.Unit) ([]trigger.Trigger, error) {
+	return []trigger.Trigger{s.row}, nil
+}
+
+func (s wiredFollower) Get(context.Context, namespace.Name, trigger.ID) (trigger.Trigger, error) {
+	return s.row, nil
+}
+
+type wiredRecords struct {
+	principal.RecordStore
+}
+
+func (wiredRecords) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	return triggertest.NewDoubles().GetPrincipal(ctx, id)
+}
+
+type wiredGrants struct {
+	identity.AdminOnly
+	audit.Store
+
+	calls string
+}
+
+func (g *wiredGrants) Authorize(_ context.Context, p identity.Principal, a identity.Action, o identity.Object) error {
+	g.calls += " " + p.Subject + "/" + string(a) + "/" + o.UnitID()
+	return nil
+}
+
+func (g *wiredGrants) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	g.calls += " " + e.Subject + "/" + e.Reason
+	return e, nil
+}
+
+func TestTriggerDispatcherFollowsService(t *testing.T) {
+	t.Parallel()
+	source := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "a"}
+	row := trigger.Trigger{
+		ID: "f1", Kind: trigger.KindFollows, Unit: graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"},
+		Source: source, Enabled: true, Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		LastSaver: "user:ada", LastSaverID: "prn-user:ada", RunAsID: "prn-ci",
+	}
+	grants := new(wiredGrants)
+	cfg := new(settings)
+	cfg.triggerStore = wiredFollower{Store: nil, row: row}
+	cfg.authorizer = grants
+	cfg.now = func() time.Time { return time.UnixMilli(1800000000000) }
+	cfg.jobStore = finalsStore{Store: nil, reader: &fakeReader{
+		row: job.FinalVersion{UnitID: "a", VersionID: "v-2", Commit: "", Job: "", At: time.Time{}},
+		ok:  true, err: nil, gotNS: "", gotID: "",
+	}}
+	ports := &triggerPorts{records: wiredRecords{RecordStore: nil}, entries: grants}
+	doubles := triggertest.NewDoubles()
+	d, err := trigger.NewDispatcher(triggerDispatcherConfig(cfg, ports, triggerParts{
+		starter: noStarter{Starter: nil}, savers: doubles, units: doubles, fences: noFences{},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.Upstream(t.Context(), trigger.Applied{Unit: source, Version: "v-2"})
+	want := " ci-plan/" + string(
+		trigger.StartAction,
+	) + "/b ci-plan/" + string(
+		identity.ActionUnitRead,
+	) + "/a ci-plan/trigger.run-as-denied"
+	if err != nil || len(out) != 1 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs) ||
+		grants.calls != want {
+		t.Fatalf("want two service checks and one refusal, got %q", grants.calls)
 	}
 }
