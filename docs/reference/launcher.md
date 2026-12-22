@@ -141,7 +141,9 @@ A step of the role `tool` of a Pulumi job gets these variables instead:
 | `PULUMI_CREDENTIAL_STORE` | `plaintext`: the CLI reads the credentials file. |
 | `PULUMI_CREDENTIAL_HELPER` | `none`: the CLI starts no program `pulumi-credential-helper` that it finds on the `PATH`. |
 
-The launcher deletes `pulumi-home` when the step ends. The plugins stay for the
+The launcher deletes `pulumi-home` when the step ends. When a step moved or
+replaced its directory, the launcher cannot delete those files: the phase fails
+and no later step starts. The plugins stay for the
 next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.

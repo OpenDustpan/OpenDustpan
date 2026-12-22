@@ -37,7 +37,7 @@ const (
 	// MaxFileName is the longest file name of a write.
 	MaxFileName = 63
 	// MaxRun is the time after which the program of the child ends itself. The
-	// launcher waits one second more, and then fails closed.
+	// launcher waits as long, and then fails closed.
 	MaxRun = 5 * time.Second
 )
 
@@ -410,14 +410,19 @@ func openOwned(dir string, uid int) (*os.Root, error) {
 		return nil, ErrOwner
 	}
 
+	return openSame(dir, info)
+}
+
+// openSame opens dir as an os.Root and refuses each directory but want. The open
+// follows a link that came after the caller looked at dir.
+func openSame(dir string, want fs.FileInfo) (*os.Root, error) {
 	root, err := openRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 
-	// The second open could follow a link that came after the first one.
 	same, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, same) {
+	if err != nil || !os.SameFile(want, same) {
 		return nil, closeRoot(root, errors.Join(ErrOwner, err))
 	}
 
@@ -564,7 +569,11 @@ func checkNewFile(f *os.File, in *IO) error {
 // doRemove removes the entry and what it holds. A directory is emptied through
 // an os.Root of itself, and its entry is removed through the open parent, which
 // needs no read permission. A link or a file at the name is unlinked and not
-// followed.
+// followed. A missing entry is an error: the launcher asks only for a directory
+// that it made, and a step that moved it has its files in another place.
+//
+// Defense in depth: the launcher compares the directory with the one that it made
+// before it starts this child. The error here does not rely on it.
 func doRemove(o *op) error {
 	parent, closeParent, err := openParent(o.dir)
 	if err != nil {
@@ -582,9 +591,8 @@ func removeEntry(path string) error {
 	}
 
 	if err != nil {
-		// Not a directory, or a link, or missing: unlink it. A missing entry is
-		// success, as RemoveAll.
-		if uerr := syscall.Unlink(path); uerr != nil && !errors.Is(uerr, fs.ErrNotExist) {
+		// Not a directory, or a link, or missing: unlink it.
+		if uerr := syscall.Unlink(path); uerr != nil {
 			return fmt.Errorf("remove the entry: %w", uerr)
 		}
 

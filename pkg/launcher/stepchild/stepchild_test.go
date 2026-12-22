@@ -366,6 +366,73 @@ func TestStepChildWriteChecksTheOwner(t *testing.T) {
 	}
 }
 
+// TestStepChildWriteChecksTheNewFile checks that a write puts no content in a new
+// file of another user.
+//
+// Removal test: remove the call of checkNewFile from doWrite.
+func TestStepChildWriteChecksTheNewFile(t *testing.T) {
+	t.Parallel()
+
+	sdir := filepath.Join(tree(t), "s-0")
+	path := filepath.Join(sdir, "tofu.tfrc")
+
+	// The check of the directory passes. The user changes when the file exists.
+	sys := new(fake).system()
+	sys.Euid = func() int {
+		if _, err := os.Lstat(path); err == nil {
+			return os.Geteuid() + 1
+		}
+
+		return os.Geteuid()
+	}
+
+	var errOut bytes.Buffer
+
+	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
+		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
+	})
+	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrFile.Error()) {
+		t.Fatalf("exit %d, %q, want 1 and ErrFile", code, errOut.String())
+	}
+
+	if info, err := os.Lstat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("the refused file = %v, %v, want no content", info, err)
+	}
+}
+
+// TestStepChildRefusesALinkedStepDirectory checks that a check and a link of the
+// plugins refuse a step directory that a step moved and replaced with a link.
+//
+// Removal test: open the directory with openRoot in doCheck, or the step
+// directory in LinkPluginCache.
+func TestStepChildRefusesALinkedStepDirectory(t *testing.T) {
+	t.Parallel()
+
+	root := pulumiTree(t)
+	sdir, home := filepath.Join(root, "s-0"), filepath.Join(root, "home")
+	moved := filepath.Join(root, "moved")
+
+	if r := call(new(fake), nil, "", "check", sdir, "pulumi-home"); r.code != 0 {
+		t.Fatalf("check before the move = %d %s, want 0", r.code, r.stderr)
+	}
+
+	if err := errors.Join(os.Rename(sdir, moved), os.Symlink(moved, sdir)); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+
+	if r := call(new(fake), nil, "", "check", sdir, "pulumi-home"); r.code != 1 {
+		t.Errorf("check = %d, want 1", r.code)
+	}
+
+	if r := call(new(fake), nil, "", "plugins", sdir, home); r.code != 1 {
+		t.Errorf("plugins = %d, want 1", r.code)
+	}
+
+	if _, err := os.Lstat(filepath.Join(moved, "pulumi-home", "plugins")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the link in the moved directory = %v, want none", err)
+	}
+}
+
 // TestStepChildRemoveReadGroup checks the other operations.
 func TestStepChildRemoveReadGroup(t *testing.T) {
 	t.Parallel()
@@ -382,6 +449,11 @@ func TestStepChildRemoveReadGroup(t *testing.T) {
 
 	if _, err := os.Lstat(filepath.Join(root, "s-0")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("s-0 after the remove = %v, want it gone", err)
+	}
+
+	// The launcher asks only for a directory that it made.
+	if r := call(new(fake), nil, "", "remove", root, "s-0"); r.code != 1 {
+		t.Fatalf("remove of a missing directory exit %d, want 1", r.code)
 	}
 
 	f := new(fake)
