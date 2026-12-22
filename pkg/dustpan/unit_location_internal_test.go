@@ -627,3 +627,25 @@ func (r *locationRig) profile(t *testing.T, name string) identity.Object {
 
 	return obj
 }
+
+// TestLocationClearedByAnotherWriter clears the repository with no approval. The
+// unit keeps its approved location, so the next one is not its first.
+func TestLocationClearedByAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	r := newLocationRig(t)
+	r.mustPut(t, locationOwner, firstConnection, "acme/infra", "")
+	r.attach(t, "app", r.team)
+
+	s := *unitRecord("", plannerLocation("", "", "", ""))
+	s.Unit = r.unit
+
+	if _, err := r.env.store.UnitSettings().Put(t.Context(), &s, 1, r.env.ns.Fence(),
+		nsChange(r.env.ns.CreatedAt, r.env.ns.Name, "settings")); err != nil {
+		t.Fatal(err)
+	}
+
+	before, denials := r.stored(t), r.denials(t)
+	code, body := r.put(t, locationMaker, firstConnection, "evil/infra", "")
+	r.refused(t, code, body, before, denials)
+}

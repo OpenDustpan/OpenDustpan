@@ -4209,6 +4209,8 @@ func (pkg/trustrule.BundleID).Validate() error
 func (pkg/trustrule.ID).Validate() error
 func (pkg/trustrule.KeySet).Has(kid string) bool
 func (pkg/trustrule.KeySet).Len() int
+func (pkg/unitsettings.ApprovedLocation).String() string
+func (pkg/unitsettings.ApprovedLocation).Validate() error
 func (pkg/unitsettings.NamespaceDefaults).Validate() error
 func (pkg/workspace.ClientEncrypted).Encrypted() bool
 func (pkg/workspace.ClientEncrypted).Known() bool
@@ -5310,6 +5312,7 @@ func pkg/profile.SameIssuer(a string, b string) bool
 func pkg/profile.SubjectKeys() []string
 func pkg/profile.WithFreshPolicy(p pkg/freshstep.Policy) pkg/profile.Option
 func pkg/profile.WithJobs(attachments pkg/profile.Attachments, authority func(ctx context.Context, ns pkg/namespace.Name, id string) (pkg/identity.Principal, error)) pkg/profile.Option
+func pkg/profile/profiletest.AttachNew(t *testing.T, profiles pkg/profile.Store, attachments pkg/profile.Attachments, fence pkg/namespace.Fence, obj pkg/identity.Object, name string) string
 func pkg/profile/profiletest.HasOpenSession(t *testing.T, s pkg/profile/profiletest.Store, name string, id string) bool
 func pkg/profile/profiletest.Run(t *testing.T, newStore pkg/profile/profiletest.Factory)
 func pkg/profile/profiletest.RunAttachments(t *testing.T, newStore pkg/profile/profiletest.Factory)
@@ -5758,12 +5761,14 @@ func pkg/trustrule.ValidateSpiffePattern(pattern string) error
 func pkg/trustrule.Verify(raw string, keys pkg/trustrule.KeySet) (pkg/trustrule.Token, error)
 func pkg/trustrule/trustruletest.CaseNames() []string
 func pkg/trustrule/trustruletest.Run(t *testing.T, newHarness pkg/trustrule/trustruletest.Factory)
+func pkg/unitsettings.Approve(old *pkg/unitsettings.Settings, s *pkg/unitsettings.Settings, held []string) (pkg/unitsettings.ApprovedLocation, error)
 func pkg/unitsettings.CanonicalDirectory(dir string) string
 func pkg/unitsettings.ChangeEntry(e pkg/audit.Entry, old *pkg/unitsettings.Settings, next *pkg/unitsettings.Settings) pkg/audit.Entry
 func pkg/unitsettings.CheckConnection(connection string) error
 func pkg/unitsettings.CheckPool(pool string) error
 func pkg/unitsettings.DefaultsEntry(e pkg/audit.Entry, old pkg/unitsettings.NamespaceDefaults, next pkg/unitsettings.NamespaceDefaults) pkg/audit.Entry
 func pkg/unitsettings.Equal(a *pkg/unitsettings.Settings, b *pkg/unitsettings.Settings) bool
+func pkg/unitsettings.LocationOf(connection string, repository string) pkg/unitsettings.ApprovedLocation
 func pkg/unitsettings.Marshal(s *pkg/unitsettings.Settings) ([]byte, error)
 func pkg/unitsettings.Parse(doc []byte) (pkg/unitsettings.Settings, error)
 func pkg/unitsettings.ResetEntry(e pkg/audit.Entry, old *pkg/unitsettings.Settings) pkg/audit.Entry
@@ -8076,6 +8081,8 @@ type pkg/trustrule.Token struct{Claims map[string]encoding/json.RawMessage; Alg 
 type pkg/trustrule.Write struct{Fence pkg/namespace.Fence; Entry pkg/audit.Entry; Check pkg/accesstoken.IssueCheck}
 type pkg/trustrule/trustruletest.Factory func(t *testing.T) pkg/trustrule/trustruletest.Harness
 type pkg/trustrule/trustruletest.Harness struct{Store pkg/trustrule.Store; Bundles pkg/trustrule.BundleStore; Exchanges pkg/trustrule.ExchangeStore; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Principal func(t *testing.T, ns pkg/namespace.Name, kind pkg/principal.Kind) string; DeletePrincipal func(t *testing.T, id string); DisablePrincipal func(t *testing.T, id string); Token func(t *testing.T, id string) (pkg/accesstoken.Token, bool)}
+type pkg/unitsettings.Approval struct{Location pkg/unitsettings.ApprovedLocation; Attachments []string}
+type pkg/unitsettings.ApprovedLocation struct{Connection string; Repository string}
 type pkg/unitsettings.CodeLocation struct{Connection string "json:\"connection,omitempty\""; Repository string "json:\"repository,omitempty\""; Ref string "json:\"ref,omitempty\""; Directory string "json:\"directory,omitempty\""}
 type pkg/unitsettings.Context struct{DefaultConnection string; HasJobPool bool; DefaultFiles []string}
 type pkg/unitsettings.Effective struct{Executor pkg/unitsettings.Field[pkg/job.ExecutorKind]; Pool pkg/unitsettings.Field[string]; Connection pkg/unitsettings.Field[string]; Repository pkg/unitsettings.Field[string]; Ref pkg/unitsettings.Field[string]; Directory pkg/unitsettings.Field[string]; Delivery pkg/unitsettings.Field[pkg/job.Delivery]; Files pkg/unitsettings.Field[[]string]; ReviewRequests pkg/unitsettings.Field[bool]; Steps pkg/unitsettings.Field[[]pkg/job.Step]}
@@ -8084,11 +8091,11 @@ type pkg/unitsettings.NamespaceDefaults struct{Namespace pkg/namespace.Name; Poo
 type pkg/unitsettings.Origin string
 type pkg/unitsettings.PutResult struct{Settings pkg/unitsettings.Settings; Defaults pkg/unitsettings.NamespaceDefaults}
 type pkg/unitsettings.ReviewRequests struct{Enabled bool "json:\"enabled,omitempty\""}
-type pkg/unitsettings.Settings struct{Unit pkg/identity.Object "json:\"-\""; Executor pkg/job.ExecutorKind "json:\"executor,omitempty\""; Pool string "json:\"pool,omitempty\""; CodeLocation pkg/unitsettings.CodeLocation "json:\"codeLocation\""; WriteBack pkg/unitsettings.WriteBack "json:\"writeBack\""; ReviewRequests pkg/unitsettings.ReviewRequests "json:\"reviewRequests\""; Steps []pkg/job.Step "json:\"-\""; Version int64 "json:\"-\""; UpdatedAt time.Time "json:\"-\""}
+type pkg/unitsettings.Settings struct{Unit pkg/identity.Object "json:\"-\""; Executor pkg/job.ExecutorKind "json:\"executor,omitempty\""; Pool string "json:\"pool,omitempty\""; CodeLocation pkg/unitsettings.CodeLocation "json:\"codeLocation\""; WriteBack pkg/unitsettings.WriteBack "json:\"writeBack\""; ReviewRequests pkg/unitsettings.ReviewRequests "json:\"reviewRequests\""; Steps []pkg/job.Step "json:\"-\""; Approved pkg/unitsettings.ApprovedLocation "json:\"-\""; Approval *pkg/unitsettings.Approval "json:\"-\""; Version int64 "json:\"-\""; UpdatedAt time.Time "json:\"-\""}
 type pkg/unitsettings.Store interface{Defaults(ctx context.Context, ns pkg/namespace.Name) (pkg/unitsettings.NamespaceDefaults, error); Delete(ctx context.Context, unit pkg/identity.Object, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, unit pkg/identity.Object) (pkg/unitsettings.Settings, error); Put(ctx context.Context, s *pkg/unitsettings.Settings, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.PutResult, error); SetDefaults(ctx context.Context, d pkg/unitsettings.NamespaceDefaults, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.NamespaceDefaults, error)}
 type pkg/unitsettings.WriteBack struct{Delivery pkg/job.Delivery "json:\"delivery,omitempty\""; Files []string "json:\"files,omitempty\""}
 type pkg/unitsettings/unitsettingstest.Factory func(t *testing.T) pkg/unitsettings/unitsettingstest.Harness
-type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Records pkg/idempotency.Store}
+type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Records pkg/idempotency.Store; Attach func(t *testing.T, fence pkg/namespace.Fence, obj pkg/identity.Object, name string) string}
 type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error; HeldLockID string}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
