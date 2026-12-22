@@ -33,11 +33,12 @@ func TestGetJobShowsTheTokenLimit(t *testing.T) {
 		want   *tokenLimitBody
 	}
 
-	cases := []limitCase{
-		{"the plan phase", func(j *job.Job) { j.Current = 0 }, limit(identity.JobTokenPlanActions())},
-		{"the apply phase", func(j *job.Job) { j.Current = 1 }, limit(identity.JobTokenApplyActions())},
-		{"a write-back job", func(j *job.Job) { j.Spec.Executor = job.ExecutorWriteBack }, nil},
-	}
+	cases := make([]limitCase, 0, 14)
+	cases = append(cases,
+		limitCase{"the plan phase", func(j *job.Job) { j.Current = 0 }, limit(identity.JobTokenPlanActions())},
+		limitCase{"the apply phase", func(j *job.Job) { j.Current = 1 }, limit(identity.JobTokenApplyActions())},
+		limitCase{"a write-back job", func(j *job.Job) { j.Spec.Executor = job.ExecutorWriteBack }, nil},
+	)
 
 	for _, state := range []job.State{job.StateDispatched, job.StateCanceling} {
 		cases = append(cases, limitCase{
