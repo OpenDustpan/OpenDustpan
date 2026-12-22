@@ -108,10 +108,11 @@ func TestSignInCheckDecidesTheFreshStep(t *testing.T) {
 	noFactor := &sessionauth.FactorStepError{Path: sessionauth.LocalSignInPath}
 
 	for name, tc := range map[string]struct{ answer, want error }{
-		"passed":              {answer: nil, want: nil},
-		"no factor counts":    {answer: noFactor, want: noFactor},
-		"too old":             {answer: sessionauth.ErrSignInStale, want: trustrulesvc.ErrStaleToken},
-		"check cannot answer": {answer: errPolicyDown, want: errPolicyDown},
+		"passed":                {answer: nil, want: nil},
+		"no factor counts":      {answer: noFactor, want: noFactor},
+		"too old":               {answer: sessionauth.ErrSignInStale, want: trustrulesvc.ErrStaleToken},
+		"check cannot answer":   {answer: errPolicyDown, want: errPolicyDown},
+		"the mark of no answer": {answer: errPolicyDown, want: trustrulesvc.ErrFreshUnchecked},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

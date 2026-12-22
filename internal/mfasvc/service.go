@@ -1052,6 +1052,10 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
 	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),
 			slog.String("error", appendErr.Error()))

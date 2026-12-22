@@ -211,6 +211,8 @@ func writeFailureReason(err error, principalID string) (string, bool) {
 		return trustrulesvc.ErrFreshRequired.Error(), true
 	case errors.Is(err, trustrulesvc.ErrStaleToken):
 		return trustrulesvc.ErrStaleToken.Error(), true
+	case errors.Is(err, trustrulesvc.ErrFreshUnchecked):
+		return trustrulesvc.ErrFreshUnchecked.Error(), true
 	case errors.Is(err, trustrule.ErrCrossNamespace):
 		return trustrule.ErrCrossNamespace.Error(), true
 	}

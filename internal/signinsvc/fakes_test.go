@@ -35,6 +35,7 @@ type world struct {
 	ssoNext   bool
 	ssoErr    error
 	stateErr  error
+	onState   func()
 
 	mu sync.Mutex
 
@@ -114,6 +115,10 @@ func (h *capturedLog) text() string {
 
 // PrincipalState implements signinsvc.States: each person has the generation 5.
 func (w *world) PrincipalState(context.Context, string) (session.PrincipalState, error) {
+	if w.onState != nil {
+		w.onState()
+	}
+
 	var st session.PrincipalState
 
 	st.Generation = 5
@@ -217,9 +222,14 @@ func (w *world) Start(_ context.Context, e audit.Entry, in session.Start) (sessi
 
 func (*world) Now() time.Time { return testNow() }
 
-func (w *world) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+func (w *world) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	// A store writes nothing for a request that is over.
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, err
+	}
 
 	if w.auditErr != nil {
 		return audit.Entry{}, w.auditErr

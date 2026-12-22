@@ -404,6 +404,11 @@ func CheckSignInFreshnessForTest(h *Handler, r *http.Request, caller *sessionaut
 	return h.checkSignInFreshness(r.WithContext(context.WithValue(r.Context(), sessionKey{}, *caller)))
 }
 
+// WithSessionForTest returns r as a request of the console session caller.
+func WithSessionForTest(r *http.Request, caller *sessionauth.Caller) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), sessionKey{}, *caller))
+}
+
 // LimitStepForTest returns the verdict v of a step under the window d, as the
 // fresh step check of the handler limits it.
 func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.StepVerdict {
@@ -428,6 +433,10 @@ func RefusalReasonForTest(err error) string { return refusalReason(err) }
 // SetMFAForTest replaces the MFA policy of h. Call it before h serves a
 // request.
 func SetMFAForTest(h *Handler, policy mfa.PolicySource) { h.signIn.mfa = policy }
+
+// SetSecondFactorForTest sets the gate of the second factor of h. Call it before
+// h serves a request.
+func SetSecondFactorForTest(h *Handler, gate SecondFactorService) { h.signIn.secondFactor = gate }
 
 // RemoveSecondFactorForTest removes the gate of the second factor of h. Call
 // it before h serves a request.
