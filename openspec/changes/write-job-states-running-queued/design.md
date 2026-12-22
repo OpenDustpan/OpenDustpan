@@ -12,28 +12,28 @@ Inventory shows per-unit states from several writers. This change adds the job-m
 
 ## Structure
 
-- **One rule, no database.** The unexported type `changeEnd` in a new internal package holds an identity, its source, an end time and a failure bit. Its constructor refuses an empty ID, a zero time and an unknown source. `fold(ends)` gives one result for an identity, and `later(a, b)` compares two results. The writers and the rebuild call the same two functions, so they cannot differ.
-- **One writer.** Only the helper that applies `fold` and `later` writes the table `unit_changes`. It takes the queries of the transaction of its caller and has no method that opens one. So no result commits without its source write.
+- **One rule, no database.** The package `internal/store/failed` holds the rule. An `End` comes only from `FromJob` or `FromUpdate`, and its fields are not exported. `Winner` folds the ends of each identity, compares the identities and refuses an end of another unit. The writers and the rebuild call the same rule. For the same evidence they give the same result. Evidence that is damaged after its end was folded is the exception, see "Damaged evidence".
+- **One writer.** Only the helper that applies the rule writes the table `unit_changes`. It takes the queries of the transaction of its caller and has no method that opens one. So no result commits without its source write.
 
 ### The ends that count
 
 | Source | Counts | Time | Identity |
 | --- | --- | --- | --- |
-| Job | an apply or destroy job that ends `succeeded` or `failed`, except the close by a state version | `jobs.state_changed_at_ms` | the job ID |
+| Job | an apply or destroy job of the runner that ends `succeeded` or `failed` | `jobs.state_changed_at_ms` | the job ID |
 | Pulumi update | a non-dry-run update of kind update, destroy or import that ends `succeeded` or `failed` | `updates.ended_at_ms` | `updates.job_id`, or the update ID when it is empty |
 
-- **The close by a state version gives no end.** A write-back job waits in `awaiting-state`, and `CloseAwaiting` (`internal/store/jobstore/apply.go`, `closeRow`) ends it as succeeded when any final version arrives. That version can come from a failed update, a refresh or a bare OpenTofu upload. So the close says nothing about the result of the change. The stored fact is the delivery result: only `EventStateObserved` ends a job with a delivery as succeeded. The writer and the rebuild both leave out a succeeded job with a stored `Delivery`. The change that CI applies gives its own update end. **This reads ADR 265 decision 10 (product manager), which says "an apply or destroy job". It is a proposal of the agent.**
+- **A write-back job is not a change.** It has one phase, which delivers a commit, so it never changes a resource itself. The server ends it as succeeded when any final version arrives (`internal/store/jobstore/apply.go`, `closeRow`), also the version of a failed update, a refresh or a bare OpenTofu upload. So a job with the executor `write-back` gives no end, failed or succeeded. The writer and the rebuild both read `Spec.Executor` for this. The update that CI then runs counts by itself. When a write-back job cannot deliver its commit, the job shows it, and the server sends the present notification `job.failed`. **Decision of the lead, on ADR 265 decision 10.**
 - **Claim loss.** Claim expiry alone gives no end. `AfterLostClaim` (`pkg/job/phase.go`) returns `EventPhaseFailed` when a step that can change resources started. That failed transition counts at its commit. A canceling job can still end failed or succeeded, and that result counts. A canceled job or update gives no end, and does not move the clock.
 - **The link.** `internal/api/pulumi/updates.go` passes `JobTokenID()` of the authenticated principal at the start. Never infer a link from CLI metadata, names or times.
 - `Mutates()` also admits other kinds, so it is not the filter.
 
 ### One clock
 
-A job end has the clock of the database. Today an update end has the clock of the server process (`pkg/stack/updates.go`, `applyOnce`), so a slow server could keep `failed` after a later success. `saveUpdateTx` therefore replaces `EndedAt` of an update that becomes terminal with the clock of the store, but never with a time before its start. The stored row holds that time, so a rebuild gives the same order. On SQLite both writers have the clock of the one process.
+A job end has the clock of the database. Today the start and the end of an update have the clock of the server process (`pkg/stack/updates.go`, `Start` and `applyOnce`), so a slow or a fast server could put its end on the wrong side of a job end. The store therefore sets both times. `StartUpdate` sets `StartedAt`, and `saveUpdateTx` sets `EndedAt` of an update that becomes terminal. The end is never before the start. Because both have one clock, this limit matters only when the clock of the store steps back. The stored row holds the times, so a rebuild gives the same order. The lease keeps the clock of the process. On SQLite the store uses the clock of the one process.
 
 ### The write
 
-Both save variants go through `saveUpdateTx`, and each job transition through `(*jobstore.Store).Apply`. After the source write, in the same transaction:
+Both save variants go through `saveUpdateTx`, and each job transition through `applyIn` (`internal/store/jobstore/apply.go`). `Apply` calls it, and so does `failPhase`, which ends an apply job whose plan read an old state version. After the source write, in the same transaction:
 
 1. Find the live unit by its namespace ID and unit ID. With none, write no result: a late end never makes a result for a deleted unit.
 2. Read the ends of the identity. For a job ID these are the job and all updates of the stack with that `job_id`. For a standalone update it is its own row.
@@ -44,15 +44,17 @@ Keeping only the last winner is not enough: A fails at 10, B succeeds at 20, and
 
 **Locks.** The present locks are enough. A job write and a unit delete hold the namespace row `FOR UPDATE`. `SaveUpdate` holds it `FOR SHARE`, then the stack row, so two saves of one stack are in order, and no job write runs next to a save. The result adds no lock. Never take the `@server` lock after the namespace row, and never change `FOR SHARE` to `FOR UPDATE` in `saveUpdateTx`, because two saves in one namespace would then deadlock. The statements run after the locks, at READ COMMITTED, so they see each earlier commit. A lost race on a row version gives the present `ErrConcurrentModification`. SQLite has one writer.
 
-**Damaged evidence never stops a completion.** On main a damaged job row never fails a state write, and this stays. When the job of a linked update does not decode, or names another namespace or unit, the update commits, its identity counts as failed at the end time of the update, and the log names the job ID. Nothing of a foreign job is read further or shown. A failed read of the database is another case: it rolls back the whole transaction.
+**Damaged evidence never stops a completion.** On main a damaged job row never fails a state write, and this stays. When the job of a linked update does not decode, or names another namespace or unit, the update commits, its identity counts as failed at the end time of the update, and the log names the job ID. Nothing of a foreign job is read further or shown. When `job_id` names no job row, the update counts with its own result under that identity.
+
+The rebuild uses the same rules. A damaged job row with no linked update still has the columns `state` and `state_changed_at_ms`. When the state is `failed`, the row counts as failed at that time, because its operation is unknown and a hidden failure is worse than one too many. With each other state it gives no end. So a row that is damaged after its end was folded can change a clear unit to failed at a rebuild. This can occur only at the restore of a deleted unit, because the restore of a backup refuses a damaged job row (`CheckBackupRow`). A failed read of the database is another case: it rolls back the whole transaction.
 
 ### The read
 
-The three inventory reads join `unit_changes` on both IDs. The statement also returns the namespace ID of the result, and the adapter refuses a row where it differs from the one of the unit (`inventory.ErrForeignJob` is the model). The state filter matches `failed` in SQL with the other states by OR, before the page limit. The answer holds `state` and `since` only, under `unit:read`.
+The three inventory reads join `unit_changes` on both IDs. The statement also returns the namespace ID of the result, and the adapter refuses a row where it differs from the one of the unit with `inventory.ErrForeignChange`. The state filter matches `failed` in SQL with the other states by OR, before the page limit. The answer holds `state` and `since` only, under `unit:read`.
 
 ### Delete, restore and rebuild
 
-The rebuild runs `fold` and `later` over the retained ends of one live unit.
+The rebuild runs `Winner` over the retained ends of one live unit. The restore of a backup reads all job rows in one ordered pass, because the body decodes in Go and one query for each unit does not scale.
 
 | Event | Result |
 | --- | --- |
@@ -73,6 +75,7 @@ The [proposal](proposal.md#adr-check) lists each decision with its chain.
 
 - Two writers of failed can disagree on success; the fail-closed rule keeps failed until a later success clears it.
 - A damaged job row can show `failed` for a change that succeeded, until the next change. The log names the job.
+- A write-back job that cannot deliver its commit gives no `failed` on the unit. The job and its notification show it.
 - A write-back job gives no `failed` for a CI apply of OpenTofu, because the server sees only the state upload (ADR 265 decision 10).
 - A stale plan can keep apply-needed; supersede, expiry and invalid-plan clears bound its life.
 
@@ -153,10 +156,10 @@ Job API and tool APIs write state rows; inventory reads them under unit:read.
 | Restored rows to store | T | A job row names the live operation of another job, and the unit shows running. | check at the boundary (SQL) | The start key of the operation must be the phase key of the job and its current phase. | Conformance case "running needs the operation of the job and its phase" on both stores. |
 | Update end to result | T | A linked update names a job of another namespace or unit, and that job decides the badge. | check at the boundary | The job of the link must have the namespace ID and the unit ID of the update. | Change the job row, then end the update. The identity counts as failed, the update commits, and nothing of the job is in the answer. |
 | Update end to result | D | A damaged job row stops each completion, and the stack stays locked. | limit | Damaged evidence counts as failed and is logged. | Damage the job body, then complete the update. It commits. |
-| State version to result | T | A state upload closes a write-back job as succeeded and hides a real failure. | check at the boundary | A succeeded job with a delivery result gives no end, in the writer and in the rebuild. | Fail the CI update of a unit with a waiting job. The badge shows failed, also after a rebuild. |
+| State version to result | T | A state upload closes a write-back job as succeeded and hides a real failure. | check at the boundary | A job with the executor `write-back` gives no end, in the writer and in the rebuild. | Fail the CI update of a unit with a waiting job. The server ends the job as succeeded. The badge shows failed, also after a rebuild. |
 | Late end to store | T | A late end makes a result for a deleted unit or for its replacement. | fail closed | The result needs a live unit with both stable IDs. | Commit the delete first, then the end. No row. |
 | Restored rows to store | I | A result row of another namespace names the unit. | fail closed (adapter) | The adapter compares both namespace IDs. | Send the foreign row straight to the adapter check. An error and no entry. |
-| Update end to result | T | A server with a wrong clock orders its end before an older failure. | check at the boundary | The end time comes from the clock of the store. | Set the clock of the process 5 seconds back. The later success clears the failure. |
+| Update end to result | T | A server with a wrong clock orders its end before an older failure. | check at the boundary | The start and the end time come from the clock of the store. | Set the clock of the process 5 seconds back, then 60 seconds forward. The latest end wins each time. |
 
 ## Contracts
 
@@ -180,6 +183,17 @@ Job API and tool APIs write state rows; inventory reads them under unit:read.
 | `failed` | `INTEGER NOT NULL`, 0 or 1 | `boolean NOT NULL` | the failure bit |
 
 Indexes on both dialects: `unit_changes_failed` on (`namespace_id`, `unit_id`) for the rows with `failed`, and `updates_job` on `updates` (`stack_id`, `job_id`) for the rows with a `job_id`. Both are partial indexes.
+
+The port `stack.UpdateStore` returns the stored update, so the caller sees the times of the store:
+
+```go
+SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) (Update, error)
+SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) (Update, error)
+```
+
+`StartUpdate` keeps its signature. The comments of the three methods say that the store sets the time. The store sets the time of the audit entry of a restore to the stored end in the same transaction. The errors do not change.
+
+`inventory.ErrForeignChange` is new: "a change result of another namespace names the unit". It is a failed read, as `ErrForeignJob` is, and the handler answers a server error.
 
 No route, request field or error code is new. `failed` is a state of the present `states` field, and `since` is `ended_at_ms`.
 

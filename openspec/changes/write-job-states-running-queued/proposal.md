@@ -32,7 +32,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Job model and stack package write failed for apply or destroy jobs and Pulumi updates of kind update, destroy or import; latest ended change wins by the clock of the store with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
+- Job model and stack package write failed for apply or destroy jobs of the runner and Pulumi updates of kind update, destroy or import; latest ended change wins by the clock of the store with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
 - Job model writes apply-needed for a ready stored plan with unapplied changes and clears it on apply, supersede, expiry or invalid plan
 - Stored state facts feed the states slice under unit:read; this change adds no states field and no badge order
 - Inventory reads queued and awaiting-approval from the stored job rows of the namespace of the unit: the job state and its stored transition time. These two waits need no new table, and the jobs are already in the backup. ListUnits, GetUnit and QueryUnits show the oldest open wait of each kind.
@@ -85,6 +85,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "The job model writes `running`, `queued` and `awaiting-approval`."
 - Quote: "`failed` means that the latest change to end failed."
 - Quote: "`apply-needed` has one first source."
+- Quote: "A change is an apply or destroy job, or a Pulumi CLI update of kind update, destroy or import."
+- Reading of decision 10 (decision of the lead): a write-back job delivers a commit and changes no resource, so it is not a change and gives no end.
 - Effect: The change writes only the states that ADR 265 assigns to the job model and to the stack package, each in the transaction of its own write with the fence.
 - Conflict: none.
 
@@ -136,7 +138,8 @@ Questions considered and answered:
 
 - Who writes running, queued, awaiting-approval, failed and apply-needed? ADR 265 decision 7 names the job model as writer of running, queued and awaiting-approval, the job model and the stack package as writers of failed, and the job model as writer of apply-needed; each writer writes only in the transaction of its own write with the fence.
 - Which job and update kinds set failed? ADR 265 decision 10 defines a change as an apply or destroy job or a Pulumi update of kind update, destroy or import; preview, refresh, plan-only job and drift check do not set failed. A bare OpenTofu state upload sets no failed.
-- What wins when ends arrive out of order, disagree, or tie? ADR 265 decision 10 says the latest change to end wins with no acknowledge action. Order is by server end time; ties break by greater change identity.
+- Does a write-back job set or clear failed? No, decision of the lead. The update that CI runs counts by itself. A commit that the job could not deliver shows on the job and in the notification `job.failed`.
+- What wins when ends arrive out of order, disagree, or tie? ADR 265 decision 10 says the latest change to end wins with no acknowledge action. Order is by end time on the clock of the store; ties break by greater change identity.
 - Where do queued and awaiting-approval come from? From the job rows: a job row holds its state and the time of its last transition (`state_changed_at_ms`), and the job store writes both in the transaction of the job change with the fence. A second row for each wait would copy the job row, so the change reads the job rows and adds no table.
 - Where does running come from? From the job rows and the claim of the current phase. A stored running row would need a reconcile at start and on takeover; a read of the live claim needs none. The read binds the operation to the job by the start key of the phase (the format of `job.PhaseKey`), so an operation ID that a restored row names cannot show the claim of another job. `durable_operations` has no namespace column, and this change adds none: the namespace binding is transitive through the job row.
 - Does the state filter take the new states? Yes. The states slice shipped the filter with locked only; a filter for a state that the server shows must match it, so running, queued and awaiting-approval match the units with that wait, before the page limit. Several states join with OR.
