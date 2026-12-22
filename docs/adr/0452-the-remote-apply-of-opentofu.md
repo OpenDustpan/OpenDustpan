@@ -63,7 +63,7 @@ the decision of the owner.
    as `terraform-version` the version that the pool of the unit reports for
    its runners. The user documentation says that the workstation must run the
    same version.
-7. **The pool of a workspace is writable (owner, 2026-10-18, confirmed
+7. **The pool of a workspace is writable (owner, 2026-10-18 and again
    2026-12-22).** A write of `agent-pool-id` on the TFE-compatible workspace
    sets the runner pool in the unit settings, and `execution-mode` is writable
    too. Each write needs the authorization of the tool-neutral settings route.
