@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -491,6 +492,11 @@ func (h *Handler) checkChain(
 // requestErrors maps it to 400.
 var errRemovedPaging = errors.New("page[number] and page[size] are not supported: send pageSize and pageToken")
 
+// errUnreadableQuery reports a query with a pair that the server cannot read,
+// for example a bad percent escape or a semicolon.
+var errUnreadableQuery = problem.BadRequest(errcode.RequestInvalidQuery,
+	"the query cannot be read: send each value percent-encoded, with & between the pairs")
+
 // errPageSize reports a pageSize that is not a decimal number from 1 to 200.
 var errPageSize = problem.BadRequest(errcode.RequestPageSizeInvalid,
 	fmt.Sprintf("pageSize is a number from 1 to %d: send a number in this range, or send no pageSize for %d",
@@ -577,16 +583,30 @@ func parsePageSize(raw string) (int, error) {
 	return n, nil
 }
 
+// validClaimID reports whether query holds no claimID or one valid claimID.
+func validClaimID(query apidesc.Query) bool {
+	return !query.Has("claimID") ||
+		len(query.All("claimID")) == 1 && claimPattern.MatchString(query.Get("claimID"))
+}
+
 // parsePage reads pageSize and pageToken from the request for scope. The
 // scope comes from the object of the route and never from the token. It
 // refuses the removed names page[number] and page[size], a repeated value, a
-// size outside 1 to 200 and a token that does not belong to scope.
+// size outside 1 to 200 and a token that does not belong to scope. It also
+// refuses a query with a pair that the server cannot read.
 func parsePage(r *http.Request, scope namespace.Name) (audit.Page, error) {
 	query := queryOf(r)
 
-	if query.Has("claimID") && (len(query.All("claimID")) != 1 || !claimPattern.MatchString(query.Get("claimID"))) {
+	// The parser leaves out each pair that it cannot read, so a filter in such
+	// a pair is absent below. The refusal stops a list with no filter.
+	if query.Err() != nil {
+		return audit.Page{Size: 0, Before: 0}, errUnreadableQuery
+	}
+
+	if !validClaimID(query) {
 		return audit.Page{}, problem.BadRequest(errcode.RequestInvalidQuery, "send one valid claimID")
 	}
+
 	if query.Has("page[number]") || query.Has("page[size]") {
 		return audit.Page{Size: 0, Before: 0}, errRemovedPaging
 	}

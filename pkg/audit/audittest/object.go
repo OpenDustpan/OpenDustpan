@@ -200,3 +200,40 @@ func testListObjectHostilePages(t *testing.T, ts TestStore) {
 		}
 	}
 }
+
+// testObjectIDTooLong proves that a store keeps an object ID of the longest
+// length, and refuses a longer one with audit.ErrInvalidEntry and no driver
+// error, in a namespace and in ServerScope.
+func testObjectIDTooLong(t *testing.T, ts TestStore) {
+	t.Helper()
+
+	s := ts.Store
+	ns := newNamespace(t, s)
+
+	appendObject(t, s, ns, "longest", strings.Repeat("a", audit.MaxEntryObjectIDLen))
+
+	before := serverEntryCount(t, s)
+
+	for _, size := range []int{audit.MaxEntryObjectIDLen + 1, 4000} {
+		e := newEntry(ns.Name, "refused", "req-refused", now())
+		e.ObjectID = strings.Repeat("b", size)
+
+		if _, err := s.Append(t.Context(), ns.Fence(), e); !errors.Is(err, audit.ErrInvalidEntry) {
+			t.Fatalf("append an object ID of %d bytes: err = %v, want %v", size, err, audit.ErrInvalidEntry)
+		}
+
+		server := newServerEntry("refused", "req-refused")
+		server.ObjectID = e.ObjectID
+
+		if _, err := s.AppendServer(t.Context(), server); !errors.Is(err, audit.ErrInvalidEntry) {
+			t.Fatalf("append to the server scope an object ID of %d bytes: err = %v, want %v",
+				size, err, audit.ErrInvalidEntry)
+		}
+	}
+
+	checkSubjects(t, listPage(t, s, ns.Name, audit.Page{Size: 0, Before: 0}).Entries, "longest")
+
+	if got := serverEntryCount(t, s); got != before {
+		t.Fatalf("the server scope holds %d entries, want %d", got, before)
+	}
+}

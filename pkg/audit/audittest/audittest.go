@@ -134,6 +134,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a list of an object in the server scope", test: testListObjectServerScope},
 		{name: "a list of an object pages with Before and More", test: testListObjectPages},
 		{name: "a list of an object that is not valid reads nothing", test: testListObjectHostileIDs},
+		{name: "an append refuses an object ID that is too long", test: testObjectIDTooLong},
 		{name: "a list of an object refuses a page that is not valid", test: testListObjectHostilePages},
 	}
 

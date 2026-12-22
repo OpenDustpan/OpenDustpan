@@ -648,3 +648,21 @@ func TestCheckObjectID(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateObjectIDLength proves that an entry holds an object ID of at most
+// MaxEntryObjectIDLen bytes.
+func TestValidateObjectIDLength(t *testing.T) {
+	t.Parallel()
+
+	e := testEntry()
+
+	e.ObjectID = strings.Repeat("a", audit.MaxEntryObjectIDLen)
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the longest object ID: %v", err)
+	}
+
+	e.ObjectID += "a"
+	if err := e.Validate(); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("an object ID over the limit: err = %v, want %v", err, audit.ErrInvalidEntry)
+	}
+}

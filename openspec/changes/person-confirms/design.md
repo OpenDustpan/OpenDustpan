@@ -43,7 +43,7 @@ The confirm check is built only by a constructor that needs the author, the conf
 - Action: `changeorder:confirm` on the namespace (ADR 406), plus the reach of the person on each unit.
 - State: `draft` to the first state of a change order. The change order package defines the states after `draft`.
 - Route: the confirm route comes with the change order package. This change adds its handler rules.
-- Audit read: `GET /api/audit/entries?objectID=<id>` (NEW query parameter). A value that is not valid, an empty value and two values get 400 `request.invalid-query`. The route is not in the API description, so only the list of codes changes there.
+- Audit read: `GET /api/audit/entries?objectID=<id>` (NEW query parameter). A value that is not valid, an empty value, two values and a query that the server cannot parse get 400 `request.invalid-query`. An entry holds an object ID of at most 512 bytes (`audit.MaxEntryObjectIDLen`), so the index row always fits. The route is not in the API description, so only the list of codes changes there.
 - Errors: 403 `access.denied` for an agent confirmer, a missing action or a missing reach on a unit. 403 `mfa.fresh-step-required` when the setting is on and no fresh step exists. 503 `audit.entry-write-unavailable` (NEW) when the entry cannot be written. 501 `audit.object-list-unavailable` (NEW) when the store cannot list the entries of one object.
 
 ## Risks

@@ -905,3 +905,43 @@ func newObjectListHandler(t *testing.T, entries audit.Store, lister audit.Object
 
 	return handler
 }
+
+// TestListEntriesRefusesAQueryItCannotRead proves that a query with a pair
+// that the server cannot read is refused before the store. The parser leaves
+// out such a pair, so without the refusal the list drops the filter and
+// answers every entry. The rows fail when the check of the query is removed.
+func TestListEntriesRefusesAQueryItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"objectID", "claimID"} {
+		for _, tc := range []struct{ name, query string }{
+			{name: "a bad escape", query: name + "=id-first%zz"},
+			{name: "a percent sign at the end", query: name + "=id-first%"},
+			{name: "a semicolon", query: name + "=id-first;x"},
+			{name: "a second value with a semicolon", query: name + "=id-first&" + name + "=b;c"},
+		} {
+			t.Run(name+" with "+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				handler, entries := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+				seedEntry(t, entries, "acme", "first")
+				seedEntry(t, entries, "acme", "second")
+
+				req := authedRequest(t, "/api/audit/entries")
+				req.URL.RawQuery = "organization=acme&" + tc.query
+
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "request.invalid-query") {
+					t.Fatalf("answer = %d %s, want 400 request.invalid-query", rec.Code, rec.Body)
+				}
+
+				if entries.lists != 0 || entries.objectLists != 0 {
+					t.Fatalf("List ran %d times and ListObject %d times, want no read",
+						entries.lists, entries.objectLists)
+				}
+			})
+		}
+	}
+}

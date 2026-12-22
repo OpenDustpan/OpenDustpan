@@ -232,6 +232,7 @@ func checkAuditListDocsErrors(ctx context.Context, t *testing.T, env *e2e.Env) {
 		{"organization=@server&page[number]=1", "request.invalid-query"},
 		{"organization=@server&objectID=not%20an%20ID", "request.invalid-query"},
 		{"organization=@server&objectID=a&objectID=b", "request.invalid-query"},
+		{"organization=@server&objectID=a;b", "request.invalid-query"},
 	}
 
 	for _, tc := range cases {

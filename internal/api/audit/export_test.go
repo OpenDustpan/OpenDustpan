@@ -15,6 +15,7 @@ var (
 	ErrMissingOrganization = errMissingOrganization
 	ErrRemovedPaging       = errRemovedPaging
 	ErrPageSize            = errPageSize
+	ErrUnreadableQuery     = errUnreadableQuery
 	ErrPageToken           = errPageToken
 	ErrInvalidSequence     = errInvalidSequence
 	ErrNoEntryReader       = errNoEntryReader
