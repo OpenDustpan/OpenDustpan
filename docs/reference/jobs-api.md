@@ -417,7 +417,7 @@ the values that the list leaves out because it is full.
 | 400 | `request.page-token-invalid` | The page token is not valid, or it belongs to another plan. Start again without it |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
-| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete |
+| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
 | 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
@@ -441,7 +441,8 @@ answers 500 and no value.
 | `pageToken` | The `nextPageToken` of the page before |
 
 When the installation has the setting `freshAuthEnabled` on, the reveal needs a
-console session with a fresh sign-in. An access token then gets 403. With a
+console session with a fresh sign-in: with a passkey, with a second factor or with
+single sign-on. A password alone is not enough. An access token then gets 403. With a
 fresh-authentication window of 0, no sign-in is fresh enough, and the server
 refuses each reveal.
 
@@ -451,7 +452,7 @@ The route gives the errors of the summary, and these:
 |---|---|---|
 | 400 | `request.body-invalid` | The body is not one JSON object with these fields |
 | 403 | `access.denied` | The caller lacks `job:read-plans` or `unit:read-secrets` |
-| 403 | `mfa.fresh-step-required` | The reveal needs a fresh sign-in. The refusal writes an audit entry |
+| 403 | `mfa.fresh-step-required` | The reveal needs a fresh sign-in. The first refusal in a minute writes an audit entry, and the next ones add to its count |
 | 409 | `job.plan-changed` | The job has another plan now. Read the summary again |
 | 413 | `request.body-too-large` | The body is larger than 8 KiB |
 | 422 | `job.invalid` | `plan` is missing, or `pageSize` is not a number from 1 to 200 |

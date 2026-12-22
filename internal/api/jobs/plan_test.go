@@ -558,7 +558,7 @@ func readLargePages(t *testing.T, key, value string) {
 	}
 
 	j := runningJob(t, testJob)
-	h := planHandler(t, planHolds(), &j, plansOf(`{"format_version":"1.2","resource_changes":[`+
+	h := planHandler(t, planHolds(), &j, plansOf(`{"format_version":"1.2","planned_values":{},"resource_changes":[`+
 		strings.Join(items, ",")+`]}`))
 
 	seen, pages, token := 0, 0, ""
@@ -578,5 +578,19 @@ func readLargePages(t *testing.T, key, value string) {
 
 	if seen != changes || pages < 2 {
 		t.Errorf("read %d changes in %d pages, want %d in more than one", seen, pages, changes)
+	}
+}
+
+// TestPlanSummaryOfAPlanThatNobodyCanRead names the plan with no readable part
+// in the error, so that a person does not wait for a plan that never comes.
+func TestPlanSummaryOfAPlanThatNobodyCanRead(t *testing.T) {
+	t.Parallel()
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Plan.Parts = nil
+
+	rec, _ := getPlan(t, planHandler(t, planHolds(), &j, plansOf(realPlan(t))), "")
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "stored no readable plan") {
+		t.Errorf("answer = %d %s, want 404 that names the missing part", rec.Code, rec.Body.String())
 	}
 }

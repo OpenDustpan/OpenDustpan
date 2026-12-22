@@ -25,6 +25,8 @@ const (
 	// maxPlanRevealBody bounds the body of a reveal, in bytes. The body holds
 	// one ID, one number and one page token.
 	maxPlanRevealBody = 8 << 10
+	// planRevealReadTimeout is the longest time that the read of the body takes.
+	planRevealReadTimeout = 10 * time.Second
 	// reasonRevealStale is the reason of the audit entry of a reveal without a
 	// fresh step.
 	reasonRevealStale = "the reveal of a plan needs a fresh authentication step"
@@ -34,7 +36,7 @@ var (
 	errPlanReplaced = errors.New("the job has another plan than the request names: read the summary of the plan again")
 	errRevealStale  = errors.New(
 		"the plain values of a plan need a console session with a fresh authentication step: " +
-			"sign in again in the console",
+			"sign in again in the console with a passkey, with a second factor or with single sign-on",
 	)
 	errRevealAudit = errors.New("the audit entry of the reveal was not written")
 )
@@ -77,18 +79,17 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	if err := h.checkRevealFresh(ctx, p, t); err != nil {
-		h.guard.Record(ctx, r, p, refusal.Denial{
-			Action: identity.ActionUnitReadSecrets, Object: t.obj, Reason: reasonRevealStale, ReasonWithin: nil,
-			Window: 0,
-		})
+	// The read of the body comes before the check of the step. A slow body must
+	// not keep an old step fresh.
+	planID, page, err := readRevealBody(w, r)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	planID, page, err := readRevealBody(w, r)
-	if err != nil {
+	if err = h.checkRevealFresh(ctx, p, t); err != nil {
+		h.recordRevealDenial(r, p, t)
 		h.writeError(ctx, w, err)
 
 		return
@@ -161,9 +162,26 @@ func readRevealBody(w http.ResponseWriter, r *http.Request) (string, planPage, e
 		return "", none, fmt.Errorf("%w: this route takes no Idempotency-Key", idempotency.ErrInvalidKey)
 	}
 
+	rc := http.NewResponseController(w)
+
+	// The grants of the caller were checked before the body. The time limit
+	// keeps that check recent.
+	err := rc.SetReadDeadline(time.Now().Add(planRevealReadTimeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return "", none, fmt.Errorf("set the time limit of the body: %w", err)
+	}
+
 	var body planRevealBody
-	if err := textbody.Decode(w, r, maxPlanRevealBody, &body); err != nil {
+
+	err = textbody.Decode(w, r, maxPlanRevealBody, &body, textbody.Object())
+	if err != nil {
 		return "", none, err
+	}
+
+	// The connection can serve another request.
+	err = rc.SetReadDeadline(time.Time{})
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return "", none, fmt.Errorf("remove the time limit of the body: %w", err)
 	}
 
 	if body.Plan == "" {
@@ -173,8 +191,6 @@ func readRevealBody(w http.ResponseWriter, r *http.Request) (string, planPage, e
 	size := defaultPageSize
 
 	if body.PageSize != nil {
-		var err error
-
 		size, err = parsePageSize(strconv.Itoa(*body.PageSize))
 		if err != nil {
 			return "", none, fmt.Errorf("%w: pageSize must be a number from 1 to %d", errUnprocessable, maxPageSize)
@@ -205,6 +221,20 @@ func (h *Handler) checkRevealFresh(ctx context.Context, p identity.Principal, t 
 	}
 
 	return nil
+}
+
+// recordRevealDenial writes the entry of a reveal without a fresh step. The
+// entry names the job and its plan.
+func (h *Handler) recordRevealDenial(r *http.Request, p identity.Principal, t *target) {
+	version := ""
+	if plan, err := storedPlan(&t.job); err == nil {
+		version = plan.ID
+	}
+
+	h.guard.RecordVersion(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitReadSecrets, Object: t.obj,
+		Reason: reasonRevealStale + ", job " + string(t.job.ID), ReasonWithin: nil, Window: 0,
+	}, refusal.VersionKey{Hint: refusal.KeyHint{Code: "plan-reveal-stale", ByClient: false}, Version: version})
 }
 
 // recordReveal writes the audit entry of a reveal of the plan. The value path
