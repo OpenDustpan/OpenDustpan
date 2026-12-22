@@ -326,16 +326,27 @@ func TestRuleStartupReads(t *testing.T) {
 					t.Fatalf("grant %q with %d checks of the next authorizer and the error %v", id, len(next.seen), err)
 				}
 
-				switch {
-				case errors.Is(tc.want, errNoPort):
-					if err == nil || errors.Is(err, identity.ErrDenied) {
-						t.Fatalf("answer = %v, want a failure that is not a denial", err)
-					}
-				case !errors.Is(err, tc.want):
-					t.Fatalf("answer = %v, want %v", err, tc.want)
-				}
+				checkStartupAnswer(t, err, tc.want)
 			})
 		}
+	}
+}
+
+// checkStartupAnswer checks the error of a start-up read. A rule with no port fails, and
+// does not deny.
+func checkStartupAnswer(t *testing.T, err, want error) {
+	t.Helper()
+
+	if errors.Is(want, errNoPort) {
+		if err == nil || errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("answer = %v, want a failure that is not a denial", err)
+		}
+
+		return
+	}
+
+	if !errors.Is(err, want) {
+		t.Fatalf("answer = %v, want %v", err, want)
 	}
 }
 
