@@ -163,6 +163,10 @@ Each subscription stays active during the rotation.
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
    ```
 
+A message that the server sends at the moment of the delete can still have a
+signature of the old key. Each later message has only the signature of the new
+key.
+
 A destination with `hostNeedsUpdate: true` needs a new URL first. The server
 answers 422 `sink.no-url` to a change of its keys.
 

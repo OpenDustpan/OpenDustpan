@@ -76,7 +76,8 @@ func (s *Service) AddSigningKey(
 }
 
 // DeleteSigningKey deletes the signing key keyID of the webhook sink id in ns.
-// The next request to the receiver has no signature of that key. It returns
+// A request that starts after the delete has no signature of that key. A request
+// that the server prepared before the delete can still have one. It returns
 // ErrNoSigningKeys, ErrSigningKeyNotFound, ErrSigningKeyLast, and the errors of
 // the sink and of the namespace that AddSigningKey returns.
 func (s *Service) DeleteSigningKey(ctx context.Context, c *Caller, ns namespace.Name, id, keyID string) error {

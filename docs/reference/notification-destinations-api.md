@@ -355,9 +355,9 @@ resumes a subscription that the server or a person suspended. The change sets
 that subject from then on. A `version` that is not the stored version answers
 409 `sink.subscription-conflict`.
 
-A change of the URL of a destination, or of the access token of a `chat`
-destination, suspends its active subscriptions with the reason `the destination
-of the sink changed`. A person resumes them with this route. A change of only
+A change of the URL or the address of a destination, or of the access token of a
+`chat` destination, suspends its active subscriptions with the reason `the
+destination of the sink changed`. A person resumes them with this route. A change of only
 the signing keys suspends nothing.
 
 ### Delete a subscription
