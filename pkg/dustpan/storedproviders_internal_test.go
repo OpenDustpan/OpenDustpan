@@ -232,18 +232,20 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 }
 
-// TestStoredProviderRefusesDevID proves the layer of the lookup: the sign-in
-// routes find no provider with the reserved ID of the dev sign-in. The lookup
+// TestStoredProviderRefusesReservedIDs proves the layer of the lookup: the sign-in
+// routes find no provider with a reserved ID. The lookup
 // refuses before it asks the store, so a row with that ID, such as an older
 // version might have left, never signs a person in.
-func TestStoredProviderRefusesDevID(t *testing.T) {
+func TestStoredProviderRefusesReservedIDs(t *testing.T) {
 	t.Parallel()
 
 	f := newStoredFixture(t)
 
-	got, found, err := f.lookup.Provider(t.Context(), session.DevProviderID)
-	if err != nil || found || got.ID != "" {
-		t.Fatalf("Provider(dev) = %+v, found %v, %v; want no provider", got, found, err)
+	for _, id := range []string{session.DevProviderID, "housekeeping"} {
+		got, found, err := f.lookup.Provider(t.Context(), id)
+		if err != nil || found || got.ID != "" {
+			t.Errorf("Provider(%s) = %+v, found %v, %v; want no provider", id, got, found, err)
+		}
 	}
 }
 
