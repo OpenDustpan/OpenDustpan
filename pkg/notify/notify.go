@@ -97,6 +97,7 @@ const (
 	JobCanceled           Type = "job.canceled"
 	JobRejected           Type = "job.rejected"
 	JobExpired            Type = "job.expired"
+	JobBlocked            Type = "job.blocked"
 	FreezeUpcoming        Type = "freeze.upcoming"
 	FreezeStarted         Type = "freeze.started"
 	FreezeEnded           Type = "freeze.ended"
@@ -162,6 +163,7 @@ const (
 func Types() []Type {
 	return []Type{
 		JobStarted, JobAwaitingApproval, JobSucceeded, JobFailed, JobCanceled, JobRejected, JobExpired,
+		JobBlocked,
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
 		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
