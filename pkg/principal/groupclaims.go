@@ -15,9 +15,9 @@ import (
 // mappings of GroupMappingStore. The conformance suites RunGroupMapper and
 // RunGroupClaims in package principaltest check an implementation. The
 // implementation applies the closed-group rule and the protected-group rule.
-// It refuses an add to a closed group and to a protected group. The cases of
-// trusted groups and full sync stay skipped in RunGroupClaims until that data
-// exists.
+// It refuses an add to a closed group, and an add to a protected group that a
+// person did not mark as trusted from the identity provider. The cases of full
+// sync stay skipped in RunGroupClaims until that setting exists.
 
 // ErrNoGroupMapping reports a source with no group mapping. The claims of
 // that source then map to no group: the server joins no group from them.

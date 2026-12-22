@@ -1,15 +1,15 @@
 ## Context
 
-Apply after the merge is the default. Pre-merge apply is an explicit per-unit option. The plan on the exact branch head comes from the pull request automation work. The approval comes from the approval mirror work. This change adds applyTiming to unit settings if the apply-after-merge work has not added it.
+Apply after the merge is the default. Pre-merge apply is an explicit per-unit option. The plan on the exact branch head comes from the pull request automation work. The approval comes from the approval mirror work. The change `report-plans-on-review-request` adds applyTiming at each level.
 
 ## Decisions
 
-1. **Pre-merge apply reuses applyTiming.** Store applyTiming on unit settings with pre-merge and post-merge (default), shown as its effective value in the API.
-2. **Branch apply needs approval and plan on the exact commit.** An approved review request starts an apply from the branch only when the unit sets pre-merge, the approval targets the current head SHA, and a plan exists on that SHA.
+1. **Pre-merge apply reads the effective applyTiming.** This change stores no setting. The values are pre-merge and post-merge (default).
+2. **Branch apply needs approval and plan on the exact commit.** An approved review request starts an apply from the branch only when the effective value of the unit is pre-merge, the approval targets the current head SHA, and a plan exists on that SHA.
 3. **Pin SHA and re-check before first change.** Pin the SHA in the job and fetch the SHA, not the branch name. Re-check the head at start and before the first change. A forge check failure fails closed with no change and a record.
 4. **One writer per unit.** The branch apply takes the unit lock. A second branch apply or a post-merge apply on the same unit while the lock is held is refused as locked. Each start writes an audit entry with the starter and the pinned SHA. A restarted job re-runs both checks.
 5. **Toggle does not stop a running job.** A change of the option while an apply runs does not stop that run.
-6. **Units decide alone.** Each unit carries its own value with no cross-unit rule.
+6. **Units decide alone.** The effective value of each unit decides for that unit. A wider level can give or force that value.
 7. **Docs state the option is not recommended.** The docs page states the project does not recommend pre-merge apply.
 
 ## Structure
@@ -57,7 +57,7 @@ pinned_job --> refused
 
 **unit-settings**
 
-- Invariant: applyTiming is post-merge unless set to pre-merge
+- Invariant: the effective applyTiming is post-merge unless a level that applies sets pre-merge
 - Invariant: effective value is visible in the API
 - `Branch apply on exact head`: pre: applyTiming is pre-merge; approval targets the current head; plan exists on that head. Post: job is pinned to the approved commit SHA.
 

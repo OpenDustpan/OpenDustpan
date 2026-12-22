@@ -655,6 +655,22 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  integer NOT NULL DEFAULT 0
 );
 
+-- Usage survives a restore that discards probe state.
+CREATE TABLE agent_probe_usage (
+    probe_id            TEXT NOT NULL,
+    check_name          TEXT NOT NULL CHECK (check_name IN ('auth', 'tools', 'tool-result', 'reasoning', 'cache')),
+    attempt             BIGINT NOT NULL CHECK (attempt = 1 OR (attempt = 2 AND check_name IN ('tools', 'cache'))),
+    origin              TEXT NOT NULL CHECK (origin = 'probe'),
+    model               TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 1024),
+    provider_request_id TEXT NOT NULL CHECK (length(provider_request_id) <= 128),
+    input_tokens        BIGINT NOT NULL CHECK (input_tokens BETWEEN 0 AND 329406144173384850),
+    output_tokens       BIGINT NOT NULL CHECK (output_tokens BETWEEN 0 AND 329406144173384850),
+    cache_read_tokens   BIGINT NOT NULL CHECK (cache_read_tokens BETWEEN 0 AND 329406144173384850),
+    cache_write_tokens  BIGINT NOT NULL CHECK (cache_write_tokens BETWEEN 0 AND 329406144173384850),
+    recorded_at_ms      BIGINT NOT NULL CHECK (recorded_at_ms > 0),
+    PRIMARY KEY (probe_id, check_name, attempt)
+);
+
 CREATE TABLE agent_probes (
     probe_id      TEXT NOT NULL PRIMARY KEY,
     started_at_ms BIGINT NOT NULL CHECK (started_at_ms > 0),
@@ -1270,7 +1286,10 @@ CREATE TABLE principal_groups (
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     deleted_at_ms bigint,
-    closed_to_identity_provider boolean DEFAULT false NOT NULL
+    closed_to_identity_provider boolean DEFAULT false NOT NULL,
+    trusted_by text DEFAULT ''::text NOT NULL,
+    trusted_at_ms bigint,
+    CONSTRAINT principal_groups_trust_check CHECK (((trusted_at_ms IS NULL) = (trusted_by = ''::text)))
 );
 
 CREATE TABLE principal_session_generations (
@@ -2703,6 +2722,8 @@ CREATE UNIQUE INDEX access_tokens_digest ON access_tokens USING btree (digest);
 CREATE INDEX access_tokens_principal ON access_tokens USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
 CREATE INDEX agent_sponsor_sponsor ON agent_sponsor USING btree (sponsor_id);
+
+CREATE INDEX audit_entries_ns_object ON audit_entries USING btree (namespace, object_id, sequence DESC);
 
 CREATE INDEX audit_entries_ns_time ON audit_entries USING btree (namespace, at_ms DESC, sequence DESC);
 
