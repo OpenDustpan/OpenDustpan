@@ -18,7 +18,7 @@ When a restore on PostgreSQL has committed its swap, the server SHALL drop the s
 
 #### Scenario: Second run changes nothing
 - **WHEN** the cleanup runs again after the old schema is gone
-- **THEN** it changes nothing and reports no error
+- **THEN** it drops nothing and the missing schema is no error
 
 ### Requirement: Cleanup waits have a limit
 
@@ -30,7 +30,7 @@ While a lock blocks the cleanup of a restore, the server SHALL count at most 10 
 
 #### Scenario: Tenth wait ends the restore
 - **WHEN** a cleanup waits for the tenth time
-- **THEN** the restore ends `failed` with an error that says that the restored data is live, the swap stays, the old schema stays until the cleanup of a later restore, and the audit log gets one more entry
+- **THEN** the restore ends `failed` with an error that says that the restored data is live, the swap stays, the server tries the drop one more time, and the audit log gets one more entry. An old schema that still stays goes with the cleanup of a later restore
 
 ### Requirement: The drop refuses a schema that is not its own
 
@@ -38,7 +38,7 @@ The server SHALL drop only a schema whose name the cleanup derives from a restor
 
 #### Scenario: Wrong schema refused
 - **WHEN** the name of a schema to drop does not have the form of a staging schema or of the old schema of a restore
-- **THEN** the store refuses the drop before it runs a statement
+- **THEN** the store refuses it, and the transaction drops no schema
 
 #### Scenario: Stale fence refused
 - **WHEN** the cleanup presents a stale fencing token

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,10 @@ func TestRestoreDropWaits(t *testing.T) {
 	env := newPostgresEnv(ctx, t)
 	backupID := runBackupCommand(ctx, t, env)
 
+	// The restore must take this stack away, so its absence shows the swap.
+	stack := "/api/stacks/" + e2e.Namespace + "/" + e2e.Project
+	expectStatus(ctx, t, env, apiCall{http.MethodPost, stack, `{"stackName":"after-the-backup"}`}, http.StatusOK)
+
 	release := holdLiveTable(ctx, t, env.DatabaseURL(t))
 	id := startRestoreAs(ctx, t, env, env.TokenA(), backupID)
 	doc := waitRestoreCleanupWait(ctx, t, env, id)
@@ -49,8 +54,66 @@ func TestRestoreDropWaits(t *testing.T) {
 			id, doc.State, doc.Error)
 	}
 
+	if doc.Cleanup.Limit != 10 {
+		t.Errorf("restore %s shows the limit %d of cleanup waits, want 10", id, doc.Cleanup.Limit)
+	}
+
+	expectStatus(ctx, t, env, apiCall{http.MethodGet, stack + "/after-the-backup", ""}, http.StatusNotFound)
+
+	// The name of the schema of the old data derives from the restore ID.
+	old := "restore_prev_" + strings.TrimPrefix(id, "rst-")
+	if !schemaExists(ctx, t, env.DatabaseURL(t), old) {
+		t.Errorf("schema %s of the old data does not exist while its drop waits", old)
+	}
+
 	release()
 	waitRestoreSucceeded(ctx, t, env, id)
+
+	if schemaExists(ctx, t, env.DatabaseURL(t), old) {
+		t.Errorf("schema %s of the old data still exists after the restore", old)
+	}
+
+	expectStatus(ctx, t, env, apiCall{http.MethodGet, stack + "/after-the-backup", ""}, http.StatusNotFound)
+}
+
+// apiCall is one request to the API.
+type apiCall struct {
+	method, path, body string
+}
+
+// expectStatus sends one request and fails the test unless it answers want.
+func expectStatus(ctx context.Context, t *testing.T, env *e2e.Env, call apiCall, want int) {
+	t.Helper()
+
+	status, answer, err := env.APIStatus(ctx, call.method, call.path, call.body)
+	if err != nil || status != want {
+		t.Fatalf("%s %s answers %d %v %s, want %d", call.method, call.path, status, err, answer, want)
+	}
+}
+
+// schemaExists tells whether the database holds the schema name.
+func schemaExists(ctx context.Context, t *testing.T, database, name string) bool {
+	t.Helper()
+
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to the database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(ctx); closeErr != nil {
+			t.Errorf("close the database connection: %v", closeErr)
+		}
+	}()
+
+	var exists bool
+
+	row := conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)", name)
+	if scanErr := row.Scan(&exists); scanErr != nil {
+		t.Fatalf("read schema %s: %v", name, scanErr)
+	}
+
+	return exists
 }
 
 // newPostgresEnv returns an environment on PostgreSQL with no CLI, and skips
@@ -170,31 +233,17 @@ func TestReadinessNamesSinkLag(t *testing.T) {
 		Env:   nil,
 	})
 	env.SetComponents("api")
-	ageAuditEntries(ctx, t, env.DatabaseURL(t), sinkLagAge)
 	env.StartServer(ctx, t)
+	// The entries wait, but they are young, so the instance stays ready.
+	expectStatus(ctx, t, env, apiCall{http.MethodGet, healthReadyPath, ""}, http.StatusOK)
 
-	status, body, err := env.APIStatus(ctx, http.MethodGet, healthReadyPath, "")
-	if err != nil {
-		t.Fatalf("GET %s: %v", healthReadyPath, err)
-	}
-
-	var doc struct {
-		Failed []string `json:"failed"`
-	}
-
-	if decodeErr := json.Unmarshal([]byte(body), &doc); decodeErr != nil {
-		t.Fatalf("decode the readiness answer %q: %v", body, decodeErr)
-	}
-
-	if status != http.StatusServiceUnavailable || !slices.Equal(doc.Failed, []string{"sink-lag"}) {
-		t.Fatalf("GET %s answers %d %s with entries that wait %s, want 503 and failed [sink-lag]",
-			healthReadyPath, status, body, sinkLagAge)
-	}
+	ageAuditEntries(ctx, t, env.DatabaseURL(t), sinkLagAge)
+	waitReadiness(ctx, t, env, http.StatusServiceUnavailable, "sink-lag")
 
 	env.StopServer(ctx, t)
 	env.SetComponents("")
 	env.StartServer(ctx, t)
-	waitSinkCaughtUp(ctx, t, env, sinkLagRecovery)
+	waitReadiness(ctx, t, env, http.StatusOK)
 }
 
 // ageAuditEntries moves the time of each audit entry back by age.
@@ -218,27 +267,36 @@ func ageAuditEntries(ctx context.Context, t *testing.T, database string, age tim
 	}
 }
 
-// waitSinkCaughtUp polls the readiness probe until it answers 200, for at most limit.
-func waitSinkCaughtUp(ctx context.Context, t *testing.T, env *e2e.Env, limit time.Duration) {
+// waitReadiness polls the readiness probe until it answers want with exactly
+// the failed checks failed, for at most sinkLagRecovery.
+func waitReadiness(ctx context.Context, t *testing.T, env *e2e.Env, want int, failed ...string) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(ctx, sinkLagRecovery)
 	defer cancel()
 
-	// The server is another process, so the test polls it and has no clock to
-	// inject.
 	tick := time.NewTicker(dropPollEvery)
 	defer tick.Stop()
 
 	for {
 		status, body, err := env.APIStatus(ctx, http.MethodGet, healthReadyPath, "")
-		if err == nil && status == http.StatusOK {
+
+		var doc struct {
+			Failed []string `json:"failed"`
+		}
+
+		if err == nil {
+			err = json.Unmarshal([]byte(body), &doc)
+		}
+
+		if err == nil && status == want && slices.Equal(doc.Failed, failed) {
 			return
 		}
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("GET %s does not answer 200 within %s (last: %d %v %s)", healthReadyPath, limit, status, err, body)
+			t.Fatalf("GET %s does not answer %d with failed %v within %s (last: %d %v %s)",
+				healthReadyPath, want, failed, sinkLagRecovery, status, err, body)
 		case <-tick.C:
 		}
 	}

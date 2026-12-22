@@ -110,6 +110,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 The first text of this change was older than main and ADR 298. This revision removes the state `dropping`, the field `staging_schema` and the retry with backoff in the server. The specs now say what main does and what the tests check.
 
+Two more requirements of the first text are not in main, and this revision removes them. The owner confirms them in the pull request:
+
+- An audit entry for a refused schema name. The restore ends `failed`, and the restore row and the log hold the reason. The audit log does not.
+- A comparison of the schema name with the live schema. Main has the pattern check only.
+
 ## Open questions
 
 none
