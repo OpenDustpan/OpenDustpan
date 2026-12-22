@@ -27,6 +27,8 @@ func approveCases() []suiteCase {
 		{"approval: unit owners keep the scope of the default after a reload", testApprovalOwnerScope},
 		{"approval: named users and approval evidence survive a reload", testApprovalUserIDs},
 		{"approval: the window of each gate and the step of an approval survive a reload", testApprovalWindow},
+		{"approval: the store opens no gate that the stored approvals do not meet", testApprovedWithoutApprovals},
+		{"approval: the store dispatches no phase whose gates wait", testDispatchClosedGates},
 		{"approval: a rejection ends the job rejected", testApprovalRejected},
 		{
 			"approval: the event that records one approval is refused outside awaiting-approval",
@@ -940,4 +942,45 @@ func testDisabledStarter(t *testing.T, h Harness) {
 
 	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictApprove), job.ErrAuthStale)
 	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictReject), job.ErrNotRequester)
+}
+
+// testApprovedWithoutApprovals sends the event that opens a phase with no
+// approval and with too few, as if the caller had counted nothing.
+func testApprovedWithoutApprovals(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := awaitingApproval(t, h, f)
+
+	open := verdict(&j, "cy", job.VerdictApprove, job.EventApproved)
+	if _, err := h.Jobs.Apply(t.Context(), open, f.fence, nil); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("one approval of two = %v, want ErrTransition", err)
+	}
+
+	open.Approval = nil
+	if _, err := h.Jobs.Apply(t.Context(), open, f.fence, nil); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("no approval = %v, want ErrTransition", err)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
+		t.Fatalf("the refused events changed the job: %+v, %v", got, err)
+	}
+}
+
+// testDispatchClosedGates dispatches a queued phase whose gates wait, as if the
+// caller had counted nothing.
+func testDispatchClosedGates(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	waiting := newJob(f.unit, job.OperationRefresh, "")
+	waiting.Phases[0].Gates = []job.Gate{windowDefault(shortWindow)}
+	j := create(t, h, f, waiting, nil)
+
+	if _, err := h.Jobs.Apply(t.Context(), dispatch(&j), f.fence, nil); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("dispatch behind a waiting gate = %v, want ErrTransition", err)
+	}
+
+	assertState(t, h, j.ID, job.StateQueued)
 }

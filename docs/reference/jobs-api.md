@@ -374,8 +374,8 @@ runs each tick. The schedule does these steps in this order:
    14 days for `awaiting-state`. The time starts when the job enters the state.
 3. It moves each `awaiting-approval` job whose recorded approvals meet every
    requirement to `queued`. This happens when an administrator turns
-   `freshAuthEnabled` off, or when a default gets a shorter window that the
-   recorded steps still meet.
+   `freshAuthEnabled` off, or when a default changes a requirement and the recorded
+   approvals still meet it. Examples: a shorter window, or a higher count.
 4. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job that still waits for a busy workspace, a change freeze

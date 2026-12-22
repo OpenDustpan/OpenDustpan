@@ -416,7 +416,8 @@ works, with the refusals of a request with no fact.
 ### The setting freshAuthEnabled
 
 The installation setting `freshAuthEnabled` turns the fresh step on and off for
-the approval of a `destroy` and for the changes that make a setting weaker. Its
+the approval of a `destroy`, for the windows that `freshAuthSeconds` sets on
+approval requirements, and for the changes that make a setting weaker. Its
 default is `false`. A job confirmation still needs a fresh step. Read
 the value and its source with `GET /api/dustpan/v1/settings`. The entry
 `freshAuthEnabled` shows `value`, `default` and `source`. Change it with
@@ -442,6 +443,12 @@ curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
 
 The answer has the status 200, and the `GET` then shows `"source": "database"`.
 To turn the setting off, send `{"freshAuthEnabled": false}`.
+
+While the setting is off, no window applies. A job that waits only for a step in
+a window then counts the approvals that it already has. If they meet each
+requirement, the job goes to `queued` at the next check of the server, about one
+minute later, and its phase can start. Before you turn the setting off, read the
+jobs in the state `awaiting-approval`, and cancel each job that must not run.
 
 On a server with a console sign-in, turning the setting off needs a console
 session with a recent sign-in. An access token gets 403

@@ -107,6 +107,13 @@ func fillsWindow(j *job.Job, ap *job.Approval) bool {
 	return slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool { return namesWindow(&g, ap) })
 }
 
+// passesGates reports whether the event ev moves j past the gates of its
+// current phase.
+func passesGates(j *job.Job, ev job.Event) bool {
+	return (ev == job.EventApproved || ev == job.EventDispatch) && j.Current >= 0 && j.Current < len(j.Phases) &&
+		len(j.Phases[j.Current].Gates) > 0
+}
+
 // namesWindow reports whether g is an approval gate with a window that ap
 // names.
 func namesWindow(g *job.Gate, ap *job.Approval) bool {
@@ -114,11 +121,11 @@ func namesWindow(g *job.Gate, ap *job.Approval) bool {
 }
 
 // rulesFor reads the clock of tx and returns the rules of a write to the job
-// j. It calls readFresh only when the approval ap approves the destroy j, or
-// fills a gate with a fresh authentication window. For
-// any other change, the rules require the fresh step without a read: no rule
-// uses the answer, and true fails closed.
-func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFresh freshFunc) (writeRules, error) {
+// j. It calls readFresh only when the approval of c approves the destroy j or
+// fills a gate with a fresh authentication window, and when c passes the gates
+// of the current phase. For any other change, the rules require the fresh step
+// without a read: no rule uses the answer, and true fails closed.
+func rulesFor(ctx context.Context, tx Tx, j *job.Job, c *job.Change, readFresh freshFunc) (writeRules, error) {
 	now, err := tx.Now(ctx)
 	if err != nil {
 		return writeRules{}, err
@@ -126,7 +133,7 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFres
 
 	fresh := true
 
-	if approvesDestroy(j, ap) || fillsWindow(j, ap) {
+	if approvesDestroy(j, c.Approval) || fillsWindow(j, c.Approval) || passesGates(j, c.Event) {
 		fresh, err = readFresh(ctx, tx)
 		if err != nil {
 			return writeRules{}, err
