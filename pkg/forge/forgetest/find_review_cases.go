@@ -144,13 +144,8 @@ func caseFindReviewNone(t *testing.T, h Harness) {
 	}
 
 	for _, branch := range []string{"dustpan/j-33", "dustpan/no-such-branch"} {
-		if got, err := h.Forge.FindReview(
-			ctx,
-			h.Repo,
-			branch,
-			"main",
-		); !errors.Is(err, forge.ErrNotFound) ||
-			got.ID != "" {
+		got, err := h.Forge.FindReview(ctx, h.Repo, branch, "main")
+		if !errors.Is(err, forge.ErrNotFound) || got.ID != "" {
 			t.Errorf("FindReview(%s) = %+v, %v; want ErrNotFound", branch, got, err)
 		}
 	}

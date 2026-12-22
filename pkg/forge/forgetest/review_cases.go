@@ -581,7 +581,9 @@ func caseDeleteBranch(t *testing.T, h Harness) {
 }
 
 // caseDeleteBranchMoved deletes a branch that a person pushed to. The commit of
-// the person stays.
+// the person stays. The push is before the call: the suite cannot push between
+// the last read and the delete, so the tests of an adapter must also show that
+// the forge compares the head in the delete.
 func caseDeleteBranchMoved(t *testing.T, h Harness) {
 	t.Helper()
 
