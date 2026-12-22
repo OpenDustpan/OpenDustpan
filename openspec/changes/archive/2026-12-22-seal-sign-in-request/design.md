@@ -10,6 +10,8 @@
 4. The return path has at most 1024 bytes. Bytes that the encoding makes longer can still pass the limit of the cookie. The start then answers the same 400.
 5. The old store deleted the request before the exchange, so one start gave one token request. The sealed cookie has no such limit. So a callback takes its unit of the sign-in budget before the exchange, with `Gate.Take`, and gives it back when the sign-in works. Over the budget, the gate lets at most 4 requests of an address wait 1 second each, as for token lookups, so about 4 token requests each second can continue. While all units of an address are in use, its other requests wait for one with no limit on their number. Each server counts the units in use by itself, and all servers share the count of failures.
 6. `PendingRedirect` carries the digest of the sealed request, so a sign-in method checks the state without the help of the handler.
+7. Each server keeps the digest of each used state in memory until the sign-in request expires, at most 100,000 of them. A second callback with the state gets no token request. No table holds a state, so two servers do not share this: there, the identity provider refuses the used code. When the memory is full, the oldest entry goes, because a refusal would let many addresses stop each sign-in.
+8. Each server has at most 64 token requests open for each identity provider.
 
 ## Layers (defense in depth)
 
@@ -20,7 +22,8 @@
 | HTTP handler | It refuses hostile claims and a failed ring, and never calls the method for them. | `TestCallbackRefusesWithoutHelpOfTheSealer`, `TestSignInCallbackRefusals` |
 | sign-in method | It compares the state of the callback with the digest of the sealed request. | the case `AnotherStateDigestIsErrRequestBinding` of the method suite |
 | budget | An address holds at most its budget of token requests at once. | `TestCallbacksAtOnceStayInTheBudget` |
-| provider | It accepts a code once. | `TestSignInCallbackWorksOnce`, `TestSignInPlainOAuthCallbackWorksOnce` |
+| exchange | A state gives one token request, and a provider gets at most 64 at once. | `TestOneStartGivesOneTokenRequest`, `TestAStateGivesOneTokenRequest`, `TestAProviderGetsALimitedNumberOfTokenRequests` |
+| provider | It accepts a code once. | none: it is a requirement on the provider, and the guide says so |
 
 ## Risks
 

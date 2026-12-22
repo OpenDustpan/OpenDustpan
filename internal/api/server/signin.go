@@ -205,6 +205,8 @@ type signInState struct {
 	sealer session.Sealer
 	// stateSealer seals the sign-in request cookie.
 	stateSealer session.StateSealer
+	// exchanges limits the token requests of the callbacks.
+	exchanges *exchanges
 }
 
 // provider returns the sign-in provider id: a provider of the
@@ -288,6 +290,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
+		exchanges:     newExchanges(),
 		service:       cfg.Service,
 		sessions:      cfg.Sessions,
 		limiter:       cfg.Limiter,
@@ -455,6 +458,29 @@ func (h *Handler) sealSignInRequest(ctx context.Context, in session.Begin) (stri
 	return sealed, nil
 }
 
+// exchange asks the method of provider for the person of the callback cb. The
+// method sends the code to the identity provider, so a state gets one call only.
+func (h *Handler) exchange(
+	ctx context.Context, provider SignInProvider, cb session.Callback,
+) (session.Assertion, error) {
+	end, err := h.signIn.exchanges.begin(cb.Pending, h.signIn.sessions.Now())
+	if err != nil {
+		var none session.Assertion
+
+		return none, err
+	}
+
+	defer end()
+
+	// A refusal can name the person, so the assertion goes back with the error.
+	a, err := provider.Method.Finish(ctx, cb)
+	if err != nil {
+		return a, fmt.Errorf("finish the sign-in: %w", err)
+	}
+
+	return a, nil
+}
+
 // takeSignIn admits a callback and takes one unit of the sign-in budget of its
 // address. One start gives a cookie that works for 10 minutes, so without the
 // unit an address could send many callbacks at once, and the server would call
@@ -500,7 +526,7 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 
 	methodErr := cb.err
 	if methodErr == nil {
-		assertion, methodErr = provider.Method.Finish(ctx, cb.callback)
+		assertion, methodErr = h.exchange(ctx, provider, cb.callback)
 	}
 
 	res, err := h.signIn.service.Complete(ctx, &signinsvc.Request{

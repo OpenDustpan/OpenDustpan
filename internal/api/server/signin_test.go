@@ -1248,13 +1248,13 @@ func TestSignInCallbackWorksOnce(t *testing.T) {
 		t.Fatalf("second callback = %d, want 400 with no session", rec.Code)
 	}
 
-	if reason, _ := e.refusedReason(t); reason != "identity provider answered an error" {
+	if reason, _ := e.refusedReason(t); reason != "sign-in value was used before" {
 		t.Errorf("audit reason = %q", reason)
 	}
 }
 
-// TestCallbacksAtOnceStayInTheBudget proves that one start does not let an
-// address drive many token requests. Of the callbacks that come at once, those in
+// TestCallbacksAtOnceStayInTheBudget proves that an address cannot drive many
+// token requests with many starts. Of the callbacks that come at once, those in
 // the budget reach the identity provider, a few more reach it after the penalty,
 // and the server refuses each other one.
 func TestCallbacksAtOnceStayInTheBudget(t *testing.T) {
@@ -1266,15 +1266,16 @@ func TestCallbacksAtOnceStayInTheBudget(t *testing.T) {
 
 	e.limiter.gate = callbackGate(t, e, burst)
 
-	binding, authURL := e.start(t, "")
-	q := e.authorize(t, authURL)
-	q.Set("code", "not-a-code")
-
 	codes := make(chan int, callbacks)
 
 	var wg sync.WaitGroup
 
 	for range callbacks {
+		// Each callback has a start of its own, because a state works once.
+		binding, authURL := e.start(t, "")
+		q := e.authorize(t, authURL)
+		q.Set("code", "not-a-code")
+
 		wg.Go(func() {
 			codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code
 		})
@@ -1293,6 +1294,41 @@ func TestCallbacksAtOnceStayInTheBudget(t *testing.T) {
 	reached, refused := got[http.StatusBadRequest], got[http.StatusTooManyRequests]
 	if reached < burst || reached > callbacks/2 || reached+refused != callbacks {
 		t.Fatalf("answers = %v, want %d to %d of 400 and 429 for the others", got, burst, callbacks/2)
+	}
+}
+
+// TestOneStartGivesOneTokenRequest proves that callbacks that come at once with one
+// state and one cookie cause one sign-in, and that each other one is a replay.
+func TestOneStartGivesOneTokenRequest(t *testing.T) {
+	t.Parallel()
+
+	const callbacks = 20
+
+	e := newSignInEnv(t, true)
+	binding, authURL := e.start(t, "")
+	q := e.authorize(t, authURL)
+	codes := make(chan int, callbacks)
+
+	var wg sync.WaitGroup
+
+	for range callbacks {
+		wg.Go(func() { codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code })
+	}
+
+	wg.Wait()
+	close(codes)
+
+	got := map[int]int{}
+	for code := range codes {
+		got[code]++
+	}
+
+	if got[http.StatusSeeOther] != 1 || got[http.StatusBadRequest] != callbacks-1 {
+		t.Fatalf("answers = %v, want one 303 and %d of 400", got, callbacks-1)
+	}
+
+	if reason, _ := e.refusedReason(t); reason != "sign-in value was used before" {
+		t.Errorf("audit reason = %q, want the one of a used value", reason)
 	}
 }
 

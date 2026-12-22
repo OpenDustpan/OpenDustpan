@@ -288,10 +288,12 @@ a service principal.
    cookie and sends the browser to the provider. The server stores no
    request. The cookie works for 10 minutes.
 3. The provider sends the browser back to the callback. The server deletes
-   the cookie, checks the state against it, and checks the ID token. The
-   server does not record a used callback. The provider must accept each code
-   only once. If it does not, a copy of the callback URL and of the cookie
-   signs in again until the cookie expires.
+   the cookie, checks the state against it, and checks the ID token. Each
+   server sends the code of a callback once. It keeps the used callbacks in
+   memory for 10 minutes, and does not share them with the other servers of
+   the installation. So the provider must accept each code only once too. If
+   it does not, a copy of the callback URL and of the cookie can sign in again
+   on another server, or after a restart, until the cookie expires.
 4. The server sets the `__Host-dustpan_session` cookie and sends the
    browser to the return path.
 
@@ -488,22 +490,25 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   that names an unknown key writes this line too.
 - `identity provider answered an error`: the provider sent an error in the
   callback, or its token endpoint refused the code. A copy of
-  a used callback with its cookie gives this reason too.
+  a used callback gives this reason when another server of the installation
+  answered the first one.
 - `ID token was refused`: an OpenID Connect provider sent an ID token that
   failed a check. A plain OAuth 2.0 provider has no ID token and never has
   this reason.
 - `identity provider answer failed a check`: another answer of the provider
   failed a check, for example the user-info answer of a plain OAuth 2.0
   provider.
-- `identity provider is not available`: the provider did not answer, or the
-  network refused the connection.
+- `identity provider is not available`: the provider did not answer, the
+  network refused the connection, or 64 other sign-ins wait for the provider
+  on this server.
 - `sign-in provider is off`: the provider is turned off.
 - `sign-in assertion is not valid`: the sign-in method accepted the answer,
   and the second check of the server refused it. The password sign-in of a
   local user has this check and this reason too.
 - `sign-in input is not valid`: the callback failed the form check of the
   method.
-- `sign-in value was used before`: a one-use value came a second time.
+- `sign-in value was used before`: a one-use value came a second time. A copy
+  of a used callback with its cookie gives this reason.
 - `sign-in method failed for a reason that the service does not know`: the
   method returned an error of no known class. The sign-in fails closed.
 - `no principal`, `principal is disabled`, `principal cannot sign in through

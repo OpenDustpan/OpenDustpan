@@ -503,12 +503,12 @@ func checkCallbackOfAnotherState(t *testing.T, b browser) {
 }
 
 // checkCallbackTwice proves that a copy of the callback URL and of the sign-in
-// cookie signs nobody in again: the identity provider refuses the used code.
+// cookie signs nobody in again: the server sends the code of a state once.
 func checkCallbackTwice(t *testing.T, b browser) {
 	t.Helper()
 
 	callback := b.startAndAuthorize(t)
-	name, refused := "__Host-dustpan_signin", "identity provider answered an error"
+	name, refused := "__Host-dustpan_signin", "sign-in value was used before"
 	before := strings.Count(providerAuditPage(t, b.env, ""), refused)
 
 	held := slices.IndexFunc(b.server.Jar.Cookies(callback), func(c *http.Cookie) bool { return c.Name == name })

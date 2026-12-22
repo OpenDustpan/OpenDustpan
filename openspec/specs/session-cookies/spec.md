@@ -271,7 +271,7 @@ The callback SHALL compare the digest of the `state` query parameter with the di
 
 #### Scenario: Callback sent twice
 - **WHEN** a copy of the callback URL and of the cookie comes again after the sign-in
-- **THEN** the identity provider refuses the used code, the answer is 400 and no session starts
+- **THEN** the server sends no second token request for the state, the answer is 400 and no session starts
 
 #### Scenario: Key ring that fails at the callback
 - **WHEN** the key ring cannot open the cookie
@@ -279,7 +279,7 @@ The callback SHALL compare the digest of the `state` query parameter with the di
 
 ### Requirement: Callbacks stay in the sign-in budget
 
-The callback SHALL take one unit of the sign-in budget of the client address before it calls the identity provider. It SHALL give the unit back when the sign-in works, and SHALL keep it when the sign-in fails.
+The callback SHALL take one unit of the sign-in budget of the client address before it calls the identity provider. It SHALL give the unit back when the sign-in works, and SHALL keep it when the sign-in fails. Each server SHALL send at most one token request for each state, and SHALL have at most 64 token requests open at once for each identity provider.
 
 #### Scenario: Many callbacks at once
 - **WHEN** an address sends more callbacks at once than its budget holds, and each has a wrong code
@@ -288,3 +288,11 @@ The callback SHALL take one unit of the sign-in budget of the client address bef
 #### Scenario: Sign-ins that work
 - **WHEN** an address finishes more sign-ins than its budget holds, and each one works
 - **THEN** no callback is refused for the budget
+
+#### Scenario: Many callbacks from one start
+- **WHEN** 20 callbacks with one state and one cookie come at once
+- **THEN** one of them reaches the identity provider, and each other one gets 400 with the reason `sign-in value was used before`
+
+#### Scenario: Provider that is busy
+- **WHEN** 64 token requests to one identity provider are open and a callback for it comes
+- **THEN** the callback is refused with the reason `identity provider is not available`, and callbacks for other providers continue
