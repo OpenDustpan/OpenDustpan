@@ -228,7 +228,7 @@ func (w *world) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, e
 
 	// A store writes nothing for a request that is over.
 	if err := ctx.Err(); err != nil {
-		return audit.Entry{}, err
+		return audit.Entry{}, fmt.Errorf("append the entry: %w", err)
 	}
 
 	if w.auditErr != nil {

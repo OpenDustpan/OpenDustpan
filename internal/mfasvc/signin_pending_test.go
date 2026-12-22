@@ -1004,7 +1004,9 @@ func TestClosedConnectionKeepsThePasskeyRefusal(t *testing.T) {
 	}
 
 	_, err = svc.FinishAssertion(ctx, st.a, st.kind, st.b, response)
-	if got := len(f.entries(t, mfasvc.ActionCeremonyRefused)) - before; !errors.Is(err, mfa.ErrVerification) || got != 1 {
+
+	got := len(f.entries(t, mfasvc.ActionCeremonyRefused)) - before
+	if !errors.Is(err, mfa.ErrVerification) || got != 1 {
 		t.Fatalf("err = %v with %d new entries; want ErrVerification and 1", err, got)
 	}
 }

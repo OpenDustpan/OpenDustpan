@@ -436,7 +436,7 @@ func SetMFAForTest(h *Handler, policy mfa.PolicySource) { h.signIn.mfa = policy 
 
 // SetSecondFactorForTest sets the gate of the second factor of h. Call it before
 // h serves a request.
-func SetSecondFactorForTest(h *Handler, gate SecondFactorService) { h.signIn.secondFactor = gate }
+func SetSecondFactorForTest(h *Handler, svc SecondFactorService) { h.signIn.secondFactor = svc }
 
 // RemoveSecondFactorForTest removes the gate of the second factor of h. Call
 // it before h serves a request.
