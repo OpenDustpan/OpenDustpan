@@ -157,9 +157,38 @@ type gateBody struct {
 	AllowSelf    bool     `json:"allowSelf"`
 	TimeoutNanos int64    `json:"timeoutNanos"`
 	BindPlan     bool     `json:"bindPlan"`
-	// FreshAuth is null for none and the count of seconds otherwise. A count
-	// that no rule allows fails the decode.
-	FreshAuth *int `json:"freshAuth"`
+	// FreshAuth is null for none and the count of seconds otherwise. A missing
+	// key and a count that no rule allows fail the decode.
+	FreshAuth storedWindow `json:"freshAuth"`
+}
+
+// storedWindow is the window of a gate in the body. It tells a null value from
+// a missing key, so that a damaged row never loses its window in silence.
+type storedWindow struct {
+	present bool
+	seconds *int
+}
+
+// MarshalJSON writes the seconds, or null for none.
+func (w storedWindow) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(w.seconds)
+	if err != nil {
+		return nil, fmt.Errorf("encode the window of a gate: %w", err)
+	}
+
+	return b, nil
+}
+
+// UnmarshalJSON reads the seconds or null. The decoder does not call it for a
+// missing key.
+func (w *storedWindow) UnmarshalJSON(data []byte) error {
+	w.present = true
+
+	if err := json.Unmarshal(data, &w.seconds); err != nil {
+		return fmt.Errorf("decode the window of a gate: %w", err)
+	}
+
+	return nil
 }
 
 type bindingBody struct {
@@ -498,23 +527,23 @@ func encodePhase(p *job.Phase) phaseBody {
 	return out
 }
 
-// encodeWindow returns the seconds of the window f, or nil for none.
-func encodeWindow(f gate.FreshAuth) *int {
+// encodeWindow returns the stored form of the window f.
+func encodeWindow(f gate.FreshAuth) storedWindow {
 	if !f.Set {
-		return nil
+		return storedWindow{present: true, seconds: nil}
 	}
 
-	return &f.Seconds
+	return storedWindow{present: true, seconds: &f.Seconds}
 }
 
-// storedGateWindow returns the window of the stored seconds, and false for a
-// count that no rule allows.
-func storedGateWindow(seconds *int) (gate.FreshAuth, bool) {
-	if seconds == nil {
-		return gate.NoFreshAuth(), true
+// storedGateWindow returns the window of the stored form, and false for a
+// missing key and for a count that no rule allows.
+func storedGateWindow(w storedWindow) (gate.FreshAuth, bool) {
+	if !w.present || w.seconds == nil {
+		return gate.NoFreshAuth(), w.present
 	}
 
-	window, err := gate.ParseFreshAuth(*seconds)
+	window, err := gate.ParseFreshAuth(*w.seconds)
 
 	return window, err == nil
 }

@@ -64,6 +64,12 @@ func windowRows(now time.Time) []windowRow {
 			ap.For = []string{"open", "window"}
 			ap.Auth, ap.AuthAt = "", time.Time{}
 		}, stale},
+		{"approval after the database clock", on, person, func(ap *job.Approval) {
+			ap.At = now.Add(time.Second)
+		}, stale},
+		{"step after the approval", on, person, func(ap *job.Approval) {
+			ap.At, ap.AuthAt = now.Add(-10*time.Second), now.Add(-5*time.Second)
+		}, stale},
 		{"setting off and no step", off, person, step("", time.Time{}), nil},
 	}
 }

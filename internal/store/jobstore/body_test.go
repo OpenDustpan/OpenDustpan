@@ -431,13 +431,15 @@ func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
 func TestBodyRefusesDamagedGateWindow(t *testing.T) {
 	t.Parallel()
 
-	for _, value := range []string{"-1", "1", "59", "901"} {
-		t.Run(value, func(t *testing.T) {
+	for _, field := range []string{
+		`"freshAuth":-1`, `"freshAuth":1`, `"freshAuth":59`, `"freshAuth":901`, `"otherKey":300`,
+	} {
+		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 
 			var got job.Job
 
-			err := jobstore.DecodeJobBody(damagedBody(t, `"freshAuth":300`, `"freshAuth":`+value), &got)
+			err := jobstore.DecodeJobBody(damagedBody(t, `"freshAuth":300`, field), &got)
 			if !errors.Is(err, jobstore.ErrDamaged) {
 				t.Fatalf("decode = %v, want ErrDamaged", err)
 			}
