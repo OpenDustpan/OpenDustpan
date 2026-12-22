@@ -33,7 +33,11 @@ func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, 
 		return nil, nil, fmt.Errorf("acquire sweep lock connection: %w", err)
 	}
 
-	q := db.New(conn)
+	// Each statement on the lock connection has the statement deadline, so a
+	// connection that stops answering ends the statement with a gap.
+	rt := s.reads.rt
+	rt.full = nil
+	q := db.New(guardedDB{inner: conn, rt: rt})
 
 	held, err := q.TryLockSweep(ctx, sweepLockClass)
 	if err != nil {
@@ -52,8 +56,8 @@ func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, 
 	// still holds the lock. A connection that died lost it, and another sweep
 	// can hold it now.
 	check := func(ctx context.Context) error {
-		if _, checkErr := db.New(conn).CheckSweepLockConnection(ctx); checkErr != nil {
-			return fmt.Errorf("check sweep lock connection: %w", translate(checkErr))
+		if _, checkErr := q.CheckSweepLockConnection(ctx); checkErr != nil {
+			return fmt.Errorf("check sweep lock connection: %w", checkErr)
 		}
 
 		return nil
@@ -64,7 +68,7 @@ func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, 
 		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sweepUnlockTimeout)
 		defer cancel()
 
-		unlocked, unlockErr := db.New(conn).UnlockSweep(unlockCtx, sweepLockClass)
+		unlocked, unlockErr := q.UnlockSweep(unlockCtx, sweepLockClass)
 		if unlockErr != nil || !unlocked {
 			// A connection that holds a lock it cannot unlock must not return
 			// to the pool. Closing it makes PostgreSQL give up the lock, so a close

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 )
 
 // The server timeouts of each connection of the pool. The pool sends them
@@ -212,6 +214,12 @@ func (s *Store) inLongTx(
 	}
 
 	if err := fn(tx); err != nil {
+		// A canceled ctx also closes the connection: that is a stop of the
+		// caller and no gap.
+		if ctx.Err() == nil && conn.Conn().IsClosed() {
+			err = lostSession(err)
+		}
+
 		return errors.Join(err, rollback(ctx, tx, bound))
 	}
 
@@ -220,6 +228,18 @@ func (s *Store) inLongTx(
 	}
 
 	return nil
+}
+
+// lostSession returns err of the function of a long transaction whose session
+// ended during the function, as a failed connection. The functions of a backup
+// and a restore return their own sentinel with no driver error, so the error
+// alone does not show a gap.
+func lostSession(err error) error {
+	if storeerr.Is(err) {
+		return err
+	}
+
+	return storeerr.New(storeerr.ConnectionFailed, err)
 }
 
 // rollback rolls tx back and names bound in its error.

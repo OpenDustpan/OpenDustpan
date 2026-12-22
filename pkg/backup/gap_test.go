@@ -65,6 +65,79 @@ func TestBackupWaitsOutADatabaseGap(t *testing.T) {
 	})
 }
 
+// lostRegistry damages a backup after its write step, then loses the answer of
+// the first end write, which committed.
+type lostRegistry struct {
+	*fakeRegistry
+
+	target *memStore
+	lost   atomic.Bool
+}
+
+func (r *lostRegistry) RecordBackupAttempt(
+	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string,
+) error {
+	if err := r.fakeRegistry.RecordBackupAttempt(ctx, fence, id, attempt); err != nil {
+		return err
+	}
+
+	objects, err := r.target.list(ctx, "backups/"+id.String()+"/")
+	if err != nil {
+		return err
+	}
+
+	for _, obj := range objects {
+		if err := r.target.Delete(ctx, obj.Key); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (r *lostRegistry) FinishBackup(
+	ctx context.Context, fence durable.StepFence, id backup.ID, state backup.State, errText string,
+	endedAt time.Time, attempt string,
+) (backup.Record, error) {
+	row, err := r.fakeRegistry.FinishBackup(ctx, fence, id, state, errText, endedAt, attempt)
+	if err == nil && r.lost.CompareAndSwap(false, true) {
+		return backup.Record{}, errGap
+	}
+
+	return row, err
+}
+
+// TestBackupFailureWhoseAnswerIsLost proves that the operation of a backup ends
+// failed when the end write of the failure committed and its answer was lost.
+func TestBackupFailureWhoseAnswerIsLost(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		setup := newDurableSetup()
+		id := backup.ID("bkp-lost-answer")
+		reg := &lostRegistry{fakeRegistry: setup.reg, target: setup.target, lost: atomic.Bool{}}
+		exporter := &stubExporter{sum: testSummary(), data: tableData, err: nil}
+
+		svc, err := backup.NewService(setup.config(reg, exporter))
+		if err != nil {
+			t.Fatalf("new service: %v", err)
+		}
+
+		if err := svc.Start(t.Context(), id); err != nil {
+			t.Fatalf("start backup: %v", err)
+		}
+
+		startWorker(t, svc)
+
+		op := waitOperation(t, setup.reg.ops, id, "ended", func(op durable.Operation) bool { return op.State.Terminal() })
+		row, err := setup.reg.GetBackup(t.Context(), id)
+
+		if err != nil || row.State != backup.StateFailed || op.State != durable.StateFailed || !reg.lost.Load() {
+			t.Fatalf("backup = %q, %v and operation = %q, want both failed", row.State, err, op.State)
+		}
+	})
+}
+
 // TestRestoreWaitsOutADatabaseGap proves that a restore whose write cannot
 // reach the database defers on each attempt, and never ends on the write that
 // did not land: not the audit append after the swap, and not the end write of a
@@ -79,6 +152,7 @@ func TestRestoreWaitsOutADatabaseGap(t *testing.T) {
 			set:  func(live *restoreServiceLive, gap error) { live.dev.appendErr = gap },
 			fail: 0,
 			want: backup.RestoreSucceeded,
+			hook: nil,
 		},
 		{
 			name: "audit append on the last attempt",
@@ -86,6 +160,7 @@ func TestRestoreWaitsOutADatabaseGap(t *testing.T) {
 			set:  func(live *restoreServiceLive, gap error) { live.dev.appendErr = gap },
 			fail: durable.DefaultMaxAttempts - 1,
 			want: backup.RestoreSucceeded,
+			hook: nil,
 		},
 		{
 			name: "end write of a failed restore",
@@ -93,6 +168,15 @@ func TestRestoreWaitsOutADatabaseGap(t *testing.T) {
 			set:  func(live *restoreServiceLive, gap error) { live.dev.finishErr = gap },
 			fail: 0,
 			want: backup.RestoreFailed,
+			hook: nil,
+		},
+		{
+			name: "end write of a restore that failed after the swap",
+			prep: func(*restoreServiceLive) {},
+			set:  func(live *restoreServiceLive, gap error) { live.dev.finishErr = gap },
+			fail: 0,
+			want: backup.RestoreFailed,
+			hook: backup.ErrCorrupt,
 		},
 	}
 
@@ -115,6 +199,8 @@ type restoreGap struct {
 	// fail is the number of counted failures before the gap.
 	fail int
 	want backup.RestoreState
+	// hook is the error of the after-apply hook.
+	hook error
 }
 
 // restoreThroughGap runs the restore of tc for more attempts than the runner
@@ -122,7 +208,9 @@ type restoreGap struct {
 func restoreThroughGap(t *testing.T, tc restoreGap) {
 	t.Helper()
 
-	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	setup := newRestoreServiceSetupOn(t, newLeaseClock(), func(cfg *backup.RestoreConfig) {
+		cfg.AfterApply = func(context.Context) error { return tc.hook }
+	})
 	id := backup.MintRestoreID()
 
 	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
@@ -158,6 +246,65 @@ func restoreThroughGap(t *testing.T, tc restoreGap) {
 
 	if row.DevReport != nil && slices.Contains(row.DevReport.Warnings, backup.WarnAuditAppendFailed) {
 		t.Fatalf("report after the gap = %+v, want no lost audit entry", row.DevReport)
+	}
+}
+
+// TestRestoreFailureWhoseAnswerIsLost proves that a restore stays failed when
+// the end write of the failure committed and its answer was lost: the next
+// claim runs no step, and the operation ends failed.
+func TestRestoreFailureWhoseAnswerIsLost(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		// prep makes one step fail.
+		prep func(live *restoreServiceLive)
+		hook error
+		// swaps is the number of swaps that commit.
+		swaps int
+	}{
+		"before the swap": {
+			prep: func(live *restoreServiceLive) { live.applyErr = backup.ErrCorrupt }, hook: nil, swaps: 0,
+		},
+		"after the swap": {prep: func(*restoreServiceLive) {}, hook: backup.ErrCorrupt, swaps: 1},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			setup := newRestoreServiceSetupOn(t, newLeaseClock(), func(cfg *backup.RestoreConfig) {
+				cfg.AfterApply = func(context.Context) error { return tc.hook }
+			})
+			id := backup.MintRestoreID()
+
+			if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+				t.Fatalf("start restore: %v", err)
+			}
+
+			tc.prep(setup.live)
+			setup.live.dev.loseErr = errGap
+
+			if err := runRestoreTick(t.Context(), t, setup); !errors.Is(err, durable.ErrDeferred) {
+				t.Fatalf("attempt whose answer is lost = %v, want ErrDeferred", err)
+			}
+
+			setup.live.dev.loseErr, setup.live.applyErr = nil, nil
+
+			if err := runRestoreTick(t.Context(), t, setup); err != nil {
+				t.Fatalf("attempt after the gap: %v", err)
+			}
+
+			op, err := setup.live.ops.Get(t.Context(), operationIDOf(t.Context(), t, setup, id))
+			if err != nil || op.State != durable.StateFailed {
+				t.Fatalf("operation = %+v, %v, want failed", op, err)
+			}
+
+			row, err := setup.live.GetRestore(t.Context(), id)
+			if err != nil || row.State != backup.RestoreFailed || setup.live.applied != tc.swaps {
+				t.Fatalf("restore = %q, %v, with %d swaps, want failed with %d", row.State, err,
+					setup.live.applied, tc.swaps)
+			}
+		})
 	}
 }
 

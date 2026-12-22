@@ -12,6 +12,18 @@ When a step of a durable operation fails because the database cannot be reached,
 - **WHEN** a step error is a statement timeout or a full connection pool
 - **THEN** the runner counts a failure
 
+### Requirement: gap-keeps-a-failed-end
+
+When a backup or a restore fails, the server SHALL store the end of the row, its record on the operation and, for a restore, its audit entries in one transaction. A later claim SHALL NOT turn that failure into a success.
+
+#### Scenario: The end write does not reach the database
+- **WHEN** a restore fails after its swap, and the database cannot be reached at the end write
+- **THEN** the next claim runs the failed step again, and the restore ends failed
+
+#### Scenario: The answer of the end write is lost
+- **WHEN** the end write of a failed backup or restore commits, and the server gets no answer
+- **THEN** the next claim runs no step, and the operation ends failed
+
 ### Requirement: gap-expiry-does-not-count
 
 When an instance wrote a heartbeat after its claim expired, the store SHALL NOT count that expiry against the expiry limit.

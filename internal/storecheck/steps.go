@@ -144,7 +144,9 @@ func (s *Service) execute(ctx context.Context, in input, store blob.Store) (outc
 
 // stepFinish stores the report in the row and writes the end entry. The row
 // write records the step in its own transaction. The entry follows the
-// commit, so a crash between the two loses the entry and never repeats it.
+// commit, so a crash between the two loses the entry and never repeats it. A
+// commit whose answer is lost has the same effect: the next claim finds the
+// step recorded, and the row keeps the result with no end entry.
 func (s *Service) stepFinish(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 	in, err := readInput(sc.Operation)
 	if err != nil {

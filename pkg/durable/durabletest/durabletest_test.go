@@ -115,13 +115,10 @@ func TestMemBeatPrunesStaleOwners(t *testing.T) {
 	}
 }
 
-// TestHeartbeatSuiteSensitivity runs the heartbeat case that must catch a
-// store that takes the time from the clock of the instance, and checks that
-// this case fails.
+// TestHeartbeatSuiteSensitivity runs, for each broken store, the heartbeat
+// case that must catch it, and checks that this case fails.
 func TestHeartbeatSuiteSensitivity(t *testing.T) {
 	t.Parallel()
-
-	const catcher = "an_instance_clock_ahead_or_behind_cannot_move_a_beat"
 
 	if rule := os.Getenv(durabletestFake); rule != "" {
 		durabletest.RunHeartbeats(t, func(t *testing.T) durabletest.HeartbeatHarness {
@@ -133,10 +130,19 @@ func TestHeartbeatSuiteSensitivity(t *testing.T) {
 		return
 	}
 
-	out := runSuiteCaseAgainstFake(t, "TestHeartbeatSuiteSensitivity", durabletest.BreakClock, catcher)
+	for rule, catcher := range map[string]string{
+		durabletest.BreakClock:     "an_instance_clock_ahead_or_behind_cannot_move_a_beat",
+		durabletest.BreakBeatEqual: "a_beat_at_the_time_of_an_expiry_does_not_take_the_expiry_back",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			t.Parallel()
 
-	if !strings.Contains(out, "--- FAIL: TestHeartbeatSuiteSensitivity/"+catcher+" ") {
-		t.Fatalf("the case %s did not fail against the store that breaks %q:\n%s", catcher, durabletest.BreakClock, out)
+			out := runSuiteCaseAgainstFake(t, "TestHeartbeatSuiteSensitivity", rule, catcher)
+
+			if !strings.Contains(out, "--- FAIL: TestHeartbeatSuiteSensitivity/"+catcher+" ") {
+				t.Fatalf("the case %s did not fail against the store that breaks %q:\n%s", catcher, rule, out)
+			}
+		})
 	}
 }
 
@@ -208,6 +214,7 @@ func TestSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakBeatBefore, "an_expiry_counts_when_its_holder_beat_only_before_it"},
 		{durabletest.BreakBeatOwner, "an_expiry_counts_when_only_another_owner_beat_after_it"},
 		{durabletest.BreakRecheck, "a_second_check_takes_back_an_expiry_whose_holder_beat_after_the_takeover"},
+		{durabletest.BreakRecheckBefore, "a_second_check_keeps_the_expiry_of_a_holder_that_beat_only_before_it"},
 		{durabletest.BreakMaxVersions, "a_claim_skips_a_version_above_its_limit"},
 	}
 

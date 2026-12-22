@@ -37,6 +37,7 @@ Evidence for the claims above (main at 6726d8f8b):
 - The store does not count an expiry when the owner of the expired claim wrote a heartbeat after the expiry. The runner asks the store to check each counted expiry again before `ErrExpiryLimit` ends an operation.
 - `NewServer` makes one random instance ID when the program gives none. Every runner, the heartbeat and the sink leases use it.
 - The retention sweep checks its lock connection before each batch, and stops when the connection is dead.
+- A backup or a restore that failed stays failed when the gap comes at its end write, also when only the answer of that write is lost.
 - The heartbeat backs off with jitter after a failed write. The backoff of the audit sink shipping gets jitter.
 
 Out of scope:
@@ -51,7 +52,7 @@ Out of scope:
 Where the path still costs the person time or surprises them:
 
 - An expiry can count first and go away later. The operation then shows a lower number of expiries than before. The log has a line for it.
-- A step that never renews its claim in a process that lives does not reach the expiry limit. The number of attempts shows it.
+- An operation that never renews its claim, in a process that lives, has no limit any more. The number of attempts shows it. A cancel stops a job, and a restore before its swap. Other operations have no cancel.
 
 ## What main already does
 

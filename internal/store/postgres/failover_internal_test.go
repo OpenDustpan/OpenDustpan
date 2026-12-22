@@ -344,7 +344,7 @@ func TestStatementDeadlineClosesStalledConnection(t *testing.T) {
 			proxy, proxied := startHoldProxy(t, base)
 			pool := testPool(t, proxied, nil, withCheck)
 			warmFirstConn(t, pool)
-			g := guardedPool{pool: pool, rt: roundTrip{deadline: shortDeadline, watch: nil, readOnlyTx: false}}
+			g := guardedPool{pool: pool, rt: roundTrip{deadline: shortDeadline, watch: nil, readOnlyTx: false, full: nil}}
 			ctx := context.WithoutCancel(t.Context())
 
 			tx := tc.prepare(ctx, t, g)
@@ -377,7 +377,7 @@ func TestStatementDeadlineKeepsCallerDeadline(t *testing.T) {
 	t.Parallel()
 
 	pool := testPool(t, testURL(t), nil, withCheck)
-	g := guardedDB{inner: pool, rt: roundTrip{deadline: time.Minute, watch: nil, readOnlyTx: false}}
+	g := guardedDB{inner: pool, rt: roundTrip{deadline: time.Minute, watch: nil, readOnlyTx: false, full: nil}}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
@@ -398,7 +398,7 @@ func TestStatementDeadlineAllowsLongRowRead(t *testing.T) {
 	t.Parallel()
 
 	pool := testPool(t, testURL(t), nil, withCheck)
-	g := guardedDB{inner: pool, rt: roundTrip{deadline: time.Minute, watch: nil, readOnlyTx: false}}
+	g := guardedDB{inner: pool, rt: roundTrip{deadline: time.Minute, watch: nil, readOnlyTx: false, full: nil}}
 
 	rows, err := g.Query(t.Context(), "SELECT n FROM generate_series(1, 1000) AS n")
 	if err != nil {
@@ -515,7 +515,7 @@ func TestReadOnlyErrorResetsPool(t *testing.T) {
 			warmPool(t, pool, tc.warm)
 
 			guard := newPoolGuard(pool, logger)
-			g := guardedPool{pool: pool, rt: roundTrip{deadline: time.Minute, watch: guard, readOnlyTx: false}}
+			g := guardedPool{pool: pool, rt: roundTrip{deadline: time.Minute, watch: guard, readOnlyTx: false, full: nil}}
 
 			for range tc.errors {
 				failWrite(t, g, tc.txOptions)

@@ -112,8 +112,10 @@ type Config struct {
 	// Limits is the budget. Tests set it; the server leaves it zero.
 	Limits Limits
 	Now    func() time.Time
-	// Owner names this instance in the claims on check operations, for
-	// status only. An empty Owner means "store-check".
+	// Owner names this instance in the claims on check operations. It is
+	// the owner of the heartbeats of this instance, so that a database gap
+	// counts no expiry. An empty Owner means "store-check", a name with no heartbeat:
+	// each expiry then counts.
 	Owner string
 	// Lease is the time from a claim or a renewal to its expiry. Zero means
 	// the default of the durable runner.

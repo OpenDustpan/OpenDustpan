@@ -42,6 +42,9 @@ var (
 	// ErrUnknownStep reports an operation with a recorded step that its kind
 	// does not define in this binary.
 	ErrUnknownStep = errors.New("durable operation has a step that this binary does not define")
+	// ErrFailureRecorded reports an operation that recorded StepFailed: a
+	// domain write already ended its work failed.
+	ErrFailureRecorded = errors.New("durable operation recorded a failed end")
 	// ErrNewerVersion reports an operation of a version above the versions
 	// that this binary runs. The runner releases it for a newer instance.
 	ErrNewerVersion = errors.New("durable operation has a version that is newer than this binary runs")
@@ -83,6 +86,14 @@ var (
 // store, so work outside the store, for example a blob upload, must be safe
 // to do twice.
 type StepFunc func(ctx context.Context, sc StepContext) ([]byte, error)
+
+// StepFailed is the step name that a domain write records when it ends the
+// work of an operation failed, for example when it marks a backup row failed.
+// No kind defines a step with this name. When the answer of that write is
+// lost, the next claim finds the record: the runner then runs no step and
+// ends the operation failed with ErrFailureRecorded. So the write never marks
+// a step of the kind as done, and a failed end never reads as a success.
+const StepFailed = "failed"
 
 // Step is one named step of a kind. The name is part of the stored record,
 // so a rename makes older operations fail with ErrUnknownStep.
@@ -209,7 +220,8 @@ func isPermanent(err error) bool {
 // NewRunner checks cfg, fills its defaults and returns a Runner. It returns
 // ErrInvalid, wrapped with the reason, for a config without a store, an
 // owner or a kind, for a kind without steps, for a duplicate kind or step
-// name, for a step without a function, and for RenewEvery not below Lease.
+// name, for a step called StepFailed, for a step without a function, and for
+// RenewEvery not below Lease.
 func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.Store == nil || cfg.Owner == "" || len(cfg.Kinds) == 0 {
 		return nil, fmt.Errorf("%w: a runner needs a store, an owner and at least one kind", ErrInvalid)
@@ -314,6 +326,10 @@ func checkKind(k KindSpec) error {
 		if st.Name == "" || st.Run == nil || seen[st.Name] {
 			return fmt.Errorf("%w: kind %q has a step %q with no name, no function or a second definition",
 				ErrInvalid, k.Kind, st.Name)
+		}
+
+		if st.Name == StepFailed {
+			return fmt.Errorf("%w: kind %q has a step with the reserved name %q", ErrInvalid, k.Kind, StepFailed)
 		}
 
 		seen[st.Name] = true
@@ -581,6 +597,12 @@ func (r *Runner) check(ctx context.Context, op *Operation, log *slog.Logger) (bo
 	case op.Version < spec.MinVersion:
 		r.fail(ctx, op.Claim, *op, Permanent(fmt.Errorf("%w: version %d, and this binary runs %d to %d",
 			ErrOlderVersion, op.Version, spec.MinVersion, spec.Version)), log)
+
+		return true, nil
+	}
+
+	if _, failed := op.Step(StepFailed); failed {
+		r.fail(ctx, op.Claim, *op, Permanent(ErrFailureRecorded), log)
 
 		return true, nil
 	}
@@ -942,6 +964,7 @@ func ErrorClass(err error) string {
 		{ErrCanceled, "canceled"},
 		{ErrStepDone, "step_done"},
 		{ErrUnknownStep, "unknown_step"},
+		{ErrFailureRecorded, "failure_recorded"},
 		{ErrNewerVersion, "newer_version"},
 		{ErrOlderVersion, "older_version"},
 		{ErrExpiryLimit, "expiry_limit"},

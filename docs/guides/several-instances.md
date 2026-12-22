@@ -228,7 +228,7 @@ A backup, a restore, a store check and a scheduled job are background operations
 
 - **A gap shorter than the claim.** The step goes on. The next renewal after the gap extends the claim.
 - **A gap longer than the claim.** The instance stops the step. When the database answers again, any instance claims the operation and runs the step again.
-- **The limits.** A gap does not count as a failed attempt. It does not count as a crash either, because the instance writes a heartbeat after the gap. An instance that crashes writes no heartbeat, so a crash counts. After 3 crashes the operation ends failed.
+- **The limits.** A gap does not count as a failed attempt. It does not count as a crash either, because the instance writes a heartbeat after the gap. An instance that crashes writes no heartbeat, so a crash counts. After 3 crashes the operation ends failed. A backup or a restore that failed for another reason stays failed. This holds also when the gap comes while the server stores the failure.
 - **The retention sweep.** The sweep stops when the database closed the connection of its lock. The next sweep does the rest.
 - **The waits.** Each instance waits longer after each failed call, with a random part. So the instances do not all call the database at the same moment after the gap.
 

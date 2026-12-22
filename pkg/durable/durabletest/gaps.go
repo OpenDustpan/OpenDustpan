@@ -24,6 +24,7 @@ func gapCases() []struct {
 		{"an expiry counts when only another owner beat after it", testBeatOfAnotherOwnerCounts},
 		{"a second check takes back an expiry whose holder beat after the takeover", testRecheckTakesBack},
 		{"a second check keeps the expiry of a crash", testRecheckKeepsCrash},
+		{"a second check keeps the expiry of a holder that beat only before it", testRecheckKeepsBeatBefore},
 		{"a second check by a non-holder changes nothing", testRecheckNonHolder},
 		{"a second check during a cancel answers the count", testRecheckCanceled},
 	}
@@ -113,6 +114,27 @@ func testBeatBeforeExpiryCounts(t *testing.T, h Harness) {
 	t.Helper()
 
 	a, b := h.Open(t, 0), h.Open(t, 0)
+	checkExpiries(t, a, takeAfterBeatBefore(t, a, b), 1)
+}
+
+func testRecheckKeepsBeatBefore(t *testing.T, h Harness) {
+	t.Helper()
+
+	a, b := h.Open(t, 0), h.Open(t, 0)
+	taken := takeAfterBeatBefore(t, a, b)
+
+	if n := mustRecheck(t, b, taken.Claim); n != 1 {
+		t.Fatalf("RecheckExpiries with only a beat from before the expiry = %d, want 1", n)
+	}
+
+	checkExpiries(t, a, taken, 1)
+}
+
+// takeAfterBeatBefore returns an operation that b took over from a holder on
+// a whose only heartbeat came before the expiry of its claim.
+func takeAfterBeatBefore(t *testing.T, a, b durable.Store) durable.Operation {
+	t.Helper()
+
 	mustStart(t, a, "k", kindA)
 
 	// The lease is long enough that a slow store beats before the expiry.
@@ -123,7 +145,7 @@ func testBeatBeforeExpiryCounts(t *testing.T, h Harness) {
 		t.Fatalf("the store was too slow: the beat at %v is not before the expiry %v", beat.At, held.Claim.ExpiresAt)
 	}
 
-	checkExpiries(t, a, claimWhenExpired(t, b), 1)
+	return claimWhenExpired(t, b)
 }
 
 func testBeatOfAnotherOwnerCounts(t *testing.T, h Harness) {

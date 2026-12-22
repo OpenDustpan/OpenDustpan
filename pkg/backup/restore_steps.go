@@ -240,13 +240,12 @@ func permanentRestoreError(err error) bool {
 	return false
 }
 
-// failRestore ends the restore of sc failed with the stable text of cause,
-// under the fence of the finish step, and leaves the maintenance mode that it
-// entered unless the hold of the server keeps it. After the swap it first
-// writes the audit entries of the restore under the fence of the after-apply
-// step, as that step does: the swap replaced the audit log. Before the swap
-// it writes the audit events of the restore after the end, into the audit
-// log that the restore did not change. It returns the error that ends the
+// failRestore ends the restore of sc failed with the stable text of cause and
+// leaves the maintenance mode that it entered, unless the hold of the server
+// keeps it. The end and the audit entries of the restore are one write, so a
+// database gap leaves both or none, and the next claim runs the failed step
+// again. The write records durable.StepFailed and no step of the restore. The
+// staging areas go after the end. It returns the error that ends the
 // operation: cause as a permanent error, or the error of the write when the
 // claim is lost or the operation is canceled, which the runner reads as a
 // stop.
@@ -260,31 +259,18 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	text := sanitizeRestoreError(cause)
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil, LeaveMaintenance: !held,
+		Audit: nil,
 	}
 
 	if code := restoreErrorCode(cause); code != "" {
 		end.DevReport = refusedReport(sc.Operation, cause, code)
 	}
 
-	_, swapped := sc.Operation.Step(RestoreStepSwap)
-	if swapped {
-		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
-			return stop
-		}
-	}
-
-	s.cleanAfterFailure(ctx, sc, in)
-
-	fence := sc.Operation.Claim.Step(RestoreStepFinish)
-
-	_, finishErr := s.live.FinishRestore(ctx, fence, end)
+	finishErr := s.writeFailedEnd(ctx, sc, in, end, refusalReason(cause))
 
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
-		if !swapped && finishErr == nil {
-			s.appendEvents(ctx, in, restoreEndFailed, refusalReason(cause))
-		}
-
+		s.cleanAfterFailure(ctx, sc, in)
 		s.logRestore(ctx, restoreOutcome{
 			id: in.ID, req: in.request(), state: RestoreFailed, errText: text,
 			full: cause, access: accessModeText(sc.Operation),
@@ -294,11 +280,54 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
 	default:
-		// An end write that could not reach the database recorded no end.
-		// deferredRestoreError matches its error, so the runner gives the
-		// attempt back, and the next claim runs the step again.
+		// deferredRestoreError matches the error of an end write that could
+		// not reach the database, so the runner gives the attempt back.
 		return durable.Permanent(errors.Join(cause, fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)))
 	}
+}
+
+// writeFailedEnd writes end with the audit entries of the restore, in one
+// write. When the store refuses that write for another reason than its fence,
+// its row or a database that cannot be reached, it writes the end without the
+// entries, so that a lost entry does not keep the restore open. The log then
+// names the lost entries, and after the swap the report of the row does too.
+func (s *RestoreService) writeFailedEnd(
+	ctx context.Context, sc durable.StepContext, in restoreInput, end RestoreEnd, reason string,
+) error {
+	fence := sc.Operation.Claim.Step(durable.StepFailed)
+	_, swapped := sc.Operation.Step(RestoreStepSwap)
+
+	entries, err := s.failureEntries(ctx, sc.Operation, in, reason)
+	if err == nil {
+		end.Audit = entries
+		_, err = s.live.FinishRestore(ctx, fence, end)
+	}
+
+	for _, final := range []error{
+		durable.ErrStepDone, durable.ErrClaimLost, durable.ErrCanceled, ErrRestoreNotRunning, namespace.ErrUnreachable,
+	} {
+		if errors.Is(err, final) {
+			return err
+		}
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
+
+	end.Audit = nil
+
+	if swapped {
+		end.DevReport = auditLostReport(sc.Operation)
+	}
+
+	if _, err := s.live.FinishRestore(ctx, fence, end); err != nil {
+		return fmt.Errorf("finish restore %s without its audit entries: %w", in.ID, err)
+	}
+
+	return nil
 }
 
 // refusedReport returns the final report of a restore of op that a refusal
@@ -321,42 +350,36 @@ func refusedReport(op durable.Operation, cause error, code RestoreErrorCode) *De
 	return &report
 }
 
-// auditAfterSwap writes the audit entries of a restore that fails after its
-// swap, under the fence of the after-apply step, unless that step recorded
-// them. A failed append adds the warning audit-append-failed to end. It
-// returns the error of a lost claim or a cancel, which stops the failure, and
-// the error of a database that cannot be reached, which defers it.
-func (s *RestoreService) auditAfterSwap(
-	ctx context.Context, sc durable.StepContext, in restoreInput, end *RestoreEnd,
-) error {
-	if _, done := sc.Operation.Step(RestoreStepAfterApply); done {
-		return nil
+// failureEntries returns the audit entries of the restore of op, which fails.
+// After the swap they are the entries of the after-apply step, because the
+// swap replaced the audit log, and none when that step wrote them. Before the
+// swap they are the audit events of the restore and the entry of its end.
+// reason is the reason of that entry, as endEntries reads it.
+func (s *RestoreService) failureEntries(
+	ctx context.Context, op durable.Operation, in restoreInput, reason string,
+) ([]audit.Entry, error) {
+	if _, swapped := op.Step(RestoreStepSwap); !swapped {
+		return s.endEntries(ctx, in, restoreEndFailed, reason)
 	}
 
-	entries, err := s.afterApplyEntries(ctx, sc.Operation, in, swappedFailed)
-	if err == nil {
-		_, err = s.live.AppendRestoreAudit(ctx, sc.Operation.Claim.Step(RestoreStepAfterApply), in.ID, entries)
+	if _, done := op.Step(RestoreStepAfterApply); done {
+		return nil, nil
 	}
 
-	switch {
-	case err == nil, errors.Is(err, durable.ErrStepDone):
-		return nil
-	case errors.Is(err, durable.ErrClaimLost), errors.Is(err, durable.ErrCanceled),
-		errors.Is(err, namespace.ErrUnreachable):
-		return err
-	}
+	return s.afterApplyEntries(ctx, op, in, swappedFailed)
+}
 
-	s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
-
+// auditLostReport returns the report of the stage step of op with the warning
+// audit-append-failed.
+func auditLostReport(op durable.Operation) *DevStripReport {
 	report := emptyDevReport()
-	if st, _, stErr := stageResultOf(sc.Operation); stErr == nil {
+	if st, _, err := stageResultOf(op); err == nil {
 		report = st.Report
 	}
 
 	report.Warnings = append(slices.Clone(report.Warnings), WarnAuditAppendFailed)
-	end.DevReport = &report
 
-	return nil
+	return &report
 }
 
 // swappedEnd says how a restore that swapped ended, for its audit entry.
@@ -380,32 +403,46 @@ const (
 	restoreEndStopped = "stopped"
 )
 
-// appendEvents writes the audit entries of the audit events of restore in
-// into the audit log of the installation, for a restore that ended before
-// its swap: the audit log is still the one from before the restore. Then it
-// writes the entry of the end, with the outcome failure, which says how the
-// restore ended and that the live data did not change. A lost
-// entry does not change the end: the log line keeps the record.
-//
-// reason is the reason of the end entry. It is empty, except for a restore
-// that a rule refused: the entry then says denied and names the rule.
-func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end, reason string) {
+// appendEvents writes the entries of endEntries into the audit log of the
+// installation, for a restore that a sweep marked failed before its swap. A
+// lost entry does not change the end: the log line keeps the record.
+func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end string) {
 	store, ok := s.live.(serverAuditAppender)
 	if !ok {
 		return
 	}
 
-	events, err := s.live.RestoreEvents(ctx, in.ID)
+	entries, err := s.endEntries(ctx, in, end, "")
 	if err != nil {
 		s.logger.ErrorContext(ctx, "audit events of a restore were not read", slog.String("restore_id", in.ID.String()))
 
 		return
 	}
 
-	for _, object := range events {
-		if _, err := store.AppendServer(ctx, s.restoreAuditEntry(in, object)); err != nil {
+	for i := range entries {
+		if _, err := store.AppendServer(ctx, entries[i]); err != nil {
 			s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
 		}
+	}
+}
+
+// endEntries returns the audit entries of a restore that ended before its
+// swap, when the audit log is still the one from before the restore: the
+// entries of its audit events, then the entry of the end, with the outcome
+// failure, which says how the restore ended and that the live data did not
+// change.
+//
+// reason is the reason of the end entry. It is empty, except for a restore
+// that a rule refused: the entry then says denied and names the rule.
+func (s *RestoreService) endEntries(ctx context.Context, in restoreInput, end, reason string) ([]audit.Entry, error) {
+	events, err := s.live.RestoreEvents(ctx, in.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the audit events of restore %s: %w", in.ID, err)
+	}
+
+	entries := make([]audit.Entry, 0, len(events)+1)
+	for _, object := range events {
+		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
 
 	last := s.restoreAuditEntry(in, endBeforeSwapAuditObject(in, end))
@@ -415,9 +452,7 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 		last.Outcome, last.Reason = audit.OutcomeDenied, reason
 	}
 
-	if _, err := store.AppendServer(ctx, last); err != nil {
-		s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
-	}
+	return append(entries, last), nil
 }
 
 // refusalReason returns the reason of the end entry of a restore that cause
@@ -435,8 +470,9 @@ func refusalReason(cause error) string {
 // cleanAfterFailure deletes the temporary blob keys of the claim token of sc
 // and drops the staging areas of a restore that fails, under the fence of the
 // cleanup step, so that the staged data of a refused backup does not stay
-// until the next restore. It records the cleanup step before the finish
-// step; the runner skips a recorded step. It deletes only the keys of its own
+// until the next restore. It runs after the failed end is stored: before it, a
+// takeover could find the areas gone and the step recorded for a restore that
+// still runs. It deletes only the keys of its own
 // token: a holder that lost its claim must not delete the keys of the live
 // holder. It does not return its error: the cleanup of the next restore drops
 // what stays.
@@ -1510,7 +1546,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreSucceeded, Error: "", EndedAt: s.now().UTC(), DevReport: &report,
-		LeaveMaintenance: false,
+		LeaveMaintenance: false, Audit: nil,
 	}
 
 	if _, err := s.live.FinishRestore(ctx, sc.Fence, end); err != nil {

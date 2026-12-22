@@ -167,6 +167,9 @@ type devLiveState struct {
 	appendErr error
 	// finishErr fails the end write of a restore.
 	finishErr error
+	// loseErr is the error of an end write that committed and whose answer
+	// was lost.
+	loseErr error
 
 	stageOpts []backup.StageOptions
 	strips    []backup.DevStripMode
@@ -2159,7 +2162,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		dev: devLiveState{
 			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
 			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, order: nil, appendErr: nil, finishErr: nil,
-			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
+			loseErr: nil, stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),
 		opsClock:   nil,

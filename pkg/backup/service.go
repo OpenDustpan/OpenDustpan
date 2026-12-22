@@ -191,8 +191,10 @@ type Config struct {
 	// starts the operation in the transaction of the backup row, so both
 	// must name one database.
 	Operations durable.Store
-	// Owner names this instance in the claims on backup operations, for
-	// status only. An empty Owner means "backup".
+	// Owner names this instance in the claims on backup operations. It is
+	// the owner of the heartbeats of this instance, so that a database gap
+	// counts no expiry. An empty Owner means "backup", a name with no heartbeat:
+	// each expiry then counts.
 	Owner string
 	// Lease is the time from a claim or a renewal to its expiry. Zero means
 	// the default of the durable runner. The runner renews the claim while a
@@ -967,15 +969,18 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	return nil
 }
 
-// failRow marks backup id failed under fence and returns the error that ends
-// operation: the backup error as a permanent error, or the error of the write
-// when the claim is lost or the operation is canceled, which the runner reads
-// as a stop, or when the database cannot be reached, which defers the step. A failed row keeps the attempt that it
-// holds: the finish commit
+// failRow marks backup id failed under the claim of fence and returns the
+// error that ends the operation: the backup error as a permanent error, or the
+// error of the write when the claim is lost or the operation is canceled,
+// which the runner reads as a stop, or when the database cannot be reached,
+// which defers the step. The write records durable.StepFailed and not the step
+// of fence, so the operation ends failed also when the answer of the write is
+// lost. A failed row keeps the attempt that it holds: the finish commit
 // compares the attempt only for a row that reads succeeded, so this call
 // passes none.
 func (s *Service) failRow(ctx context.Context, fence durable.StepFence, id ID, backupErr error) error {
-	_, finishErr := s.registry.FinishBackup(ctx, fence, id, StateFailed, backupErr.Error(), s.now().UTC(), "")
+	failed := durable.StepFence{Operation: fence.Operation, Token: fence.Token, Step: durable.StepFailed}
+	_, finishErr := s.registry.FinishBackup(ctx, failed, id, StateFailed, backupErr.Error(), s.now().UTC(), "")
 
 	switch {
 	case finishErr == nil:
@@ -983,8 +988,9 @@ func (s *Service) failRow(ctx context.Context, fence durable.StepFence, id ID, b
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
 	case errors.Is(finishErr, namespace.ErrUnreachable):
-		// The row still runs and nothing recorded its end, so the operation
-		// must not end. The next claim runs the step again.
+		// Either nothing recorded the end, and the next claim runs the step
+		// again, or only the answer was lost, and the runner of the next claim
+		// finds the recorded failure.
 		return fmt.Errorf("mark backup %s failed: %w", id, finishErr)
 	default:
 		return durable.Permanent(errors.Join(backupErr, fmt.Errorf("mark backup %s failed: %w", id, finishErr)))

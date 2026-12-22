@@ -738,6 +738,12 @@ func (s *Store) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreNotRunning
 	}
 
+	for i := range end.Audit {
+		if err := validServerEntry(end.Audit[i]); err != nil {
+			return backup.RestoreRecord{}, err
+		}
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -755,6 +761,12 @@ func (s *Store) FinishRestore(
 
 		if endErr := closeRestore(ctx, q, end, row); endErr != nil {
 			return endErr
+		}
+
+		for i := range end.Audit {
+			if _, appendErr := appendAuditEntry(ctx, q, end.Audit[i]); appendErr != nil {
+				return appendErr
+			}
 		}
 
 		got, err := q.GetRestore(ctx, end.ID.String())
@@ -894,6 +906,7 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
+			Audit: nil,
 		}
 
 		out, ended, failErr = failEndedRestoreIn(ctx, q, end)

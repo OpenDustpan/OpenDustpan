@@ -19,8 +19,10 @@ const (
 	BreakExpiryCount   = breakExpiryCount
 	BreakGapCount      = breakGapCount
 	BreakBeatBefore    = breakBeatBefore
+	BreakBeatEqual     = breakBeatEqual
 	BreakBeatOwner     = breakBeatOwner
 	BreakRecheck       = breakRecheck
+	BreakRecheckBefore = breakRecheckBefore
 	BreakMaxVersions   = breakMaxVersions
 	BreakTickBacklog   = breakTickBacklog
 	BreakNoSchedule    = breakNoScheduleOnNoWork

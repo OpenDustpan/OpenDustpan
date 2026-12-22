@@ -28,7 +28,15 @@
 
 - [x] 6.1 Describe the gap rules in `docs/guides/several-instances.md` and `docs/reference/code-rules.md`. Check: `make docs-lint`.
 
-## 7. Definition of done
+## 7. Findings of the review
 
-- [ ] 7.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
-- [ ] 7.2 `make check` with zero findings. Confirmed by: CI.
+- [x] 7.1 Store the failed end of a restore and its audit entries in one transaction (`pkg/backup/restore_steps.go`, both stores), and record `durable.StepFailed` for a failed backup and restore. Removal tests: TestRestoreWaitsOutADatabaseGap, TestRestoreFailureWhoseAnswerIsLost, TestBackupFailureWhoseAnswerIsLost, TestRunnerEndsARecordedFailure. Check: the same tests, and TestRestoreConformance in both stores.
+- [x] 7.2 Count a full server and a full pool (`internal/store/postgres/unavailable.go`). Removal tests: TestFullServerIsNoGap, TestWaitForAPoolSlotIsNoGap, TestSilentConnectionOfAFullPoolIsAGap. Check: the same tests.
+- [x] 7.3 Report a gap from a long transaction and from the maintenance reads of a restore (`internal/store/postgres/long_path.go`, `restore_operation.go`, `restore_minimum.go`). Removal tests: TestLongTransactionInAGap, TestMaintenanceReadsKeepTheGap, TestBinaryMinimumKeepsTheGap. Check: the same tests, and TestExportInAGap.
+- [x] 7.4 Give the statements on the sweep lock connection the statement deadline (`internal/store/postgres/sweep_lock.go`). Removal test: TestSweepLockCheckEndsOnASilentConnection. Check: the same test.
+- [x] 7.5 Add the conformance cases of a second check after an earlier heartbeat and of a heartbeat at the time of the expiry. Check: `go test ./pkg/durable/durabletest/`, and the conformance suites of both stores.
+
+## 8. Definition of done
+
+- [ ] 8.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
+- [ ] 8.2 `make check` with zero findings. Confirmed by: CI.

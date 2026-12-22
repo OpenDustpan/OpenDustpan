@@ -82,10 +82,14 @@ func TestFailedRestoreKeepsItsAuditInAGap(t *testing.T) {
 	}
 
 	op := stepOperation("restore-op")
-	op.Steps = []durable.StepRecord{{Name: RestoreStepStage, Result: stage, DoneAt: time.Time{}}}
+	op.Steps = []durable.StepRecord{
+		{Name: RestoreStepStage, Result: stage, DoneAt: time.Time{}},
+		{Name: RestoreStepSwap, Result: nil, DoneAt: time.Time{}},
+	}
 
 	end := RestoreEnd{
 		ID: id, State: RestoreFailed, Error: "", EndedAt: time.Time{}, DevReport: nil, LeaveMaintenance: false,
+		Audit: nil,
 	}
 	in := restoreInput{
 		ID: id, BackupID: backupID, PreBackupID: "", CheckOnly: false, Force: false, RequestedBy: "",
@@ -95,11 +99,8 @@ func TestFailedRestoreKeepsItsAuditInAGap(t *testing.T) {
 		Operation: op, Fence: durable.StepFence{Operation: op.ID, Token: 1, Step: RestoreStepAfterApply},
 	}
 
-	if err := s.auditAfterSwap(t.Context(), sc, in, &end); !errors.Is(err, namespace.ErrUnreachable) {
-		t.Fatalf("audit of a failed restore in a gap = %v, want the gap", err)
-	}
-
-	if end.DevReport != nil {
-		t.Fatalf("end = %+v, want no warning about a lost audit entry", end)
+	// gapEvents has no FinishRestore: an end without the entries panics here.
+	if err := s.writeFailedEnd(t.Context(), sc, in, end, ""); !errors.Is(err, namespace.ErrUnreachable) {
+		t.Fatalf("end of a failed restore in a gap = %v, want the gap", err)
 	}
 }

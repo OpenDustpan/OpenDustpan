@@ -131,8 +131,10 @@ type RestoreConfig struct {
 	// allow a dev backup, for example the flag in code quotes. Empty leaves
 	// the sentence out.
 	AllowDevHint string
-	// Owner names this instance in the claims on restore operations, for
-	// status only. An empty Owner means "restore".
+	// Owner names this instance in the claims on restore operations. It is
+	// the owner of the heartbeats of this instance, so that a database gap
+	// counts no expiry. An empty Owner means "restore", a name with no heartbeat:
+	// each expiry then counts.
 	Owner string
 	// Lease is the time from a claim or a renewal to its expiry. Zero means
 	// the default of the durable runner.
@@ -813,7 +815,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 			end = restoreEndCanceled
 		}
 
-		s.appendEvents(ctx, in, end, "")
+		s.appendEvents(ctx, in, end)
 
 		return
 	}

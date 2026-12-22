@@ -473,8 +473,20 @@ records `unit:write` with outcome `denied` in the audit log.
 - A step that fails because the database cannot be reached
   (`namespace.ErrUnreachable`) gives its attempt back. The server counts no
   failure, and the operation runs again. This holds for every background
-  operation. A statement timeout and a full connection pool count as a failure,
-  and at 5 failures the operation ends failed.
+  operation. A statement timeout, a server that refuses more connections and a
+  full connection pool count as a failure, and at 5 failures the operation ends
+  failed. A pool can be full because its connections stopped answering in a gap.
+  A step that waits 30 seconds for such a pool counts as a failure too.
+- A failed end of a backup or a restore records `failed` on its operation, in the
+  transaction that ends the row. When the server loses the answer of that
+  transaction, the next claim finds the record, runs no step and ends the
+  operation failed. The audit entries of a failed restore are in the same
+  transaction.
+- The server writes the end entry of a `store-check` object after the transaction that
+  stores the result. When the answer of that transaction is lost, or the instance
+  stops before the entry, the audit log has no such entry. The result stays.
+- A restore counts each try of its swap before the swap starts. A database gap
+  that stops a swap uses one of the 3 tries.
 - An expiry is a claim that ends with no end write of its holder. The server
   counts the expiries of each operation, and at 3 it ends the operation failed.
   An expiry does not count when the instance that held the claim wrote a
@@ -483,6 +495,12 @@ records `unit:write` with outcome `denied` in the audit log.
   operation over. It compares them again for each counted expiry before it ends
   an operation with this limit. The log has a line when the count goes down. No grant, setting or
   administrator changes the limit of 3.
+- An operation that never renews its claim, in an instance that lives, has no
+  limit. Each claim expires, the heartbeat of the instance shows that it lives,
+  and the server counts no expiry. The operation then runs again without an end.
+  The number of attempts of the operation goes up at each run. A cancel stops a
+  job, and it stops a restore before its swap. Other background operations have no
+  cancel.
 - Before each batch of 100 units or records, the retention sweep sends a query on
   the database connection that holds its lock. When the query fails, the sweep
   stops, and the next sweep does the rest.

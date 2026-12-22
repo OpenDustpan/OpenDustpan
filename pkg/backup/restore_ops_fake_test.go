@@ -343,7 +343,11 @@ func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
 	l.mu.Lock()
-	finishErr := l.dev.finishErr
+	finishErr, loseErr := l.dev.finishErr, l.dev.loseErr
+
+	if finishErr == nil && len(end.Audit) > 0 {
+		finishErr = l.dev.appendErr
+	}
 	l.mu.Unlock()
 
 	if finishErr != nil {
@@ -354,7 +358,16 @@ func (l *restoreServiceLive) FinishRestore(
 		return backup.RestoreRecord{}, err
 	}
 
-	return l.end(ctx, end)
+	l.mu.Lock()
+	l.dev.appends = append(l.dev.appends, end.Audit...)
+	l.mu.Unlock()
+
+	row, err := l.end(ctx, end)
+	if err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	return row, loseErr
 }
 
 // end ends the row of end.ID, and leaves the maintenance mode that the
@@ -410,7 +423,7 @@ func (l *restoreServiceLive) FailEndedRestores(
 
 		row, err := l.end(ctx, backup.RestoreEnd{
 			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: nil,
-			LeaveMaintenance: leave,
+			LeaveMaintenance: leave, Audit: nil,
 		})
 		if err != nil {
 			return failed, err

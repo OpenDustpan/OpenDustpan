@@ -7,9 +7,14 @@ ADR 298 decision 11 says what a database gap must not do to durable operations a
 1. **The runner decides, not each caller.** `Runner` itself defers `namespace.ErrUnreachable`. A new runner cannot forget it. `RunnerConfig.Deferred` stays for the errors that one runner adds. `durable.Permanent` wins over the gap rule.
 2. **The store keeps each counted expiry.** A takeover writes one row with the owner and the expiry of the claim that it counts, in the transaction of the claim. A later check deletes the rows that a heartbeat refutes and lowers the count by the same number. A row can lower the count only one time.
 3. **The check runs under the claim.** `RecheckExpiries` takes the claim, so only the holder changes the count.
-4. **One owner.** The default settings of `NewServer` hold a random instance ID, and `WithInstanceID` ignores an empty ID, so the ID is never empty. The two functions that could give another owner go away. An empty owner fails the build of a runner (`durable.ErrInvalid`).
+4. **One owner.** The default settings of `NewServer` hold a random instance ID, and `WithInstanceID` ignores an empty ID, so the ID is never empty. The two functions that could give another owner go away. The server gives this ID to every service. An empty owner fails the build of a runner (`durable.ErrInvalid`). The services of the backup, the restore and the store check keep a fixed name for a caller that gives no owner (`backup`, `restore`, `store-check`). No heartbeat has such a name, so each expiry then counts.
 5. **The check comes with the lock.** `TryLockSweep` returns the check together with the release. A sweep cannot take a lock that it cannot check. The two are plain functions, as the release was before, so the SDK gets no new type.
 6. **Backoff.** The heartbeat waits 1 second after the first failure, doubled up to a quarter of the lease, with jitter. The shipping keeps its bounds and takes a random time in the upper quarter of the wait, so the first wait after a failure stays longer than the ship interval.
+7. **A failed end is one write.** `RestoreEnd` carries the audit entries, and `FinishRestore` appends them in the transaction of the end. No step of the restore is marked as done before the end is stored. The staging areas go after the end.
+8. **A failed end records its own step name.** The end write of a failed backup or restore records `durable.StepFailed`. When the answer of the write is lost, the runner of the next claim finds that record before it runs a step, and ends the operation failed. An older binary does not know the name and also ends the operation failed (`ErrUnknownStep`).
+9. **A full database is no gap.** The code of the server in a failed connect gives the class, so a refusal because of the connection limit (53300) counts. The statement deadline in the wait for a pool connection counts too, when all connections of the pool are in use and the pool gave none to the call.
+10. **A dead session is a gap.** The functions of a long transaction return their own sentinel with no driver error. `inLongTx` marks the error as a gap when the session of the transaction ended.
+11. **The lock connection has the statement deadline.** The statements on the connection of the sweep lock run through the guarded wrapper.
 
 ## Structure
 
@@ -20,6 +25,13 @@ A store cannot implement the lock port without a check. The owner has no fallbac
 Package `pkg/durable`:
 
 ```go
+// StepFailed is the step name that a domain write records when it ends the
+// work of an operation failed. NewRunner refuses a kind with this step name.
+const StepFailed = "failed"
+
+// ErrFailureRecorded is the error of an operation that recorded StepFailed.
+var ErrFailureRecorded error
+
 type Store interface {
 	// ...
 	// RecheckExpiries checks each counted expiry of the operation of c again,
@@ -45,6 +57,19 @@ type SweepLocker interface {
 }
 ```
 
+Package `pkg/backup`:
+
+```go
+type RestoreEnd struct {
+	// ...
+	// Audit holds the entries that the end appends, in order, to the audit log
+	// of the installation, in the transaction of the end.
+	Audit []audit.Entry
+}
+```
+
+`FinishRestore` returns the error of an audit entry that is not valid, and then changes nothing.
+
 Stored schema, the new table `durable_expiries`:
 
 | Column | PostgreSQL | SQLite | Meaning |
@@ -58,7 +83,10 @@ Primary key: `(operation_id, claim_token)`. No other index: the reads use the pr
 
 ## Risks
 
-- A process that lives but hangs in a step gives no counted expiry, because its heartbeat goes on. The number of attempts shows it.
+- An operation that never renews its claim, in a process that lives, has no limit: the heartbeat refutes each expiry. The number of attempts shows it. A cancel stops a job, and a restore before its swap. Other operations have no cancel.
+- In a gap in which the connections stop answering and do not close, all connections of a pool can be in use. A step that waits for the pool then counts a failure.
+- The end entry of a store check follows its commit. A lost answer loses the entry. The row keeps the result.
+- The swap counts its try before it swaps. A gap in the swap uses one of the 3 tries.
 - The clock of a new primary can be behind the clock of the old one. A heartbeat then looks older than it is, and the gap counts. This fails safe.
 - A sweep that loses its lock can finish the batch that it started. Each delete of a batch can run twice.
 

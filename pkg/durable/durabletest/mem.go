@@ -148,10 +148,15 @@ const (
 	breakGapCount = "gap-count"
 	// breakBeatBefore takes a beat from before the expiry as a sign of life.
 	breakBeatBefore = "beat-before"
+	// breakBeatEqual takes a beat at the expiry as a sign of life.
+	breakBeatEqual = "beat-equal"
 	// breakBeatOwner takes the beat of any owner as a sign of life.
 	breakBeatOwner = "beat-owner"
 	// breakRecheck changes no count at a second check.
 	breakRecheck = "recheck"
+	// breakRecheckBefore takes a beat from before the expiry as a sign of life
+	// at a second check only.
+	breakRecheckBefore = "recheck-before"
 	// breakMaxVersions ignores the version limits of a claim.
 	breakMaxVersions = "max-versions"
 	// breakTickBacklog moves the next run of a schedule by one interval
@@ -506,6 +511,8 @@ func (m *memDB) livedPast(c durable.Claim) bool {
 		return false
 	case breakBeatBefore:
 		return !m.beats[c.Owner].at.IsZero()
+	case breakBeatEqual:
+		return !m.beats[c.Owner].at.Before(c.ExpiresAt)
 	case breakBeatOwner:
 		for _, beat := range m.beats {
 			if beat.at.After(c.ExpiresAt) {
@@ -673,8 +680,13 @@ func (s memStore) RecheckExpiries(_ context.Context, c durable.Claim) (int, erro
 		return op.Expiries, nil
 	}
 
+	refuted := s.db.livedPast
+	if s.db.broken == breakRecheckBefore {
+		refuted = func(c durable.Claim) bool { return !s.db.beats[c.Owner].at.IsZero() }
+	}
+
 	counted := s.db.expired[op]
-	stay := slices.DeleteFunc(slices.Clone(counted), s.db.livedPast)
+	stay := slices.DeleteFunc(slices.Clone(counted), refuted)
 
 	op.Expiries -= len(counted) - len(stay)
 	s.db.expired[op] = stay

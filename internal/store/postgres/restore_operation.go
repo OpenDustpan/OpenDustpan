@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -324,7 +325,9 @@ func (s *Store) ConfirmRestoreMaintenance(
 
 		state, err := q.GetInstallationState(ctx)
 		if err != nil {
-			return fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
+			return fmt.Errorf(
+				"read installation state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+			)
 		}
 
 		if maintenance.State(state) != want {
@@ -749,36 +752,73 @@ func (s *Store) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreNotRunning
 	}
 
+	for i := range end.Audit {
+		if err := validServerEntry(end.Audit[i]); err != nil {
+			return backup.RestoreRecord{}, err
+		}
+	}
+
 	var out backup.RestoreRecord
 
-	err := s.inControlTx(ctx, func(q *db.Queries) error {
-		if err := recordedRestore(ctx, q, f, end.ID); err != nil {
-			return err
-		}
+	finish := func(q *db.Queries) error {
+		var err error
 
-		row, err := runningRestore(ctx, q, end.ID)
-		if err != nil {
-			return err
-		}
-
-		if endErr := closeRestore(ctx, q, end, row); endErr != nil {
-			return endErr
-		}
-
-		got, err := q.GetRestore(ctx, end.ID.String())
-		if err != nil {
-			return fmt.Errorf("select finished restore: %w", err)
-		}
-
-		out, err = restoreRecord(got)
+		out, err = finishRestore(ctx, q, f, end)
 
 		return err
-	})
+	}
+
+	// Only an end with entries takes the lock of the server audit log.
+	var err error
+	if len(end.Audit) == 0 {
+		err = s.inControlTx(ctx, finish)
+	} else {
+		err = runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+			if finishErr := finish(tx.q); finishErr != nil {
+				return finishErr
+			}
+
+			for i := range end.Audit {
+				if _, appendErr := appendServerEntry(ctx, tx, end.Audit[i]); appendErr != nil {
+					return appendErr
+				}
+			}
+
+			return nil
+		})
+	}
+
 	if err != nil {
 		return backup.RestoreRecord{}, err
 	}
 
 	return out, nil
+}
+
+// finishRestore ends the running restore of end under the fence f, records
+// the step of f and returns the finished row.
+func finishRestore(
+	ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd,
+) (backup.RestoreRecord, error) {
+	if err := recordedRestore(ctx, q, f, end.ID); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	row, err := runningRestore(ctx, q, end.ID)
+	if err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+		return backup.RestoreRecord{}, endErr
+	}
+
+	got, err := q.GetRestore(ctx, end.ID.String())
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("select finished restore: %w", err)
+	}
+
+	return restoreRecord(got)
 }
 
 // closeRestore ends the running restore end.ID in the transaction of q. With
@@ -802,7 +842,9 @@ func leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) 
 		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
 	}
 	if _, err := q.SetInstallationStateIf(ctx, params); err != nil {
-		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, maintenance.ErrUnavailable)
+		return fmt.Errorf(
+			"leave maintenance mode at the end of restore %s: %w", id, storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
 	}
 
 	return nil
@@ -898,6 +940,7 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
+			Audit: nil,
 		}
 
 		out, ended, failErr = failEndedRestoreIn(ctx, q, end)
@@ -1172,7 +1215,9 @@ func (s *Store) checkSwapStart(
 	// during it. The lock holds the state until the commit.
 	state, err := q.LockInstallationState(ctx)
 	if err != nil {
-		return fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
+		return fmt.Errorf(
+			"read installation state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
 	}
 
 	if maintenance.State(state) != maintenance.StateMaintenance {
