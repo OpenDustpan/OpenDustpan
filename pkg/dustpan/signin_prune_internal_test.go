@@ -124,3 +124,26 @@ func TestPruneUsedSignInResponses(t *testing.T) {
 		t.Fatalf("second use after the prune: err = %v, want ErrReplay", err)
 	}
 }
+
+// TestNewServerPrunesTheUsedSignInResponses proves that NewServer wires the
+// store of the used responses into the prune step.
+func TestNewServerPrunesTheUsedSignInResponses(t *testing.T) {
+	t.Parallel()
+
+	w := newWiredSignIn(t, nil)
+	past := w.clock.Now().Add(-time.Hour)
+
+	err := w.store.UseTicket(
+		t.Context(), signinchallenge.Records, session.TicketDigest{1}, past, past.Add(time.Minute),
+	)
+	if err != nil {
+		t.Fatalf("use of a response: %v", err)
+	}
+
+	w.srv.pruneSignInRequestsOnce(t.Context())
+
+	n, err := w.store.PruneTickets(t.Context(), w.clock.Now())
+	if err != nil || n != 0 {
+		t.Fatalf("records after the prune of the server = %d, %v, want 0", n, err)
+	}
+}
