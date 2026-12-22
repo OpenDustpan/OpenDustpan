@@ -202,7 +202,9 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		return fmt.Errorf("register: %w", err)
 	}
 
-	if _, _, err := svc.FinishRegistration(ctx, actor, person, "e2e-key", response); err != nil {
+	if _, _, err := svc.FinishRegistration(ctx, actor, person, mfasvc.NewPasskey{
+		Name: "e2e-key", EnrollmentCode: "", Response: response,
+	}); err != nil {
 		return fmt.Errorf("finish the registration: %w", err)
 	}
 

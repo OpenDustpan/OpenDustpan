@@ -121,6 +121,54 @@ func runFirstFactorOnStore(t *testing.T, env *e2e.Env) {
 
 	alice.csrf = addTOTPWithCode(t, admin, c, alice)
 	alice.csrf = removeTOTP(t, c, alice)
+
+	addPasskeyWithCode(t, env, admin, c, alice)
+}
+
+// addPasskeyWithCode adds the first passkey of a person who has no factor any
+// more. The session has no fresh step, so the finish needs an enrollment code.
+func addPasskeyWithCode(t *testing.T, env *e2e.Env, admin codeIssuer, c localClient, person signedInPerson) {
+	t.Helper()
+
+	const register = "/api/dustpan/v1/me/passkeys/register/"
+
+	auth := webauthntest.New("localhost", env.PasskeyOrigin(t))
+
+	cred, err := webauthntest.NewCredential([]byte(person.principal), false)
+	if err != nil {
+		t.Fatalf("make the credential: %v", err)
+	}
+
+	finish := func(code string) localAnswer {
+		begin := c.send(t, http.MethodPost, register+"begin", "", asBrowser(person.csrf))
+		begin.want(t, "begin with no fresh step", http.StatusOK, "")
+
+		challenge, err := webauthntest.ChallengeOf([]byte(begin.body))
+		if err != nil {
+			t.Fatalf("challenge: %v", err)
+		}
+
+		response, err := auth.Register(cred, webauthntest.For(challenge))
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+
+		body, err := json.Marshal(map[string]any{
+			"name": "first-key", "enrollmentCode": code, "response": json.RawMessage(response),
+		})
+		if err != nil {
+			t.Fatalf("encode the finish body: %v", err)
+		}
+
+		return c.send(t, http.MethodPost, register+"finish", string(body), asBrowser(person.csrf))
+	}
+
+	finish("").want(t, "finish with no code", http.StatusForbidden, "mfa.fresh-step-required")
+	finish(admin.issue(t).Code).want(t, "finish with a code", http.StatusCreated, "")
+
+	p := passkeySignInClient{localClient: c, auth: auth, cred: cred}
+	p.finish(t, p.finishBody(t, webauthntest.For(p.begin(t)), "")).
+		want(t, "sign in with the first passkey", http.StatusNoContent, "")
 }
 
 // removeTOTP lists the factors of the person and removes the TOTP factor. The
