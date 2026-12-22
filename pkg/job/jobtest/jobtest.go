@@ -144,6 +144,11 @@ type Domain interface {
 	// The SQL adapters run a direct update of the unit_id column; the suite
 	// uses it to put a job row of one namespace on a unit of another.
 	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
+	// SetJobStates replaces the state of each stored job of the namespace ns
+	// with state and checks nothing. The SQL adapters run a direct update of
+	// the state column; the suite uses it to put jobs in each state of
+	// job.States with no path of events to that state.
+	SetJobStates(ctx context.Context, ns namespace.Name, state job.State) error
 	// SetJobOperation replaces the current operation of the stored row of
 	// the job id with op and checks nothing, as a restore or another version
 	// of the server can leave a row. The SQL adapters run a direct update of
@@ -240,6 +245,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"create with a dispatch obeys a freeze", testCreateFrozen},
 		{"create with a dispatch obeys a manual lock, and the job waits locked", testCreateLocked},
 		{"create above the open jobs of a unit is ErrLimit", testCreateLimit},
+		{"a job in an end state does not count for the limit of a unit", testUnitLimitStates},
+		{"a job in an end state does not count for the limit of a namespace", testNamespaceLimitStates},
 		{"a write on an older version is ErrConflict", testApplyConflict},
 		{"an event that the state does not allow changes nothing", testApplyTransition},
 		{"a second change dispatch on one unit is ErrUnitBusy", testUnitBusy},
