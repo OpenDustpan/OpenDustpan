@@ -858,7 +858,8 @@ func (h *Handler) changeOwnPassword(w http.ResponseWriter, r *http.Request, p id
 // deadline, and the alert of a break-glass sign-in still names the session.
 // The store refuses a session that ended in the meantime, and a generation
 // that another change bumped after g. A failure leaves the browser signed out,
-// which is the safe direction: the credential changed.
+// which is the safe direction: the credential changed. It writes an audit entry
+// with the reason, because the answer to the change stays a success.
 func (h *Handler) renewSession(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, caller *sessionCaller, g uint64,
 ) {
@@ -873,6 +874,8 @@ func (h *Handler) renewSession(
 
 	sess, secret, err := h.signIn.sessions.Renew(ctx, e, caller.Match.Session, g)
 	if err != nil {
+		h.refuseRenewal(ctx, e, caller, err)
+
 		return
 	}
 
@@ -881,6 +884,32 @@ func (h *Handler) renewSession(
 	// A renewal is not a sign-in: its access cookie carries no fact, and the
 	// fact of the earlier cookie names the earlier generation, so it ends.
 	h.setAccessCookie(ctx, w, &sess, sessionauth.SignInNoStep)
+}
+
+// refuseRenewal writes the audit entry e of a session that got no new cookie
+// after a change of a credential. A refusal of the store is a denial with its
+// reason. Each other error is a failure, and its text goes to the log only.
+func (h *Handler) refuseRenewal(ctx context.Context, e audit.Entry, caller *sessionCaller, err error) {
+	e.At, e.Namespace, e.Kind = h.now(), audit.ServerScope, audit.KindChange
+	e.Object = session.FullRef(caller.Match.Owner.ID, caller.Match.Session.ID)
+	e.Outcome, e.Reason = audit.OutcomeFailure, "the store cannot renew the session"
+
+	for _, refusal := range []error{
+		session.ErrEnded, session.ErrNotFound, session.ErrGenerationChanged, session.ErrPrincipalDisabled,
+		session.ErrPrincipalNotFound,
+	} {
+		if errors.Is(err, refusal) {
+			e.Outcome, e.Reason = audit.OutcomeDenied, refusal.Error()
+		}
+	}
+
+	if e.Outcome == audit.OutcomeFailure {
+		h.logger.ErrorContext(ctx, "renew the session after a credential change", slog.String("error", err.Error()))
+	}
+
+	if _, appendErr := h.audit.AppendServer(ctx, e); appendErr != nil {
+		h.failAudit(ctx)
+	}
 }
 
 // localUserError returns the coded answer of an error of the local user
