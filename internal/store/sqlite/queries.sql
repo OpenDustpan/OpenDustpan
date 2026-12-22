@@ -7521,16 +7521,14 @@ UPDATE passkeys SET suspended_at_ms = sqlc.arg('at_ms') WHERE id = sqlc.arg('id'
 DELETE FROM passkey_challenges WHERE digest = ? RETURNING *;
 
 -- name: AcceptTOTPSignInStep :execrows
--- The sign-in accept of a time step on an active factor that is not disabled:
--- the step must be higher than the stored step, and no sign-in lock of another
--- attempt holds at the given time. A lock that ends at own_lock_ms is the lock
--- of the attempt itself. An accept ends the lock. It changes no step-up
--- counter. A row count of 0 is a step that is not higher, a disabled factor, a
--- factor that is not active or a held sign-in lock.
-UPDATE mfa_totp_factors SET last_step = sqlc.arg('step'), sign_in_failures = 0, sign_in_locked_until_ms = 0
+-- The sign-in accept of a time step on an active factor that is not disabled
+-- and whose sign-in lock does not hold at the given time: the step must be
+-- higher than the stored step. It changes no step-up counter. A row count of
+-- 0 is a step that is not higher, a disabled factor, a factor that is not
+-- active or a held sign-in lock.
+UPDATE mfa_totp_factors SET last_step = sqlc.arg('step'), sign_in_failures = 0
 WHERE id = sqlc.arg('id') AND pending = 0 AND disabled = 0
-  AND (sign_in_locked_until_ms <= sqlc.arg('at_ms') OR sign_in_locked_until_ms = sqlc.arg('own_lock_ms'))
-  AND last_step < sqlc.arg('step');
+  AND sign_in_locked_until_ms <= sqlc.arg('at_ms') AND last_step < sqlc.arg('step');
 
 -- name: AcceptTOTPStep :execrows
 -- The step-up accept of a time step on an active factor that the step-up

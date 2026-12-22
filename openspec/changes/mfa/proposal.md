@@ -37,7 +37,7 @@ Evidence for the claims above:
 
 - Require a TOTP, recovery code or passkey second factor for local and LDAP password sign-in when built-in MFA is on and the rule of ADR 285 decisions 20 and 21 says so: the person has a factor, require MFA is on, or an SSO provider exists next to the password sign-in.
 - Add one route for the second factor of a pending sign-in, `POST /api/dustpan/v1/sign-in/second-factor`, with a method field.
-- Use the stores of the change `mfa-store`: the SQLite and PostgreSQL adapters of `mfa.PendingStore`, `mfa.RecoveryCodeStore` and `stepup.TOTPStore`. This change adds no adapter and no table.
+- Use the stores of the change `mfa-store`: the adapters of `mfa.RecoveryCodeStore` and `stepup.TOTPStore`. The pending sign-in is a sealed cookie, so the gate does not use `mfa.PendingStore`. This change adds no adapter and no table.
 - Call the NEW port method `AcceptSignInStep` of the change `mfa-store` for the single-use rule of a TOTP code at sign-in.
 - Store the MFA policy as three installation settings: `mfa.enabled`, `mfa.requireForAll` and `mfa.enrollmentGraceDays`.
 - Keep SSO sign-in with no added built-in second factor.
@@ -73,7 +73,7 @@ Where the path still costs the person time or surprises them:
 Each fact names its file, line and function on main. The change specifies only the difference.
 
 - Main tests the freshness hook for access tokens (`pkg/accesstoken/accesstoken_test.go:779`)
-- Main has the pending sign-in: `mfa.Pending` (`pkg/mfa/mfa.go:275`), `mfa.PendingStore` (`pkg/mfa/mfa.go:289`) with `CreatePending`, `FailPending` and `CompletePending` (`pkg/mfa/mfa.go:315`). This change adds no second pending type.
+- Main has the sealed pending cookie: `session.PendingClaims` and `session.StateSealer`. Main also has `mfa.PendingStore` and its table, which ADR 297 removes. A later change removes them.
 - Main has the passkey sign-in ceremony: `FinishSignIn` (line 374) and the pending ID in `Binding` (line 128) in the file (read only) `internal/mfasvc/service.go`.
 - Main has no adapter of the pending sign-in, the recovery codes or the TOTP factor, and the change `mfa-store` adds them before this change starts.
 - Main fails a password sign-in closed with `ReasonSecondFactor` (`internal/localusersvc/signin.go:340`) and has no route that takes a second factor. The password route answers 204 with a session cookie (read only) `internal/api/server/localusers.go`.
@@ -110,7 +110,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Decisions that apply: the change of ADR 285 decisions 20 and 21.
 - Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4.
 - Quote: "Changes ADR 285 decisions 5, 17, 19, 20 and 21: "end every session" becomes a bump of the session generation. A good second factor issues cookies, not a stored session. An enroll-only session is a claim of the cookies."
-- Effect: a good second factor issues cookies through `CompletePending`, and the second-factor time of task 2.9 is kept in the sealed cookies.
+- Decision of the owner (option b): "No table holds the state of a sign-in." The factor lock of the person is the limit on guesses.
+- Effect: the pending sign-in is only a sealed cookie, and the count of wrong factors is on the person. The second-factor time of task 2.9 is kept in the sealed cookies.
 - Conflict: none.
 
 **ADR 56: MFA freshness for token creation and secret reveal** (not owner-tagged).

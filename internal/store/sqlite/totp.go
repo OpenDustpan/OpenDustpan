@@ -499,11 +499,6 @@ func (c signInCheck) locked(f db.MfaTotpFactor) bool {
 	return f.SignInLockedUntilMs > codec.Millis(c.at)
 }
 
-// ownLock returns the end of the sign-in lock that an attempt at c.at sets.
-func (c signInCheck) ownLock() int64 {
-	return codec.Millis(c.at.Add(stepup.TOTPLockDuration))
-}
-
 // factor returns the active factor of the check. A refusal tells why a
 // sign-in check cannot run on it.
 func (c signInCheck) factor(ctx context.Context, q *db.Queries) (db.MfaTotpFactor, error) {
@@ -550,14 +545,14 @@ func (s *Store) AcceptSignInStep(
 		}
 
 		// Defense in depth: AcceptTOTPSignInStep also refuses a step during
-		// the sign-in lock of another attempt. This check stays so that a new
-		// caller cannot bypass the lock.
-		if c.locked(f) && f.SignInLockedUntilMs != c.ownLock() {
+		// the sign-in lock. This check stays so that a new caller cannot
+		// bypass the lock.
+		if c.locked(f) {
 			return refusal{stepup.ErrLocked}
 		}
 
 		n, err := q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
-			Step: step, ID: f.ID, AtMs: codec.Millis(at), OwnLockMs: c.ownLock(),
+			Step: step, ID: f.ID, AtMs: codec.Millis(at),
 		})
 		if err != nil {
 			return fmt.Errorf("accept TOTP sign-in step: %w", err)
@@ -610,7 +605,7 @@ func (s *Store) FailSignInStep(
 			return nil
 		}
 
-		until := c.ownLock()
+		until := codec.Millis(at.Add(stepup.TOTPLockDuration))
 
 		if _, err := q.LockTOTPSignIn(ctx, db.LockTOTPSignInParams{UntilMs: until, ID: f.ID}); err != nil {
 			return fmt.Errorf("lock TOTP sign-in: %w", err)

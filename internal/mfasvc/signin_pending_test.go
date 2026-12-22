@@ -3,7 +3,6 @@ package mfasvc_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/stepup"
@@ -90,7 +90,7 @@ func newGateFixture(t *testing.T) *gateFixture {
 	counted := &countingCodes{codes: codes, n: atomic.Int64{}}
 	g := &gateFixture{fixture: f, gate: nil, codes: counted, secret: nil, cfg: mfasvc.GateConfig{
 		Policy: policyOn(false), Store: f.store, TOTP: f.store, Codes: counted, Assertions: f.svc, States: f.store,
-		Sessions: sessions, Sealer: ring.Ring.StateSealer(), Audit: f.store, Log: nil,
+		Sessions: sessions, Sealer: ring.Ring.StateSealer(), Audit: f.store, Locks: f.store, Log: nil,
 	}}
 	g.rebuild(t)
 	g.enroll(t)
@@ -164,7 +164,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 	}
 
 	return &mfasvc.FirstFactor{
-		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID, Method: mfa.FirstPassword,
+		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID,
 		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
 	}
 }
@@ -366,8 +366,12 @@ func TestSecondFactorGivesOneSession(t *testing.T) {
 			t.Errorf("%s: a good factor wrote %d denial entries", m, g.refusals(t))
 		}
 
-		// The pending sign-in works once, also with another good factor.
-		g.wantRefused(t, string(m)+" again", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-4")
+		if !sess.AuthTime.Equal(g.clock.now()) {
+			t.Errorf("%s: authentication time %s, want the time of the password", m, sess.AuthTime)
+		}
+
+		// A cookie can come back, but no factor works twice.
+		g.wantRefused(t, string(m)+" again", cookie, m, code(g))
 	}
 }
 
@@ -403,20 +407,6 @@ func TestSecondFactorRefusesHostileInput(t *testing.T) {
 	g.wantRefused(t, "changed cookie", good+"A", mfasvc.SecondFactorTOTP, g.code())
 	g.wantRefused(t, "unknown method", good, "email", "123456")
 	g.wantRefused(t, "malformed code", good, mfasvc.SecondFactorTOTP, "12 456")
-
-	// A sealed cookie that the store never saw proves the password of no one.
-	at := g.clock.now()
-
-	unseen, err := g.cfg.Sealer.SealPending(t.Context(), session.PendingClaims{
-		CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
-		Provider: session.LocalProviderID, Restriction: session.RestrictionNone, Generation: 1,
-		RefreshKey: session.Thumbprint{},
-	})
-	if err != nil {
-		t.Fatalf("seal: %v", err)
-	}
-
-	g.wantRefused(t, "a cookie with no pending sign-in", unseen, mfasvc.SecondFactorTOTP, g.code())
 
 	late := g.pending(t)
 	g.clock.add(mfa.PendingLifetime)
@@ -454,24 +444,321 @@ func TestResetEndsThePendingSignIn(t *testing.T) {
 	}
 }
 
-// TestLastAttemptSpendsNoRecoveryCode checks that the attempt that makes the
-// pending sign-in void refuses before it checks the factor: a good recovery
-// code gives no session there, and the person keeps it.
-func TestLastAttemptSpendsNoRecoveryCode(t *testing.T) {
+// lock sends wrong recovery codes up to the limit of the person, each with a
+// new pending sign-in.
+func (g *gateFixture) lock(t *testing.T) {
+	t.Helper()
+
+	for range authgate.DefaultFactorLimit {
+		g.wantRefused(t, "a wrong code", g.pending(t), mfasvc.SecondFactorRecoveryCode, "recovery-wrong")
+	}
+}
+
+// TestLockHoldsForEachFactor checks that wrong codes of one kind lock every
+// kind of factor, for an old and a new pending sign-in, that a locked attempt
+// spends no recovery code, and that the end of the lock lets the person in.
+func TestLockHoldsForEachFactor(t *testing.T) {
+	t.Parallel()
+
+	g := newGateFixture(t)
+	g.register(t, alice, "laptop")
+
+	old := g.pending(t)
+	g.lock(t)
+
+	for _, cookie := range []string{old, g.pending(t)} {
+		g.wantRefused(t, "TOTP", cookie, mfasvc.SecondFactorTOTP, g.code())
+		g.wantRefused(t, "recovery code", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-0")
+		g.wantRefused(t, "passkey", cookie, mfasvc.SecondFactorPasskey, "")
+
+		if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie); !errors.Is(
+			err, mfasvc.ErrSecondFactorFailed) {
+			t.Errorf("passkey options under the lock: err = %v, want ErrSecondFactorFailed", err)
+		}
+	}
+
+	if left, err := g.store.RecoveryCodesLeft(t.Context(), alice); err != nil || left != mfa.RecoveryCodeCount {
+		t.Errorf("recovery codes left = %d, %v; a locked attempt spent a code", left, err)
+	}
+
+	if n := len(g.entries(t, authgate.ActionNameLocked)); n != 1 {
+		t.Errorf("%d entries of the lock, want 1", n)
+	}
+
+	if err := g.store.ClearNameFailures(t.Context(), authgate.ScopeFactor, alice, ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+
+	if _, err := g.answer(t, old, mfasvc.SecondFactorTOTP, g.code()); err != nil {
+		t.Errorf("a valid code after the lock: %v, want a session", err)
+	}
+}
+
+// TestOnlyASessionClearsTheCount checks that a correct password does not reset
+// the count, and that a full sign-in does.
+func TestOnlyASessionClearsTheCount(t *testing.T) {
+	t.Parallel()
+
+	g := newGateFixture(t)
+
+	failures := func() int {
+		locks, err := g.store.NameLocks(t.Context(), authgate.ScopeFactor, alice)
+		if err != nil {
+			t.Fatalf("locks: %v", err)
+		}
+
+		if len(locks) == 0 {
+			return 0
+		}
+
+		return locks[0].Failures
+	}
+
+	for range 3 {
+		g.wantRefused(t, "a wrong code", g.pending(t), mfasvc.SecondFactorTOTP, g.wrongCode())
+	}
+
+	cookie := g.pending(t)
+	if got := failures(); got != 3 {
+		t.Fatalf("count after a new password = %d, want 3", got)
+	}
+
+	if _, err := g.answer(t, cookie, mfasvc.SecondFactorTOTP, g.code()); err != nil {
+		t.Fatalf("a valid code: %v", err)
+	}
+
+	if got := failures(); got != 0 {
+		t.Fatalf("count after a session = %d, want 0", got)
+	}
+}
+
+// TestSealedClaimsAloneGiveNoFullSession checks the claims of a cookie with a
+// good seal: a sign-in that can only enroll, and one with no generation.
+func TestSealedClaimsAloneGiveNoFullSession(t *testing.T) {
+	t.Parallel()
+
+	g := newGateFixture(t)
+	at := g.clock.now()
+
+	st, err := g.store.PrincipalState(t.Context(), alice)
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		restriction session.Restriction
+		generation  uint64
+	}{
+		"enroll only":   {session.RestrictionEnrollOnly, st.Generation},
+		"no generation": {session.RestrictionNone, 0},
+	} {
+		// The state equals the claim, so that only the check of the claims can
+		// refuse.
+		same := st
+		same.Generation = tc.generation
+
+		g.cfg.States = staleStates{state: same}
+		g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: session.PendingClaims{
+			CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
+			Provider: session.LocalProviderID, Restriction: tc.restriction, Generation: tc.generation,
+			RefreshKey: session.Thumbprint{},
+		}}
+		g.rebuild(t)
+		g.wantRefused(t, name, "any", mfasvc.SecondFactorTOTP, g.code())
+	}
+}
+
+// fixedClaims opens every cookie as claims.
+type fixedClaims struct {
+	session.StateSealer
+
+	claims session.PendingClaims
+}
+
+func (f fixedClaims) OpenPending(context.Context, string, time.Time) (session.PendingClaims, error) {
+	return f.claims, nil
+}
+
+// brokenLocks fails the calls that broken names.
+type brokenLocks struct {
+	mfasvc.FactorLocks
+
+	add, list bool
+}
+
+func (b brokenLocks) AddNameFailure(ctx context.Context, f authgate.NameFailure) (authgate.NameLock, error) {
+	if b.add {
+		return authgate.NameLock{}, errFactorRead
+	}
+
+	return b.FactorLocks.AddNameFailure(ctx, f) //nolint:wrapcheck // the fake returns the error of the store
+}
+
+func (b brokenLocks) NameLocks(ctx context.Context, scope, name string) ([]authgate.NameLock, error) {
+	if b.list {
+		return nil, errFactorRead
+	}
+
+	return b.FactorLocks.NameLocks(ctx, scope, name) //nolint:wrapcheck // the fake returns the error of the store
+}
+
+func (b brokenLocks) ClearNameFailures(context.Context, string, string, string) error {
+	return errFactorRead
+}
+
+// brokenRecovery cannot use a recovery code.
+type brokenRecovery struct{ mfasvc.GateStore }
+
+func (brokenRecovery) UseRecoveryCode(
+	context.Context, string, mfa.Digest, audit.Entry, audit.Entry,
+) (int, error) {
+	return 0, errFactorRead
+}
+
+// brokenAccept cannot accept a time step.
+type brokenAccept struct{ stepup.TOTPStore }
+
+func (brokenAccept) AcceptSignInStep(context.Context, stepup.TOTPRef, int64, time.Time, audit.Entry) error {
+	return errFactorRead
+}
+
+type brokenStates struct{}
+
+func (brokenStates) PrincipalState(context.Context, string) (session.PrincipalState, error) {
+	return session.PrincipalState{}, errFactorRead
+}
+
+type brokenCodes struct{}
+
+func (brokenCodes) Match(context.Context, *stepup.TOTP, string, time.Time) (int64, bool, error) {
+	return 0, true, errFactorRead
+}
+
+type brokenStart struct{ mfasvc.SessionStarter }
+
+func (brokenStart) Start(context.Context, audit.Entry, session.Start) (session.Session, session.Secret, error) {
+	return session.Session{}, session.Secret{}, errFactorRead
+}
+
+// TestFinishFailsClosed checks each dependency that cannot answer: the factor
+// is good, and the person gets no session and one entry of the failure.
+func TestFinishFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		broken func(*mfasvc.GateConfig)
+		method mfasvc.SecondFactor
+	}{
+		"count": {func(c *mfasvc.GateConfig) {
+			c.Locks = brokenLocks{FactorLocks: c.Locks, add: true, list: false}
+		}, mfasvc.SecondFactorTOTP},
+		"state":  {func(c *mfasvc.GateConfig) { c.States = brokenStates{} }, mfasvc.SecondFactorTOTP},
+		"factor": {func(c *mfasvc.GateConfig) { c.TOTP = noTOTPRead{TOTPStore: c.TOTP} }, mfasvc.SecondFactorTOTP},
+		"compare": {
+			func(c *mfasvc.GateConfig) { c.Codes = brokenCodes{} }, mfasvc.SecondFactorTOTP,
+		},
+		"accept": {func(c *mfasvc.GateConfig) { c.TOTP = brokenAccept{TOTPStore: c.TOTP} }, mfasvc.SecondFactorTOTP},
+		"recovery code": {
+			func(c *mfasvc.GateConfig) { c.Store = brokenRecovery{GateStore: c.Store} }, mfasvc.SecondFactorRecoveryCode,
+		},
+		"session": {
+			func(c *mfasvc.GateConfig) { c.Sessions = brokenStart{SessionStarter: c.Sessions} }, mfasvc.SecondFactorTOTP,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newGateFixture(t)
+			cookie := g.pending(t)
+
+			tc.broken(&g.cfg)
+			g.rebuild(t)
+
+			code := g.code()
+			if tc.method == mfasvc.SecondFactorRecoveryCode {
+				code = "recovery-0"
+			}
+
+			sess, err := g.answer(t, cookie, tc.method, code)
+			if !errors.Is(err, mfa.ErrUnavailable) || sess.ID != "" || g.refusals(t) != 1 {
+				t.Errorf("session %q, err = %v, %d entries; want ErrUnavailable, no session and 1 entry",
+					sess.ID, err, g.refusals(t))
+			}
+		})
+	}
+}
+
+// TestPasskeyOptionsFailClosed checks the state of the person and the lock
+// before the server gives the credential IDs.
+func TestPasskeyOptionsFailClosed(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		broken func(*mfasvc.GateConfig)
+		want   error
+	}{
+		"lock not readable": {func(c *mfasvc.GateConfig) {
+			c.Locks = brokenLocks{FactorLocks: c.Locks, add: false, list: true}
+		}, mfa.ErrUnavailable},
+		"state not readable": {func(c *mfasvc.GateConfig) { c.States = brokenStates{} }, mfa.ErrUnavailable},
+		"no passkeys":        {func(c *mfasvc.GateConfig) { c.Assertions = nil }, mfasvc.ErrSecondFactorFailed},
+	} {
+		g := newGateFixture(t)
+		g.register(t, alice, "laptop")
+
+		cookie := g.pending(t)
+
+		tc.broken(&g.cfg)
+		g.rebuild(t)
+
+		options, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie)
+		if !errors.Is(err, tc.want) || options != nil || g.refusals(t) != 1 {
+			t.Errorf("%s: options %s, err = %v, %d entries; want %v and 1 entry",
+				name, options, err, g.refusals(t), tc.want)
+		}
+	}
+}
+
+// TestFailedClearKeepsTheSession checks the safe direction of the clear.
+func TestFailedClearKeepsTheSession(t *testing.T) {
+	t.Parallel()
+
+	g := newGateFixture(t)
+	g.cfg.Locks = brokenLocks{FactorLocks: g.cfg.Locks, add: false, list: false}
+	g.rebuild(t)
+
+	if _, err := g.answer(t, g.pending(t), mfasvc.SecondFactorTOTP, g.code()); err != nil {
+		t.Fatalf("a valid code: %v, want a session", err)
+	}
+}
+
+// TestClosedConnectionKeepsTheRefusal checks that a client that goes away
+// during the compare cannot stop the entry of the refusal.
+func TestClosedConnectionKeepsTheRefusal(t *testing.T) {
 	t.Parallel()
 
 	g := newGateFixture(t)
 	cookie := g.pending(t)
 
-	for range mfa.PendingMaxFailures - 1 {
-		g.wantRefused(t, "a wrong code", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-wrong")
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	g.cfg.Codes = cancelingCodes{cancel: cancel}
+	g.rebuild(t)
 
-	g.wantRefused(t, "the last attempt", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-0")
-
-	if left, err := g.store.RecoveryCodesLeft(t.Context(), alice); err != nil || left != mfa.RecoveryCodeCount {
-		t.Errorf("recovery codes left = %d, %v; the last attempt spent a code", left, err)
+	_, err := g.gate.Finish(ctx, g.entryBase(), cookie, &mfasvc.FactorAnswer{
+		Method: mfasvc.SecondFactorTOTP, Code: "123456", Response: nil,
+	})
+	if !errors.Is(err, mfasvc.ErrSecondFactorFailed) || g.refusals(t) != 1 {
+		t.Fatalf("err = %v with %d entries; want ErrSecondFactorFailed and 1 entry", err, g.refusals(t))
 	}
+}
+
+// cancelingCodes cancels the request and refuses the code.
+type cancelingCodes struct{ cancel context.CancelFunc }
+
+func (c cancelingCodes) Match(context.Context, *stepup.TOTP, string, time.Time) (int64, bool, error) {
+	c.cancel()
+
+	return 0, false, nil
 }
 
 // staleStates answers the state of a person as it was before a change, as if
@@ -522,48 +809,6 @@ func TestWrongCodeIsRefusedByTheGateAlone(t *testing.T) {
 	g.rebuild(t)
 
 	g.wantRefused(t, "a wrong code with a good step", g.pending(t), mfasvc.SecondFactorTOTP, g.code())
-}
-
-// changedRow is a store whose row of the pending sign-in was changed.
-type changedRow struct {
-	mfasvc.GateStore
-
-	change func(*mfa.Pending)
-}
-
-func (c changedRow) PendingByDigest(ctx context.Context, d mfa.Digest, at time.Time) (mfa.Pending, error) {
-	p, err := c.GateStore.PendingByDigest(ctx, d, at)
-	if err != nil {
-		return p, fmt.Errorf("read the row: %w", err)
-	}
-
-	c.change(&p)
-
-	return p, nil
-}
-
-// TestChangedRowGetsNoSession checks the match of the row and the sealed
-// cookie alone: the factor is good, and the check refuses before the attempt
-// counts.
-func TestChangedRowGetsNoSession(t *testing.T) {
-	t.Parallel()
-
-	g := newGateFixture(t)
-	stored := g.cfg.Store
-
-	for name, change := range map[string]func(*mfa.Pending){
-		"another person": func(p *mfa.Pending) { p.PersonID = bob },
-		"no person":      func(p *mfa.Pending) { p.PersonID = "" },
-		"enrolls only":   func(p *mfa.Pending) { p.EnrollsOnly = true },
-	} {
-		g.cfg.Store = changedRow{GateStore: stored, change: change}
-		g.rebuild(t)
-		g.wantRefused(t, name, g.pending(t), mfasvc.SecondFactorTOTP, g.code())
-
-		if n := len(g.entries(t, mfasvc.ActionSecondFactorCounted)); n != 0 {
-			t.Errorf("%s: %d counted attempts, want a refusal before the count", name, n)
-		}
-	}
 }
 
 func TestDisabledPersonGetsNoSession(t *testing.T) {
@@ -630,47 +875,31 @@ func (g *gateFixture) parallelWrong(t *testing.T, n int, cookies []string) {
 	wg.Wait()
 }
 
+// TestSecondFactorCountsBeforeCompare checks that parallel guesses, over one
+// copied cookie or over many, get no more compares than the limit.
 func TestSecondFactorCountsBeforeCompare(t *testing.T) {
 	t.Parallel()
 
-	t.Run("one pending sign-in", func(t *testing.T) {
-		t.Parallel()
+	for name, n := range map[string]int{"one cookie": 1, "many cookies": 10} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		g := newGateFixture(t)
-		cookie := g.pending(t)
-		g.parallelWrong(t, 20, []string{cookie})
+			g := newGateFixture(t)
 
-		if n := g.codes.n.Load(); n > mfa.PendingMaxFailures {
-			t.Errorf("%d compares, want at most %d", n, mfa.PendingMaxFailures)
-		}
+			cookies := make([]string, n)
+			for i := range cookies {
+				cookies[i] = g.pending(t)
+			}
 
-		g.wantRefused(t, "void", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-0")
-	})
+			g.parallelWrong(t, 3*authgate.DefaultFactorLimit, cookies)
 
-	t.Run("many pending sign-ins", func(t *testing.T) {
-		t.Parallel()
+			if got := g.codes.n.Load(); got != authgate.DefaultFactorLimit {
+				t.Errorf("%d compares, want %d", got, authgate.DefaultFactorLimit)
+			}
 
-		g := newGateFixture(t)
-
-		cookies := make([]string, 10)
-		for i := range cookies {
-			cookies[i] = g.pending(t)
-		}
-
-		g.parallelWrong(t, 20, cookies)
-
-		if n := g.codes.n.Load(); n > stepup.TOTPSignInMaxFailures {
-			t.Errorf("%d compares, want at most %d", n, stepup.TOTPSignInMaxFailures)
-		}
-
-		g.wantRefused(t, "locked", g.pending(t), mfasvc.SecondFactorTOTP, g.code())
-
-		g.clock.add(stepup.TOTPLockDuration + time.Second)
-
-		if _, err := g.answer(t, g.pending(t), mfasvc.SecondFactorTOTP, g.code()); err != nil {
-			t.Errorf("a valid code after the lock: %v, want a session", err)
-		}
-	})
+			g.wantRefused(t, "locked", g.pending(t), mfasvc.SecondFactorTOTP, g.code())
+		})
+	}
 }
 
 func TestStepUpLockoutNeverBlocksSignIn(t *testing.T) {

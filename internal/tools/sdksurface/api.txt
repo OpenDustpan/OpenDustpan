@@ -1502,9 +1502,6 @@ const pkg/mfa.PendingLifetime time.Duration = 300000000000
 const pkg/mfa.PendingMaxFailures untyped int = 5
 const pkg/mfa.RecoveryCodeCount untyped int = 10
 const pkg/mfa.RecoveryCodeLength untyped int = 16
-const pkg/mfa.SettingEnabled untyped string = "mfa.enabled"
-const pkg/mfa.SettingEnrollmentGraceDays untyped string = "mfa.enrollmentGraceDays"
-const pkg/mfa.SettingRequireForAll untyped string = "mfa.requireForAll"
 const pkg/mfa.TransportBLE untyped string = "ble"
 const pkg/mfa.TransportHybrid untyped string = "hybrid"
 const pkg/mfa.TransportInternal untyped string = "internal"
@@ -3259,7 +3256,6 @@ func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry,
 func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret) (pkg/session.Match, error)
 func (*pkg/session.Sessions).BeginRequest(ctx context.Context, in pkg/session.Begin) error
 func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Duration, error)
-func (*pkg/session.Sessions).Draft(e *pkg/audit.Entry, in *pkg/session.Start) (pkg/session.Session, pkg/session.Secret, error)
 func (*pkg/session.Sessions).Now() time.Time
 func (*pkg/session.Sessions).PruneRequests(ctx context.Context) (int64, error)
 func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error
@@ -5012,9 +5008,6 @@ func pkg/mfa.ChallengeExpiry(at time.Time) time.Time
 func pkg/mfa.DefaultPolicy() pkg/mfa.Policy
 func pkg/mfa.DigestOf(b []byte) pkg/mfa.Digest
 func pkg/mfa.NewCompletion(s pkg/session.Session, sd pkg/session.Digest, e pkg/audit.Entry) (pkg/mfa.Completion, error)
-func pkg/mfa.ParsePolicy(enabled string, requireForAll string, graceDays string) (pkg/mfa.Policy, error)
-func pkg/mfa.SettingDeclarations() []pkg/setting.Declaration
-func pkg/mfa.StrictPolicy() pkg/mfa.Policy
 func pkg/mfa.ValidCeremony(c pkg/mfa.Ceremony) bool
 func pkg/mfa.ValidSource(source string) bool
 func pkg/mfa.ValidTransport(t string) bool
@@ -6923,7 +6916,6 @@ type pkg/mfa.Pending struct{CreatedAt time.Time; ExpiresAt time.Time; FirstAt ti
 type pkg/mfa.PendingStore interface{CompletePending(ctx context.Context, d pkg/mfa.Digest, at time.Time, c *pkg/mfa.Completion, denial pkg/audit.Entry) (pkg/mfa.Pending, error); CreatePending(ctx context.Context, p pkg/mfa.Pending, d pkg/mfa.Digest, denial pkg/audit.Entry) error; FailPending(ctx context.Context, d pkg/mfa.Digest, at time.Time, denial pkg/audit.Entry) (int, error); PendingByDigest(ctx context.Context, d pkg/mfa.Digest, at time.Time) (pkg/mfa.Pending, error); PrunePending(ctx context.Context, at time.Time) (int64, error)}
 type pkg/mfa.Person struct{ID string; Name string; DisplayName string}
 type pkg/mfa.Policy struct{Enabled bool; RequireForAll bool; RequireForSecretReveal bool; EnrollmentGraceDays int; AllowedAAGUIDs [][16]byte; AllowedAAGUIDsScope pkg/mfa.AAGUIDScope}
-type pkg/mfa.PolicySource interface{Policy(ctx context.Context) (pkg/mfa.Policy, error)}
 type pkg/mfa.RecoveryCodeStore interface{RecoveryCodesLeft(ctx context.Context, personID string) (int, error); ReplaceRecoveryCodes(ctx context.Context, personID string, ds []pkg/mfa.Digest, e pkg/audit.Entry, denial pkg/audit.Entry) error; UseRecoveryCode(ctx context.Context, personID string, d pkg/mfa.Digest, e pkg/audit.Entry, denial pkg/audit.Entry) (int, error)}
 type pkg/mfa.Registration struct{CredentialID []byte; PublicKey []byte; Transports []string; AAGUID [16]byte; SignCount uint32; BackupEligible bool; UserVerified bool}
 type pkg/mfa.RelyingParty interface{CreationOptions(p pkg/mfa.Person, c []byte, exclude []pkg/mfa.Passkey) ([]byte, error); Head(response []byte) (pkg/mfa.ResponseHead, error); RequestOptions(k pkg/mfa.Ceremony, c []byte, allow []pkg/mfa.Passkey) ([]byte, error); VerifyAssertion(k pkg/mfa.Ceremony, owner pkg/mfa.Person, key pkg/mfa.Passkey, c []byte, response []byte) (pkg/mfa.Assertion, error); VerifyCreation(p pkg/mfa.Person, c []byte, response []byte) (pkg/mfa.Registration, error)}

@@ -7,16 +7,16 @@ Built-in MFA for local and LDAP sign-in, no step for SSO, fresh-step checks for 
 1. **Service-owned MFA gate.** The sign-in service issues a session only after a valid second factor.
 2. **Cookie-bound freshness.** The fresh step lives in the sealed access cookie of the sign-in that did it.
 3. **One route for each factor.** The second factor goes to POST /api/dustpan/v1/sign-in/second-factor with a `method` field (`totp`, `recovery-code`, `passkey-options`, `passkey`), next to the password route (POST /api/dustpan/v1/sign-in/password). The password route answers 202 with the pending cookie when require MFA is on, and 204 with the session cookie as before when it is off. A passkey needs two calls on the same route: `passkey-options` returns the options, `passkey` takes the response.
-4. **The sign-in counts apart from the step-up.** The sign-in counts wrong factors with `PendingStore.FailPending` and, for a TOTP code, with `stepup.TOTPStore.FailSignInStep` of the change `mfa-store`, and on no step-up counter. It counts each TOTP attempt before the code compare, and compares only when both counts pass, so that parallel guesses never get more than `mfa.PendingMaxFailures` compares on one pending sign-in or `stepup.TOTPSignInMaxFailures` compares on the factor. A count after the compare lets each request in flight compare before any count lands. A valid code resets the factor count through `AcceptSignInStep`. It uses the step-up TOTP port only for the single-use rule of the time step, through the NEW method `AcceptSignInStep` of the change `mfa-store`, which touches no step-up counter, so a step-up lockout never blocks a sign-in.
-5. **The stores come from the change `mfa-store`.** The SQLite and PostgreSQL adapters of `mfa.PendingStore`, `mfa.RecoveryCodeStore` and `stepup.TOTPStore`, their conformance suites and the backup rules land there first. This change starts when they are on main. The routes that enroll a TOTP factor and issue recovery codes belong to app-level-second-factor-totp, which depends on this change. The e2e step uses a registered passkey as the second factor, because the passkey routes exist on main.
+4. **One count for each person, for every factor.** Each attempt adds 1 to the count of the person in the scope `authgate.ScopeFactor` before the gate checks the factor. Ten attempts with no session lock every factor of the person for 30 minutes (`authgate.FactorRule`, ADR 285 decision 14). Of attempts at the same time, no more than 10 reach a compare. A new pending sign-in or a copy of the cookie does not reset the count: only a session clears it, after its commit. The gate uses the step-up TOTP port only for the single-use rule of the time step (`AcceptSignInStep`), which touches no step-up counter, so a step-up lockout never blocks a sign-in. The gate does not call `FailSignInStep`: a second lock with other numbers would lock a person out earlier than the decision says.
+5. **The stores come from the change `mfa-store`.** The adapters of `mfa.RecoveryCodeStore` and `stepup.TOTPStore`, their conformance suites and the backup rules are on main. The routes that enroll a TOTP factor and issue recovery codes belong to app-level-second-factor-totp, which depends on this change. The e2e step uses a registered passkey as the second factor, because the passkey routes exist on main.
 6. **SSO is not changed.** The refusal for a password next to an identity provider stays as on main. Built-in MFA adds no step for SSO.
-7. **The policy is three installation settings.** `mfa.Policy` (`pkg/mfa/mfa.go:343`) has no store on main, and no code reads it. This change stores the field Enabled as `mfa.enabled`, the field RequireForAll as `mfa.requireForAll` and the field EnrollmentGraceDays as `mfa.enrollmentGraceDays` (whole days, default 0, at most 14), with the settings resource of `pkg/setting`. All are off or 0 by default. The sign-in and the freshness checks read them through the port `mfa.PolicySource`. A weaker change needs a fresh step, as for `freshAuthEnabled`. The other fields of `mfa.Policy` stay at their defaults and are not stored here.
+7. **The policy is three installation settings.** `mfa.Policy` (`pkg/mfa/mfa.go:343`) has no store on main, and no code reads it. This change stores the field Enabled as `mfa.enabled`, the field RequireForAll as `mfa.requireForAll` and the field EnrollmentGraceDays as `mfa.enrollmentGraceDays` (whole days, default 0, at most 14), with the settings resource of `pkg/setting`. All are off or 0 by default. The sign-in and the freshness checks read them through the port `mfa.PolicySource`. A weaker change needs a fresh step where the installation asks for one (`freshAuthEnabled` on). The other fields of `mfa.Policy` stay at their defaults and are not stored here.
 8. **The gate rule follows ADR 285 decisions 20 and 21.** With `mfa.enabled` on, a correct password makes a pending sign-in and no session when the person has a factor, when `mfa.requireForAll` is on, or when an SSO provider exists and `signIn.localPassword.enabled` is on. The value of `mfa.requireForAll` does not decide the first and the third case. With `mfa.enabled` off, a password sign-in needs no second factor. A person with no factor and a required factor gets no session from this change; the enroll-only session belongs to app-level-second-factor-totp.
 9. **The second-factor time is the fresh fact of the access cookie.** Main seals the kind and the time of the last fresh authentication in the access cookie (`session.FreshMFA`, `sessionauth.SignInPasswordMFA`). The second-factor route issues that cookie. This change adds no time field to the session.
-10. **The pending cookie carries the binding, and the store row carries the single use.** The cookie `__Host-dustpan_pending` is sealed (`session.StateSealer`) and names the person, the provider and the session generation that the password check read. The row of `mfa.PendingStore` has the digest of the sealed value as its key. A reset, a password change or a disable after the password changes the generation, so the second factor then gives no session. The gate compares the generation before it spends a recovery code, and the store compares it again in the transaction of the session.
+10. **The pending sign-in is only a sealed cookie.** The owner decided this in ADR 297 ("No table holds the state of a sign-in"), and it replaces the stored row of ADR 285 decision 20. The cookie `__Host-dustpan_pending` is sealed (`session.StateSealer`) and names the person, the provider, the time of the password and the session generation that the password check read. A reset, a password change or a disable after the password changes the generation, so the second factor then gives no session. The gate compares the generation before it spends a recovery code, and the store compares it again in the transaction of the session. The cost that the owner accepted: a copy of the cookie works until its end after 5 minutes, but each use needs another good factor. ADR 297 decision 6 also binds the cookie to the refresh key of the browser. No sign-in on main has that key yet, so the change that adds the refresh key adds the binding here too.
 11. **A factor that stopped working still counts as a factor.** A suspended passkey and a disabled TOTP factor make the sign-in ask for a second factor. If they did not, a person who can suspend a factor could turn the sign-in into a password only.
-12. **The attempt that sets the sign-in lock can pass.** The gate counts each TOTP attempt before the compare, and the count stays at the limit after a lock ends. So the first attempt after a lock sets the lock again. `AcceptSignInStep` accepts the step of that attempt, which has the same time as its count, and ends the lock. The lock holds for each other attempt. Without this rule, no valid code passes after the first lock, and a person who knows the password could keep the owner out.
-13. **The fifth attempt on a pending sign-in never passes.** The count that reaches `mfa.PendingMaxFailures` makes the pending sign-in void, so the gate refuses that attempt before it checks the factor. A good recovery code is not spent.
+12. **A person who knows the password can lock the factors.** Ten wrong attempts lock them for 30 minutes, and the person can do it again. ADR 285 decision 14 accepts this. The ways out are a passkey sign-in, which reads no lock, and an unlock by an administrator. The lock writes an audit entry and an alert to the person and to the administrators, and the alert says to change the password.
+13. **A locked attempt spends nothing.** The gate counts and reads the lock before it checks the factor, so a good recovery code is not spent under a lock.
 
 ## Interaction with the fresh step
 
@@ -24,13 +24,13 @@ The change fresh-auth-enabled-setting makes the fresh step opt-in with the insta
 
 - `freshAuthEnabled` decides whether the server asks for a fresh step at all. With it off, token creation and secret reveal ask for no step, and `mfa.enabled` does not change that.
 - `mfa.enabled` decides which factor satisfies a step that the server asks for. With `freshAuthEnabled` on and `mfa.enabled` on, only a step from POST /api/dustpan/v1/sign-in/second-factor inside the window satisfies the step for local and LDAP sign-in. A sign-in with a password only does not when the person has a factor, when `mfa.requireForAll` is on, or when an SSO provider exists (`sessionauth.CheckStep`).
-- The turn of either setting from on to off needs a fresh step.
+- The turn of `freshAuthEnabled` from on to off always needs a fresh step. The turn of `mfa.enabled` from on to off needs one while `freshAuthEnabled` is on (ADR 385 decision 2).
 
 The requirement `fresh-step` of this change applies when `mfa.enabled` and `freshAuthEnabled` are on.
 
 ## Structure
 
-The pending sign-in is `mfa.Pending` (`pkg/mfa/mfa.go:275`), kept in `mfa.PendingStore`. A session issues only through `PendingStore.CompletePending` (`pkg/mfa/mfa.go:315`). This change adds no second pending type.
+The pending sign-in is `session.PendingClaims`, sealed in a cookie. A session issues only through `session.Sessions.Start` after a valid second factor. The gate does not use `mfa.PendingStore`, and a later change removes the port and its table (ADR 297, consequences).
 
 ## Risks
 
@@ -42,8 +42,8 @@ The pending sign-in is `mfa.Pending` (`pkg/mfa/mfa.go:275`), kept in `mfa.Pendin
 | --- | --- | --- |
 | HTTP handler | Reject malformed factor input. | Send a malformed code; it is refused. |
 | Service | Accept a TOTP code once. | Reuse a code; no session. |
-| Service | Count a wrong factor on the pending sign-in only. | Lock the step-up, then sign in with a valid code; a session issues. |
-| Service | Count each TOTP attempt before the code compare. | Send 20 wrong codes at the same time; no more than 5 compares and no session. |
+| Service | Count a wrong factor on the person, apart from the step-up. | Lock the step-up, then sign in with a valid code; a session issues. |
+| Service | Count each TOTP attempt before the code compare. | Send 20 wrong codes at the same time; no more than 10 compares and no session. |
 | Store adapter | Keep digests and the sealed secret, never a plain code. | Read each row; no plain code. |
 
 ## Diagrams
@@ -107,21 +107,21 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | console to sign-in service | S | An attacker replays a TOTP code. | boundary check | Reject a code that is not 6 digits. | Send a malformed code; refused. |
 | console to sign-in service | S | An attacker replays a TOTP code. | encode or contain | Compare the code in constant time. The store keeps the accepted time step (`TOTP.LastStep`) and no code. | Read the factor record; it holds no plain code. |
-| console to sign-in service | S | An attacker replays a TOTP code. | limit | Count wrong factors on the pending sign-in with `PendingStore.FailPending`. | Send wrong codes past the count; the pending sign-in is void. |
+| console to sign-in service | S | An attacker replays a TOTP code. | limit | Count wrong factors on the person with `AddNameFailure` in the scope `factor`. | Send wrong codes past the limit; a valid code is refused under the lock. |
 | console to sign-in service | S | An attacker replays a TOTP code. | authorize at point of use | Single-use check of the time step, with the rule of the `stepup` package (`AcceptStep`). | Reuse a code; no session. |
 | console to sign-in service | S | An attacker replays a TOTP code. | fail closed | Deny on a store error and write an audit entry. | Fail the store during verify; no session and an audit entry. |
 
 ## Contracts
 
-**mfa.Pending**
+**session.PendingClaims**
 
 - Invariant: A pending sign-in never authenticates a request.
-- `CompletePending`: pre: The pending sign-in exists, is not void and did not expire. Post: A valid factor issues one session and deletes the pending sign-in.; A used code issues no session.
+- `Finish`: pre: The cookie opens, did not expire and has the stored generation. Post: A valid factor issues one session and clears the count of the person; a used code issues no session.
 
 ## Failure modes
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Second-factor check | TOTP code replayed | Use a new code. | No session issued. |
-| Second-factor check | Pending sign-in void after 5 wrong factors | Sign in again with the password. | No session issued. |
+| Second-factor check | Factors locked after 10 wrong attempts | Use a passkey sign-in, wait 30 minutes, or ask an administrator for an unlock. | No session issued. |
 | Second-factor check | Store error | Try again. | No session issued and an audit entry. |
