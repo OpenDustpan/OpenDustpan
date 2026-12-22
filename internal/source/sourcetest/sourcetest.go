@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/source"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	portsource "opendustpan.org/opendustpan/pkg/source"
@@ -29,6 +30,9 @@ type Harness struct {
 	// SetJob writes a job with the ID and the state in the namespace. The job
 	// got the state at the time at. A second call replaces the state.
 	SetJob func(t *testing.T, ns namespace.Name, id, state string, at time.Time)
+	// SetFetch writes the durable operation of the fetch of the snapshot id, with
+	// the start key source.FetchKey, in one of the states of a durable operation.
+	SetFetch func(t *testing.T, id, state string)
 }
 
 // Factory returns a new harness for one case.
@@ -70,7 +74,9 @@ func allCases() []suiteCase {
 		{testExpired, "expired lists a snapshot after the end of its last job"},
 		{testExpiredLink, "expired and delete keep a snapshot of a job that starts"},
 		{testExpiredPage, "expired lists the oldest IDs of every namespace up to the limit"},
-		{testDelete, "delete removes a snapshot and its links"},
+		{testDelete, "retire ends a snapshot and delete removes it"},
+		{testLostFetch, "a fetch with no result does not block its commit"},
+		{testOfJob, "a job has the snapshot that it linked to last"},
 	}
 }
 
@@ -322,7 +328,8 @@ func testFence(t *testing.T, h Harness) {
 
 	wantErr(t, "Complete", h.Store.Complete(t.Context(), s.ID, Pack(), stale), namespace.ErrFenced)
 	wantErr(t, "Fail", h.Store.Fail(t.Context(), s.ID, "no access", stale), namespace.ErrFenced)
-	wantErr(t, "Delete", h.Store.Delete(t.Context(), s.ID, never, stale), namespace.ErrFenced)
+	wantErr(t, "Delete", h.Store.Delete(t.Context(), s.ID, stale), namespace.ErrFenced)
+	wantErr(t, "Retire", h.Store.Retire(t.Context(), s.ID, never, stale), namespace.ErrFenced)
 
 	if got := getAcme(t, h, s.ID); got.Ready || got.Failed != "" {
 		t.Errorf("a refused write changed the snapshot: %+v", got)
@@ -342,7 +349,8 @@ func testForeignNamespace(t *testing.T, h Harness) {
 		wantErr(t, "Get", err, source.ErrNotFound)
 		wantErr(t, "Complete", h.Store.Complete(t.Context(), each, Pack(), globex), source.ErrNotFound)
 		wantErr(t, "Fail", h.Store.Fail(t.Context(), each, "no access", globex), source.ErrNotFound)
-		wantErr(t, "Delete", h.Store.Delete(t.Context(), each, never, globex), source.ErrNotFound)
+		wantErr(t, "Delete", h.Store.Delete(t.Context(), each, globex), source.ErrNotFound)
+		wantErr(t, "Retire", h.Store.Retire(t.Context(), each, never, globex), source.ErrNotFound)
 	}
 
 	if got := getAcme(t, h, id); got.Ready || got.Failed != "" {
@@ -470,13 +478,17 @@ func testStates(t *testing.T, h Harness) {
 			t.Errorf("Expired = %v for a job in the state %s, want the snapshot: %v", ids, state, state.Terminal())
 		}
 
-		err := h.Store.Delete(t.Context(), s.ID, later, fence)
+		err := h.Store.Retire(t.Context(), s.ID, later, fence)
+		if state.Terminal() && err == nil {
+			err = h.Store.Delete(t.Context(), s.ID, fence)
+		}
+
 		if state.Terminal() && err != nil {
 			t.Errorf("Delete for a job in the state %s: %v", state, err)
 		}
 
 		if !state.Terminal() {
-			wantErr(t, "Delete for a job in the state "+string(state), err, source.ErrConflict)
+			wantErr(t, "Retire for a job in the state "+string(state), err, source.ErrConflict)
 		}
 	}
 }
@@ -499,7 +511,7 @@ func testExpired(t *testing.T, h Harness) {
 			t.Errorf("Expired = %v %s, want none", ids, what)
 		}
 
-		wantErr(t, "Delete "+what, h.Store.Delete(t.Context(), s.ID, before, fence), source.ErrConflict)
+		wantErr(t, "Retire "+what, h.Store.Retire(t.Context(), s.ID, before, fence), source.ErrConflict)
 	}
 
 	h.SetJob(t, nsAcme, "job-2", string(job.StateRunning), s.CreatedAt)
@@ -558,7 +570,7 @@ func testExpiredLink(t *testing.T, h Harness) {
 		t.Errorf("Expired = %v just after a job linked to it, want no %s", ids, s.ID)
 	}
 
-	wantErr(t, "Delete just after a job linked to it", h.Store.Delete(t.Context(), s.ID, before, fence),
+	wantErr(t, "Retire just after a job linked to it", h.Store.Retire(t.Context(), s.ID, before, fence),
 		source.ErrConflict)
 }
 
@@ -595,18 +607,169 @@ func testDelete(t *testing.T, h Harness) {
 	t.Helper()
 
 	fence := h.Namespace(t, nsAcme)
-	s := begin(t, h, Request(nsAcme), "job-1")
-	h.SetJob(t, nsAcme, "job-1", string(job.StateExpired), s.CreatedAt)
 
-	if err := h.Store.Delete(t.Context(), s.ID, never, fence); err != nil {
-		t.Fatalf("Delete: %v", err)
+	for name, set := range map[string]func(id string) error{
+		"fetching": func(string) error { return nil },
+		"ready":    func(id string) error { return h.Store.Complete(t.Context(), id, Pack(), fence) },
+		"failed":   func(id string) error { return h.Store.Fail(t.Context(), id, "no access", fence) },
+	} {
+		s := begin(t, h, Request(nsAcme), "job-1")
+		if err := set(s.ID); err != nil {
+			t.Fatalf("set the state %s: %v", name, err)
+		}
+
+		h.SetJob(t, nsAcme, "job-1", string(job.StateExpired), s.CreatedAt)
+		wantErr(t, "Delete before Retire of a snapshot that is "+name, h.Store.Delete(t.Context(), s.ID, fence),
+			source.ErrConflict)
+
+		// A second sweep finds a retired snapshot at any time.
+		for _, before := range []time.Time{never, time.UnixMilli(0)} {
+			if err := h.Store.Retire(t.Context(), s.ID, before, fence); err != nil {
+				t.Fatalf("Retire of a snapshot that is %s: %v", name, err)
+			}
+		}
+
+		checkRetired(t, h, s.ID, fence)
+
+		if err := h.Store.Delete(t.Context(), s.ID, fence); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		wantErr(t, "a second Delete", h.Store.Delete(t.Context(), s.ID, fence), source.ErrNotFound)
+		wantErr(t, "Retire after Delete", h.Store.Retire(t.Context(), s.ID, never, fence), source.ErrNotFound)
+
+		if ids := expired(t, h, s.CreatedAt, page); len(ids) != 0 {
+			t.Errorf("Expired after Delete = %v, want none", ids)
+		}
+	}
+}
+
+// checkRetired checks that nothing uses a snapshot whose blobs a sweep deletes,
+// and that the next sweep still finds it after a crash.
+func checkRetired(t *testing.T, h Harness, id string, fence namespace.Fence) {
+	t.Helper()
+
+	_, err := h.Store.Get(t.Context(), nsAcme, id)
+	wantErr(t, "Get after Retire", err, source.ErrNotFound)
+
+	_, err = h.Store.OfJob(t.Context(), nsAcme, "job-1")
+	wantErr(t, "OfJob after Retire", err, source.ErrNotFound)
+	wantErr(t, "Complete after Retire", h.Store.Complete(t.Context(), id, Pack(), fence), source.ErrConflict)
+	wantErr(t, "Fail after Retire", h.Store.Fail(t.Context(), id, "no access", fence), source.ErrConflict)
+
+	if ids := expired(t, h, time.UnixMilli(0), page); !slices.Equal(ids, []string{id}) {
+		t.Errorf("Expired after Retire = %v, want %s at any time", ids, id)
 	}
 
-	_, err := h.Store.Get(t.Context(), nsAcme, s.ID)
-	wantErr(t, "Get after Delete", err, source.ErrNotFound)
-	wantErr(t, "a second Delete", h.Store.Delete(t.Context(), s.ID, never, fence), source.ErrNotFound)
+	r := Request(nsAcme)
 
-	if again := begin(t, h, Request(nsAcme), "job-2"); again.ID == s.ID {
-		t.Error("Begin after Delete gave the deleted snapshot")
+	again, created, err := h.Store.Begin(t.Context(), r, "job-2", fence)
+	if err != nil || !created || again.ID == id {
+		t.Errorf("Begin after Retire = %s, %v, %v, want a new snapshot", again.ID, created, err)
 	}
+
+	h.SetJob(t, nsAcme, "job-2", string(job.StateExpired), again.CreatedAt)
+
+	if err = h.Store.Retire(t.Context(), again.ID, never, fence); err != nil {
+		t.Errorf("Retire of the new snapshot: %v", err)
+	}
+
+	if err = h.Store.Delete(t.Context(), again.ID, fence); err != nil {
+		t.Errorf("Delete of the new snapshot: %v", err)
+	}
+}
+
+// testLostFetch proves that a fetch that ended with no result does not block
+// its commit. The runner of the durable operations can end an operation with no
+// call of its handler.
+func testLostFetch(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	last := begin(t, h, Request(nsAcme), "job-0")
+
+	for i, state := range []durable.State{durable.StateFailed, durable.StateCanceled, durable.StateSucceeded} {
+		for _, open := range []durable.State{durable.StatePending, durable.StateRunning} {
+			h.SetFetch(t, last.ID, string(open))
+
+			if again := begin(t, h, Request(nsAcme), "job-1"); again.ID != last.ID || again.Failed != "" {
+				t.Errorf("Begin with a fetch that is %s = %s, %q, want %s", open, again.ID, again.Failed, last.ID)
+			}
+		}
+
+		last = loseFetch(t, h, last.ID, state, fmt.Sprintf("job-%d", i+page))
+	}
+
+	// The operation of a fetch with a result ends too, and changes nothing.
+	if err := h.Store.Complete(t.Context(), last.ID, Pack(), fence); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	h.SetFetch(t, last.ID, string(durable.StateSucceeded))
+
+	if again := begin(t, h, Request(nsAcme), "job-1"); again.ID != last.ID || !again.Ready {
+		t.Errorf("Begin = %s, ready %v, want the ready snapshot %s", again.ID, again.Ready, last.ID)
+	}
+}
+
+// loseFetch ends the operation of the snapshot id with no result, and returns
+// the snapshot that the next job start makes.
+func loseFetch(t *testing.T, h Harness, id string, state durable.State, nextJob string) source.Snapshot {
+	t.Helper()
+
+	h.SetFetch(t, id, string(state))
+
+	if got := getAcme(t, h, id); got.Failed == "" || got.Ready {
+		t.Errorf("Get with a fetch that is %s: failed %q, ready %v, want a reason", state, got.Failed, got.Ready)
+	}
+
+	next, created, err := h.Store.Begin(t.Context(), Request(nsAcme), nextJob, h.Namespace(t, nsAcme))
+	if err != nil || !created || next.ID == id {
+		t.Fatalf("Begin with a fetch that is %s = %s, %v, %v, want a new snapshot", state, next.ID, created, err)
+	}
+
+	if getAcme(t, h, id).Failed == "" {
+		t.Error("the old snapshot has no reason after a new Begin")
+	}
+
+	return next
+}
+
+func testOfJob(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	h.Namespace(t, nsGlobex)
+
+	first := begin(t, h, Request(nsAcme), "job-1")
+	begin(t, h, Request(nsGlobex), "job-2")
+
+	other := Request(nsAcme)
+	other.Repository = "acme/other"
+	begin(t, h, other, "job-3")
+
+	check := func(want string) {
+		t.Helper()
+
+		if got, err := h.Store.OfJob(t.Context(), nsAcme, "job-1"); err != nil || got.ID != want {
+			t.Errorf("OfJob = %s, %v, want %s", got.ID, err, want)
+		}
+	}
+
+	check(first.ID)
+
+	for _, id := range []string{"job-2", "job-9", "", "job-1\x00", "\xff"} {
+		_, err := h.Store.OfJob(t.Context(), nsAcme, id)
+		wantErr(t, fmt.Sprintf("OfJob(%q)", id), err, source.ErrNotFound)
+	}
+
+	// The job starts again on the same commit after a failed fetch.
+	if err := h.Store.Fail(t.Context(), first.ID, "no access", fence); err != nil {
+		t.Fatalf("Fail: %v", err)
+	}
+
+	laterTime(t, h)
+
+	second := begin(t, h, Request(nsAcme), "job-1")
+	check(second.ID)
 }

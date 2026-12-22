@@ -131,17 +131,27 @@ func (r *Request) Validate() error {
 	switch {
 	case r.Namespace == "" || r.Connection == "" || r.Repository == "":
 		return fmt.Errorf("%w: a snapshot needs a namespace, a connection and a repository", portsource.ErrInvalid)
-	case len(r.Connection)+len(r.Repository) > maxRepository:
-		return fmt.Errorf("%w: a connection and its repository have at most %d bytes", portsource.ErrInvalid,
-			maxRepository)
-	case !visible(r.Connection) || !visible(r.Repository):
-		// PostgreSQL refuses a text that is not UTF-8, and SQLite can change it.
-		return fmt.Errorf("%w: a connection or a repository has a character that a person cannot see",
-			portsource.ErrInvalid)
 	case !ValidCommit(r.Format, r.Commit):
 		return fmt.Errorf("%w: commit %q is not a %s commit ID", portsource.ErrInvalid, r.Commit, r.Format)
 	default:
 		return r.Filter.Validate()
+	}
+}
+
+// ValidateStored is Validate for a request that a store keeps. It also returns
+// portsource.ErrInvalid for a connection and a repository above maxRepository
+// bytes together, and for a text that a database can refuse or change. A fetch
+// does not use it: the fetcher refuses such an address with an audit entry.
+func (r *Request) ValidateStored() error {
+	switch {
+	case len(r.Connection)+len(r.Repository) > maxRepository:
+		return fmt.Errorf("%w: a connection and its repository have at most %d bytes", portsource.ErrInvalid,
+			maxRepository)
+	case !visible(r.Connection) || !visible(r.Repository):
+		return fmt.Errorf("%w: a connection or a repository has a character that a person cannot see",
+			portsource.ErrInvalid)
+	default:
+		return r.Validate()
 	}
 }
 

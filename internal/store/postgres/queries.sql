@@ -209,26 +209,35 @@ DELETE FROM source_snapshots WHERE id = sqlc.arg(id);
 -- name: DeleteSourceSnapshotJobs :exec
 DELETE FROM source_snapshot_jobs WHERE snapshot_id = sqlc.arg(snapshot_id);
 
--- name: EndSourceSnapshot :execrows
--- Writes the end of a fetch. Only a snapshot whose fetch did not end changes.
+-- name: MoveSourceSnapshot :execrows
+-- Moves a snapshot from one state to another one.
 UPDATE source_snapshots
 SET state = sqlc.arg(state), pack_blob = sqlc.arg(pack_blob), pack_sha256 = sqlc.arg(pack_sha256),
     pack_size = sqlc.arg(pack_size), reason = sqlc.arg(reason), ended_at_ms = sqlc.arg(ended_at_ms)
-WHERE id = sqlc.arg(id) AND state = 'fetching';
+WHERE id = sqlc.arg(id) AND state = sqlc.arg(from_state);
 
 -- name: GetLiveSourceSnapshot :one
--- The snapshot of a namespace with a key that did not fail. The index
+-- The live snapshot of a namespace with a key. fetch_ended tells that the durable
+-- operation of the fetch is at its end. The index
 -- source_snapshots_live holds at most one.
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       (CASE WHEN EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE n.name = sqlc.arg(namespace) AND s.snapshot_key = sqlc.arg(snapshot_key) AND s.state <> 'failed'
+WHERE n.name = sqlc.arg(namespace) AND s.snapshot_key = sqlc.arg(snapshot_key) AND s.state IN ('fetching', 'ready')
 FOR UPDATE OF s;
 
 -- name: GetSourceSnapshot :one
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       (CASE WHEN EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
@@ -236,11 +245,30 @@ WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
 -- name: GetSourceSnapshotForUpdate :one
 -- Locks the row, so that a link to it and its delete wait for each other.
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       (CASE WHEN EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id)
 FOR UPDATE OF s;
+
+-- name: GetSourceSnapshotOfJob :one
+-- The snapshot that the job linked to last.
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       (CASE WHEN EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+JOIN source_snapshot_jobs AS l ON l.snapshot_id = s.id
+WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id)
+ORDER BY l.linked_at_ms DESC, s.id
+LIMIT 1;
 
 -- name: InsertSourceSnapshot :execrows
 -- Inserts nothing when a live snapshot of the namespace has the key.
@@ -251,7 +279,7 @@ INSERT INTO source_snapshots (
     sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(snapshot_key),
     sqlc.arg(request), 'fetching', '', '', 0, '', sqlc.arg(created_at_ms), 0
 )
-ON CONFLICT (namespace_id, snapshot_key) WHERE state <> 'failed' DO NOTHING;
+ON CONFLICT (namespace_id, snapshot_key) WHERE state IN ('fetching', 'ready') DO NOTHING;
 
 -- name: IsSourceSnapshotInUse :one
 -- Reports whether an open job names the snapshot, or whether the link of a job
@@ -272,13 +300,13 @@ VALUES (sqlc.arg(snapshot_id), sqlc.arg(job_id), sqlc.arg(linked_at_ms))
 ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms;
 
 -- name: ListExpiredSourceSnapshots :many
--- The snapshots of every namespace that are older than the given time and that
--- IsSourceSnapshotInUse does not report. It reads no request, so a row that is
--- not valid never stops the retention.
+-- The snapshots of every namespace in the state deleting, and those that are older
+-- than the given time and that IsSourceSnapshotInUse does not report. It reads no
+-- request, so a row that is not valid never stops the retention.
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
+WHERE s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id

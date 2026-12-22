@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -61,6 +62,21 @@ func snapshotHarness(base string) sourcetest.Factory {
 				)
 				if err != nil {
 					t.Fatalf("write job %s: %v", id, err)
+				}
+			},
+			SetFetch: func(t *testing.T, id, state string) {
+				t.Helper()
+
+				_, err := conn.Exec(
+					t.Context(),
+					`INSERT INTO durable_operations (id, start_key, kind, input, version, state, attempt, last_error,
+				claim_token, cancel_requested, not_before_ms, created_at_ms, updated_at_ms)
+				VALUES ($1, $2, $3, '{}', 1, $4, 1, '', 0, false, 0, 0, 0)
+				ON CONFLICT (start_key) DO UPDATE SET state = excluded.state`,
+					"op-"+id, source.FetchKey(id), string(source.KindFetch), state,
+				)
+				if err != nil {
+					t.Fatalf("write the fetch of %s: %v", id, err)
 				}
 			},
 		}
@@ -162,10 +178,10 @@ func TestSourceSnapshotRowLock(t *testing.T) {
 
 			return beginErr
 		},
-		// The snapshot is in use, so Delete gives ErrConflict when it does not
+		// The snapshot is in use, so Retire gives ErrConflict when it does not
 		// wait.
-		"Delete": func(ctx context.Context) error {
-			return store.Delete(ctx, snapshot.ID, snapshot.CreatedAt, fence)
+		"Retire": func(ctx context.Context) error {
+			return store.Retire(ctx, snapshot.ID, snapshot.CreatedAt, fence)
 		},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)

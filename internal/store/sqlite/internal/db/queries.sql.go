@@ -6274,40 +6274,6 @@ func (q *Queries) EndSessionsWithSubjectPrefix(ctx context.Context, arg EndSessi
 	return result.RowsAffected()
 }
 
-const endSourceSnapshot = `-- name: EndSourceSnapshot :execrows
-UPDATE source_snapshots
-SET state = ?1, pack_blob = ?2, pack_sha256 = ?3,
-    pack_size = ?4, reason = ?5, ended_at_ms = ?6
-WHERE id = ?7 AND state = 'fetching'
-`
-
-type EndSourceSnapshotParams struct {
-	State      string
-	PackBlob   string
-	PackSha256 string
-	PackSize   int64
-	Reason     string
-	EndedAtMs  int64
-	ID         string
-}
-
-// Writes the end of a fetch. Only a snapshot whose fetch did not end changes.
-func (q *Queries) EndSourceSnapshot(ctx context.Context, arg EndSourceSnapshotParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, endSourceSnapshot,
-		arg.State,
-		arg.PackBlob,
-		arg.PackSha256,
-		arg.PackSize,
-		arg.Reason,
-		arg.EndedAtMs,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const endTempAdmin = `-- name: EndTempAdmin :execrows
 UPDATE temp_admins SET ended_at_ms = ?
 WHERE principal_id = ? AND ended_at_ms IS NULL
@@ -9808,10 +9774,14 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 
 const getLiveSourceSnapshot = `-- name: GetLiveSourceSnapshot :one
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       CAST(EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) AS INTEGER) AS fetch_ended
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE n.name = ?1 AND s.snapshot_key = ?2 AND s.state <> 'failed'
+WHERE n.name = ?1 AND s.snapshot_key = ?2 AND s.state IN ('fetching', 'ready')
 `
 
 type GetLiveSourceSnapshotParams struct {
@@ -9832,9 +9802,11 @@ type GetLiveSourceSnapshotRow struct {
 	Reason      string
 	CreatedAtMs int64
 	EndedAtMs   int64
+	FetchEnded  int64
 }
 
-// The snapshot of a namespace with a key that did not fail. The index
+// The live snapshot of a namespace with a key. fetch_ended tells that the durable
+// operation of the fetch is at its end. The index
 // source_snapshots_live holds at most one.
 func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSnapshotParams) (GetLiveSourceSnapshotRow, error) {
 	row := q.db.QueryRowContext(ctx, getLiveSourceSnapshot, arg.Namespace, arg.SnapshotKey)
@@ -9852,6 +9824,7 @@ func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSn
 		&i.Reason,
 		&i.CreatedAtMs,
 		&i.EndedAtMs,
+		&i.FetchEnded,
 	)
 	return i, err
 }
@@ -12394,7 +12367,11 @@ func (q *Queries) GetSignInProviderEnabled(ctx context.Context, providerID strin
 
 const getSourceSnapshot = `-- name: GetSourceSnapshot :one
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       CAST(EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) AS INTEGER) AS fetch_ended
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = ?1 AND s.id = ?2
@@ -12418,6 +12395,7 @@ type GetSourceSnapshotRow struct {
 	Reason      string
 	CreatedAtMs int64
 	EndedAtMs   int64
+	FetchEnded  int64
 }
 
 func (q *Queries) GetSourceSnapshot(ctx context.Context, arg GetSourceSnapshotParams) (GetSourceSnapshotRow, error) {
@@ -12436,6 +12414,65 @@ func (q *Queries) GetSourceSnapshot(ctx context.Context, arg GetSourceSnapshotPa
 		&i.Reason,
 		&i.CreatedAtMs,
 		&i.EndedAtMs,
+		&i.FetchEnded,
+	)
+	return i, err
+}
+
+const getSourceSnapshotOfJob = `-- name: GetSourceSnapshotOfJob :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       CAST(EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) AS INTEGER) AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+JOIN source_snapshot_jobs AS l ON l.snapshot_id = s.id
+WHERE n.name = ?1 AND l.job_id = ?2
+ORDER BY l.linked_at_ms DESC, s.id
+LIMIT 1
+`
+
+type GetSourceSnapshotOfJobParams struct {
+	Namespace string
+	JobID     string
+}
+
+type GetSourceSnapshotOfJobRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+	FetchEnded  int64
+}
+
+// The snapshot that the job linked to last.
+func (q *Queries) GetSourceSnapshotOfJob(ctx context.Context, arg GetSourceSnapshotOfJobParams) (GetSourceSnapshotOfJobRow, error) {
+	row := q.db.QueryRowContext(ctx, getSourceSnapshotOfJob, arg.Namespace, arg.JobID)
+	var i GetSourceSnapshotOfJobRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+		&i.FetchEnded,
 	)
 	return i, err
 }
@@ -16763,7 +16800,7 @@ INSERT INTO source_snapshots (
     ?1, (SELECT n.id FROM namespaces AS n WHERE n.name = ?2), ?3,
     ?4, 'fetching', '', '', 0, '', ?5, 0
 )
-ON CONFLICT (namespace_id, snapshot_key) WHERE state <> 'failed' DO NOTHING
+ON CONFLICT (namespace_id, snapshot_key) WHERE state IN ('fetching', 'ready') DO NOTHING
 `
 
 type InsertSourceSnapshotParams struct {
@@ -19287,7 +19324,7 @@ const listExpiredSourceSnapshots = `-- name: ListExpiredSourceSnapshots :many
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.created_at_ms < ?1 AND NOT EXISTS (
+WHERE s.state = 'deleting' OR s.created_at_ms < ?1 AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
@@ -19310,9 +19347,9 @@ type ListExpiredSourceSnapshotsRow struct {
 	Namespace   string
 }
 
-// The snapshots of every namespace that are older than the given time and that
-// IsSourceSnapshotInUse does not report. It reads no request, so a row that is
-// not valid never stops the retention.
+// The snapshots of every namespace in the state deleting, and those that are older
+// than the given time and that IsSourceSnapshotInUse does not report. It reads no
+// request, so a row that is not valid never stops the retention.
 func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpiredSourceSnapshotsParams) ([]ListExpiredSourceSnapshotsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listExpiredSourceSnapshots, arg.BeforeMs, arg.PageLimit)
 	if err != nil {
@@ -26662,6 +26699,42 @@ func (q *Queries) MoveRegistryRelease(ctx context.Context, arg MoveRegistryRelea
 		arg.System,
 		arg.Version,
 		arg.PreviousState,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const moveSourceSnapshot = `-- name: MoveSourceSnapshot :execrows
+UPDATE source_snapshots
+SET state = ?1, pack_blob = ?2, pack_sha256 = ?3,
+    pack_size = ?4, reason = ?5, ended_at_ms = ?6
+WHERE id = ?7 AND state = ?8
+`
+
+type MoveSourceSnapshotParams struct {
+	State      string
+	PackBlob   string
+	PackSha256 string
+	PackSize   int64
+	Reason     string
+	EndedAtMs  int64
+	ID         string
+	FromState  string
+}
+
+// Moves a snapshot from one state to another one.
+func (q *Queries) MoveSourceSnapshot(ctx context.Context, arg MoveSourceSnapshotParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, moveSourceSnapshot,
+		arg.State,
+		arg.PackBlob,
+		arg.PackSha256,
+		arg.PackSize,
+		arg.Reason,
+		arg.EndedAtMs,
+		arg.ID,
+		arg.FromState,
 	)
 	if err != nil {
 		return 0, err

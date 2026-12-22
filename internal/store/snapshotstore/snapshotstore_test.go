@@ -21,7 +21,7 @@ func row() snapshotstore.Row {
 		Request: `{"connection":"github","repository":"acme/infra","commit":"` + r.Commit + `","format":"sha1",` +
 			`"filter":{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}}`,
 		State: "ready", PackBlob: "pack-1", PackSha256: strings.Repeat("ab", 32), PackSize: 1, Reason: "",
-		CreatedAtMs: 1, EndedAtMs: 2,
+		CreatedAtMs: 1, EndedAtMs: 2, FetchEnded: 1,
 	}
 }
 

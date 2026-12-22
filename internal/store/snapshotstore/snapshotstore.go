@@ -25,6 +25,7 @@ const (
 	stateFetching = "fetching"
 	stateReady    = "ready"
 	stateFailed   = "failed"
+	stateDeleting = "deleting"
 )
 
 // ErrCorrupt reports a stored row that does not pass the checks of a snapshot.
@@ -47,6 +48,8 @@ type Row struct {
 	Reason      string
 	CreatedAtMs int64
 	EndedAtMs   int64
+	// FetchEnded is 1 when the durable operation of the fetch is at its end.
+	FetchEnded int64
 }
 
 // Tx is the access of the rules to the rows, in one write transaction that
@@ -69,8 +72,9 @@ type Tx interface {
 	// Link links the snapshot to the job at the time atMs. A second call
 	// changes the time only.
 	Link(ctx context.Context, id, job string, atMs int64) error
-	// End writes the state, the pack, the reason and the end time of r.
-	End(ctx context.Context, r *Row) error
+	// Move writes the state, the pack, the reason and the end time of r. It
+	// returns source.ErrConflict when the state of the row is not from.
+	Move(ctx context.Context, r *Row, from string) error
 	// InUse reports whether an open job names the snapshot, or whether the
 	// link of a job or the end of a job is at beforeMs or later.
 	InUse(ctx context.Context, id string, beforeMs int64) (bool, error)
@@ -118,7 +122,7 @@ func Begin(
 // check stays so that no caller writes a snapshot under the fence of another
 // namespace.
 func checkBegin(r *source.Request, job string, fence namespace.Fence) error {
-	if err := r.Validate(); err != nil {
+	if err := r.ValidateStored(); err != nil {
 		return fmt.Errorf("begin source snapshot: %w", err)
 	}
 
@@ -146,8 +150,22 @@ func liveRow(ctx context.Context, tx Tx, r *source.Request) (Row, bool, error) {
 
 	for range beginTries {
 		row, found, err := tx.Live(ctx, r.Namespace, key)
-		if err != nil || found {
-			return row, false, err
+		if err != nil {
+			return Row{}, false, err
+		}
+
+		if found && !lostFetch(&row) {
+			return row, false, nil
+		}
+
+		if found {
+			// The key is free after this, so the insert below makes a new
+			// snapshot and the job gets a new fetch.
+			row.State, row.Reason = stateFailed, reasonLostFetch
+
+			if endErr := end(ctx, tx, &row); endErr != nil {
+				return Row{}, false, endErr
+			}
 		}
 
 		made, err := insert(ctx, tx, r, key)
@@ -167,6 +185,17 @@ func liveRow(ctx context.Context, tx Tx, r *source.Request) (Row, bool, error) {
 	return Row{}, false, fmt.Errorf("%w: the live snapshot of the commit changed; start again", source.ErrConflict)
 }
 
+// reasonLostFetch is the reason of a snapshot whose fetch ended with no result.
+const reasonLostFetch = "the fetch of the code ended without a result, after too many attempts"
+
+// lostFetch reports whether the durable operation of the fetch ended and wrote
+// no result: a runner can end an operation with no call of its handler, for
+// example after too many holders stopped. No other fetch of the snapshot starts,
+// so without this rule the commit would stay blocked.
+func lostFetch(r *Row) bool {
+	return r.State == stateFetching && r.FetchEnded != 0
+}
+
 // insert stores a new row for r, and reports false when a live row exists.
 func insert(ctx context.Context, tx Tx, r *source.Request, key string) (bool, error) {
 	request, err := encodeRequest(r)
@@ -182,7 +211,7 @@ func insert(ctx context.Context, tx Tx, r *source.Request, key string) (bool, er
 	return tx.Insert(ctx, &Row{
 		ID: ident.NewID(source.SnapshotIDPrefix), NamespaceID: "", Namespace: r.Namespace.String(), SnapshotKey: key,
 		Request: request, State: stateFetching, PackBlob: "", PackSha256: "", PackSize: 0, Reason: "",
-		CreatedAtMs: now, EndedAtMs: 0,
+		CreatedAtMs: now, EndedAtMs: 0, FetchEnded: 0,
 	})
 }
 
@@ -206,7 +235,7 @@ func Complete(ctx context.Context, tx Tx, id string, p source.Pack, fence namesp
 
 		return fmt.Errorf("%w: snapshot %s has another pack", source.ErrConflict, id)
 	default:
-		return fmt.Errorf("%w: snapshot %s failed", source.ErrConflict, id)
+		return fmt.Errorf("%w: snapshot %s is %s", source.ErrConflict, id, row.State)
 	}
 
 	row.State, row.PackBlob, row.PackSha256, row.PackSize = stateReady, p.Blob, p.SHA256, p.Size
@@ -230,7 +259,7 @@ func Fail(ctx context.Context, tx Tx, id, reason string, fence namespace.Fence) 
 	case stateFailed:
 		return nil
 	default:
-		return fmt.Errorf("%w: snapshot %s is ready", source.ErrConflict, id)
+		return fmt.Errorf("%w: snapshot %s is %s", source.ErrConflict, id, row.State)
 	}
 
 	row.State, row.Reason = stateFailed, reason
@@ -238,11 +267,16 @@ func Fail(ctx context.Context, tx Tx, id, reason string, fence namespace.Fence) 
 	return end(ctx, tx, &row)
 }
 
-// Delete implements source.Store.Delete over tx. The lock of the row makes a
-// concurrent Begin wait, so no job links to a snapshot that Delete removes.
-func Delete(ctx context.Context, tx Tx, id string, before time.Time, fence namespace.Fence) error {
-	if _, err := lockedRow(ctx, tx, id, fence); err != nil {
+// Retire implements source.Store.Retire over tx. The lock of the row makes a
+// concurrent Begin wait, so no job links to a snapshot that Retire ends.
+func Retire(ctx context.Context, tx Tx, id string, before time.Time, fence namespace.Fence) error {
+	row, err := lockedRow(ctx, tx, id, fence)
+	if err != nil {
 		return err
+	}
+
+	if row.State == stateDeleting {
+		return nil
 	}
 
 	// Each snapshot has a link from its creation, so the links also cover the
@@ -256,6 +290,23 @@ func Delete(ctx context.Context, tx Tx, id string, before time.Time, fence names
 		return fmt.Errorf("%w: snapshot %s is in use, or was in use a short time ago", source.ErrConflict, id)
 	}
 
+	from := row.State
+	row.State, row.PackBlob, row.PackSha256, row.PackSize, row.Reason = stateDeleting, "", "", 0, ""
+
+	return tx.Move(ctx, &row, from)
+}
+
+// Delete implements source.Store.Delete over tx.
+func Delete(ctx context.Context, tx Tx, id string, fence namespace.Fence) error {
+	row, err := lockedRow(ctx, tx, id, fence)
+	if err != nil {
+		return err
+	}
+
+	if row.State != stateDeleting {
+		return fmt.Errorf("%w: the retention did not retire snapshot %s", source.ErrConflict, id)
+	}
+
 	return tx.Delete(ctx, id)
 }
 
@@ -265,6 +316,14 @@ func ValidLookup(ns namespace.Name, id string) bool {
 	_, err := namespace.ParseName(ns.String())
 
 	return err == nil && source.ValidID(id)
+}
+
+// ValidJobLookup reports whether a job with this ID can have a snapshot in a
+// namespace with this name.
+func ValidJobLookup(ns namespace.Name, job string) bool {
+	_, err := namespace.ParseName(ns.String())
+
+	return err == nil && source.CheckJob(job) == nil
 }
 
 // lockedRow returns the row id of the namespace of the fence.
@@ -294,7 +353,7 @@ func end(ctx context.Context, tx Tx, row *Row) error {
 
 	row.EndedAtMs = now
 
-	return tx.End(ctx, row)
+	return tx.Move(ctx, row, stateFetching)
 }
 
 // requestDoc is the stored form of a source.Request. The namespace is a column
@@ -353,7 +412,7 @@ func decodeRequest(ns, text string) (source.Request, error) {
 		Namespace: namespace.Name(ns), Connection: doc.Connection, Repository: doc.Repository, Commit: doc.Commit,
 		Format: source.ObjectFormat(doc.Format), Filter: filter,
 	}
-	if err = r.Validate(); err != nil {
+	if err = r.ValidateStored(); err != nil {
 		return none, fmt.Errorf("%w: request", ErrCorrupt)
 	}
 
@@ -361,9 +420,14 @@ func decodeRequest(ns, text string) (source.Request, error) {
 }
 
 // Decode returns the snapshot of a stored row. It returns ErrCorrupt for a row
-// that the rules of this package do not write. The error names the ID only.
+// that the rules of this package do not write, and ErrNotFound for a snapshot that
+// the retention deletes. The error names the ID only.
 func Decode(row *Row) (source.Snapshot, error) {
 	var none source.Snapshot
+
+	if row.State == stateDeleting {
+		return none, source.ErrNotFound
+	}
 
 	r, err := decodeRequest(row.Namespace, row.Request)
 	if err != nil {
@@ -381,6 +445,12 @@ func Decode(row *Row) (source.Snapshot, error) {
 		Pack:       source.Pack{Blob: "", SHA256: "", Size: 0},
 		Submodules: nil, LargeFiles: nil, Ready: false, Failed: "",
 		CreatedAt: time.UnixMilli(row.CreatedAtMs).UTC(), EndedAt: time.Time{},
+	}
+
+	if lostFetch(row) {
+		s.Failed = reasonLostFetch
+
+		return s, nil
 	}
 
 	if row.State == stateFetching {
