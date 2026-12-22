@@ -3164,7 +3164,7 @@ func (*pkg/profile.Service).Object(ctx context.Context, ns pkg/namespace.Name, r
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
 func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) ([]pkg/profile.Deleted, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
-func (*pkg/profile.Service).ReadClosure(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) ([]pkg/profile.Profile, error)
+func (*pkg/profile.Service).ReadClosure(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At, check func(context.Context, pkg/profile.Profile) error) ([]pkg/profile.Profile, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
 func (*pkg/profile.Service).Restore(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id pkg/profile.ID, reason string) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).Retract(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, number int, replacement int) (pkg/profile.Profile, pkg/profile.Revision, error)
