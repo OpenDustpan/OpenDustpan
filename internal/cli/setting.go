@@ -409,7 +409,9 @@ func SensitiveEnvs() []string {
 // ExternalSecretEnvs answers the environment variables that can hold a secret
 // and that no Setting declares: a library or an adapter reads each of them
 // directly. The S3 adapter reads the first three when it opens a blob store.
-// The Postgres driver reads the last two when it parses the database URL.
+// The Postgres driver reads the last two when it parses the database URL. Only
+// the compare command of the nightly performance run reads GITHUB_TOKEN; serve
+// clears it too, so that a server that starts in a workflow does not keep it.
 // The server clears each of them with the variables of SensitiveEnvs, after
 // the start has read them.
 //
@@ -424,6 +426,7 @@ func ExternalSecretEnvs() []string {
 		"AWS_ACCESS_KEY_ID",
 		"AWS_SECRET_ACCESS_KEY",
 		"AWS_SESSION_TOKEN",
+		"GITHUB_TOKEN",
 		"PGPASSWORD",
 		"PGSSLPASSWORD",
 	}

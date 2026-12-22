@@ -248,8 +248,8 @@ func writeClearedEnv(out *strings.Builder) {
 
 	out.WriteString("After the start reads its settings, `serve` clears these variables from its own\n")
 	out.WriteString("environment, so that a child process does not inherit them: each variable in the\n")
-	out.WriteString("table above, each other sensitive setting, and the variables that a library\n")
-	out.WriteString("reads and no setting declares (" + strings.Join(names, ", ") + ").\n")
+	out.WriteString("table above, each other sensitive setting, and the variables that a library or\n")
+	out.WriteString("a tool of the project reads and no setting declares (" + strings.Join(names, ", ") + ").\n")
 	out.WriteString("`serve` logs at Info the count and the names of the variables that it cleared,\n")
 	out.WriteString("never a value. If `serve` cannot clear a variable, it does not start.\n")
 	out.WriteString("`serve` does not clear `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: the HTTP\n")

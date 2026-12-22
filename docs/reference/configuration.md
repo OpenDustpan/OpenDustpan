@@ -236,8 +236,8 @@ stops the start.
 
 After the start reads its settings, `serve` clears these variables from its own
 environment, so that a child process does not inherit them: each variable in the
-table above, each other sensitive setting, and the variables that a library
-reads and no setting declares (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `PGPASSWORD`, `PGSSLPASSWORD`).
+table above, each other sensitive setting, and the variables that a library or
+a tool of the project reads and no setting declares (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `PGPASSWORD`, `PGSSLPASSWORD`).
 `serve` logs at Info the count and the names of the variables that it cleared,
 never a value. If `serve` cannot clear a variable, it does not start.
 `serve` does not clear `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: the HTTP
