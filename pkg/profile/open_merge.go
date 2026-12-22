@@ -78,24 +78,7 @@ func (r *openResolver) computeTemplate(
 
 		secret, never = secret || got.marks.secret, never || got.marks.never
 
-		out, err := r.svc.evaluator.Eval(ctx, inner, got.values)
-		if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
-			return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, ctxErr)
-		}
-
-		if err != nil {
-			// The error of the engine may quote a value of the environment,
-			// so the open never carries it: it names the profile and the
-			// path only.
-			return nil, fmt.Errorf("%w: profile %q has an expression that does not compute",
-				ErrReference, p.Name)
-		}
-
-		if err := r.spend(out.Value); err != nil {
-			return nil, err
-		}
-
-		return out.Value, nil
+		return r.evaluate(ctx, p, inner, got.values)
 	}
 
 	value, err := renderTemplate(source, eval)
@@ -104,6 +87,27 @@ func (r *openResolver) computeTemplate(
 	}
 
 	return templateResult{value: value, secret: secret, never: never}, nil
+}
+
+// evaluate runs one expression of p over env, and takes the size of its value
+// from the budget of the open.
+func (r *openResolver) evaluate(ctx context.Context, p Profile, source string, env map[string]any) (any, error) {
+	out, err := r.svc.evaluator.Eval(ctx, source, env)
+	if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+		return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, ctxErr)
+	}
+
+	if err != nil {
+		// The error of the engine may quote a value of the environment, so the
+		// open never carries it: it names the profile only.
+		return nil, fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
+	}
+
+	if err := r.spend(out.Value); err != nil {
+		return nil, err
+	}
+
+	return out.Value, nil
 }
 
 // spend takes the size of value from the budget of the open for computed
