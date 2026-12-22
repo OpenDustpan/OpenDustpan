@@ -89,10 +89,14 @@ directory of the runner. On Kubernetes, this directory goes away with the pod, s
 the file can be lost. Check the resources of the first apply before you retry.
 
 A `pulumi` command writes its state with the lease of its update, not with the
-job token. It can complete its update after the cancel. The 12 minutes and the
-end of the job do not end this lease. The server encrypts no new value for the
-job after the cancel. So the save of a state with a new secret can fail. Check
-the resources of the stack before you retry.
+job token. The lease ends with the job, and shortly after the 12 minutes. In
+this time the command can save its state and complete its update.
+
+The state of a stack holds its secrets encrypted. So the job token can still
+encrypt values for the stack of the job, while a step of the apply phase runs and
+at the latest 12 minutes after the cancel request. It never decrypts a value after
+the cancel, and a plan phase encrypts nothing. Check the resources of the stack
+before you retry.
 
 The runner itself can still upload the plan of a step that made one before it
 stopped. This plan starts nothing: a canceled job has no next step.

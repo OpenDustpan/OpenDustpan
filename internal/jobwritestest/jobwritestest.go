@@ -25,6 +25,11 @@ type LockPort[ID ~string] interface {
 	CheckLock(ctx context.Context, jobID string, id ID) error
 }
 
+// EncryptPort answers whether the job jobID may encrypt a value for the unit id.
+type EncryptPort[ID ~string] interface {
+	CheckEncrypt(ctx context.Context, jobID string, id ID) error
+}
+
 // Job is the job that an adapter must know in one case of the suite.
 type Job[ID ~string] struct {
 	// ID is the ID of the job.
@@ -37,6 +42,8 @@ type Job[ID ~string] struct {
 	Ended bool
 	// Canceling reports whether a cancel of the job runs.
 	Canceling bool
+	// StepRuns reports whether a step of the current phase runs.
+	StepRuns bool
 }
 
 // AnyJob is a Port that lets each job write. It is for a test
@@ -48,6 +55,9 @@ func (AnyJob[ID]) CheckStateWrite(context.Context, string, ID) error { return ni
 
 // CheckLock implements LockPort.
 func (AnyJob[ID]) CheckLock(context.Context, string, ID) error { return nil }
+
+// CheckEncrypt implements EncryptPort.
+func (AnyJob[ID]) CheckEncrypt(context.Context, string, ID) error { return nil }
 
 // Jobs is a Port in memory. It knows the jobs that it holds.
 type Jobs[ID ~string] []Job[ID]
@@ -74,6 +84,21 @@ func (w Jobs[ID]) CheckLock(_ context.Context, jobID string, id ID) error {
 	return fmt.Errorf("%w: the job takes no lock", identity.ErrDenied)
 }
 
+// CheckEncrypt implements EncryptPort.
+func (w Jobs[ID]) CheckEncrypt(ctx context.Context, jobID string, id ID) error {
+	if err := w.CheckStateWrite(ctx, jobID, id); err != nil {
+		return err
+	}
+
+	for _, j := range w {
+		if j.ID == jobID && j.Canceling && !j.StepRuns {
+			return fmt.Errorf("%w: the canceled job encrypts nothing", identity.ErrDenied)
+		}
+	}
+
+	return nil
+}
+
 // RunSuite checks the contract of the port. newPort returns an adapter that
 // knows only the job j.
 func RunSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) Port[ID]) {
@@ -81,7 +106,7 @@ func RunSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) Po
 
 	held, other := ID("unit-held"), ID("unit-other")
 
-	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false}
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false, StepRuns: false}
 	plan, ended, canceling, noUnit := apply, apply, apply, apply
 	plan.PassedApply = false
 	ended.Ended = true
@@ -130,7 +155,7 @@ func RunLockSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]
 
 	held, other := ID("unit-held"), ID("unit-other")
 
-	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false}
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false, StepRuns: false}
 	plan, ended, canceling, noUnit := apply, apply, apply, apply
 	plan.PassedApply = false
 	ended.Ended = true
@@ -161,6 +186,52 @@ func RunLockSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]
 
 			if err := newPort(t, tc.job).CheckLock(t.Context(), tc.ask, tc.id); !errors.Is(err, tc.want) {
 				t.Fatalf("CheckLock() = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// RunEncryptSuite checks the contract of EncryptPort. newPort returns an adapter that
+// knows only the job j.
+func RunEncryptSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) EncryptPort[ID]) {
+	t.Helper()
+
+	held, other := ID("unit-held"), ID("unit-other")
+
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false, StepRuns: false}
+	canceling := apply
+	canceling.Canceling, canceling.StepRuns = true, true
+	plan, idle, ended, noUnit := canceling, canceling, canceling, canceling
+	plan.PassedApply = false
+	idle.StepRuns = false
+	ended.Ended = true
+	noUnit.Holds = ""
+
+	tests := []struct {
+		name string
+		job  Job[ID]
+		ask  string
+		id   ID
+		want error
+	}{
+		{name: "an apply phase encrypts between its steps", job: apply, ask: suiteJob, id: held, want: nil},
+		{name: "a canceled apply step encrypts", job: canceling, ask: suiteJob, id: held, want: nil},
+		{name: "a canceled job with no step", job: idle, ask: suiteJob, id: held, want: identity.ErrDenied},
+		{name: "a canceled plan step", job: plan, ask: suiteJob, id: held, want: identity.ErrDenied},
+		{name: "another unit", job: canceling, ask: suiteJob, id: other, want: identity.ErrDenied},
+		{name: "a job that ended", job: ended, ask: suiteJob, id: held, want: identity.ErrDenied},
+		{name: "an unknown job", job: canceling, ask: otherJob, id: held, want: identity.ErrDenied},
+		{name: "an empty job ID", job: canceling, ask: "", id: held, want: identity.ErrDenied},
+		{name: "a blank job ID", job: canceling, ask: " \t", id: held, want: identity.ErrDenied},
+		{name: noUnitCase, job: noUnit, ask: suiteJob, id: "", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := newPort(t, tc.job).CheckEncrypt(t.Context(), tc.ask, tc.id); !errors.Is(err, tc.want) {
+				t.Fatalf("CheckEncrypt() = %v, want %v", err, tc.want)
 			}
 		})
 	}

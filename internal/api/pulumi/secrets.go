@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // channelHeader is the request header that declares where a request comes
@@ -269,23 +271,46 @@ func answerBatchDecrypt(in, out [][]byte) any {
 // encryptValue encrypts one value under the stack's data key, creating the
 // key on first use.
 func (h *Handler) encryptValue(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	h.serveSecrets(w, r, secretsCall{
-		crypt:  h.secrets.Encrypt,
+		crypt:  h.encryptFor(r, p, obj),
 		decode: decodeSingles("plaintext"),
 		answer: answerSingle("ciphertext"),
 		none:   nil,
 	}, nil)
 }
 
+// encryptFor returns the encryption for the request r of p on obj. It asks the update service
+// about the job of the request after the body and before the first value, and it writes a
+// denied entry when that service refuses the job.
+func (h *Handler) encryptFor(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) func(context.Context, secret.Scope, [][]byte) ([][]byte, error) {
+	return func(ctx context.Context, scope secret.Scope, values [][]byte) ([][]byte, error) {
+		err := h.updates.CheckEncrypt(ctx, stack.ID(scope.ID))
+		if errors.Is(err, stack.ErrJobWrite) {
+			h.guard.Record(ctx, r, p, refusal.Denial{
+				Action: identity.ActionUnitEncrypt, Object: obj,
+				Reason: "the job may not encrypt a value for the stack", ReasonWithin: nil, Window: 0,
+			})
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		return h.secrets.Encrypt(ctx, scope, values)
+	}
+}
+
 // batchEncrypt encrypts values in one call under the stack's data key. The
 // answer holds one ciphertext per plaintext, in order.
 func (h *Handler) batchEncrypt(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	h.serveSecrets(w, r, secretsCall{
-		crypt:  h.secrets.Encrypt,
+		crypt:  h.encryptFor(r, p, obj),
 		decode: decodeBatch("plaintexts"),
 		answer: answerBatch("ciphertexts"),
 		none:   nil,

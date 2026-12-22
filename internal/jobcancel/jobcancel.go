@@ -17,6 +17,9 @@ type Reader interface {
 	// its process. It returns an error that wraps identity.ErrJobNotFound for a job that
 	// does not exist, and another error for a store that cannot answer.
 	Canceling(ctx context.Context, jobID string) (bool, error)
+	// ApplyStepRuns reports whether the job jobID is in its apply phase and a step
+	// of this phase runs. The errors are the ones of Canceling.
+	ApplyStepRuns(ctx context.Context, jobID string) (bool, error)
 }
 
 // lastWriteKey is the context key of WithLastWrite.
@@ -39,9 +42,11 @@ func isLastWrite(ctx context.Context) bool {
 
 // Rule ends what the job token of a canceling job can do. After a
 // cancel the token writes the last state of its unit and releases its lock, so
-// that no resource is left out of the state. Every other action is refused at
-// once: a read, a new lock, a secret, an output of another unit and a claim. The
-// rule asks Next for the rest, and for every other principal.
+// that no resource is left out of the state. While its apply step runs, it also
+// encrypts values, because the state of a stack holds its secrets encrypted. Every
+// other action is refused at once: a read, a new lock, the text of a secret, an
+// output of another unit and a claim. The rule asks Next for the rest, and for every
+// other principal.
 //
 // The rule fails closed: with no port, or with a port that cannot answer, it
 // refuses each action of a job token.
@@ -60,15 +65,41 @@ func (r Rule) Authorize(ctx context.Context, p identity.Principal, action identi
 		return err
 	}
 
-	if canceling && (action != identity.ActionUnitWrite || !isLastWrite(ctx)) {
-		return fmt.Errorf(
-			"%w: %w",
-			identity.ErrJobCanceling,
-			&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj},
-		)
+	if canceling {
+		last, lastErr := r.lastAction(ctx, p, action)
+		if lastErr != nil {
+			return lastErr
+		}
+
+		if !last {
+			return fmt.Errorf("%w: %w", identity.ErrJobCanceling,
+				&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj})
+		}
 	}
 
 	return r.Next.Authorize(ctx, p, action, obj)
+}
+
+// lastAction reports whether the canceling job of p may still do action. Next checks that
+// the object is the unit of the job.
+func (r Rule) lastAction(ctx context.Context, p identity.Principal, action identity.Action) (bool, error) {
+	switch action {
+	case identity.ActionUnitWrite:
+		return isLastWrite(ctx), nil
+	case identity.ActionUnitEncrypt:
+		runs, err := r.Jobs.ApplyStepRuns(ctx, p.JobID)
+		if errors.Is(err, identity.ErrJobNotFound) {
+			return false, nil
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("read the step of the job of the job token: %w", err)
+		}
+
+		return runs, nil
+	default:
+		return false, nil
+	}
 }
 
 // ListObjects gives a canceling job nothing, and asks Next for every other

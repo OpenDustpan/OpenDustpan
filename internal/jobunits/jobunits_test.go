@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -270,5 +271,53 @@ func TestCanceling(t *testing.T) {
 	if _, err = down.Canceling(t.Context(), "job-live"); !errors.Is(err, errStoreDown) ||
 		errors.Is(err, identity.ErrJobNotFound) {
 		t.Errorf("Canceling with a store that fails = %v, want its error", err)
+	}
+}
+
+// TestApplyStepRuns proves that only a live job in its apply phase with an open step answers
+// true, that an unknown job is ErrJobNotFound, and that a store fault is another error.
+func TestApplyStepRuns(t *testing.T) {
+	t.Parallel()
+
+	var (
+		step  job.StepRecord
+		phase job.Phase
+	)
+
+	step.Token, step.StartedAt = 1, time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	phase.Kind, phase.Steps = job.PhaseApply, []job.StepRecord{step}
+
+	unit := worldUnit(t, "acme", "unt-live")
+	jobs := map[job.ID]job.Job{}
+
+	for _, state := range job.States() {
+		j := worldJob(job.ID("job-"+string(state)), unit, state)
+		j.Phases, j.Current = []job.Phase{phase}, 0
+		jobs[j.ID] = j
+	}
+
+	units, err := jobunits.New(&fakeJobs{Store: nil, jobs: jobs, err: nil})
+	if err != nil {
+		t.Fatalf("unit reader: %v", err)
+	}
+
+	for id := range jobs {
+		got, readErr := units.ApplyStepRuns(t.Context(), string(id))
+		if want := !jobs[id].State.Terminal(); readErr != nil || got != want {
+			t.Errorf("ApplyStepRuns(%s) = %v, %v, want %v", id, got, readErr, want)
+		}
+	}
+
+	if _, err = units.ApplyStepRuns(t.Context(), "job-missing"); !errors.Is(err, identity.ErrJobNotFound) {
+		t.Errorf("ApplyStepRuns of an unknown job = %v, want ErrJobNotFound", err)
+	}
+
+	down, err := jobunits.New(&fakeJobs{Store: nil, jobs: nil, err: errStoreDown})
+	if err != nil {
+		t.Fatalf("unit reader: %v", err)
+	}
+
+	if _, err = down.ApplyStepRuns(t.Context(), "job-live"); !errors.Is(err, errStoreDown) {
+		t.Errorf("ApplyStepRuns with a store that fails = %v, want its error", err)
 	}
 }

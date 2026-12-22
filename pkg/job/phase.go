@@ -196,3 +196,23 @@ func (j *Job) PassedApply() bool {
 
 	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool { return p.Kind == PhaseApply })
 }
+
+// ApplyStepRuns reports whether j is in its apply phase and a step of the claim that ran
+// last did not end. A step of an earlier claim that never reported its end does not count.
+// It fails closed: with no current phase and with no record, no step runs.
+func (j *Job) ApplyStepRuns() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) || j.Phases[j.Current].Kind != PhaseApply {
+		return false
+	}
+
+	steps := j.Phases[j.Current].Steps
+
+	var last int64
+	for i := range steps {
+		last = max(last, steps[i].Token)
+	}
+
+	return slices.ContainsFunc(steps, func(s StepRecord) bool {
+		return s.Token == last && !s.StartedAt.IsZero() && s.FinishedAt.IsZero()
+	})
+}

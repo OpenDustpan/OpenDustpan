@@ -41,6 +41,13 @@ func jobOnUnit(t *testing.T, j jobwritestest.Job[workspace.ID], tool string) job
 		stored.StateChangedAt = jobWritesNow()
 	}
 
+	if j.StepRuns {
+		var step job.StepRecord
+
+		step.Name, step.Token, step.StartedAt = "apply", 1, jobWritesNow()
+		stored.Phases[current].Steps = []job.StepRecord{step}
+	}
+
 	if j.Ended {
 		stored.State = job.StateCanceled
 	}
@@ -87,7 +94,7 @@ func TestJobStateWritesFailClosed(t *testing.T) {
 	t.Parallel()
 
 	apply := jobwritestest.Job[workspace.ID]{
-		ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: false,
+		ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: false, StepRuns: false,
 	}
 	onStack := jobOnUnit(t, apply, "pulumi")
 
@@ -133,6 +140,25 @@ func TestJobStackWritesConformance(t *testing.T) {
 			fakeJobReader{jobs: map[job.ID]job.Job{stored.ID: stored}}, nil,
 		).withClock(jobWritesNow)}
 	})
+	jobwritestest.RunEncryptSuite(t, func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
+		t.Helper()
+
+		return stackWritesOf(t, j)
+	})
+}
+
+// stackWritesOf returns the adapter over a job store that holds only the job j.
+func stackWritesOf(t *testing.T, j jobwritestest.Job[stack.ID]) jobStackWrites {
+	t.Helper()
+
+	stored := jobOnUnit(t, jobwritestest.Job[workspace.ID]{
+		ID: j.ID, Holds: workspace.ID(j.Holds), PassedApply: j.PassedApply, Ended: j.Ended, Canceling: j.Canceling,
+		StepRuns: j.StepRuns,
+	}, stack.InventoryTool)
+
+	return jobStackWrites{claims: newJobClaimSubjects(
+		fakeJobReader{jobs: map[job.ID]job.Job{stored.ID: stored}}, nil,
+	).withClock(jobWritesNow)}
 }
 
 // TestJobStackWritesFailClosed proves that the adapter refuses with no job
@@ -142,7 +168,7 @@ func TestJobStackWritesFailClosed(t *testing.T) {
 	t.Parallel()
 
 	apply := jobwritestest.Job[workspace.ID]{
-		ID: "job-a", Holds: "same-1", PassedApply: true, Ended: false, Canceling: false,
+		ID: "job-a", Holds: "same-1", PassedApply: true, Ended: false, Canceling: false, StepRuns: false,
 	}
 	onWorkspace := jobOnUnit(t, apply, workspace.InventoryTool)
 
@@ -190,7 +216,7 @@ func TestACanceledJobWritesUntilTheEndOfTheGrace(t *testing.T) {
 			t.Parallel()
 
 			j := jobOnUnit(t, jobwritestest.Job[workspace.ID]{
-				ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: true,
+				ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: true, StepRuns: false,
 			}, workspace.InventoryTool)
 			j.StateChangedAt = tc.at
 

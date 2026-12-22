@@ -469,3 +469,56 @@ func TestPassedApply(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyStepRuns proves which jobs have a running apply step: the current phase is the
+// apply phase, and a step of its last claim has a start and no end.
+func TestApplyStepRuns(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	step := func(token int64, started, finished time.Time) job.StepRecord {
+		var s job.StepRecord
+
+		s.Token, s.StartedAt, s.FinishedAt = token, started, finished
+
+		return s
+	}
+
+	open := step(1, at, time.Time{})
+
+	for _, tc := range []struct {
+		name    string
+		kind    job.PhaseKind
+		current int
+		steps   []job.StepRecord
+		want    bool
+	}{
+		{"a step runs", job.PhaseApply, 0, []job.StepRecord{open}, true},
+		{"the second step runs", job.PhaseApply, 0, []job.StepRecord{step(1, at, at), open}, true},
+		{"the step ended", job.PhaseApply, 0, []job.StepRecord{step(1, at, at)}, false},
+		{"no step", job.PhaseApply, 0, nil, false},
+		{"a step with no start", job.PhaseApply, 0, []job.StepRecord{step(1, time.Time{}, time.Time{})}, false},
+		{"an open step of an earlier claim", job.PhaseApply, 0, []job.StepRecord{open, step(2, at, at)}, false},
+		{"a plan step", job.PhasePlan, 0, []job.StepRecord{open}, false},
+		{"a deliver step", job.PhaseDeliver, 0, []job.StepRecord{open}, false},
+		{"a negative phase", job.PhaseApply, -1, []job.StepRecord{open}, false},
+		{"a phase out of range", job.PhaseApply, 1, []job.StepRecord{open}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				j job.Job
+				p job.Phase
+			)
+
+			p.Kind, p.Steps = tc.kind, tc.steps
+			j.Phases, j.Current = []job.Phase{p}, tc.current
+
+			if got := j.ApplyStepRuns(); got != tc.want {
+				t.Fatalf("ApplyStepRuns() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

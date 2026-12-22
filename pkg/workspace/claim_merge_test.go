@@ -3082,7 +3082,7 @@ func TestAJobThatEndsDuringTheBodyMergesNoState(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	base := claimedFixture(t, f)
 	jobs := jobwritestest.Jobs[workspace.ID]{
-		{ID: claimJob, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+		{ID: claimJob, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false, StepRuns: false},
 	}
 
 	cfg := configWithJobs(t, f, f.blobs, jobs)

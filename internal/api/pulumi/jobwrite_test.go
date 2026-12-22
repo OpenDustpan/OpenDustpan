@@ -14,12 +14,17 @@ import (
 )
 
 // jobPort is the port that answers whether a job may write a stack.
-type jobPort = jobwritestest.Port[stack.ID]
+type jobPort interface {
+	jobwritestest.Port[stack.ID]
+	jobwritestest.EncryptPort[stack.ID]
+}
 
 // anyJob is a job port that lets each job write.
 type anyJob struct{}
 
 func (anyJob) CheckStateWrite(context.Context, string, stack.ID) error { return nil }
+
+func (anyJob) CheckEncrypt(context.Context, string, stack.ID) error { return nil }
 
 // TestJobWriteAuditsTheRefusalOfTheStackService lets the guard allow each write,
 // while the update service has no job port and refuses each job. The start, the
@@ -158,5 +163,34 @@ func TestStackServiceRefusalOfTagsIsAudited(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden || deniedCount(f) != 1 {
 		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", rec.Code, deniedCount(f), rec.Body)
+	}
+}
+
+// refusingJobs is a job port that refuses each question.
+type refusingJobs struct{}
+
+func (refusingJobs) CheckStateWrite(context.Context, string, stack.ID) error { return identity.ErrDenied }
+
+func (refusingJobs) CheckEncrypt(context.Context, string, stack.ID) error { return identity.ErrDenied }
+
+// TestEncryptAsksAboutTheJob sends the two encrypt requests of a job that the port refuses.
+// The authorizer allows everything, so only the check before the encryption refuses. It
+// answers 403, sends no ciphertext and writes one denied entry.
+func TestEncryptAsksAboutTheJob(t *testing.T) {
+	t.Parallel()
+
+	for path, body := range map[string]string{
+		"/encrypt": `{"plaintext":"aGk="}`, "/batch-encrypt": `{"plaintexts":["aGk="]}`,
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			f := markedFixture(t, jobMarks()["a job token"], refusingJobs{})
+
+			status, answer := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod"+path, body))
+			if status != http.StatusForbidden || deniedCount(f) != 1 || strings.Contains(answer, "ciphertext") {
+				t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), answer)
+			}
+		})
 	}
 }

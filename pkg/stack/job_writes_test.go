@@ -12,7 +12,10 @@ import (
 )
 
 // jobPort is the port that answers whether a job may write a stack.
-type jobPort = jobwritestest.Port[stack.ID]
+type jobPort interface {
+	jobwritestest.Port[stack.ID]
+	jobwritestest.EncryptPort[stack.ID]
+}
 
 // TestJobWritesConformance runs the suite of the port on the adapter in
 // memory.
@@ -20,6 +23,9 @@ func TestJobWritesConformance(t *testing.T) {
 	t.Parallel()
 
 	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobPort {
+		return jobwritestest.Jobs[stack.ID]{j}
+	})
+	jobwritestest.RunEncryptSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
 		return jobwritestest.Jobs[stack.ID]{j}
 	})
 }
@@ -31,6 +37,8 @@ var errJobStoreDown = errors.New("job store down")
 type brokenJobs struct{}
 
 func (brokenJobs) CheckStateWrite(context.Context, string, stack.ID) error { return errJobStoreDown }
+
+func (brokenJobs) CheckEncrypt(context.Context, string, stack.ID) error { return errJobStoreDown }
 
 // jobWriter is the job that starts updates in the tests of the port.
 const jobWriter = "job-a"
@@ -105,7 +113,7 @@ func TestJobStartsUpdatesOnlyWithThePortsAnswer(t *testing.T) {
 
 	jobOf := func(id stack.ID, passed, ended bool) jobPort {
 		return jobwritestest.Jobs[stack.ID]{
-			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
+			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false, StepRuns: false},
 		}
 	}
 
@@ -288,5 +296,46 @@ func checkJobCancel(t *testing.T, job string, jobs jobPort, refusal error) {
 
 	if after, readErr := svc.Get(t.Context(), f.ref, u.ID); readErr != nil || after.Status != want {
 		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, want)
+	}
+}
+
+// TestUpdatesCheckEncrypt asks the service about the encryption of a request. The port
+// decides for a job, and a request with no job needs no port.
+func TestUpdatesCheckEncrypt(t *testing.T) {
+	t.Parallel()
+
+	canceled := jobwritestest.Job[stack.ID]{
+		ID: jobWriter, Holds: "stack-1", PassedApply: true, Ended: false, Canceling: true, StepRuns: true,
+	}
+	idle := canceled
+	idle.StepRuns = false
+
+	for _, tc := range []struct {
+		name string
+		job  string
+		port jobPort
+		want error
+	}{
+		{"a canceled job with a running step", jobWriter, jobwritestest.Jobs[stack.ID]{canceled}, nil},
+		{"a canceled job with no running step", jobWriter, jobwritestest.Jobs[stack.ID]{idle}, stack.ErrJobWrite},
+		{"no port", jobWriter, nil, stack.ErrJobWrite},
+		{"a port that cannot answer", jobWriter, brokenJobs{}, errJobStoreDown},
+		{"a person with no port", "", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newUpdates(t)
+			svc := withManualLocksAndStacks(t, f, nil, tc.port, f.store)
+
+			err := svc.CheckEncrypt(stack.WithJob(t.Context(), tc.job), "stack-1")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("CheckEncrypt() = %v, want %v", err, tc.want)
+			}
+
+			if errors.Is(tc.want, errJobStoreDown) && errors.Is(err, identity.ErrDenied) {
+				t.Fatalf("CheckEncrypt() = %v, want a failure that is not a denial", err)
+			}
+		})
 	}
 }
