@@ -13,7 +13,7 @@ These are the project owner's own instructions. They hold until the owner change
   opencode-go/muse-spark-1.3-contributor. Create sessions with model claude-haiku-5-5, tag opendustpan-swarm. Haiku
   follows steps; it does not improvise. Go reads its version from `go.mod`, so new sessions need no prompt line for it.
   If a Go command fails because a fixed `GOTOOLCHAIN` is older than `go.mod`, tell the worker to
-  `export GOTOOLCHAIN=auto`.
+  `export GOTOOLCHAIN=auto`. `make nilaway` also needs an installed Go of the same minor version as `go.mod`, or newer.
 - **Kill (archive) each Haiku session when its work item is finished.**
 - A worker that refuses the lead's direction is fired (owner, 2026-10-17): archive it and start a new worker with the full task in its first prompt. Do not argue with it, and do not ask the owner to step in. Put every change of direction in a new session's first prompt, not in a message to a running session.
 - **Do not run implementation or review work in my own subagents (the Agent tool).** They die when the owner interrupts

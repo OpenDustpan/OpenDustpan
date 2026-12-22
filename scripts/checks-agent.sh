@@ -20,20 +20,26 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 # select_toolchain makes sure that an old GOTOOLCHAIN of the environment does
-# not stop the run. With auto, Go takes at least the version of go.mod, so no
-# version in this file can get old. A version of the caller that is not older
-# than go.mod stays, and so does a value that is not a plain version.
+# not stop the run. go<version of go.mod>+auto takes at least that version, also
+# for a tool that "go install" builds outside this module. The version comes from
+# go.mod at each run, so no version in this file can get old. A version of the
+# caller that is not older than go.mod stays, and so does a value that is not a
+# plain version, for example local.
 select_toolchain() {
-  local want have
-  export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
-  want="$(sed -nE 's/^go[[:space:]]+([0-9]+(\.[0-9]+)+).*/\1/p' go.mod)"
+  local want have auto
+  want="$(sed -nE 's/^go[[:space:]]+([0-9][0-9a-z.]*).*/\1/p' go.mod)"
+  auto="${want:+go$want+}auto"
+  if [ "${GOTOOLCHAIN:-auto}" = auto ]; then
+    export GOTOOLCHAIN="$auto"
+    return 0
+  fi
   have="$(sed -nE 's/^go([0-9]+(\.[0-9]+)+)$/\1/p' <<<"$GOTOOLCHAIN")"
   if [ -z "$want" ] || [ -z "$have" ] || [ "$have" = "$want" ]; then
     return 0
   fi
   if [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -n 1)" = "$have" ]; then
-    echo "checks-agent: GOTOOLCHAIN=go$have is older than go $want of go.mod, using auto" >&2
-    export GOTOOLCHAIN=auto
+    echo "checks-agent: GOTOOLCHAIN=go$have is older than go $want of go.mod, using $auto" >&2
+    export GOTOOLCHAIN="$auto"
   fi
 }
 
