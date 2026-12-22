@@ -77,8 +77,8 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 	routes := handler.Routes()
 	out := make([]RouteRef, 0, len(routes))
 
-	for _, route := range routes {
-		out = append(out, RouteRef{Method: route.Method, Path: route.Path})
+	for i := range routes {
+		out = append(out, RouteRef{Method: routes[i].Method, Path: routes[i].Path})
 	}
 
 	return out

@@ -226,7 +226,9 @@ var (
 func (h *Handler) Operations() []apidesc.Operation {
 	rows := make([]apidesc.Row, 0, len(h.routes))
 
-	for _, rt := range h.routes {
+	for i := range h.routes {
+		rt := &h.routes[i]
+
 		actions := make([]string, 0, len(rt.Actions))
 		for _, action := range rt.Actions {
 			actions = append(actions, string(action))
