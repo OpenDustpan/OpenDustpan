@@ -187,13 +187,11 @@ func TestProcessAdapterCleanShutdownEndsTheGroup(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 
+	// The time limit of the close must not include the start either.
+	waitUntilStarted(t, pidFile)
+
 	if err = a.Close(); err != nil {
 		t.Fatalf("close: %v", err)
-	}
-
-	// The fake adapter wrote the PID before the close: the child started.
-	if _, err = os.Stat(pidFile); err != nil {
-		t.Fatalf("the fake adapter wrote no PID: %v", err)
 	}
 
 	waitUntilGone(t, lockFile)
