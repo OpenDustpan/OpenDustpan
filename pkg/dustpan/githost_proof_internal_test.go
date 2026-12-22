@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/forgetest"
+	"opendustpan.org/opendustpan/pkg/forge/github"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -85,13 +85,13 @@ func TestCommitProver(t *testing.T) {
 	shared := commitProver{secrets: newProofSecrets(t), keyed: true}
 
 	forgetest.RunProver(t,
-		func(*testing.T) forge.Prover { return shared },
-		func(t *testing.T) forge.Prover {
+		func(*testing.T) github.Prover { return shared },
+		func(t *testing.T) github.Prover {
 			t.Helper()
 
 			return commitProver{secrets: newProofSecrets(t), keyed: true}
 		},
-		func(t *testing.T) forge.Prover {
+		func(t *testing.T) github.Prover {
 			t.Helper()
 
 			return commitProver{secrets: proofSecretsWith(t, nil), keyed: false}

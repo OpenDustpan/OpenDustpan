@@ -354,14 +354,17 @@ type Reviews interface {
 	// ErrUnavailable when the forge has more of them than the adapter reads.
 	//
 	// The answer can be a review request of a person: a person with push access
-	// can open one from the branch. Own tells which account opened it, and it
-	// can hide the one of the write-back. So a caller changes nothing when Own is
-	// false. A person can also change the target of the review request of the
+	// can open one from the branch, and it can hide the one of the write-back.
+	// own is true when the account of the connection opened it: the adapter
+	// compares the stable ID of the account. A caller changes nothing when own is
+	// false. A token connection can use the account of a person. Then a review
+	// request that this person opens by hand is also an own one. A person can also change the target of the review
+	// request of the
 	// write-back, so the caller compares Target, and finds its commit with
 	// FindReviewCommit before it relies on the answer. A takeover of a
 	// write-back calls it, because a person can merge or close the review
 	// request, and the forge can delete the branch, before the takeover.
-	FindReview(ctx context.Context, repo, branch, target string) (FoundReview, error)
+	FindReview(ctx context.Context, repo, branch, target string) (got Review, own bool, err error)
 	// FindReviewCommit returns the commit of the delivery d in the review
 	// request id. It searches as FindCommit does and with the same checks and
 	// errors, but from the head commit of the review request and not from the
@@ -1331,16 +1334,6 @@ type Review struct {
 	Mergeable       MergeState
 	MergedAt        time.Time
 	MergeCommit     string
-}
-
-// FoundReview is the answer of FindReview. Own is true when the account of the
-// connection opened the review request. The adapter compares the stable ID of the
-// account. A token connection can use the account of a person. Then a review
-// request that this person opens by hand is also an own one.
-type FoundReview struct {
-	Review
-
-	Own bool
 }
 
 // FromFork reports whether the head of the review request is in another

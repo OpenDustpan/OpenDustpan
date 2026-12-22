@@ -1056,7 +1056,7 @@ func TestReviewMethodsNeedThePullRequestPermission(t *testing.T) {
 	for name, err := range map[string]error{
 		"OpenReview": second(f.OpenReview(t.Context(), conformanceRepo, reviewRequest())),
 		"ReadReview": second(f.ReadReview(t.Context(), conformanceRepo, "1")),
-		"FindReview": second(f.FindReview(t.Context(), conformanceRepo, "dustpan/j-1", "main")),
+		"FindReview": third(f.FindReview(t.Context(), conformanceRepo, "dustpan/j-1", "main")),
 		"FindReviewCommit": second(
 			f.FindReviewCommit(t.Context(), conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)),
 		),
@@ -1070,6 +1070,9 @@ func TestReviewMethodsNeedThePullRequestPermission(t *testing.T) {
 }
 
 func second[T any](_ T, err error) error { return err }
+
+// third returns the error of a call with two results before it.
+func third[T, U any](_ T, _ U, err error) error { return err }
 
 // TestTokenPermissionsOfEachMethod checks the permissions in the token request
 // of an app for each method: a method that only reads asks for read
@@ -1096,7 +1099,7 @@ func TestTokenPermissionsOfEachMethod(t *testing.T) {
 			return second(f.ReadReview(ctx, conformanceRepo, "1"))
 		}, readOnly},
 		{"FindReview", func(ctx context.Context, f forge.Forge) error {
-			return second(f.FindReview(ctx, conformanceRepo, "dustpan/j-1", "main"))
+			return third(f.FindReview(ctx, conformanceRepo, "dustpan/j-1", "main"))
 		}, readOnly},
 		{"FindReviewCommit", func(ctx context.Context, f forge.Forge) error {
 			return second(f.FindReviewCommit(ctx, conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)))

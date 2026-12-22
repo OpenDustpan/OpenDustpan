@@ -29,7 +29,7 @@ const commitProofScope = "forge-commit-proof"
 // matter: the proof is valid when the AEAD opens it for the binding.
 const commitProofText = "dustpan commit proof"
 
-// commitProver is the forge.Prover of the server. It seals the proof with the
+// commitProver is the github.Prover of the server. It seals the proof with the
 // data key of an installation scope, bound to the repository, the trailer and
 // the base commit, so that no key leaves pkg/secret.
 type commitProver struct {

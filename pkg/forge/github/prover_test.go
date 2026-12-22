@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/forgetest"
+	"opendustpan.org/opendustpan/pkg/forge/github"
 )
 
 // proofTestKey is the key of testProver. The key is public: it stands for the
@@ -23,9 +24,9 @@ func TestTestProver(t *testing.T) {
 	t.Parallel()
 
 	forgetest.RunProver(t,
-		func(*testing.T) forge.Prover { return testProver{} },
-		func(*testing.T) forge.Prover { return otherKeyProver{testProver: testProver{}} },
-		func(*testing.T) forge.Prover { return unreadyProver{} },
+		func(*testing.T) github.Prover { return testProver{} },
+		func(*testing.T) github.Prover { return otherKeyProver{testProver: testProver{}} },
+		func(*testing.T) github.Prover { return unreadyProver{} },
 	)
 }
 
@@ -36,7 +37,7 @@ func (otherKeyProver) Seal(ctx context.Context, binding []byte) ([]byte, error) 
 	return testProver{}.Seal(ctx, append([]byte("another key"), binding...))
 }
 
-// testProver is a forge.Prover for the tests. It keeps no state. The proof is
+// testProver is a github.Prover for the tests. It keeps no state. The proof is
 // an HMAC-SHA256 of the binding, so that two calls with one binding give one
 // proof, and a proof opens for its binding only.
 type testProver struct{}

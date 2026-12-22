@@ -328,51 +328,51 @@ func (f *gitHub) ReadReview(ctx context.Context, repo, id string) (forge.Review,
 // itself, in the order of comparePulls. It ignores a pull request from a fork.
 // It returns forge.ErrUnavailable when the first page of the list is full,
 // because another page can have a better one.
-func (f *gitHub) FindReview(ctx context.Context, repo, branch, target string) (forge.FoundReview, error) {
+func (f *gitHub) FindReview(ctx context.Context, repo, branch, target string) (forge.Review, bool, error) {
 	if err := f.reviewAllowed("FindReview"); err != nil {
-		return forge.FoundReview{}, err
+		return forge.Review{}, false, err
 	}
 
 	r, err := splitRepo(repo)
 	if err != nil {
-		return forge.FoundReview{}, err
+		return forge.Review{}, false, err
 	}
 
 	if !forge.IsWriteBackBranch(branch) {
-		return forge.FoundReview{}, fmt.Errorf("%w: the branch is not one of a write-back", forge.ErrInvalid)
+		return forge.Review{}, false, fmt.Errorf("%w: the branch is not one of a write-back", forge.ErrInvalid)
 	}
 
 	if refErr := validateRef(target); refErr != nil {
-		return forge.FoundReview{}, refErr
+		return forge.Review{}, false, refErr
 	}
 
 	bearer, err := f.reviewReadBearer(ctx, r)
 	if err != nil {
-		return forge.FoundReview{}, f.forget(r, err)
+		return forge.Review{}, false, f.forget(r, err)
 	}
 
 	id, err := f.newestOf(ctx, r, bearer, branch, target)
 	if err != nil {
-		return forge.FoundReview{}, f.forget(r, err)
+		return forge.Review{}, false, f.forget(r, err)
 	}
 
 	got, err := f.fetchReview(ctx, r, bearer, id)
 	if errors.Is(err, forge.ErrNotFound) {
-		return forge.FoundReview{}, f.forget(
+		return forge.Review{}, false, f.forget(
 			r,
 			forge.Unavailable(0, "GitHub does not show a pull request of its own list"),
 		)
 	}
 
 	if err != nil {
-		return forge.FoundReview{}, f.forget(r, err)
+		return forge.Review{}, false, f.forget(r, err)
 	}
 
 	// Defense in depth: the list names the branch and the repository of the
 	// head, and newestOf checks both. This check stays so that a different
 	// answer for the one pull request never counts.
 	if got.Branch != branch || got.FromFork() {
-		return forge.FoundReview{}, forge.Unavailable(
+		return forge.Review{}, false, forge.Unavailable(
 			0,
 			"GitHub gave a pull request that is not the one that was asked for",
 		)
@@ -380,10 +380,10 @@ func (f *gitHub) FindReview(ctx context.Context, repo, branch, target string) (f
 
 	own, err := f.isOwnReview(ctx, bearer, got)
 	if err != nil {
-		return forge.FoundReview{}, f.forget(r, err)
+		return forge.Review{}, false, f.forget(r, err)
 	}
 
-	return forge.FoundReview{Review: got, Own: own}, nil
+	return got, own, nil
 }
 
 // isOwnReview reports whether the account of the connection opened the pull

@@ -45,8 +45,8 @@ func delivered(t *testing.T, h Harness, job string) (forge.Commit, forge.CommitR
 func findReview(t *testing.T, h Harness, branch, wantID string, wantState forge.ReviewState) {
 	t.Helper()
 
-	got, err := h.Forge.FindReview(t.Context(), h.Repo, branch, "main")
-	if err != nil || !got.Own || got.ID != wantID || got.State != wantState || got.Branch != branch || got.FromFork() {
+	got, own, err := h.Forge.FindReview(t.Context(), h.Repo, branch, "main")
+	if err != nil || !own || got.ID != wantID || got.State != wantState || got.Branch != branch || got.FromFork() {
 		t.Fatalf("FindReview(%s) = %+v, %v; want the review request %s in the state %s",
 			branch, got, err, wantID, wantState)
 	}
@@ -103,7 +103,7 @@ func caseFindReviewOrder(t *testing.T, h Harness) {
 	// another branch.
 	findReview(t, h, "dustpan/j-32", first.ID, forge.ReviewMerged)
 
-	if got, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-32", "release"); err != nil || got.ID != second.ID {
+	if got, _, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-32", "release"); err != nil || got.ID != second.ID {
 		t.Fatalf("FindReview into release = %+v, %v; want %s", got, err, second.ID)
 	}
 }
@@ -150,8 +150,8 @@ func caseFindReviewOfAPerson(t *testing.T, h Harness) {
 		t.Fatalf("PersonReview = %v", err)
 	}
 
-	got, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-39", "main")
-	if err != nil || got.ID != id || got.Own {
+	got, own, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-39", "main")
+	if err != nil || got.ID != id || own {
 		t.Fatalf("FindReview = %+v, %v; want %s, which is not the own one", got, err, id)
 	}
 
@@ -175,7 +175,7 @@ func caseFindReviewNone(t *testing.T, h Harness) {
 	}
 
 	for _, branch := range []string{"dustpan/j-33", "dustpan/no-such-branch"} {
-		got, err := h.Forge.FindReview(ctx, h.Repo, branch, "main")
+		got, _, err := h.Forge.FindReview(ctx, h.Repo, branch, "main")
 		if !errors.Is(err, forge.ErrNotFound) || got.ID != "" {
 			t.Errorf("FindReview(%s) = %+v, %v; want ErrNotFound", branch, got, err)
 		}
@@ -192,13 +192,13 @@ func caseFindReviewInvalid(t *testing.T, h Harness) {
 		"", "main", "dustpan", "dustpan/", "dustpan/../main", "dustpan/a b", "dustpan/a\nb", "Dustpan/j-1",
 		"dustpan/a:b", "refs/heads/dustpan/j-1",
 	} {
-		if _, err := h.Forge.FindReview(ctx, h.Repo, branch, "main"); !errors.Is(err, forge.ErrInvalid) {
+		if _, _, err := h.Forge.FindReview(ctx, h.Repo, branch, "main"); !errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("FindReview(%q) = %v, want ErrInvalid", branch, err)
 		}
 	}
 
 	for _, target := range []string{"", "../main", "a b", "main\n"} {
-		if _, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-1", target); !errors.Is(err, forge.ErrInvalid) {
+		if _, _, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-1", target); !errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("FindReview into %q = %v, want ErrInvalid", target, err)
 		}
 	}

@@ -737,7 +737,7 @@ func reviewCalls(h Harness, id string) map[string]func(context.Context) error {
 			return err
 		},
 		"FindReview": func(ctx context.Context) error {
-			_, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-18", "main")
+			_, _, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-18", "main")
 
 			return err
 		},

@@ -2,15 +2,22 @@ package forgetest
 
 import (
 	"bytes"
+	"context"
 	"testing"
-
-	"opendustpan.org/opendustpan/pkg/forge"
 )
 
-// RunProver runs the conformance suite of forge.Prover. ready returns a Prover
+// prover is the interface Prover of an adapter. The type of the adapter stays in
+// its package, because no other package of the port names it.
+type prover interface {
+	Ready() bool
+	Seal(ctx context.Context, binding []byte) ([]byte, error)
+	Open(ctx context.Context, binding, proof []byte) (bool, error)
+}
+
+// RunProver runs the conformance suite of the Prover of an adapter. ready returns a Prover
 // that has its key, and other returns one with another key. noKey returns one
 // with no key.
-func RunProver(t *testing.T, ready, other, noKey func(t *testing.T) forge.Prover) {
+func RunProver[P prover](t *testing.T, ready, other, noKey func(t *testing.T) P) {
 	t.Helper()
 
 	t.Run("a proof opens for its binding only", func(t *testing.T) {
@@ -43,7 +50,7 @@ func RunProver(t *testing.T, ready, other, noKey func(t *testing.T) forge.Prover
 	})
 }
 
-func seal(t *testing.T, p forge.Prover, binding []byte) []byte {
+func seal(t *testing.T, p prover, binding []byte) []byte {
 	t.Helper()
 
 	proof, err := p.Seal(t.Context(), binding)
@@ -56,7 +63,7 @@ func seal(t *testing.T, p forge.Prover, binding []byte) []byte {
 
 // opens calls Open and fails the test on an error: a proof that does not open
 // is no error.
-func opens(t *testing.T, p forge.Prover, binding, proof []byte) bool {
+func opens(t *testing.T, p prover, binding, proof []byte) bool {
 	t.Helper()
 
 	ok, err := p.Open(t.Context(), binding, proof)
@@ -67,7 +74,7 @@ func opens(t *testing.T, p forge.Prover, binding, proof []byte) bool {
 	return ok
 }
 
-func caseProverBinding(t *testing.T, p forge.Prover) {
+func caseProverBinding(t *testing.T, p prover) {
 	t.Helper()
 
 	if !p.Ready() {

@@ -71,9 +71,9 @@ func TestFindReviewOfAnotherAccount(t *testing.T) {
 				"GET /users/dustpan[bot]": tt.account,
 			})
 
-			got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
-			if !errors.Is(err, tt.want) && (tt.want != nil || err != nil) || got.Own != tt.own {
-				t.Fatalf("FindReview = %+v, %v; want own %v, %v", got, err, tt.own, tt.want)
+			got, own, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
+			if !errors.Is(err, tt.want) && (tt.want != nil || err != nil) || own != tt.own {
+				t.Fatalf("FindReview = %+v, %v, %v; want own %v, %v", got, own, err, tt.own, tt.want)
 			}
 		})
 	}
@@ -154,7 +154,7 @@ func TestFindReviewReadsTheList(t *testing.T) {
 
 			f := cannedForge(t, map[string]hostAnswer{listPath: tt.list, pullPath: okAnswer(pullJSON())})
 
-			got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
+			got, _, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
 			if !errors.Is(err, tt.want) || (tt.want == nil) != (got.ID == "7") {
 				t.Fatalf("FindReview = %+v, %v; calls %v; want the error %v", got, err, f.calls(), tt.want)
 			}
@@ -183,7 +183,7 @@ func TestFindReviewChecksThePullRequest(t *testing.T) {
 			listPath: okAnswer([]any{listedPull(7, "open")}), pullPath: okAnswer(pull),
 		})
 
-		got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
+		got, _, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
 		if !errors.Is(err, forge.ErrUnavailable) || got.ID != "" {
 			t.Errorf("%s: FindReview = %+v, %v; want ErrUnavailable", name, got, err)
 		}
@@ -203,7 +203,8 @@ func TestFindReviewComparesNumbers(t *testing.T) {
 		"GET /repos/acme/infra/pulls/10": statusAnswer(http.StatusNotFound, ""),
 	})
 
-	if _, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main"); !errors.Is(err, forge.ErrUnavailable) {
+	_, _, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
+	if !errors.Is(err, forge.ErrUnavailable) {
 		t.Fatalf("FindReview = %v, want ErrUnavailable after the read of number 10", err)
 	}
 
