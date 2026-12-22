@@ -174,7 +174,7 @@ const gateObjectCoveringTest = "TestGateRoutes"
 
 // gateObjectAllowEntries returns the routes of the gates and the access limits
 // of a namespace, a collection, a unit and the installation, plus the namespace
-// starter pack list. Each covering test uses the real server.
+// starter pack list and install. Each covering test uses the real server.
 func gateObjectAllowEntries() []AllowEntry {
 	reason := "Operator and console route: no CLI manages gates or access limits. " +
 		"The harness step calls it through the real server and checks the answer."
@@ -190,15 +190,23 @@ func gateObjectAllowEntries() []AllowEntry {
 
 	const item = "/{id}"
 
-	out := make([]AllowEntry, 0, 2*4*len(bases)+1)
+	const testReason = "Neither CLI knows the starter gate packs. The test calls the route on each store."
 
-	// TestGatePackCatalog checks the list with a personal token before and after grant removal.
-	out = append(out, AllowEntry{
-		Method:       http.MethodGet,
-		Path:         namespacePath + "/gate-packs",
-		CoveringTest: "TestGatePackCatalog",
-		Reason:       "Neither CLI lists starter gate packs. The test calls the route on each store.",
-	})
+	// TestGatePackCatalog lists the packs with a personal token before and after
+	// grant removal, and installs one.
+	packs := []AllowEntry{
+		{
+			Method: http.MethodGet, Path: namespacePath + "/gate-packs",
+			CoveringTest: "TestGatePackCatalog", Reason: testReason,
+		},
+		{
+			Method: http.MethodPost, Path: namespacePath + "/gate-packs/{id}/install",
+			CoveringTest: "TestGatePackCatalog", Reason: testReason,
+		},
+	}
+
+	out := make([]AllowEntry, 0, 2*4*len(bases)+len(packs))
+	out = append(out, packs...)
 
 	for _, base := range bases {
 		for _, kind := range []string{"/gates", "/access-limits"} {

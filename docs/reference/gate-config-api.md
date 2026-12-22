@@ -84,12 +84,13 @@ approval rules of its namespace. A `GET` of an ID that a wider scope holds
 answers 404 with `gate.not-found`. The server serves these routes only when the
 store keeps gates.
 
-When the installation setting `freshAuthEnabled` is on, a change (`PUT` or
-`DELETE`) needs a console session with a recent sign-in. The setting is off by
-default, and a change then works with an access token. With the setting on, an
-access token never gives a recent sign-in. The change fails with 403 and the code
-`mfa.fresh-step-required`. To change an object, sign in to the
-console again and repeat the call with the session (see
+A change (`PUT` or `DELETE`) works with a console session or an access token
+while the installation setting
+[`freshAuthEnabled`](../guides/approval-rules.md#the-setting-freshauthenabled)
+is off, which is the default. While the setting is on, a change needs a console
+session with a recent sign-in. An access token never gives one, so a change with
+a token then fails with 403 and the code `mfa.fresh-step-required`. Sign in to
+the console again and repeat the call with the session (see
 [Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
 server writes an audit entry for each successful change.
 
@@ -106,6 +107,54 @@ The list is the same for each namespace. The request makes no gate.
 The example gate in version 1 uses `evaluate` mode. It matches at
 `change.planned` when the plan summary is unavailable for review.
 The pack has no approval rule.
+
+## Install a starter pack
+
+`POST /namespaces/{namespace}/gate-packs/{id}/install` needs
+`namespace:manage-gates` on the namespace. It takes no body. It adds the gate of
+the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
+no change. The server does not evaluate gates at `change.planned` for a job yet,
+so the gate of the pack `change-plan` writes no decision record in this version.
+
+```sh
+curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/gate-packs/change-plan/install"
+```
+
+The answer has status 201, the pack, and the stored gate:
+
+```json
+{
+  "pack": {"id": "change-plan", "version": 1, "framework": "designed against SOC 2 CC8.1"},
+  "gate": {"id": "require-plan", "decisionPoint": "change.planned", "mode": "evaluate", "version": 1}
+}
+```
+
+The example shows some of the fields of the gate. An install works with an access
+token and never asks for a recent sign-in, because it only adds a gate that
+refuses no change. One effect stays: while the namespace has the gate, the installation
+cannot save a `final` gate with the same ID. To change the gate to `enforce` mode, use
+`PUT {scope}/gates/require-plan`.
+
+| Status | Code | Reason |
+| --- | --- | --- |
+| 400 | `request.body-invalid` | The request has a body |
+| 400 | `namespace.invalid-name` | The name of the namespace is not valid |
+| 403 | `access.denied` | The caller does not have `namespace:manage-gates` on the namespace |
+| 404 | `namespace.not-found` | The namespace does not exist |
+| 404 | `gate.not-found` | The server ships no pack with this ID |
+| 409 | `gate.version-conflict` | The namespace has a gate with the ID of the pack gate. The install changes nothing |
+| 409 | `gate.final` | The installation has a `final` gate with the ID of the pack gate |
+| 422 | `gate.limit` | The namespace has the maximum number of gates |
+| 503 | `gate.unavailable` | The server cannot check the gate |
+
+To install a pack again, or a later version of it, delete its gate first with
+`DELETE {scope}/gates/{id}`. You then lose
+your changes of the gate, and an `enforce` mode: the new gate starts in
+`evaluate` mode.
+
+The server writes one audit entry for each install. The entry names the caller
+and the gate, and its reason names the pack and the version.
 
 ## The installation
 
@@ -129,7 +178,8 @@ of versions, IDs, bodies and fresh sign-in on this page hold for these routes to
 
 ## Sign in for a change
 
-With `freshAuthEnabled` on, a change needs a console session. This example uses a local user with a password
+While `freshAuthEnabled` is on, a change needs a console session. While it is
+off, a change can use an access token as a read does. This example uses a local user with a password
 ([Local users with a password](../guides/local-users.md)). The person needs a role
 that holds the action of the route, for example `admin` on the namespace or
 `site-administrator`. A new installation has no person with a role: see
@@ -522,7 +572,7 @@ Each answer holds the field `errorCode`.
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
-| 403 | `mfa.fresh-step-required` | The change has no recent sign-in, or the caller uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
+| 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
