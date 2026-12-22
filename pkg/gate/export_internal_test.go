@@ -55,3 +55,8 @@ func NewChangedPathsForTest(list PathList) (ChangedPaths, error) { return newCha
 func ComputePathFactsForTest(ctx context.Context, changed ChangedPaths, sets []PathSet) (PathFacts, error) {
 	return computePathFacts(ctx, changed, sets)
 }
+
+// MatchRunsForTest exposes the matcher of patterns with stars.
+func MatchRunsForTest(m, n int, star func(i int) bool, one func(i, j int) bool) bool {
+	return matchRuns(m, n, star, one)
+}
