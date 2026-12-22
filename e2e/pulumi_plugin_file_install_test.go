@@ -94,7 +94,7 @@ func installWithCommand(t *testing.T, env *e2e.Env, cli e2e.Install, block strin
 	vars = append(vars, "DUSTPAN_ADMIN_TOKEN="+env.TokenA())
 
 	res := env.RunBinaryWithEnv(t.Context(), t, vars, words[1:]...)
-	if res.ExitCode != 0 || !strings.Contains(res.Stderr, "running "+filepath.Join(cli.Dir, "pulumi")) {
+	if res.ExitCode != 0 || !strings.Contains(res.Stderr, `running "`+filepath.Join(cli.Dir, "pulumi")+`"`) {
 		t.Fatalf("the command exits %d: %s %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 
