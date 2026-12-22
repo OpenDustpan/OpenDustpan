@@ -57,11 +57,13 @@ func openHMACKey(ctx context.Context, st agent.HMACKeyStore, secrets *secret.Ins
 		return agent.ErrHMACKeyInvalid
 	case err != nil:
 		return agent.ErrHMACKeyRead
+	case len(sealed) != agent.SealedHMACKeySize:
+		return agent.ErrHMACKeyInvalid
 	}
 	plain, err := secrets.Open(ctx, agent.HMACKeyID, sealed)
 	defer clear(plain)
 	switch {
-	case errors.Is(err, secret.ErrDecrypt), errors.Is(err, secret.ErrTooLarge):
+	case errors.Is(err, secret.ErrDecrypt):
 		return agent.ErrHMACKeyOpen
 	case err != nil:
 		// The read of the installation key failed. The two keys can match.

@@ -66,6 +66,12 @@ func TestHMACKeyDevStartup(t *testing.T) {
 	}
 }
 
+// lockedKey returns a value with the length of a sealed key that starts with
+// canary. No installation key opens it.
+func lockedKey(canary []byte) []byte {
+	return append(bytes.Clone(canary), bytes.Repeat([]byte("x"), agent.SealedHMACKeySize-len(canary))...)
+}
+
 // wantKeyLog checks for one line about the agent key, and empties logs.
 func wantKeyLog(t *testing.T, logs *bytes.Buffer, parts ...string) {
 	t.Helper()
@@ -103,7 +109,8 @@ func checkMaintenanceStart(t *testing.T, kind installation.Kind) {
 	t.Helper()
 	p := newPorts(t)
 	canary := []byte("synthetic-value-for-maintenance")
-	if err := p.st.CreateAgentHMACKey(t.Context(), canary, time.Unix(1730000000, 0)); err != nil {
+	stored := lockedKey(canary)
+	if err := p.st.CreateAgentHMACKey(t.Context(), stored, time.Unix(1730000000, 0)); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
@@ -180,7 +187,8 @@ func checkKeyRefusal(t *testing.T, kind installation.Kind) {
 	t.Helper()
 	p := newPorts(t)
 	canary := []byte("synthetic-value-for-startup")
-	if err := p.st.CreateAgentHMACKey(t.Context(), canary, time.Unix(1730000000, 0)); err != nil {
+	stored := lockedKey(canary)
+	if err := p.st.CreateAgentHMACKey(t.Context(), stored, time.Unix(1730000000, 0)); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
@@ -205,7 +213,7 @@ func checkKeyRefusal(t *testing.T, kind installation.Kind) {
 			t.Fatal("startup gate or redaction failed")
 		}
 		got, readErr := p.st.ReadAgentHMACKey(t.Context())
-		if readErr != nil || !bytes.Equal(got, canary) {
+		if readErr != nil || !bytes.Equal(got, stored) {
 			t.Fatal("key changed on failure")
 		}
 		// Only the initial fixture insert can have a creation entry.

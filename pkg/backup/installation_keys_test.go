@@ -24,6 +24,9 @@ func installationSealed() map[string]string {
 	}
 }
 
+// The lists cover byte columns only. The test does not see a sealed value in a
+// text column, so do not store one there.
+
 // otherBytes lists the other byte columns: digests, public keys, documents,
 // the keys themselves, and values that no installation key seals.
 func otherBytes() []string {

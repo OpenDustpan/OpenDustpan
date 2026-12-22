@@ -124,7 +124,7 @@ func (s *Server) ensureAgentKey(ctx context.Context) error {
 		s.logger.ErrorContext(
 			ctx,
 			"the agent HMAC key is not usable, and a start after maintenance mode ends will stop",
-			slog.String("error", err.Error()),
+			slog.Any("error", err),
 		)
 	case errors.Is(err, agent.ErrHMACKeyDeferred):
 		s.logger.WarnContext(ctx, "agent HMAC key creation waits for a restart after maintenance mode ends")

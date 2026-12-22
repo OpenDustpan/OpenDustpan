@@ -161,7 +161,8 @@ the cause:
 | `the server cannot confirm the maintenance state` | The database and its log. |
 | `the server cannot make and store a key` | The database, the audit log and the key wrapper. |
 
-When the stored key or its installation key is lost, take them from a backup.
+When the stored key is damaged or its installation key is lost, take both from a
+backup.
 The server must run for a restore. Use one of these ways:
 
 - The server is in maintenance mode. It starts with the bad key, so restore a
@@ -172,7 +173,9 @@ The server must run for a restore. Use one of these ways:
   restore ends.
 
 The caller of the restore must hold `server:restore-access`, or be the bootstrap
-administrator. A restore by another caller keeps the bad key of the database.
+administrator. A restore by another caller keeps the bad key of the database,
+unless the setting
+[`restore.replace-access-tables`](restore-access-setting.md) is `true`.
 
 A restore keeps or replaces the key together with the installation key that
 seals it. The secret items always come from the backup, with their installation key. See

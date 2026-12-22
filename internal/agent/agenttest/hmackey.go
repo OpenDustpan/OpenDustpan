@@ -367,6 +367,10 @@ func checkInvalidRows(t *testing.T, st KeyStore, exec func(string)) {
 	check()
 	exec("UPDATE agent_hmac_key SET ref = 'agent-hmac-key', ciphertext = ''")
 	check()
+	// The store returns a value of a wrong length, and the service refuses it.
+	exec("UPDATE agent_hmac_key SET ciphertext = (SELECT ciphertext || ciphertext FROM valid_key)")
+	err := agentsvc.CheckHMACKey(t.Context(), st, keySecrets(t, st))
+	wantKeyError(t, err, agent.ErrHMACKeyInvalid.Error())
 	exec("DELETE FROM agent_hmac_key")
 	exec(
 		"INSERT INTO agent_hmac_key SELECT ref, ciphertext FROM valid_key UNION ALL SELECT ref, ciphertext FROM valid_key",

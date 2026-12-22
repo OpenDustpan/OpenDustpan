@@ -7,9 +7,9 @@ To try the commands on your machine, see [Start a local server for these guides]
 
 The access tables hold principals, temporary administrators, roles, grants,
 tokens and sign-in providers. They also hold the
-[agent HMAC key](agent-connection.md#the-agent-hmac-key). A restore replaces them only when the caller holds
-`server:restore-access`, which only the site administrator holds. Any other
-restore keeps the current access tables. The setting `restore.replace-access-tables`
+[agent HMAC key](agent-connection.md#the-agent-hmac-key). A restore replaces them
+only when the caller holds `server:restore-access`, which only the site
+administrator holds. Any other restore keeps the current access tables. The setting `restore.replace-access-tables`
 changes this. The default is `false`. When the value is `true`, each holder of
 `server:restore` replaces the access tables in a restore.
 
