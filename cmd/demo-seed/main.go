@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/logguard"
+	"opendustpan.org/opendustpan/internal/servertext"
 )
 
 // Settings and wire values of the seed run.
@@ -275,7 +276,9 @@ func runSeed(ctx context.Context, stdout io.Writer, base, token string, opts see
 	s := &seeder{
 		base:   strings.TrimSuffix(base, "/"),
 		token:  token,
-		client: &http.Client{Timeout: requestTimeout},
+		client: &http.Client{Timeout: requestTimeout, Transport: &servertext.Transport{
+			Next: http.DefaultTransport, Proxy: http.ProxyFromEnvironment,
+		}},
 		out:    stdout,
 	}
 

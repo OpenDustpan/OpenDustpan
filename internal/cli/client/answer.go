@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"opendustpan.org/opendustpan/internal/cli"
 )
 
 // errorAnswer is the error body of the installation API. Only the message is
@@ -55,11 +57,11 @@ func answerText(status int, message, hint string) string {
 func decodeErrorAnswer(resp *http.Response) string {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxClientBodyBytes+1))
 	if err != nil {
-		return resp.Status
+		return cli.ServerText(resp.Status)
 	}
 
 	if len(raw) > MaxClientBodyBytes {
-		return resp.Status
+		return cli.ServerText(resp.Status)
 	}
 
 	return errorAnswerText(resp.Status, raw)
@@ -68,15 +70,17 @@ func decodeErrorAnswer(resp *http.Response) string {
 // errorAnswerText renders an error body that is already read: the message, or
 // the text of the body when it is not JSON, after status.
 func errorAnswerText(status string, raw []byte) string {
+	status = cli.ServerText(status)
+
 	var doc errorAnswer
 
 	if jsonErr := json.Unmarshal(raw, &doc); jsonErr != nil || doc.Message == "" {
 		if text := strings.TrimSpace(string(raw)); text != "" {
-			return fmt.Sprintf("%s: %s", status, text)
+			return fmt.Sprintf("%s: %s", status, cli.ServerText(text))
 		}
 
 		return status
 	}
 
-	return fmt.Sprintf("%s: %s", status, doc.Message)
+	return fmt.Sprintf("%s: %s", status, cli.ServerText(doc.Message))
 }

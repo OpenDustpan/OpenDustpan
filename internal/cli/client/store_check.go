@@ -223,17 +223,7 @@ func exchange(client *http.Client, req *http.Request) (int, []byte, error) {
 // message of the server, or the status and the text of the body when the body
 // is not the JSON error shape.
 func answerMessage(status int, raw []byte) string {
-	var doc errorAnswer
-
-	if err := json.Unmarshal(raw, &doc); err == nil && doc.Message != "" {
-		return fmt.Sprintf("%d %s: %s", status, http.StatusText(status), doc.Message)
-	}
-
-	if text := strings.TrimSpace(string(raw)); text != "" {
-		return fmt.Sprintf("%d %s: %s", status, http.StatusText(status), text)
-	}
-
-	return fmt.Sprintf("%d %s", status, http.StatusText(status))
+	return errorAnswerText(fmt.Sprintf("%d %s", status, http.StatusText(status)), raw)
 }
 
 // storeCheckCall holds what each request of the command needs: the client, the

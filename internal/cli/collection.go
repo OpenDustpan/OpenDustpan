@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/collection"
 	namespacedomain "opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -349,7 +350,11 @@ func (c *ClientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		transport = c.allowed
 	}
 
-	resp, err := transport.RoundTrip(req)
+	// The filter is here, below each command, so that no command can print a
+	// credential of its request from the answer.
+	filtered := servertext.Transport{Next: transport, Proxy: transport.Proxy}
+
+	resp, err := filtered.RoundTrip(req)
 	if err != nil {
 		return nil, tlspolicy.WrapHandshake(err, dest, "--allow-tls12")
 	}
@@ -465,7 +470,7 @@ func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 func decodeInventoryError(resp *http.Response) string {
 	// Defense in depth: a server can send controls in the status text,
 	// independently of its JSON error fields.
-	status := cleanInventoryText(resp.Status)
+	status := ServerText(resp.Status)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, inventoryMaxAnswerBytes+1))
 	if err != nil || len(raw) > inventoryMaxAnswerBytes {
 		return status
@@ -477,14 +482,14 @@ func decodeInventoryError(resp *http.Response) string {
 	}
 	if jsonErr := json.Unmarshal(raw, &doc); jsonErr != nil || doc.Message == "" {
 		if text := strings.TrimSpace(string(raw)); text != "" {
-			return status + ": " + cleanInventoryText(text)
+			return status + ": " + ServerText(text)
 		}
 		return status
 	}
 	if doc.Code == "" {
-		return status + ": " + cleanInventoryText(doc.Message)
+		return status + ": " + ServerText(doc.Message)
 	}
-	return status + ": " + cleanInventoryText(doc.Code) + ": " + cleanInventoryText(doc.Message)
+	return status + ": " + ServerText(doc.Code) + ": " + ServerText(doc.Message)
 }
 
 // inventoryAnswerText returns the text of a server answer with an unexpected
@@ -529,6 +534,21 @@ func decodeCappedInventoryJSON(r io.Reader, limit int64, doc any) error {
 	}
 
 	return nil
+}
+
+// ServerText returns a text of the server ready to print in an error: with no
+// admin token of the environment, no hidden rune, and a limited length.
+//
+// Defense in depth: ClientTransport removes the credentials that a request
+// sent. This check does not rely on it. It takes the tokens from the
+// environment, so it also removes a token that no request sent.
+func ServerText(text string) string {
+	tokens, err := loadAdminTokens()
+	if err != nil && !errors.Is(err, ErrInventoryNoToken) {
+		return "[server text withheld: the admin token file cannot be read]"
+	}
+
+	return servertext.New(tokens...).Text(text)
 }
 
 func cleanInventoryText(value string) string {

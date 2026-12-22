@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -52,7 +53,7 @@ const (
 	// key, size and checksum, about 200 bytes for each blob, and the server
 	// sets no limit on the blob count. 64 MiB holds about 300,000 blobs and
 	// still stops a hostile or broken server.
-	MaxManifestAnswerBytes = 64 << 20
+	MaxManifestAnswerBytes = servertext.MaxAnswer
 )
 
 // Sentinel errors of the backup subcommand. Each error text names what
