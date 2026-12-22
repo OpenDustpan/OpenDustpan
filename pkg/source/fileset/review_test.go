@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/testchild"
 	"opendustpan.org/opendustpan/pkg/source/fileset"
 )
 
@@ -85,11 +86,33 @@ func (h *heapSpool) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestConvertMemory sends small archives with long names. Not parallel: it reads
-// the counters of the whole process.
-//
-//nolint:paralleltest // See above.
+// alone reports whether the test runs in a process of its own. If it does not,
+// alone runs it again in a child process: the test measures or changes something
+// that belongs to the whole process.
+func alone(t *testing.T) bool {
+	t.Helper()
+
+	const marker = "DUSTPAN_TEST_ALONE"
+
+	if os.Getenv(marker) != "" {
+		return true
+	}
+
+	out, err := testchild.Run(t, "^"+t.Name()+"$", marker+"=1")
+
+	// A filter that matches no test gives no error, so the output must name the test.
+	if err != nil || !strings.Contains(out, "--- PASS: "+t.Name()+" ") {
+		t.Errorf("the test in its own process: %v\n%s", err, out)
+	}
+
+	return false
+}
+
+// TestConvertMemory sends small archives with long names. Each case runs in its
+// own process, because it reads the counters of the whole process.
 func TestConvertMemory(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name        string
 		archive     []byte
@@ -103,6 +126,12 @@ func TestConvertMemory(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if !alone(t) {
+				return
+			}
+
 			var out heapSpool
 
 			content := spool(t)
@@ -375,12 +404,16 @@ func TestUnpackErrorsHoldNoPath(t *testing.T) {
 	}
 }
 
-// TestUnpackModes checks the modes with a strict umask. Not parallel: the umask
-// belongs to the process.
-//
-//nolint:paralleltest // See above.
+// TestUnpackModes checks the modes with a strict umask. It runs in its own
+// process, because the umask belongs to the process.
 func TestUnpackModes(t *testing.T) {
-	defer syscall.Umask(syscall.Umask(0o077))
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
+	syscall.Umask(0o077)
 
 	set, raw := mustConvert(t, file("d/a", "x"), script("d/b", "y"))
 	root := openRoot(t)
