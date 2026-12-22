@@ -136,7 +136,7 @@ The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
 version in its name. So the launcher refuses a tool step when it finds another
 entry whose name starts with `terraform-credentials-dustpan` in
 `.terraform.d/plugins` or in the directory of a platform in it. The reason
-names the entry. Remove the command that makes this file from the earlier step.
+names the entry. Delete the command that makes this file from the earlier step.
 OpenTofu also looks for a helper in the directory that `XDG_DATA_HOME` names. A
 tool step of an OpenTofu job that sets this variable fails before its program
 starts.

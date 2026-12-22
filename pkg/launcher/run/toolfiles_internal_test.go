@@ -58,7 +58,8 @@ func TestAddToolFilesRefusesASecondPluginDirectory(t *testing.T) {
 	files := map[string]string{}
 
 	err := r.addToolFiles(t.TempDir(), map[string]string{"XDG_DATA_HOME": "/work/data"}, files)
-	if !errors.Is(err, ErrToolFiles) || !strings.Contains(err.Error(), "XDG_DATA_HOME") || len(files) != 0 {
+	if err == nil || !errors.Is(err, ErrToolFiles) || !strings.Contains(err.Error(), "XDG_DATA_HOME") ||
+		len(files) != 0 {
 		t.Fatalf("addToolFiles = %v and %v, want ErrToolFiles with the name and no variable", err, files)
 	}
 }
