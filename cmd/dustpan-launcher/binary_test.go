@@ -312,7 +312,9 @@ func helperSocket(t *testing.T, kind string) string {
 	return path
 }
 
-// TestBinaryCopy checks that a failed replacement leaves the first copy usable.
+// TestBinaryCopy checks that a replacement that fails before it writes a byte
+// keeps the first copy, and that a later replacement installs a new file. It
+// does not check a failure between the write and the rename.
 func TestBinaryCopy(t *testing.T) {
 	t.Parallel()
 
@@ -346,6 +348,19 @@ func TestBinaryCopy(t *testing.T) {
 
 	if !os.SameFile(first, checkLauncherCopy(t, dest, want)) {
 		t.Fatal("the failed copy replaced the launcher")
+	}
+
+	if err := os.Remove(filepath.Join(part, "child")); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest); code != 0 {
+		t.Fatalf("copy after the refusal: exit %d %s", code, stderr)
+	}
+
+	// A write in place keeps the file, so a running launcher would change.
+	if os.SameFile(first, checkLauncherCopy(t, dest, want)) {
+		t.Fatal("the copy wrote into the installed launcher, want a new file")
 	}
 }
 
