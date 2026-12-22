@@ -6,7 +6,7 @@ Issue: #4843.
 
 A **developer** cancels an apply that runs on the wrong branch. The guide `docs/guides/job-cancel.md` tells them what the job can still do. They expect that nothing new starts, and that the state has each resource that the tool already made.
 
-On main, a job in the state `canceling` keeps its job token with all actions until the runner reports the end. It can get a new job token and open a new proxy session. A `pulumi` command writes with the lease of its update, and the server does not read the job at these requests. So a job that ended long ago can renew the lease and save state.
+On main, a job in the state `canceling` keeps its job token with all actions until the runner reports the end. It can get a new job token and open a new proxy session.
 
 The user path does not change: the person sends the cancel, reads the job, and reads the audit log. A refusal answers 403 or 401 to the tool, and the guide gives the command that releases a lock that stays.
 
@@ -18,11 +18,11 @@ The project owner decided on 22 December 2026 about the encryption for this last
 
 1. A canceling job gets no new step, no new job token and no new proxy session.
 2. Its job token writes state only under the lock that the job took itself, and releases this lock. Each other request gets a refusal and a denied audit entry.
-3. The lease of a Pulumi update that a job started ends with the job and with the grace of its cancel.
-4. The job token still encrypts values for the stack of the job, while a step of its apply phase runs and the grace did not pass.
+3. The job token still encrypts values for the stack of the job, while a step of its apply phase runs and the grace did not pass.
 
 ### Not in this change
 
+- The lease of a Pulumi update that a job started. #5743 ends it with the claim of the job. The server renews no claim after the grace of a cancel, so the lease ends shortly after the grace too.
 - The evidence that the pod ended, the outcome unknown, the late result and the grace of the runner pool. The change `operation-lifecycle` has them.
 - The state that a canceled job ends in. The change `end-canceled-job-canceled` and ADR 464 have it.
 - The read of the first state. A workspace with no state reads it before the first save, and the server refuses this read after the cancel. The guide names this limit.

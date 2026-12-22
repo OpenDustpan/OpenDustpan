@@ -389,7 +389,8 @@ records `unit:write` with outcome `denied` in the audit log.
   lock. No grant of the person who started the job adds an action. The token ends
   when the job ends, at the latest 12 minutes after the cancel. The reason: a
   tool that stops must save what it already changed, the state of a stack holds
-  its secrets encrypted, and a canceled job must start nothing new. The server answers 403 with the code `access.denied`, or
+  its secrets encrypted, and a canceled job must start nothing new. The server
+  answers 403 with the code `access.denied`, or
   `gate.denied` for a state write of a plan phase, and writes an audit entry with
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->

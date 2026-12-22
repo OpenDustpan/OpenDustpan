@@ -32,14 +32,6 @@ A job SHALL write state only under the lock that it took itself with its job tok
 - **WHEN** a job writes state while the person who started it, or another job of this person, holds the lock
 - **THEN** the server refuses the write and keeps the current state
 
-### Requirement: Lease of a Pulumi update that a job started
-
-The lease of an update that a job started SHALL work only while the job is live and holds the stack. It SHALL end when the job ends or when the grace of its cancel passes. For an update that changes the stack, the phase SHALL also have passed the apply decision.
-
-#### Scenario: Lease after the job
-- **WHEN** a request uses the lease after the job ended or after the grace of its cancel
-- **THEN** the server refuses the request with 403, keeps the state and the update, and writes an audit entry with the outcome denied
-
 ### Requirement: Encryption for the last write
 
 While a step of its apply phase runs and the grace did not pass, the job token of a canceling job SHALL still encrypt values for the stack of the job. It SHALL NOT decrypt a value.

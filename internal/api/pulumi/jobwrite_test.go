@@ -169,7 +169,9 @@ func TestStackServiceRefusalOfTagsIsAudited(t *testing.T) {
 // refusingJobs is a job port that refuses each question.
 type refusingJobs struct{}
 
-func (refusingJobs) CheckStateWrite(context.Context, string, stack.ID) error { return identity.ErrDenied }
+func (refusingJobs) CheckStateWrite(context.Context, string, stack.ID) error {
+	return identity.ErrDenied
+}
 
 func (refusingJobs) CheckEncrypt(context.Context, string, stack.ID) error { return identity.ErrDenied }
 

@@ -250,15 +250,18 @@ func TestRuleEncryptsForARunningApplyStep(t *testing.T) {
 		{"read while the step runs", runs, identity.ActionUnitRead, identity.ErrJobCanceling},
 		{"write while the step runs", runs, identity.ActionUnitWrite, identity.ErrJobCanceling},
 		{
-			"a job that is gone", stepCancels{canceling: true, runs: true, err: identity.ErrJobNotFound},
+			"a job that is gone",
+			stepCancels{canceling: true, runs: true, err: identity.ErrJobNotFound},
 			identity.ActionUnitEncrypt, identity.ErrJobCanceling,
 		},
 		{
-			"a store that cannot answer", stepCancels{canceling: true, runs: true, err: errCancelsDown},
+			"a store that cannot answer",
+			stepCancels{canceling: true, runs: true, err: errCancelsDown},
 			identity.ActionUnitEncrypt, errCancelsDown,
 		},
 		{
-			"a job that nobody canceled", stepCancels{canceling: false, runs: false, err: nil},
+			"a job that nobody canceled",
+			stepCancels{canceling: false, runs: false, err: nil},
 			identity.ActionUnitEncrypt, nil,
 		},
 	} {

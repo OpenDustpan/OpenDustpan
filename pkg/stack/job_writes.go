@@ -92,7 +92,6 @@ func (s *Updates) CheckEncrypt(ctx context.Context, id ID) error {
 	return jobAnswer(s.jobWrites.CheckEncrypt(ctx, jobID, id))
 }
 
-
 // jobAnswer returns the error of the service for the answer err of the port.
 func jobAnswer(err error) error {
 	switch {

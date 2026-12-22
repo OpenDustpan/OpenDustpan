@@ -12,8 +12,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// suiteJob is the job of the suite.
-const suiteJob = "job-a"
+// suiteJob is the job of the suite, and otherJob is a job that the adapter does not know.
+const (
+	suiteJob = "job-a"
+	otherJob = "job-b"
+)
+
+// noUnitCase is the name of the case of a job with no unit.
+const noUnitCase = "an empty unit ID matches no unit"
 
 // Port answers whether the job jobID may write the state of the unit id.
 type Port[ID ~string] interface {
@@ -125,10 +131,10 @@ func RunSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) Po
 		{name: "a plan phase writes nothing", job: plan, ask: suiteJob, id: held, allowed: false},
 		{name: "a job writes no other unit", job: apply, ask: suiteJob, id: other, allowed: false},
 		{name: "a job that ended writes nothing", job: ended, ask: suiteJob, id: held, allowed: false},
-		{name: "an unknown job writes nothing", job: apply, ask: "job-b", id: held, allowed: false},
+		{name: "an unknown job writes nothing", job: apply, ask: otherJob, id: held, allowed: false},
 		{name: "an empty job ID writes nothing", job: apply, ask: "", id: held, allowed: false},
 		{name: "a blank job ID writes nothing", job: apply, ask: " \t", id: held, allowed: false},
-		{name: "an empty unit ID matches no unit", job: noUnit, ask: suiteJob, id: "", allowed: false},
+		{name: noUnitCase, job: noUnit, ask: suiteJob, id: "", allowed: false},
 	}
 
 	for _, tc := range tests {
@@ -174,10 +180,10 @@ func RunLockSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]
 		{name: "a canceling job takes no lock", job: canceling, ask: suiteJob, id: held, want: identity.ErrDenied},
 		{name: "a job locks no other unit", job: apply, ask: suiteJob, id: other, want: identity.ErrDenied},
 		{name: "a job that ended takes no lock", job: ended, ask: suiteJob, id: held, want: identity.ErrDenied},
-		{name: "an unknown job takes no lock", job: apply, ask: "job-b", id: held, want: identity.ErrDenied},
+		{name: "an unknown job takes no lock", job: apply, ask: otherJob, id: held, want: identity.ErrDenied},
 		{name: "an empty job ID takes no lock", job: apply, ask: "", id: held, want: identity.ErrDenied},
 		{name: "a blank job ID takes no lock", job: apply, ask: " \t", id: held, want: identity.ErrDenied},
-		{name: "an empty unit ID matches no unit", job: noUnit, ask: suiteJob, id: "", want: identity.ErrDenied},
+		{name: noUnitCase, job: noUnit, ask: suiteJob, id: "", want: identity.ErrDenied},
 	}
 
 	for _, tc := range tests {
