@@ -22,7 +22,7 @@ type jobPort interface {
 func TestJobWritesConformance(t *testing.T) {
 	t.Parallel()
 
-	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobPort {
+	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.Port[stack.ID] {
 		return jobwritestest.Jobs[stack.ID]{j}
 	})
 	jobwritestest.RunEncryptSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
