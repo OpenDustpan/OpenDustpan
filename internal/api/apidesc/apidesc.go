@@ -60,9 +60,10 @@ var ErrInvalidOperation = errors.New("apidesc: operation is not valid")
 // both reduce to a list of operations, so Diff can compare them.
 //
 // The fields of Operation are the contract of the drift check: Diff compares
-// each of them, except Bodies. A body type only describes a
-// body. The writer holds it, and the golden file of the document checks it,
-// so Diff does not change when a body gets a schema.
+// each of them, except Bodies and Description. A body type only describes a
+// body, and a description only informs a person. The writer holds both, and the
+// golden file of the document checks them, so Diff does not change when a body
+// gets a schema.
 type Operation struct {
 	// ID is the operationId of the description, in lowerCamelCase, for
 	// example listUnits. A generator names an SDK method from it, so an ID
@@ -108,6 +109,8 @@ type Operation struct {
 	// Bodies names the body of the request and the body of the success
 	// answer. It is nil for a route that names none, and Build refuses that.
 	Bodies *Bodies
+	// Description is a text for a person, or is empty.
+	Description string
 }
 
 // Validate returns ErrInvalidOperation, wrapped, when the operation breaks an
@@ -155,7 +158,25 @@ func (o Operation) Validate() error {
 		return err
 	}
 
+	if err := validateDescription(o); err != nil {
+		return err
+	}
+
 	return validateObjects(o)
+}
+
+// maxDescription is the longest description of an operation.
+const maxDescription = 600
+
+// validateDescription refuses a description that is too long or that holds a
+// control character. A generator writes the text into a comment of the client.
+func validateDescription(o Operation) error {
+	if len(o.Description) > maxDescription ||
+		strings.ContainsFunc(o.Description, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return fmt.Errorf("%w: the description of %s %s is not valid", ErrInvalidOperation, o.Method, o.Path)
+	}
+
+	return nil
 }
 
 // validateStatus refuses an empty set of success statuses, a status outside

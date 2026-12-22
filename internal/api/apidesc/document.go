@@ -420,6 +420,10 @@ func operationObject(op Operation, failure string) object {
 		"responses":   responses,
 	}
 
+	if op.Description != "" {
+		out[keyDescription] = op.Description
+	}
+
 	if len(params) > 0 {
 		out["parameters"] = params
 	}

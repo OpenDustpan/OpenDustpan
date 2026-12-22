@@ -682,10 +682,11 @@ func serveDescription(
 // writer must refuse.
 func hostileOperation(change func(o *apidesc.Operation)) apidesc.Operation {
 	o := apidesc.Operation{
-		ID:     "getThing",
-		Method: http.MethodGet,
-		Path:   "/api/dustpan/v1/things",
-		Tags:   []string{"things"},
+		Description: "",
+		ID:          "getThing",
+		Method:      http.MethodGet,
+		Path:        "/api/dustpan/v1/things",
+		Tags:        []string{"things"},
 		Actions: []string{
 			"thing:read",
 		},

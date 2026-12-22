@@ -136,7 +136,7 @@ func readOperation(path, method string, raw json.RawMessage) (Operation, error) 
 	op := Operation{
 		ID: shape.OperationID, Method: upper, Path: path, Tags: shape.Tags, Actions: nil, ActionObjects: nil,
 		Public: false, IdempotencyKey: false, IfMatch: false, IfMatchRequired: false, ETag: false,
-		Query: nil, Statuses: nil, Bodies: nil,
+		Query: nil, Statuses: nil, Bodies: nil, Description: "",
 	}
 
 	readActions(&op, shape.Actions)

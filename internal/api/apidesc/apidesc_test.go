@@ -37,7 +37,34 @@ func op(method, path string, actions ...string) apidesc.Operation {
 		ActionObjects: objects,
 		Public:        false, IdempotencyKey: false, IfMatch: false, IfMatchRequired: false, ETag: false, Query: nil,
 		Statuses: []int{http.StatusNoContent},
-		Bodies:   &apidesc.Bodies{Request: apidesc.NoBody, Response: apidesc.NoBody},
+		Bodies:   &apidesc.Bodies{Request: apidesc.NoBody, Response: apidesc.NoBody}, Description: "",
+	}
+}
+
+// TestOperationDescription proves that the document holds the description of an
+// operation, and that a hostile text writes nothing.
+func TestOperationDescription(t *testing.T) {
+	t.Parallel()
+
+	const text = "Deletes one thing. The other instances do not see it."
+
+	o := op("DELETE", "/api/dustpan/v1/things", "thing:manage")
+	o.Description = text
+
+	document, err := apidesc.Build([]apidesc.Operation{o})
+	if err != nil || !strings.Contains(string(document), `"description": "`+text+`"`) {
+		t.Errorf("Build = %v, want a document with the text", err)
+	}
+
+	for name, hostile := range map[string]string{
+		"new line": "a\nfunc init() {}", "control character": "a\x1b[31m", "too long": strings.Repeat("a", 601),
+	} {
+		o.Description = hostile
+
+		document, err := apidesc.Build([]apidesc.Operation{o})
+		if !errors.Is(err, apidesc.ErrInvalidOperation) || document != nil {
+			t.Errorf("%s: Build = %v, want ErrInvalidOperation and no document", name, err)
+		}
 	}
 }
 

@@ -55,7 +55,7 @@ func operation(id, method, path string, statuses ...int) apidesc.Operation {
 	return apidesc.Operation{
 		ID: id, Method: method, Path: path, Statuses: statuses,
 		Tags: nil, Actions: nil, ActionObjects: nil, Public: false, IdempotencyKey: false, IfMatch: false,
-		IfMatchRequired: false, ETag: false, Query: nil, Bodies: nil,
+		IfMatchRequired: false, ETag: false, Query: nil, Bodies: nil, Description: "",
 	}
 }
 
