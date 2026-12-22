@@ -165,7 +165,8 @@ in these cases:
   server cannot tell which of the two holds.
 - The unit has a gate with the ID of a `final` gate of the target collection.
 
-The message names the ID. To keep an object of the unit, save it with another ID
+The audit log gets a denied entry of `unit:move` for the refused move. The
+message names the ID. To keep an object of the unit, save it with another ID
 first and change the gates that name it. Then delete the old object, and move
 the unit. See the
 [Gate configuration API](../reference/gate-config-api.md).

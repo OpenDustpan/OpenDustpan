@@ -1415,6 +1415,7 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 	fence, err := d.CreateNamespace(t.Context(), "acme")
 	mustJoin(t, "CreateNamespace()", err)
 	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "prod"))
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "dev"))
 
 	for _, unit := range []string{tc.unit, tc.unit + "-b"} {
 		if err = d.CreateUnit(t.Context(), "acme", tc.tool, unit, ""); err != nil {
@@ -1448,21 +1449,24 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 		t.Fatalf("Put(final gate) = %v", err)
 	}
 
-	target, err := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: "prod"})
-	if err != nil {
-		t.Fatalf("GetCollection() = %v", err)
-	}
+	// The gate of dev has the same ID, and it is not final.
+	putGateAt(t, s, gate.CollectionScope("acme", "dev"), fence)
 
 	tests := []struct {
 		name string
 		unit string
+		to   collection.Name
 		want error
 	}{
-		{"a unit with a gate of the same ID", tc.unit, gate.ErrFinal},
-		{"a unit with no gate", tc.unit + "-b", nil},
+		{"a unit with a gate of the ID of a final gate", tc.unit, "prod", gate.ErrFinal},
+		{"a unit with no gate", tc.unit + "-b", "prod", nil},
+		{"a unit with a gate of the ID of another gate", tc.unit, "dev", nil},
 	}
 
 	for _, tt := range tests {
+		target, terr := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: tt.to})
+		mustJoin(t, "GetCollection()", terr)
+
 		move := collection.Move{
 			Unit: collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: tt.unit}, From: "", To: target.Ref,
 			ToID: target.ID, EndsLock: false,
