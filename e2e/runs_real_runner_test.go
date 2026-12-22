@@ -29,6 +29,11 @@ const (
 	// realRunLimit is the longest wait for a state of a job. The takeover
 	// needs the end of the lease of the pool, which is 30 seconds.
 	realRunLimit = 3 * time.Minute
+	// realRunLeaseLeft is the least time between the loss of a runner and the
+	// next claim. The runner renews its claim after a third of the lease of 30
+	// seconds, so at least 20 seconds of the lease are left. The rest is a
+	// margin for a renewal that is late on a slow machine.
+	realRunLeaseLeft = 10 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
 )
@@ -113,6 +118,8 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 		t.Fatalf("state while the log streams = %q, want running", doc.State)
 	}
 
+	lost := time.Now()
+
 	first.Kill()
 	modules.release()
 
@@ -121,22 +128,48 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 
 	realRunWait(t, env, jobID, "succeeded")
 
+	// The second runner polls from its start, so an early end means that the
+	// server gave away a claim whose lease did not end.
+	if took := time.Since(lost); took < realRunLeaseLeft {
+		t.Fatalf("the second runner ended the job %v after the loss of the first, inside the lease", took)
+	}
+
 	if err := second.Stop(); err != nil {
 		t.Fatalf("the second runner ended with %v", err)
 	}
 
 	// The server counts the claims of the phase: the dead runner had the first.
 	doc := realRunRead(t, env, jobID)
-	if len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" || doc.Phases[0].Claims != 2 {
-		t.Fatalf("phases = %+v, want one plan phase with two claims", doc.Phases)
+	if len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" || doc.Phases[0].Claims != 2 ||
+		doc.Phases[0].Executor != second.ID() {
+		t.Fatalf("phases = %+v, want one plan phase with two claims, the last of runner %s", doc.Phases, second.ID())
 	}
 
-	if doc := realRunRead(t, env, unmatched); doc.State != "queued" && doc.State != "dispatched" {
-		t.Fatalf("state of the job with a label that no runner has = %q, want a wait for a runner", doc.State)
-	}
+	realRunWaitsForLabel(t, env, unmatched)
 
 	if log := realRunLog(t, env, jobID); !strings.Contains(log, "1 to add, 0 to change, 0 to destroy") {
 		t.Fatalf("the log of the plan phase holds no plan of one new resource:\n%s", log)
+	}
+}
+
+// realRunWaitsForLabel fails if the job id does not wait for a runner with the
+// label gpu=a100, or if a runner claimed it.
+func realRunWaitsForLabel(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, jobPath(e2e.Namespace, id), "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("read the job = %d, %v: %s", status, err, body)
+	}
+
+	if err = new(labelsGuideJob).checkWaits(body); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, phase := range realRunRead(t, env, id).Phases {
+		if phase.Claims != 0 {
+			t.Fatalf("a runner claimed the job with a label that no runner has: %s", body)
+		}
 	}
 }
 
@@ -219,8 +252,9 @@ type realRunDoc struct {
 
 // realRunPhase is one phase of a realRunDoc.
 type realRunPhase struct {
-	Kind   string `json:"kind"`
-	Claims int    `json:"claims"`
+	Kind     string `json:"kind"`
+	Claims   int    `json:"claims"`
+	Executor string `json:"executor"`
 }
 
 // realRunRead reads the job id.
