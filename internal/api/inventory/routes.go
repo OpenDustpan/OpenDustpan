@@ -124,6 +124,14 @@ func (h *Handler) buildRoutes() []Route {
 func (h *Handler) optionalRoutes() []Route {
 	var routes []Route
 
+	if h.dependents != nil {
+		routes = append(routes, Route{
+			Method: http.MethodGet, Path: dependentsPath, Scope: route.ScopeAuthorized,
+			Actions: []identity.Action{identity.ActionUnitRead}, NamespaceActions: nil,
+			Resolve: h.resolveDependents, Serve: h.getDependents, DeniedAsNotFound: true,
+		})
+	}
+
 	if h.collections != nil {
 		routes = append(routes, h.collectionRoutes()...)
 	}
