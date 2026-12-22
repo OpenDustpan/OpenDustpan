@@ -207,8 +207,9 @@ func triggerDispatcherConfig(cfg *settings, ports *triggerPorts, parts triggerPa
 		cfg.logger.Warn("the job store has no final version reader: run triggers refuse every upstream check")
 	}
 
-	// Keep automatic follows starts closed until jobs and output reads both
-	// enforce the binding. A saved selection alone cannot authorize a start.
+	// Follows lets the dispatcher check the run-as principal and its grants. It
+	// starts no automatic plan: the dispatcher and the job starter each refuse
+	// one until jobs and output reads enforce the binding.
 	out := trigger.DispatcherConfig{
 		Follows: nil,
 		Store:   cfg.triggerStore, Starter: parts.starter, Savers: parts.savers, Units: parts.units,

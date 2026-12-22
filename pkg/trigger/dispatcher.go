@@ -383,6 +383,11 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 	return job.Actor{}, ErrRunAs
 }
 
+// checkService checks the grants of the run-as principal on the target and on
+// the source of t. The authorizer looks the service up by its subject, so
+// checkService reads the record by its stable ID again after the grants. A
+// service that was disabled or removed during the checks gets no start, also
+// when another principal took its subject.
 func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service identity.Principal) error {
 	auth, ok := d.follows.(identity.Authorizer)
 	if !ok {
@@ -392,6 +397,12 @@ func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service ident
 	ctx = access.WithoutRequestCache(ctx)
 	if !d.allows(ctx, auth, service, StartAction, t.Unit) ||
 		!d.allows(ctx, auth, service, identity.ActionUnitRead, t.Source) {
+		return ErrRunAs
+	}
+
+	// Defense in depth: actorOf made the same check before the grants. This
+	// one does not rely on it.
+	if _, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID); err != nil {
 		return ErrRunAs
 	}
 	return nil

@@ -3,12 +3,14 @@ package trigger_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/trigger/triggertest"
 )
@@ -23,29 +25,52 @@ type dispatchProbe struct {
 	auth        identity.Authorizer
 }
 
+// GetPrincipal changes the record between the check of the service and the
+// second read after its grants.
+func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	rec, err := p.followsRecord.GetPrincipal(ctx, id)
+	if p.calls < 2 {
+		return rec, err
+	}
+	switch p.mode {
+	case "service disabled late":
+		rec.DisabledAt = time.UnixMilli(1)
+	case "service replaced late":
+		rec.ID = "prn-canary"
+	case "service gone late":
+		return principal.Principal{}, principal.ErrNotFound
+	default:
+		// Keep the service.
+	}
+	return rec, err
+}
+
 func (p *dispatchProbe) Get(ctx context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
 	row, err := p.Store.Get(ctx, ns, id)
-	switch p.mode {
-	case "read failure":
+	if p.mode == "read failure" {
 		return row, errGrantDown
-	case "unbound":
-		row.RunAsID = ""
-	case "replaced":
-		row.RunAsID = "prn-canary"
-	case "disabled":
-		row.Enabled = false
-	case "foreign":
-		row.Unit.Namespace = "other"
-	case "new target":
-		row.Unit.ID = "c"
-	case "new source":
-		row.Source.ID = "c"
-	case "wrong trigger":
-		row.ID = "f2"
-	default:
-		// Keep the stored binding.
+	}
+	if change, ok := rowChanges()[p.mode]; ok {
+		change(&row)
 	}
 	return row, err
+}
+
+// rowChanges holds one change of each field that a stale row can differ in.
+func rowChanges() map[string]func(*trigger.Trigger) {
+	return map[string]func(*trigger.Trigger){
+		"unbound":         func(row *trigger.Trigger) { row.RunAsID = "" },
+		"replaced":        func(row *trigger.Trigger) { row.RunAsID = "prn-canary" },
+		"disabled":        func(row *trigger.Trigger) { row.Enabled = false },
+		"foreign":         func(row *trigger.Trigger) { row.Unit.Namespace = "other" },
+		"new target":      func(row *trigger.Trigger) { row.Unit.ID = "c" },
+		"new source":      func(row *trigger.Trigger) { row.Source.ID = "c" },
+		"new target tool": func(row *trigger.Trigger) { row.Unit.Tool = "pulumi" },
+		"new source tool": func(row *trigger.Trigger) { row.Source.Tool = "pulumi" },
+		"new saver":       func(row *trigger.Trigger) { row.LastSaver = "user:canary" },
+		"new saver ID":    func(row *trigger.Trigger) { row.LastSaverID = "prn-canary" },
+		"wrong trigger":   func(row *trigger.Trigger) { row.ID = "f2" },
+	}
 }
 
 func (p *dispatchProbe) LastFinal(context.Context, graph.Unit) (string, bool, error) {
@@ -57,7 +82,9 @@ func (p *dispatchProbe) Object(_ context.Context, u graph.Unit) (identity.Object
 	p.trace += " " + u.ID
 	switch p.mode {
 	case "lookup " + u.ID:
-		return identity.Object{}, errGrantDown
+		// Return the right unit too: the error alone must refuse.
+		obj, err := identity.UnitObject(u.Tool, u.Namespace, "same-name")
+		return obj.WithUnitID(u.ID), errors.Join(errGrantDown, err)
 	case "replacement " + u.ID:
 		u.ID = "c"
 	case "no ID " + u.ID:
@@ -108,11 +135,16 @@ func TestFollowsDispatchGrants(t *testing.T) {
 	const plan = " final b plan"
 	const read = plan + " a read"
 	for trace, modes := range map[string][]string{
-		" final":        {"read failure", "unbound", "replaced", "disabled", "foreign", "new target", "new source", "wrong trigger"},
-		" final b":      {"lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
-		plan:            {"deny b", "grant failure b"},
-		plan + " a":     {"lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
-		read:            {"deny a", "grant failure a"},
+		" final": {
+			"read failure", "unbound", "replaced", "disabled", "foreign", "new target", "new source", "wrong trigger",
+			"new target tool", "new source tool", "new saver", "new saver ID", "no authorizer",
+		},
+		" final b":  {"lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
+		plan:        {"deny b", "grant failure b"},
+		plan + " a": {"lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
+		read: {
+			"deny a", "grant failure a", "service disabled late", "service replaced late", "service gone late",
+		},
 		read + " final": {"service only"},
 	} {
 		for _, mode := range modes {
@@ -142,10 +174,15 @@ func checkDispatch(t *testing.T, mode, want string, prime func(*dispatchProbe) c
 		followsRecord: &followsRecord{p: service, err: nil, calls: 0}, AdminOnly: identity.AdminOnly{},
 		Units: log, Store: store, mode: mode, trace: "", auth: nil,
 	}
-	d, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+	cfg := trigger.DispatcherConfig{
 		Follows: probe, Store: probe, Starter: starter, Savers: savers, Units: probe, Audit: log, Fences: newFences(),
 		Versions: probe, Now: func() time.Time { return time.UnixMilli(1800000000000) },
-	})
+	}
+	if mode == "no authorizer" {
+		// The port resolves the service but cannot check a grant.
+		cfg.Follows = probe.followsRecord
+	}
+	d, err := trigger.NewDispatcher(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,8 +216,16 @@ func checkDispatchTrace(
 ) {
 	t.Helper()
 	subject, reads := "valid", 1
-	if want == " final" {
+	switch {
+	case probe.mode == "no authorizer":
+		// The service is known. No recheck of the version follows, because a
+		// missing authorizer refuses at once.
+	case want == " final":
 		subject, reads = "missing", 0
+	case strings.HasSuffix(want, " final"), strings.HasSuffix(probe.mode, " late"):
+		reads = 2
+	default:
+		// A refused grant needs no second read.
 	}
 	if probe.trace != want || probe.calls != reads {
 		t.Fatalf("trace %q, %d principal reads, want %q and %d", probe.trace, probe.calls, want, reads)
