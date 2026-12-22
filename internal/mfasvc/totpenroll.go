@@ -213,7 +213,8 @@ type ConfirmTOTPInput struct {
 // confirm works once: the store records its step. It returns
 // ErrSecondFactorFailed for a wrong code, a factor that is not the pending one
 // or expired, and a person whose factors are locked. It returns
-// sessionauth.ErrMFAOff and ErrBreakGlassFactor as Enroll does. It returns
+// sessionauth.ErrMFAOff, ErrBreakGlassFactor and localuser.ErrDemoFixed as Enroll
+// does. It returns
 // mfa.ErrFreshStep for a person who got a factor after the enroll and has no
 // fresh step, session.ErrGenerationChanged for a sign-in that ended, and
 // mfa.ErrUnavailable. Each refusal writes one denial entry.
@@ -302,8 +303,8 @@ func (s *TOTPEnrollment) confirmed(ctx context.Context, a *Actor, id string) (au
 	return e, nil
 }
 
-// checkOpen refuses while built-in MFA is off, and refuses a break-glass
-// account, which signs in with its passkey only. A setting or a person that
+// checkOpen refuses while built-in MFA is off, refuses a break-glass account,
+// which signs in with its passkey only, and refuses the demo person. A setting or a person that
 // cannot be read refuses.
 func (s *TOTPEnrollment) checkOpen(ctx context.Context, a *Actor, refused target) error {
 	policy, err := s.cfg.Policy.Policy(ctx)

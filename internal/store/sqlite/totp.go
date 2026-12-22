@@ -238,6 +238,13 @@ func confirmTOTPIn(ctx context.Context, q *db.Queries, c stepup.TOTPConfirm) err
 		return fmt.Errorf("select pending TOTP factor: %w", err)
 	}
 
+	// Defense in depth: the service and the enroll refuse a break-glass account
+	// and the demo person too, and a disabled person has no session. This check
+	// does not rely on them.
+	if err := requireEnrollable(ctx, q, c.PersonID); err != nil {
+		return totpRefusal(err)
+	}
+
 	if f.PendingUntilMs < codec.Millis(c.At) {
 		return refusal{stepup.ErrExpired}
 	}

@@ -32,6 +32,7 @@ func RunTOTPEnrollment(t *testing.T, newStore func(t *testing.T) EnrollmentStore
 	t.Helper()
 	for name, test := range map[string]func(t *testing.T, s EnrollmentStore){
 		"an enroll of a break-glass account or a disabled person fails with ErrInvalid": testEnrollNotEnrollable,
+		"a confirm of a person disabled after the enroll fails with ErrInvalid":         testConfirmNotEnrollable,
 		"a confirm deletes the open enrollment code with an entry":                      testConfirmEndsCode,
 		"an add of a passkey deletes the open enrollment code and the pending factor":   testPasskeyEndsCode,
 		"a remove of a factor deletes the open enrollment code":                         testRemoveEndsCode,
@@ -65,6 +66,31 @@ func testEnrollNotEnrollable(t *testing.T, s EnrollmentStore) {
 		}
 		wantErr(t, "pending factor of "+id, errOf(s.PendingTOTP(t.Context(), id)), stepup.ErrNotFound)
 	}
+}
+
+// testConfirmNotEnrollable proves the check of the confirm alone: the enroll
+// passed before the change of the person.
+func testConfirmNotEnrollable(t *testing.T, s EnrollmentStore) {
+	t.Helper()
+	newPerson(t, s, personOne)
+	if err := s.EnrollTOTP(t.Context(), newPending(personOne, factorOne, []byte{1}),
+		serverSuccessEntry("totp:late-enroll", totpAt(entrySecond)),
+		serverEntry("totp:late-enroll-refusal", totpAt(entrySecond))); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	if err := s.DisablePrincipal(t.Context(), personOne, serverSuccessEntry("off", totpAt(0))); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	_, err := s.ConfirmTOTP(t.Context(), stepup.TOTPConfirm{
+		TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorOne},
+		Step:    confirmStep, At: totpAt(confirmSecond), Generation: 0,
+	}, serverSuccessEntry("totp:late-confirm", totpAt(confirmSecond)),
+		serverEntry("totp:late-confirm-refusal", totpAt(confirmSecond)))
+	wantErr(t, "confirm of a disabled person", err, stepup.ErrInvalid)
+	if got := wantTOTPEntries(t, s, "totp:late-confirm-refusal", 1); got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entry outcome = %s, want denied", got[0].Outcome)
+	}
+	wantErr(t, "active factor", errOf(s.TOTP(t.Context(), personOne)), stepup.ErrNotFound)
 }
 
 // openCode stores an open enrollment code for personOne.

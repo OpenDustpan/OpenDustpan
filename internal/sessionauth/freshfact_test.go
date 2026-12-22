@@ -156,7 +156,7 @@ func TestBindFact(t *testing.T) {
 	zero := s
 	zero.Generation = 0
 
-	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(s), now); !got.IsZero() {
+	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(zero), now); !got.IsZero() {
 		t.Fatalf("BindFact with no generation in the claims = %+v, want no fact", got)
 	}
 
