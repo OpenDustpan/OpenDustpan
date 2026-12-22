@@ -16,21 +16,25 @@ Before each step of the role `tool` of an OpenTofu job, the launcher SHALL write
 
 ### Requirement: No other program answers in place of the launcher
 
-The launcher SHALL refuse a tool step when a plugin directory of OpenTofu in the home of the steps holds an entry that OpenTofu could read as the helper `dustpan`, with or without a version, and that is not the link to the launcher. It SHALL refuse a plugin directory that is a link or not a directory. It SHALL refuse a tool step of an OpenTofu job that sets `XDG_DATA_HOME`, because OpenTofu looks for a helper there too. It SHALL refuse a launcher binary that the step user can replace. It SHALL remove nothing. The reason SHALL name the entry.
+The launcher SHALL refuse a tool step when a plugin directory of OpenTofu in the home of the steps holds an entry that OpenTofu could read as the helper `dustpan`, with or without a version, and that is not the link to the launcher. It SHALL refuse a plugin directory that is a link or not a directory. It SHALL refuse a tool step of an OpenTofu job that sets `XDG_DATA_HOME`, because OpenTofu looks for a helper there too. It SHALL remove nothing. The reason SHALL name the entry.
 
 #### Scenario: A hook step leaves a helper with a version
 
 - **WHEN** a hook step makes `.terraform.d/plugins/terraform-credentials-dustpan_v9.9.9` in the home
 - **THEN** the next tool step does not start, and its log names the file
 
-#### Scenario: A launcher that the step user can replace
-- **WHEN** the step user owns or can write the launcher binary or a directory of its path
-- **THEN** the tool step does not start
-
 #### Scenario: A second tool step
 
 - **WHEN** the link to the launcher exists from an earlier tool step
 - **THEN** the next tool step starts
+
+### Requirement: The step user cannot replace the helper program
+
+The launcher SHALL refuse a tool step of an OpenTofu job when the step user can replace the launcher binary that the link names.
+
+#### Scenario: A launcher that the step user can replace
+- **WHEN** the step user owns or can write the launcher binary or a directory of its path
+- **THEN** the tool step does not start
 
 ### Requirement: An OpenTofu step with no credentials does not start
 
