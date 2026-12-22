@@ -60,9 +60,13 @@ When a client creates a Pulumi update, refresh or destroy through the Pulumi Clo
 - **WHEN** a runner creates the update of its own job with the job token of a phase that passed the apply decision
 - **THEN** the server evaluates the gates of state.write and writes a decision record, and a deny gate refuses the create
 
-#### Scenario: Job token starts the update of another principal
-- **WHEN** a runner starts an update that another principal created, with the job token of a phase that did not pass the apply decision
+#### Scenario: Job token of a plan phase starts an update
+- **WHEN** a runner starts an update, a refresh or a destroy of any principal with the job token of a phase that did not pass the apply decision
 - **THEN** the server answers 403, starts nothing, gives no lease and writes a denied audit entry
+
+#### Scenario: Job token of an apply phase starts an update
+- **WHEN** a runner starts an update, a refresh or a destroy with the job token of a phase that passed the apply decision
+- **THEN** the gates of state.write decide about the stored kind, the server writes a decision record for the start, and a deny gives no lease
 
 #### Scenario: Preview and dry run meet no gate and save no state
 - **WHEN** a client creates a preview, or an update, a refresh or a destroy with the option `dryRun`

@@ -364,15 +364,18 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
+		kind   string
 		create string
 		mode   gate.Mode
 		apply  bool
 		status int
 	}{
-		{"plan phase", `{}`, gate.ModeEvaluate, false, http.StatusForbidden},
-		{"plan phase and a dry run", `{"options":{"dryRun":true}}`, gate.ModeEnforce, false, http.StatusOK},
-		{"apply phase and a deny gate", `{}`, gate.ModeEnforce, true, http.StatusForbidden},
-		{"apply phase and evaluate mode", `{}`, gate.ModeEvaluate, true, http.StatusOK},
+		{"plan phase", "update", `{}`, gate.ModeEvaluate, false, http.StatusForbidden},
+		{"plan phase and a dry run", "update", `{"options":{"dryRun":true}}`, gate.ModeEnforce, false, http.StatusOK},
+		{"apply phase and a deny gate", "update", `{}`, gate.ModeEnforce, true, http.StatusForbidden},
+		{"apply phase and a gate on refresh", "refresh", `{}`, gate.ModeEnforce, true, http.StatusForbidden},
+		{"apply phase and a gate on destroy", "destroy", `{}`, gate.ModeEnforce, true, http.StatusForbidden},
+		{"apply phase and evaluate mode", "update", `{}`, gate.ModeEvaluate, true, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,8 +383,8 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 			env := setupJobTokenStateGate(t)
 			env.bindJobToStack(t)
 
-			start := pulumiReq(http.MethodPost, "/update/"+env.createByPerson(t, tc.create), `{}`)
-			env.putStackGate(t, tc.mode)
+			start := pulumiReq(http.MethodPost, "/update/"+env.createByPerson(t, tc.kind, tc.create), `{}`)
+			env.putStackGateOn(t, tc.mode, gateOperationOf(tc.kind))
 
 			if tc.apply {
 				env.setApplyPhase(t, "job-1")
@@ -403,15 +406,25 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 	}
 }
 
-// createByPerson creates an update with the token of a person and returns its ID.
-func (e gateEnv) createByPerson(t *testing.T, body string) string {
+// gateOperationOf returns the operation kind at the gates of the route kind.
+func gateOperationOf(kind string) string {
+	if kind == "update" {
+		return "apply"
+	}
+
+	return kind
+}
+
+// createByPerson creates an update of kind with the token of a person and
+// returns its ID.
+func (e gateEnv) createByPerson(t *testing.T, kind, body string) string {
 	t.Helper()
 
 	var created struct {
 		UpdateID string `json:"updateID"`
 	}
 
-	status, answer := e.send(t, adminToken, pulumiReq(http.MethodPost, "/update", body))
+	status, answer := e.send(t, adminToken, pulumiReq(http.MethodPost, "/"+kind, body))
 	if err := json.Unmarshal([]byte(answer), &created); err != nil || status != http.StatusOK {
 		t.Fatalf("create = %d %s, %v", status, answer, err)
 	}
@@ -422,6 +435,13 @@ func (e gateEnv) createByPerson(t *testing.T, body string) string {
 // putStackGate saves a deny gate for the operation kind apply on the stack
 // acme/web/prod.
 func (e gateEnv) putStackGate(t *testing.T, mode gate.Mode) {
+	t.Helper()
+
+	e.putStackGateOn(t, mode, "apply")
+}
+
+// putStackGateOn saves a deny gate for operation on the stack acme/web/prod.
+func (e gateEnv) putStackGateOn(t *testing.T, mode gate.Mode, operation string) {
 	t.Helper()
 
 	scope, err := gate.UnitScope("acme", "pulumi", "web/prod")
@@ -436,7 +456,7 @@ func (e gateEnv) putStackGate(t *testing.T, mode gate.Mode) {
 
 	g := gate.Gate{
 		Scope: scope, ID: "no-up", Version: 0, DecisionPoint: gate.PointStateWrite,
-		Condition: `context.operation.kind == "apply"`, Unless: "", Outcome: gate.OutcomeDeny,
+		Condition: `context.operation.kind == "` + operation + `"`, Unless: "", Outcome: gate.OutcomeDeny,
 		Message: "Updates are frozen for the test.", Mode: mode, OnError: gate.OnErrorFail, Final: false,
 		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
 		State:       "", Reads: nil,

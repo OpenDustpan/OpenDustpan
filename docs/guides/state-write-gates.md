@@ -203,8 +203,9 @@ the option with the update and refuses each save of state of that update with
 `409`, so the option does not go around a gate.
 
 A new gate does not stop a Pulumi update that a client created before you saved
-the gate. An update that no client started has no time limit, and each principal
-that can write the stack and knows the ID of the update can start it.
+the gate. An update that no client started has no time limit, and each person
+who can write the stack and knows the ID of the update can start it. A start with
+the token of a job meets the gates again.
 
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass

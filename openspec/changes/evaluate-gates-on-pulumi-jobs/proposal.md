@@ -96,7 +96,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 224: Gates at fixed decision points** (owner-tagged: decision 2, 13, 16).
 
 - Decisions that apply: 2 (extended), 3 (current), 7 (current), 13 (current), 16 (changed), 17 (current).
-- Changed by: ADR 241 extends decision 16; ADR 286 changes; ADR 313 extends decision 1; ADR 317 changes decision 1; ADR 335 changes decision 16; ADR 335 extends decision 9; ADR 335 extends decision 13; ADR 342 changes decision 16; ADR 353 changes decision 14; ADR 353 extends decision 2; ADR 354 extends; ADR 377 changes decision 8; ADR 377 extends decision 9; ADR 395 extends decision 16. Chain to the end: ADR 241, ADR 286, ADR 313, ADR 317, ADR 335, ADR 342, ADR 353, ADR 354, ADR 248, ADR 343, ADR 319, ADR 365.
+- Changed by: ADR 241 extends decision 16; ADR 286 changes; ADR 313 extends decision 1; ADR 317 changes decision 1; ADR 335 changes decision 16; ADR 335 extends decision 9; ADR 335 extends decision 13; ADR 342 changes decision 16; ADR 353 changes decision 14; ADR 353 extends decision 2; ADR 354 extends; ADR 377 changes decision 8; ADR 377 extends decision 9; ADR 395 extends decision 16. Chain to the end: ADR 241, ADR 286, ADR 313, ADR 317, ADR 335, ADR 342, ADR 353, ADR 354, ADR 377, ADR 395, ADR 248, ADR 343, ADR 319, ADR 365.
 - Current rule: this ADR, with ADR 241, 286, 313, 317, 335, 342, 353, 354, 377, 395.
 - Quote: "Modes. A gate in `enforce` mode gives its outcome. A gate in `evaluate` mode is evaluated and written in the record, with no effect. A new gate starts in `evaluate` mode unless the request names `enforce`."
 - Quote: "Break-glass accounts meet the gates. A session of a break-glass account (ADR 70) is outside the access limits (ADR 223 decision 7). Gates, approval rules and fixed controls hold for each change of such a session."
@@ -124,7 +124,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+- Which operation kind has `pulumi import`? ADR 224 decision 16 (owner-tagged) names the kind `import`. The CLI sends the command to the same route as `pulumi up`, so the server gives the kind `apply`. The owner must decide. Until then, the pull request of the CLI point does not merge.
 
 Questions considered and answered:
 
