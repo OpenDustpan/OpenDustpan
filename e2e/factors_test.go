@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/internal/totp"
@@ -157,7 +156,7 @@ func addTOTPWithCode(t *testing.T, admin codeIssuer, c localClient, person signe
 		t.Fatalf("decode the secret of the factor: %v", err)
 	}
 
-	step := totp.StepOf(time.Now())
+	step := totp.StepOf(serverTime(t, c.env))
 	c.send(t, http.MethodPost, "/api/dustpan/v1/me/factors/totp/"+factor.ID+"/confirm",
 		`{"code":"`+totp.Code(secret, step)+`"}`, asBrowser(person.csrf)).
 		want(t, "confirm", http.StatusNoContent, "")

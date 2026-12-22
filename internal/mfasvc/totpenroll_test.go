@@ -5,7 +5,6 @@ import (
 	"encoding/base32"
 	"errors"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -618,7 +617,7 @@ type suspendedPasskey struct{}
 
 func (suspendedPasskey) Passkeys(context.Context, string) ([]mfa.Passkey, error) {
 	keys := make([]mfa.Passkey, 1)
-	keys[0].SuspendedAt = time.Now()
+	keys[0].SuspendedAt = clockStart()
 
 	return keys, nil
 }
