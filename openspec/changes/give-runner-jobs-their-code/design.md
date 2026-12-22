@@ -16,7 +16,7 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 - A job has no column for its snapshot. `Store.OfJob` reads it from `source_snapshot_jobs`, which the job start writes in its transaction.
 - A job that names a commit and has no snapshot is not a job without code. A restore leaves the snapshot tables empty, so each job that waited has this state. The session exchange and the route answer `source-failed` with the reason "the source of this job is not on the server; start the job again", and no step starts.
 - The sweep has three steps, and each can run again. `Retire` checks in its transaction that no job uses the snapshot and sets the state `deleting`, so no job start and no launcher finds it. Then the sweep deletes the blobs under the prefix of the snapshot, behind the guard of the blob deletes (`pkg/backup/blobguard`), so it deletes nothing while a backup or a restore runs. Then `Delete` removes the row. After a crash, `Expired` gives the snapshot again. The sweep asks `Expired` for each next page with the last ID of the page before, so a snapshot that it cannot delete does not stop the others.
-- A second walk goes over the prefixes `source/<snapshot ID>/` of the blob store and deletes a prefix that has no row and that is older than the retention. The order is: list the blobs, ask `Store.Exists` for each snapshot ID, take the lease of the guard, delete. The age of a prefix is that of its newest blob. This covers a worker that writes a blob after the delete of its row, and a restore, which leaves the tables empty. No operation of the server deletes a namespace, so each prefix has its namespace.
+- A second walk goes over the prefixes `source/<snapshot ID>/` of the blob store and deletes a prefix that has no row and that is older than the retention. The order is: list the blobs, ask `Retention.Exists` for each snapshot ID, take the lease of the guard, delete. The age of a prefix is that of its newest blob. This covers a worker that writes a blob after the delete of its row, and a restore, which leaves the tables empty. No operation of the server deletes a namespace, so each prefix has its namespace.
 - The handler writes each attempt to its own blob key, `.../pack-<attempt ID>`, and `Complete` names the key that counts. So a second worker after a takeover never changes a pack that a launcher reads. The handler deletes the blob of an attempt that failed, and the sweep deletes what a crash left. `Complete` for a snapshot in the state `deleting` or with no row fails, and the late worker deletes its blob.
 - The route reads the snapshot ID from the job of the claim of the session. No request names a snapshot, so a session cannot ask for another one.
 - The session exchange can come before the pack is ready. `Assignment.Source` then has the commit, the object format and the directory, with an empty `packSha256`. The answer of the route has the hash and the size in its headers. The launcher compares them with the assignment when the assignment has them.
@@ -108,7 +108,7 @@ The types are for SQLite. PostgreSQL uses `BIGINT` for `INTEGER`.
 | `job_id` | `TEXT` | the ID of a job. No foreign key: the job start links the job before it inserts the row of the job, and `linked_at_ms` keeps the snapshot until the row exists |
 | `linked_at_ms` | `INTEGER` | Unix milliseconds of the last `Begin` for the job |
 
-### `source.Store` (`internal/source`)
+### `source.Store` and `source.Retention` (`internal/source`)
 
 ```go
 type Store interface {
@@ -129,6 +129,10 @@ type Store interface {
 	Get(ctx context.Context, ns namespace.Name, id string) (Snapshot, error)
 	// OfJob returns the snapshot that the job linked to last, or ErrNotFound.
 	OfJob(ctx context.Context, ns namespace.Name, job string) (Snapshot, error)
+}
+
+// The sweep of old snapshots uses it. The adapters of Store implement it too.
+type Retention interface {
 	// Expired names at most limit snapshots that nothing used since the time before: no
 	// job is open, and the creation, each link and the end of each job are before it.
 	// It also names each snapshot in the state deleting. The IDs come after the ID after.
