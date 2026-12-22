@@ -345,7 +345,7 @@ func TestBreakGlassSessionIsOutsideTheAccessLimits(t *testing.T) {
 	t.Parallel()
 
 	l := newLimitedRoutes(t)
-	at := time.Now()
+	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 
 	for id, breakGlass := range map[string]bool{"prn-glass": true, "prn-alice": false} {
 		person := principal.Principal{

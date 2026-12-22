@@ -465,7 +465,7 @@ func TestLimitMemoServesOneRequest(t *testing.T) {
 	// The clock of the service: the seconds after start.
 	var elapsed atomic.Int64
 
-	start := time.Now()
+	start := configNow()
 	e := newBreakGlassSWEnv(t, swSetup{
 		units: swUnits{collections: nil, labels: nil}, engineErr: nil, checkErr: nil,
 		wrap:       func(st *sqlite.Store) gate.Store { return countingExistenceStore{Store: st, asked: &asked} },
