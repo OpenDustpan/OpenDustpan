@@ -11,8 +11,11 @@ The server never sees the CI run. The design stores the uploaded bytes as a stor
 
 ## Structure
 
-Only `checkUploadedPlan` constructs an `uploadedPlan`. It takes measured
-parts and verified mode evidence. Construction cannot grant authority.
+Only `checkUploadedPlan` produces a `checkedPlanPart` after the stored
+plaintext matches the declared size and SHA-256. A repeat upload only
+measures the part. A whole `uploadedPlan` still requires independent
+evidence of mode and actions and a matching independent rendering.
+A checked part supplies none of that evidence and grants no authority.
 The service checks identity and scope before staging and again at commit.
 
 ## Risks
