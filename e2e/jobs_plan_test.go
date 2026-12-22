@@ -146,6 +146,8 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 		return
 	}
 
+	wantPlanCommand(ctx, t, env, run.job)
+
 	// The stored parts are sealed: no file of the blob directory holds the text.
 	if env.BlobDirHolds(t, applyText) || env.BlobDirHolds(t, planDisplayText) {
 		t.Fatal("a blob of the blob directory holds the plaintext of a plan part")
@@ -210,6 +212,28 @@ func wantPlanReveal(ctx context.Context, t *testing.T, env *e2e.Env, id string) 
 		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"pln-other"}`,
 		Want: http.StatusConflict, Scheme: "token", Check: nil,
 	})
+}
+
+// wantPlanCommand reads the plan of the job id with the command job plan, as a
+// text and as JSON. Neither output holds the sensitive value of the plan.
+func wantPlanCommand(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	for output, want := range map[string]string{"": "(masked: sensitive)", "json": `"state":"masked"`} {
+		res := env.RunBinary(ctx, t, "job", "plan", "--server", env.URL, "--ca-file", env.CABundle(),
+			"--namespace", e2e.Namespace, "--output", output, id)
+		if res.ExitCode != 0 || !strings.Contains(res.Stdout, want) ||
+			strings.Contains(res.Stdout+res.Stderr, planDisplaySecret) {
+			t.Fatalf("job plan --output %q ends with status %d and lacks %q, or shows the secret:\n%s%s",
+				output, res.ExitCode, want, res.Stdout, res.Stderr)
+		}
+	}
+
+	res := env.RunBinary(ctx, t, "job", "plan", "--server", env.URL, "--ca-file", env.CABundle(),
+		"--namespace", e2e.Namespace, "job-00000000000000000000")
+	if res.ExitCode != 1 || res.Stdout != "" {
+		t.Fatalf("job plan of an unknown job ends with status %d, want 1:\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
 }
 
 // wantConflict calls send and fails the test when its status is not 409 with

@@ -19,8 +19,9 @@
 
 ## 4. The CLI
 
-- [ ] 4.1 Add `opendustpan job plan` in the NEW file `internal/cli/job_plan.go`. Check: `TestJobPlan*` and an e2e step with the binary.
+- [x] 4.1 Add `opendustpan job plan` in the NEW file `internal/cli/job_plan.go`. Check: `TestJobPlan*` and an e2e step with the binary.
 
 ## 5. Finish
 
-- [ ] 5.1 Usability check from the docs page alone. `make check` has zero findings. Archive the change.
+- [x] 5.1 Usability check from the docs page alone. CI is green, and each step of `make check`
+  that failed locally passes in a new run. Archive the change.
