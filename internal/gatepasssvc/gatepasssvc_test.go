@@ -458,6 +458,20 @@ func TestIssueNeedsAFreshSession(t *testing.T) {
 	}
 }
 
+// TestIssueNeedsASessionBeforeTheGrant proves that a caller with no session
+// mark is refused before the service asks for a grant. The check of the age of
+// the sign-in comes later, so it cannot be the check that refused.
+func TestIssueNeedsASessionBeforeTheGrant(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	_, err := e.service(t).Issue(t.Context(), request())
+	if !errors.Is(err, gatepasssvc.ErrSignInRequired) || len(e.checks) != 0 {
+		t.Errorf("Issue = %v after the checks %q, want ErrSignInRequired and no check", err, e.checks)
+	}
+}
+
 // TestIssueForAFinalGate checks that a final gate of the installation in error
 // needs the action of the installation too.
 func TestIssueForAFinalGate(t *testing.T) {
