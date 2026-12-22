@@ -158,8 +158,9 @@ func ParseChainSetting(raw string) (ChainSetting, error) {
 	}
 }
 
-// ChainRecordStore is the port of the record of the chain.
-type ChainRecordStore interface {
+// ChainStore is the port of the chain state and of its migration. The SQL
+// stores implement it next to Store.
+type ChainStore interface {
 	// ChainRecord answers the record of the installation. It returns
 	// ErrChainStateMissing when the database holds no row.
 	ChainRecord(ctx context.Context) (ChainRecord, error)
@@ -170,13 +171,6 @@ type ChainRecordStore interface {
 	// cannot overwrite each other. It returns ErrChainStateMissing when the
 	// database holds no row. The port has no write without the comparison.
 	SwapChainRecord(ctx context.Context, old, next ChainRecord) error
-}
-
-// ChainStore is the port of the chain state and of its migration. The SQL
-// stores implement it next to Store.
-type ChainStore interface {
-	ChainRecordStore
-
 	// StartChain appends e as the start entry of its scope, in one
 	// transaction with the read of the earlier entries and the check of
 	// fence: its changes get the digest and the count of those entries (see
@@ -210,7 +204,7 @@ const chainRecordAttempts = 10
 // times. So change must decide only from the record that it gets. It returns
 // the stored record. An error of change ends the update with no write.
 func UpdateChainRecord(
-	ctx context.Context, store ChainRecordStore, change func(rec ChainRecord) (ChainRecord, error),
+	ctx context.Context, store ChainStore, change func(rec ChainRecord) (ChainRecord, error),
 ) (ChainRecord, error) {
 	for range chainRecordAttempts {
 		old, err := store.ChainRecord(ctx)

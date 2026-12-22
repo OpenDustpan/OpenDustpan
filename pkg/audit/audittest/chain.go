@@ -75,7 +75,7 @@ type ChainFactory func(t *testing.T) ChainTestStore
 
 // StoreRecord makes rec the chain record of s, whatever s holds. It is the
 // setup of a test: a server decides from the record that it read.
-func StoreRecord(ctx context.Context, s audit.ChainRecordStore, rec audit.ChainRecord) error {
+func StoreRecord(ctx context.Context, s audit.ChainStore, rec audit.ChainRecord) error {
 	_, err := audit.UpdateChainRecord(ctx, s, func(audit.ChainRecord) (audit.ChainRecord, error) {
 		return rec, nil
 	})

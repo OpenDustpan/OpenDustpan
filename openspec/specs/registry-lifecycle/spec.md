@@ -1,4 +1,9 @@
-## ADDED Requirements
+# registry-lifecycle Specification
+
+## Purpose
+A namespace administrator can withdraw a bad version of a private provider, module or Pulumi plugin and keep its record. This spec covers the four states of a version, the deprecate, yank and revoke actions, the audit entry of each move, and the list and show operations for releases and signing keys. It does not cover publication, the signature and checksum checks at publication, or changes to signing keys.
+
+## Requirements
 
 ### Requirement: Version transitions
 
@@ -28,7 +33,6 @@ The server SHALL apply the same four states to providers, modules and Pulumi plu
 - **WHEN** An administrator requests any state change of a revoked version.
 - **THEN** The move fails with code registry.version-revoked and writes one refused audit entry.
 
-
 ### Requirement: Yank release
 
 When a caller with the manage grant yanks a published or deprecated plugin release, the server SHALL remove the version from the index and keep the download.
@@ -47,7 +51,7 @@ When a caller with the manage grant yanks a published or deprecated plugin relea
 
 #### Scenario: Yank without grant
 - **WHEN** A caller without the manage grant yanks a version.
-- **THEN** The server answers 403 with code forbidden.
+- **THEN** The server answers 403 with code access.denied.
 
 #### Scenario: Repeated yank
 - **WHEN** A caller yanks a version that is already yanked.
@@ -79,7 +83,7 @@ When a caller with the manage grant revokes a registry release, the server SHALL
 
 #### Scenario: Revoke without grant
 - **WHEN** A caller without the manage grant revokes a version.
-- **THEN** The server answers 403 with code forbidden.
+- **THEN** The server answers 403 with code access.denied.
 
 #### Scenario: Repeated revoke
 - **WHEN** A caller revokes a version that is already revoked.
@@ -107,7 +111,7 @@ When a caller with the read grant lists or shows registry releases, the server S
 
 #### Scenario: List without grant
 - **WHEN** A caller without the read grant lists releases.
-- **THEN** The server answers 403 with code forbidden.
+- **THEN** The server answers 403 with code access.denied.
 
 #### Scenario: Show release
 - **WHEN** A caller shows one release version.
@@ -118,8 +122,12 @@ When a caller with the read grant lists or shows registry releases, the server S
 - **THEN** The server answers 404 with code registry.not-found.
 
 #### Scenario: Cross-namespace read refused
-- **WHEN** A caller lists or shows a release of another namespace.
+- **WHEN** A caller with the read grant on a namespace shows a release that only another namespace holds.
 - **THEN** The server answers 404 with code registry.not-found.
+
+#### Scenario: List holds one namespace
+- **WHEN** A caller with the read grant on a namespace lists releases and only another namespace holds releases.
+- **THEN** The server answers success with no release.
 
 ### Requirement: List signing keys
 
@@ -131,4 +139,4 @@ When a caller with the read grant lists registry keys, the server SHALL return t
 
 #### Scenario: Keys list without grant
 - **WHEN** A caller without the read grant lists registry keys.
-- **THEN** The server answers 403 with code forbidden.
+- **THEN** The server answers 403 with code access.denied.
