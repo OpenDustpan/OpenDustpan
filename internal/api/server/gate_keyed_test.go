@@ -83,18 +83,25 @@ func TestGateKeyReplayChecksTheAuthorization(t *testing.T) {
 
 // TestApprovalDefaultKeyWithNothingToDelete proves that a delete of no approval
 // default stores its answer: a repeat does not delete a default that was made
-// after it.
+// after it. With If-Match the handler does not read the default, so the delete
+// of the store finds that there is none.
 func TestApprovalDefaultKeyWithNothingToDelete(t *testing.T) {
 	t.Parallel()
 
-	e := newOwnershipKeyEnv(t)
-	item := gateBase + "acme/approval-default"
-	keyed := keyedGate{h: e, key: "k"}
+	for name, match := range map[string]string{"no If-Match": "", "If-Match": `"4"`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	first := serveGate(t, keyed, gateCall{http.MethodDelete, item, "", ""})
-	wantStatus(t, first, http.StatusNoContent)
+			e := newOwnershipKeyEnv(t)
+			item := gateBase + "acme/approval-default"
+			keyed := keyedGate{h: e, key: "k"}
 
-	wantStatus(t, serveGate(t, e, gateCall{http.MethodPut, item, platformDefault, ""}), http.StatusOK)
-	wantReplayOf(t, first, serveGate(t, keyed, gateCall{http.MethodDelete, item, "", ""}))
-	wantStatus(t, serveGate(t, e, gateCall{http.MethodGet, item, "", ""}), http.StatusOK)
+			first := serveGate(t, keyed, gateCall{http.MethodDelete, item, "", match})
+			wantStatus(t, first, http.StatusNoContent)
+
+			wantStatus(t, serveGate(t, e, gateCall{http.MethodPut, item, platformDefault, ""}), http.StatusOK)
+			wantReplayOf(t, first, serveGate(t, keyed, gateCall{http.MethodDelete, item, "", match}))
+			wantStatus(t, serveGate(t, e, gateCall{http.MethodGet, item, "", ""}), http.StatusOK)
+		})
+	}
 }

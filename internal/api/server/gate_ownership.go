@@ -375,9 +375,9 @@ func (h *Handler) deleteOwnershipRule(r *http.Request, p identity.Principal, obj
 	)
 }
 
-// refuseOwnership answers err, and gives the audit entry of the refusal the cause. A refusal of the service for a
-// missing step answers as the check
-// of the handler does, with the path of a new sign-in for a session.
+// refuseOwnership answers err, and gives the audit entry of the refusal the
+// cause. A refusal of the service for a missing step answers as the check of the
+// handler does, with the path of a new sign-in for a session.
 func (h *Handler) refuseOwnership(w http.ResponseWriter, r *http.Request, obj identity.Object, err error) {
 	ctx := r.Context()
 
