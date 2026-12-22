@@ -2089,10 +2089,22 @@ func TestRestoreKeptAccessCheckRunsBeforeAnyChange(t *testing.T) {
 			name: "full, access replaced by the setting", setting: "true", checkOnly: false, keep: true,
 			wantFailed: false, wantChecks: 0,
 		},
-		{name: "check only, access kept", setting: "false", checkOnly: true, keep: true, wantFailed: true, wantChecks: 1},
-		{name: "full, access kept", setting: "false", checkOnly: false, keep: true, wantFailed: true, wantChecks: 1},
-		{name: "check only, access replaced", setting: "false", checkOnly: true, keep: false, wantFailed: false, wantChecks: 0},
-		{name: "full, access replaced", setting: "false", checkOnly: false, keep: false, wantFailed: false, wantChecks: 0},
+		{
+			name: "check only, access kept", setting: "false", checkOnly: true, keep: true,
+			wantFailed: true, wantChecks: 1,
+		},
+		{
+			name: "full, access kept", setting: "false", checkOnly: false, keep: true,
+			wantFailed: true, wantChecks: 1,
+		},
+		{
+			name: "check only, access replaced", setting: "false", checkOnly: true, keep: false,
+			wantFailed: false, wantChecks: 0,
+		},
+		{
+			name: "full, access replaced", setting: "false", checkOnly: false, keep: false,
+			wantFailed: false, wantChecks: 0,
+		},
 	}
 
 	for _, tc := range cases {

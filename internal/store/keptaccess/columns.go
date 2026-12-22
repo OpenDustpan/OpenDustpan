@@ -176,7 +176,9 @@ func groupColumns() []Column {
 			backup.TablePrincipalGroups,
 			none(ownID, "id"),
 			none(ownData, "name", "name_key", "description", "source", "closed_to_identity_provider"),
-			none(timeText, "created_at_ms", "updated_at_ms", "deleted_at_ms"),
+			none("the subject that set the trust, as text for people; a decision reads only whether it is set",
+				"trusted_by"),
+			none(timeText, "created_at_ms", "updated_at_ms", "deleted_at_ms", "trusted_at_ms"),
 		),
 		table(
 			backup.TableGroupMembers,

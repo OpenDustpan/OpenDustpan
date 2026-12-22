@@ -21,8 +21,9 @@ func openStagedKeepStore(t *testing.T) *Store {
 	s := openKeepLockStore(t, testPostgresURL(t))
 
 	seed := namespace.Namespace{
-		ID: namespace.NewID(), CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), Name: "acme", PrimaryInstallation: "eu-west",
-		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+		ID: namespace.NewID(), CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), Name: "acme",
+		PrimaryInstallation: "eu-west", FailoverVersion: 1,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}
 	if err := s.CreateNamespace(t.Context(), seed); err != nil {
 		t.Fatalf("create namespace: %v", err)
