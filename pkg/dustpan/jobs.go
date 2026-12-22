@@ -126,7 +126,8 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		FreshPolicy:    freshPolicyOf(cfg),
 	}
 
-	if err := addOptionalPorts(&config, svc, cfg); err != nil {
+	err = addOptionalPorts(&config, svc, cfg)
+	if err != nil {
 		return nil, err
 	}
 
