@@ -89,7 +89,7 @@ func TestFollowsOutageEachCheck(t *testing.T) {
 	}
 
 	if total.Load() < 4 {
-		t.Fatalf("one start made %d authorizer calls, want the admission, the unit, the spec and the write", total.Load())
+		t.Fatalf("one start made %d authorizer calls, want 4: admission, unit, spec and write", total.Load())
 	}
 
 	for n := int64(1); n <= total.Load(); n++ {
