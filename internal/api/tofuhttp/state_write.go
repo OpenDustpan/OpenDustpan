@@ -261,9 +261,9 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 // ws, the lock stores the token or the job that took it, and p is neither that
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
-// refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job, for a caller with no job, give false: the subject and lock ID rules apply
-// to them.
+// refused too. A job is refused under a lock that stores no token and no job.
+// A free workspace, a lock of another subject and such a lock for a caller with
+// no job give false: the subject and lock ID rules apply to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
@@ -397,10 +397,6 @@ func (h *Handler) forceUnlockWorkspace(
 
 	// The guard writes the denied entry of a caller that may not force-unlock.
 	if err = h.guard.Authorize(ctx, r, c.principal, identity.ActionUnitWriteForced, obj); err != nil {
-		h.guard.Record(ctx, r, c.principal, refusal.Denial{
-			Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the caller may not force-unlock",
-			ReasonWithin: nil, Window: 0,
-		})
 		h.writeError(ctx, w, fmt.Errorf("force-unlock needs %s: %w", identity.ActionUnitWriteForced, err))
 
 		return

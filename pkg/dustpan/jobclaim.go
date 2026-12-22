@@ -36,15 +36,6 @@ func newJobClaimSubjects(jobs jobClaimReader, inner gate.SubjectSource) jobClaim
 	return jobClaimSubjects{inner: inner, jobs: jobs, now: time.Now}
 }
 
-// withClock returns s with the clock of the server. A nil now keeps the system clock.
-func (s jobClaimSubjects) withClock(now func() time.Time) jobClaimSubjects {
-	if now != nil {
-		s.now = now
-	}
-
-	return s
-}
-
 // Subject implements gate.SubjectSource.
 func (s jobClaimSubjects) Subject(ctx context.Context, p identity.Principal) (gate.Subject, error) {
 	// Defense in depth: the state guard builder always sets the inner source, and
@@ -71,6 +62,15 @@ func (s jobClaimSubjects) Subject(ctx context.Context, p identity.Principal) (ga
 	subject.Job = claim
 
 	return subject, nil
+}
+
+// withClock returns s with the clock of the server. A nil now keeps the system clock.
+func (s jobClaimSubjects) withClock(now func() time.Time) jobClaimSubjects {
+	if now != nil {
+		s.now = now
+	}
+
+	return s
 }
 
 // claim reads the job with the ID id and returns its claim. A job that does

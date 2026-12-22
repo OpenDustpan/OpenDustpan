@@ -112,7 +112,9 @@ func TestJobTokenApplyPhaseWritesStateUnderItsLock(t *testing.T) {
 					t.Fatalf("lock = %d %s, want 200", status, body)
 				}
 
-				e.jobs.update(t, "job-1", func(j *job.Job) { j.State = state })
+				e.jobs.update(t, "job-1", func(j *job.Job) {
+					j.State, j.StateChangedAt = state, e.now
+				})
 
 				status, body := e.send(t, e.token, tc.write(e))
 				checkGateAnswer(t, status, body, tc.written)

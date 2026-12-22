@@ -4205,7 +4205,7 @@ func (pkg/workspace.Ref).String() string
 func (pkg/workspace.Release).Recorded() bool
 func (pkg/workspace.ReleaseKind).Valid() bool
 func (pkg/workspace.StateVersionID).String() string
-func (pkg/workspace.Workspace).RepeatsLock(holder string, lockID string) bool
+func (pkg/workspace.Workspace).RepeatsLock(holder string, jobID string, lockID string) bool
 func (pkg/workspace.Workspace).RepeatsRelease(now time.Time, q pkg/workspace.ReleaseRepeat) bool
 func pkg/access.Actions(f pkg/access.Family) []pkg/identity.Action
 func pkg/access.ActsAs(ctx context.Context, r pkg/access.GrantReads, subject pkg/access.Subject, now time.Time) ([]string, error)

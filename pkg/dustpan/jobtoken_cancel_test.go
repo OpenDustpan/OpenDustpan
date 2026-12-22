@@ -309,8 +309,8 @@ func foreignLocks() []foreignLock {
 		return func(t *testing.T, e gateEnv) {
 			t.Helper()
 
-			if status, body := e.send(t, e.addJobToken(t, "job-2"), style.lock(e)); status != http.StatusOK {
-				t.Fatalf("lock of job-2 = %d %s, want 200", status, body)
+			if status, body := e.send(t, e.addJobToken(t, "job-3"), style.lock(e)); status != http.StatusOK {
+				t.Fatalf("lock of job-3 = %d %s, want 200", status, body)
 			}
 		}
 	}
@@ -411,6 +411,11 @@ func checkForeignLockStays(t *testing.T, e gateEnv, req gateReq) {
 	}
 }
 
+// declaredVersion is the data of the answer to a declared state version.
+type declaredVersion struct {
+	Attributes map[string]any `json:"attributes"`
+}
+
 // declareUpload declares the state gateState with the token of job-1, and returns the
 // path of the upload URL.
 func (e gateEnv) declareUpload(t *testing.T) string {
@@ -428,9 +433,7 @@ func (e gateEnv) declareUpload(t *testing.T) string {
 	}
 
 	var doc struct {
-		Data struct {
-			Attributes map[string]any `json:"attributes"`
-		} `json:"data"`
+		Data declaredVersion `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatalf("decode the declare: %v", err)
@@ -474,7 +477,13 @@ func TestTheUploadURLOfACanceledJobEndsWithItsGrace(t *testing.T) {
 				t.Fatalf("lock = %d %s, want 200", status, body)
 			}
 
-			upload := gateReq{method: http.MethodPut, path: e.declareUpload(t), body: gateState, scheme: schemeBearer, user: ""}
+			upload := gateReq{
+				method: http.MethodPut,
+				path:   e.declareUpload(t),
+				body:   gateState,
+				scheme: schemeBearer,
+				user:   "",
+			}
 			before, denied := e.currentVersion(t), e.denied(t)
 
 			e.cancelJob(t, tc.age)

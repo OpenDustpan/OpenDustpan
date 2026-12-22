@@ -254,13 +254,8 @@ func TestCanceledJobRegistersNoClaim(t *testing.T) {
 		t.Errorf("register after the cancel = %d %s, want 404", status, raw)
 	}
 
-	if status, raw = w.call(
-		t,
-		http.MethodGet,
-		claimPath(w.wsID),
-		w.bearer("job-1"),
-		nil,
-	); status != http.StatusNotFound {
+	status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	if status != http.StatusNotFound {
 		t.Errorf("list after the cancel = %d %s, want 404", status, raw)
 	}
 

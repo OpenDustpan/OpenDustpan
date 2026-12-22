@@ -3112,9 +3112,8 @@ func TestAJobThatEndsDuringTheBodyMergesNoState(t *testing.T) {
 
 	jobs[0].Ended = false
 
-	if _, err = svc.MergeStateUpload(
-		t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest),
-	); err != nil {
+	_, err = svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if err != nil {
 		t.Fatalf("merge of a job that runs: %v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/jobwritestest"
+	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -307,13 +308,60 @@ func TestTheLockOfTheHTTPBackendRecordsTheJob(t *testing.T) {
 // endingBody is a state body that ends the job while the server reads it.
 type endingBody struct {
 	io.Reader
+
 	jobs jobwritestest.Jobs[workspace.ID]
 }
 
 func (b endingBody) Read(p []byte) (int, error) {
 	b.jobs[0].Ended = true
 
-	return b.Reader.Read(p)
+	return keepRead(b.Reader.Read(p))
+}
+
+// keepRead returns the result of a read with its error as it is: io.EOF must not be
+// wrapped.
+func keepRead(n int, err error) (int, error) { return n, err }
+
+// stateSender sends a state body to the service in one of its ways. The context ctx names
+// a job, and plain does not.
+type stateSender func(ctx, plain context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error
+
+// bodyState is the state that a stateSender sends.
+const bodyState = `{"serial":9,"lineage":"l1"}`
+
+// streamState sends the state in one request.
+func streamState(ctx, _ context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
+	w, err := svc.GetByID(ctx, id)
+	if err != nil {
+		return fmt.Errorf("get: %w", err)
+	}
+
+	_, err = svc.WriteState(ctx, id,
+		workspace.StreamInput{Holder: "alice", LockID: w.Lock.ID, MD5: "", ExpectCurrent: nil},
+		streamAuthority(namespace.Overrides{Forced: false, Unlocked: false}, nil), body)
+
+	return err
+}
+
+// finishUpload is a method of the service that takes the body of a declared version.
+type finishUpload func(
+	svc *workspace.Service, ctx context.Context, id workspace.StateVersionID, tok token.Token, body io.Reader,
+) (workspace.StateVersion, error)
+
+// uploadState declares the version for the job, and sends the body with no job, as the
+// upload URL does. finish is the method of the service that takes the body.
+func uploadState(finish finishUpload) stateSender {
+	return func(ctx, plain context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
+		pending, err := svc.BeginState(ctx, id, "alice", newState("l1", 9, bodyState),
+			authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
+		if err != nil {
+			return fmt.Errorf("declare: %w", err)
+		}
+
+		_, err = finish(svc, plain, pending.Version.ID, pending.Upload, body)
+
+		return err
+	}
 }
 
 // TestAJobThatEndsDuringTheBodyWritesNoState proves that a slow body gives a job no
@@ -321,50 +369,10 @@ func (b endingBody) Read(p []byte) (int, error) {
 func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
 	t.Parallel()
 
-	const state = `{"serial":9,"lineage":"l1"}`
-
-	upload := func(send func(*workspace.Service, context.Context, workspace.PendingState, io.Reader) error,
-	) func(context.Context, *workspace.Service, workspace.ID, io.Reader) error {
-		return func(ctx context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
-			pending, err := svc.BeginState(
-				ctx,
-				id,
-				"alice",
-				newState("l1", 9, state),
-				authority(namespace.Overrides{Forced: false, Unlocked: false}, nil),
-			)
-			if err != nil {
-				return fmt.Errorf("declare: %w", err)
-			}
-
-			// The upload URL names no job.
-			return send(svc, context.WithoutCancel(t.Context()), pending, body)
-		}
-	}
-
-	for name, write := range map[string]func(context.Context, *workspace.Service, workspace.ID, io.Reader) error{
-		"streamed write": func(ctx context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
-			w, err := svc.GetByID(ctx, id)
-			if err != nil {
-				return err
-			}
-
-			_, err = svc.WriteState(ctx, id,
-				workspace.StreamInput{Holder: "alice", LockID: w.Lock.ID, MD5: "", ExpectCurrent: nil},
-				streamAuthority(namespace.Overrides{Forced: false, Unlocked: false}, nil), body)
-
-			return err
-		},
-		"upload": upload(func(svc *workspace.Service, ctx context.Context, p workspace.PendingState, body io.Reader) error {
-			_, err := svc.Upload(ctx, p.Version.ID, p.Upload, body)
-
-			return err
-		}),
-		"merge upload": upload(func(svc *workspace.Service, ctx context.Context, p workspace.PendingState, body io.Reader) error {
-			_, err := svc.MergeStateUpload(ctx, p.Version.ID, p.Upload, body)
-
-			return err
-		}),
+	for name, write := range map[string]stateSender{
+		"streamed write": streamState,
+		"upload":         uploadState((*workspace.Service).Upload),
+		"merge upload":   uploadState((*workspace.Service).MergeStateUpload),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -383,7 +391,7 @@ func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
 
 			ctx := workspace.WithJob(t.Context(), jobWriter)
 
-			err := write(ctx, svc, f.ws.ID, endingBody{Reader: strings.NewReader(state), jobs: jobs})
+			err := write(ctx, t.Context(), svc, f.ws.ID, endingBody{Reader: strings.NewReader(bodyState), jobs: jobs})
 			if !errors.Is(err, workspace.ErrJobWrite) {
 				t.Fatalf("write = %v, want ErrJobWrite", err)
 			}
@@ -394,7 +402,7 @@ func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
 
 			jobs[0].Ended = false
 
-			if err = write(ctx, svc, f.ws.ID, strings.NewReader(state)); err != nil {
+			if err = write(ctx, t.Context(), svc, f.ws.ID, strings.NewReader(bodyState)); err != nil {
 				t.Fatalf("write of a live job = %v, want success", err)
 			}
 		})
@@ -429,15 +437,8 @@ func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
 	jobs[0].Ended = true
 	body := strings.NewReader(state)
 
-	if _, err = svc.Upload(
-		t.Context(),
-		pending.Version.ID,
-		pending.Upload,
-		body,
-	); !errors.Is(
-		err,
-		workspace.ErrJobWrite,
-	) {
+	_, err = svc.Upload(t.Context(), pending.Version.ID, pending.Upload, body)
+	if !errors.Is(err, workspace.ErrJobWrite) {
 		t.Fatalf("upload = %v, want ErrJobWrite", err)
 	}
 

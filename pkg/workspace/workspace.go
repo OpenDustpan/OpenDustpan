@@ -313,11 +313,14 @@ func (w Workspace) RepeatsRelease(now time.Time, q ReleaseRepeat) bool {
 }
 
 // RepeatsLock reports whether a lock request of holder under lockID repeats
-// the lock that w holds: the lock is held, with the same lock ID and the same
-// holder. The client of the HTTP backend chose the ID, so a match is the same
-// request. A repeat changes nothing.
-func (w Workspace) RepeatsLock(holder, lockID string) bool {
-	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder
+// the lock that w holds: the lock is held, with the same lock ID, the same holder
+// and the same job. jobID is empty for a request with no job. The client of the HTTP
+// backend chose the ID, so a match is the same request. A repeat changes nothing.
+//
+// A job does not repeat the lock of the person who started it, or of another job of that
+// person: it cannot write under that lock.
+func (w Workspace) RepeatsLock(holder, jobID, lockID string) bool {
+	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder && w.Lock.JobID == jobID
 }
 
 // lock takes the lock for holder under a new lock ID.

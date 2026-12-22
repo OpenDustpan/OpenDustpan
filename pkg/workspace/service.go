@@ -988,7 +988,7 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	// is lost. The check comes before the manual lock check, because a manual
 	// lock never stops the holder of the tool lock. The check in the change
 	// below stays for a lock that another request takes after this read.
-	repeated, isRepeat, err := s.repeatedLock(ctx, id, holder, lockID)
+	repeated, isRepeat, err := s.repeatedLock(ctx, id, req)
 	if err != nil || isRepeat {
 		return repeated, err
 	}
@@ -1005,7 +1005,7 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		if w.RepeatsLock(holder, lockID) {
+		if w.RepeatsLock(holder, jobID, lockID) {
 			return w, errRepeated
 		}
 
@@ -3434,16 +3434,16 @@ func (s *Service) refuseUnderNamespaceLock(ctx context.Context, ns namespace.Nam
 	})
 }
 
-// repeatedLock returns the workspace id and true when a lock of holder under
-// lockID repeats the lock that it holds, after the fence check of its
+// repeatedLock returns the workspace id and true when the lock request req
+// repeats the lock that it holds, after the fence check of its
 // namespace. It returns false when the request is not a repeat.
-func (s *Service) repeatedLock(ctx context.Context, id ID, holder, lockID string) (Workspace, bool, error) {
+func (s *Service) repeatedLock(ctx context.Context, id ID, req LockRequest) (Workspace, bool, error) {
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
 	}
 
-	if !w.RepeatsLock(holder, lockID) {
+	if !w.RepeatsLock(req.Holder, req.JobID, req.LockID) {
 		return w, false, nil
 	}
 

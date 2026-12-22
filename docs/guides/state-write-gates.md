@@ -146,8 +146,10 @@ lock. The server reads the job when the job token writes a state version or
 declares one, also under a lock, and answers `403` with the code `gate.denied`.
 No gate runs again. A phase that passed the apply decision writes under its
 lock, also while a cancel of the job runs. A canceled job takes no new lock. See
-[What the job can still do](job-cancel.md#what-the-job-can-still-do). The TFE-compatible API gives an
-upload URL for a declared version. The upload does not read the job again.
+[What the job can still do](job-cancel.md#what-the-job-can-still-do). The
+TFE-compatible API gives an upload URL for a declared version. The server reads
+the job again when the upload starts and when its body ends. It answers `403` to
+an upload of a job that ended.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
 decision can create, start and complete a preview. The server refuses the
