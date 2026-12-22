@@ -1388,6 +1388,7 @@ const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
 const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
 const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
+const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
@@ -2359,6 +2360,9 @@ const pkg/session/sessiontest.TransportPlainName pkg/session/sessiontest.Directo
 const pkg/session/sessiontest.TransportTLS pkg/session/sessiontest.DirectoryTransport = 0
 const pkg/setting.ApplyLive pkg/setting.Apply = "live"
 const pkg/setting.ApplyRestart pkg/setting.Apply = "restart"
+const pkg/setting.FreshStepMissing pkg/setting.FreshStep = 0
+const pkg/setting.FreshStepNotAsked pkg/setting.FreshStep = 1
+const pkg/setting.FreshStepPassed pkg/setting.FreshStep = 2
 const pkg/setting.KindBool pkg/setting.Kind = "bool"
 const pkg/setting.KindInt pkg/setting.Kind = "int"
 const pkg/setting.KindString pkg/setting.Kind = "string"
@@ -4970,6 +4974,7 @@ func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
+func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
@@ -7672,9 +7677,10 @@ type pkg/session/sessiontest.TestPerson struct{AuthTime time.Time; Subject strin
 type pkg/session/sessiontest.TicketStoreHarness struct{Open func(t *testing.T) pkg/session.TicketStore; Reopen func(t *testing.T, old pkg/session.TicketStore) pkg/session.TicketStore}
 type pkg/session/sessiontest.TicketsFixture struct{Tickets pkg/session.UsedTickets; Advance func(d time.Duration); Now func() time.Time}
 type pkg/setting.Apply string
-type pkg/setting.ChangeInput struct{Registry *pkg/setting.Registry; Static pkg/setting.Static; Patch pkg/setting.Patch; Entry pkg/audit.Entry; IfMatch int64; Fresh bool; AtMs int64; Guards []pkg/setting.Guard}
+type pkg/setting.ChangeInput struct{Registry *pkg/setting.Registry; Static pkg/setting.Static; Patch pkg/setting.Patch; Entry pkg/audit.Entry; IfMatch int64; Fresh pkg/setting.FreshStep; AtMs int64; Guards []pkg/setting.Guard}
 type pkg/setting.Declaration struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Default string; Secret bool; Database bool; StaticCredentialHost bool; Apply pkg/setting.Apply; Limit int; Check func(value string) error; ReducesSecurity func(old string, next string) bool; Doc string}
 type pkg/setting.Edit struct{Key string; Value string; Delete bool}
+type pkg/setting.FreshStep uint8
 type pkg/setting.Guard interface{CheckChange(ctx context.Context, tx pkg/setting.Tx, scope pkg/setting.Scope, after pkg/setting.Resource) error}
 type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
 type pkg/setting.KeyError struct{Err error; Key string; Reason string; Source pkg/setting.Source; By string}
@@ -7683,7 +7689,7 @@ type pkg/setting.Level string
 type pkg/setting.Namespaces interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/setting.NoStatic struct{}
 type pkg/setting.Patch []pkg/setting.Edit
-type pkg/setting.PatchRequest struct{Entry pkg/audit.Entry; IfMatch int64; Fresh bool}
+type pkg/setting.PatchRequest struct{Entry pkg/audit.Entry; IfMatch int64; Fresh pkg/setting.FreshStep}
 type pkg/setting.Registry struct{}
 type pkg/setting.Resource struct{Items []pkg/setting.Item; Revision int64}
 type pkg/setting.Result struct{Resource pkg/setting.Resource; Changed []string}
@@ -7823,10 +7829,10 @@ type pkg/store/storetest.ClaimFinalizeStore interface{pkg/store/storetest.Worksp
 type pkg/store/storetest.ClaimLeaseForcer interface{ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error}
 type pkg/store/storetest.ClaimTouchStore interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions}
 type pkg/store/storetest.ControlAudit interface{pkg/audit.ServerStore; pkg/audit.ChainStore; pkg/audit.CheckStore; pkg/audit.SinkLeaser}
-type pkg/store/storetest.ControlBackups interface{FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, state pkg/backup.State, errText string, endedAt time.Time, attempt string) (pkg/backup.Record, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error}
+type pkg/store/storetest.ControlBackups interface{FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error); FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, state pkg/backup.State, errText string, endedAt time.Time, attempt string) (pkg/backup.Record, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error}
 type pkg/store/storetest.ControlDurable interface{pkg/durable.Store; pkg/durable.StepCanceler; pkg/durable.HeartbeatStore; pkg/durable.ScheduleStore}
 type pkg/store/storetest.ControlMinimumHarness struct{Open func(t *testing.T, binary string) pkg/store/storetest.ControlStore; Raise func(t *testing.T, s pkg/store/storetest.ControlStore); Successor func(t *testing.T, old pkg/store/storetest.ControlStore) pkg/store/storetest.ControlStore}
-type pkg/store/storetest.ControlStore struct{Instances pkg/installation.InstanceStore; Maintenance pkg/maintenance.Store; Backups pkg/store/storetest.ControlBackups; Durable pkg/store/storetest.ControlDurable; Audit pkg/store/storetest.ControlAudit; Failures internal/authgate.FailureCounter; Handle any}
+type pkg/store/storetest.ControlStore struct{Instances pkg/installation.InstanceStore; Maintenance pkg/maintenance.Store; Backups pkg/store/storetest.ControlBackups; Durable pkg/store/storetest.ControlDurable; Audit pkg/store/storetest.ControlAudit; Failures internal/authgate.FailureCounter; StoreChecks pkg/store/storetest.StoreCheckStore; Handle any}
 type pkg/store/storetest.CountingSender struct{}
 type pkg/store/storetest.CoverConcurrentFactory func(t *testing.T) pkg/store/storetest.CoverConcurrentStore
 type pkg/store/storetest.CoverConcurrentStore interface{pkg/store/storetest.coverUnitStore; pkg/principal.Store; pkg/access.Store; pkg/access.Callers; pkg/access.Units; pkg/audit.ServerStore}
@@ -8567,6 +8573,7 @@ var pkg/launcher/run.ErrStepState error
 var pkg/launcher/run.ErrStepUserCapability error
 var pkg/launcher/run.ErrStepUserInvalid error
 var pkg/launcher/run.ErrStepUserWorkDir error
+var pkg/launcher/run.ErrToolFiles error
 var pkg/launcher/run.ErrVolumeMode error
 var pkg/launcher/session.ErrClaimLost error
 var pkg/launcher/session.ErrInvalid error
@@ -8576,10 +8583,15 @@ var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
 var pkg/launcher/stepchild.ErrArgs error
 var pkg/launcher/stepchild.ErrEnvironment error
+var pkg/launcher/stepchild.ErrFile error
 var pkg/launcher/stepchild.ErrHarden error
+var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
 var pkg/launcher/stepchild.ErrNotDirectory error
+var pkg/launcher/stepchild.ErrOpenProgram error
 var pkg/launcher/stepchild.ErrOwner error
+var pkg/launcher/stepchild.ErrPlanted error
+var pkg/launcher/stepchild.ErrPluginDir error
 var pkg/launcher/stepchild.ErrSocketNode error
 var pkg/launcher/stepchild.ErrSocketPath error
 var pkg/launcher/stepchild.ErrTooLarge error

@@ -13,8 +13,9 @@ import (
 
 // FreshGuard returns the fresh step guard of the access token service that
 // the host command makes over the built-in store b. The policy is the policy
-// of the server, so both read the installation setting freshAuthEnabled the
-// same way. The host command has no console session, so the check refuses a
+// of the server on the stored value of the installation setting
+// freshAuthEnabled. It does not know the option --fresh-auth-enabled of a
+// server, which locks the value of that server only. The host command has no console session, so the check refuses a
 // request whenever the policy requires the step.
 func FreshGuard(b *BuiltinStore) (freshstep.Guard, error) {
 	cfg := defaultSettings()
