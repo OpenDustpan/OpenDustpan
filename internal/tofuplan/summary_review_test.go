@@ -114,7 +114,8 @@ func TestSummaryMasksCopies(t *testing.T) {
 				`{"values":{"a":"zqprior"},"sensitive_values":{"a":true}}]}]}}}}`, "zqprior",
 		},
 		"a value that only the planned values mark": {
-			changes(plain(`"zqplanned"`)) + `,"planned_values":{"outputs":{"o":{"sensitive":true,"value":"zqplanned"}}}}`,
+			strings.Replace(changes(plain(`"zqplanned"`)), `"planned_values":{}`,
+				`"planned_values":{"outputs":{"o":{"sensitive":true,"value":"zqplanned"}}}`, 1) + `}`,
 			"zqplanned",
 		},
 	} {
