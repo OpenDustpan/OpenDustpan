@@ -51,16 +51,49 @@ func (h *Handler) guardStateWrite(
 func (h *Handler) admitStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) (gate.RecordID, bool) {
-	ctx := r.Context()
-
-	out := h.admit.Admit(ctx, stategate.Write{
+	out := h.admit.Admit(r.Context(), stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
-	}, func(ctx context.Context, reason string) {
+	}, h.refusalRecorder(r, p, obj, check.action))
+
+	return h.answerOutcome(w, r, out)
+}
+
+// guardJobWrite asks the state guard about a state version that the caller
+// declares under its own lock. The gates ran at that lock, so only the job
+// model runs here. It returns true when the declare may go on. When it returns
+// false, the answer and the audit entry are written, as for guardStateWrite.
+//
+// Defense in depth: the workspace service checks the job of the declare too.
+// This check does not rely on it.
+func (h *Handler) guardJobWrite(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	_, ok := h.answerOutcome(w, r, h.admit.AdmitUnderLock(r.Context(), stategate.Write{
+		Principal: p, Unit: obj, Operation: gate.OperationApply, Action: identity.ActionUnitWrite,
+		Source: gate.SourceCLI, State: nil, StateErr: nil,
+	}, h.refusalRecorder(r, p, obj, identity.ActionUnitWrite)))
+
+	return ok
+}
+
+// refusalRecorder returns the recorder of the denied entry of action on obj.
+func (h *Handler) refusalRecorder(
+	r *http.Request, p identity.Principal, obj identity.Object, action identity.Action,
+) stategate.Recorder {
+	return func(ctx context.Context, reason string) {
 		h.guard.Record(ctx, r, p, refusal.Denial{
-			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+			Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
 		})
-	})
+	}
+}
+
+// answerOutcome writes the answer of a refused write. It returns the ID of the
+// decision record of an allowed write, and whether the write may go on.
+func (h *Handler) answerOutcome(
+	w http.ResponseWriter, r *http.Request, out stategate.Outcome,
+) (gate.RecordID, bool) {
+	ctx := r.Context()
 
 	switch {
 	case out.Allowed:

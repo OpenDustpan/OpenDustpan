@@ -55,7 +55,7 @@ none
 Considered:
 
 - Does a destroy need the oldest CLI version? Yes, decision 4 (lead).
-- Does the rule on a new unknown property hold at L0? No, decision 3 (lead): L0
+- Does the rule on a new unknown property hold at L0? No, decision 3 (owner, 2026-12-22): L0
   does not bind to a plan.
 - Does another text of the preview of a destroy need a new approval? No, decision
   7 (lead): the state version decides what the destroy deletes.

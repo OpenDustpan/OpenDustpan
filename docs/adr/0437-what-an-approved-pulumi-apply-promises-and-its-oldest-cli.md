@@ -1,6 +1,6 @@
 # 437. What an approved Pulumi apply promises, and its oldest CLI
 
-Status: accepted · 2026-12-22, by the project owner. Records two answers of the owner. The answer of 21 December 2026 is on three questions about the apply of an approved Pulumi plan on a runner. The answer of 22 December 2026 is on the reset of an approval. The points marked (lead) are decisions of the project lead.
+Status: accepted · 2026-12-22, by the project owner. Records three answers of the owner. The answer of 21 December 2026 is on three questions about the apply of an approved Pulumi plan on a runner. The two answers of 22 December 2026 are on the reset of an approval. The points marked (lead) are decisions of the project lead.
 
 Changes:
 
@@ -93,6 +93,10 @@ approval again when a new Pulumi plan has an unknown value that the approver
 did not see, also for a property that is newly masked. This changes ADR 299
 decision 11. The owner answered yes.
 
+On the same day the lead asked if this rule applies only to an approval of a
+plan (L1), and not to an approval of a commit only (L0). The owner answered
+yes.
+
 ## Decision
 
 1. **How a Pulumi apply binds to its approval (owner).** The plan phase runs
@@ -152,8 +156,8 @@ decision 11. The owner answered yes.
      the resource and the property. A property that became known does not void
      the approval. The reason: nobody can decide about a property that they
      did not see.
-   - **The level L0 (lead).** The rule is for L1. An approval at L0 binds to the
-     commit and not to a plan, and a review on the Git host in mode 1 binds at
+   - **The rule is for L1 only (owner, 2026-12-22).** An approval at L0 binds to
+     the commit and not to a plan, so it does not get this rule. A review on the Git host in mode 1 binds at
      L0 at most (ADR 299 decision 3). So with such an approval, an apply can use
      an unknown property that the approver did not see.
    - **A masked value (owner, 22 December 2026).** `plan-display` can hide the
