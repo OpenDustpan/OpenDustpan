@@ -52,8 +52,8 @@ func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy Approver
 }
 
 // checkPlannedChange checks c before any read of the configuration, by
-// allowlist. It returns ErrInvalid, and ErrUnavailable for a break-glass,
-// which this version does not support at change.planned.
+// allowlist. It returns ErrInvalid, and ErrUnavailable for a break-glass and
+// for a holder, which this version does not support at change.planned.
 //
 // Defense in depth: the caller builds c from the records of the server. This
 // check does not rely on that, so that a new caller cannot give the gates a
@@ -68,6 +68,11 @@ func checkPlannedChange(c Change) error {
 		return fmt.Errorf("%w: a planned change sets no state change, plan lock or path sets", ErrInvalid)
 	case c.BreakGlass != "":
 		return fmt.Errorf("%w: a break-glass at %s is not implemented in this version", ErrUnavailable, c.Point)
+	case len(c.Holders) != 0:
+		// The gates of a blueprint version or a profile are not in the
+		// configuration that this version reads. So a change with a holder is
+		// refused: an evaluation without those gates would allow it.
+		return fmt.Errorf("%w: the gates of %s are not read in this version", ErrUnavailable, c.Holders[0])
 	}
 
 	if err := checkPlannedValues(c); err != nil {
@@ -78,14 +83,8 @@ func checkPlannedChange(c Change) error {
 }
 
 // checkPlannedUnits checks that each unit of c is in its namespace and occurs
-// once, and that each holder is a scope that a change can use.
+// once.
 func checkPlannedUnits(c Change) error {
-	for _, h := range c.Holders {
-		if l := h.Level(); l != LevelBlueprint && l != LevelProfile {
-			return fmt.Errorf("%w: the holder %s is not a blueprint version or a profile", ErrInvalid, h)
-		}
-	}
-
 	seen := make(map[string]bool, len(c.Units))
 
 	for i := range c.Units {
@@ -109,6 +108,8 @@ func checkPlannedUnits(c Change) error {
 // set of values.
 func checkPlannedValues(c Change) error {
 	switch {
+	case c.Subject.ID == "":
+		return fmt.Errorf("%w: the change names no subject", ErrInvalid)
 	case !slices.Contains([]OperationKind{
 		OperationApply, OperationDestroy, OperationRefresh, OperationImport,
 	}, c.Operation):
@@ -198,12 +199,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 			return nil, nil, err
 		}
 
-		held := slices.Concat(chain, c.Holders)
-		for _, sc := range held {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
-		}
+		scopes = addScopes(scopes, chain)
 
 		var f Facts
 
@@ -212,7 +208,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 		f.Source = c.Source
 		f.Unit = UnitFacts{Tool: u.Tool(), Collection: coll.String(), Labels: known}
 		f.Operation = OperationFacts{Kind: c.Operation}
-		units = append(units, unitEval{unit: u, id: id, scopes: held, facts: f, doc: nil, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: chain, facts: f, doc: nil, pathSets: nil})
 	}
 
 	return units, scopes, nil
@@ -232,19 +228,14 @@ func (s *Service) plannedFacts(
 
 	f := &u.facts
 
-	c.PathSets = held
-
 	var warnings []string
 
-	// The service fills these groups itself.
-	serviceGroups := []Group{GroupPrincipal, GroupSource, GroupUnit, GroupOperation, GroupDocument}
-
 	for _, g := range GroupsOf(c.Point) {
-		if slices.Contains(serviceGroups, g) {
+		if filledByService(g) {
 			continue
 		}
 
-		warning, groupErr := s.produceGroup(ctx, c, i, g, f)
+		warning, groupErr := s.produceGroup(ctx, producerChange(c, held), i, g, f)
 		if groupErr != nil {
 			return nil, groupErr
 		}
@@ -278,12 +269,42 @@ func (s *Service) plannedFacts(
 	return warnings, nil
 }
 
+// filledByService reports whether the service fills the group g itself, so no
+// producer can give it.
+func filledByService(g Group) bool {
+	return slices.Contains([]Group{
+		GroupPrincipal, GroupSource, GroupUnit, GroupOperation, GroupDocument, GroupState,
+	}, g)
+}
+
+// producerChange returns the copy of c that one producer gets, with the path
+// sets of its unit. A producer that writes into it changes neither the record,
+// nor the groups that the engine reads, nor the input of another producer.
+func producerChange(c Change, sets []PathSet) Change {
+	c.Units = slices.Clone(c.Units)
+	c.PathSets = slices.Clone(sets)
+	c.Subject.GroupIDs = slices.Clone(c.Subject.GroupIDs)
+
+	if c.Subject.Job != nil {
+		job := *c.Subject.Job
+		job.Units = slices.Clone(job.Units)
+		c.Subject.Job = &job
+	}
+
+	for i := range c.PathSets {
+		c.PathSets[i].Globs = slices.Clone(c.PathSets[i].Globs)
+	}
+
+	return c
+}
+
 // produceGroup sets the group g of f from its producer. A group with a flag
 // whose producer is missing or fails keeps its zero value, so it is not
-// available, and a failure gives a warning. A group with no flag then fails the evaluation: nothing in the
-// document could say that its value is not known. The names of the external
-// checks are the exception: a server with no producer runs no check, so each
-// of its sets is empty.
+// available, and a failure gives a warning. A group with no flag then fails
+// the evaluation: nothing in the document could say that its value is not
+// known. The names of the external checks are the exception: a server with no
+// producer runs no check, so each of its sets is empty. The log has the cause
+// of a failure, and no error and no warning has it.
 func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f *Facts) (string, error) {
 	at := slices.IndexFunc(s.producers, func(p Producer) bool { return p != nil && p.Group() == g })
 	if at < 0 {
@@ -316,7 +337,7 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 		slog.String("error", cleanText(err.Error())))
 
 	if !g.HasAvailable() {
-		return "", fmt.Errorf("%w: facts %s: %w", ErrUnavailable, g, err)
+		return "", fmt.Errorf("%w: the producer of the facts %s failed", ErrUnavailable, g)
 	}
 
 	return fmt.Sprintf("%s.* facts of %s are not available: the producer failed", g, c.Units[i]), nil
@@ -392,12 +413,12 @@ func checkPathFacts(p PathFacts, sets []PathSet) error {
 }
 
 // pathSetsOf returns the path sets of the scopes, ordered by ID. It returns
-// ErrUnavailable for two sets with one ID, because a gate names a set by its
-// ID only.
+// ErrRuleFailed for two sets with one ID, because a gate names a set by its ID
+// only.
 //
-// Defense in depth: the store refuses a path set with the ID of one in a
-// wider scope. This check does not rely on it, so that a restored row cannot
-// make a gate read another set than its author named.
+// Defense in depth: the store refuses a new path set with the ID of one in a
+// wider scope. This check does not rely on it: a unit that joins a collection,
+// or a restored row, can still give one unit two sets with one ID.
 func pathSetsOf(sets []PathSet, scopes []Scope) ([]PathSet, error) {
 	out := make([]PathSet, 0, len(sets))
 
@@ -413,7 +434,8 @@ func pathSetsOf(sets []PathSet, scopes []Scope) ([]PathSet, error) {
 
 	for i := 1; i < len(out); i++ {
 		if out[i].ID == out[i-1].ID {
-			return nil, fmt.Errorf("%w: two path sets have the ID %s", ErrUnavailable, out[i].ID)
+			return nil, fmt.Errorf("%w: %s and %s each have a path set with the ID %s: delete one of them",
+				ErrRuleFailed, out[i-1].Scope, out[i].Scope, out[i].ID)
 		}
 	}
 
@@ -451,8 +473,7 @@ func schemaOfPathSets(point DecisionPoint, sets []PathSet) Schema {
 
 // schemaOfGate returns the schema of the gate g: the path sets of its own
 // scope and of each wider scope. So a gate that names a path set of a
-// narrower scope is not valid for one unit and valid for another. A holder
-// has no wider scope, so its gates name its own path sets only.
+// narrower scope is not valid for any unit.
 func (r *gateRun) schemaOfGate(g *Gate) Schema {
 	for i := range r.units {
 		u := &r.units[i]
@@ -463,10 +484,6 @@ func (r *gateRun) schemaOfGate(g *Gate) Schema {
 		}
 
 		wider := u.scopes[:at+1]
-		if slices.Contains(r.change.Holders, g.Scope) {
-			wider = []Scope{g.Scope}
-		}
-
 		seen := slices.DeleteFunc(slices.Clone(u.pathSets), func(p PathSet) bool {
 			return !slices.Contains(wider, p.Scope)
 		})

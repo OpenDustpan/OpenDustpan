@@ -40,8 +40,20 @@ For a job or a change order whose plan is stored, the gate service SHALL evaluat
 - **WHEN** the decision record cannot be written
 - **THEN** the service refuses the change
 
+#### Scenario: One approval rule ID in two scopes of a unit
+- **WHEN** a gate names an approval rule, and two scopes of the unit have a rule with that ID, for example after the unit joined a collection
+- **THEN** the service refuses the change and never chooses one of the two rules
+
+#### Scenario: Blueprint or profile
+- **WHEN** the change uses a blueprint version or a profile, whose gates this version does not read
+- **THEN** the service refuses the change with the code for an unavailable engine
+
+#### Scenario: Facts that cannot be built
+- **WHEN** the facts of a unit cannot be built, so no gate decides
+- **THEN** the service returns an error that names no record and hides the cause of a producer, and the caller refuses the change and writes the refusal to the audit log
+
 #### Scenario: Change that no caller may build
-- **WHEN** a caller gives a unit of another namespace, an unknown operation, a break-glass or path sets of its own
+- **WHEN** a caller gives a unit of another namespace, an unknown operation, no subject, a break-glass or path sets of its own
 - **THEN** the service refuses the change before it reads the configuration, and writes no record
 
 ### Requirement: Facts of a planned change
@@ -66,7 +78,11 @@ The gate service SHALL fill the groups principal, source, unit, operation and do
 
 #### Scenario: Gate names a path set of a narrower scope
 - **WHEN** a gate of a namespace names a path set of one unit
-- **THEN** the gate is in error for each unit of the change
+- **THEN** the gate is in error for each unit of the change, also when the stored check of the gate names the engine of this build
+
+#### Scenario: Message with a fact that is not available
+- **WHEN** the message of a gate names a fact of a group whose flag `available` is false
+- **THEN** the message shows the word unavailable, never the number 0
 
 #### Scenario: Large fact document
 - **WHEN** the fact document of a unit is above 256 KiB

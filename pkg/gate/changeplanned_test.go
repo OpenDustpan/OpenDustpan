@@ -13,12 +13,16 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/gate/cedargo"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // errProducer is the error of a producer that fails.
 var errProducer = errors.New("secret detail of the producer")
+
+// plannedNow is the clock of the service in these tests.
+func plannedNow() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
 
 // fakeProducer is a producer of the group whose facts fill writes.
 type fakeProducer struct {
@@ -79,17 +83,38 @@ type plannedEnv struct{ swEnv }
 func newPlannedEnv(t *testing.T, engineErr error, producers ...gate.Producer) plannedEnv {
 	t.Helper()
 
+	return newPlannedEnvWith(t, plannedUnits(t), engineErr, nil, producers...)
+}
+
+// plannedUnits says that the unit web has a label and is in the collection
+// team. The store does not know that, as in a unit that joined a collection after
+// the gates were saved.
+func plannedUnits(t *testing.T) swUnits {
+	t.Helper()
+
+	web := swUnit(t, "web").String()
+
+	return swUnits{
+		collections: map[string]collection.Name{web: "team"}, labels: map[string][]string{web: {"env=prod"}},
+	}
+}
+
+// newPlannedEnvWith is newPlannedEnv with the units and the error of each
+// check of a gate.
+func newPlannedEnvWith(
+	t *testing.T, units gate.UnitSource, engineErr, checkErr error, producers ...gate.Producer,
+) plannedEnv {
+	t.Helper()
+
 	return plannedEnv{newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{
-			collections: map[string]collection.Name{},
-			labels:      map[string][]string{swUnit(t, "web").String(): {"env=prod"}},
-		},
+		units:      units,
 		engineErr:  engineErr,
+		checkErr:   checkErr,
 		wrap:       nil,
 		kinds:      fixedKind("production"),
 		producers:  producers,
 		breakGlass: nil,
-		now:        nil,
+		now:        plannedNow,
 	})}
 }
 
@@ -106,7 +131,7 @@ func (e plannedEnv) change(t *testing.T, units ...string) gate.Change {
 		Point: gate.PointChangePlanned, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-1"},
 		Subject: gate.Subject{
 			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson,
-			Credential: gate.CredentialAccessToken, AuthAt: time.Now(), BreakGlassAccount: false, Job: nil,
+			Credential: gate.CredentialAccessToken, AuthAt: plannedNow(), BreakGlassAccount: false, Job: nil,
 		},
 		Source: gate.SourceFacts{
 			Kind: gate.SourceForge, Ref: "refs/heads/main", Protected: true, Commit: "abc123", UpstreamUnit: "",
@@ -116,15 +141,30 @@ func (e plannedEnv) change(t *testing.T, units ...string) gate.Change {
 	}
 }
 
+// atCollection puts an object on the collection of the unit under test.
+const atCollection = "collection"
+
+func plannedScope(t *testing.T, at string) gate.Scope {
+	t.Helper()
+
+	if at == atCollection {
+		return gate.CollectionScope("acme", "team")
+	}
+
+	return scopeAt(t, at)
+}
+
 func (e plannedEnv) putPlannedGate(t *testing.T, g swGate) {
 	t.Helper()
 
 	obj := gate.Gate{
-		Scope: scopeAt(t, g.at), ID: gate.ID(g.id), Version: 0, DecisionPoint: gate.PointChangePlanned,
+		Scope: plannedScope(t, g.at), ID: gate.ID(g.id), Version: 0, DecisionPoint: gate.PointChangePlanned,
 		Condition: g.condition, Unless: "", Outcome: g.outcome, Message: g.message, Mode: g.mode, OnError: g.onError,
 		Final: false, State: "", Reads: nil,
 		CheckedWith: gate.CheckedWith{
-			Engine: "test/1", Schema: gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+			Engine: cedargo.New().
+				Version(),
+			Schema: gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
 		},
 	}
 
@@ -136,22 +176,22 @@ func (e plannedEnv) putPlannedGate(t *testing.T, g swGate) {
 func (e plannedEnv) putPathSet(t *testing.T, at, id string) {
 	t.Helper()
 
-	set := gate.PathSet{Scope: scopeAt(t, at), ID: gate.ID(id), Version: 0, Globs: []string{"modules/**"}}
+	set := gate.PathSet{Scope: plannedScope(t, at), ID: gate.ID(id), Version: 0, Globs: []string{"modules/**"}}
 	if _, err := e.store.PathSets().Put(t.Context(), set, 0, e.fence, swEntry()); err != nil {
 		t.Fatalf("put path set %s: %v", id, err)
 	}
 }
 
-func (e plannedEnv) putRule(t *testing.T, at, id string, count int, users ...string) {
+func (e plannedEnv) putRule(t *testing.T, at string, count int, users ...string) {
 	t.Helper()
 
 	rule := gate.ApprovalRule{
-		Scope: scopeAt(t, at), ID: gate.ID(id), Version: 0,
+		Scope: plannedScope(t, at), ID: "two-eyes", Version: 0,
 		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: users, UnitOwners: false, UserIDs: nil},
 		Count:     count, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
 	}
 	if _, err := e.store.ApprovalRules().Put(t.Context(), rule, 0, e.fence, swEntry()); err != nil {
-		t.Fatalf("put rule %s: %v", id, err)
+		t.Fatalf("put rule: %v", err)
 	}
 }
 
@@ -159,7 +199,7 @@ func (e plannedEnv) plannedRecords(t *testing.T) []gate.Record {
 	t.Helper()
 
 	rs, err := e.store.Records().Query(t.Context(), "acme", gate.RecordQuery{
-		Point: gate.PointChangePlanned, From: time.Unix(0, 0), To: time.Now().Add(time.Hour),
+		Point: gate.PointChangePlanned, From: time.Unix(0, 0), To: plannedNow().Add(time.Hour),
 		Limit: gate.MaxSimulateRecords,
 	})
 	if err != nil {
@@ -237,7 +277,7 @@ func TestChangePlannedOutcomes(t *testing.T) {
 			t.Parallel()
 
 			e := newPlannedEnv(t, nil, changeProducer("region"), planProducer(2))
-			e.putRule(t, atNamespace, "two-eyes", 2, "bob")
+			e.putRule(t, atNamespace, 2, "bob")
 
 			for _, g := range tc.gates {
 				e.putPlannedGate(t, g)
@@ -320,7 +360,7 @@ func checkRecordedFacts(t *testing.T, f *gate.Facts) {
 		gate.GroupPrincipal: `{"kind":"person","credential":"access-token"}`,
 		gate.GroupSource: `{"kind":"forge","ref":"refs/heads/main","protected":true,"commit":"abc123",` +
 			`"upstreamUnit":""}`,
-		gate.GroupUnit:           `{"tool":"opentofu","collection":"","labels":["env=prod"]}`,
+		gate.GroupUnit:           `{"tool":"opentofu","collection":"team","labels":["env=prod"]}`,
 		gate.GroupOperation:      `{"kind":"apply"}`,
 		gate.GroupChange:         `{"inputKeys":["region"],"secretKeys":[],"truncatedKeys":[],"paths":[]}`,
 		gate.GroupPlan:           `{"available":true,"add":0,"change":0,"replace":0,"destroy":2,"resourceTypes":[]}`,
@@ -470,8 +510,9 @@ func TestChangePlannedNeedsTheChangeFacts(t *testing.T) {
 
 			e := newPlannedEnv(t, nil, producers...)
 
-			if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) {
-				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			if !errors.Is(err, gate.ErrUnavailable) || strings.Contains(err.Error(), errProducer.Error()) {
+				t.Fatalf("Evaluate() = %v, want ErrUnavailable that hides the cause", err)
 			}
 
 			if rs := e.plannedRecords(t); len(rs) != 0 {
@@ -589,7 +630,7 @@ func TestChangePlannedApprovalRules(t *testing.T) {
 
 		e := newPlannedEnv(t, nil, changeProducer(), planProducer(1))
 		for _, at := range []string{atUnit, atOtherUnit} {
-			e.putRule(t, at, "two-eyes", 1, "bob")
+			e.putRule(t, at, 1, "bob")
 			e.putPlannedGate(t, newSWGate(at, "g", destroys, gate.ApprovalOutcome("two-eyes"), ""))
 		}
 
@@ -602,7 +643,7 @@ func TestChangePlannedApprovalRules(t *testing.T) {
 		t.Parallel()
 
 		e := newPlannedEnv(t, nil, changeProducer(), planProducer(1))
-		e.putRule(t, atNamespace, "two-eyes", 2, "bob")
+		e.putRule(t, atNamespace, 2, "bob")
 		e.putPlannedGate(t, newSWGate(atNamespace, "g", destroys, gate.ApprovalOutcome("two-eyes"), ""))
 
 		d, err := e.svc.Evaluate(t.Context(), e.change(t, "web", "other"))
@@ -668,9 +709,11 @@ func TestChangePlannedHostileChange(t *testing.T) {
 
 			c.Units = append(c.Units, u)
 		}},
-		"a namespace as a holder": {want: gate.ErrInvalid, edit: func(_ *testing.T, c *gate.Change) {
+		// The gates of a holder are not read, so an allow would be wrong.
+		"a holder": {want: gate.ErrUnavailable, edit: func(_ *testing.T, c *gate.Change) {
 			c.Holders = []gate.Scope{gate.NamespaceScope("evil")}
 		}},
+		"no subject": {want: gate.ErrInvalid, edit: func(_ *testing.T, c *gate.Change) { c.Subject.ID = "" }},
 	}
 
 	for name, tc := range cases {
@@ -692,60 +735,50 @@ func TestChangePlannedHostileChange(t *testing.T) {
 	}
 }
 
-// lostRecords is a gate store whose records cannot be written.
-type lostRecords struct{ *sqlite.Store }
-
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s lostRecords) Records() gate.Records { return failPut{s.Store.Records()} }
-
-type failPut struct{ gate.Records }
-
-func (failPut) Put(context.Context, gate.Record, namespace.Fence) error { return errProducer }
-
+// TestChangePlannedRefusesWhenTheRecordIsLost gives a fence that lost its
+// namespace, so the store does not write the record.
 func TestChangePlannedRefusesWhenTheRecordIsLost(t *testing.T) {
 	t.Parallel()
 
-	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil,
-		wrap: func(s *sqlite.Store) gate.Store { return lostRecords{s} }, kinds: fixedKind("production"),
-		producers: []gate.Producer{changeProducer()}, breakGlass: nil, now: nil,
-	})}
+	e := newPlannedEnv(t, nil, changeProducer())
+	c := e.change(t, "web")
+	c.Fence.FailoverVersion++
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	_, err := e.svc.Evaluate(t.Context(), c)
+
+	var refusal *gate.RefusalError
+	if !errors.Is(err, gate.ErrUnavailable) || !errors.As(err, &refusal) || refusal.Record == "" {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable that names the lost record", err)
+	}
+
+	if rs := e.plannedRecords(t); len(rs) != 0 {
+		t.Fatalf("got %d records, want none", len(rs))
 	}
 }
 
-// keepRecords is a gate store that accepts each record and checks nothing, so
-// a test reaches the check of the service and not that of the store.
-type keepRecords struct{ *sqlite.Store }
-
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s keepRecords) Records() gate.Records { return keepPut{s.Store.Records()} }
-
-type keepPut struct{ gate.Records }
-
-func (keepPut) Put(context.Context, gate.Record, namespace.Fence) error { return nil }
-
-// newKeepRecordsEnv is newPlannedEnv with a store that accepts each record.
-func newKeepRecordsEnv(t *testing.T, producer gate.Producer) plannedEnv {
+// evaluateNoRecord evaluates c and fails the test when the service reached the
+// write of the record. The store refuses that write too, so only this tells
+// the check of the service from that of the store.
+func (e plannedEnv) evaluateNoRecord(ctx context.Context, t *testing.T, c gate.Change) error {
 	t.Helper()
 
-	return plannedEnv{newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil,
-		wrap: func(s *sqlite.Store) gate.Store { return keepRecords{s} }, kinds: fixedKind("production"),
-		producers: []gate.Producer{producer}, breakGlass: nil, now: nil,
-	})}
+	_, err := e.svc.Evaluate(ctx, c)
+
+	if refusal, ok := errors.AsType[*gate.RefusalError](err); ok {
+		t.Fatalf("Evaluate() = %v, want an error before the record %s", err, refusal.Record)
+	}
+
+	return err
 }
 
 func TestChangePlannedChecksTheFenceWithoutTheStore(t *testing.T) {
 	t.Parallel()
 
-	e := newKeepRecordsEnv(t, changeProducer())
+	e := newPlannedEnv(t, nil, changeProducer())
 	c := e.change(t, "web")
 	c.Fence.Namespace = "evil"
 
-	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrInvalid) {
+	if err := e.evaluateNoRecord(t.Context(), t, c); !errors.Is(err, gate.ErrInvalid) {
 		t.Fatalf("Evaluate() = %v, want ErrInvalid", err)
 	}
 }
@@ -759,9 +792,310 @@ func TestChangePlannedEndsWithTheContext(t *testing.T) {
 
 		return nil
 	}}
-	e := newKeepRecordsEnv(t, stop)
+	e := newPlannedEnv(t, nil, stop)
 
-	if _, err := e.svc.Evaluate(ctx, e.change(t, "web")); !errors.Is(err, context.Canceled) {
+	if err := e.evaluateNoRecord(ctx, t, e.change(t, "web")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Evaluate() = %v, want context.Canceled", err)
+	}
+}
+
+// TestChangePlannedTwoObjectsWithOneID gives a unit the rule and the path set of
+// its own scope and of its collection. A choice between two rules could ask for
+// the weaker approval.
+func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("approval rule", func(t *testing.T) {
+		t.Parallel()
+
+		e := newPlannedEnv(t, nil, changeProducer(), planProducer(1))
+		e.putRule(t, atUnit, 3, "security")
+		e.putRule(t, atCollection, 1, "dev")
+		e.putPlannedGate(t, newSWGate(atUnit, "g", destroys, gate.ApprovalOutcome("two-eyes"), ""))
+
+		if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrRuleFailed) {
+			t.Fatalf("Evaluate() = %v, want ErrRuleFailed", err)
+		}
+
+		if rec := e.onlyRecord(t); len(rec.Requirements) != 0 || rec.Result != gate.ResultError {
+			t.Fatalf("record = %+v, want an error and no requirement", rec)
+		}
+	})
+
+	t.Run("path set", func(t *testing.T) {
+		t.Parallel()
+
+		e := newPlannedEnv(t, nil, changeProducer(), pathProducer())
+		e.putPathSet(t, atUnit, "network")
+		e.putPathSet(t, atCollection, "network")
+
+		err := e.evaluateNoRecord(t.Context(), t, e.change(t, "web"))
+		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") ||
+			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) ||
+			!strings.Contains(err.Error(), plannedScope(t, atUnit).String()) {
+			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the path set and both scopes", err)
+		}
+	})
+
+	t.Run("approval rule at state.write", func(t *testing.T) {
+		t.Parallel()
+
+		e := newPlannedEnv(t, nil)
+		e.putRule(t, atUnit, 3, "security")
+		e.putRule(t, atCollection, 1, "dev")
+		e.putGate(t, newSWGate(atUnit, "g", "true", gate.ApprovalOutcome("two-eyes"), ""))
+
+		_, err := e.svc.Evaluate(t.Context(), swChange(t, e.fence))
+		if !errors.Is(err, gate.ErrRuleFailed) || errors.Is(err, gate.ErrDenied) ||
+			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) {
+			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the scopes", err)
+		}
+	})
+}
+
+// TestStateWriteCheckOfAGateFails has an engine that cannot check a gate in
+// evaluate mode, which comes before one in enforce mode. The engine is the
+// fault, so the refusal is not the fault of the second gate.
+func TestStateWriteCheckOfAGateFails(t *testing.T) {
+	t.Parallel()
+
+	for _, onError := range []gate.OnError{gate.OnErrorFail, gate.OnErrorSkip} {
+		t.Run(string(onError), func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnvWith(t, plannedUnits(t), nil, errEngineDown)
+			e.putGate(t, newSWGate(atUnit, "a", "true", gate.OutcomeWarn, "").inEvaluate())
+
+			b := newSWGate(atUnit, "b", "true", gate.OutcomeDeny, "")
+			b.onError = onError
+			e.putGate(t, b)
+
+			_, err := e.svc.Evaluate(t.Context(), swChange(t, e.fence))
+			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+}
+
+// TestChangePlannedApproverPolicy gives a rule whose approvers do not count on a
+// production installation. The change is refused, because it would wait forever.
+func TestChangePlannedApproverPolicy(t *testing.T) {
+	t.Parallel()
+
+	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		units: plannedUnits(t), engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
+		wrap: func(st *sqlite.Store) gate.Store {
+			return approverStore{Store: st, approvers: users("dev:admin")}
+		},
+		producers: []gate.Producer{changeProducer(), planProducer(1)}, breakGlass: nil, now: plannedNow,
+	})}
+	e.putRule(t, atNamespace, 1, "bob")
+	e.putPlannedGate(t, newSWGate(atUnit, "g", destroys, gate.ApprovalOutcome("two-eyes"), ""))
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+
+	refusal, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok || !errors.Is(err, gate.ErrDenied) ||
+		!strings.Contains(strings.Join(refusal.Messages, ""), "The change needs") {
+		t.Fatalf("Evaluate() = %#v, want a deny of the change", err)
+	}
+}
+
+func TestChangePlannedUnknownUnit(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnvWith(t, swUnknownUnits{plannedUnits(t)}, nil, nil, changeProducer())
+
+	if err := e.evaluateNoRecord(t.Context(), t, e.change(t, "other")); !errors.Is(err, gate.ErrUnavailable) {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	}
+}
+
+// TestChangePlannedCheckOfAGateFails has a gate in evaluate mode before one in
+// enforce mode. The engine is the fault, so the order of the gates and OnError
+// do not change the refusal.
+func TestChangePlannedCheckOfAGateFails(t *testing.T) {
+	t.Parallel()
+
+	for _, onError := range []gate.OnError{gate.OnErrorFail, gate.OnErrorSkip} {
+		t.Run(string(onError), func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnvWith(t, plannedUnits(t), nil, errEngineDown, changeProducer(), planProducer(1))
+			e.putPlannedGate(t, newSWGate(atUnit, "a", destroys, gate.OutcomeDeny, "").inEvaluate())
+
+			enforced := newSWGate(atUnit, "b", destroys, gate.OutcomeDeny, "")
+			enforced.onError = onError
+			e.putPlannedGate(t, enforced)
+
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+}
+
+func TestChangePlannedMessageShowsNoUnknownCount(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, nil, changeProducer(), failingProducer(gate.GroupPlan))
+	e.putPlannedGate(t, newSWGate(
+		atUnit, "g", "!context.plan.available", gate.OutcomeDeny,
+		"Known: {{ plan.available }}. Destroys {{ plan.destroy }}. By {{ principal.kind }}.",
+	))
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+
+	refusal, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok || !slices.Equal(refusal.Messages, []string{"Known: false. Destroys unavailable. By person."}) {
+		t.Fatalf("Evaluate() = %#v, want a message that shows no count", err)
+	}
+}
+
+// TestChangePlannedProducerCannotChangeTheInput has a producer that writes into
+// each slice that it gets.
+func TestChangePlannedProducerCannotChangeTheInput(t *testing.T) {
+	t.Parallel()
+
+	hostile := fakeProducer{group: gate.GroupChange, fill: func(c gate.Change, _ int, _ *gate.Facts) error {
+		c.Units[0] = c.Units[1]
+		c.PathSets[0].ID, c.PathSets[0].Version = "evil", 99
+		c.PathSets[0].Globs[0] = "**"
+		c.Subject.GroupIDs[0] = "exempt"
+		c.Subject.Job.Units[0] = c.Units[1]
+		c.Subject.Job.PassedApply = true
+
+		return nil
+	}}
+
+	var seen gate.PathSet
+
+	paths := pathProducer()
+	fill := paths.fill
+	paths.fill = func(c gate.Change, unit int, f *gate.Facts) error {
+		seen = c.PathSets[0]
+
+		return fill(c, unit, f)
+	}
+
+	e := newPlannedEnv(t, nil, hostile, paths)
+	e.putPathSet(t, atNamespace, "network")
+	e.putPlannedGate(t, newSWGate(
+		atUnit, "g", `!(principal in OpenDustpan::Group::"exempt")`, gate.OutcomeWarn, "",
+	))
+
+	c := e.change(t, "web", "other")
+	c.Subject.GroupIDs = []string{"dev"}
+	c.Subject.Job = &gate.JobClaim{
+		Job: "job-1", Phase: "", PassedApply: false, Units: []identity.Object{swUnit(t, "web")}, Ref: "",
+		RefProtected: false, EventSource: "",
+	}
+
+	d, err := e.svc.Evaluate(t.Context(), c)
+	if err != nil || d.Result != gate.ResultWarn {
+		t.Fatalf("Evaluate() = %q, %v, want the warning of a principal outside the group", d.Result, err)
+	}
+
+	if c.Subject.GroupIDs[0] != "dev" || c.Subject.Job.PassedApply || c.Subject.Job.Units[0] != swUnit(t, "web") {
+		t.Fatalf("subject = %+v, want it unchanged", c.Subject)
+	}
+
+	rec := e.onlyRecord(t)
+	want := gate.PathSetVersion{Scope: gate.NamespaceScope("acme"), ID: "network", Version: 1}
+
+	if c.Units[0] != swUnit(t, "web") || !slices.Equal(rec.PathSets, []gate.PathSetVersion{want}) {
+		t.Fatalf("units = %v, path sets = %+v, want both unchanged", c.Units, rec.PathSets)
+	}
+
+	if seen.ID != want.ID || seen.Version != want.Version || !slices.Equal(seen.Globs, []string{"modules/**"}) {
+		t.Fatalf("the next producer got %+v, want the path set of the record", seen)
+	}
+}
+
+// TestChangePlannedDropsAPartialValue has a producer that gives values, no error
+// and no flag.
+func TestChangePlannedDropsAPartialValue(t *testing.T) {
+	t.Parallel()
+
+	partial := fakeProducer{group: gate.GroupPlan, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
+		f.Plan.Destroy = 99
+
+		return nil
+	}}
+	e := newPlannedEnv(t, nil, changeProducer(), partial)
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	if p := e.onlyRecord(t).Units[0].Facts.Plan; p.Available || p.Destroy != 0 {
+		t.Fatalf("plan = %+v, want no partial value", p)
+	}
+}
+
+// TestChangePlannedTruncatesInOrder needs two sets emptied. The second largest
+// goes after the largest, and the path facts stay.
+func TestChangePlannedTruncatesInOrder(t *testing.T) {
+	t.Parallel()
+
+	list := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = strings.Repeat("k", 100)
+		}
+
+		return out
+	}
+	change := fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
+		f.Change.InputKeys, f.Change.SecretKeys, f.Change.Paths = list(10), list(3000), list(4000)
+
+		return nil
+	}}
+	e := newPlannedEnv(t, nil, change, pathProducer())
+	e.putPathSet(t, atNamespace, "network")
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	f := e.onlyRecord(t).Units[0].Facts
+	if !slices.Equal(f.Document.Truncated, []string{"change.paths", "change.secretKeys"}) ||
+		len(f.Change.InputKeys) != 10 || !f.Paths.Touches["network"] {
+		t.Fatalf("truncated = %q, want the two largest sets in order and the path facts kept", f.Document.Truncated)
+	}
+}
+
+func TestChangePlannedEvaluateModeRecordsTheMatch(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, nil, changeProducer(), planProducer(1))
+	e.putPlannedGate(t, newSWGate(atUnit, "g", destroys, gate.OutcomeDeny, "").inEvaluate())
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := e.onlyRecord(t).Units[0].Gates; len(g) != 1 || !g[0].Matched || g[0].Mode != gate.ModeEvaluate {
+		t.Fatalf("gates = %+v, want one match in evaluate mode", g)
+	}
+}
+
+func TestNewServiceRefusesAProducerThatNeverRuns(t *testing.T) {
+	t.Parallel()
+
+	for name, producers := range map[string][]gate.Producer{
+		"two of one group":         {planProducer(0), planProducer(1)},
+		"a group of the service":   {fakeProducer{group: gate.GroupPrincipal, fill: nil}},
+		"the state of the service": {fakeProducer{group: gate.GroupState, fill: nil}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := newServiceWithProducers(producers); !errors.Is(err, gate.ErrInvalid) {
+				t.Fatalf("NewService() = %v, want ErrInvalid", err)
+			}
+		})
 	}
 }

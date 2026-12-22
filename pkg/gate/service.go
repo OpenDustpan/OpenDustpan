@@ -159,7 +159,8 @@ type Change struct {
 	// PathSets holds the path sets that hold for the unit of a call of
 	// Producer.Produce, ordered by ID. The Service sets it from the
 	// configuration of the evaluation, so the facts and the record name the
-	// same versions. Evaluate refuses a change whose caller sets it.
+	// same versions. A caller does not set it: a change.planned with a value
+	// is refused, and state.write does not read it.
 	PathSets []PathSet
 }
 
@@ -236,11 +237,16 @@ type ServiceConfig struct {
 }
 
 // NewService returns a Service. It returns ErrInvalid when a port or the
-// logger is nil.
+// logger is nil, for two producers of one group, and for a producer of a group
+// that the service fills itself.
 func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
 		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
 		return nil, fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
+	}
+
+	if err := checkProducers(cfg.Producers); err != nil {
+		return nil, err
 	}
 
 	now := cfg.Now
@@ -259,6 +265,29 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		subjects: cfg.Subjects, fences: cfg.Fences, kindReader: cfg.KindReader, isDev: cfg.IsDev, now: now,
 		log: cfg.Log,
 	}, nil
+}
+
+// checkProducers returns ErrInvalid for a producer of facts that the service
+// fills itself, and for a second producer of one group. The service would never
+// call such a producer. It does not refuse a producer of a group that no
+// decision point of this version reads.
+func checkProducers(producers []Producer) error {
+	seen := map[Group]bool{}
+
+	for _, p := range producers {
+		if p == nil {
+			continue
+		}
+
+		g := p.Group()
+		if filledByService(g) || seen[g] {
+			return fmt.Errorf("%w: the facts %s have another producer", ErrInvalid, g)
+		}
+
+		seen[g] = true
+	}
+
+	return nil
 }
 
 // Evaluate produces the facts, evaluates the gates of c.Point for each
@@ -290,9 +319,13 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 // production installation, no dev subject approves. A rule that keeps no
 // approver is unmeetable and denies.
 //
+// An evaluation that cannot start or cannot build the facts returns an error
+// that is no *RefusalError and writes no record: no gate decided. The caller
+// refuses the change for it too, and writes the refusal to the audit log.
+//
 // This version evaluates the gates of state.write and of change.planned. It
 // returns an error that wraps ErrUnavailable for each other decision point,
-// for a change with a BreakGlass at change.planned, and for a change with a
+// for a change with a BreakGlass or Holders at change.planned, and for a change with a
 // BreakGlass when no BreakGlassStore is wired. A change with a
 // BreakGlass names one unit and passes a gate in error in enforce mode once,
 // when the store holds a valid pass of the subject for that unit and
@@ -329,14 +362,15 @@ func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 		return Decision{}, fmt.Errorf("evaluate %s: %w", point, err)
 	}
 
-	switch point { //nolint:exhaustive // Each other point is not implemented, so it refuses.
-	case PointStateWrite:
+	if point == PointStateWrite {
 		return s.evaluateWrite(ctx, c, policy)
-	case PointChangePlanned:
-		return s.evaluatePlanned(ctx, c, policy)
-	default:
-		return Decision{}, errNotImplemented
 	}
+
+	if point == PointChangePlanned {
+		return s.evaluatePlanned(ctx, c, policy)
+	}
+
+	return Decision{}, errNotImplemented
 }
 
 // jobTokenWrite applies the job model to a write at state.write with a job

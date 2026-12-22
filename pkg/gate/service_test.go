@@ -46,10 +46,19 @@ func (subjects) Subject(_ context.Context, p identity.Principal) (gate.Subject, 
 func newService(t *testing.T) *gate.Service {
 	t.Helper()
 
-	svc, err := gate.NewService(gate.ServiceConfig{
+	svc, err := newServiceWithProducers(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return svc
+}
+
+func newServiceWithProducers(producers []gate.Producer) (*gate.Service, error) {
+	return gate.NewService(gate.ServiceConfig{
 		Store:      stubStore{Store: nil},
 		Engine:     stubEngine{Engine: nil},
-		Producers:  nil,
+		Producers:  producers,
 		Units:      stubUnits{},
 		Subjects:   subjects{},
 		Fences:     stubFences{},
@@ -59,11 +68,6 @@ func newService(t *testing.T) *gate.Service {
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return svc
 }
 
 func TestNewServiceNeedsPorts(t *testing.T) {
