@@ -168,11 +168,59 @@ Some rules apply to a create:
 - The caller must hold every action of the role on that object. Otherwise the
   answer is `403`.
 - A current grant with the same subject, role and object gets `409`.
+- A grant that makes a group protected can need a decision on the trust of the
+  group. See [Give a sensitive role to a group](#give-a-sensitive-role-to-a-group).
 
 A create on the installation, on a namespace, on a collection or on a service
 principal needs a fresh sign-in. A stored access token gets `403` for these creates.
 A create on a unit, on a profile or on a profile folder does not need a fresh
 sign-in.
+
+## Give a sensitive role to a group
+
+A group is protected when it holds a sensitive action on the installation. See
+[Groups](principals-and-groups.md#groups) for the exact rule. A grant on the
+installation or on a service principal can make a group protected. The identity
+provider can then hand out the new rights, so the server asks you to decide the
+trust of the group in the same request.
+
+The server asks for the decision when the group is protected after the grant and
+one of these two cases applies:
+
+- The group was not protected before, and it has a member that an identity
+  provider manages. A suspended member counts too.
+- The group is already trusted from the identity provider. A person made that
+  decision for the old rights of the group.
+
+Without the decision the answer is `400` with `access.trust-decision-required`.
+The server stores nothing. Put the decision in `trustIdentityProvider`:
+
+```json
+{"subject":"group:grp-...#member","role":"installation-operator","trustIdentityProvider":false}
+```
+
+| Value | Effect |
+| --- | --- |
+| `true` | The identity provider can add members to the group. |
+| `false` | The group is not trusted. The identity provider cannot add members while the group is protected, unless the setting for full sync is on. |
+
+The current members of the group stay with both values, and they get the new role.
+Read the members with `GET /api/server/groups/{id}/members` before you decide.
+
+`true`, and `false` for a group that is trusted now, change the trust. They need
+`server:manage-sign-in` and a reach that covers the group with the new grant. See
+[Trust the identity provider for a group](group-trust-identity-provider.md).
+Each decision needs a fresh sign-in when the setting `freshAuthEnabled` is on.
+The server writes the grant and the decision together, with one audit entry for
+each.
+
+A decision on a grant to a principal, or on a grant inside a namespace, answers
+`400`.
+
+The server asks only when you make a grant. A change of a custom role, and a
+grant to a service principal that the group can act as, can also give a group
+more rights. Read `protected` and `identityProviderTrust` of the group after such
+a change.
 
 ## Give a grant an expiry
 
@@ -339,8 +387,9 @@ grants here. For the grants of other principals, use the access review in
 
 ## Errors
 
-Role and grant refusals carry a message and no `errorCode`. Read the status
-code and the message.
+Most role and grant refusals carry a message and no `errorCode`. Read the status
+code and the message. A grant that needs a decision on the trust of a group
+answers `400` with the `errorCode` `access.trust-decision-required`.
 
 | Status | Case |
 | --- | --- |

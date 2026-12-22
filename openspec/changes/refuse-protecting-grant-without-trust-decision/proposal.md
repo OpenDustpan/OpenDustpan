@@ -2,7 +2,7 @@
 version: 1
 ---
 
-Issue: #609, #610.
+Issue: #610.
 
 ## Why
 
@@ -18,7 +18,8 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| The request is refused. | 403 or 400 with text that names the target and the missing item. The server stores nothing. | `GET /api/dustpan/v1/principals/{id}/access-review` |
+| The grant needs a decision. | 400 with `access.trust-decision-required`. The text names the group and the field `trustIdentityProvider`. The server stores nothing. | `POST /api/server/grants` with `trustIdentityProvider` as `true` or `false` |
+| The caller may not change the trust. | 403. The text names the group. The audit entry names the missing actions. | `GET /api/dustpan/v1/principals/{id}/access-review` |
 
 Evidence for the claims above:
 
@@ -26,14 +27,19 @@ Evidence for the claims above:
 
 ## What Changes
 
-- The grant request carries a trust decision for the group.
-- The server refuses a protecting grant without it when the group has identity provider members.
+- `POST /api/server/grants` and `POST /api/server/principals/{principal}/grants` take the optional field `trustIdentityProvider`, `true` or `false`.
+- The server refuses a grant that makes a group protected without the field when the group has a member that an identity provider manages. A suspended member counts.
+- The server also refuses a grant without the field when the group is protected after the grant and is trusted already. A person made that decision for a smaller reach.
+- The grant and the decision commit in one transaction, with one audit entry for each.
+- A decision that changes the trust needs what the trust route needs: a fresh step, `server:manage-sign-in` and a reach that covers the group with the new grant.
 
-Depends on the open change let-group-trust-identity-provider.
+Depends on the change let-group-trust-identity-provider.
+
+Not in this change: growth with no grant to the group. A change of a custom role, and a grant to a service principal that the group acts as, can also widen a group. The owner decision below keeps that growth and flags it. Issue #609 holds the flag.
 
 ## Usability
 
-- A refusal names the target and the missing actions.
+- The refusal names the group, the field and its two values.
 
 ## What main already does
 

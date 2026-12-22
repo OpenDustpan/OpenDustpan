@@ -338,6 +338,8 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		t.Fatalf("access service: %v", err)
 	}
 
+	grants = grants.WithTrustDecisions(noFreshStepGuard(t))
+
 	principals, err := principal.NewService(
 		principal.Config{
 			TempAdmins: nil,

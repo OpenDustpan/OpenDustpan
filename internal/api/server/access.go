@@ -63,7 +63,8 @@ var (
 		`invalid role change body: provide {"name":"..."}, {"description":"..."} or {"actions":[...]}`,
 	)
 	errGrantBody = errors.New(
-		`invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`,
+		`invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}, ` +
+			`and "trustIdentityProvider" as true or false for a group`,
 	)
 	errGrantExpiry = errors.New(
 		`invalid expiresAt: provide an RFC 3339 time after the server time and at most 366 days after it`,
@@ -147,6 +148,9 @@ type grantRequest struct {
 	Subject   *string `json:"subject"`
 	Role      *string `json:"role"`
 	ExpiresAt *string `json:"expiresAt"`
+	// TrustIdentityProvider decides the trust of the group of the grant. Nil
+	// is no decision.
+	TrustIdentityProvider *bool `json:"trustIdentityProvider"`
 }
 
 func roleOf(r access.Role) roleResponse {
@@ -674,7 +678,9 @@ func listGrants(
 // to the subject of the body on the object, and answers 201 with the grant.
 // A grant that gives an action the caller does not hold on the object
 // answers 403. An unknown subject, role or namespace answers 404, and a
-// grant that exists 409.
+// grant that exists 409. A grant that leaves a group protected while the
+// identity provider can manage its members needs trustIdentityProvider in the
+// body, and answers 400 without it.
 func createGrant(
 	w http.ResponseWriter, r *http.Request, svc *access.Service, c *call,
 ) (principalResult, error) {
@@ -705,11 +711,12 @@ func createGrant(
 		expiresAt = &expiry
 	}
 
-	g, err := svc.Grant(
+	g, err := svc.GrantWithTrust(
 		r.Context(),
 		c.e,
 		c.p,
 		access.GrantInput{ExpiresAt: expiresAt, Object: c.obj, Role: *req.Role, Subject: subject},
+		req.TrustIdentityProvider,
 	)
 	if err != nil {
 		return failed(strings.Join([]string{object, subject.String(), roleText(*req.Role)}, " ")), err
@@ -1061,8 +1068,9 @@ func callerPageCode(err error) string {
 	}
 }
 
-// classifyAccessCoded maps a bad caller page to 400 and a grant to a
-// housekeeping principal of a role out of its purpose to 422 with the purpose.
+// classifyAccessCoded maps a bad caller page to 400, a grant to a housekeeping
+// principal of a role out of its purpose to 422 with the purpose, and a grant
+// that needs a decision on the trust of its group to 400.
 func classifyAccessCoded(err error) (failure, bool) {
 	if code := callerPageCode(err); code != "" {
 		return failCoded(http.StatusBadRequest, err.Error(), code), true
@@ -1071,6 +1079,10 @@ func classifyAccessCoded(err error) (failure, bool) {
 	if out, ok := errors.AsType[*access.OutOfPurposeError](err); ok {
 		return failCoded(http.StatusUnprocessableEntity, out.Error(), errcode.AccessGrantOutOfPurpose,
 			errcode.Identifier("purpose", out.Purpose)), true
+	}
+
+	if errors.Is(err, access.ErrNoTrustDecision) {
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AccessTrustDecisionRequired), true
 	}
 
 	return fail(0, ""), false

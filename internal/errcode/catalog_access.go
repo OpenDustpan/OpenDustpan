@@ -11,6 +11,10 @@ const AccessGrantOutOfPurpose = "access.grant-out-of-purpose"
 // AccessLastSiteAdministrator means that the change would leave the installation with no site administrator.
 const AccessLastSiteAdministrator = "access.last-site-administrator"
 
+// AccessTrustDecisionRequired means that a grant would leave a group protected with no decision on the trust of the
+// group.
+const AccessTrustDecisionRequired = "access.trust-decision-required"
+
 // accessSpecs are the codes of a request that the access rules refuse.
 func accessSpecs() []Spec {
 	return []Spec{
@@ -51,6 +55,11 @@ func accessSpecs() []Spec {
 		{
 			Code:    AccessNoAction,
 			Meaning: "the route declares no authorization action for the object of the request, so the server refuses it",
+			Args:    nil,
+		},
+		{
+			Code:    AccessTrustDecisionRequired,
+			Meaning: "the grant leaves a group protected and gives no decision on the trust of the group",
 			Args:    nil,
 		},
 	}

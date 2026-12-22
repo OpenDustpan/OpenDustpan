@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -93,7 +94,7 @@ func TestWithinRefusesEveryReachPortWhenReadsLackReach(t *testing.T) {
 	trip := &poolTrip{reads: 0}
 	s := &Service{
 		store: nil, directory: nil, namespaces: nil, now: nil, newID: nil, bootstrap: nil, settings: nil,
-		limits: nil, holder: nil,
+		limits: nil, holder: nil, trustFresh: freshstep.Guard{},
 		authz: &Authorizer{
 			store:       nil,
 			callers:     nil,

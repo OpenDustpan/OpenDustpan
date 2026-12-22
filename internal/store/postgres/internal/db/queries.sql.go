@@ -2494,6 +2494,20 @@ func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsPara
 	return count, err
 }
 
+const countProviderMembersOfGroup = `-- name: CountProviderMembersOfGroup :one
+SELECT COUNT(*) FROM group_members
+WHERE group_id = $1 AND source <> 'local' AND removed_at_ms IS NULL
+`
+
+// The current memberships of one group that an identity provider manages,
+// active or suspended: each source except local.
+func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countProviderMembersOfGroup, groupID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged

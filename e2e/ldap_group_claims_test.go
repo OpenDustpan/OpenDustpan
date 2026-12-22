@@ -101,6 +101,7 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	env.PrepareFreshAdmin(ctx, t)
 	checkClaimAudit(ctx, t, env, ids)
 	checkGroupTrust(ctx, t, env, dirGroups{ids: ids, client: c})
+	checkProtectingGrant(ctx, t, env, dirGroups{ids: ids, client: c})
 }
 
 // dirGroups holds the stored groups of the claims and the browser of alice.

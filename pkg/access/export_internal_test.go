@@ -100,7 +100,7 @@ func (s *Service) GrantWithProofForTest(
 func (s *Service) GrantWithReferenceForTest(
 	ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput,
 ) (*grantReference, error) {
-	_, ref, err := grantWithReference(ctx, s, e, granter, in)
+	_, ref, err := grantWithReference(ctx, s, e, granter, decidedInput{GrantInput: in, decision: nil})
 
 	return ref, err
 }

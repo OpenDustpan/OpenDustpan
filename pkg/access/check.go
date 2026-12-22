@@ -26,10 +26,13 @@ type ReachReads interface {
 	ListNamespacePrincipals(
 		ctx context.Context, ns namespace.Name, q principal.Query,
 	) ([]principal.Principal, int64, error)
-	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
-	CollectionID(ctx context.Context, collection identity.Object) (string, bool, error)
-	CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error)
-	UnitID(ctx context.Context, obj identity.Object) (string, bool, error)
+	Units
+	UnitCollections
+	// GroupTrustState returns the trust of the group groupID, and whether the
+	// group has a current membership that an identity provider manages, active
+	// or suspended. It returns principal.ErrNotFound for a group that does not
+	// exist.
+	GroupTrustState(ctx context.Context, groupID string) (principal.GroupTrust, bool, error)
 }
 
 // errNoPrincipalReadInWrite marks a principal read that the transaction of a

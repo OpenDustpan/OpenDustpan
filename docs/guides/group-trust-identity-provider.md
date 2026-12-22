@@ -15,10 +15,13 @@ Trust gives the identity provider the right to hand out each right of the
 group. A person who can change the groups in the identity provider can then get
 the rights of this group.
 
-The trust stays when the rights of the group change. The server checks your reach
-only when you set the trust. If a person later gives the group a stronger role,
-the identity provider can hand out that role too. Before you give a role to a
-group, read `identityProviderTrust` and end the trust if you do not want this.
+The trust stays when the rights of the group change. A new grant on the
+installation to a trusted group that is protected needs a new decision. See
+[Give a sensitive role to a group](roles-and-grants.md#give-a-sensitive-role-to-a-group).
+Two changes ask for no new decision: a change of a custom role that the group
+holds, and a grant to a service principal that the group can act as. Before you
+make such a change, read `identityProviderTrust` and end the trust if you do not
+want the identity provider to hand out the new rights.
 
 An add needs a mapping from a group name of the identity provider to the group.
 No route to write a mapping exists yet. See
