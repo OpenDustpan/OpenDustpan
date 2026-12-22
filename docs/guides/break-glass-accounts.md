@@ -241,6 +241,7 @@ its own end time and its own audit entries. The steps need a role on the
 installation that holds `server:manage-principals`,
 `principal:manage-tokens` and `namespace:manage-access`, for example
 `site-administrator`. The account must also hold each action that it gives.
+Steps 2 and 3 need a recent sign-in: after more than 15 minutes, sign in again.
 
 1. Make the service principal with `POST /api/server/principals`. The answer
    holds its `id`:
@@ -270,7 +271,7 @@ installation that holds `server:manage-principals`,
 
 The token does not end with the console session. It ends at its end time, when
 you disable the service principal, or when the break-glass account
-[loses its access](access-tokens.md#a-service-token-ends-when-its-maker-loses-access).
+[loses `principal:manage-tokens`](access-tokens.md#a-service-token-ends-when-its-maker-loses-access).
 Always send `expiresAt`: without it, the token gets the default end time and the
 grant has none.
 
@@ -280,7 +281,8 @@ its maker. Read them after the emergency.
 
 ### What stays after the session
 
-A session of a break-glass account can make other changes that stay:
+A session of a break-glass account can make changes that stay. This list is not
+complete. Read the audit log for the time of the session.
 
 | Change | Result |
 | --- | --- |
@@ -288,11 +290,16 @@ A session of a break-glass account can make other changes that stay:
 | A password for the account | Refused |
 | A link from a Git host account to the account | Refused |
 | A new passkey for the account | Stays. Each sign-in with it needs a reason, writes the alert and has the session limit |
-| A grant to the account | Stays, until its end time or a revoke. Only a new break-glass sign-in can use it |
+| A grant to the account | Stays, until its end time or a revoke. A person can use it only after a new break-glass sign-in. The server also reads it for a job, a trigger or a service token that the account made |
 | A token of a service principal, a trust rule | Stays. It acts as the service principal, and never as the account |
 | A job that the session starts | Acts as the account until the job ends |
+| A trigger | Stays. It can start jobs after the session while the account keeps its grants |
+| A sign-in or access of another person: a local user, a reset code, a grant, a group member, a sign-in provider | Stays. A sign-in of that person has no break-glass reason, alert or session limit |
+| Another break-glass account | Stays. It has the same rules as this one |
+| A join token of a runner, and the runner | The token ends after 7 days at most. The runner stays |
+| A setting, for example the session limit | Stays |
 
-Each change that stays writes an audit entry with the account as the subject.
+Undo each change that the repair does not need.
 
 ## The alert after failed assertions
 
