@@ -8,6 +8,9 @@ import (
 	"runtime"
 
 	"golang.org/x/sys/unix"
+
+	"opendustpan.org/opendustpan/pkg/launcher/run"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // envRestarted is the variable that dropCapabilities sets when it starts the
@@ -46,11 +49,17 @@ func dropCapabilities(log *slog.Logger) error {
 	// Version 3 of the call takes two elements for the 64 bits of each set.
 	var held, empty [2]unix.CapUserData
 
-	if err := unix.Capget(&header, &held[0]); err != nil {
+	err := unix.Capget(&header, &held[0])
+	if err != nil {
 		return fmt.Errorf("read the capability sets: %w", err)
 	}
 
-	if held == empty {
+	sets, err := run.ReadCapabilities()
+	if err != nil {
+		return fmt.Errorf("read the capability sets of the threads: %w", err)
+	}
+
+	if !holdsCapability(held, sets) {
 		return nil
 	}
 
@@ -60,7 +69,7 @@ func dropCapabilities(log *slog.Logger) error {
 		return errCapabilitiesKept
 	}
 
-	if err := unix.Capset(&header, &empty[0]); err != nil {
+	if err = unix.Capset(&header, &empty[0]); err != nil {
 		return fmt.Errorf("empty the capability sets: %w", err)
 	}
 
@@ -69,4 +78,12 @@ func dropCapabilities(log *slog.Logger) error {
 	// A return from Exec is always an error. The launcher then ends.
 	return fmt.Errorf("start the launcher again with no capability: %w",
 		unix.Exec(ownBinary, os.Args, append(os.Environ(), envRestarted+"=1")))
+}
+
+// holdsCapability reports whether the launcher has a capability. held is the
+// answer of capget, and sets is what /proc shows. Neither is enough alone: a
+// security module such as AppArmor can hide permitted and effective
+// capabilities in the answer of capget, and sets has no inheritable set.
+func holdsCapability(held [2]unix.CapUserData, sets runner.CapabilitySets) bool {
+	return held != [2]unix.CapUserData{} || sets.Permitted|sets.Effective|sets.Ambient != 0
 }

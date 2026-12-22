@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -23,6 +25,50 @@ const noCapabilityLines = "CapInh: 0000000000000000 CapPrm: 0000000000000000 " +
 // capabilityArgs is the command that prints the four sets of its own process.
 func capabilityArgs(grep string) []string {
 	return []string{grep, "-E", "^Cap(Inh|Prm|Eff|Amb):", "/proc/self/status"}
+}
+
+// TestHoldsCapability checks that one source with a capability is enough. A
+// security module can hide a capability in the answer of capget.
+func TestHoldsCapability(t *testing.T) {
+	t.Parallel()
+
+	var none, inheritable [2]unix.CapUserData
+
+	inheritable[0].Inheritable = 1
+
+	cases := []struct {
+		name string
+		held [2]unix.CapUserData
+		sets runner.CapabilitySets
+		want bool
+	}{
+		{"none", none, runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true}, false},
+		{
+			"hidden permitted",
+			none,
+			runner.CapabilitySets{Permitted: 1, Effective: 0, Ambient: 0, NoNewPrivs: true},
+			true,
+		},
+		{
+			"hidden effective",
+			none,
+			runner.CapabilitySets{Permitted: 0, Effective: 1, Ambient: 0, NoNewPrivs: true},
+			true,
+		},
+		{"ambient", none, runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 1, NoNewPrivs: true}, true},
+		{
+			"inheritable",
+			inheritable,
+			runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true},
+			true,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := holdsCapability(tc.held, tc.sets); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 // privileged returns the attributes that give a child capabilities: none for
