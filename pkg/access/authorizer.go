@@ -288,6 +288,55 @@ func (a *Authorizer) Explain(ctx context.Context, p identity.Principal, obj iden
 	return out, nil
 }
 
+// GrantIDsFor returns the IDs of the grants that give action to p on obj, in
+// order: the grants that Authorize decides with, and not the other grants of
+// p on obj that Explain lists. It returns none for an administrator, who holds
+// each action through no grant, for a self action, for an action that no
+// family holds, and for a principal that does not hold action. It is a record
+// of a decision and not a decision: a caller authorizes the action with
+// Authorize.
+func (a *Authorizer) GrantIDsFor(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) ([]string, error) {
+	if p.Admin || identity.IsNamespaceServiceSubject(p.Subject) {
+		return nil, nil
+	}
+
+	// Authorize gives a self action, and denies an unknown action, through no
+	// grant. A stored role can name either, so it does not count here.
+	if family, known := FamilyOf(action); !known || family == FamilySelf {
+		return nil, nil
+	}
+
+	held, err := a.heldActions(ctx, p, obj)
+	if err != nil || !held.has(action) {
+		return nil, err
+	}
+
+	chain, err := a.chain(ctx, obj)
+	if err != nil {
+		return nil, err
+	}
+
+	roles, err := a.rolesOf(ctx, held.grants)
+	if err != nil {
+		return nil, err
+	}
+
+	targetNS := namespaceOfChain(chain, obj)
+	ids := make([]string, 0, len(held.grants))
+
+	for i := range held.grants {
+		if heldFromGrants(held.grants[i:i+1], roles, targetNS).has(action) {
+			ids = append(ids, held.grants[i].ID)
+		}
+	}
+
+	slices.Sort(ids)
+
+	return slices.Compact(ids), nil
+}
+
 // held is the union of the actions of a set of grants.
 type held struct {
 	set    map[identity.Action]bool

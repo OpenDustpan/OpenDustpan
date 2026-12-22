@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
@@ -24,6 +25,14 @@ const (
 	reasonNoSigner       = "no session key ring signs plugin download URLs"
 	reasonKeysStale      = "the session key ring cannot give a key"
 	reasonNamespaceMoved = "the namespace of the URL was deleted and made again"
+	reasonGrantsRead     = "the grants of the principal cannot be read"
+)
+
+// Values of the change registry.readGrants when no stored grant gives the
+// read action.
+const (
+	grantsAdministrator = "administrator"
+	grantsNone          = "none"
 )
 
 var (
@@ -230,6 +239,13 @@ func (s *Service) issuePluginURL(
 		return PluginPackage{}, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
+	grants, err := s.readGrants(ctx, c, rec)
+	if err != nil {
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &read, arch: nil}, audit.OutcomeFailure, reasonGrantsRead)
+
+		return PluginPackage{}, err
+	}
+
 	u, err := s.pluginURLs.Sign(ctx, claims)
 	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &read, arch: nil}, audit.OutcomeFailure, reasonKeysStale)
@@ -242,7 +258,7 @@ func (s *Service) issuePluginURL(
 	e.Outcome = audit.OutcomeSuccess
 	e.Reason = reasonURLIssued
 	e.Version = rel.Version
-	e.Changes = append(requestChanges(read), urlChanges(u.IssuanceID, u.KeyID, u.ExpiresAt)...)
+	e.Changes = append(append(requestChanges(read), urlChanges(u.IssuanceID, u.KeyID, u.ExpiresAt)...), grants)
 
 	// Fail closed: a URL that the audit log does not name is not given out.
 	if _, appendErr := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); appendErr != nil {
@@ -269,11 +285,52 @@ func urlChanges(issuance, keyID string, expires time.Time) []audit.Change {
 	}
 }
 
+// readGrants returns the change that names the grants that give c the registry
+// read action in rec now. The authorizer allowed the action before this call:
+// the change is the record of why, and it decides nothing. It names
+// "administrator" for an administrator and "none" when no stored grant gives
+// the action, for example with an authorizer that keeps no grants. An error of
+// the read is an error of the call: no URL and no archive goes out without the
+// record of its grants.
+func (s *Service) readGrants(ctx context.Context, c *Caller, rec namespace.Namespace) (audit.Change, error) {
+	out := audit.Change{Key: "registry.readGrants", Old: nil, New: grantsNone, Layer: "", TakesEffect: ""}
+
+	if c.Principal.Admin {
+		out.New = grantsAdministrator
+
+		return out, nil
+	}
+
+	if s.grantNames == nil {
+		return out, nil
+	}
+
+	obj := identity.NamespaceObject(rec.Name)
+
+	ids, err := s.grantNames.GrantIDsFor(ctx, c.Principal, identity.ActionRegistryRead, obj)
+	if err != nil {
+		// The cause goes to the log only: it can hold the name of a store or a
+		// host.
+		s.logger.ErrorContext(ctx, "read of the grants of a plugin URL failed", slog.Any("cause", err))
+
+		return out, registry.ErrAuthorizeFailed
+	}
+
+	if len(ids) > 0 {
+		out.New = strings.Join(ids, ",")
+	}
+
+	return out, nil
+}
+
 // OpenSignedPluginArchive opens the archive that the verified URL v names, for
 // the principal that asked for the URL. It authorizes that principal again,
 // refuses a revoked version, a namespace that was deleted and made again and
 // a platform with no archive, and checks the SHA-256 of the blob before the
 // first byte, as StreamPluginArchive does. by holds the facts of the request.
+// Each entry names the issuance ID, the key ID and the expiry of the URL, and
+// each entry after the authorization names the grants that give the read action
+// now.
 // It returns the errors of ResolvePluginArchive and StreamPluginArchive, and
 // ErrNoSigner for a service with no signer.
 func (s *Service) OpenSignedPluginArchive(
@@ -286,7 +343,8 @@ func (s *Service) OpenSignedPluginArchive(
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: iss.Kind,
 			Credential: identity.CredentialAccessToken, JobID: "",
 		},
-		By: by,
+		By:       by,
+		urlFacts: urlChanges(v.IssuanceID(), v.KeyID(), v.ExpiresAt()),
 	}
 
 	platform := v.Platform()
