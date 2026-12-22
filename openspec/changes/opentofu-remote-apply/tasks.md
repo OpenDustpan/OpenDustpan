@@ -9,7 +9,12 @@
 - [ ] 1.2 The gate type `apply-request`, `RequestApply` and the store adapters. Check: the suite passes on SQLite and PostgreSQL.
 - [ ] 1.3 SECURITY. The count by gate type. Test: `TestRequestIsNoApproval` and `TestApprovalIsNoRequest`, sent straight to the store. Removal test: remove the compare of the type, and both fail. Denial entry test: `TestRequestApplyDenied` reads the entry with the outcome denied.
 - [ ] 1.4 SECURITY. The dispatch with an open gate. Test: `TestDispatchNeedsApplyRequest`. Removal test: remove the check, and it fails. Denial entry: none, a dispatch is an event of the server.
-- [ ] 1.5 `StalePlan` with the value `fail`. Check: `TestStaleCLIRunFails` ends the job `failed` with the text of ADR 452 decision 3, and `TestStaleJobReplans` shows that each other job plans again.
+- [ ] 1.4a `phase-done` and `need-approval` in one transaction, and the dispatch by the call that fills the last gate. Check: `TestConfirmableAfterPlan` reads the run directly after the plan phase with no tick of the reconcile, and `TestDispatchAfterLastGate` claims the apply phase with no tick.
+- [ ] 1.4b SECURITY. An enforced gate of `change.planned` or `change.apply` refuses the start and the claim. Test: `TestApplyGateNotEvaluated`, one row for each point at the start and at the claim. Removal test: remove a point from `Enforced`, and a row fails. Denial entry test: the same test reads the entry.
+- [ ] 1.4c SECURITY. The requester at the dispatch, and the limit of `allowSelf` for the requester. Test: `TestRequesterLostAction` and `TestRequesterIsNoSecondPerson`. Removal test: remove each check, and its test fails. Denial entry test: the lost action writes a denied entry.
+- [ ] 1.4d `DiscardRequest`. SECURITY. Test: `TestDiscardDenied` with the planner role, a holder of `job:cancel` only and a job token. Removal test: remove the check of the service, and it fails. Denial entry test: the same test reads the entry.
+- [ ] 1.4e The calls at the same time: approve, request, cancel, discard and expire, in pairs. Check: `TestApplyRaces` on SQLite and PostgreSQL ends each pair in one state of the table, and never applies after a reject or a cancel.
+- [ ] 1.5 `StalePlan` with the value `fail`. Check: `TestStaleCLIRunFails` has one row for each of the three causes and ends the job `failed` with the text of that cause, and `TestStaleJobReplans` shows that each other job plans again.
 
 ## 2. The TFE routes of the apply
 
@@ -20,10 +25,14 @@
 - [ ] 2.5 E2e: an approval default needs another person. After `yes` the CLI waits, the test approves through the API, and the CLI shows the apply.
 - [ ] 2.6 E2e: a state write between the plan and `yes` ends the run `errored` with the text of ADR 452 decision 3.
 
+- [ ] 2.7 The log that the server makes for an apply that did not run. Check: `TestServerMadeApplyLog` has one row for each reason of decision 13 and 14, with 3 lines before the text. Each e2e step of a refusal finds the text on the terminal, after the CLI dropped 3 lines.
+- [ ] 2.8 SECURITY. The masker of the apply phase. Test: an e2e step prints a secret `-var` from a provisioner in the apply, and the log holds the mask. Removal test: do not add the values, and it fails. Denial entry: none.
+- [ ] 2.9 A plan with no change. The plan step uses `-detailed-exitcode`, and the launcher reports exit code 2 as a success with changes. Check: `TestPlanWithoutChange` ends the job `succeeded` with no apply phase, and the e2e step shows `planned_and_finished`.
+
 ## 3. The arguments and the cancel
 
 - [ ] 3.1 The operations `destroy` and `refresh` with two phases for a CLI run. Check: e2e with `-destroy` and `-refresh-only`.
-- [ ] 3.2 SECURITY. The parser of resource addresses, for `target-addrs` and `replace-addrs`. Test: `TestResourceAddressHostile` and the fuzz target `FuzzResourceAddress`. Removal test: remove a rule, and its row fails. Denial entry: none, a value that is not valid is a 422 and not a denial.
+- [ ] 3.2 `target-addrs` and `replace-addrs` for an apply, with the parser of the plan change. The audit entry of the start marks a run with addresses as targeted (ADR 310 decision 2). Check: `TestTargetedApply` reads the mark, with the address `aws_instance.a["key"]`.
 - [ ] 3.3 E2e: Ctrl-C and `yes` during the apply. Check: the job ends `failed` or `canceled` as ADR 100 decision 7 says, and the state lock is free.
 
 ## 4. `auto-apply`
@@ -35,7 +44,7 @@
 ## 5. The saved cloud plan
 
 - [ ] 5.1 `provisional` configuration versions and `save-plan`. Check: e2e with `tofu plan -out FILE` and `tofu apply FILE`.
-- [ ] 5.2 E2e: `tofu apply -auto-approve FILE`. The step records whether the CLI sends `actions/apply`. Check: the run applies only by a request or by the rule of 4.2.
+- [ ] 5.2 E2e: `tofu apply -auto-approve FILE`. The CLI sends no `actions/apply`. Check: the CLI ends and shows the text of decision 14 of `design.md`, the run stays `planned_and_saved`, and `tofu apply FILE` then applies it.
 - [ ] 5.3 A plan above the maximum age. Check: `is-confirmable` is false, and `actions/apply` answers 409.
 
 ## 6. The `remote` backend
@@ -47,5 +56,6 @@
 ## 7. Definition of done
 
 - [ ] 7.1 The sections of `docs/guides/remote-execution.md`. Check: an e2e test runs each command of the page as written.
+- [ ] 7.1a The new terms are in `GLOSSARY.md`: request to apply, saved cloud plan.
 - [ ] 7.2 `make check` and `make e2e` pass.
 - [ ] 7.3 The usability check: a person follows the page from the setup to an apply that another person approves. The transcript is in the pull request body.

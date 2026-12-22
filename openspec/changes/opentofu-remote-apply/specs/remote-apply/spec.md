@@ -36,13 +36,41 @@ The server SHALL record `actions/apply` as a request to apply, and SHALL NOT cou
 - **WHEN** an approver rejects the job, or nobody approves before the timeout
 - **THEN** the run is `discarded`
 
+#### Scenario: Run confirmable after the plan
+- **WHEN** the CLI reads the run directly after the end of the plan log
+- **THEN** `is-confirmable` is true
+
+#### Scenario: Requester lost the action
+- **WHEN** the requester loses `unit:run-apply` before the last approval
+- **THEN** the run is `errored`, nothing is applied and a denied audit entry is written
+
+### Requirement: No gate is skipped
+
+While the server does not evaluate an enforced gate of `change.planned` or `change.apply` for a job, it SHALL refuse the start and the claim of a job with an apply phase that the gate covers.
+
+#### Scenario: Enforced gate at change.apply
+- **WHEN** an enforced gate at `change.apply` covers the workspace and the person runs `tofu apply`
+- **THEN** the server answers 409 with the code `job.gate-enforced` and the name of the gate, and starts no job
+
+### Requirement: Secrets stay out of the apply log
+
+The server SHALL mask the run variables in the log of the apply phase.
+
+#### Scenario: Provisioner prints a variable
+- **WHEN** a step of the apply prints the value of a secret `-var`
+- **THEN** the log holds only the mask
+
 ### Requirement: A stale plan ends the run
 
 When the state changed after the plan, the server SHALL end the run of a CLI as `errored` and SHALL NOT plan again.
 
 #### Scenario: State write between the plan and the confirmation
 - **WHEN** a workstation writes the state after the plan and the person then answers `yes`
-- **THEN** the run is `errored` with the message "The state changed after the plan. Run tofu apply again."
+- **THEN** the run is `errored` and the terminal shows "The state changed after the plan. Run tofu apply again."
+
+#### Scenario: Plan too old at the dispatch
+- **WHEN** the plan is older than the maximum plan age and the state did not change
+- **THEN** the terminal shows that the plan is too old, and does not say that the state changed
 
 #### Scenario: Job that no CLI started
 - **WHEN** the plan of a job with another source kind is stale
@@ -58,7 +86,7 @@ The server SHALL apply a run with `auto-apply` and no second request only when t
 
 #### Scenario: Requirement waits
 - **WHEN** an approval requirement waits
-- **THEN** the run is `confirmed` and applies only after the approval
+- **THEN** the run is `confirmed` and applies after the last approval with no other call
 
 #### Scenario: No decision record
 - **WHEN** the job has no decision record of `change.planned`
@@ -75,6 +103,10 @@ The server SHALL keep the plan of `tofu plan -out FILE` until a request to apply
 #### Scenario: Saved plan too old
 - **WHEN** the plan is older than the maximum plan age
 - **THEN** `is-confirmable` is false and `actions/apply` answers 409
+
+#### Scenario: Saved plan with -auto-approve
+- **WHEN** the person runs `tofu apply -auto-approve FILE`
+- **THEN** the CLI ends with a text that says to omit `-auto-approve`, and the run still waits
 
 ### Requirement: Remote backend
 
@@ -101,8 +133,12 @@ The server SHALL cancel the job for `actions/cancel` and SHALL reject a waiting 
 The server SHALL accept only addresses that match the grammar of a resource address, and SHALL give each one to the tool as one argument.
 
 #### Scenario: Hostile address
-- **WHEN** `target-addrs` holds a quote, a newline, a `;` or a flag
+- **WHEN** `target-addrs` holds a quote outside an instance key, a newline, a `;` or a flag
 - **THEN** the server answers 422 and starts no job
+
+#### Scenario: Address with an instance key
+- **WHEN** `target-addrs` holds `aws_instance.a["key"]`
+- **THEN** the server gives this address to the tool
 
 #### Scenario: Unknown job state
 - **WHEN** the adapter reads a job state that it does not know

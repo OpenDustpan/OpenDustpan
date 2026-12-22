@@ -39,11 +39,12 @@ The user path:
 
 Out of scope:
 
-- The plan, its upload, its variables and its log. The change
-  `cli-driven-remote-execution` builds them.
+- The plan, its upload, its variables, its log and the parser of the addresses.
+  The change `cli-driven-remote-execution` builds them.
 - The TFE agent pool API (ADR 350 decision 4) and `force-cancel`.
 - The evaluation of the gates of `change.planned` and `change.apply` for a job.
-  This change reads their result when it exists.
+  This change reads their result when it exists. Until then, an enforced gate at
+  one of these points refuses the job. No gate is skipped.
 - The run page of the console.
 
 Depends on:
@@ -97,6 +98,9 @@ Depends on:
 - **ADR 134 decision 9** (owner). A newer owner decision of 19 December 2026
   makes the grace period a setting of the runner pool. #5672 records it. This
   change sets no grace period. Conflict: none.
+- **ADR 310 decisions 2 and 3** (owner). A targeted run is marked in the audit
+  (task 3.2). The values of a run stay sealed "for the run only": the apply phase
+  reads them for the masker, and the end of the job deletes them. Conflict: none.
 - **ADR 350 decision 4** (owner). The server does not serve the agent pool API.
   Conflict: none.
 
@@ -112,7 +116,7 @@ Questions that were considered:
 - What does `auto-apply` do while no job has a decision record of
   `change.planned`? The job has no `autoApply: true`, so the run waits for a
   request. In the CLI, `-auto-approve` never sends one, so the CLI would wait
-  with no end. Therefore the evaluation of `change.planned` for a job is a
+  until the plan is too old. Therefore the evaluation of `change.planned` for a job is a
   condition of the task for `auto-apply` (tasks 4.1), and the server refuses
   `auto-apply` at the start until then. The refusal names `tofu apply` with no
   flag. ADR 452 decision 4 gives the rule. The refusal is only the order of the
