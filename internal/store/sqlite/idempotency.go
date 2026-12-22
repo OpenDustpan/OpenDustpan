@@ -304,11 +304,11 @@ func finishCompletion(ctx context.Context, q *db.Queries, result any) error {
 	})
 }
 
-// BeginStream implements idempotency.StreamStore on the normal write path.
+// BeginStream reserves and fingerprints a stream on the normal write path.
 func (i *Idempotency) BeginStream(
 	ctx context.Context,
 	r idempotency.Ref,
-	in idempotency.Stream,
+	in codec.Stream,
 ) (idempotency.Result, error) {
 	ops := codec.StreamOps[*db.Queries]{
 		Run: i.store.inTx, Keys: i.keys, KeyOps: idempotencyKeyOps, Exclusive: idempotencyKeyOps,

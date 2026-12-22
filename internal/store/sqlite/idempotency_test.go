@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -179,7 +180,7 @@ func TestIdempotencySealedKey(t *testing.T) {
 		return d
 	}
 	idempotencytest.RunSealed(t, factory)
-	idempotencytest.RunStream(t, factory)
+	storefixture.RunStream(t, factory)
 }
 
 // TestIdempotencyKeepsNoRequestBytes proves the database file holds the

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -143,7 +144,7 @@ func TestIdempotencySealedKey(t *testing.T) {
 		return sealedDB{url: isolatedURL(t, base)}
 	}
 	idempotencytest.RunSealed(t, factory)
-	idempotencytest.RunStream(t, factory)
+	storefixture.RunStream(t, factory)
 }
 
 func (d sealedDB) ChangeRows(t *testing.T, query string) {

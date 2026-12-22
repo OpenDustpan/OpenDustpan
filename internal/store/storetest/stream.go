@@ -1,7 +1,8 @@
-package idempotencytest
+package storetest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"reflect"
@@ -9,10 +10,45 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 )
 
-const streamLimit = 8
+const (
+	streamLimit            = 8
+	seedFirst         byte = 1
+	seedSecond        byte = 2
+	streamEpochMillis      = 1_700_000_000_000
+)
+
+type streamStore interface {
+	BeginStream(ctx context.Context, ref idempotency.Ref, in codec.Stream) (idempotency.Result, error)
+}
+
+func epoch() time.Time { return time.UnixMilli(streamEpochMillis).UTC() }
+
+func ref(key string) idempotency.Ref {
+	return idempotency.Ref{
+		Principal: "alice",
+		Method:    "POST",
+		Path:      "/api/dustpan/v1/namespaces/dev/profiles",
+		Key:       idempotency.Key(key),
+	}
+}
+
+func answer() idempotency.Answer {
+	const created = 201
+	return idempotency.Answer{Status: created, Headers: map[string]string{"Etag": `"1"`}, Body: []byte(`{"id":"p1"}`)}
+}
+
+func checkBuffered(t *testing.T, s idempotency.Store, r idempotency.Ref, material string, want idempotency.Outcome) {
+	t.Helper()
+	got, err := s.Begin(t.Context(), r, []byte(material), epoch())
+	if err != nil || got.Outcome != want || (want == idempotency.Started && got.Token == "") {
+		t.Fatalf("buffered outcome %d, want %d, error %v", got.Outcome, want, err)
+	}
+}
 
 var errReaderCanary = errors.New("reader canary")
 
@@ -26,22 +62,22 @@ func requireType[T any](t *testing.T, value any) T {
 }
 
 type streamChecks struct {
-	idempotency.StreamStore
+	streamStore
 }
 
 func streamPort(t *testing.T, s idempotency.Store) streamChecks {
 	t.Helper()
-	return streamChecks{StreamStore: requireType[idempotency.StreamStore](t, s)}
+	return streamChecks{streamStore: requireType[streamStore](t, s)}
 }
 
-func stream(body string) idempotency.Stream {
-	return idempotency.Stream{Body: bytes.NewBufferString(body), Limit: streamLimit, Now: epoch}
+func stream(body string) codec.Stream {
+	return codec.Stream{Body: bytes.NewBufferString(body), Limit: streamLimit, Now: epoch}
 }
 
 func (s streamChecks) check(
 	t *testing.T,
 	r idempotency.Ref,
-	in idempotency.Stream,
+	in codec.Stream,
 	want idempotency.Outcome,
 	failure error,
 ) string {
@@ -62,10 +98,10 @@ func (s streamChecks) check(
 }
 
 // RunStream checks the optional streaming port on the same database as Begin.
-func RunStream(t *testing.T, newDB SealedFactory) {
+func RunStream(t *testing.T, newDB idempotencytest.SealedFactory) {
 	t.Helper()
 	streamGuards(t, newDB)
-	for name, run := range map[string]func(*testing.T, SealedDB){
+	for name, run := range map[string]func(*testing.T, idempotencytest.SealedDB){
 		"simultaneous": streamSimultaneous, "expired replay": streamExpiredReplay,
 		"key read": streamKeyRead, "rollback": streamRollback, "premature": streamPremature,
 		"retry": streamRetry, "replacement": streamReplacement, "rotation": streamRotation, "limits": streamLimits,
@@ -77,9 +113,9 @@ func RunStream(t *testing.T, newDB SealedFactory) {
 	}
 }
 
-func streamRetry(t *testing.T, d SealedDB) {
+func streamRetry(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	s := d.Open(t, TestWrapper(t, seedFirst))
+	s := d.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 	st := streamPort(t, s)
 	r := ref("retry")
 	in := stream("canary12")
@@ -93,7 +129,7 @@ func streamRetry(t *testing.T, d SealedDB) {
 	}, first)
 	token := st.check(t, r, in, idempotency.Started, nil)
 	st.check(t, r, stream("changed"), idempotency.InProgress, nil)
-	wantOutcome(t, begin(t, s, r, []byte("canary12"), epoch()), idempotency.InProgress)
+	checkBuffered(t, s, r, "canary12", idempotency.InProgress)
 	if err := s.Complete(t.Context(), r, token, answer()); err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +153,9 @@ func onRead(fn func(), body io.Reader) io.Reader {
 	return io.MultiReader(readFunc(func([]byte) (int, error) { fn(); return 0, io.EOF }), body)
 }
 
-func streamReplacement(t *testing.T, d SealedDB) {
+func streamReplacement(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	s := d.Open(t, TestWrapper(t, seedFirst))
+	s := d.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 	st := streamPort(t, s)
 	now := epoch()
 	in := stream("old")
@@ -137,22 +173,25 @@ func streamReplacement(t *testing.T, d SealedDB) {
 		st.check(t, r, next, idempotency.Started, nil)
 	}, in.Body)
 	st.check(t, r, in, 0, idempotency.ErrLost)
-	wantOutcome(t, begin(t, s, r, []byte("new"), now), idempotency.InProgress)
+	got, err := s.Begin(t.Context(), r, []byte("new"), now)
+	if err != nil || got.Outcome != idempotency.InProgress {
+		t.Fatal("replacement fingerprint changed")
+	}
 }
 
-func streamRotation(t *testing.T, d SealedDB) {
+func streamRotation(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	ss := d.OpenMany(t, TestWrapper(t, seedFirst), TestWrapper(t, seedSecond))
+	ss := d.OpenMany(t, idempotencytest.TestWrapper(t, seedFirst), idempotencytest.TestWrapper(t, seedSecond))
 	r := ref("rotate")
 	in := stream("old")
-	in.Body = onRead(func() { started(t, ss[1], r, epoch()) }, in.Body)
+	in.Body = onRead(func() { checkBuffered(t, ss[1], r, "rotated", idempotency.Started) }, in.Body)
 	streamPort(t, ss[0]).check(t, r, in, 0, idempotency.ErrLost)
-	wantOutcome(t, begin(t, ss[1], r, payload(), epoch()), idempotency.InProgress)
+	checkBuffered(t, ss[1], r, "rotated", idempotency.InProgress)
 }
 
-func streamLimits(t *testing.T, d SealedDB) {
+func streamLimits(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	s := streamPort(t, d.Open(t, TestWrapper(t, seedFirst)))
+	s := streamPort(t, d.Open(t, idempotencytest.TestWrapper(t, seedFirst)))
 	in := stream("0123456789")
 	s.check(t, ref(""), in, 0, idempotency.ErrInvalidKey)
 	invalid := in
@@ -167,24 +206,24 @@ func streamLimits(t *testing.T, d SealedDB) {
 	if d.RecordCount(t) != 0 {
 		t.Fatal("invalid key reserved")
 	}
-	s.check(t, ref("limit"), in, 0, idempotency.ErrStreamLimit)
+	s.check(t, ref("limit"), in, 0, codec.ErrStreamLimit)
 	if requireType[*bytes.Buffer](t, in.Body).Len() != 1 || len(d.RawFingerprint(t)) != 0 {
 		t.Fatal("bad probe or attached prefix")
 	}
 	in.Body = readFunc(func([]byte) (int, error) { return 0, errReaderCanary })
-	s.check(t, ref("read"), in, 0, idempotency.ErrStreamRead)
+	s.check(t, ref("read"), in, 0, codec.ErrStreamRead)
 }
 
 type streamFixture interface {
-	SealedDB
+	idempotencytest.SealedDB
 	ChangeRows(t *testing.T, query string)
 	FailAttach(t *testing.T)
 }
 
-func streamRollback(t *testing.T, d SealedDB) {
+func streamRollback(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
 	db := requireType[streamFixture](t, d)
-	s := db.Open(t, TestWrapper(t, seedFirst))
+	s := db.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 	db.FailAttach(t)
 	got, err := streamPort(t, s).BeginStream(t.Context(), ref("fault"), stream("canary"))
 	if err == nil || !reflect.ValueOf(got).IsZero() || len(db.RawFingerprint(t)) != 0 {
@@ -192,7 +231,7 @@ func streamRollback(t *testing.T, d SealedDB) {
 	}
 }
 
-func streamGuards(t *testing.T, newDB SealedFactory) {
+func streamGuards(t *testing.T, newDB idempotencytest.SealedFactory) {
 	t.Helper()
 	for name, query := range map[string]string{
 		"owner":       "UPDATE idempotency_records SET token='another'",
@@ -208,7 +247,7 @@ func streamGuards(t *testing.T, newDB SealedFactory) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			db := requireType[streamFixture](t, newDB(t))
-			s := db.Open(t, TestWrapper(t, seedFirst))
+			s := db.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 			in := stream("canary")
 			var saved []byte
 			in.Body = onRead(func() {
@@ -223,9 +262,9 @@ func streamGuards(t *testing.T, newDB SealedFactory) {
 	}
 }
 
-func streamPremature(t *testing.T, d SealedDB) {
+func streamPremature(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	s := d.Open(t, TestWrapper(t, seedFirst))
+	s := d.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 	r := ref("early")
 	in := stream("canary")
 	in.Body = onRead(func() {
@@ -237,9 +276,9 @@ func streamPremature(t *testing.T, d SealedDB) {
 	streamPort(t, s).check(t, r, in, 0, idempotency.ErrLost)
 }
 
-func streamSimultaneous(t *testing.T, d SealedDB) {
+func streamSimultaneous(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	stores := d.OpenMany(t, TestWrapper(t, seedFirst), TestWrapper(t, seedFirst))
+	stores := d.OpenMany(t, idempotencytest.TestWrapper(t, seedFirst), idempotencytest.TestWrapper(t, seedFirst))
 	start := make(chan struct{})
 	var group sync.WaitGroup
 	type attempt struct {
@@ -254,7 +293,7 @@ func streamSimultaneous(t *testing.T, d SealedDB) {
 			<-start
 			a := &attempts[index]
 			a.body = bytes.NewBufferString("canary")
-			in := idempotency.Stream{Body: a.body, Limit: streamLimit, Now: epoch}
+			in := codec.Stream{Body: a.body, Limit: streamLimit, Now: epoch}
 			a.result, a.err = port.BeginStream(t.Context(), ref("race"), in)
 		})
 	}
@@ -276,9 +315,9 @@ func streamSimultaneous(t *testing.T, d SealedDB) {
 	}
 }
 
-func streamExpiredReplay(t *testing.T, d SealedDB) {
+func streamExpiredReplay(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
-	s := d.Open(t, TestWrapper(t, seedFirst))
+	s := d.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 	r := ref("expired")
 	port := streamPort(t, s)
 	token := port.check(t, r, stream("same"), idempotency.Started, nil)
@@ -292,10 +331,10 @@ func streamExpiredReplay(t *testing.T, d SealedDB) {
 	port.check(t, r, in, 0, idempotency.ErrLost)
 }
 
-func streamKeyRead(t *testing.T, d SealedDB) {
+func streamKeyRead(t *testing.T, d idempotencytest.SealedDB) {
 	t.Helper()
 	db := requireType[streamFixture](t, d)
-	s := streamPort(t, db.Open(t, TestWrapper(t, seedFirst)))
+	s := streamPort(t, db.Open(t, idempotencytest.TestWrapper(t, seedFirst)))
 	in := stream("canary")
 	in.Body = onRead(func() {
 		db.ChangeRows(t, "ALTER TABLE idempotency_server_key RENAME TO unavailable_key")
