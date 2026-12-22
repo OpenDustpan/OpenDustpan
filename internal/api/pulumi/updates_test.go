@@ -84,6 +84,8 @@ type memUpdateStore struct {
 	mu        sync.Mutex
 	// restores holds the audit entry of each restore, in the order written.
 	restores []audit.Entry
+	// readAt is the time of the database that each read of an update gives.
+	readAt time.Time
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -113,6 +115,7 @@ func newMemUpdateStore() *memUpdateStore {
 		placement:    nil,
 		mu:           sync.Mutex{},
 		restores:     nil,
+		readAt:       time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
 	}
 }
 
@@ -155,7 +158,7 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
-	u.ReadAt = time.Now()
+	u.ReadAt = m.readAt
 
 	return u, nil
 }
