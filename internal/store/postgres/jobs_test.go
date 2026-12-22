@@ -412,17 +412,10 @@ func (d *jobDomain) CutJobBody(ctx context.Context, id job.ID) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = left(body, -1) WHERE id = $1`, string(id))
 }
 
-// EscapeJobBody implements jobtest.Domain.
-func (d *jobDomain) EscapeJobBody(ctx context.Context, id job.ID, text string) error {
+// ReplaceInJobBody implements jobtest.Domain.
+func (d *jobDomain) ReplaceInJobBody(ctx context.Context, id job.ID, old, text string) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = replace(body, $1, $2) WHERE id = $3`,
-		text, jsonEscaped(text), string(id))
-}
-
-// jsonEscaped returns text with its last byte as a JSON escape.
-func jsonEscaped(text string) string {
-	last := len(text) - 1
-
-	return fmt.Sprintf(`%s\u%04x`, text[:last], text[last])
+		old, text, string(id))
 }
 
 // SetJobUnitID implements jobtest.Domain. It writes the unit ID with no

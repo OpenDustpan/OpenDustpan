@@ -493,7 +493,7 @@ func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id strin
 
 	inUse := &profile.InUseError{
 		Profile: profile.Name(id), Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: map[job.ID]identity.Object{},
-		JobsCount: 0,
+		JobsCount: 0, JobsUnchecked: false,
 	}
 
 	for _, jobID := range m.order {
@@ -555,9 +555,9 @@ func (m *memDB) DamageJobBody(_ context.Context, id job.ID) error {
 // CutJobBody implements jobtest.Domain. It marks the job as DamageJobBody does.
 func (m *memDB) CutJobBody(ctx context.Context, id job.ID) error { return m.DamageJobBody(ctx, id) }
 
-// EscapeJobBody implements jobtest.Domain. The store in memory holds no text, and
+// ReplaceInJobBody implements jobtest.Domain. The store in memory holds no text, and
 // the new body has the same meaning.
-func (*memDB) EscapeJobBody(context.Context, job.ID, string) error { return nil }
+func (*memDB) ReplaceInJobBody(context.Context, job.ID, string, string) error { return nil }
 
 // SetJobUnitID implements jobtest.Domain. It replaces the unit ID of the
 // stored job with no check. The store in memory has no inventory, so no case

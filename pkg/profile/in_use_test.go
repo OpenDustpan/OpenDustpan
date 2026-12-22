@@ -33,11 +33,26 @@ func TestInUseErrorCountsJobs(t *testing.T) {
 
 		err := profile.InUseError{
 			Profile: "aws", Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: jobs, JobsCount: c.count,
+			JobsUnchecked: false,
 		}
 
 		got := err.Error()
 		if !strings.Contains(got, c.want) || strings.Contains(got, "you cannot read") != c.hidden {
 			t.Errorf("%d names of %d jobs: %q, want %q, hidden %t", c.names, c.count, got, c.want, c.hidden)
 		}
+	}
+}
+
+// TestInUseErrorUnchecked proves that the text names no job when the server could
+// not check them all.
+func TestInUseErrorUnchecked(t *testing.T) {
+	t.Parallel()
+
+	err := profile.InUseError{
+		Profile: "aws", Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: nil, JobsCount: 0, JobsUnchecked: true,
+	}
+
+	if got := err.Error(); !strings.Contains(got, "cannot check all jobs") || strings.Contains(got, "read it") {
+		t.Errorf("text = %q", got)
 	}
 }

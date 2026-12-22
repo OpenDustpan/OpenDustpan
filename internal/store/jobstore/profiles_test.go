@@ -11,7 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
-var errPage = errors.New("the page failed")
+var errRead = errors.New("the read failed")
 
 // TestProfileUsers reads rows that a store selected by the text of the ID. The
 // text alone does not make a job a reader of the profile, and a row that does
@@ -34,70 +34,46 @@ func TestProfileUsers(t *testing.T) {
 		}
 	}
 
-	rows := []jobstore.Row{
-		row(1, "job-reads", encode(t, &reader)),
-		row(2, "job-names", encode(t, &other)),
-		row(3, "job-damaged", "{ "+root),
+	rows := map[job.ID]jobstore.Row{
+		"job-reads":   row(1, "job-reads", encode(t, &reader)),
+		"job-names":   row(2, "job-names", encode(t, &other)),
+		"job-damaged": row(3, "job-damaged", "{ "+root),
 	}
 
-	jobs, count, err := jobstore.ProfileUsers(profile.ID(root), func(after int64, _ int32) ([]jobstore.Row, error) {
-		if after != 0 {
-			t.Errorf("a short page is the last one, but the read asks for the rows after %d", after)
-		}
-
-		return rows, nil
-	})
+	got, err := jobstore.ProfileUsers(profile.ID(root), []jobstore.OpenJob{
+		{ID: "job-reads", Bytes: 1}, {ID: "job-names", Bytes: 1}, {ID: "job-damaged", Bytes: 1},
+	}, func(id job.ID) (jobstore.Row, error) { return rows[id], nil })
 	if err != nil {
 		t.Fatalf("ProfileUsers = %v", err)
 	}
 
 	want := map[job.ID]identity.Object{"job-reads": reader.Spec.Unit, "job-damaged": noUnit()}
-	if count != len(want) || !maps.Equal(jobs, want) {
-		t.Errorf("ProfileUsers = %d %+v, want %+v", count, jobs, want)
+	if got.Count != len(want) || got.Unchecked || !maps.Equal(got.Jobs, want) {
+		t.Errorf("ProfileUsers = %+v, want %+v", got, want)
 	}
-}
 
-// TestProfileUsersStops reads pages that never end. The read must stop, and the
-// rows that it did not read count as one job.
-func TestProfileUsersStops(t *testing.T) {
-	t.Parallel()
+	// The read stops before the bodies are too large, and it says so.
+	reads := 0
 
-	other := fullJob(t)
-	other.Spec.Profiles = nil
-	body, rows := encode(t, &other), 0
+	got, err = jobstore.ProfileUsers(profile.ID(root), []jobstore.OpenJob{
+		{ID: "job-names", Bytes: 64 << 20}, {ID: "job-names", Bytes: 1},
+	}, func(id job.ID) (jobstore.Row, error) {
+		reads++
 
-	jobs, count, err := jobstore.ProfileUsers("prf-1", func(after int64, limit int32) ([]jobstore.Row, error) {
-		page := make([]jobstore.Row, 0, limit)
-		for i := range int64(limit) {
-			page = append(page, jobstore.Row{
-				ID: job.ID("job-1"), Namespace: other.Spec.Unit.Namespace(), NamespaceID: "",
-				UnitID: other.Spec.Unit.UnitID(), Seq: after + i + 1, State: job.StateQueued, Wait: "", Phase: 0,
-				Changes: false, Operation: "", Key: "", Version: 1, Body: body, CreatedMs: 1, UpdatedMs: 1,
-				StateChangedMs: 1,
-			})
-		}
-
-		rows += len(page)
-
-		return page, nil
+		return rows[id], nil
 	})
-	if err != nil || count != 1 || len(jobs) != 0 || rows != 100 {
-		t.Errorf(
-			"ProfileUsers = %d %v, %v after %d rows, want 1 job with no name after 100 rows",
-			count,
-			jobs,
-			err,
-			rows,
-		)
+	if err != nil || got.Count != 0 || !got.Unchecked || !got.Any() || reads != 1 {
+		t.Errorf("ProfileUsers over the limit = %+v, %v after %d reads, want unchecked after 1", got, err, reads)
 	}
 }
 
-func TestProfileUsersFailsOnAFailedPage(t *testing.T) {
+func TestProfileUsersFailsOnAFailedRead(t *testing.T) {
 	t.Parallel()
 
-	_, _, err := jobstore.ProfileUsers("prf-1", func(int64, int32) ([]jobstore.Row, error) { return nil, errPage })
-	if !errors.Is(err, errPage) {
-		t.Fatalf("ProfileUsers = %v, want the error of the page", err)
+	_, err := jobstore.ProfileUsers("prf-1", []jobstore.OpenJob{{ID: "job-1", Bytes: 1}},
+		func(job.ID) (jobstore.Row, error) { return jobstore.Row{}, errRead })
+	if !errors.Is(err, errRead) {
+		t.Fatalf("ProfileUsers = %v, want the error of the read", err)
 	}
 }
 

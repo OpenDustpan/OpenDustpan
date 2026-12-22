@@ -403,8 +403,11 @@ different from the job after a restore.
   fails the start with `profile.ErrNotFound`, and no job exists.
 - **Delete.** The transaction of the delete reads the jobs of the namespace that are
   not terminal and whose body holds the ID of the profile, as text or with a JSON
-  escape, and decodes them. The read stops after 11 readers or 100 rows, so a delete
-  holds the lock of the namespace for a bounded time. `InUseError.Jobs` names at most
+  escape, and decodes them. A job that names the ID in another field does not block the
+  delete. The read stops after 11 readers. It also stops before the bodies are larger
+  than 64 MiB together: then the delete is refused, and the error says that the server
+  cannot check all jobs. A namespace has at most 1000 open jobs, so a delete holds the
+  lock of the namespace for a bounded time. `InUseError.Jobs` names at most
   10 jobs, and the service leaves out each job that the caller may not read. The
   message gives the number up to 10, also to a caller who may read none of them, as it
   does for attachments. The two writes

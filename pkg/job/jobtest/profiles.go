@@ -2,7 +2,9 @@ package jobtest
 
 import (
 	"errors"
+	"fmt"
 	"maps"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -20,6 +22,7 @@ func profileCases() []suiteCase {
 		{"the jobs of another namespace do not block the delete of a profile", testProfileOfOtherJobs},
 		{"a damaged job blocks the delete of a profile until its cancel", testProfileOfDamagedJob},
 		{"an escape in the stored job does not hide a profile", testProfileEscaped},
+		{"a job that only names a profile does not block its delete", testProfileOnlyNamed},
 		{"a delete of a profile names at most the limit of jobs", testProfileManyJobs},
 		{"a create refuses a deleted profile and stores nothing", testCreateDeletedProfile},
 		{"a create refuses a profile of another namespace", testCreateForeignProfile},
@@ -112,24 +115,56 @@ func testProfileOfDamagedJob(t *testing.T, h Harness) {
 func testProfileEscaped(t *testing.T, h Harness) {
 	t.Helper()
 
+	setUp(t, h)
+
+	// Each byte alone, because a letter, a digit and the hyphen have different escapes.
+	for i := range len(baseProfile) {
+		f := freshNamespace(t, h, "escape-"+strconv.Itoa(i))
+		j := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+		escaped := fmt.Sprintf(`%s\u%04x%s`, baseProfile[:i], baseProfile[i], baseProfile[i+1:])
+
+		if err := h.Domain.ReplaceInJobBody(t.Context(), j.ID, baseProfile, escaped); err != nil {
+			t.Fatalf("ReplaceInJobBody = %v", err)
+		}
+
+		if err := deleteProfile(t, h, f, baseProfile); !errors.Is(err, profile.ErrInUse) {
+			t.Errorf("delete of a profile that a job names as %s = %v, want ErrInUse", escaped, err)
+		}
+	}
+}
+
+// testProfileOnlyNamed starts more jobs than a delete names. Each holds the ID of
+// the profile in another field and reads no profile.
+func testProfileOnlyNamed(t *testing.T, h Harness) {
+	t.Helper()
+
 	f := setUp(t, h)
-	j := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+	unit := f.unit
 
-	for _, id := range []string{baseProfile, importedProfile, unitProfile} {
-		if err := h.Domain.EscapeJobBody(t.Context(), j.ID, id); err != nil {
-			t.Fatalf("EscapeJobBody = %v", err)
+	for i := range 101 {
+		if i%job.MaxOpenPerUnit == 0 && i > 0 {
+			var err error
+
+			unit, err = h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", unitName(i))
+			if err != nil {
+				t.Fatalf("CreateUnit = %v", err)
+			}
 		}
 
-		if err := deleteProfile(t, h, f, id); !errors.Is(err, profile.ErrInUse) {
-			t.Errorf("delete of %s = %v, want ErrInUse", id, err)
-		}
+		j := newJob(unit, job.OperationPlan, "")
+		j.Spec.Profiles, j.Reason = nil, "see "+baseProfile
+		create(t, h, fixture{fence: f.fence, unit: unit}, j, nil)
+	}
+
+	if err := deleteProfile(t, h, f, baseProfile); err != nil {
+		t.Fatalf("delete of a profile that jobs name and do not read = %v", err)
 	}
 }
 
 func testProfileManyJobs(t *testing.T, h Harness) {
 	t.Helper()
 
-	// More than the names, and more than one page of rows of the store.
+	// More than the names.
 	const jobs = 25
 
 	f := setUp(t, h)
