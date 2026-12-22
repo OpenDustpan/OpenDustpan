@@ -3,12 +3,16 @@ package tokenwarnsvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -196,6 +200,58 @@ func TestTokenWarningStopsWhenCanceled(t *testing.T) {
 
 	if _, err := f.service(t).Run(ctx); err == nil || f.gets != 1 {
 		t.Fatalf("Run = %v after %d reads, want an error after one", err, f.gets)
+	}
+}
+
+// TestTokenWarningStopsAtADenial proves that a grant that is revoked during the
+// scan ends the run at the first token. The run then writes one audit entry, and
+// no later error hides the denial.
+func TestTokenWarningStopsAtADenial(t *testing.T) {
+	t.Parallel()
+
+	f := serviceFixture()
+	f.twice, f.allow = true, 1
+
+	_, err := f.service(t).Run(t.Context())
+	if !errors.Is(err, identity.ErrDenied) || f.gets != 1 || len(f.entries) != 1 {
+		t.Fatalf("Run = %v, %d reads, %d audit entries, want a denial, one and one", err, f.gets, len(f.entries))
+	}
+}
+
+// TestTokenWarningStopsInMaintenance proves that the maintenance mode ends the
+// run at the first token, so that no later error hides it.
+func TestTokenWarningStopsInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	f := serviceFixture()
+	f.twice, f.fail = true, "maintenance"
+
+	if _, err := f.service(t).Run(t.Context()); !errors.Is(err, maintenance.ErrInMaintenance) || f.gets != 1 {
+		t.Fatalf("Run = %v after %d reads, want the maintenance error after one", err, f.gets)
+	}
+}
+
+// TestTokenWarningKeepsTheErrorOfANamespaceApart proves that a denial and a
+// maintenance error of the namespace store do not count as those of the run. If
+// they did, one namespace could stop the warnings of all the others.
+func TestTokenWarningKeepsTheErrorOfANamespaceApart(t *testing.T) {
+	t.Parallel()
+
+	for name, homeErr := range map[string]error{
+		"denied": identity.ErrDenied, "in maintenance": maintenance.ErrInMaintenance, "audit failed": tokenwarnsvc.ErrAudit,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := serviceFixture()
+			f.twice, f.homeErr = true, fmt.Errorf("read the namespace: %w", homeErr)
+
+			_, err := f.service(t).Run(t.Context())
+			if err == nil || errors.Is(err, homeErr) || f.gets != 2 || len(f.entries) != 0 {
+				t.Fatalf("Run = %v, %d reads, %d audit entries, want the fixed error, two and none",
+					err, f.gets, len(f.entries))
+			}
+		})
 	}
 }
 

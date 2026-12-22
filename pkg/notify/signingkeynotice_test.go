@@ -31,15 +31,17 @@ func TestSigningKeyNoticeDedupeKey(t *testing.T) {
 		return n.DedupeKey
 	}
 
-	if keyOf(2, 1000) != keyOf(2, 1000) {
+	first := keyOf(2, 1000)
+
+	if again := keyOf(2, 1000); again != first {
 		t.Error("one change has two dedupe keys")
 	}
 
-	if keyOf(2, 1000) == keyOf(2, 1001) {
+	if keyOf(2, 1001) == first {
 		t.Error("two changes at different times have the same dedupe key")
 	}
 
-	if keyOf(2, 1000) == keyOf(3, 1000) {
+	if keyOf(3, 1000) == first {
 		t.Error("two versions have the same dedupe key")
 	}
 }
