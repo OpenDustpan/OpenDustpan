@@ -342,6 +342,12 @@ func (w *fetchWorld) begin(t *testing.T, commit string) (source.Snapshot, bool) 
 		t.Fatalf("begin: %v", err)
 	}
 
+	if s == nil {
+		t.Fatal("begin gave no snapshot")
+
+		return new(source.Snapshot), false
+	}
+
 	return s, created
 }
 
