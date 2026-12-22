@@ -121,7 +121,7 @@ Not in this change:
 - A change of the location of a covered unit (lead, 2026-12-22): no ADR has this rule.
   The change needs the profile actions of an attach, and the server keeps the approved
   location. ADR 203 decision 4 accepts that a person who can make a unit in an attached
-  collection gets the profile, so the first location of a unit needs no profile action.
+  collection gets the profile, so such a person can set the first location of a unit.
 - ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
   change passes the access of the phase to the open. #4788 adds the field and the
   refusal. Until then a document cannot say that a secret is write-only.

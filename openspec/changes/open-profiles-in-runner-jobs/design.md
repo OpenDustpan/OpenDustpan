@@ -276,16 +276,25 @@ other.
   `access.denied` with a denied audit entry. It names the first profile that the caller
   lacks, only when the caller may read that profile.
 - **The first location.** A covered unit with no repository in its settings takes its
-  first one with `unit:manage` alone. ADR 203 decision 4 accepts this for a new unit in an
-  attached collection. The guide says that a person who can make a unit there can reach
-  the secrets.
+  first one from a caller with the actions above. For the profile of an attachment on its
+  collection, `collection:create-unit` on that collection is enough: ADR 203 decision 4
+  accepts that a person who can make a unit in an attached collection gets the profile.
+  An attachment on the unit or on the namespace has no such case.
 - **The stored location.** The row of the settings keeps `approved_connection` and
-  `approved_repository`. Each write that passes the check above sets both to the effective
-  location. So does each write by a caller with the actions, when no location changed. A
-  write by a caller without them, and with no change, leaves both. A unit that no profile
-  covers has no check, so each write sets both, and an attach finds the location that the
-  person who attaches can read. The transaction of the write reads the attachments again. It answers 409
-  when they are not the ones of the check.
+  `approved_repository`. The store sets them only when the caller passes an approval
+  for the exact effective location of the write. A write with no approval leaves both, so
+  a new writer that skips the check gets a location that no job can use. The service
+  approves a location in three cases: no profile covers the unit, the caller has the
+  profile actions, or the write is an accepted first location. The transaction of the
+  write reads the attachments again, and it answers 409 when they are not the ones of
+  the check.
+- **No approval.** An empty approved location on a covered unit refuses the job. No read and
+  no restore fills it. Both columns are in both baselines, in the backup and in the
+  portable backup.
+- **What a person sees.** The settings API shows the approved location next to the effective
+  one. The audit entry of a write names the old and the new approved location, also when
+  no other field changed. The guide says to read the locations of the units before an
+  attach: a person with `unit:manage` can change the location of a unit until the attach.
 - **The start and each open.** `CheckLocation` compares the job with the settings and
   with the stored location. A change of the default connection of the namespace changes
   no row, so the comparison finds it. The error says that a person with `profile:attach`

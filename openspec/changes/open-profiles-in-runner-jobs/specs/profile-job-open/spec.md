@@ -59,7 +59,7 @@ The server SHALL refuse the start of a job whose unit has an attachment and whos
 - **AND** an audit entry holds the refusal
 
 ### Requirement: A change of the location of a covered unit needs the profile actions
-The server SHALL refuse a write of the settings of a unit that changes its effective connection or its repository, when a profile covers the unit and the caller lacks `profile:attach` or `profile:open` on a profile that covers it, with 403 and a denied audit entry. The first repository of a unit with none needs no profile action. The server SHALL store the approved location and SHALL refuse a job, at the start and at each open, whose location is not the stored one, with `job.secrets-withheld`.
+The server SHALL refuse a write of the settings of a unit that changes its effective connection or its repository, when a profile covers the unit and the caller lacks `profile:attach` or `profile:open` on a profile that covers it, with 403 and a denied audit entry. A covered unit with no repository SHALL take its first one only from a caller with these actions. For the profile of an attachment on the collection of the unit, `collection:create-unit` on that collection SHALL also be enough. The server SHALL store an approved location only with an approval, SHALL show it in the settings API and in the audit entry, and SHALL refuse a job, at the start and at each open, whose location is not the stored one or whose unit has none, with `job.secrets-withheld`.
 
 #### Scenario: Location changed with unit:manage alone
 - **WHEN** a caller with `unit:manage` and no action on the profile sets another repository in the settings of a covered unit
@@ -68,6 +68,14 @@ The server SHALL refuse a write of the settings of a unit that changes its effec
 #### Scenario: Unit covered through its collection
 - **WHEN** the same caller changes the repository of a unit whose collection has the attachment
 - **THEN** the server answers 403
+
+#### Scenario: First repository of an attached unit
+- **WHEN** a caller with `unit:manage` and no other action sets the first repository of a unit that has an attachment
+- **THEN** the server answers 403
+
+#### Scenario: Write with no approval
+- **WHEN** a location is in the settings of a covered unit with no approval, for example after a restore
+- **THEN** the server answers 409 `job.secrets-withheld` to a start
 
 #### Scenario: Default connection changed
 - **WHEN** the default connection of the namespace changes, and a person starts a plan of a covered unit that uses the default connection
