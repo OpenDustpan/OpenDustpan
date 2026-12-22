@@ -117,10 +117,10 @@ func newOutputSharingParts(cfg *settings, svc services) (*outputsharesvc.Service
 }
 
 // errTriggerReadPorts reports a trigger store without the ports that check the
-// current saver of a trigger job.
+// current grants for a trigger job.
 var errTriggerReadPorts = errors.New("a trigger store needs principal records and an authorizer to check output reads")
 
-// newTriggerReadCheck returns the saver check of output reads by trigger jobs
+// newTriggerReadCheck returns the grant check of output reads by trigger jobs
 // over the trigger store of cfg. A trigger store without principal records or
 // an authorizer is an error: it would start jobs whose output reads always
 // fail.
@@ -161,7 +161,11 @@ func (s *services) addJobReads(cfg *settings) error {
 		if triggerErr != nil {
 			return triggerErr
 		}
-		reads = reads.WithTriggers(triggers)
+		records, hasRecords := cfg.namespaceStore.(principal.RecordStore)
+		if !hasRecords {
+			return errTriggerReadPorts
+		}
+		reads = reads.WithTriggers(triggers, records)
 	}
 	s.jobReads = reads
 	return nil
