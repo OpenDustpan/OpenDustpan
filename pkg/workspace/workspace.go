@@ -56,8 +56,8 @@ var (
 	ErrJobWrite = fmt.Errorf("%w: the job may not write the state of this workspace", identity.ErrJobTokenWrite)
 	// ErrJobLock reports a lock request with the job token of a job that may
 	// not take the lock of the workspace: it is canceling, it holds another
-	// unit, or it ended. It wraps identity.ErrDenied.
-	ErrJobLock = fmt.Errorf("%w: the job may not lock this workspace", identity.ErrDenied)
+	// unit, or it ended. It wraps identity.ErrJobTokenWrite.
+	ErrJobLock = fmt.Errorf("%w: the job may not lock this workspace", identity.ErrJobTokenWrite)
 	// ErrLockMismatch reports a write that names a lock ID other than the current lock.
 	ErrLockMismatch = errors.New("lock ID does not match the current lock")
 	// ErrConcurrentModification reports that the workspace changed between read and write.

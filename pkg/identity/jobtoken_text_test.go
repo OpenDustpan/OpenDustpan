@@ -21,6 +21,7 @@ func TestJobTokenRefusalText(t *testing.T) {
 	}
 
 	denial := &identity.DeniedError{Subject: "secret-person", Action: identity.ActionUnitManageAccess, Object: unit}
+	encrypt := &identity.DeniedError{Subject: "secret-person", Action: identity.ActionUnitEncrypt, Object: unit}
 	step := "outside the job with your own access token."
 
 	for _, tc := range []struct {
@@ -29,6 +30,11 @@ func TestJobTokenRefusalText(t *testing.T) {
 		want []string
 	}{
 		{"an action", fmt.Errorf("%w: %w", identity.ErrJobTokenPhase, denial), []string{"job token", "unit:manage-access", step}},
+		{
+			"an action of the apply phase", fmt.Errorf("%w: %w", identity.ErrJobTokenPhase, encrypt),
+			[]string{"job token", "unit:encrypt", "only in its apply phase"},
+		},
+		{"a canceling job", fmt.Errorf("%w: %w", identity.ErrJobCanceling, denial), []string{"job token", "canceling"}},
 		{"no action", identity.ErrJobTokenPhase, []string{"job token may not do this", step}},
 		{"a write", fmt.Errorf("write: %w", identity.ErrJobTokenWrite), []string{"job token", "started itself", step}},
 		{"another unit", fmt.Errorf("%w: %w", identity.ErrJobTokenOtherUnit, denial), []string{"one unit only"}},
