@@ -462,11 +462,13 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 		return err
 	}
 
-	if err = c.refuseWhileRestoring(ctx); err != nil {
+	err = c.refuseWhileRestoring(ctx)
+	if err != nil {
 		return err
 	}
 
-	if err = c.refuseWhileMigrating(ctx); err != nil {
+	err = c.refuseWhileMigrating(ctx)
+	if err != nil {
 		return err
 	}
 
