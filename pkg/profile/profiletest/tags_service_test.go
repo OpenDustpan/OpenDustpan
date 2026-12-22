@@ -276,6 +276,30 @@ func TestSetTagRoutingFromEmpty(t *testing.T) {
 	}
 }
 
+// TestSetTagRoutingFollowsAnExpression moves a tag to a revision that changes only a
+// value that an export reads.
+func TestSetTagRoutingFollowsAnExpression(t *testing.T) {
+	t.Parallel()
+
+	fx := newTagFixture(t)
+	doc := "schemaVersion: 1\nvalues: { host: one }\nexports:\n  variables: { A: \"${ values.host }\" }\n"
+
+	for i, text := range []string{doc, strings.Replace(doc, "one", "two", 1)} {
+		if _, err := saveAs(t, fx.openFixture, "admin", "app", text); err != nil {
+			t.Fatalf("save %d: %v", i, err)
+		}
+	}
+
+	if _, err := fx.setTagAs(t, "admin", "canary", 4); err != nil {
+		t.Fatalf("set the tag: %v", err)
+	}
+
+	_, err := fx.setTagAs(t, "writer", "canary", 5)
+	if _, ok := errors.AsType[*profile.RoutingError](err); !ok || !strings.Contains(err.Error(), "values.host") {
+		t.Fatalf("move of the tag = %v, want a routing error that names values.host", err)
+	}
+}
+
 // TestSetTagRoutingChecksTheProfile shows that the profile:open check of a
 // tag move that changes routing is on the object of the tagged profile: a
 // grant on app allows it, and a grant on another profile does not.
