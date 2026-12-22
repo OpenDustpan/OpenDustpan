@@ -271,6 +271,19 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}, nil
 }
 
+// proxyBatches returns the stored batches as text.
+func (f *sessionJobs) proxyBatches() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, 0, len(f.batches))
+	for _, b := range f.batches {
+		out = append(out, string(b))
+	}
+
+	return out
+}
+
 // appendChunk records the call, reads the body of ch and reserves it.
 func (f *sessionJobs) appendChunk(c job.PhaseClaim, ch *fakeChunk) error {
 	f.mu.Lock()

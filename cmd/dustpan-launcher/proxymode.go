@@ -230,8 +230,8 @@ func recordSender(h *proxyHandoff, policy tlspolicy.Policy) (*runnerproxysvc.Ses
 		return nil, err
 	}
 
-	if want := strings.ToLower(h.Assignment.ServerHost); want != strings.ToLower(tr.base.Host) &&
-		want != serverAddress(tr.base) {
+	if want := h.Assignment.ServerHost; !strings.EqualFold(want, tr.base.Host) &&
+		!strings.EqualFold(want, serverAddress(tr.base)) {
 		return nil, fmt.Errorf("%w: the server of the session is not the server of the assignment", errProxyHandoff)
 	}
 

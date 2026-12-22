@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestProxyRecordsHostileBatches(t *testing.T) {
 		"number with zeros": {"00", batchOf(goodRecord), "batch-number"},
 		"number is text":    {marker, batchOf(goodRecord), "batch-number"},
 		"number above the limit": {
-			fmt.Sprint(protocol.MaxProxyRecordBatches), batchOf(goodRecord), "batch-number",
+			strconv.Itoa(protocol.MaxProxyRecordBatches), batchOf(goodRecord), "batch-number",
 		},
 		"body over the limit": {
 			"0", append(batchOf(goodRecord), bytes.Repeat([]byte(" "), protocol.MaxProxyRecordsBody)...), "body-too-large",
@@ -147,19 +148,27 @@ func TestProxyRecordsHostileBatches(t *testing.T) {
 				t.Errorf("answer = %d %s, want 400 invalid", status, body)
 			}
 
-			if got := p.jobs.proxyBatches(); len(got) != 0 {
-				t.Errorf("stored = %v, want nothing", got)
-			}
-
-			entries := p.audit.entriesOf(recordsRefusedAction)
-			if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason "+tt.reason+";") {
-				t.Fatalf("entries = %+v, want one with the reason %s", entries, tt.reason)
-			}
-
-			if strings.Contains(string(body), marker) || strings.Contains(fmt.Sprintf("%+v", entries), marker) {
-				t.Errorf("the answer %s or the entry %+v holds the hostile text", body, entries)
-			}
+			checkRefusedBatch(t, p, string(body), tt.reason)
 		})
+	}
+}
+
+// checkRefusedBatch checks that nothing is stored, that one audit entry has the
+// reason, and that no text shows the marker.
+func checkRefusedBatch(t *testing.T, p *proxyEnv, answer, reason string) {
+	t.Helper()
+
+	if got := p.jobs.proxyBatches(); len(got) != 0 {
+		t.Errorf("stored = %v, want nothing", got)
+	}
+
+	entries := p.audit.entriesOf(recordsRefusedAction)
+	if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason "+reason+";") {
+		t.Fatalf("entries = %+v, want one with the reason %s", entries, reason)
+	}
+
+	if strings.Contains(answer, marker) || strings.Contains(fmt.Sprintf("%+v", entries), marker) {
+		t.Errorf("the answer %s or the entry %+v holds the hostile text", answer, entries)
 	}
 }
 
@@ -236,7 +245,7 @@ func TestProxyRecordsRecorderErrors(t *testing.T) {
 		reason string
 	}{
 		"cap": {
-			&job.LogCapError{Cap: job.LogCapStepBytes}, http.StatusBadRequest, protocol.ErrorInvalid, "log-cap",
+			&job.LogCapError{Cap: job.LogCapStepBytes, Limit: 1, Phase: 0}, http.StatusBadRequest, protocol.ErrorInvalid, "log-cap",
 		},
 		"other records": {
 			fmt.Errorf("%w: other", job.ErrConflict), http.StatusConflict, protocol.ErrorConflict, "hash-mismatch",
@@ -245,7 +254,7 @@ func TestProxyRecordsRecorderErrors(t *testing.T) {
 			fmt.Errorf("%w: other", job.ErrInvalid), http.StatusBadRequest, protocol.ErrorInvalid, "log-refused",
 		},
 		"not the next": {
-			&job.ChunkError{Rule: job.ChunkOutOfOrder}, http.StatusBadRequest, protocol.ErrorInvalid, "out-of-order",
+			&job.ChunkError{Rule: job.ChunkOutOfOrder, Next: 0}, http.StatusBadRequest, protocol.ErrorInvalid, "out-of-order",
 		},
 		"lost claim":  {job.ErrClaimLost, http.StatusConflict, protocol.ErrorClaimLost, ""},
 		"no database": {namespace.ErrUnavailable, http.StatusServiceUnavailable, protocol.ErrorUnavailable, ""},

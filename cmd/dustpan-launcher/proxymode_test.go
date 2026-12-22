@@ -177,6 +177,47 @@ func TestProxyModeRefusesRoot(t *testing.T) {
 	}
 }
 
+// TestProxyModeSession checks which proxy session of the handoff document the
+// proxy mode refuses.
+func TestProxyModeSession(t *testing.T) {
+	t.Parallel()
+
+	handoff := proxyHandoffDoc(t)
+
+	for name, edit := range map[string]func(s map[string]any){
+		"no session ID":  func(s map[string]any) { s["id"] = "" },
+		"no seed":        func(s map[string]any) { s["seed"] = "" },
+		"a short seed":   func(s map[string]any) { s["seed"] = "AAAA" },
+		"another server": func(s map[string]any) { s["server"] = "https://other.test:9443" },
+		"another port":   func(s map[string]any) { s["server"] = "https://dustpan.test:9444" },
+		"no TLS":         func(s map[string]any) { s["server"] = "http://dustpan.test:9443" },
+		"no server":      func(s map[string]any) { s["server"] = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			doc := mutateHandoff(t, handoff, func(m map[string]any) {
+				s, ok := m["session"].(map[string]any)
+				if !ok {
+					t.Fatal("the handoff holds no session")
+				}
+
+				edit(s)
+			})
+
+			srv, _, code := buildClaimProxy(
+				strings.NewReader(doc),
+				io.Discard,
+				newLogger(io.Discard),
+				tlspolicy.Policy{},
+			)
+			if srv != nil || code != launcher.ExitHandoff {
+				t.Errorf("buildClaimProxy = %v, %d, want no proxy and %d", srv, code, launcher.ExitHandoff)
+			}
+		})
+	}
+}
+
 // TestProxyModeUsage checks what the command line of the proxy mode refuses,
 // and what the handoff document of the coordinator refuses.
 func TestProxyModeUsage(t *testing.T) {
@@ -283,39 +324,6 @@ func TestProxyModeUsage(t *testing.T) {
 
 			if _, err := readProxyHandoff(strings.NewReader(tc.input)); !errors.Is(err, errProxyHandoff) {
 				t.Errorf("readProxyHandoff = %v, want errProxyHandoff", err)
-			}
-		})
-	}
-
-	for name, edit := range map[string]func(s map[string]any){
-		"no session ID":  func(s map[string]any) { s["id"] = "" },
-		"no seed":        func(s map[string]any) { s["seed"] = "" },
-		"a short seed":   func(s map[string]any) { s["seed"] = "AAAA" },
-		"another server": func(s map[string]any) { s["server"] = "https://other.test:9443" },
-		"another port":   func(s map[string]any) { s["server"] = "https://dustpan.test:9444" },
-		"no TLS":         func(s map[string]any) { s["server"] = "http://dustpan.test:9443" },
-		"no server":      func(s map[string]any) { s["server"] = "" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			doc := mutateHandoff(t, handoff, func(m map[string]any) {
-				s, ok := m["session"].(map[string]any)
-				if !ok {
-					t.Fatal("the handoff holds no session")
-				}
-
-				edit(s)
-			})
-
-			srv, _, code := buildClaimProxy(
-				strings.NewReader(doc),
-				io.Discard,
-				newLogger(io.Discard),
-				tlspolicy.Policy{},
-			)
-			if srv != nil || code != launcher.ExitHandoff {
-				t.Errorf("buildClaimProxy = %v, %d, want no proxy and %d", srv, code, launcher.ExitHandoff)
 			}
 		})
 	}

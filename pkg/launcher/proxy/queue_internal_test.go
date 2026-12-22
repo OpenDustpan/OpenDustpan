@@ -84,7 +84,10 @@ func (e *queueEnv) put(n int, path string) {
 		}
 
 		e.last++
-		e.q.put(Record{ID: e.last, Path: path})
+		var r Record
+		r.ID, r.Path = e.last, path
+
+		e.q.put(r)
 	}
 
 	synctest.Wait()

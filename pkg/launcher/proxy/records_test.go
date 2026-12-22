@@ -417,28 +417,35 @@ func checkPair(t *testing.T, e *env, method string) {
 	starts := e.sink.allStarts()
 	start := starts[len(starts)-1]
 
-	var end proxy.Record
-
-	if !poll(t, func() bool {
-		for _, r := range e.sink.all() {
-			if r.ID == start.ID {
-				end = r
-			}
-		}
-
-		return end.ID != 0
-	}) {
-		t.Fatalf("no end for %+v", start)
-	}
-
 	if start.Method != method || start.Host != testHost || start.RuleID == "" || start.ID < 1 ||
 		!start.Allowed || start.Reason != proxy.ReasonNone || start.Status != 0 || start.Time.IsZero() {
 		t.Errorf("start = %+v, want an allowed %s with its rule and no result", start, method)
 	}
 
+	end := endOf(t, e, start.ID)
 	if end.Part != jobproxy.PartEnd || !end.Allowed || end.Reason != proxy.ReasonDialFailed {
 		t.Errorf("end = %+v, want the end of an allowed request with the reason dial-failed", end)
 	}
+}
+
+// endOf waits for the part that ends the request id.
+func endOf(t *testing.T, e *env, id int64) proxy.Record {
+	t.Helper()
+
+	var recs []proxy.Record
+
+	at := -1
+
+	if !poll(t, func() bool {
+		recs = e.sink.all()
+		at = slices.IndexFunc(recs, func(r proxy.Record) bool { return r.ID == id })
+
+		return at >= 0
+	}) {
+		t.Fatalf("no end for the request %d", id)
+	}
+
+	return recs[at]
 }
 
 // TestRefusedRequestHasOneRecord checks the parts and the IDs of refused

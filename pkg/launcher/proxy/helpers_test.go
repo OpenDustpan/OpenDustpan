@@ -120,11 +120,11 @@ func (s *sink) Write(recs []proxy.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, rec := range recs {
-		if rec.Part == jobproxy.PartStart {
-			s.starts = append(s.starts, rec)
+	for i := range recs {
+		if recs[i].Part == jobproxy.PartStart {
+			s.starts = append(s.starts, recs[i])
 		} else {
-			s.recs = append(s.recs, rec)
+			s.recs = append(s.recs, recs[i])
 		}
 	}
 

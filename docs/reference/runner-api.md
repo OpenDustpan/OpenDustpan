@@ -673,7 +673,9 @@ A batch of records has a number from 0 and the body `{"records": [...]}` with 1
 to 1,000 records and at most 1 MiB. A record has the fields `id`, `part`
 (`start`, `end` or `refused`), `time`, `operation`, `mode`, `method`, `host`,
 `path`, `rule`, `reason`, `status` and `bytes`. It has no query, no header and no
-body of the request. If the job proxy sends a batch again with the same number
+body of the request. The path is complete, so a secret in a path, for example in
+the URL of a webhook, is in the record. All records of a batch have the operation
+of the job. A request has one `start` and one `end`, or one `refused`. If the job proxy sends a batch again with the same number
 and the same records, the server stores it once. The proxy log of one session has
 at most 50,000 batches and 256 MiB.
 

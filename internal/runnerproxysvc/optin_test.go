@@ -68,7 +68,7 @@ func TestNoServerWithoutRules(t *testing.T) {
 		TLS:        tlspolicy.Policy{},
 		Assignment: a,
 		Upstream:   nil,
-		Records:    &fakeSender{},
+		Records:    newSender(),
 		Log:        log,
 		Resolver:   nil,
 	}

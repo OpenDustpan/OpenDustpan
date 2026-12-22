@@ -122,7 +122,7 @@ func wantRefused(t *testing.T, a *protocol.ProxyAssignment) {
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 		TLS:        tlspolicy.Policy{},
-		Assignment: *a, Upstream: nil, Records: &fakeSender{}, Log: newLogBuf(), Resolver: nil,
+		Assignment: *a, Upstream: nil, Records: newSender(), Log: newLogBuf(), Resolver: nil,
 	})
 	if err == nil {
 		closeQuiet(srv)
@@ -153,7 +153,7 @@ func TestUpstreamCredentialNeedsUpstream(t *testing.T) {
 			inspectRule(testHost, 443),
 		),
 		Upstream: cred,
-		Records:  &fakeSender{},
+		Records:  newSender(),
 		Log:      newLogBuf(),
 		Resolver: nil,
 	}
@@ -204,7 +204,7 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 				TLS:        tlspolicy.Policy{},
 				Assignment: a,
 				Upstream:   cred,
-				Records:    &fakeSender{},
+				Records:    newSender(),
 				Log:        nil,
 				Resolver:   res,
 			},
@@ -234,7 +234,7 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 				TLS:        tlspolicy.Policy{},
 				Assignment: a,
 				Upstream:   cred,
-				Records:    &fakeSender{},
+				Records:    newSender(),
 				Log:        nil,
 				Resolver:   res,
 			},

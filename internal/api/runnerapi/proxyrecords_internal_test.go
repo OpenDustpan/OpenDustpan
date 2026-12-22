@@ -22,6 +22,15 @@ type noRecorder struct{ job.CheckedRecorder }
 // noOperations are operations that no call may reach.
 type noOperations struct{ durable.Store }
 
+// bareCall returns a handler with only a logger, and the call of a session of
+// the kind.
+func bareCall(kind runner.SessionKind) (*Handler, *call) {
+	h, c := new(Handler), new(call)
+	h.logger, c.session.Kind = slog.New(slog.DiscardHandler), kind
+
+	return h, c
+}
+
 // TestProxyRecordsChecksTheKind gives the handler a launcher session directly,
 // as if the check of the route failed.
 //
@@ -30,8 +39,9 @@ func TestProxyRecordsChecksTheKind(t *testing.T) {
 	t.Parallel()
 
 	for _, kind := range []runner.SessionKind{runner.SessionKindLauncher, "", "other"} {
-		h := &Handler{recorder: noRecorder{CheckedRecorder: nil}, logger: slog.New(slog.DiscardHandler)}
-		c := &call{session: runner.Session{Kind: kind}}
+		h, c := bareCall(kind)
+		h.recorder = noRecorder{CheckedRecorder: nil}
+
 		w := httptest.NewRecorder()
 
 		h.proxyRecords(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), c)
@@ -49,8 +59,9 @@ func TestProxyRecordsChecksTheKind(t *testing.T) {
 func TestProxyRecordsNeedsARecorder(t *testing.T) {
 	t.Parallel()
 
-	h := &Handler{operations: noOperations{}, logger: slog.New(slog.DiscardHandler)}
-	c := &call{session: runner.Session{Kind: runner.SessionKindProxy}}
+	h, c := bareCall(runner.SessionKindProxy)
+	h.operations = noOperations{Store: nil}
+
 	w := httptest.NewRecorder()
 
 	h.proxyRecords(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), c)
@@ -67,10 +78,11 @@ func TestProxyRecordsNeedsARecorder(t *testing.T) {
 func TestOpenProxyLogChecksTheDigest(t *testing.T) {
 	t.Parallel()
 
-	h := &Handler{recorder: noRecorder{CheckedRecorder: nil}, logger: slog.New(slog.DiscardHandler)}
+	h, _ := bareCall(runner.SessionKindProxy)
+	h.recorder = noRecorder{CheckedRecorder: nil}
 
 	for _, digest := range []string{"", strings.Repeat("a", 64), "sha512:" + strings.Repeat("a", 64)} {
-		if err := h.openProxyLog(t.Context(), &sessionPhase{}, "rps-one", digest); !errors.Is(err, job.ErrInvalid) {
+		if err := h.openProxyLog(t.Context(), new(sessionPhase), "rps-one", digest); !errors.Is(err, job.ErrInvalid) {
 			t.Errorf("digest %q = %v, want %v", digest, err, job.ErrInvalid)
 		}
 	}

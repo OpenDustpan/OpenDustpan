@@ -177,7 +177,7 @@ func claimB(t *testing.T) (*running, *target, *resolver) {
 			tunnelRule(testHost, tg.port),
 		),
 		Upstream: nil,
-		Records:  &fakeSender{},
+		Records:  newSender(),
 		Log:      nil,
 		Resolver: res,
 	}
@@ -341,7 +341,7 @@ func TestServeNeedsCredential(t *testing.T) {
 			inspectRule(testHost, 443),
 		),
 		Upstream: nil,
-		Records:  &fakeSender{},
+		Records:  newSender(),
 		Log:      newLogBuf(),
 		Resolver: nil,
 	})

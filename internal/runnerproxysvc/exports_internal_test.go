@@ -37,8 +37,11 @@ func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {
 	return newProxyServer(g, &pc, b, nil)
 }
 
+// SinkForTest is a sink of the records.
+type SinkForTest func(recs []proxy.Record) error
+
 // NewServerSinkForTest returns the sink that sends the records to the server.
-func NewServerSinkForTest(t *testing.T, log io.Writer, sender RecordSender) proxy.Records {
+func NewServerSinkForTest(t *testing.T, log io.Writer, sender RecordSender) SinkForTest {
 	t.Helper()
 
 	blocked, err := NewBlockedLog(log)
@@ -46,11 +49,11 @@ func NewServerSinkForTest(t *testing.T, log io.Writer, sender RecordSender) prox
 		t.Fatal(err)
 	}
 
-	return &serverSink{blocked: blocked, sender: sender, seq: 0}
+	return (&serverSink{blocked: blocked, sender: sender, seq: 0}).Write
 }
 
 // NewLogSinkForTest returns the sink that writes the blocked lines.
-func NewLogSinkForTest(t *testing.T, log io.Writer) proxy.Records {
+func NewLogSinkForTest(t *testing.T, log io.Writer) SinkForTest {
 	t.Helper()
 
 	blocked, err := NewBlockedLog(log)
@@ -58,5 +61,5 @@ func NewLogSinkForTest(t *testing.T, log io.Writer) proxy.Records {
 		t.Fatal(err)
 	}
 
-	return &logSink{blocked: blocked, logged: 0}
+	return (&logSink{blocked: blocked, logged: 0}).Write
 }
