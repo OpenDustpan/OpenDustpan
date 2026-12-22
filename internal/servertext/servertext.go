@@ -30,6 +30,10 @@ const (
 	// maxLevel is the number of escape layers that the filter reads through,
 	// for example a JSON text inside a JSON text.
 	maxLevel = 2
+	// byteDigits and unicodeDigits are the hex digits of a byte escape and of a
+	// Unicode escape.
+	byteDigits    = 2
+	unicodeDigits = 4
 
 	schemeBearer = "Bearer"
 	schemeBasic  = "Basic"
@@ -68,6 +72,42 @@ func New(tokens ...string) *Filter {
 	}
 
 	return f
+}
+
+// Redact returns text with Removed in place of each credential. A text with no
+// credential comes back without a change.
+func (f *Filter) Redact(text string) string {
+	var out strings.Builder
+
+	// A text with no escape character reads the same at each level.
+	levels := 0
+	if strings.ContainsAny(text, `\%`) {
+		levels = maxLevel
+	}
+
+	kept := 0
+
+	for i := 0; i < len(text); {
+		end := f.match(text, i, levels)
+		if end < 0 {
+			i++
+
+			continue
+		}
+
+		out.WriteString(text[kept:i])
+		out.WriteString(Removed)
+
+		kept, i = end, end
+	}
+
+	if kept == 0 {
+		return text
+	}
+
+	out.WriteString(text[kept:])
+
+	return out.String()
 }
 
 // addHeader adds the credential of an Authorization or Proxy-Authorization
@@ -159,42 +199,6 @@ func skipped(r rune) bool {
 	return unicode.IsSpace(r) || ident.IsHiddenRune(r)
 }
 
-// Redact returns text with Removed in place of each credential. A text with no
-// credential comes back without a change.
-func (f *Filter) Redact(text string) string {
-	var out strings.Builder
-
-	// A text with no escape character reads the same at each level.
-	levels := 0
-	if strings.ContainsAny(text, `\%`) {
-		levels = maxLevel
-	}
-
-	kept := 0
-
-	for i := 0; i < len(text); {
-		end := f.match(text, i, levels)
-		if end < 0 {
-			i++
-
-			continue
-		}
-
-		out.WriteString(text[kept:i])
-		out.WriteString(Removed)
-
-		kept, i = end, end
-	}
-
-	if kept == 0 {
-		return text
-	}
-
-	out.WriteString(text[kept:])
-
-	return out.String()
-}
-
 // match returns the end of the longest credential that starts at i, or -1. It
 // reads the text through at most levels layers of escapes.
 func (f *Filter) match(text string, i, levels int) int {
@@ -233,15 +237,25 @@ func (m *form) match(text string, i, level int) int {
 		end = next
 	}
 
-	if m.word && end < len(text) && wordByte(text[end]) {
+	last := wordEnd(text, end)
+
+	switch {
+	case m.word && last > end:
 		return -1
+	case m.encoded:
+		return last
+	default:
+		return end
+	}
+}
+
+// wordEnd returns the end of the word characters from i.
+func wordEnd(text string, i int) int {
+	for i < len(text) && wordByte(text[i]) {
+		i++
 	}
 
-	for m.encoded && end < len(text) && wordByte(text[end]) {
-		end++
-	}
-
-	return end
+	return i
 }
 
 // wordByte reports whether c can be a part of a base64 word or of a token.
@@ -265,11 +279,12 @@ func read(text string, i, level int) (rune, int) {
 
 	switch first {
 	case '%':
-		if r, end, ok := readHex(text, next, level-1, 2); ok {
+		if r, end, ok := readHex(text, next, level-1, byteDigits); ok {
 			return r, end
 		}
 	case '\\':
 		return readEscape(text, next, level-1)
+	default:
 	}
 
 	return first, next
@@ -278,11 +293,6 @@ func read(text string, i, level int) (rune, int) {
 // readEscape reads the part of an escape of JSON, or of the error line of the
 // binary, after its backslash.
 func readEscape(text string, i, level int) (rune, int) {
-	const (
-		byteDigits    = 2
-		unicodeDigits = 4
-	)
-
 	r, next := read(text, i, level)
 
 	switch {
@@ -301,6 +311,7 @@ func readEscape(text string, i, level int) (rune, int) {
 	case strings.ContainsRune("bfnrt", r):
 		// Each of these stands for a control character, and a match skips them all.
 		return '\n', next
+	default:
 	}
 
 	return '\\', i

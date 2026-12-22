@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -31,16 +32,54 @@ func newRequest(t *testing.T, target string) *http.Request {
 	return req
 }
 
-// echo answers text in the status text, in a header and in the body.
+// answer returns an answer with the status and the body.
+func answer(status int, body io.Reader) *http.Response {
+	rec := httptest.NewRecorder()
+	rec.WriteHeader(status)
+
+	resp := rec.Result()
+	resp.Body = io.NopCloser(body)
+
+	return resp
+}
+
+// echo answers text in the status text, in a header, in a trailer and in the
+// body.
 func echo(text string) roundTrip {
-	return func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			Status: "400 " + text, StatusCode: http.StatusBadRequest, Request: req,
-			Header:        http.Header{"Location": {"/next?t=" + text}},
-			Trailer:       http.Header{"X-Trailer": {text}},
-			ContentLength: int64(len(text)),
-			Body:          io.NopCloser(strings.NewReader(text)),
-		}, nil
+	return func(*http.Request) (*http.Response, error) {
+		resp := answer(http.StatusBadRequest, strings.NewReader(text))
+		resp.Status = "400 " + text
+		resp.Header = http.Header{"Location": {"/next?t=" + text}}
+		resp.Trailer = http.Header{"X-Trailer": {text}}
+		resp.ContentLength = int64(len(text))
+
+		return resp, nil
+	}
+}
+
+// received is what a command reads from an answer.
+type received struct {
+	status, location, trailer, body string
+	length                          int64
+}
+
+// send sends req through transport and reads the answer.
+func send(t *testing.T, transport *servertext.Transport, req *http.Request) received {
+	t.Helper()
+
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	return received{
+		status: resp.Status, location: resp.Header.Get("Location"), trailer: resp.Trailer.Get("X-Trailer"),
+		body: string(body), length: resp.ContentLength,
 	}
 }
 
@@ -96,30 +135,13 @@ func TestTransportRemovesTheCredentialsOfTheRequest(t *testing.T) {
 
 			transport := &servertext.Transport{Next: echo(tc.echo), Proxy: tc.proxy}
 
-			resp, err := transport.RoundTrip(tc.req)
-			if err != nil {
-				t.Fatal(err)
+			got := send(t, transport, tc.req)
+			want := received{
+				status: "400 " + servertext.Removed, location: "/next?t=" + servertext.Removed,
+				trailer: servertext.Removed, body: servertext.Removed, length: int64(len(servertext.Removed)),
 			}
-
-			body, err := io.ReadAll(resp.Body)
-			if err = errors.Join(err, resp.Body.Close()); err != nil {
-				t.Fatal(err)
-			}
-
-			if string(body) != servertext.Removed || resp.ContentLength != int64(len(body)) {
-				t.Errorf("body = %q with the length %d", body, resp.ContentLength)
-			}
-
-			if want := "400 " + servertext.Removed; resp.Status != want {
-				t.Errorf("status = %q, want %q", resp.Status, want)
-			}
-
-			if got := resp.Header.Get("Location"); strings.Contains(got, tc.echo) {
-				t.Errorf("Location = %q", got)
-			}
-
-			if got := resp.Trailer.Get("X-Trailer"); got != servertext.Removed {
-				t.Errorf("X-Trailer = %q", got)
+			if got != want {
+				t.Errorf("answer = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -138,23 +160,13 @@ func TestTransportKeepsACorrectAnswer(t *testing.T) {
 		http.StatusOK: "the manifest", http.StatusBadGateway: "the " + servertext.Removed,
 	} {
 		next := roundTrip(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("the manifest"))}, nil
+			return answer(status, strings.NewReader("the manifest")), nil
 		})
 
 		transport := &servertext.Transport{Next: next, Proxy: http.ProxyURL(proxyURL)}
 
-		resp, err := transport.RoundTrip(newRequest(t, "https://dustpan.example/"))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err = errors.Join(err, resp.Body.Close()); err != nil {
-			t.Fatal(err)
-		}
-
-		if string(body) != want {
-			t.Errorf("the body of a %d answer = %q, want %q", status, body, want)
+		if got := send(t, transport, newRequest(t, "https://dustpan.example/")); got.body != want {
+			t.Errorf("the body of a %d answer = %q, want %q", status, got.body, want)
 		}
 	}
 }
@@ -174,7 +186,7 @@ func TestTransportRemovesTheCredentialFromAnError(t *testing.T) {
 	for name, next := range map[string]roundTrip{
 		"round trip": func(*http.Request) (*http.Response, error) { return nil, broken },
 		"body": func(*http.Request) (*http.Response, error) {
-			return &http.Response{Body: io.NopCloser(io.MultiReader(strings.NewReader("part"), brokenReader{broken}))}, nil
+			return answer(http.StatusOK, io.MultiReader(strings.NewReader("part"), brokenReader{broken})), nil
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -212,7 +224,7 @@ func TestTransportStopsAnAnswerThatIsTooLarge(t *testing.T) {
 	t.Parallel()
 
 	next := roundTrip(func(*http.Request) (*http.Response, error) {
-		return &http.Response{Body: io.NopCloser(endless{})}, nil
+		return answer(http.StatusOK, endless{}), nil
 	})
 
 	resp, err := (&servertext.Transport{Next: next, Proxy: nil}).RoundTrip(newRequest(t, "https://dustpan.example/"))

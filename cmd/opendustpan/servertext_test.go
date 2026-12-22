@@ -37,14 +37,24 @@ func echoCommands(server string) map[string][]string {
 		"registry release list":      {"--server", server, "--namespace", "acme"},
 		"registry release show":      release,
 		"registry keys list":         {"--server", server, "--namespace", "acme"},
-		"registry release deprecate": append(release[:len(release):len(release)], "--reason", "old"),
-		"registry release yank":      append(release[:len(release):len(release)], "--reason", "old"),
-		"registry release revoke":    append(release[:len(release):len(release)], "--reason", "bad"),
+		"registry release deprecate": append(slices.Clip(release), "--reason", "old"),
+		"registry release yank":      append(slices.Clip(release), "--reason", "old"),
+		"registry release revoke":    append(slices.Clip(release), "--reason", "bad"),
 		"namespace create":           {"--server", server, "acme"},
 		"collection create":          {"--server", server, "acme/prod"},
 		"collection list":            {"--server", server, "acme"},
 		"placement add": {
-			"--server", server, "--tool", "opentofu", "--project", "*", "--stack", "web", "--collection", "prod", "acme",
+			"--server",
+			server,
+			"--tool",
+			"opentofu",
+			"--project",
+			"*",
+			"--stack",
+			"web",
+			"--collection",
+			"prod",
+			"acme",
 		},
 		"placement list":     {"--server", server, "acme"},
 		"placement delete":   {"--server", server, "acme", "plr-aaaa"},
@@ -141,8 +151,6 @@ func echoAnswers(t *testing.T, token string) map[string]http.HandlerFunc {
 // why it sends no token.
 func TestNoCommandPrintsATokenFromAnAnswer(t *testing.T) {
 	sent, other := "fake-"+rand.Text(), "fake-"+rand.Text()
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", sent+","+other)
-	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", "")
 
 	for _, layer := range []struct {
 		name string
@@ -169,25 +177,45 @@ func TestNoCommandPrintsATokenFromAnAnswer(t *testing.T) {
 	} {
 		for name, answer := range echoAnswers(t, layer.echo) {
 			t.Run(layer.name+"/"+name, func(t *testing.T) {
+				t.Setenv("DUSTPAN_ADMIN_TOKEN", sent+","+other)
+				t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", "")
+
 				runEchoCommands(t, answer, sent, func(ctx context.Context, command cli.Command, args []string) {
 					var out bytes.Buffer
 
 					layer.run(ctx, command, args, &out)
 
-					path, printed := strings.Join(command.Path, " "), out.String()
-					// The base64 form after a user name. Its first characters hold the user name.
-					encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("user:"+layer.echo)), "=")[8:]
-
-					if strings.Contains(printed, layer.echo) || strings.Contains(printed, encoded) {
-						t.Errorf("%s: the command printed the token", path)
-					}
-
-					if strings.HasSuffix(name, " 400") && !strings.Contains(printed, echoRequestID) {
-						t.Errorf("%s: the useful part of the error is gone: %s", path, printed)
-					}
+					checkEcho(t, strings.Join(command.Path, " "), out.String(), layer.echo, wantedText(name))
 				})
 			})
 		}
+	}
+}
+
+// wantedText returns the useful text that a command must print from the answer
+// name. Only the answers with the status 400 have one.
+func wantedText(name string) string {
+	if strings.HasSuffix(name, " 400") {
+		return echoRequestID
+	}
+
+	return ""
+}
+
+// checkEcho fails the test when printed, the output of the command path, holds
+// the token, or when it does not hold the text wanted.
+func checkEcho(t *testing.T, path, printed, token, wanted string) {
+	t.Helper()
+
+	// The base64 form after a user name. Its first characters hold the user name.
+	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("user:"+token)), "=")[8:]
+
+	if strings.Contains(printed, token) || strings.Contains(printed, encoded) {
+		t.Errorf("%s: the command printed the token", path)
+	}
+
+	if !strings.Contains(printed, wanted) {
+		t.Errorf("%s: the useful part of the error is gone: %s", path, printed)
 	}
 }
 

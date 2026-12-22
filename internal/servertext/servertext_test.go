@@ -46,7 +46,10 @@ func TestRedactRemovesEachFormOfACredential(t *testing.T) {
 	half := len(fakeToken) / 2
 	std, urlSafe := base64.StdEncoding, base64.URLEncoding
 	users := map[string]string{
-		"base64 after a user": "a:", "base64 after a longer user": "ab:x", "base64 after no user": ":", "URL base64": "user:",
+		"base64 after a user":        "a:",
+		"base64 after a longer user": "ab:x",
+		"base64 after no user":       ":",
+		"URL base64":                 "user:",
 	}
 
 	for name, echo := range map[string]string{
