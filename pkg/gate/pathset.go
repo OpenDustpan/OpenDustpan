@@ -24,7 +24,8 @@ const MaxPathSetBytes = 8 << 10
 
 // globRefused holds the characters that a glob does not take. Each one has a
 // special meaning in some glob dialect, so a glob that holds one would not mean
-// here what its author expects. A question mark matches such a character.
+// here what its author expects. A question mark matches such a character in a
+// path, but no path with a backslash is a clean path.
 const globRefused = `\[]{}!`
 
 // Validate returns an error that wraps ErrInvalid for a path set with an ID

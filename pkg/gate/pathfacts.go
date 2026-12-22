@@ -15,6 +15,10 @@ const (
 	maxChangedPaths = 4096
 	// maxChangedPathsBytes bounds the sum of the bytes of the paths.
 	maxChangedPathsBytes = 1 << 20
+	// maxChangedPathBytes bounds one path. The time of one match grows with the
+	// length of the path, so this limit also bounds the work between two reads
+	// of the context.
+	maxChangedPathBytes = 4096
 )
 
 // changedPaths is the full list of the paths that a change adds, changes or
@@ -30,19 +34,22 @@ type pathList struct {
 	// Paths are relative to the root of the repository, with "/" between their
 	// segments.
 	Paths []string
-	// Truncated is true when the source left out a path.
-	Truncated bool
+	// Complete is true when the source says that Paths holds each changed path.
+	// The zero value is thus a list that the server does not trust: a source
+	// that sets nothing does not say that nothing changed.
+	Complete bool
 }
 
-// newChangedPaths returns the changed paths of list. For a truncated list, the
-// result is the zero value, because a part of the paths says nothing about the
-// rest. It returns the zero value and
-// an error that wraps ErrLimit above maxChangedPaths or maxChangedPathsBytes,
-// and one that wraps ErrInvalid for a path that is not clean. It never repairs a
-// path: a repaired path could match another set than the file does.
+// newChangedPaths returns the changed paths of list. With an error, the result
+// is the zero value. The error wraps ErrUnavailable for a list that is not
+// complete, because a part of the paths says nothing about the rest. It wraps
+// ErrLimit above a limit, and ErrInvalid for a path that is not clean.
+// newChangedPaths never repairs a path: a repaired path could match another set
+// than the file does.
 func newChangedPaths(list pathList) (changedPaths, error) {
-	if list.Truncated {
-		return changedPaths{paths: nil, known: false}, nil
+	if !list.Complete {
+		return changedPaths{paths: nil, known: false},
+			fmt.Errorf("%w: the list of the changed paths is not complete", ErrUnavailable)
 	}
 
 	paths := list.Paths
@@ -55,6 +62,11 @@ func newChangedPaths(list pathList) (changedPaths, error) {
 	split := make([][]string, 0, len(paths))
 
 	for i, p := range paths {
+		if len(p) > maxChangedPathBytes {
+			return changedPaths{paths: nil, known: false},
+				fmt.Errorf("%w: the changed path %d holds more than %d bytes", ErrLimit, i, maxChangedPathBytes)
+		}
+
 		if size += len(p); size > maxChangedPathsBytes {
 			return changedPaths{paths: nil, known: false},
 				fmt.Errorf("%w: the changed paths hold more than %d bytes", ErrLimit, maxChangedPathsBytes)
@@ -76,6 +88,9 @@ func newChangedPaths(list pathList) (changedPaths, error) {
 // refuses a hidden character, and the replacement character, which comes from a
 // lossy decode: the text may then not be the path of the file.
 func cleanPath(p string, segments []string) bool {
+	// Defense in depth: hasControl refuses the replacement character that Go
+	// reads for a byte that is not valid; the check of the text stays so that a
+	// change of hasControl cannot let such a path pass.
 	if !utf8.ValidString(p) || hasControl(p) || strings.Contains(p, `\`) {
 		return false
 	}
@@ -86,12 +101,13 @@ func cleanPath(p string, segments []string) bool {
 // computePathFacts returns the path facts of a change for sets, the path sets
 // that hold for the unit. Touches is true for a set that at least one path
 // matches. Only is true for a set that each path matches, when at least one path
-// changed. The facts are not available when changed is not known, when a set is
-// not valid, or when ctx ends first: the caller bounds the time with ctx.
-func computePathFacts(ctx context.Context, changed changedPaths, sets []PathSet) PathFacts {
+// changed. The facts are not available when changed is not known. They are not
+// available, with an error, when a set is not valid (ErrInvalid) and when ctx
+// ends first: the caller bounds the time with ctx.
+func computePathFacts(ctx context.Context, changed changedPaths, sets []PathSet) (PathFacts, error) {
 	unknown := PathFacts{Available: false, Touches: nil, Only: nil}
 	if !changed.known {
-		return unknown
+		return unknown, nil
 	}
 
 	facts := PathFacts{
@@ -102,32 +118,52 @@ func computePathFacts(ctx context.Context, changed changedPaths, sets []PathSet)
 		// Defense in depth: the service and the store check a path set at its
 		// save too; this check stays because a row can come from a restored
 		// backup or from another version of the server.
-		if sets[i].Validate() != nil {
-			return unknown
+		if err := sets[i].Validate(); err != nil {
+			return unknown, fmt.Errorf("the stored path set %.64q: %w", sets[i].ID, err)
 		}
 
-		globs := make([][]string, 0, len(sets[i].Globs))
-		for _, g := range sets[i].Globs {
-			globs = append(globs, strings.Split(g, "/"))
-		}
-
-		matched := 0
-
-		for _, p := range changed.paths {
-			if ctx.Err() != nil {
-				return unknown
-			}
-
-			if slices.ContainsFunc(globs, func(g []string) bool { return matchSegments(g, p) }) {
-				matched++
-			}
+		matched, err := matchedPaths(ctx, changed.paths, sets[i].Globs)
+		if err != nil {
+			return unknown, fmt.Errorf("match the changed paths with the path set %q: %w", sets[i].ID, err)
 		}
 
 		facts.Touches[sets[i].ID] = matched > 0
 		facts.Only[sets[i].ID] = matched > 0 && matched == len(changed.paths)
 	}
 
-	return facts
+	return facts, nil
+}
+
+// matchedPaths returns the number of the paths that at least one of globs
+// matches. It reads ctx before and after each glob, so it gives no number when
+// ctx ended.
+func matchedPaths(ctx context.Context, paths [][]string, globs []string) (int, error) {
+	split := make([][]string, 0, len(globs))
+	for _, g := range globs {
+		split = append(split, strings.Split(g, "/"))
+	}
+
+	matched := 0
+
+	for _, p := range paths {
+		for _, g := range split {
+			if err := ctx.Err(); err != nil {
+				return 0, fmt.Errorf("the time ended: %w", err)
+			}
+
+			if matchSegments(g, p) {
+				matched++
+
+				break
+			}
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("the time ended: %w", err)
+	}
+
+	return matched, nil
 }
 
 // matchSegments reports whether the segments of a glob match all the segments of

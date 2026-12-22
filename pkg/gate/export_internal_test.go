@@ -45,12 +45,13 @@ type PathList = pathList
 const (
 	MaxChangedPaths      = maxChangedPaths
 	MaxChangedPathsBytes = maxChangedPathsBytes
+	MaxChangedPathBytes  = maxChangedPathBytes
 )
 
-// NewChangedPaths exposes the check of a list of changed paths.
-func NewChangedPaths(list PathList) (ChangedPaths, error) { return newChangedPaths(list) }
+// NewChangedPathsForTest exposes the check of a list of changed paths.
+func NewChangedPathsForTest(list PathList) (ChangedPaths, error) { return newChangedPaths(list) }
 
-// ComputePathFacts exposes the path facts of a change.
-func ComputePathFacts(ctx context.Context, changed ChangedPaths, sets []PathSet) PathFacts {
+// ComputePathFactsForTest exposes the path facts of a change.
+func ComputePathFactsForTest(ctx context.Context, changed ChangedPaths, sets []PathSet) (PathFacts, error) {
 	return computePathFacts(ctx, changed, sets)
 }
