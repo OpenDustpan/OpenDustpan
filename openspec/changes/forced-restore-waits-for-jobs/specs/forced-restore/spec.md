@@ -40,6 +40,10 @@ When a restore with `force` finds active jobs, the server SHALL cancel each one 
 - **WHEN** an operator cancels the restore during the wait
 - **THEN** the wait ends, the live data does not change, and the server stays in normal mode
 
+#### Scenario: Second start after a cancel
+- **WHEN** an operator cancels a waiting restore and starts a second one with `force`
+- **THEN** the jobs stay canceled, the server cancels them no second time, and the wait for each one ends at the bound from its first cancel
+
 #### Scenario: Check only
 - **WHEN** the restore is check-only
 - **THEN** the server cancels no job and does not wait

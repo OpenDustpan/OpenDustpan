@@ -70,10 +70,11 @@ Not in this change:
 ## ADR check
 
 - **ADR 38 decision 5** (not owner-tagged; changed by ADR 42, 48, 70, 151, 210, 212 and 248,
-  none of them in this decision): "The server does not enter maintenance mode while an update
+  none of them in this decision, and extended by ADR 459): "The server does not enter maintenance mode while an update
   or a run is active, unless the request sets `force`. With `force`, the server cancels the
   active updates and runs first, and the response names them." This change extends it to jobs
-  and adds the wait. An ADR that extends decision 5 needs the owner (see task 0.2).
+  and adds the wait. ADR 459 extends decision 5 (lead, 2026-12-22, owner to confirm). **The code waits
+  for the yes of the owner to ADR 459.** This proposal can merge before it.
 - **ADR 38 decision 9**: "The server leaves maintenance mode when the restore ends, also after
   a failure." It stays.
 - **ADR 100 decision 11** (the owner approved the decisions of ADR 100): "A cancel of a job
@@ -122,5 +123,9 @@ Considered:
    refusal of an enter already shows the unit of each update and run to this caller.
 8. The database does not answer during the wait. The restore waits as each restore step does
    today. This is not a damaged list, and it must not kill an apply.
-9. The second pass of `openspec/project.md` by a model of another provider was not possible in
-   this session. An independent review must read the change instead.
+9. A person sees the wait and cannot wait any more. A cancel of the restore ends it at the next
+   poll or renewal of the restore, within seconds. The jobs stay canceled. A second start with
+   `--skip-job-wait` goes on with them. A second start with no skip waits only for the rest of the
+   time of the first cancels. The one cost: the second start reads and checks the backup again. So a
+   restore that waits needs no flag of its own, and the guide says it.
+10. The right to cancel without `job:cancel`. The guide says it (lead, 2026-12-22).

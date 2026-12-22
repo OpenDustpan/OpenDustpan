@@ -19,7 +19,8 @@ starts a new wait. So the bound belongs to the restore.
    left, or at the deadline. The runner of the restore renews its claim during the wait. A
    cancel of the restore ends the wait.
 4. **What never causes a wait.** A row that the server cannot read, and a list that fails for
-   another reason than a database that does not answer. Both give a warning. The step does not
+   another reason than a database that does not answer. A job whose cancel is older than the bound
+   does not cause a wait either, so a second forced restore waits only for the rest of the time. Both give a warning. The step does not
    cancel an unreadable row, because no unit and no phase of it are known.
 5. **The enter after the wait.** The enter gets the time of the deadline. Before the deadline, a
    job that the last check finds puts the server back in normal mode, and the loop goes on. After
@@ -36,7 +37,7 @@ starts a new wait. So the bound belongs to the restore.
    not wait. It names the jobs that are active.
 9. **The skip.** `skipJobWait` cancels the jobs one time and sets the deadline to the start. There
    is one code path, with a wait of zero. A restore that already waits does not take the flag: the
-   operator cancels it and starts another one.
+   operator cancels it and starts another one. The jobs stay canceled.
 10. **`POST /api/dustpan/v1/maintenance/enter` with `force`.** A request cannot wait that long. It
     cancels each job, and answers 409 with the jobs. It passes a job whose cancel is older than the
     bound, and a row that the server cannot read.

@@ -1,7 +1,7 @@
 ## 0. Before the code
 
 - [ ] 0.1 Read each fact of "Evidence" on the current main. Check: the pull request body lists the differences.
-- [ ] 0.2 Ask the owner to accept an ADR that extends ADR 38 decision 5 with the jobs, the wait, the hold and the skip. Add the change link in both ADRs and run `make adr-index`. Check: `make docs-lint` passes. The pull request of section 2 does not merge before the ADR is accepted.
+- [ ] 0.2 The owner confirms ADR 459, which extends ADR 38 decision 5. Check: the status line of ADR 459 says that the owner confirmed it. No code of section 1, 2 or 3 merges before that.
 
 ## 1. Count the jobs (first pull request)
 
@@ -18,7 +18,7 @@
 - [ ] 2.6 Add `jobWait` and the warnings to the API, the API description and the clients, and the line of the CLI. Check: `make clients-check`, and a CLI test with the exact line.
 - [ ] 2.7 Let `POST /maintenance/enter` with `force` cancel, answer 409, and pass old cancels and unreadable rows. Check: a handler test for each.
 - [ ] 2.8 Add the e2e step: a real launcher applies, a forced restore waits, the tool saves its state, the restore succeeds. Confirmed by: CI.
-- [ ] 2.9 Write the page `docs/guides/backup-restore-upgrade.md`, the wait reason in `docs/reference/jobs-api.md` and the freeze guide. Usability check: an operator follows the page alone, and the result is in the pull request.
+- [ ] 2.9 Write the page `docs/guides/backup-restore-upgrade.md`, the wait reason in `docs/reference/jobs-api.md` and the freeze guide. The guide says that a person with `server:restore` and without `job:cancel` cancels jobs with `--force`. It also says that a cancel of a waiting restore keeps the jobs canceled, and that a second start uses these cancels. Usability check: an operator follows the page alone, and the result is in the pull request.
 - [ ] 2.10 Add the term **Job wait** to `GLOSSARY.md` with its _Avoid_ line. Check: `make docs-lint`.
 
 ## 3. Skip the wait (its own pull request, right after)
