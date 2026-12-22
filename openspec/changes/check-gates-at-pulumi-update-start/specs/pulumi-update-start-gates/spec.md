@@ -70,10 +70,14 @@ When the gates refuse the start of an update by the person who created it, the s
 
 ### Requirement: An update waits at most 24 hours for its start
 
-The server SHALL refuse the start of an update that is 24 hours old or older, and SHALL end it as canceled with the reason. No background job ends an update.
+The server SHALL refuse the start of an update that is 24 hours old or older. When a person starts it, the server SHALL also end it as canceled with the reason and write an audit entry. A start with a job token SHALL leave it. No background job ends an update.
+
+#### Scenario: A job starts an old update
+- **WHEN** a job starts an update 24 hours after its create
+- **THEN** the server answers 409 with `update.expired`, and the update stays not started
 
 #### Scenario: Start after 24 hours
-- **WHEN** a client starts an update 24 hours after its create
+- **WHEN** a person starts an update 24 hours after its create
 - **THEN** the server answers 409 with `update.expired`, and the update has the status canceled
 
 #### Scenario: Start before 24 hours

@@ -3354,7 +3354,7 @@ func (*pkg/stack.Updates).MaxJournalBatchBytes() int
 func (*pkg/stack.Updates).OutputCheckpoint(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.CompletedCheckpoint, error)
 func (*pkg/stack.Updates).PreviousDeployment(ctx context.Context, ref pkg/stack.Ref, st pkg/stack.SelectedState) ([]byte, error)
 func (*pkg/stack.Updates).ReadMasked(ctx context.Context, args pkg/stack.ReadMaskedArgs) (pkg/stack.MaskedPage, error)
-func (*pkg/stack.Updates).RefuseExpired(ctx context.Context, u pkg/stack.Update) error
+func (*pkg/stack.Updates).RefuseExpired(u pkg/stack.Update) error
 func (*pkg/stack.Updates).Renew(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, d time.Duration) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).Restore(ctx context.Context, ref pkg/stack.Ref, version int64, subject string, e pkg/audit.Entry) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).SaveCheckpoint(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, in pkg/stack.CheckpointInput) error

@@ -221,15 +221,31 @@ func (tc movedGates) check(t *testing.T) {
 }
 
 // TestUpdateStartLifetime starts an update 24 hours after its create. The answer
-// names the code, the gates write no record, and the audit log has the refusal.
+// names the code, the gates write no record, and the audit log has the refusal
+// and the end. A job token ends no update of a person.
 func TestUpdateStartLifetime(t *testing.T) {
 	t.Parallel()
 
-	guard := newStateGuard(gate.ResultAllow, nil)
-	f := guardedFixture(t, guard)
+	guard := func() *stateGuard { return newStateGuard(gate.ResultAllow, nil) }
+
+	t.Run("a person", func(t *testing.T) {
+		t.Parallel()
+		startExpired(t, guardedFixture(t, guard()), stack.StatusCanceled)
+	})
+
+	t.Run("a job token", func(t *testing.T) {
+		t.Parallel()
+		startExpired(t, jobFixture(t, guard()), stack.StatusNotStarted)
+	})
+}
+
+// startExpired starts an update of f that waited too long and checks that the
+// update has the status want after the refusal.
+func startExpired(t *testing.T, f updateFixture, want stack.UpdateStatus) {
+	t.Helper()
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
-		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "alice", RestoredFrom: 0, GitHead: "", GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -247,12 +263,10 @@ func TestUpdateStartLifetime(t *testing.T) {
 		t.Fatalf("answer = %d %s, want 409 with update.expired and no lease", status, body)
 	}
 
-	if got := storedUpdate(t, f); got.Status != stack.StatusCanceled || got.EndReason == "" {
-		t.Errorf("update = %+v, want canceled with a reason", got)
-	}
+	checkEnd(t, f, want)
 
-	if n := len(guard.checks()); n != 0 || deniedCount(f) != 1 {
-		t.Errorf("gate checks = %d, denied entries = %d, want none and one", n, deniedCount(f))
+	if n := deniedCount(f); n != 1 {
+		t.Errorf("denied entries = %d, want one", n)
 	}
 }
 

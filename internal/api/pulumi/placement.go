@@ -215,7 +215,7 @@ func (h *Handler) writeStateError(
 	if errors.Is(err, stack.ErrUpdateExpired) {
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: identity.ActionUnitWrite, Object: obj,
-			Reason: "update not started within 24 hours of its create", ReasonWithin: nil, Window: 0,
+			Reason: "update " + expiredReason, ReasonWithin: nil, Window: 0,
 		})
 	}
 

@@ -1338,8 +1338,8 @@ func TestStartLifetime(t *testing.T) {
 				t.Fatalf("get: %v", err)
 			}
 
-			if tc.expired != (u.Status == stack.StatusCanceled && u.EndReason != "" && u.StartedAt.IsZero()) {
-				t.Fatalf("update = %+v, want canceled with a reason: %t", u, tc.expired)
+			if tc.expired != (u.Status == stack.StatusNotStarted && u.StartedAt.IsZero()) {
+				t.Fatalf("update = %+v, want not started: %t", u, tc.expired)
 			}
 		})
 	}
@@ -1353,7 +1353,7 @@ func TestStartLifetimeOfARunningUpdate(t *testing.T) {
 	s := f.started(t, stack.KindUpdate)
 	f.clock.Advance(2 * stack.StartLifetime)
 
-	if err := f.svc.RefuseExpired(t.Context(), s.Update); err != nil {
+	if err := f.svc.RefuseExpired(s.Update); err != nil {
 		t.Errorf("a running update: err = %v, want nil", err)
 	}
 }

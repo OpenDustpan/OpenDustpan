@@ -81,6 +81,10 @@ func claimsJobToken(p identity.Principal) bool {
 	return p.JobID != "" || p.Credential == identity.CredentialJobToken
 }
 
+// expiredReason is the end reason of an update that waited too long for its
+// start, and the reason of the denied entry of that start.
+const expiredReason = "not started within 24 hours of its create"
+
 // maxStartChecks is how many times one start checks the gates while their
 // configuration changes between the check and the start.
 const maxStartChecks = 3
@@ -168,7 +172,11 @@ func (h *Handler) startChecked(
 		u, err := h.updates.Get(ctx, s.ref, s.id)
 		if err == nil {
 			// The gates write no record for a start that the age refuses.
-			err = h.updates.RefuseExpired(ctx, u)
+			err = h.updates.RefuseExpired(u)
+		}
+
+		if errors.Is(err, stack.ErrUpdateExpired) {
+			h.endUnstarted(r, p, obj, u, expiredReason)
 		}
 
 		if err != nil {

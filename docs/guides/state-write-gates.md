@@ -235,8 +235,10 @@ These refusals leave the update as it is:
   update of a person.
 
 An update waits at most 24 hours for its start. A later start is refused with
-`409` and the code `update.expired`, and the server ends the update as canceled.
-Run the command again. The rule holds for a preview too.
+`409` and the code `update.expired`. The start of a person, also of another
+person than the creator, then ends the update as canceled and writes an audit
+entry. The start of a job leaves it. Run the command again. The rule holds for a
+preview too.
 
 When the gates change while the server checks the start, the server checks again.
 After three such changes, it answers `503` with the code `gate.unavailable`, and

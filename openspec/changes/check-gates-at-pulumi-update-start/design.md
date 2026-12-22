@@ -11,7 +11,7 @@ A Pulumi CLI makes two requests: the create and the start. The start gives the l
 5. **The store checks the configuration again.** The start gives the store the revision of the gate configuration that the check read. The store reads the configuration of the unit in the transaction of the start and refuses another revision. The handler then checks again, at most three times.
 6. **A refusal ends the update.** The service sets the status canceled and the reason. An update that did not start holds no lock, so nothing is freed. A second start answers with the wrong-state error and the reason. The end writes its own audit entry, after the end is stored. Three refusals leave the update: the refusal of a person who did not create it, because the gate can let the creator pass and `pulumi cancel` meets the same gate; an access limit or the job model, because they are about the caller; and a start with a job token, because a job must not end the update of a person. An update that nobody started blocks nothing.
 7. **A job token is always evaluated.** Its start keeps the rule of today. The store check of decision 5 holds for it too.
-8. **The lifetime.** The start refuses an update whose create is 24 hours old or older, and ends it. The rule holds for each kind, also for a preview. The clock is the clock of the service.
+8. **The lifetime.** The start refuses an update whose create is 24 hours old or older. The start of any person also ends it, because no start of it can work again. A job token ends no update. The service refuses and the handler ends, so the answer claims no end that was not stored. The rule holds for each kind, also for a preview. The clock is the clock of the service.
 
 ## Structure
 
@@ -49,8 +49,8 @@ var ErrUpdateExpired = errors.New("the update waited too long for its start")
 
 const StartLifetime = 24 * time.Hour
 
-// RefuseExpired ends u and returns ErrUpdateExpired when u waited too long.
-func (s *Updates) RefuseExpired(ctx context.Context, u Update) error
+// RefuseExpired returns ErrUpdateExpired when u waited too long. It ends nothing.
+func (s *Updates) RefuseExpired(u Update) error
 
 // EndUnstarted ends an update that did not start as canceled with reason.
 // Errors: ErrUpdateNotFound, ErrWrongUpdateState, ErrConcurrentModification.
