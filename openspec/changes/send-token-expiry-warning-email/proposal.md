@@ -36,6 +36,7 @@ Errors that a person can meet, and the one command that helps:
 - **Own address.** Add `GET /api/dustpan/v1/me/contact`, so that a person sees the address that the server uses. No route writes it.
 - **Contacts.** Implement `notify.Contacts.ContactsOf` on the stored address. A person who is disabled or deleted has no contact.
 - **Routing.** The dispatcher makes one delivery for each contact of each person that a notification names in `Recipients`. It records a skipped delivery with a reason when no contact or no sender exists.
+- **Server messages.** `internal/locale` gets its first message file and a formatter for plain arguments.
 - **Own warnings.** The owner of a token can read its warning with no grant. Nobody else can.
 - **Business hours.** The warning at 14 days waits for the business hours of the default calendar.
 - **Check before each send.** The dispatcher reads the token again. A token that ended, or that a rotation replaced, gets no email.
@@ -86,6 +87,7 @@ The chains come from `docs/adr/INDEX.md`.
 - Quote (16): "and for each personal contact of each recipient."
 - Quote (25): "A personal notice of the severity `info` or `warning` waits for the business hours of the calendar of the person (ADR 140 decision 4). A `critical` notice goes at once."
 - Quote (28): "A delivery writes no entry. The delivery history is its record."
+- Quote (16): "A second enqueue of the same scope, notification, subscription and contact makes no second delivery." Effect: this rule and its key stay for a subscription. For a person, a contact belongs to one recipient, so the key of a delivery to a person also has the principal. Two persons with one shared address get one delivery each.
 - Effect: the routing and the check before each attempt follow these decisions. The 14-day warning has the severity `warning` and waits. The 3-day warning is `critical` and goes at once. A skip is a row of the delivery history, not an audit entry, and the person reads it with the new route. Conflict: none.
 
 **ADR 140: Business calendars** (not owner-tagged). Changed by: ADR 149 (decisions 1 and 18) and ADR 210.
@@ -107,7 +109,7 @@ The chains come from `docs/adr/INDEX.md`.
 - Quote (6): "A date and a time have one fixed form in every language, for example `2026-10-18 15:33 UTC`, in the time zone of the person, with Western digits". Quote (6): "With no time zone, it uses UTC."
 - Quote (11): "A package in `internal/` holds the server message files and their formatter."
 - Quote (12): "The delivery operation of `pkg/notify` reads the language and the format fields of the recipient through a new method of `notify.Contacts`."
-- Effect: the email is in English, with both parts, `lang`, `dir` and `Content-Language`. The text is a message of `internal/locale`, and the sender calls its formatter. The time is in the time zone of the preferences of the person, read through a new method of `notify.Contacts`. Conflict: none.
+- Effect: the email is in English, with both parts, `lang`, `dir` and `Content-Language`. Main has number formats and plural categories in `internal/locale`, and no server messages. This change adds the message file for English and a formatter for plain arguments there. A message with `plural`, `select` or a format fails at the load, so a later change adds them. The time is in the time zone of the preferences of the person, read through a new method of `notify.Contacts`. Conflict: none.
 
 **ADR 292: Plain LDAP and SMTP connections** (owner-tagged).
 

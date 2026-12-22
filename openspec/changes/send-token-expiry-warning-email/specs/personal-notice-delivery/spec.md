@@ -68,6 +68,10 @@ The server SHALL send a personal notice of the severity `info` or `warning` in b
 - **WHEN** a token enters the 14-day level on a Saturday
 - **THEN** the email goes on Monday at 09:00 UTC
 
+#### Scenario: retry at night
+- **WHEN** the relay fails at 16:59 UTC on a Friday
+- **THEN** the next attempt of a `warning` is on Monday at 09:00 UTC
+
 #### Scenario: wait into the next level
 - **WHEN** the token enters the 3-day level while the first warning waits
 - **THEN** the person gets the email of the 3-day level only, and the first delivery is skipped with the reason `outdated`
