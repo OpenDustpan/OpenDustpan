@@ -12,7 +12,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // KeyStore combines the ports for installation key tests.
@@ -420,6 +422,7 @@ func KeyRestore(t *testing.T, open func() KeyRestoreStore, stage func(src, dst K
 	for _, keep := range []bool{false, true} {
 		src, dst := open(), open()
 		want, own := newRestoreKey(t, src), newRestoreKey(t, dst)
+		restored, live := sealScopes(t, src), sealScopes(t, dst)
 		stage(src, dst)
 		if keep {
 			want = own
@@ -441,7 +444,62 @@ func KeyRestore(t *testing.T, open func() KeyRestoreStore, stage func(src, dst K
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("keep=%t left another key: %v", keep, err)
 		}
+		checkScopes(t, dst, scopeSides{restored: restored, live: live, kept: keep})
 	}
+}
+
+// sealScopes seals one value under an installation key of each kind of scope.
+func sealScopes(t *testing.T, st KeyRestoreStore) scopeValues {
+	t.Helper()
+	out := scopeValues{}
+	for _, scope := range []string{
+		agent.SecretItemsScope, notify.SinkIDPrefix + "one", notify.SinkIDPrefix,
+		session.SecretScope("corp"), "x" + notify.SinkIDPrefix, agent.SecretItemsScope + "-other", "SNK-one",
+	} {
+		sealed, err := keySecrets(t, st).Seal(t.Context(), scope, []byte("synthetic"))
+		if err != nil {
+			t.Fatalf("seal under %q: %v", scope, err)
+		}
+		out[scope] = sealed
+	}
+	return out
+}
+
+// scopeValues holds a sealed value for each scope of an installation key.
+type scopeValues map[string][]byte
+
+// scopeSides holds the values of the backup and of the live server, and
+// whether the restore kept the access tables.
+type scopeSides struct {
+	restored, live scopeValues
+	kept           bool
+}
+
+// checkScopes proves which values open after a restore. Only the values of one
+// side open for each scope.
+func checkScopes(t *testing.T, dst KeyRestoreStore, sides scopeSides) {
+	t.Helper()
+	for scope := range sides.restored {
+		fromBackup := !sides.kept || backup.IsRestoredKeyScope(scope)
+		if got := opens(t, dst, scope, sides.restored[scope]); got != fromBackup {
+			t.Fatalf(
+				"keep=%t: the value of the backup under %q opens = %t, want %t",
+				sides.kept,
+				scope,
+				got,
+				fromBackup,
+			)
+		}
+		if got := opens(t, dst, scope, sides.live[scope]); got == fromBackup {
+			t.Fatalf("keep=%t: the live value under %q opens = %t, want %t", sides.kept, scope, got, !fromBackup)
+		}
+	}
+}
+
+func opens(t *testing.T, st KeyRestoreStore, scope string, sealed []byte) bool {
+	t.Helper()
+	plain, err := keySecrets(t, st).Open(t.Context(), scope, sealed)
+	return err == nil && string(plain) == "synthetic"
 }
 
 func newRestoreKey(t *testing.T, st KeyRestoreStore) []byte {

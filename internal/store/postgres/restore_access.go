@@ -144,8 +144,9 @@ func keepAccessTables(ctx context.Context, tx pgx.Tx, live, staging string) erro
 	}
 
 	for _, table := range keepClearTables() {
-		clearQuery := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(table)
-		if _, err := statementOf(clearQuery).exec(ctx, tx); err != nil {
+		where, args := keptRows(table, "scope_id")
+		clearQuery := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(table) + where
+		if _, err := statementOf(clearQuery).exec(ctx, tx, args...); err != nil {
 			return fmt.Errorf("clear staged access table %q: %w", table, backup.ErrExportRead)
 		}
 	}
@@ -169,6 +170,19 @@ func keepAccessTables(ctx context.Context, tx pgx.Tx, live, staging string) erro
 	// A backup carries no recovery code. A swap that keeps the access tables
 	// keeps the people and their codes.
 	return keepRecoveryCodes(ctx, tx, live, staging)
+}
+
+// keptRows returns the condition for the rows of the access table that stay
+// live, with its arguments. scope is the column of the scope. The condition is
+// empty for a table that stays live as a whole. An installation key that seals
+// a value of the backup comes from the backup.
+func keptRows(table, scope string) (string, []any) {
+	if table != backup.TableInstallationSecretKeys {
+		return "", nil
+	}
+
+	return " WHERE NOT (" + scope + " = $1 OR starts_with(" + scope + ", $2))",
+		[]any{backup.RestoredKeyScope, backup.RestoredKeyScopePrefix}
 }
 
 // keepCopyTables lists the access tables that a keep copies wholesale, in
@@ -243,11 +257,12 @@ func copyAccessTable(ctx context.Context, tx pgx.Tx, live, staging, table string
 		from = append(from, pgIdent("src")+"."+pgIdent(column))
 	}
 
+	where, args := keptRows(table, "src.scope_id")
 	query := "INSERT INTO " + pgIdent(staging) + "." + pgIdent(table) +
 		" (" + strings.Join(quoted, ", ") + ")" +
 		" SELECT " + strings.Join(from, ", ") +
-		" FROM " + pgIdent(live) + "." + pgIdent(table) + " AS src"
-	if _, err := statementOf(query).exec(ctx, tx); err != nil {
+		" FROM " + pgIdent(live) + "." + pgIdent(table) + " AS src" + where
+	if _, err := statementOf(query).exec(ctx, tx, args...); err != nil {
 		return keepAccessError("copy access table "+table, err)
 	}
 

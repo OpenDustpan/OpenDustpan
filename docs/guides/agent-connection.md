@@ -161,7 +161,8 @@ the cause:
 | `the server cannot confirm the maintenance state` | The database and its log. |
 | `the server cannot make and store a key` | The database, the audit log and the key wrapper. |
 
-A restore keeps or replaces the key together with the installation keys. See
+A restore keeps or replaces the key together with the installation key that
+seals it. The secret items always come from the backup, with their installation key. See
 [Back up, restore and upgrade](backup-restore-upgrade.md).
 
 ## Errors
