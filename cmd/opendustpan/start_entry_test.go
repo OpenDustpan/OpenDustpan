@@ -224,6 +224,7 @@ func waitListening(t *testing.T, logs *lockedBuffer, done <-chan error) string {
 // environment, so the test sets it and does not run in parallel.
 func TestServeNeverShowsEnvironmentSecrets(t *testing.T) {
 	setServeEnv(t, testKeyBase64())
+	t.Setenv("DUSTPAN_LOG_LEVEL", "info")
 
 	for _, name := range environmentSecrets(t) {
 		t.Setenv(name, marker(name))
