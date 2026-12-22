@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/launcher/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
@@ -120,6 +121,8 @@ func checkoutResult(raw []byte, errOut *capped, waitErr error) error {
 		return fmt.Errorf("%w: %s", errCheckout, childMessage(errOut, waitErr))
 	case err != nil:
 		return fmt.Errorf("%w: %w", errCheckout, err)
+	case a.Result == stepchild.CheckoutNotEmpty:
+		return fmt.Errorf("%w: %w", errCheckout, checkout.ErrNotEmpty)
 	case a.Result != stepchild.CheckoutOK:
 		return fmt.Errorf("%w: %s: %s", errCheckout, a.Result, a.Reason)
 	case waitErr != nil:

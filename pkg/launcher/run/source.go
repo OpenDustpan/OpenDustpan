@@ -145,6 +145,8 @@ func (r *phaseRun) untilStopped(ctx context.Context) (context.Context, func()) {
 // is not proven can still write, so its directory stays too.
 func (r *phaseRun) removeCheckout(ctx context.Context, cause error) {
 	if errors.Is(cause, errCheckoutStuck) || errors.Is(cause, checkout.ErrNotEmpty) {
+		r.log.WarnContext(ctx, "the checkout directory stays", slog.Any("error", cause))
+
 		return
 	}
 

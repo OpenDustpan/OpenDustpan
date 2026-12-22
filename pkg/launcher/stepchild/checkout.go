@@ -39,6 +39,7 @@ const (
 	CheckoutOK       = "ok"
 	CheckoutCorrupt  = "corrupt"
 	CheckoutTooLarge = "too-large"
+	CheckoutNotEmpty = "not-empty"
 	CheckoutFailed   = "failed"
 )
 
@@ -120,6 +121,8 @@ func CheckoutResult(err error) CheckoutAnswer {
 		return CheckoutAnswer{Result: CheckoutCorrupt, Reason: OneReason(err.Error())}
 	case errors.Is(err, checkout.ErrTooLarge):
 		return CheckoutAnswer{Result: CheckoutTooLarge, Reason: OneReason(err.Error())}
+	case errors.Is(err, checkout.ErrNotEmpty):
+		return CheckoutAnswer{Result: CheckoutNotEmpty, Reason: OneReason(err.Error())}
 	default:
 		return CheckoutAnswer{Result: CheckoutFailed, Reason: OneReason(err.Error())}
 	}
@@ -255,7 +258,7 @@ func ReadCheckoutAnswer(raw []byte) (CheckoutAnswer, error) {
 	}
 
 	switch a.Result {
-	case CheckoutOK, CheckoutCorrupt, CheckoutTooLarge, CheckoutFailed:
+	case CheckoutOK, CheckoutCorrupt, CheckoutTooLarge, CheckoutNotEmpty, CheckoutFailed:
 		a.Reason = OneReason(a.Reason)
 
 		return a, nil

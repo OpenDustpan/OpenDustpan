@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -406,22 +407,50 @@ func TestHostileDownload(t *testing.T) {
 func TestSourceKeepsOtherFiles(t *testing.T) {
 	t.Parallel()
 
-	c := newCodeServer(t)
-	rc := sourceRun(t, c, asLauncher)
-	other := filepath.Join(rc.workDir, "checkout", "other")
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
-		t.Fatal(err)
+			c := newCodeServer(t)
+			rc := sourceRun(t, c, user)
+			other := filepath.Join(rc.workDir, "checkout", "other")
+
+			// The file comes after the launcher made the directory.
+			c.during = func(context.Context) error { return os.WriteFile(other, []byte("x"), 0o600) }
+
+			wantExit(t, rc, launcher.ExitSource)
+
+			if _, err := os.Stat(other); err != nil || len(c.begun) != 0 {
+				t.Errorf("the other file: %v, the steps: %q; want the file and no step", err, c.begun)
+			}
+
+			if c.finish == nil || !strings.Contains(c.finish.Message, "not empty") {
+				t.Errorf("finish = %+v, want the reason", c.finish)
+			}
+		})
 	}
+}
 
-	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+// TestSourceRemovesAFailedCheckout proves that the directory of a checkout that failed
+// goes away with what it holds.
+func TestSourceRemovesAFailedCheckout(t *testing.T) {
+	t.Parallel()
 
-	wantExit(t, rc, launcher.ExitSource)
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if _, err := os.Stat(other); err != nil || len(c.begun) != 0 {
-		t.Errorf("the other file: %v, the steps: %q; want the file and no step", err, c.begun)
+			c := newCodeServer(t)
+			c.commit = strings.Repeat("0", len(c.commit))
+			c.assignment.Source.Commit = c.commit
+
+			rc := sourceRun(t, c, user)
+			wantExit(t, rc, launcher.ExitSource)
+
+			if _, err := os.Stat(filepath.Join(rc.workDir, "checkout")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the checkout after a failure: %v, want none", err)
+			}
+		})
 	}
 }
 

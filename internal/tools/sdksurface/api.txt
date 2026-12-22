@@ -1382,6 +1382,7 @@ const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
 const pkg/launcher/stepchild.CheckoutCorrupt untyped string = "corrupt"
 const pkg/launcher/stepchild.CheckoutFailed untyped string = "failed"
+const pkg/launcher/stepchild.CheckoutNotEmpty untyped string = "not-empty"
 const pkg/launcher/stepchild.CheckoutOK untyped string = "ok"
 const pkg/launcher/stepchild.CheckoutTooLarge untyped string = "too-large"
 const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
