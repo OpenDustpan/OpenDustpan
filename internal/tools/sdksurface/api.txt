@@ -1879,6 +1879,7 @@ const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenRevisions untyped int = 64
+const pkg/profile.MaxPathBytes untyped int = 512
 const pkg/profile.MaxProfiles untyped int = 1000
 const pkg/profile.MaxProviderBlocks untyped int = 64
 const pkg/profile.MaxProxyExports untyped int = 64
