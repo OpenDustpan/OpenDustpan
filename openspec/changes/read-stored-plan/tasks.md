@@ -2,9 +2,9 @@
 
 ## 1. The port
 
-- [ ] 1.1 Add `UnitSummary`, `ResourceChange`, `PlanValue`, `PlanReader`, `PlanRevealer`, `ErrPlanFormat` and `ErrPlanTooLarge` to the NEW file `internal/plansummary/plansummary.go`. Check: `TestMaskedValueHoldsNoContent` and `TestZeroPlanValueIsMasked`.
-- [ ] 1.2 Add `RunPlanReader` to the NEW file `internal/plansummary/plansummarytest/planreader.go`, with a secret, one change of each kind, an unknown action, an unknown value behind the limit, two identical updates, a plan that the reader cannot parse, and hostile marks. Check: a fake reader that leaks fails the suite.
-- [ ] 1.3 Add the term **Plan summary** to `GLOSSARY.md`. Check: `make docs-lint`.
+- [x] 1.1 Add `UnitSummary`, `ResourceChange`, `PlanValue`, `PlanReader`, `PlanRevealer`, `ErrPlanFormat` and `ErrPlanTooLarge` to the NEW file `internal/plansummary/plansummary.go`. Check: `TestMaskedValueHoldsNoContent` and `TestZeroPlanValueIsMasked`.
+- [x] 1.2 Add `RunPlanReader` to the NEW file `internal/plansummary/plansummarytest/planreader.go`, with a secret, one change of each kind, an unknown action, an unknown value behind the limit, two identical updates, a plan that the reader cannot parse, and hostile marks. Check: a fake reader that leaks fails the suite.
+- [x] 1.3 Add the term **Plan summary** to `GLOSSARY.md`. Check: `make docs-lint`.
 
 ## 2. The readers
 
