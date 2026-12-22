@@ -18,13 +18,13 @@ func TestJobTokenChangesNoManualLock(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, method, path, body string
-		bulk                     bool
+		want                     func(*testing.T, *httptest.ResponseRecorder)
 	}{
-		{"lock", http.MethodPut, single(2), `{"reason":"x"}`, false},
-		{"unlock", http.MethodDelete, single(1), "", false},
-		{"force-unlock", http.MethodPost, "/api/inventory/unit-lock/force-unlock?unit=" + bulkUnitRef(1), "", false},
-		{"bulk lock", http.MethodPost, bulkLockPath, bulkLockBody(bulkReason, bulkUnitID(2)), true},
-		{"bulk unlock", http.MethodPost, bulkUnlockPath, bulkUnlockBody(bulkUnitID(1)), true},
+		{"lock", http.MethodPut, single(2), `{"reason":"x"}`, wantForbiddenAnswer},
+		{"unlock", http.MethodDelete, single(1), "", wantForbiddenAnswer},
+		{"force-unlock", http.MethodPost, "/api/inventory/unit-lock/force-unlock?unit=" + bulkUnitRef(1), "", wantForbiddenAnswer},
+		{"bulk lock", http.MethodPost, bulkLockPath, bulkLockBody(bulkReason, bulkUnitID(2)), wantForbiddenItem},
+		{"bulk unlock", http.MethodPost, bulkUnlockPath, bulkUnlockBody(bulkUnitID(1)), wantForbiddenItem},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -38,7 +38,7 @@ func TestJobTokenChangesNoManualLock(t *testing.T) {
 			rec := httptest.NewRecorder()
 			f.handler.ServeHTTP(rec, req)
 
-			wantLockForbidden(t, rec, tc.bulk)
+			tc.want(t, rec)
 
 			if n := len(f.audit.denied()); n != 1 {
 				t.Errorf("denied audit entries = %d, want 1", n)
@@ -51,18 +51,18 @@ func TestJobTokenChangesNoManualLock(t *testing.T) {
 	}
 }
 
-// wantLockForbidden checks that a call gets the answer 403, or the result 403 of
-// its only item for a bulk call.
-func wantLockForbidden(t *testing.T, rec *httptest.ResponseRecorder, bulk bool) {
+// wantForbiddenAnswer checks that a single call gets the answer 403.
+func wantForbiddenAnswer(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 
-	if !bulk {
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("answer = %d %s, want 403", rec.Code, rec.Body.String())
-		}
-
-		return
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("answer = %d %s, want 403", rec.Code, rec.Body.String())
 	}
+}
+
+// wantForbiddenItem checks that the first item of a bulk call gets the result 403.
+func wantForbiddenItem(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
 
 	got := bulkAnswerOf(t, rec)
 	if got.Results[0].Error == nil {
