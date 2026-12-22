@@ -225,14 +225,21 @@ type Write struct {
 
 // Recorder writes the audit entry of a refused write. The adapter binds it to
 // the request, so that the entry names the route, the principal and the
-// client. The reason is a short sentence with no value of the request.
+// client. The reason is a short sentence with no value of the request. The
+// cause is the error code of the refusal, with the suffix CausePassRefused when
+// the refusal also refused a break-glass pass. The adapter gives the cause to
+// the limiter as its code, so that a refusal of one cause never hides a refusal
+// of another cause in the same window. The code fixes the set of causes.
 type Recorder func(ctx context.Context, reason, cause string)
 
-// CausePassRefused is the cause of a refusal whose break-glass pass was
-// refused. Each other refusal has the empty cause. The adapter gives the cause
-// to the limiter as its code, so that a plain refusal just before never hides a
-// refused pass.
-const CausePassRefused = "pass-refused"
+// CausePassRefused is the suffix of the cause of a refusal whose break-glass
+// pass was refused.
+const CausePassRefused = "+pass-refused"
+
+// causeStore is the cause of a write that no gate decided, because the store
+// cannot take the decision record. It is no error code: the client gets the 503
+// of a store that is not available.
+const causeStore = "store-unavailable"
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
@@ -445,7 +452,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
 		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
-		record(ctx, "the store cannot take the decision record", "")
+		record(ctx, "the store cannot take the decision record", causeStore)
 
 		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 	}
@@ -547,12 +554,12 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		reason, cause := "state.write refused with "+code, ""
+		reason, cause := "state.write refused with "+code, code
 		if errors.Is(refused, gate.ErrPassRefused) {
 			// A pass that someone else sends, or sends again, must differ from
 			// a plain refusal in the audit log.
 			reason += ", and the break-glass pass of the request was refused"
-			cause = CausePassRefused
+			cause += CausePassRefused
 		}
 
 		record(ctx, reason, cause)
