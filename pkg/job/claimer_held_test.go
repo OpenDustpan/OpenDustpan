@@ -220,12 +220,9 @@ func TestPollGivesBackOnEachEnd(t *testing.T) {
 			t.Fatalf("Claim = %v, want the cancel", err)
 		}
 
-		if got := ops.backs(); got != 2 {
-			t.Fatalf("give-backs = %d, want 2", got)
-		}
-
-		if !slices.Contains(ops.events, "audit job-2") {
-			t.Fatalf("calls = %q, want the entry of each give-back", ops.events)
+		want := []string{"back op-1", "back op-2", "audit job-1", "audit job-2"}
+		if !slices.Equal(ops.events, want) {
+			t.Fatalf("calls = %q, want %q", ops.events, want)
 		}
 	})
 }
