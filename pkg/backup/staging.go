@@ -104,14 +104,8 @@ func CheckRestore(ctx context.Context, in CheckInput) (Summary, string, error) {
 		return none, "", err
 	}
 
-	if keyErr := check.runRecords(ctx, staged.WrapperIDs); keyErr != nil {
-		return none, "", discardAfter(ctx, in.Live, keyErr)
-	}
-
-	if in.AfterStage != nil {
-		if afterErr := in.AfterStage(ctx); afterErr != nil {
-			return none, "", discardAfter(ctx, in.Live, fmt.Errorf("check restore of backup %s: %w", in.ID, afterErr))
-		}
+	if stagedErr := checkStagedData(ctx, in, check, staged); stagedErr != nil {
+		return none, "", stagedErr
 	}
 
 	if discardErr := in.Live.DiscardStaging(context.WithoutCancel(ctx)); discardErr != nil {
@@ -123,6 +117,25 @@ func CheckRestore(ctx context.Context, in CheckInput) (Summary, string, error) {
 	}
 
 	return staged, restoreWarning(plan.manifest, in.Installation), nil
+}
+
+// checkStagedData checks the key-encryption key against the staged records,
+// then runs the hook of the caller. A check that fails discards the staging
+// area.
+func checkStagedData(ctx context.Context, in CheckInput, check backupKeyCheck, staged Summary) error {
+	if keyErr := check.runRecords(ctx, staged.WrapperIDs); keyErr != nil {
+		return discardAfter(ctx, in.Live, keyErr)
+	}
+
+	if in.AfterStage == nil {
+		return nil
+	}
+
+	if afterErr := in.AfterStage(ctx); afterErr != nil {
+		return discardAfter(ctx, in.Live, fmt.Errorf("check restore of backup %s: %w", in.ID, afterErr))
+	}
+
+	return nil
 }
 
 // checkPlan carries the checked manifest of one restore check with the decoded

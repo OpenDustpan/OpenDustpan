@@ -39,7 +39,7 @@ func restoreItemKeyCases() []restoreCase {
 }
 
 // randomWrapper returns a built-in wrapper with a new random key.
-func randomWrapper(t *testing.T) secret.Wrapper {
+func randomWrapper(t *testing.T) *secret.BuiltinWrapper {
 	t.Helper()
 
 	key := make([]byte, 32)
@@ -177,6 +177,7 @@ func testWorkerItemKeyBlobOfAnotherKey(t *testing.T, newStore RestoreFactory) {
 // renamedWrapper is a wrapper that gives the ID of another one.
 type renamedWrapper struct {
 	secret.Wrapper
+
 	id string
 }
 
