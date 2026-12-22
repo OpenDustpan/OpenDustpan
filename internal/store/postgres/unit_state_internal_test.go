@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"testing"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -21,4 +22,31 @@ func (s *Store) UnitStateVersionForTest(
 	}
 
 	return row.VersionID, nil
+}
+
+// AssertPublicationForTest checks the pointer and generation independently of the write query.
+func (s *Store) AssertPublicationForTest(t *testing.T, id, version string, generation int64) {
+	t.Helper()
+
+	row, err := s.queries.ReadWorkspaceByID(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read workspace: %v", err)
+	}
+
+	w := row.Workspace
+	if w.CurrentStateVersionID != version || w.StateGeneration != generation {
+		t.Fatalf(
+			"publication = (%q, %d), want (%q, %d)",
+			w.CurrentStateVersionID,
+			w.StateGeneration,
+			version,
+			generation,
+		)
+	}
+}
+
+// DamagePublicationForTest injects a failed dependency or a restored row.
+func (s *Store) DamagePublicationForTest(t *testing.T, query string, args ...any) {
+	t.Helper()
+	coExec(t, s, query, args...)
 }

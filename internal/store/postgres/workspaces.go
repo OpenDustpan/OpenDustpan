@@ -859,7 +859,7 @@ func (s *Store) FenceAndUnlock(
 	}
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return fenceAndUnlockInTx(ctx, unitStateTx{q: q, logger: s.logger}, w, row, expect)
+		return fenceAndUnlockInTx(ctx, s.publication(q, fence), w, row, expect)
 	})
 }
 
@@ -869,12 +869,20 @@ func (s *Store) FenceAndUnlock(
 // its stored revision must be w.Revision-1; a write that fails either check
 // changes nothing.
 func fenceAndUnlockInTx(
-	ctx context.Context, tx unitStateTx, w workspace.Workspace, row codec.StateVersionRow,
+	ctx context.Context, tx publicationTx, w workspace.Workspace, row codec.StateVersionRow,
 	expect workspace.StateVersionID,
 ) error {
-	wrow, err := lockWorkspace(ctx, tx.q, w.ID.String())
+	if w.ID.String() != row.WorkspaceID || w.Ref.Namespace != tx.namespace {
+		return workspace.ErrUploadDenied
+	}
+
+	wrow, err := tx.workspace(ctx, row.WorkspaceID)
 	if err != nil {
 		return err
+	}
+
+	if wrow.Name != w.Ref.Name.String() {
+		return workspace.ErrUploadDenied
 	}
 
 	if wrow.LockHolder == "" {
@@ -923,7 +931,7 @@ func fenceAndUnlockInTx(
 		return finalizeErr
 	}
 
-	return publishFencedState(ctx, tx, w, released.ID, row)
+	return publishFencedState(ctx, tx.unitStateTx, w, released.ID, row)
 }
 
 // publishFencedState makes the finalized row the current state of the workspace
@@ -932,13 +940,8 @@ func fenceAndUnlockInTx(
 func publishFencedState(
 	ctx context.Context, tx unitStateTx, w workspace.Workspace, id string, row codec.StateVersionRow,
 ) error {
-	setErr := tx.q.SetWorkspaceCurrent(ctx, db.SetWorkspaceCurrentParams{
-		CurrentStateVersionID: row.ID,
-		UpdatedAtMs:           row.FinalizedAtMs,
-		ID:                    row.WorkspaceID,
-	})
-	if setErr != nil {
-		return fmt.Errorf("set current state: %w", setErr)
+	if setErr := publishWorkspaceVersion(ctx, tx.q, row); setErr != nil {
+		return setErr
 	}
 
 	if pubErr := upsertWorkspaceInventory(ctx, tx.q, w.Ref, id, row.FinalizedAtMs); pubErr != nil {
@@ -995,31 +998,91 @@ func publishFencedState(
 	)
 }
 
+// publicationTx carries the namespace of the checked fence into the workspace lookup.
+type publicationTx struct {
+	unitStateTx
+
+	namespace namespace.Name
+}
+
+func (s *Store) publication(q *db.Queries, fence namespace.Fence) publicationTx {
+	tx := unitStateTx{q: q, logger: s.logger}
+
+	return publicationTx{unitStateTx: tx, namespace: fence.Namespace}
+}
+
+// workspace reads the live workspace and its publication under the writer lock.
+func (tx publicationTx) workspace(ctx context.Context, id string) (db.Workspace, error) {
+	w, err := tx.q.WorkspaceForPublication(ctx, db.WorkspaceForPublicationParams{
+		ID: id, Namespace: tx.namespace.String(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Workspace{}, workspace.ErrNotFound
+	}
+
+	if err != nil {
+		return db.Workspace{}, fmt.Errorf("read workspace publication: %w", err)
+	}
+
+	if w.CurrentStateVersionID != "" {
+		valid, readErr := tx.q.ValidPublication(ctx, db.ValidPublicationParams{
+			ID: w.CurrentStateVersionID, WorkspaceID: w.ID,
+		})
+		if readErr != nil {
+			return db.Workspace{}, fmt.Errorf("check current publication: %w", readErr)
+		}
+
+		if !valid {
+			return db.Workspace{}, workspace.ErrUploadDenied
+		}
+	}
+
+	return w, nil
+}
+
+// publishWorkspaceVersion advances the generation with the pointer, even for
+// identical content. An exhausted counter must abort the whole finalize.
+func publishWorkspaceVersion(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+	n, err := q.SetWorkspaceCurrent(ctx, db.SetWorkspaceCurrentParams{
+		CurrentStateVersionID: row.ID, UpdatedAtMs: row.FinalizedAtMs, ID: row.WorkspaceID,
+	})
+	if err != nil {
+		return fmt.Errorf("set current state: %w", err)
+	}
+
+	if n != 1 {
+		return workspace.ErrUploadDenied
+	}
+
+	return nil
+}
+
 // finalizeInTx runs the finalize checks and writes in one transaction, holding
 // the workspace row FOR UPDATE throughout.
 func finalizeInTx(
-	ctx context.Context, tx unitStateTx, sv workspace.StateVersion, row codec.StateVersionRow,
+	ctx context.Context, tx publicationTx, sv workspace.StateVersion, row codec.StateVersionRow,
 	expect *workspace.StateVersionID,
 ) error {
-	wrow, err := checkFinalizeGuards(ctx, tx.q, sv, row, expect)
+	wrow, err := checkFinalizeGuards(ctx, tx, sv, row, expect)
 	if err != nil {
 		return err
 	}
 
-	return writeFinalize(ctx, tx, wrow, row)
+	return writeFinalize(ctx, tx.unitStateTx, wrow, row)
 }
 
 // checkFinalizeGuards locks the workspace row and runs the port checks of a
 // finalize, returning the locked workspace row the finalize stamps.
 func checkFinalizeGuards(
-	ctx context.Context, q *db.Queries, sv workspace.StateVersion, row codec.StateVersionRow,
+	ctx context.Context, tx publicationTx, sv workspace.StateVersion, row codec.StateVersionRow,
 	expect *workspace.StateVersionID,
 ) (db.Workspace, error) {
-	wrow, err := lockWorkspace(ctx, q, row.WorkspaceID)
+	wrow, err := tx.workspace(ctx, row.WorkspaceID)
 	if err != nil {
 		return db.Workspace{}, err
 	}
 
+	q := tx.q
 	if pendingErr := checkFinalizePending(ctx, q, row.ID); pendingErr != nil {
 		return db.Workspace{}, pendingErr
 	}
@@ -1110,6 +1173,7 @@ func stampAfterLatest(
 // ErrUploadDenied when no pending row matches the attempt key.
 func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow, parent string) error {
 	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
+		WorkspaceID:     row.WorkspaceID,
 		Serial:          row.Serial,
 		Lineage:         row.Lineage,
 		Md5:             row.MD5,
@@ -1150,12 +1214,8 @@ func writeFinalize(
 		return finErr
 	}
 
-	setParams := db.SetWorkspaceCurrentParams{
-		CurrentStateVersionID: row.ID, UpdatedAtMs: row.FinalizedAtMs, ID: row.WorkspaceID,
-	}
-
-	if setErr := tx.q.SetWorkspaceCurrent(ctx, setParams); setErr != nil {
-		return fmt.Errorf("set current state: %w", setErr)
+	if setErr := publishWorkspaceVersion(ctx, tx.q, row); setErr != nil {
+		return setErr
 	}
 
 	// The finalized version is the current state version of the unit. A write

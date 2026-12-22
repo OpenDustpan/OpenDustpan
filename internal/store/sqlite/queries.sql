@@ -1022,15 +1022,30 @@ ON CONFLICT DO NOTHING;
 
 -- name: GetWorkspace :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
 WHERE namespace = ? AND name = ? AND deleted_at_ms IS NULL;
 
+-- name: WorkspaceForPublication :one
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       deleted_at_ms, deleted_name,
+       last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
+FROM workspaces
+WHERE workspaces.id = @id AND workspaces.namespace = @namespace AND deleted_at_ms IS NULL;
+
+-- name: ValidPublication :one
+-- Check the pointer after the workspace lock has been acquired.
+SELECT EXISTS (
+    SELECT 1 FROM state_versions
+    WHERE id = @id AND workspace_id = @workspace_id AND status = 'finalized'
+);
+
 -- name: GetWorkspaceByID :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -1038,7 +1053,7 @@ WHERE id = ? AND deleted_at_ms IS NULL;
 
 -- name: ListWorkspaces :many
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -1280,16 +1295,16 @@ WHERE id = ?;
 UPDATE state_versions
 SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = @status, finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size,
     parent_version_id = @parent_version_id
-WHERE id = @id AND status = 'pending' AND content_key = @content_key;
+WHERE id = @id AND workspace_id = @workspace_id AND status = 'pending' AND content_key = @content_key;
 
 -- name: SetVersionClaim :execrows
 UPDATE state_versions SET base_version_id = @base_version_id, claim_id = @claim_id
 WHERE id = @id AND status = 'finalized' AND claim_id = '' AND parent_version_id = @parent_version_id;
 
--- name: SetWorkspaceCurrent :exec
+-- name: SetWorkspaceCurrent :execrows
 UPDATE workspaces
-SET current_state_version_id = ?, updated_at_ms = ?
-WHERE id = ?;
+SET state_generation = state_generation + 1, current_state_version_id = ?, updated_at_ms = ?
+WHERE id = ? AND state_generation < 9223372036854775807;
 
 -- name: GetCurrentStateVersion :one
 -- Follows the workspace pointer: a forced upload may carry a lower serial and

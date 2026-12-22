@@ -1851,6 +1851,7 @@ type Workspace struct {
 	LockJobID             string
 	LockedAtMs            int64
 	CurrentStateVersionID string
+	StateGeneration       int64
 	CreatedAtMs           int64
 	UpdatedAtMs           int64
 	AllowForcedWrites     bool

@@ -2132,6 +2132,10 @@ CREATE TABLE workspaces (
     lock_job_id text DEFAULT ''::text NOT NULL,
     locked_at_ms bigint DEFAULT 0 NOT NULL,
     current_state_version_id text DEFAULT ''::text NOT NULL,
+    state_generation bigint NOT NULL DEFAULT 0 CHECK (
+        (current_state_version_id = '' AND state_generation = 0) OR
+        (current_state_version_id <> '' AND state_generation > 0)
+    ),
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     allow_forced_writes boolean DEFAULT false NOT NULL,

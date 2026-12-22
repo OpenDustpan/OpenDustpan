@@ -1,0 +1,266 @@
+package sqlite_test
+
+import (
+	"errors"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+func publicationAttempt(
+	t *testing.T,
+	s *sqlite.Store,
+	sv workspace.StateVersion,
+	fence namespace.Fence,
+) workspace.StateVersion {
+	t.Helper()
+
+	ns, err := s.GetNamespace(t.Context(), fence.Namespace)
+	if err != nil {
+		t.Fatalf("GetNamespace = %v", err)
+	}
+
+	sv.Status = workspace.StatusFinalized
+	sv.FinalizedAt = time.UnixMilli(unitStateWriteAtMs + 1000).UTC()
+	sv.ClientEncrypted = workspace.ClientEncryptedNo
+	sv.Content = blob.Key("namespaces/" + ns.ID.String() + "/tofu/" + sv.Workspace.String() + "/" +
+		sv.ID.String() + "/a1")
+	sv.Size = int64(len(stateWriteContent))
+
+	if _, err := s.RecordUploadAttempt(t.Context(), sv.ID, sv.Content, fence); err != nil {
+		t.Fatalf("RecordUploadAttempt = %v", err)
+	}
+
+	return sv
+}
+
+func TestPublicationGeneration(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	fence, unit := unitStateTofuUnit(t, s)
+	id := unit.UnitID()
+	s.AssertPublicationForTest(t, id, "", 0)
+	first := unitStateTofuFinalize(t, s, fence, unit)
+	s.AssertPublicationForTest(t, id, first, 1)
+	second := unitStateTofuForceUnlock(t, s, fence, unit)
+	s.AssertPublicationForTest(t, id, second, 2)
+}
+
+func TestPublicationSameContent(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	fence, unit := unitStateTofuUnit(t, s)
+	w := unitStateTofuLock(t, s, fence, unit)
+	source := finalizeStateWrite(t, s, unitStateTofuPending(t, s, fence, w), fence)
+	sv := publicationAttempt(t, s, unitStateTofuRestored(t, s, fence, w, source), fence)
+	version := sv.ID.String()
+	e := stateWriteEntry(unit)
+	e.At, e.ObjectID, e.Version = sv.FinalizedAt, unit.UnitID(), version
+
+	e.Changes = []audit.Change{
+		{Key: workspace.RestoreChangeFrom, Old: nil, New: source.ID.String(), Layer: "", TakesEffect: ""},
+		{Key: workspace.RestoreChangeVersion, Old: nil, New: version, Layer: "", TakesEffect: ""},
+	}
+	if err := s.FinalizeRestore(t.Context(), sv, fence, &source.ID, e); err != nil {
+		t.Fatal(err)
+	}
+
+	s.AssertPublicationForTest(t, unit.UnitID(), version, 2)
+	unitStateTofuRelease(t, s, fence, unit)
+	s.AssertPublicationForTest(t, unit.UnitID(), version, 2)
+}
+
+func TestPublicationRefusal(t *testing.T) {
+	t.Parallel()
+
+	reasons := []string{
+		"namespace", "owner", "overflow", "pointer", "foreign", "pending", "read", "lookup", "rollback", "stale",
+	}
+	for _, reason := range reasons {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			fence, unit := unitStateTofuUnit(t, s)
+			w := unitStateTofuLock(t, s, fence, unit)
+
+			first := publicationAttempt(t, s, unitStateTofuPending(t, s, fence, w), fence)
+			if err := s.FinalizeStateVersion(t.Context(), first, fence); err != nil {
+				t.Fatal(err)
+			}
+
+			sv := publicationAttempt(t, s, unitStateTofuRestored(t, s, fence, w, first), fence)
+			refusePublication(t, s, sv, fence, reason)
+
+			pending, err := s.GetStateVersion(t.Context(), sv.ID)
+			if err != nil || pending.Status != workspace.StatusPending {
+				t.Fatalf("pending status = %v, error = %v", pending.Status, err)
+			}
+		})
+	}
+}
+
+func refusePublication(
+	t *testing.T,
+	s *sqlite.Store,
+	sv workspace.StateVersion,
+	fence namespace.Fence,
+	reason string,
+) {
+	t.Helper()
+
+	d := &jobDomain{s: s}
+	ctx := t.Context()
+	id := sv.Workspace.String()
+	current := sv.RestoredFrom
+	pointer := current.String()
+	generation := int64(1)
+	want := workspace.ErrUploadDenied
+
+	switch reason {
+	case "namespace":
+		other, err := d.CreateNamespace(ctx, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fence = other
+		want = workspace.ErrNotFound
+	case "owner", "foreign":
+		changePublicationOwner(t, s, fence, sv, reason)
+	case "overflow":
+		generation = math.MaxInt64
+		s.DamagePublicationForTest(t, "UPDATE workspaces SET state_generation = $1 WHERE id = $2", generation, id)
+	case "pointer", "pending":
+		current = "dangling"
+		if reason == "pending" {
+			current = sv.ID
+		}
+
+		pointer = current.String()
+		s.DamagePublicationForTest(t, "UPDATE workspaces SET current_state_version_id = $1 WHERE id = $2", pointer, id)
+	case "lookup":
+		s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN status TO unavailable")
+	case "read":
+		s.DamagePublicationForTest(t, "ALTER TABLE workspaces RENAME COLUMN state_generation TO unavailable")
+	case "rollback":
+		s.DamagePublicationForTest(t, "ALTER TABLE unit_state RENAME TO unavailable")
+	case "stale":
+		current = ""
+		want = workspace.ErrConcurrentModification
+	default:
+		t.Fatalf("unknown refusal %q", reason)
+	}
+
+	err := s.FinalizeStateVersionExpecting(ctx, sv, fence, current)
+	checkPublicationError(t, s, reason, err, want)
+	s.AssertPublicationForTest(t, id, pointer, generation)
+}
+
+func changePublicationOwner(
+	t *testing.T, s *sqlite.Store, fence namespace.Fence, sv workspace.StateVersion, reason string,
+) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	other, err := (&jobDomain{s: s}).CreateUnit(ctx, fence, "opentofu", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := sv.ID
+	if reason == "foreign" {
+		target = sv.RestoredFrom
+	}
+
+	s.DamagePublicationForTest(
+		t,
+		"UPDATE state_versions SET workspace_id = $1 WHERE id = $2",
+		other.UnitID(),
+		target.String(),
+	)
+}
+
+func checkPublicationError(t *testing.T, s *sqlite.Store, reason string, err, want error) {
+	t.Helper()
+
+	switch reason {
+	case "lookup":
+		if err == nil || !strings.Contains(err.Error(), "check current publication:") {
+			t.Fatalf("expected pointer lookup failure, got %v", err)
+		}
+
+		s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN unavailable TO status")
+	case "read":
+		if err == nil || !strings.Contains(err.Error(), "read workspace publication:") {
+			t.Fatalf("expected publication read failure, got %v", err)
+		}
+
+		s.DamagePublicationForTest(t, "ALTER TABLE workspaces RENAME COLUMN unavailable TO state_generation")
+	case "rollback":
+		if err == nil || !strings.Contains(err.Error(), "read unit state:") {
+			t.Fatalf("expected post-publication failure, got %v", err)
+		}
+
+		s.DamagePublicationForTest(t, "ALTER TABLE unavailable RENAME TO unit_state")
+	default:
+		if !errors.Is(err, want) {
+			t.Fatalf("finalize = %v, want %v", err, want)
+		}
+	}
+}
+
+type releaseScope struct {
+	current workspace.StateVersionID
+	fence   namespace.Fence
+	unit    identity.Object
+}
+
+func (scope releaseScope) check(
+	t *testing.T, s *sqlite.Store, released workspace.Workspace, sv workspace.StateVersion,
+) {
+	t.Helper()
+
+	current, fence, unit := scope.current, scope.fence, scope.unit
+	before := publicationAuditCount(t, s, fence.Namespace)
+	wrongID, wrongNamespace, wrongName := released, released, released
+	wrongID.ID = "other"
+	wrongNamespace.Ref.Namespace = "other"
+	wrongName.Ref.Name = "other"
+
+	cases := []workspace.Workspace{wrongID, wrongNamespace, wrongName}
+	for i := range cases {
+		err := s.FenceAndUnlock(t.Context(), cases[i], sv, current, fence, stateWriteEntry(unit))
+		if !errors.Is(err, workspace.ErrUploadDenied) {
+			t.Fatalf("mismatched release = %v, want upload denied", err)
+		}
+	}
+
+	if after := publicationAuditCount(t, s, fence.Namespace); after != before {
+		t.Fatalf("audit count changed from %d to %d on refusal", before, after)
+	}
+
+	w, err := s.GetWorkspaceByID(t.Context(), released.ID)
+	if err != nil || w.Lock.ID != sv.LockID || w.Revision != released.Revision-1 {
+		t.Fatalf("lock or revision changed on refusal, error = %v", err)
+	}
+}
+
+func publicationAuditCount(t *testing.T, s *sqlite.Store, ns namespace.Name) int {
+	t.Helper()
+
+	list, err := s.List(t.Context(), ns, audit.Page{Size: 0, Before: 0})
+	if err != nil || list.More {
+		t.Fatalf("read full audit list: more = %v, error = %v", list.More, err)
+	}
+
+	return len(list.Entries)
+}

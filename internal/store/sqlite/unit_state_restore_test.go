@@ -31,7 +31,7 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	fence, unit := stateWriteUnit(t, s)
 	planned := plannedApplyJob(t, s, fence, unit, "")
 
-	unitStateTofuFinalize(t, s, fence, unit)
+	unitStateTofuRollback(t, s, fence, unit)
 	restoredVersion := unitStateTofuRelease(t, s, fence, unit)
 
 	ps, ok := any(s).(storetest.PortableRestoreStore)
@@ -57,6 +57,8 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	if err := ps.ApplyStaging(ctx); err != nil {
 		t.Fatalf("apply staged backup = %v", err)
 	}
+
+	s.AssertPublicationForTest(t, unit.UnitID(), restoredVersion, 2)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
