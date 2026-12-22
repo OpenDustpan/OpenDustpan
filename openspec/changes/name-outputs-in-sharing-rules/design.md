@@ -16,8 +16,9 @@
     grants again.
   - A workspace read cannot pin its state. When a new state came in during the load, the reader
     answers `outputshare.ErrStateMoved` (409 `unit.state-moved`) with no entry.
-  - The TFE-compatible routes keep the answer of main for a state that moved: a denial with
-    `CheckLatest`.
+  - The TFE-compatible routes keep the answer of main for a state that moved: 403. When the state
+    moved before the check, the job lacks `unit:read` on the other unit. When it moved later, the
+    checker denies with `CheckLatest`.
 - **`Find` returns each match.** One rule can share a part of what another rule shares. The
   union of all matches does not depend on the order of the IDs.
 
