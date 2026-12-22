@@ -304,7 +304,8 @@ func TestProxyRecordsBadLogs(t *testing.T) {
 
 		// A page that is full must not hide the fault of the next line.
 		status, got := readRecords(t, h, "?phase=plan&limit=1")
-		if status != tt.status || got.ErrorCode == errcode.JobNotFound || (tt.code != "" && got.ErrorCode != tt.code) || len(got.Records) != 0 {
+		if status != tt.status || got.ErrorCode == errcode.JobNotFound || len(got.Records) != 0 ||
+			(tt.code != "" && got.ErrorCode != tt.code) {
 			t.Errorf("%s = %d %+v, want %d %s and no record", name, status, got, tt.status, tt.code)
 		}
 	}

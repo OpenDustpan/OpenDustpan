@@ -46,7 +46,9 @@ var errRecordsGone = errors.New("the records of the phase are gone: their retent
 
 // errRecordsStopped reports a read that reached its time limit, or that the stop of the
 // server ended.
-var errRecordsStopped = errors.New("the server stopped the read of the records before the page was complete. Send the request again")
+var errRecordsStopped = errors.New(
+	"the server stopped the read of the records before the page was complete. Send the request again",
+)
 
 // errRecordsMissing reports a proxy log whose stored content is missing. It does not
 // wrap job.ErrNotFound: the job exists, so the answer must not say that it does not.
@@ -82,7 +84,8 @@ type proxyRecordResponse struct {
 	Allowed bool      `json:"allowed"`
 	Reason  string    `json:"reason"`
 	// End is endNotRecorded for an allowed request whose end the server does not
-	// have, and endNotRead for one whose end the read did not reach. Status and Bytes are then absent, because 0 would be a false value.
+	// have, and endNotRead for one whose end the read did not reach. Status and
+	// Bytes are then absent, because 0 would be a false value.
 	End    recordEnd `json:"end"`
 	Status *int      `json:"status,omitempty"`
 	Bytes  *int64    `json:"bytes,omitempty"`

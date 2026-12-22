@@ -65,8 +65,8 @@ The answer has one record for each request, in the order of the requests:
 - `end` is `not-recorded` for an allowed request whose end the server did not
   get. The request can still run, or the phase ended first. The record then has
   no `status` and no `bytes`.
-- `end` is `not-read` for an allowed request whose end is more than 50,000 lines
-  after the page. The server stops the search there. It can have the end.
+- `end` is `not-read` for an allowed request whose end is more than about 50,000
+  lines after the page. The server stops the search there. It can have the end.
 
 A record never holds a header, a body, a query value or a credential that the
 proxy added. It holds the whole path. If a path has a secret, for example the URL
@@ -90,7 +90,8 @@ have already. To get an end that came later, read the page of the request again.
 
 Each read starts at the first record of the phase, so a later page of a long log
 takes more time. A read that takes more than 10 minutes gets 503 with the code
-`job.records-read-stopped`.
+`job.records-read-stopped`. The records far into a very long log can then be out
+of reach. The audit entry of the phase still has the counts.
 
 ## What the records do not have
 
