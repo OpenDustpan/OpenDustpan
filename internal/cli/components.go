@@ -18,7 +18,8 @@ const (
 // the api component reads it first: --soft-delete-retention sets the end of
 // the retention that the api component records and that the worker deletes
 // at, --audit-sink is listed by the api component and shipped to by the
-// worker, and --blob-cache-bytes wraps the blob store that the worker reads.
+// worker, --blob-cache-bytes wraps the blob store that the worker reads, and
+// --git-host-allowed-ranges applies to the fetch of the code of a job.
 // TestComponentOnlyMatchesReaders in cmd/opendustpan checks each entry
 // against the code that reads the setting.
 //
@@ -39,7 +40,6 @@ var componentOnly = map[string]string{
 	"public-url":                      ComponentAPI,
 	"issuer-base-url":                 ComponentAPI,
 	"ip-allowlists":                   ComponentAPI,
-	"git-host-allowed-ranges":         ComponentAPI,
 	"oidc-issuer":                     ComponentAPI,
 	"oidc-provider":                   ComponentAPI,
 	"oidc-display-name":               ComponentAPI,

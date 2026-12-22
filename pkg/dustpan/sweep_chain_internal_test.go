@@ -28,6 +28,7 @@ func sweepChainServer(
 	return &Server{
 		notifyDispatcher:     nil,
 		profilePurger:        noProfilePurger(),
+		sourceFetches:        nil,
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,
@@ -38,6 +39,7 @@ func sweepChainServer(
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", named: false, registered: nil},
 		ready:                nil,
+		polls:                nil,
 		drainPeriod:          0,
 		tempAdmins:           nil,
 		manualLocks:          nil,

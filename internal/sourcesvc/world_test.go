@@ -50,6 +50,7 @@ type world struct {
 	answer func(size int64, sum string) (int64, string)
 	// refused has the operations whose key was outside the scope.
 	refused       []string
+	getterErr     error
 	expectRefusal bool
 }
 
@@ -71,12 +72,16 @@ func newWorld(t *testing.T) *world {
 
 	w := &world{
 		ns: namespace.Namespace{
-			ID: namespace.NewID(), CreatedAt: time.Now(), Name: acme, PrimaryInstallation: "one", FailoverVersion: 3,
-			Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+			ID:                  namespace.NewID(),
+			CreatedAt:           time.Unix(1, 0),
+			Name:                acme,
+			PrimaryInstallation: "one",
+			FailoverVersion:     3,
+			Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 		},
 		store: st.SourceSnapshots(), files: nil, secrets: nil,
 		snapshot: none, calls: 0, get: send(pack), limit: 1,
-		timeout: 0, key: "", answer: nil, refused: nil, expectRefusal: false,
+		timeout: 0, key: "", answer: nil, refused: nil, getterErr: nil, expectRefusal: false,
 	}
 
 	if err = st.CreateNamespace(t.Context(), w.ns); err != nil {
@@ -216,12 +221,12 @@ func (w *world) runWith(ctx context.Context, t *testing.T, input []byte, failure
 
 	f, err := sourcesvc.NewFetch(sourcesvc.Config{
 		Store: w.store, Namespaces: w, Blobs: w.blobs(t),
-		Getter: func(in source.FetchInput) sourcesvc.Getter {
+		Getter: func(_ context.Context, in source.FetchInput) (sourcesvc.Getter, error) {
 			if in.Job != jobID {
 				t.Errorf("the fetch is for the job %q, want %q", in.Job, jobID)
 			}
 
-			return w
+			return w, w.getterErr
 		},
 		Logger: slog.New(slog.DiscardHandler), Timeout: w.timeout,
 	})

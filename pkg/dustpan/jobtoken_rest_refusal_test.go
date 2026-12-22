@@ -61,19 +61,23 @@ func (t handlerTransport) Do(ctx context.Context, req *session.Request) (*sessio
 // jobTokenServer is a server that issues job tokens, with its store and the
 // client of the runner protocol.
 type jobTokenServer struct {
-	h      http.Handler
+	h http.Handler
+	// srv is the server of h. It runs no worker before a call of Run.
+	srv    *dustpan.Server
 	st     *sqlite.Store
 	client *session.Client
 }
 
 // newJobTokenServer returns a server over a SQLite store that serves the
-// runner protocol with a job claimer and issues job tokens.
-func newJobTokenServer(t *testing.T) *jobTokenServer {
+// runner protocol with a job claimer and issues job tokens. extra adds options.
+func newJobTokenServer(
+	t *testing.T, extra ...func(st *sqlite.Store) dustpan.Option,
+) *jobTokenServer {
 	t.Helper()
 
 	var st *sqlite.Store
 
-	h := runnerServer(t, issuerServerURL+"/",
+	srv, err := dustpan.NewServer(runnerOptions(t, issuerServerURL+"/", append([]func(st *sqlite.Store) dustpan.Option{
 		func(s *sqlite.Store) dustpan.Option {
 			st = s
 
@@ -86,13 +90,18 @@ func newJobTokenServer(t *testing.T) *jobTokenServer {
 				return job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)
 			})
 		},
-	)
+	}, extra...)...)...)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	h := startedHandler(t, srv)
 
 	client := &session.Client{
 		Server: issuerServerURL, Transport: handlerTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil,
 	}
 
-	return &jobTokenServer{h: h, st: st, client: client}
+	return &jobTokenServer{h: h, srv: srv, st: st, client: client}
 }
 
 // do sends one request with the authorization header auth (empty sends none)

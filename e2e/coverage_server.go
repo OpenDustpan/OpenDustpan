@@ -46,6 +46,7 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 	tb.Helper()
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		AddressGate:        nil,
 		FirstAdministrator: coverageFirstAdministrator{},
 		ProxyRules:         coverageProxyRules(tb),
 		Agent:              nil,
