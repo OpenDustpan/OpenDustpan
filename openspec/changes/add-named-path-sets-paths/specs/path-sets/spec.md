@@ -32,13 +32,33 @@ When a replace or a delete of a stored path set carries no If-Match version, the
 - **WHEN** a save of a stored path set carries no If-Match version
 - **THEN** the save is refused with 428 and the stored set is unchanged
 
+### Requirement: Refuse a glob outside the grammar
+
+If a saved path set holds a glob that is not a clean relative path, that holds a hidden character or one of the characters `\ [ ] { } !`, or that holds `**` next to other characters in a segment, then the server SHALL refuse the save with 422 and the code `gate.invalid`, and SHALL name the position of the glob.
+
+#### Scenario: Parent segment
+- **WHEN** a save holds the glob ../secrets/**
+- **THEN** the save is refused with 422 that names globs[0] and nothing is stored
+
+### Requirement: Limit the size of a path set
+
+If the globs of a saved path set hold more than 8 KiB, then the server SHALL refuse the save with 422 and the code `gate.limit`.
+
+#### Scenario: Over the limit
+- **WHEN** a save holds globs of 8193 bytes
+- **THEN** the save is refused with 422 and nothing is stored
+
 ### Requirement: Require a fresh authentication
 
-If a write of a path set has no fresh authentication, then the server SHALL refuse the write with 403 and the code `mfa.fresh-step-required`.
+If the installation setting `freshAuthEnabled` is on and a write of a path set has no fresh authentication, then the server SHALL refuse the write with 403 and the code `mfa.fresh-step-required`.
 
 #### Scenario: Access token
-- **WHEN** a namespace administrator saves a path set with an access token
+- **WHEN** `freshAuthEnabled` is on and a namespace administrator saves a path set with an access token
 - **THEN** the save is refused with 403 and nothing is stored
+
+#### Scenario: The setting is off
+- **WHEN** `freshAuthEnabled` is off and a namespace administrator saves a path set with an access token
+- **THEN** the server saves the path set and writes one audit entry
 
 ### Requirement: Deny without a grant
 

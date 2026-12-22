@@ -109,9 +109,13 @@ func TestPathSetValidation(t *testing.T) {
 		want error
 		text string
 	}{
-		"no glob":              {pathSet(acme, id), gate.ErrInvalid, "1 to 64"},
-		"65 globs":             {pathSet(acme, id, numberedGlobs(65, 4)...), gate.ErrInvalid, "holds 65"},
-		"one byte over":        {pathSet(acme, id, append(numberedGlobs(63, 128), strings.Repeat("b", 129))...), gate.ErrLimit, "8193"},
+		"no glob":  {pathSet(acme, id), gate.ErrInvalid, "1 to 64"},
+		"65 globs": {pathSet(acme, id, numberedGlobs(65, 4)...), gate.ErrInvalid, "holds 65"},
+		"one byte over": {
+			pathSet(acme, id, append(numberedGlobs(63, 128), strings.Repeat("b", 129))...),
+			gate.ErrLimit,
+			"8193",
+		},
 		"empty ID":             {pathSet(acme, "", "a"), gate.ErrInvalid, ""},
 		"upper-case ID":        {pathSet(acme, "Network", "a"), gate.ErrInvalid, ""},
 		"ID with a slash":      {pathSet(acme, "a/b", "a"), gate.ErrInvalid, ""},
@@ -196,7 +200,7 @@ func TestPathSetServiceRefusesBeforeTheStore(t *testing.T) {
 	}
 
 	if len(st.writes) != 0 {
-		t.Errorf("the refused delete reached the store")
+		t.Error("the refused delete reached the store")
 	}
 }
 
@@ -247,33 +251,90 @@ func TestPathSetServiceEntries(t *testing.T) {
 			"installation/path-sets/network", audit.ServerScope, "",
 		},
 	} {
-		svc, st := newPathSetService(t)
-
-		got, err := svc.PutPathSet(t.Context(), pathSet(tt.scope, "network", "a/**"), 2, "new module", callerEntry())
-		if err != nil || got.Version != 3 {
-			t.Fatalf("PutPathSet() = %+v, %v; want version 3", got, err)
-		}
-
-		ref := gate.ObjectRef{Scope: tt.scope, ID: "network", Version: 3}
-		if err = svc.DeletePathSet(t.Context(), ref, "module gone", callerEntry()); err != nil {
-			t.Fatalf("DeletePathSet() = %v", err)
-		}
-
-		if len(st.writes) != 2 {
-			t.Fatalf("the store got %d writes, want 2", len(st.writes))
-		}
+		st := putAndDeletePathSet(t, tt.scope)
 
 		for i, want := range []struct{ action, reason string }{{tt.set, "new module"}, {tt.remove, "module gone"}} {
-			w := &st.writes[i]
-			if w.entry.Action != want.action || w.entry.Object != tt.object || w.entry.Namespace != tt.wantNamespace ||
-				w.fence.Namespace != tt.wantFenced {
-				t.Errorf("write %d: action %q, object %q, namespace %q, fence %+v; want %q, %q, %q",
-					i, w.entry.Action, w.entry.Object, w.entry.Namespace, w.fence, want.action, tt.object, tt.wantNamespace)
+			e := &st.writes[i].entry
+			checkPathSetEntry(t, e, want.action, want.reason)
+
+			if e.Object != tt.object || e.Namespace != tt.wantNamespace {
+				t.Errorf(
+					"write %d: object %q, namespace %q; want %q, %q",
+					i,
+					e.Object,
+					e.Namespace,
+					tt.object,
+					tt.wantNamespace,
+				)
 			}
 
-			if !strings.Contains(fmt.Sprintf("%+v", w.entry.Changes), want.reason) {
-				t.Errorf("write %d: the changes %+v do not hold the reason %q", i, w.entry.Changes, want.reason)
+			if fence := st.writes[i].fence; fence.Namespace != tt.wantFenced {
+				t.Errorf("write %d: fence %+v, want the namespace %q", i, fence, tt.wantFenced)
 			}
 		}
+	}
+}
+
+// putAndDeletePathSet replaces and deletes the path set network of scope, each
+// with a reason, and returns the store that got the two writes.
+func putAndDeletePathSet(t *testing.T, scope gate.Scope) *pathSetStore {
+	t.Helper()
+
+	svc, st := newPathSetService(t)
+
+	got, err := svc.PutPathSet(t.Context(), pathSet(scope, "network", "a/**"), 2, "new module", callerEntry())
+	if err != nil || got.Version != 3 {
+		t.Fatalf("PutPathSet() = %+v, %v; want version 3", got, err)
+	}
+
+	ref := gate.ObjectRef{Scope: scope, ID: "network", Version: 3}
+	if err = svc.DeletePathSet(t.Context(), ref, "module gone", callerEntry()); err != nil {
+		t.Fatalf("DeletePathSet() = %v", err)
+	}
+
+	if len(st.writes) != 2 {
+		t.Fatalf("the store got %d writes, want 2", len(st.writes))
+	}
+
+	return st
+}
+
+// checkPathSetEntry checks the entry e of a write of a path set.
+func checkPathSetEntry(t *testing.T, e *audit.Entry, action, reason string) {
+	t.Helper()
+
+	if e.Action != action {
+		t.Errorf("the entry has the action %q, want %q", e.Action, action)
+	}
+
+	if !strings.Contains(fmt.Sprintf("%+v", e.Changes), reason) {
+		t.Errorf("the changes %+v of %s do not hold the reason %q", e.Changes, action, reason)
+	}
+}
+
+// TestPathSetServiceRefusesTheScopeFirst proves that a write at a scope that
+// holds no path set names the scope, before any other fault of the path set.
+func TestPathSetServiceRefusesTheScopeFirst(t *testing.T) {
+	t.Parallel()
+
+	svc, st := newPathSetService(t)
+
+	_, err := svc.PutPathSet(t.Context(), pathSet(gate.Scope{}, "network"), 0, "", callerEntry())
+	if !errors.Is(err, gate.ErrInvalid) || !strings.Contains(err.Error(), "scope") {
+		t.Errorf("PutPathSet() at the empty scope = %v, want an error that names the scope", err)
+	}
+
+	if len(st.writes) != 0 {
+		t.Error("the refused write reached the store")
+	}
+}
+
+// TestPathSetErrorIsShort proves that a refusal quotes a part of a long glob.
+func TestPathSetErrorIsShort(t *testing.T) {
+	t.Parallel()
+
+	err := pathSet(gate.NamespaceScope("acme"), "x", strings.Repeat("\x01", 8000)).Validate()
+	if !errors.Is(err, gate.ErrInvalid) || len(err.Error()) > 2048 {
+		t.Errorf("Validate() = %.300v, want ErrInvalid in at most 2048 bytes", err)
 	}
 }

@@ -14,7 +14,8 @@ import (
 // policy passes without it. A name that this expression misses, for example one
 // with an escape, is not in the schema, so the engine refuses the policy.
 var pathSetRead = regexp.MustCompile(
-	`\b(?:touches|only)(?:"\s*\])?\s*(?:\[\s*"([a-z0-9][a-z0-9-]{0,62})"\s*\]|\.\s*([a-z][a-z0-9]{0,62})\b)`)
+	`\b(?:touches|only)(?:"\s*\])?\s*(?:\[\s*"([a-z0-9][a-z0-9-]{0,62})"\s*\]|\.\s*([a-z][a-z0-9]{0,62})\b)`,
+)
 
 // checkGateReads checks the policy p of a gate against the fact schema version,
 // and returns the IDs of the path sets that p reads, in order. The store refuses
@@ -38,14 +39,16 @@ func (s *ConfigService) checkGateReads(ctx context.Context, version SchemaVersio
 	for i, id := range named {
 		others := slices.Delete(slices.Clone(named), i, i+1)
 
-		var refused *CheckError
+		err := s.checkPolicy(ctx, Schema{Version: version, PathSets: others}, p)
+		if err == nil {
+			continue
+		}
 
-		switch err := s.checkPolicy(ctx, Schema{Version: version, PathSets: others}, p); {
-		case errors.As(err, &refused):
-			reads = append(reads, id)
-		case err != nil:
+		if _, refused := errors.AsType[*CheckError](err); !refused {
 			return nil, err
 		}
+
+		reads = append(reads, id)
 	}
 
 	return reads, nil

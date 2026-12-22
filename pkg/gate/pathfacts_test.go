@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/gate"
 )
@@ -18,7 +19,7 @@ import (
 func pathFactsOf(t *testing.T, paths []string, sets ...gate.PathSet) gate.PathFacts {
 	t.Helper()
 
-	changed, err := gate.NewChangedPaths(paths, false)
+	changed, err := gate.NewChangedPaths(gate.PathList{Paths: paths, Truncated: false})
 	if err != nil {
 		t.Fatalf("NewChangedPaths(%q) = %v", paths, err)
 	}
@@ -82,7 +83,7 @@ func TestChangedPathsTruncation(t *testing.T) {
 		"too many paths":          {long, false, gate.ErrLimit},
 		"too many bytes":          {large, false, gate.ErrLimit},
 	} {
-		changed, err := gate.NewChangedPaths(tt.paths, tt.truncated)
+		changed, err := gate.NewChangedPaths(gate.PathList{Paths: tt.paths, Truncated: tt.truncated})
 		if !errors.Is(err, tt.want) {
 			t.Errorf("%s: NewChangedPaths() = %v, want %v", name, err, tt.want)
 		}
@@ -92,7 +93,7 @@ func TestChangedPathsTruncation(t *testing.T) {
 
 	checkNoPathFacts(t, "no list", gate.ChangedPaths{})
 
-	if _, err := gate.NewChangedPaths(long[1:], false); err != nil {
+	if _, err := gate.NewChangedPaths(gate.PathList{Paths: long[1:], Truncated: false}); err != nil {
 		t.Errorf("NewChangedPaths of %d paths = %v, want nil", len(long)-1, err)
 	}
 }
@@ -105,7 +106,7 @@ func TestPathSetFactsEndWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	changed, err := gate.NewChangedPaths([]string{"docs/a.md"}, false)
+	changed, err := gate.NewChangedPaths(gate.PathList{Paths: []string{"docs/a.md"}, Truncated: false})
 	if err != nil {
 		t.Fatalf("NewChangedPaths() = %v", err)
 	}
@@ -134,16 +135,16 @@ func TestPathSetHostileInput(t *testing.T) {
 
 	for _, p := range []string{
 		"", "/etc/passwd", "../secrets", "docs/../secrets/key", "docs/..", "./docs/a.md", "docs//a.md", "docs/",
-		`docs\a.md`, `..\secrets`, "docs/a\nb", "docs/a\x00", "docs/a\xff",
+		`docs\a.md`, `..\secrets`, "docs/a\nb", "docs/a\x00", "docs/a\xff", "docs/a\uFFFD", "docs/a\u0085", "docs/a\u202Eb",
 	} {
-		changed, err := gate.NewChangedPaths([]string{"docs/a.md", p}, false)
+		changed, err := gate.NewChangedPaths(gate.PathList{Paths: []string{"docs/a.md", p}, Truncated: false})
 		if !errors.Is(err, gate.ErrInvalid) {
 			t.Errorf("NewChangedPaths(%q) = %v, want ErrInvalid", p, err)
 
 			continue
 		}
 
-		if strings.ContainsAny(err.Error(), "\n\x00\xff") {
+		if strings.ContainsAny(err.Error(), "\n\x00\u0085") || !utf8.ValidString(err.Error()) {
 			t.Errorf("the error for %q holds the raw character", p)
 		}
 

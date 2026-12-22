@@ -59,11 +59,11 @@ func (p PathSet) Validate() error {
 
 	for i, g := range p.Globs {
 		if reason := globProblem(g); reason != "" {
-			return fmt.Errorf("%w: globs[%d] %q %s", ErrInvalid, i, g, reason)
+			return fmt.Errorf("%w: globs[%d] %.200q %s", ErrInvalid, i, g, reason)
 		}
 
 		if _, ok := seen[g]; ok {
-			return fmt.Errorf("%w: globs[%d] %q is in the path set two times", ErrInvalid, i, g)
+			return fmt.Errorf("%w: globs[%d] %.200q is in the path set two times", ErrInvalid, i, g)
 		}
 
 		seen[g] = struct{}{}
@@ -81,9 +81,9 @@ func globProblem(g string) string {
 	case !utf8.ValidString(g):
 		return "is not valid UTF-8"
 	case hasControl(g):
-		return "holds a control character"
+		return "holds a hidden character, for example a control character"
 	case strings.ContainsAny(g, globRefused):
-		return `holds one of the characters \ [ ] { } !. Use ? to match one of them`
+		return `holds one of the characters \ [ ] { } !. Use ? to match one of [ ] { } !`
 	}
 
 	for segment := range strings.SplitSeq(g, "/") {
@@ -151,6 +151,8 @@ func (s *ConfigService) requireRead(ctx context.Context, scope Scope) error {
 func (s *ConfigService) PutPathSet(
 	ctx context.Context, p PathSet, prev int64, reason string, e audit.Entry,
 ) (PathSet, error) {
+	// Defense in depth: prepare refuses the scope too, and the store has no row
+	// for it. This check stays, so that a refused scope is the first answer.
 	if err := requireScope(p.Scope, useWrite); err != nil {
 		return PathSet{}, err
 	}

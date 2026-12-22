@@ -38,14 +38,6 @@ var errPathSetVersionRequired = &codedError{
 	message: `the path set exists: send If-Match with the ETag of the last read, for example "1"`,
 }
 
-// The bodies of the path set operations.
-//
-//nolint:gochecknoglobals // Fixed values; Go has no constant structs.
-var (
-	pathSetSchema     = apidesc.Typed[pathSetBody]("PathSet")
-	pathSetListSchema = apidesc.Typed[pathSetListBody]("ListPathSetsResponse", apidesc.Named[pathSetBody]("PathSet"))
-)
-
 // pathSetBody is a path set on the wire. ID and Version are set on an answer:
 // the path names the ID, and the If-Match header carries the expected version.
 // Reason is read on a request only: the reason of a change of a path set that a
@@ -146,7 +138,14 @@ func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identit
 
 	stored, err := h.gates.PutPathSet(ctx, set, prev, in.Reason, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, pathSetConflict(err, sent))
+		// A write that sent another version answers as a gate does. The store
+		// compares the version in the transaction of the write, so a race gets
+		// the same answers.
+		if !sent && errors.Is(err, gate.ErrConflict) {
+			err = errPathSetVersionRequired
+		}
+
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -204,16 +203,4 @@ func pathSetVersion(r *http.Request) (int64, bool, error) {
 	}
 
 	return ifMatch(r)
-}
-
-// pathSetConflict returns the answer of a version conflict of a write that sent
-// no version: 428. Any other error passes through, so a write that sent another
-// version answers as a gate does. The store compares the version in the
-// transaction of the write, so a race gets the same answers.
-func pathSetConflict(err error, sent bool) error {
-	if !sent && errors.Is(err, gate.ErrConflict) {
-		return errPathSetVersionRequired
-	}
-
-	return err
 }

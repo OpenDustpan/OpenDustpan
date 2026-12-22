@@ -141,7 +141,7 @@ func TestPathFactsReachTheGate(t *testing.T) {
 		"docs and network": {[]string{"docs/a.md", "modules/net/main.tf"}, false, []string{"network-review", "not-docs"}},
 		"truncated list":   {[]string{"docs/a.md"}, true, []string{"network-review", "not-docs"}},
 	} {
-		changed, err := gate.NewChangedPaths(tt.paths, tt.truncated)
+		changed, err := gate.NewChangedPaths(gate.PathList{Paths: tt.paths, Truncated: tt.truncated})
 		if err != nil {
 			t.Fatalf("%s: NewChangedPaths() = %v", name, err)
 		}
@@ -159,7 +159,7 @@ func TestPathFactsReachTheGate(t *testing.T) {
 			t.Fatalf("%s: Evaluate() = %+v, %v", name, answers, err)
 		}
 
-		var got []string
+		got := make([]string, 0, len(answers[0].Matched))
 		for _, id := range answers[0].Matched {
 			got = append(got, string(id.ID))
 		}

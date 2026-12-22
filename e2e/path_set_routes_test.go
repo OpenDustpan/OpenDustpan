@@ -119,9 +119,7 @@ func pathSetCall(ctx context.Context, t *testing.T, env *e2e.Env, s pathSetStep)
 	t.Helper()
 
 	status, body := env.FreshAdminHeaderedStatus(ctx, t, e2e.HeaderedSessionRequest{
-		SessionRequest: e2e.SessionRequest{Method: s.method, Path: s.path, Body: s.body},
-		IfMatch:        s.ifMatch,
-		UserAgent:      "",
+		Method: s.method, Path: s.path, Body: s.body, IfMatch: s.ifMatch, UserAgent: "",
 	})
 	if status != s.want || !strings.Contains(body, s.text) {
 		t.Fatalf("%s %s with If-Match %s answers %d (%s), want %d with %s",
@@ -149,7 +147,8 @@ func pathSetLifecycle(ctx context.Context, t *testing.T, env *e2e.Env, level, li
 		pathSetCall(ctx, t, env, s)
 	}
 
-	// An access token reads a path set and never writes one.
+	// An access token reads a path set. With the setting freshAuthEnabled on, it
+	// does not write one.
 	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, item, "")
 	if err != nil || status != http.StatusOK || !strings.Contains(body, `"docs/**"`) {
 		t.Fatalf("%s read with a token = %d, %v (%s), want 200 with the new glob", level, status, err, body)

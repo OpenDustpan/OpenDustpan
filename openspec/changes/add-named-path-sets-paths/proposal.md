@@ -34,7 +34,8 @@ Evidence for the claims above:
 
 - New routes, added by this change: list, get-one, PUT with If-Match and DELETE for path sets, at /api/dustpan/v1/namespaces/{namespace}/path-sets and /api/dustpan/v1/namespaces/{namespace}/path-sets/{id}, with matching routes at installation, collection and unit scope. Each route declares its authorization action and writes audit entries.
 - First PUT carries no If-Match and assigns version 1; an update with no If-Match gives 428; a stale version gives 409 `gate.version-conflict` (ADR 355 decision 2).
-- A write needs a fresh authentication (ADR 230 decision 2), so an access token cannot write a path set.
+- When the installation setting `freshAuthEnabled` is on, a write needs a fresh authentication (ADR 230 decision 2, ADR 385 decisions 2 and 3), so an access token cannot write a path set. The setting is off by default, and an access token with the grant can then write one.
+- The glob grammar has `*`, `?` and `**` as a whole segment. The server refuses the characters `\ [ ] { } !`, because they have different meanings in the glob dialects. A `?` matches such a character in a path.
 - Server computation of paths.touches and paths.only from the changed paths of a change order.
 - Typed missing path facts with available false and fail-closed built-in templates.
 - Add the path sets to `docs/reference/gate-config-api.md`.
@@ -85,6 +86,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "A missing fact is a typed value (owner)."
 - Quote: "A fact document holds at most 256 KiB."
 - Effect: The change stores path sets and computes touches and only facts, returns typed missing values with fail-closed templates, and treats truncated paths as missing.
+- Conflict: none.
+
+**ADR 385: A fresh step is opt-in** (owner-tagged: decisions 1, 2, 3).
+
+- Decisions that apply: 1, 2, 3.
+- Changed by: ADR 431 changes decision 2 for the approval of a `destroy` only.
+- Quote: "When the setting is off, the server asks a person for no fresh authentication."
+- Effect: a write of a path set needs a fresh authentication only when `freshAuthEnabled` is on.
 - Conflict: none.
 
 **ADR 230 and ADR 355: Gate configuration routes, errors and audit entries** (ADR 355 accepted by the owner).

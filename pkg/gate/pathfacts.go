@@ -25,18 +25,27 @@ type ChangedPaths struct {
 	known bool
 }
 
-// NewChangedPaths returns the list of paths. A path is relative to the root of
-// the repository, with "/" between its segments. truncated is true when the
-// source left out a path: the result is then the zero value, because a set of a
-// part of the paths says nothing about the rest. It returns the zero value and
+// PathList is the list of changed paths that a source gives.
+type PathList struct {
+	// Paths are relative to the root of the repository, with "/" between their
+	// segments.
+	Paths []string
+	// Truncated is true when the source left out a path.
+	Truncated bool
+}
+
+// NewChangedPaths returns the changed paths of list. For a truncated list, the
+// result is the zero value, because a part of the paths says nothing about the
+// rest. It returns the zero value and
 // an error that wraps ErrLimit above MaxChangedPaths or MaxChangedPathsBytes,
 // and one that wraps ErrInvalid for a path that is not clean. It never repairs a
 // path: a repaired path could match another set than the file does.
-func NewChangedPaths(paths []string, truncated bool) (ChangedPaths, error) {
-	if truncated {
+func NewChangedPaths(list PathList) (ChangedPaths, error) {
+	if list.Truncated {
 		return ChangedPaths{paths: nil, known: false}, nil
 	}
 
+	paths := list.Paths
 	if len(paths) > MaxChangedPaths {
 		return ChangedPaths{paths: nil, known: false},
 			fmt.Errorf("%w: the change has %d paths, above %d", ErrLimit, len(paths), MaxChangedPaths)
@@ -63,7 +72,9 @@ func NewChangedPaths(paths []string, truncated bool) (ChangedPaths, error) {
 	return ChangedPaths{paths: split, known: true}, nil
 }
 
-// cleanPath reports whether p, with its segments, is a clean relative path.
+// cleanPath reports whether p, with its segments, is a clean relative path. It
+// refuses a hidden character, and the replacement character, which comes from a
+// lossy decode: the text may then not be the path of the file.
 func cleanPath(p string, segments []string) bool {
 	if !utf8.ValidString(p) || hasControl(p) || strings.Contains(p, `\`) {
 		return false

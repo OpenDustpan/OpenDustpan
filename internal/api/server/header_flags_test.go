@@ -279,6 +279,10 @@ func gateObjectScenarios() map[string]headertest.Scenario {
 			out["get"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodGet, item, "")
 			out["set"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodPut, item, res.doc)
 			out["delete"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodDelete, item, "")
+
+			if res.segment == "path-sets" {
+				out["set"+sc.infix+res.singular] = createOrReplaceScenario(item, list+"/new", res.doc)
+			}
 		}
 	}
 
@@ -305,6 +309,31 @@ func gateObjectScenario(seed, doc, method, target, body string) headertest.Scena
 			},
 			Replayed: nil,
 		}
+	}
+}
+
+// createOrReplaceScenario returns the scenario of a PUT that makes an object
+// without If-Match and replaces one with it: a request without the header goes
+// to created, which does not exist, and any other request goes to seed.
+func createOrReplaceScenario(seed, created, doc string) headertest.Scenario {
+	replace := gateObjectScenario(seed, doc, http.MethodPut, seed, doc)
+	create := gateObjectScenario(seed, doc, http.MethodPut, created, doc)
+
+	return func(t *testing.T) headertest.Probe {
+		t.Helper()
+
+		probe, fresh := replace(t), create(t)
+		sendReplace := probe.Send
+
+		probe.Send = func(headers map[string]string) headertest.Answer {
+			if headers["If-Match"] == "" {
+				return fresh.Send(headers)
+			}
+
+			return sendReplace(headers)
+		}
+
+		return probe
 	}
 }
 
