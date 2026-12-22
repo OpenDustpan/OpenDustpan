@@ -655,6 +655,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  integer NOT NULL DEFAULT 0
 );
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BYTEA NOT NULL CHECK (length(ciphertext) > 0)
+);
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,

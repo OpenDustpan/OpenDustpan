@@ -34,7 +34,7 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 	acme := createChainNamespace(t, st)
 
 	// A new store holds the install entries in the server scope. The start
-	// writes one besides them: the entry of the first session key.
+	// also records the first session key and the agent HMAC key.
 	serverBefore := len(listServer(t, st)) + firstStartEntries
 
 	srv := runChainServer(t, st, audit.ChainOn)

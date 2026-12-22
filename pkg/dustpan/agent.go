@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -9,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -84,4 +86,43 @@ func buildAgentService(
 	}
 
 	return svc, nil
+}
+
+type agentKeyStore interface {
+	agent.HMACKeyStore
+	secret.InstallationKeyStore
+}
+
+func (s *Server) ensureAgentKey(ctx context.Context) error {
+	if s.agentKeys == nil {
+		return nil
+	}
+	secrets, err := secret.NewInstallationSecrets(
+		secret.InstallationConfig{Keys: s.agentKeys, Wrapper: s.secretWrapper, Now: s.now},
+	)
+	if err != nil {
+		return agent.ErrHMACKey
+	}
+	// A dev wrapper would prevent production from opening a fresh dev backup.
+	if s.kind.kind != installation.KindProduction {
+		err = agentsvc.CheckHMACKey(ctx, s.agentKeys, secrets)
+		if errors.Is(err, agent.ErrHMACKeyMissing) {
+			return nil
+		}
+		return err
+	}
+	err = agentsvc.EnsureHMACKey(ctx, s.agentKeys, secrets, s.now())
+	// Keep recovery endpoints available. Only startup can accept deferral.
+	if errors.Is(err, agent.ErrHMACKeyDeferred) {
+		s.logger.WarnContext(ctx, "agent HMAC key creation waits for a restart after maintenance mode ends")
+		return nil
+	}
+	return err
+}
+
+// Custom stores may omit the agent ports.
+func (s *Server) bindAgentKeys(cfg *settings) {
+	if keys, ok := cfg.namespaceStore.(agentKeyStore); ok {
+		s.agentKeys = keys
+	}
 }

@@ -676,6 +676,7 @@ type Server struct {
 	secrets       *secret.Service
 	secretKeys    secret.KeyStore
 	secretWrapper secret.Wrapper
+	agentKeys     agentKeyStore
 	workspaces    *workspace.Service
 	manualLocks   *manuallock.Service // Only the tests read it.
 	backups       *backup.Service
@@ -1304,11 +1305,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	reconciler := workers.reconciler
-	artifactSweeper := workers.sweeper
-
 	started := newStartState()
-
 	srv := &Server{
 		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
@@ -1320,6 +1317,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		secrets:       svc.secrets,
 		secretKeys:    cfg.secretKeys,
 		secretWrapper: cfg.secretWrapper,
+		agentKeys:     nil,
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
@@ -1341,7 +1339,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
-		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		reconciler: workers.reconciler, artifactSweeper: workers.sweeper,
+		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1351,6 +1350,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
 
+	srv.bindAgentKeys(cfg)
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil

@@ -68,6 +68,11 @@ type AgentEgressAllowlistRule struct {
 	Http int64
 }
 
+type AgentHmacKey struct {
+	Ref        string
+	Ciphertext []byte
+}
+
 type AgentProbe struct {
 	ProbeID      string
 	StartedAtMs  int64
