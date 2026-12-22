@@ -70,7 +70,7 @@ func NewOutputReadCheck(store Store, resolver SaverResolver, authorizer identity
 func (c *OutputReadCheck) CheckFollowsGrants(
 	ctx context.Context, in OutputRead, records runAsRecords, starterID, subject string,
 ) error {
-	if !in.validFollowsRead() || !validStarter(starterID, subject) {
+	if !in.validFollowsRead() || !validStarter(records, starterID, subject) {
 		return denyRead(in, ErrRunAs)
 	}
 	t, err := c.store.Get(ctx, in.Namespace, in.Trigger)
@@ -86,10 +86,11 @@ func (c *OutputReadCheck) CheckFollowsGrants(
 }
 
 // Defense in depth: serviceActor and the comparison of the subject refuse the
-// same values later. This check stays so that a job with a damaged starter
-// reads no trigger row.
-func validStarter(id, subject string) bool {
-	return id != "" && subject != "" && !identity.IsNamespaceServiceSubject(subject)
+// same inputs later. Reject an invalid starter ID or missing record store
+// before reading the trigger.
+func validStarter(records runAsRecords, id, subject string) bool {
+	_, err := identity.ParsePrincipalObject(id)
+	return err == nil && records != nil && subject != "" && !identity.IsNamespaceServiceSubject(subject)
 }
 
 // Defense in depth: validateTrigger compares the units with the trigger row

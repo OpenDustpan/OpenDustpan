@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
@@ -209,5 +210,71 @@ func (tc currentReadCase) checkAudit(t *testing.T, f *followsRead) {
 	if e.Action != string(identity.ActionUnitReadOutputs) || e.Object != f.request.Producer.Unit.String() ||
 		e.TokenID != f.request.Caller.TokenID || e.PrincipalKind != string(identity.KindService) || !e.At.Equal(f.clock.Now()) {
 		t.Fatal("wrong audit scope")
+	}
+}
+
+type starterLookups struct {
+	trigger.Store
+	principal.RecordStore
+
+	triggers int
+	services int
+}
+
+func (s *starterLookups) Get(ctx context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
+	s.triggers++
+	return s.Store.Get(ctx, ns, id)
+}
+
+func (s *starterLookups) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	s.services++
+	return s.RecordStore.GetPrincipal(ctx, id)
+}
+
+func TestFollowsStarterBeforeTrigger(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                              string
+		class                             string
+		triggers, services, grants, rules int
+	}{
+		{"current", classStart, 1, 2, 1, 1},
+		{"malformed ID", classRunAs, 0, 0, 0, 0},
+		{"no records", classRunAs, 0, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFollowsRead(t)
+			reads := new(starterLookups)
+			reads.Store, reads.RecordStore = f.binding, f
+			var records principal.RecordStore = reads
+			switch tc.name {
+			case "malformed ID":
+				f.jobs.current.StartedByID = "prn/canary"
+			case "no records":
+				records = nil
+			default:
+				// Keep the current starter and record store as a control.
+			}
+			check, err := trigger.NewOutputReadCheck(reads, f, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*f.reads = *f.reads.WithTriggers(check, records)
+			var refusal currentReadCase
+			refusal.class = tc.class
+			refusal.checkRefusal(t.Context(), t, f)
+			if reads.triggers != tc.triggers || reads.services != tc.services || len(f.actions) != tc.grants ||
+				f.rules.calls != tc.rules || f.states.calls != 0 {
+				t.Fatalf(
+					"triggers %d services %d grants %d rules %d states %d",
+					reads.triggers,
+					reads.services,
+					len(f.actions),
+					f.rules.calls,
+					f.states.calls,
+				)
+			}
+		})
 	}
 }
