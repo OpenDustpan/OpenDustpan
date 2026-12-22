@@ -1,5 +1,5 @@
 ---
-version: 18
+version: 19
 ---
 
 Issue: none. The PM directed this change; no issue exists.
@@ -51,16 +51,16 @@ Evidence for the claims above:
 Specified now (every part is decided; owner decisions are marked "(owner, 2026-11-20)"; a rule that the reviewer of this change prescribed is marked "(reviewer-prescribed)"):
 
 - NEW rotation record in SQL, one row for each rotation, with the states `started` and `finished`, in the baseline of each dialect. NEW table of the pending blob deletes of a rotation. NEW table of the wrapper IDs of each instance row.
-- NEW `secret.Rotating`: a `Wrapper` that wraps under one key by a rule of the stored rotation state and opens a record by its stored wrapper ID, and NEW function `secret.Holds(wrapper, id)`, used by the places that compare a stored wrapper ID with the ID of the wrapper (the data key open, the two start checks, the idempotency key open and the restore check).
+- NEW `keyrotation.Rotating` in `internal/keyrotation`: a `Wrapper` that wraps under one key by a rule of the stored rotation state and opens a record by its stored wrapper ID, and NEW function `secret.Holds(wrapper, id)`, used by the places that compare a stored wrapper ID with the ID of the wrapper (the data key open, the two start checks, the idempotency key open and the restore check).
 - NEW singleton row `key_rotation_state` (always present, with a generation) and NEW write fence: each write of a wrapped record reads that row in its own transaction (`FOR SHARE` on PostgreSQL, the write lock on SQLite) and fails when its generation is stale, or when its wrapper ID is not the new ID while a rotation is started; start and finish take the row `FOR UPDATE` (reviewer-prescribed; round 3).
 - NEW page cursors that carry the wrapper ID, so the list routes keep working while both keys are staged (round 3), behind the NEW narrow port `secret.CursorSealer` (seal and open only), so the list handlers never hold a `secret.Wrapper` (round 4).
 - NEW rewrap of the five families that the key-encryption key wraps directly: the data keys (`secret_keys`), the installation data keys (`installation_secret_keys`, which seal the sign-in secrets and the other values of `@server`), the item keys (`item_keys` and their blobs), the session key versions (`session_keys`, also the retired ones) and the idempotency server key. Run as a durable operation. The old item key blob is deleted from a stored list of pending deletes, so a crash leaves no blob behind (reviewer-prescribed).
-- NEW start-up check with a table of cases (design decision 10): both keys while a rotation is active, the new key alone after finish, a refusal when the old key is still staged after finish, and a count of the wrapper IDs of all five families. Main counts two of them.
+- NEW start-up check with a table of cases (design decision 10): both keys while a rotation is active, the new key alone after finish, a refusal when the old key is still staged after finish, and a count of the wrapper IDs of all five families. Main counts two of them. An item key under a key that the process does not hold does not refuse the start yet: the change `missing-key-encryption-keys` adds this (design decision 10).
 - NEW audit entries of kind `change` in the scope `@server` for start, resume, finish and for each record that the rewrap cannot open, with the actor and the wrapper IDs.
 - A backup is refused while a rotation is active, and a restore is refused while a rotation is active (reviewer-prescribed). A restore needs a key for every wrapper ID of the manifest. A rotation start is refused while a restore runs.
 - NEW installation action `installation:rotate-key-encryption-key` (constant `ActionInstallationRotateKeyEncryptionKey`), held by the site administrator only, and a fresh authentication step on start and finish (owner, 2026-11-20, question 1). The name follows `installation:store-check` and `installation:read-gates` at `pkg/identity/identity.go:271` and `pkg/identity/identity.go:275`. The service checks the action itself, with the principal and the authorizer (reviewer-prescribed). A row for it in the table of ADR 216 decision 3 is a task.
 - NEW source of the old key: `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` and `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`, with the rules of the current key. The two variables together are refused. Both are sensitive. The new key writes. The old key only reads (owner, 2026-11-20, question 2).
-- NEW durable check of every record before a start, and NEW exclusion of named records that the server proves unreadable (lead, 2026-12-21), with two and three routes of their own and the commands `check`, `exclusions`, `exclude` and `end-exclusion`.
+- NEW durable check of every record before a start, and NEW exclusion of named records that the server proves unreadable (lead, 2026-12-21), with two routes each and the commands `check`, `exclusions` and `exclude`.
 - NEW REST API under `/api/dustpan/v1/key-rotations` with five routes (start, list, show, resume, finish) and NEW CLI command group `opendustpan key-rotation` with `status`, `resume`, `start` and `finish` (owner, 2026-11-20, question 3 and round 2). Each route declares its action and its object.
 - NEW docs page `docs/guides/key-rotation.md` and an e2e step with the real binary and the real CLIs. The page also says that old wraps stay in the database history and in backups.
 - The rewrap deletes old item key blobs in the live store only. It never deletes them in a backup target (owner, 2026-11-20, question 4).
@@ -75,9 +75,11 @@ Out of scope:
 - An abort of a rotation (owner, 2026-11-20, round 2).
 - A KMS source for the old key. ADR 238 decision 1 says "or a KMS key-encryption key when that setting exists", and no such setting exists on main.
 
+- An item key under a key that nobody holds: the refusal at start, the setting that accepts it and the restore that accepts it. They are in the change `missing-key-encryption-keys`, which waits for the owner. This change is safe without it: the start of a rotation refuses such a record as a third ID.
+
 Depends on:
 
-- none
+- Pull request #5592, which checks the wrapper IDs of the staged records of a restore.
 
 ## Usability
 
@@ -136,6 +138,19 @@ internal/store/codec/idempotency.go:326:key, err := k.wrapper.Unwrap(ctx, row.Wr
 internal/store/codec/idempotency.go:360:wrapped, err := k.wrapper.Wrap(ctx, fresh, []byte(idempotencyKeyAAD))
 ```
 
+**Item keys exist on each live installation.** Version 18 said that no caller on main makes an item key. That was wrong. A search for a call `NewItemKey(` finds none, because the callers pass the method as a value:
+
+```text
+$ rg -n --sort path 'NewKey: .*\.NewItemKey' pkg internal --glob '*.go' --glob '!*_test.go'
+pkg/job/artifactstore.go:133:		NewKey: a.sealer.NewItemKey,
+pkg/job/planparts.go:144:		NewKey: r.sealer.NewItemKey,
+pkg/job/recorder.go:337:		NewKey: r.sealer.NewItemKey,
+pkg/job/recorder.go:834:		NewKey: r.sealer.NewItemKey,
+pkg/stack/updates.go:506:	key := UpdateKey{NewKey: s.sealer.NewItemKey}
+```
+
+So each Pulumi update, each stored plan and each job log has an item key, and an installation can hold many of them. An item key opens the events of the update, the plan or the log. No checkpoint and no OpenTofu state on main needs one: a data key seals the OpenTofu state. Each step of this change that touches item keys gives its cost (design decisions 2, 8 and 20).
+
 `wrapNewKey` and `unwrapKey` in `pkg/secret/envelope.go` serve the first three families. The two list handlers wrap a page cursor, which no table holds. So no sixth caller exists. The schema has more columns with sealed values (for example in `issuer_keys`, `notification_sink_secrets` and `mfa_totp_factors`). The search shows that no code gives them to the wrapper of the key-encryption key: a value there is sealed with a data key, or no code on main writes it. A new caller of `Wrap` for a stored value needs a new family.
 
 A purpose key (ADR 420) comes from a session key version in memory. A rewrap changes no key value, so each purpose key stays the same.
@@ -154,7 +169,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - The ring adds a version in the background: after the period, at the seal count and after a restore. So it is a write path of the fence. (`internal/sessionkeysvc/keyring.go` (method `addKey`))
 - The item key open compares the wrapper ID two times: in `unwrapKey`, and before it as a second layer. (`pkg/secret/itemsealer.go`, the comparison with `rec.WrapperID`)
 - A backup leaves out `session_keys`, `idempotency_server_key` and `idempotency_records`, and a restore leaves them empty. The server makes new keys after the swap. (`pkg/backup/coverage.go` (var `EmptiedTables`))
-- The manifest of a backup lists the wrapper IDs of the data keys, the installation data keys and the item keys on SQLite. On PostgreSQL it lists the first two only, so a restore of a PostgreSQL backup does not see an item key under another ID. (`internal/store/sqlite/backup.go`, the `wrapper_id` union; `internal/store/postgres/queries.sql`, the query `BackupWrapperIDs`)
+- The manifest of a backup lists the wrapper IDs of the data keys, the installation data keys and the item keys on SQLite. On PostgreSQL it lists the first two only, so a restore of a PostgreSQL backup does not see an item key under another ID. Pull request #5592 corrects this. (`internal/store/sqlite/backup.go`, the `wrapper_id` union; `internal/store/postgres/queries.sql`, the query `BackupWrapperIDs`)
 - Opening a data key refuses a stored wrapper ID that is not the `ID` of the wrapper before it calls the wrapper. (`pkg/secret/envelope.go:48 (func unwrapKey)`, the comparison at line 55)
 - A new data key is wrapped by the one wrapper of the service. (`pkg/secret/envelope.go:14 (func wrapNewKey)`)
 - The AAD of a wrapped key binds the scope, not the wrapper ID. The built-in wrapper seals with a random nonce and the AAD, and a wrong key fails with `ErrDecrypt`. (`pkg/secret/builtin.go:73 (method Wrap)`, `pkg/secret/builtin.go:85 (method Unwrap)`)
@@ -209,12 +224,22 @@ An Opus review (rev2) of version 8 found the gaps below. Each rule follows from 
 - **Lock wait, reader race, label, orphan blob.** The wait is 5 seconds, below the timeouts of both databases. A reader follows a rewrap. The ciphertext, the ID and the generation come from one call. An orphan item key blob does hold an old wrap (design decisions 3 and 5).
 - **Public SDK.** The parts of a rotation are internal packages (design decision 21).
 
+## What the second review changed (version 19)
+
+- **Item keys.** The false claim that no caller makes item keys is gone, and each step gives its cost.
+- **A smaller exclusion.** A mark on the record takes the place of a table with IDs, causes and an end route. One function gives the proof, and it needs a control blob. A storage error on a marked record fails the step (design decision 19).
+- **Progress.** A step visits each record once, so a bad record cannot hold it. More than 1,000 findings need more than one round and no longer block for ever (design decisions 2 and 20).
+- **Workers.** A worker without both keys gives the claim back (design decision 2).
+- **The missing key.** The refusal at start for item keys and each way to accept a missing key are in the change `missing-key-encryption-keys`.
+
 ## Decisions of the lead (2026-12-21)
 
-These two are decisions of the lead and not of the owner.
+These are decisions of the lead and not of the owner.
 
 - **The fresh step is always needed for start and finish.** The owner decision of 2026-11-20 is later than ADR 385 and names this case, and round 2 built the API path on it. Resume and show need the action only. The ADR of this change adds the case to the list in ADR 385 decision 5.
 - **The exclude action.** Accepted with these conditions: it tells an unreadable record from a storage error, which is retried and never excluded; it works before the start and during a rotation; it names exact record IDs, never "all"; it needs a reason, the same action and the fresh step, and writes one audit entry for each record; it deletes nothing; the answer and the docs name the old key that must stay while older backups exist; finish shows the count; there is still no abort.
+- **A restore with an excluded item key.** A restore may accept a missing blob of an item key that the manifest names one by one and whose record has the mark. This is for item keys only, never for a state, a checkpoint or another blob. The mark stays, and the answer and one audit entry name the item keys.
+- **The stricter restore check.** A restore needs the key of each record that is not marked, and the refusal names each missing wrapper ID.
 
 ## Facts of main that changed this version (version 17)
 
@@ -249,19 +274,22 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 **ADR 217: Customer-managed keys for each namespace: the key hierarchy and rotation (owner)** (all decisions owner-tagged).
 
-- Decisions that apply: 19, 21 (current). Decisions 1 and 18 describe a hierarchy that main does not have.
+- Decisions that apply: 19, 21 and 23 (current). Decisions 1 and 18 describe a hierarchy that main does not have.
 - Changed by: ADR 220 changes decision 18; ADR 420 changes decision 1. Current rule: this ADR, with ADR 220, 420.
 - Quote 19: "A rotation above them changes their wrap only."
 - Quote 21: "The rewrap command of ADR 23 decision 4 wraps each namespace key version and each sign-in secret again. It does not touch customer keys. A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - Effect: main has no namespace key version, so the rewrap acts on the records that the key-encryption key wraps directly today. When the namespace key lands, the rewrap changes to its records in that change. Decision 21 is the reason that the rewrap never deletes old item key blobs in a backup target (owner, 2026-11-20, question 4). The restore rule holds as written.
-- Conflict: none. The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR.
+- Quote 23: "**A restore of the installation** needs the key-encryption key. The check before apply (ADR 38 decision 3) opens each namespace key version."
+- Effect of 21 and 23: a restore keeps its need for the key of each record that a key can open. A backup from before the finish needs the old key, and design decision 10 gives the steps. A backup from after the finish needs the new key. It can hold marked records under the old ID, and the restore does not ask for the old key for these: the server proved, with the old key in its hand, that this key does not open them (design decision 19, rule 9). The lead must confirm this reading (section "Open questions").
+- Conflict: none for the rotation itself. A restore that goes on without a key that would open records is a conflict, and this change does not have it. The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR.
 
 **ADR 151: Redaction, and an item key for each history item** (not owner-tagged).
 
 - Decisions that apply: 2 (changed by ADR 217) and the consequence about rotation. The consequence is in the section "Consequences", not in a numbered decision; it extends decision 3 (extends ADR 23 decision 3).
 - Changed by: ADR 154, 210, 217, 220, 384, 420. Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420.
 - ADR 220 decision 7 also changes decision 2: the key blob is `namespaces/<namespace ID>/item-keys/<item key ID>/v<version>`, and ADR 281 adds the attempt part. The rewrap writes a new name of this form.
-- Decision 9 says that the wrapper IDs of the item key records count in the start-up check. Main does not count them. This change does.
+- Decision 9: "The wrapper IDs of the item key records count in the start-up check of ADR 23 decision 3, as the wrapper IDs of data keys do." Main does not follow it. This change counts an item key under a held ID and leaves the refusal for another ID to the change `missing-key-encryption-keys`, because the refusal could stop an installation that runs today. So this change does not meet decision 9 in full, and it makes the gap of main no larger.
+- Decision 22 says which blobs a restore may miss. The exclusion adds one more case (design decision 19, rule 9). The ADR of this change gets the item "Changes ADR 151 decision 22", and ADR 151 the reverse item.
 - Quote 1 (consequence): "A rotation of the key-encryption key (the rewrap command of ADR 23) must write a new key blob for each item key and delete the old one, in the live store and in each target. A target that holds a key wrapped by the old key-encryption key stays readable only with that key."
 - Quote 2 (ADR 217 decision 21, owner): "A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - How the change obeys both: the rewrap writes a new blob for each item key and deletes the old blob in the live store, as the consequence says. It does not delete the old blob in a target, because a target belongs to backups, and a restore of an older backup needs the old blob with the old key (decision 21, owner). The second sentence of the consequence ("stays readable only with that key") already describes this state. Retention removes the old backups and so the old blobs (owner, 2026-11-20, question 4).
@@ -330,7 +358,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 - Changed by: ADR 431 changes decision 2. Current rule: this ADR, with ADR 431.
 - Quote 1: "It covers only the normal dangerous actions that use 2FA step-up (owner, 2026-11-15)."
 - Effect: the owner decision on this change is of 2026-11-20 and gives the fresh step no condition. So start and finish use the guard that reads no setting, as the local-user reset does.
-- Decision 5 lists the steps that do not depend on the setting. The lead decided on 2026-12-21 that start and finish of a rotation join that list, and the two changes of an exclusion with them. The ADR of this change extends decision 5, with the reverse item in ADR 385.
+- Decision 5 lists the steps that do not depend on the setting. The lead decided on 2026-12-21 that start and finish of a rotation join that list, and an exclusion with them. The ADR of this change extends decision 5, with the reverse item in ADR 385.
 - Conflict: none. The later owner decision of 2026-11-20 names this case.
 
 **ADR 227: One fresh-authentication window** (decisions 2 and 3 are owner-tagged).
@@ -342,10 +370,11 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 **ADR 30: Backups and restore** (not owner-tagged; the owner allowed the recommendation of an agent to become the decision, and says that a new ADR can supersede it).
 
-- Decision that applies: 7. Changed by: ADR 41 changes decision 7 (sealed OpenTofu state); ADR 35, 38, 39, 42, 151, 210, 218, 248 and 281 change or extend other decisions. Current rule: this ADR, with ADR 35, 38, 39, 41, 42, 151, 210, 218, 248, 281.
+- Decisions that apply: 7 and 8. Changed by: ADR 41 changes decision 7 (sealed OpenTofu state); ADR 35, 38, 39, 42, 151, 210, 218, 248 and 281 change or extend other decisions. Current rule: this ADR, with ADR 35, 38, 39, 41, 42, 151, 210, 218, 248, 281.
 - Quote 7: "If the manifest lists wrapper IDs, restore stops before it writes anything, unless the key gives one of them and opens one data key."
 - Effect: this change needs the key of each ID of the manifest. With one key of two, the restore on main ends with records that no key of the server opens. The new rule is stricter: it refuses a restore that main allows, and it allows none that main refuses.
-- Conflict: yes, with a decision that is not owner-tagged. The ADR of this change says "Changes ADR 30 decision 7", in the pull request that changes the check (task 0.4).
+- Conflict: yes, with a decision that is not owner-tagged. The ADR of this change says "Changes ADR 30 decision 7", in the pull request of task 0.4.
+- Decision 8 lists the steps of a restore, with the check of the blobs. ADR 151 decision 22 changed it for shredded and purged blobs. The marked item key of design decision 19 is one more case. The ADR says "Changes ADR 30 decision 8", as a decision of the lead.
 
 **ADR 420: Purpose keys: a key for one purpose can come from a key version** (owner-tagged decisions).
 
@@ -356,7 +385,11 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 ## Open questions
 
-Open questions: none.
+One question is open, for the lead:
+
+**Q-4.** ADR 217 decision 23 (owner, by its title) says that a restore of the installation needs the key-encryption key. May a restore pass without the old key when only marked records name it? The recommendation is yes: each of these records was proven unreadable while the old key was held, so the key would open none of them. A "no" takes rule 9 of design decision 19 out, and a backup that holds a marked record then needs the old key too. The rest of the change does not depend on the answer. The lead can answer it or take it to the owner together with the question of the change `missing-key-encryption-keys`.
+
+Until this section says "none", no part of this change is ready to build.
 
 **Q-3 (answered by the owner, option (a)).** Question: what is the API path for a site administrator when the MFA policy asks for a second factor? Answer: under a second-factor rule, start and finish of a rotation need a console session from a passkey sign-in in a browser. The page documents no `curl` path for that case.
 
