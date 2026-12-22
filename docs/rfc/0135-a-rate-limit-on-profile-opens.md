@@ -160,7 +160,7 @@ The owner decides each security question. This RFC gives a recommendation only.
 7. **The count of a refusal and the window of its audit entry.** Is the shared denial limiter (one entry for each minute and key, with a count) enough, or does the owner want an entry for each refusal? Recommendation: the shared denial limiter (ADR 382).
 8. **The Pulumi CLI follow-up.** Does the owner want the e2e check (read once) first, and a later ADR for an end after the first full read?
 9. **Fail mode.** When the table of counts is full or the store cannot count, refuse (recommendation) or allow?
-8. **A limit on parallel opens.** Is it needed besides the rate limit, with the values of "A limit on parallel opens"? Recommendation: decide it together with the rate limit. The open is fast enough to wait.
+10. **A limit on parallel opens.** Is it needed besides the rate limit, with the values of "A limit on parallel opens"? Recommendation: decide it together with the rate limit. The open is fast enough to wait.
 
 ## Plain summary
 
