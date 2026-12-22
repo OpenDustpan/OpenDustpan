@@ -161,8 +161,7 @@ func newSignIn(
 		DevCode:             nil,
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
-		Sealer:              nil,
-		StateSealer:         nil,
+		Sealer:              nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
 	}
 
 	if cfg.devSignIn != nil {
@@ -232,6 +231,16 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	}
 
 	return providers, nil
+}
+
+// exchangeLimitHook counts each sign-in callback that meets the limit of the token
+// requests. A server with no metrics counts nothing.
+func exchangeLimitHook(cfg *settings) func(serverapi.ExchangeLimit) {
+	return func(l serverapi.ExchangeLimit) {
+		if cfg.observed != nil {
+			cfg.observed.IncSignInExchangeLimit(string(l))
+		}
+	}
 }
 
 // newConsoleSignIn builds the session policy service and the console

@@ -123,6 +123,7 @@ Serve metrics on a private port through a proxy rule for now.
 | `dustpan_inactivity_sweeps_total` | `result` |
 | `dustpan_deleted_unit_sweep_total` | `result` |
 | `dustpan_signin_failure_counter_errors_total` | `operation` |
+| `dustpan_signin_exchange_limit_total` | `result` |
 | `dustpan_name_locks` | (none) |
 | `dustpan_name_locks_read_errors_total` | (none) |
 | `dustpan_blob_purge_pending` | (none) |
@@ -191,6 +192,11 @@ groups:
 the failure budget that all server processes share, with the label `operation`
 (`add` or `prune`).
 While these calls fail, each server process keeps only its own budget.
+`dustpan_signin_exchange_limit_total` counts the sign-ins that found all 64 places
+for a token request to their identity provider in use on this server. The label
+`result` is `waited` for each of them, and `refused` too for one that got no place
+in 3 seconds. A growing `refused` means that the provider is slow, or that someone
+sends many callbacks.
 `dustpan_config_reloads_total` counts the reloads of the configuration file
 with the label `result` (`success` or `failure`).
 `dustpan_config_last_reload_success` holds 1 when the last reload succeeded,

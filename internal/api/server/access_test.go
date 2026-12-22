@@ -411,6 +411,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
 		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,

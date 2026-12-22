@@ -462,6 +462,7 @@ const (
 	ErrorCodeSettingsUnavailable                   ErrorCode = "settings.unavailable"
 	ErrorCodeSettingsValueInvalid                  ErrorCode = "settings.value-invalid"
 	ErrorCodeSignInFailed                          ErrorCode = "sign-in.failed"
+	ErrorCodeSignInProviderBusy                    ErrorCode = "sign-in.provider-busy"
 	ErrorCodeSignInRefused                         ErrorCode = "sign-in.refused"
 	ErrorCodeSignInUnavailable                     ErrorCode = "sign-in.unavailable"
 	ErrorCodeSinkAccessToken                       ErrorCode = "sink.access-token"

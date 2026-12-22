@@ -279,7 +279,9 @@ The callback SHALL compare the digest of the `state` query parameter with the di
 
 ### Requirement: Callbacks stay in the sign-in budget
 
-The callback SHALL take one unit of the sign-in budget of the client address before it calls the identity provider. It SHALL give the unit back when the sign-in works, and SHALL keep it when the sign-in fails. Each server SHALL send at most one token request for each state, and SHALL have at most 64 token requests open at once for each identity provider.
+The callback SHALL take one unit of the sign-in budget of the client address before it calls the identity provider. It SHALL give the unit back when the sign-in works, and SHALL keep it when the sign-in fails. Each server SHALL send at most one token request for each state that it remembers. It SHALL remember a used state until the sign-in request expires, except after a restart and when it holds 100,000 younger ones.
+
+Each server SHALL have at most 64 token requests open at once for each identity provider. A callback over the limit SHALL wait up to 3 seconds for a place, in the order of arrival. A callback that gets no place SHALL answer 503 with the code `sign-in.provider-busy` and `Retry-After`, and SHALL give its unit of the budget back. The metric `dustpan_signin_exchange_limit_total` SHALL count both.
 
 #### Scenario: Many callbacks at once
 - **WHEN** an address sends more callbacks at once than its budget holds, and each has a wrong code
@@ -295,4 +297,12 @@ The callback SHALL take one unit of the sign-in budget of the client address bef
 
 #### Scenario: Provider that is busy
 - **WHEN** 64 token requests to one identity provider are open and a callback for it comes
-- **THEN** the callback is refused with the reason `identity provider is not available`, and callbacks for other providers continue
+- **THEN** the callback waits, and callbacks for other providers continue
+
+#### Scenario: Place that comes free
+- **WHEN** a token request ends or times out while callbacks wait
+- **THEN** the callback that waited longest gets the place at once
+
+#### Scenario: Provider that stays busy
+- **WHEN** no place comes free in 3 seconds
+- **THEN** the answer is 503 with the code `sign-in.provider-busy`, the audit entry has the reason `identity provider is not available`, and the budget of the address does not change

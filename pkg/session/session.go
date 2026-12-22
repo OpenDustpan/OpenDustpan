@@ -220,8 +220,8 @@ type AccountPolicy struct {
 // of this server. MaxAge is the max_age that the start sent to the provider,
 // when HasMaxAge is true: the callback refuses an authentication older
 // than it. The sealed sign-in request cookie holds the request, and it works
-// until ExpiresAt. The server does not count its uses: the callback deletes
-// the cookie, and the identity provider accepts each code once.
+// until ExpiresAt. The callback deletes the cookie, each server sends one token
+// request for each state, and the identity provider accepts each code once.
 type Request struct {
 	CreatedAt  time.Time
 	ExpiresAt  time.Time

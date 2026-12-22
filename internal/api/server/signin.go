@@ -170,6 +170,9 @@ type SignIn struct {
 	// StateSealer seals the request of each sign-in into the sign-in cookie at
 	// the start and opens it at the callback. Required.
 	StateSealer session.StateSealer
+	// OnExchangeLimit is called for each callback that waits for a place at the
+	// identity provider, and for each one that gets none. Nil means no call.
+	OnExchangeLimit func(ExchangeLimit)
 }
 
 // StoredProviders finds the sign-in providers that the API keeps.
@@ -290,7 +293,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
-		exchanges:     newExchanges(),
+		exchanges:     newExchanges(cfg.OnExchangeLimit),
 		service:       cfg.Service,
 		sessions:      cfg.Sessions,
 		limiter:       cfg.Limiter,
@@ -463,7 +466,7 @@ func (h *Handler) sealSignInRequest(ctx context.Context, in session.Begin) (stri
 func (h *Handler) exchange(
 	ctx context.Context, provider SignInProvider, cb session.Callback,
 ) (session.Assertion, error) {
-	end, err := h.signIn.exchanges.begin(cb.Pending, h.signIn.sessions.Now())
+	end, err := h.signIn.exchanges.begin(ctx, cb.Pending, h.signIn.sessions.Now())
 	if err != nil {
 		var none session.Assertion
 
@@ -564,6 +567,14 @@ func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, 
 		// callback: answer as for a start of a disabled provider.
 		unit.Fail()
 		h.writeError(ctx, w, errUnknownProvider)
+
+		return
+	}
+
+	if errors.Is(err, errProviderBusy) {
+		// The callback sent no token request and the person caused nothing, so the
+		// budget of the address does not change.
+		h.writeError(ctx, w, errSignInBusy)
 
 		return
 	}

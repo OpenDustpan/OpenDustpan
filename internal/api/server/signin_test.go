@@ -388,6 +388,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		OnDevRefused:    nil,
 		Sealer:          testSealer(),
 		StateSealer:     testStateSealer(),
+		OnExchangeLimit: nil,
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
 		Sessions:        sessions,
@@ -1230,8 +1231,8 @@ func flipped(c byte) string {
 }
 
 // TestSignInCallbackWorksOnce proves that a copy of the callback URL and of the
-// sign-in cookie signs nobody in a second time. The server stores no request:
-// the identity provider refuses the code that it accepted before.
+// sign-in cookie signs nobody in a second time. The server sends one token request
+// for each state.
 func TestSignInCallbackWorksOnce(t *testing.T) {
 	t.Parallel()
 
@@ -1270,15 +1271,20 @@ func TestCallbacksAtOnceStayInTheBudget(t *testing.T) {
 
 	var wg sync.WaitGroup
 
+	// Each callback has a start of its own, because a state works once. All starts
+	// come first, so that the callbacks come at once.
+	sends := make([]func(), 0, callbacks)
+
 	for range callbacks {
-		// Each callback has a start of its own, because a state works once.
 		binding, authURL := e.start(t, "")
 		q := e.authorize(t, authURL)
 		q.Set("code", "not-a-code")
 
-		wg.Go(func() {
-			codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code
-		})
+		sends = append(sends, func() { codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code })
+	}
+
+	for _, send := range sends {
+		wg.Go(send)
 	}
 
 	wg.Wait()
@@ -1651,13 +1657,14 @@ func TestSignInProviderDown(t *testing.T) {
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{
-			Service:      newTestSignInService(t, st, sessions, principals),
-			OnDevRefused: nil,
-			Sealer:       testSealer(),
-			StateSealer:  testStateSealer(),
-			DevCode:      nil,
-			DevAdmin:     noBootstrapAdmin,
-			Sessions:     sessions, Stored: nil, Admin: nil,
+			Service:         newTestSignInService(t, st, sessions, principals),
+			OnDevRefused:    nil,
+			Sealer:          testSealer(),
+			StateSealer:     testStateSealer(),
+			OnExchangeLimit: nil,
+			DevCode:         nil,
+			DevAdmin:        noBootstrapAdmin,
+			Sessions:        sessions, Stored: nil, Admin: nil,
 			Limiter:           limiter,
 			PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: nil,

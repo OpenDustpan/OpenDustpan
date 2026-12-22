@@ -207,6 +207,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
 			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
 			Sessions:            d.sessions,
 			Limiter:             d.limiter,
 			Stored:              nil,

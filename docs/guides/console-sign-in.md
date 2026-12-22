@@ -297,6 +297,13 @@ a service principal.
 4. The server sets the `__Host-dustpan_session` cookie and sends the
    browser to the return path.
 
+Each server exchanges at most 64 codes at once with each provider. A sign-in over
+this limit waits up to 3 seconds for a place. Without a place, the answer is `503`
+with the code `sign-in.provider-busy`. Start the sign-in again after 5 seconds. The
+metric `dustpan_signin_exchange_limit_total` counts these sign-ins. Local users and
+break-glass accounts do not use this path, so they can sign in while a provider is
+busy.
+
 Both cookies are `Secure` and `HttpOnly`, with the path `/` and no domain.
 The `__Host-dustpan_signin` cookie is `SameSite=Lax`, so the browser sends it
 when the provider sends the browser back. The `__Host-dustpan_session`
@@ -499,8 +506,8 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   failed a check, for example the user-info answer of a plain OAuth 2.0
   provider.
 - `identity provider is not available`: the provider did not answer, the
-  network refused the connection, or 64 other sign-ins wait for the provider
-  on this server.
+  network refused the connection, or all 64 places for a sign-in through this
+  provider on this server were in use.
 - `sign-in provider is off`: the provider is turned off.
 - `sign-in assertion is not valid`: the sign-in method accepted the answer,
   and the second check of the server refused it. The password sign-in of a
