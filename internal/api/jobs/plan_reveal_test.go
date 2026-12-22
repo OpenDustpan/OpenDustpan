@@ -394,7 +394,8 @@ func TestPlanRevealLimitsTheWrites(t *testing.T) {
 
 	const limit = 4
 
-	r := newRevealRig(t, false, nil)
+	now := time.Unix(1_000_000_000, 0)
+	r := newRevealRig(t, false, func(cfg *jobsapi.Config) { cfg.Now = func() time.Time { return now } })
 	entered, release, done := make(chan struct{}, limit), make(chan struct{}), make(chan struct{})
 	writers := make([]*slowWriter, limit)
 
@@ -427,8 +428,8 @@ func TestPlanRevealLimitsTheWrites(t *testing.T) {
 	for i := range writers {
 		<-done
 
-		if len(writers[i].deadlines) == 0 {
-			t.Error("the write of a reveal has no time limit")
+		if got := writers[i].deadlines; len(got) != 2 || !got[0].Equal(now.Add(30*time.Second)) || !got[1].IsZero() {
+			t.Errorf("write deadlines = %v, want one after 30 seconds and then none", got)
 		}
 	}
 }
@@ -504,7 +505,7 @@ func TestPlanRevealLimitsTheTimeOfTheBody(t *testing.T) {
 	} {
 		var late atomic.Int64
 
-		at := time.Now()
+		at := time.Unix(1_000_000_000, 0)
 		r := newRevealRig(t, false, func(cfg *jobsapi.Config) {
 			cfg.Now = func() time.Time { return at.Add(time.Duration(late.Load())) }
 		})
