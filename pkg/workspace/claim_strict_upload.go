@@ -123,8 +123,8 @@ func checkStrictCurrent(claim *Claim, cur *StateVersion) error {
 // commits, and the managed instances that the upload changed. The data
 // resources, the outputs and every other top-level member come from the
 // upload. A managed instance comes from the upload when the claim names it. A
-// change of another managed instance is ErrOutsideClaim. A difference in a member
-// that refreshedMembers names is no change: that instance keeps its stored form. The serial is the
+// change of another managed instance is ErrOutsideClaim. The members
+// that refreshedMembers and configuredMembers name are no change. The serial is the
 // next one of the current state.
 //
 // The managed instances are compared with the base and not with the current
