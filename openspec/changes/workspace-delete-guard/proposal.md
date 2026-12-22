@@ -36,11 +36,11 @@ Three parts, in this order:
 
 **Part 3 lands in the same pull request as the two safe-delete routes, or after them, never before.** OpenTofu tests only that `can-force-delete` is present, and then calls safe-delete. With the permission and without the routes, the call gets 404. The `cloud` backend of OpenTofu ignores a "not found" of a delete, so the command reports success and the workspace stays.
 
-Shared with another change: task 2.3.2 of `write-state-version-unit-state-follows-trigger-start` (#1211) adds the two safe-delete routes and their refusal for followers. This change does not add the routes. It adds the service method that the routes call. The sub-item of task 2.3.2 that reads the current state version and compares it again at the delete moves to this change (tasks 1.1 and 1.2 here). The contract is in `design.md`.
+Shared with another change: task 2.3.2 of `write-state-version-unit-state-follows-trigger-start` (#1211) adds the two safe-delete routes and their answers. This change adds the service method that the routes call, with the refusal for resources and for followers in the service and in both stores. The sub-item of task 2.3.2 that reads the current state version and compares it again at the delete moves to this change (tasks 1.1 and 1.2 here). Task 0.2 makes that move in both changes, after the owner of #1211 agrees. The contract is in `design.md`.
 
 Out of scope:
 
-- The two safe-delete routes and the refusal for followers (#1211, task 2.3.2).
+- The two safe-delete routes and their answers (#1211, task 2.3.2).
 - The capability flag for the button "create destroy change order" of the console. It stays on #925.
 - A stored count of the resources of a workspace. The delete reads the current state one time.
 
@@ -66,9 +66,9 @@ Read on main at 59ab2ca:
 
 ## ADR check
 
-- **ADR 309 decision 3 (owner-tagged).** Quote: "by default, a delete of a unit that still has resources is blocked", and "An explicit override needs a separate permission". Effect: parts 1 and 2 do this for a workspace. Conflict: none.
 The chains come from `docs/adr/INDEX.md`.
 
+- **ADR 309 decision 3 (owner-tagged).** Quote: "by default, a delete of a unit that still has resources is blocked", and "An explicit override needs a separate permission". Effect: parts 1 and 2 do this for a workspace. Conflict: none.
 - **ADR 153 (no decision has the owner tag). Changed by: ADR 210 (route paths and `server:` actions), ADR 213 (extends decision 4), ADR 248 (decision 4), ADR 309 (decision 9).** None of them changes decision 10.
 - **ADR 153 decision 10.** Quote: "The workspace resource always has the permission `can-force-delete`, for every caller. Its value is true when the caller has `unit:manage`, else false." Quote: "Safe-delete of a workspace whose current state version is opaque answers 409 as if the state held resources, unless the workspace has no state version." Quote: "The detail never names a unit, and never holds the name of the workspace: it names the console page by the workspace ID only." Quote: "For resources and for dependents, the detail says which of the two it is, and names the dependents route and the console page of the workspace." Effect: parts 2 and 3 follow the text, and the details in `design.md` have these parts. Conflict: none.
 - **ADR 153 decision 18 (not owner-tagged).** Quote: "A forced delete needs `unit:manage`, as a delete does, and has no separate action now." ADR 309 decision 3 is later and owner-tagged, and asks for the separate permission. Main already follows ADR 309 for a stack. Conflict: none, the later decision applies.

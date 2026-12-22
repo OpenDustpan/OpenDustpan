@@ -32,6 +32,16 @@ var (
 	ErrStateChanged = errors.New("the state changed during the delete")
 )
 
+// DeleteMode says whether followers stop a delete. The zero value stops it.
+type DeleteMode uint8
+
+const (
+	// DeleteSafe refuses a workspace with followers.
+	DeleteSafe DeleteMode = iota
+	// DeleteForced records the number of followers on the audit entry.
+	DeleteForced
+)
+
 type CheckedState struct{ /* unexported */ }
 
 // NeedsOverride reports whether a forced delete needs unit:delete-forced. It is
@@ -57,18 +67,18 @@ DeleteWorkspace(ctx context.Context, ref Ref, checked CheckedState, mode DeleteM
 
 For the routes of #1211, task 2.3.2: the handler calls `SafeDelete` and maps the errors. `<id>` is the workspace ID, and `<console>` is the console page of the workspace.
 
-| Error | Status | Detail |
-| --- | --- | --- |
-| `ErrHasResources` | 409 | "The workspace still manages resources. Run tofu destroy first. See GET /api/dustpan/v1/namespaces/{namespace}/units/<id>/dependents and <console>." |
-| `ErrStateNotReadable` | 409 | "The server cannot read the state of the workspace, so it cannot tell whether resources exist. Delete with -force. See <console>." |
-| `dependency.ErrHasDependents` | 409 | "Other stacks and workspaces depend on the workspace. See GET /api/dustpan/v1/namespaces/{namespace}/units/<id>/dependents and <console>." |
-| `ErrStateChanged` | 409 | "The state changed during the delete. Run the command again." |
-| `ErrPendingState` | 409 | "A run writes a new state version. Run the command again when it ends." |
-| `ErrLocked`, also with `manuallock.ErrLocked` | 409 | "The workspace is locked. See <console>." |
+| Error | Status | Code | Detail |
+| --- | --- | --- | --- |
+| `ErrHasResources` | 409 | `workspace.has-resources` (NEW) | "The workspace still manages resources. Run tofu destroy first. See GET /api/dustpan/v1/namespaces/{namespace}/units/<id>/dependents and <console>." |
+| `ErrStateNotReadable` | 409 | `workspace.state-not-readable` (NEW) | "The server cannot read the state of the workspace, so it cannot tell whether resources exist. Delete with -force. See <console>." |
+| `dependency.ErrHasDependents` | 409 | `trigger.dependents` | "Other stacks and workspaces depend on the workspace. See GET /api/dustpan/v1/namespaces/{namespace}/units/<id>/dependents and <console>." |
+| `ErrStateChanged` | 409 | `workspace.state-changed` (NEW) | "The state changed during the delete. Run the command again." |
+| `ErrPendingState` | 409 | the code that main has | "A run writes a new state version. Run the command again when it ends." |
+| `ErrLocked`, also with `manuallock.ErrLocked` | 409 | the code that main has | "The workspace is locked. See <console>." |
 
 `{namespace}` stays a placeholder in the text, because the detail holds no name.
 
-`DELETE` of a workspace: 204; 403 with the text of `ErrDeleteOverride` and "Run tofu destroy first, or ask an administrator for the action."; 409 for `ErrStateChanged` and for the errors that main has. Actions: `unit:manage`, and `unit:delete-forced` when `NeedsOverride` is true, both on the workspace.
+`DELETE` of a workspace: 204; 403 with the text of `ErrDeleteOverride` and "Run tofu destroy first, or ask an administrator for the action." and the code `workspace.delete-override` (NEW); 409 for `ErrStateChanged` and for the errors that main has. Actions: `unit:manage`, and `unit:delete-forced` when `NeedsOverride` is true, both on the workspace.
 
 Workspace document: `permissions` gets `"can-force-delete": true` or `false`.
 
