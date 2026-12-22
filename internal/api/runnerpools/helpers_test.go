@@ -303,6 +303,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerpools.Config, *
 	claimer := &opsClaimer{ops: s.operations, released: atomic.Int64{}}
 
 	cfg := runnerpools.Config{
+		AddressGate:    nil,
 		Namespaces:     service,
 		Pools:          s.runners,
 		Members:        s.runners,

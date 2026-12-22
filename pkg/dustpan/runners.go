@@ -504,7 +504,8 @@ func newRunnerPoolsHandler(
 	}
 
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
-		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
+		AddressGate: routeAddressGate(cfg),
+		Namespaces:  svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
 		Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Sessions: cfg.sessionCookies, Logger: cfg.logger, ServerURL: publicURL, Now: cfg.now, Proxies: proxies,

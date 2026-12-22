@@ -1948,6 +1948,7 @@ func newTofuHTTPHandler(
 	}
 
 	handler, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Authenticator: cfg.authenticator,
 		Authorizer:    cfg.authorizer,
 		Logger:        cfg.logger,
@@ -3595,7 +3596,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 
 	serverAPI, err := newServerHandler(&serverHandlerInputs{
 		lockStatic:    ipAllowlistStatic(cfg),
-		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
+		authenticator: cfg.authenticator, authorizer: cfg.authorizer, addressGate: routeAddressGate(cfg),
 		store: cfg.namespaceStore, namespaces: deps.services.namespaces, access: deps.services.access,
 		reach:  reach,
 		tokens: deps.services.tokens, deleted: deps.services.deleted, stateWrite: deps.services.stateWrite.effective(),
