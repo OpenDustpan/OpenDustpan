@@ -72,6 +72,18 @@ once, closes the pipe, and never writes the token to its output or to a log.
    close-on-exec on each descriptor that it got from the runner, except the
    handoff pipe until it reads it. A step gets only its standard input,
    output and error.
+
+   With no step user, it must have no capability. When it has one, it empties
+   its capability sets and starts its own binary again in the same process. The
+   second start has the variable `DUSTPAN_LAUNCHER_RESTARTED`. A second start
+   that still has a capability stops with the exit code 67.
+
+   It reads its capability sets from `/proc/self/status`. When a line is missing,
+   for example `CapAmb`, it stops with the exit code 67, and the message names
+   the line. An old gVisor may be the reason. This statement comes from reading
+   the gVisor source. Nobody ran the launcher on an old gVisor or on a current
+   gVisor. See
+   [What the launcher needs](../guides/runner-step-user.md#what-the-launcher-needs).
 2. It checks that the secrets directory is on `tmpfs` or `ramfs`, and creates
    in it a directory with mode 0700. It deletes that directory at the end.
 3. It reads the handoff token and exchanges it at `POST /runner/v1/session`
@@ -184,7 +196,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 64 | The command line is not valid. | Releases the claim. |
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
-| 67 | The place is not safe: the secrets directory is not in memory, or the work directory is not an absolute path. In the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
+| 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase. | Lets the claim expire. |
