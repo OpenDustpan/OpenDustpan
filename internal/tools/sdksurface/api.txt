@@ -964,6 +964,7 @@ const pkg/identity.CredentialJobToken pkg/identity.Credential = "job-token"
 const pkg/identity.CredentialServer pkg/identity.Credential = "server"
 const pkg/identity.CredentialSession pkg/identity.Credential = "session"
 const pkg/identity.CredentialTrustToken pkg/identity.Credential = "trust-token"
+const pkg/identity.HeaderJobLimitItem untyped string = "X-Dustpan-Token-Limit-Item"
 const pkg/identity.JobTokenEndedText untyped string = "job token ended. Read the job state."
 const pkg/identity.JobTokenOtherUnitText untyped string = "job token is for one unit only. Read the job to see its unit."
 const pkg/identity.JobTokenPhaseText untyped string = "job token may not do this in the current phase of the job. Read the job to see its phase."
@@ -974,6 +975,9 @@ const pkg/identity.KindWorkload pkg/identity.Kind = "workload"
 const pkg/identity.MaxToolLength untyped int = 100
 const pkg/identity.MaxUnitLength untyped int = 300
 const pkg/identity.NamespaceServicePrefix untyped string = "system:namespace-service:"
+const pkg/identity.StartupReadDefaultOrganization untyped string = "default-organization"
+const pkg/identity.StartupReadEntitlements untyped string = "entitlement-set"
+const pkg/identity.StartupReadUser untyped string = "user"
 const pkg/installation.KindDev pkg/installation.Kind = "dev"
 const pkg/installation.KindProduction pkg/installation.Kind = "production"
 const pkg/installation.MaxInstanceFieldLength untyped int = 64
@@ -2527,6 +2531,7 @@ const pkg/workspace/workspacetest.BlobSweepPurpose untyped string = "blob-sweep"
 func (*pkg/access.Authorizer).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (*pkg/access.Authorizer).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func (*pkg/access.Authorizer).Explain(ctx context.Context, p pkg/identity.Principal, obj pkg/identity.Object) (pkg/access.Access, error)
+func (*pkg/access.Authorizer).GrantID(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) (string, error)
 func (*pkg/access.Authorizer).GrantsReachNamespaces(ctx context.Context) (bool, error)
 func (*pkg/access.Authorizer).HoldsGrantIn(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (#rv1 bool, #rv2 error)
 func (*pkg/access.Authorizer).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/access.Scope, error)
@@ -3790,6 +3795,9 @@ func (pkg/identity.AdminOnly).ScopeExact() bool
 func (pkg/identity.Chain).AdminSubjects() []string
 func (pkg/identity.Chain).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
+func (pkg/identity.JobTokenRule).AuthorizeStartupRead(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/identity.JobTokenRule).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/identity.JobTokenRule).JobOrganization(ctx context.Context, p pkg/identity.Principal) (pkg/namespace.Name, string, error)
 func (pkg/identity.JobTokenRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.JobTokenRule).ScopeExact() bool
 func (pkg/identity.JobUnit).Object() pkg/identity.Object
@@ -3797,6 +3805,8 @@ func (pkg/identity.JobUnit).PassedApply() bool
 func (pkg/identity.JobUnit).UnitID() string
 func (pkg/identity.Kind).Known() bool
 func (pkg/identity.NamespaceServiceRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
+func (pkg/identity.NamespaceServiceRule).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/identity.NamespaceServiceRule).GrantID(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) (string, error)
 func (pkg/identity.NamespaceServiceRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.NamespaceServiceRule).ScopeExact() bool
 func (pkg/identity.Object).CollectionID() string
@@ -3829,6 +3839,8 @@ func (pkg/identity.Scope).EveryObjectExcept() ([]pkg/namespace.Name, bool)
 func (pkg/identity.Scope).IsEmpty() bool
 func (pkg/identity.Scope).LeaveOut(names ...pkg/namespace.Name) pkg/identity.Scope
 func (pkg/identity.SelfAllowed).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
+func (pkg/identity.SelfAllowed).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/identity.SelfAllowed).GrantID(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) (string, error)
 func (pkg/identity.SelfAllowed).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.SelfAllowed).ScopeExact() bool
 func (pkg/installation.Instance).Validate() error
@@ -3852,6 +3864,8 @@ func (pkg/inventory.UnitQuery).MatchesNothing() bool
 func (pkg/inventory.UnitQuery).PageLimit() int
 func (pkg/ipallow.Gate).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/ipallow.Gate).CheckAddress(ctx context.Context, ns pkg/namespace.Name) error
+func (pkg/ipallow.Gate).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/ipallow.Gate).GrantID(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) (string, error)
 func (pkg/ipallow.Gate).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/ipallow.Gate).ScopeExact() bool
 func (pkg/ipallow.List).Contains(addr net/netip.Addr) bool
@@ -4761,11 +4775,14 @@ func pkg/identity.Actions() []pkg/identity.Action
 func pkg/identity.AdminScope(p pkg/identity.Principal) pkg/identity.Scope
 func pkg/identity.CallerObject() pkg/identity.Object
 func pkg/identity.CollectionObject(ns pkg/namespace.Name, name string) pkg/identity.Object
+func pkg/identity.DiscoveryGrantOf(ctx context.Context, a pkg/identity.Authorizer, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func pkg/identity.Every(except ...pkg/namespace.Name) pkg/identity.Scope
+func pkg/identity.GrantOf(ctx context.Context, a pkg/identity.Authorizer, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) (string, error)
 func pkg/identity.HasExactScope(a pkg/identity.Authorizer) bool
 func pkg/identity.IsNamespaceServiceSubject(subject string) bool
 func pkg/identity.JobTokenApplyActions() []pkg/identity.Action
 func pkg/identity.JobTokenPlanActions() []pkg/identity.Action
+func pkg/identity.JobTokenStartupReads() []string
 func pkg/identity.Kinds() []pkg/identity.Kind
 func pkg/identity.NamespaceObject(ns pkg/namespace.Name) pkg/identity.Object
 func pkg/identity.NamespaceServiceOf(subject string) (pkg/namespace.Name, bool)
@@ -8465,6 +8482,7 @@ var pkg/idempotency.ErrInvalid error
 var pkg/idempotency.ErrInvalidKey error
 var pkg/idempotency.ErrLost error
 var pkg/identity.ErrDenied error
+var pkg/identity.ErrGrantsNotNamed error
 var pkg/identity.ErrInvalidObject error
 var pkg/identity.ErrJobCanceling error
 var pkg/identity.ErrJobNotFound error

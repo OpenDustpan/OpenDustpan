@@ -1306,6 +1306,12 @@ func validateRoute(route tfe.Route, public map[string]bool) error {
 		return validatePublicRoute(route, public)
 	case tfe.ScopeAuthorized, tfe.ScopeDiscovery:
 		return validateAuthorizedRoute(route, public)
+	case tfe.ScopeStartupRead:
+		if route.Path != "/api/v2/organizations/{organization}/entitlement-set" {
+			return fmt.Errorf("%w: %q uses the scope of the start-up read", errInvalidRoute, route.Path)
+		}
+
+		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeConsole:
 		if route.Method+" "+route.Path != revealPattern() {
 			return fmt.Errorf("%w: %q uses the console scope", errInvalidRoute, route.Path)
@@ -2170,7 +2176,7 @@ func checkRouteObject(t *testing.T, route tfe.Route) {
 		checkUploadRouteObject(t, route)
 
 		return
-	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery, tfe.ScopeLastWrite:
+	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery, tfe.ScopeStartupRead, tfe.ScopeLastWrite:
 		checkAuthorizedRouteObject(t, route)
 
 		return

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -122,7 +123,7 @@ func (h *Handler) readStateAt(
 		Included: items,
 		Meta: stateAtMeta{
 			FinalizedAt: read.State.FinalizedAt.UnixMilli(),
-			RequestedBy: read.State.By,
+			RequestedBy: holdername.Name(ctx, read.State.By, read.Version.Origin.Job),
 			NextCursor:  read.Page.NextCursor,
 			Opaque:      read.Opaque,
 			Incomplete:  read.Page.Incomplete,

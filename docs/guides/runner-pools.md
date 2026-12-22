@@ -12,6 +12,10 @@ a join token. The server serves these routes only when the installation has a
 public URL. The [runner API reference](../reference/runner-api.md) has the
 fields and the limits.
 
+Each job on the pool uses its own job token.
+[Jobs and agents](../reference/code-rules.md#jobs-and-agents) lists what a job
+token can do.
+
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
 namespace `acme`. The token needs the actions `namespace:read-runners` and
 `namespace:manage-runners` on the namespace.
