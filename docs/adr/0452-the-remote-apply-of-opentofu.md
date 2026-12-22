@@ -64,14 +64,17 @@ period of a cancel. Decision 9 has the newer value.
    `agent-pool-id` with the ID of the runner pool of its unit settings,
    read-only. The server does not serve the TFE agent pool API. Labels stay
    text for people.
-8. **The log URL is signed (owner, 2026-12-22).** The path is
-   `/api/v2/logs/<job ID>/<phase>/<expiry>/<MAC>`. The MAC covers the job, the
+8. **The log URL is signed (owner, 2026-12-22).** The MAC covers the job, the
    phase, the principal and the expiry, under a key of the installation. The
-   URL is valid while its phase is not at its end, plus 15 minutes, and never
-   longer than the timeout of the job. The expiry in the URL is that limit.
-   The server gives the URL only to a caller with `job:read-logs`. At each
-   read it checks the MAC, the limit, the state of the phase, and that the
-   principal still holds `job:read-logs`.
+   path is `/api/v2/logs/<job ID>/<phase>/<token>` (lead, 2026-12-22). The
+   token holds the stable ID of the principal, the expiry and the MAC, because
+   the CLI sends no other credential and the server must know whose permission
+   to check. The token is never in a log of the server or in an audit entry
+   (lead, 2026-12-22). The URL is valid while its phase is not at its end, plus
+   15 minutes, and never longer than the timeout of the job. The expiry in the
+   token is that limit. The server gives the URL only to a caller with
+   `job:read-logs`. At each read it checks the MAC, the limit, the state of the
+   phase, and that the principal still holds `job:read-logs`.
 9. **Cancel and discard (owner, 2026-12-22).** `actions/cancel` cancels the
    job. The launcher sends `SIGINT` to the step, and `SIGKILL` after the grace
    period. The runner pool sets the grace period: 5 minutes by default, and
