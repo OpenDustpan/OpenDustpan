@@ -2,10 +2,12 @@ package profile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // jobRevision is one profile revision that a job reads.
@@ -41,6 +43,42 @@ type jobEval struct {
 	path    []fixedProfile
 	// budget is the size that the computed values may still take.
 	budget int
+	// work is what the expressions may still cost.
+	work int
+}
+
+const (
+	// MaxJobWork limits what the expressions of the profiles of one job cost.
+	// Each expression costs expressionWork, and each value that it reads costs 1.
+	// The size of the results does not limit this: an expression that reads a
+	// large map can give a small result.
+	MaxJobWork     = 1 << 20
+	expressionWork = 256
+	// jobComputeTime is the longest time that one start computes profiles.
+	jobComputeTime = 15 * time.Second
+)
+
+// computeInTime is compute with the time limit of a job start.
+func (e *jobEval) computeInTime(ctx context.Context, roots []fixedProfile) (*jobTrees, error) {
+	limited, cancel := context.WithTimeout(ctx, jobComputeTime)
+	defer cancel()
+
+	out, err := e.compute(limited, roots)
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		return nil, fmt.Errorf("%w: the profiles of the job take more than %s to compute", ErrLimit, jobComputeTime)
+	}
+
+	return out, err
+}
+
+// pay takes cost from the work of the job.
+func (e *jobEval) pay(cost int) error {
+	e.work -= cost
+	if e.work < 0 {
+		return fmt.Errorf("%w: the expressions of the profiles of a job read too many values", ErrLimit)
+	}
+
+	return nil
 }
 
 // compute merges the roots in order. Each root was computed in its own tree
@@ -153,7 +191,7 @@ func (e *jobEval) own(ctx context.Context, rev *jobRevision, out *jobTrees) erro
 		maps.Copy(plain, opened)
 	}
 
-	o := ownValues{eval: e, rev: rev, tree: out.values, env: nil, pending: nil}
+	o := ownValues{eval: e, rev: rev, tree: out.values, pending: nil}
 	if err := o.literals(plain); err != nil {
 		return err
 	}
@@ -179,12 +217,9 @@ func (e *jobEval) own(ctx context.Context, rev *jobRevision, out *jobTrees) erro
 
 // ownValues computes the values of one revision on top of its imports.
 type ownValues struct {
-	eval *jobEval
-	rev  *jobRevision
-	tree *jobNode
-	// env is the environment of the expressions. Nil means that a put made the
-	// last one stale.
-	env     map[string]any
+	eval    *jobEval
+	rev     *jobRevision
+	tree    *jobNode
 	pending []*pendingValue
 }
 
@@ -278,7 +313,7 @@ func (o *ownValues) finish(ctx context.Context, p *pendingValue) error {
 		return err
 	}
 
-	p.state, o.env = pendingDone, nil
+	p.state = pendingDone
 
 	return o.tree.put(p.path, &leaf)
 }
@@ -306,7 +341,7 @@ func (o *ownValues) value(ctx context.Context, leaf *jobLeaf, source any) (any, 
 			return t, nil
 		}
 
-		return renderTemplate(t, func(inner string) (any, error) { return o.expression(ctx, leaf, inner) })
+		return o.template(ctx, leaf, t)
 	case []any:
 		out := make([]any, len(t))
 
@@ -338,10 +373,40 @@ func (o *ownValues) value(ctx context.Context, leaf *jobLeaf, source any) (any, 
 	}
 }
 
+// template computes the expressions in text.
+func (o *ownValues) template(ctx context.Context, leaf *jobLeaf, text string) (any, error) {
+	var failed error
+
+	out, err := renderTemplate(text, func(inner string) (any, error) {
+		got, err := o.expression(ctx, leaf, inner)
+		failed = err
+
+		return got, err
+	})
+	if err != nil && failed == nil {
+		// The error of the template quotes the text of the value, so it stays out.
+		return nil, o.noCompute()
+	}
+
+	return out, err
+}
+
 // expression computes one expression against the own tree. It gives "" for an
 // expression that reads an unknown value, and marks leaf as unknown.
 func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("compute the profiles of a job: %w", err)
+	}
+
+	if err := o.eval.pay(expressionWork); err != nil {
+		return nil, err
+	}
+
 	reads, err := o.eval.svc.evaluator.Reads(inner)
+	if errors.Is(err, ErrLimit) {
+		return nil, fmt.Errorf("%w: profile %q has an expression that is too large", ErrLimit, o.rev.at.Name)
+	}
+
 	if err != nil {
 		// The error of the engine may quote the expression, so it stays out.
 		return nil, o.noCompute()
@@ -366,13 +431,9 @@ func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string)
 		return "", nil
 	}
 
-	if o.env == nil {
-		o.env = o.tree.env()
-	}
-
 	// The expression sees only the paths whose marks count above. So a read that
 	// Reads does not name finds no value, and no value can lose its mark.
-	out, err := o.eval.svc.evaluator.Eval(ctx, inner, valuesAt(o.env, reads))
+	out, err := o.eval.svc.evaluator.Eval(ctx, inner, o.tree.valuesAt(reads))
 	if err != nil {
 		// The error of the engine may quote a value, so it stays out.
 		return nil, o.noCompute()
@@ -399,6 +460,10 @@ func (e *jobEval) spend(value any) error {
 
 // read finishes each own value that ref covers, and finds ref in the own tree.
 func (o *ownValues) read(ctx context.Context, ref []string) (jobRead, error) {
+	if err := o.eval.pay(1 + len(o.pending)/16); err != nil {
+		return jobRead{}, err
+	}
+
 	for _, p := range o.pending {
 		if !overlaps(p.path, ref) {
 			continue
@@ -410,6 +475,10 @@ func (o *ownValues) read(ctx context.Context, ref []string) (jobRead, error) {
 	}
 
 	got := o.tree.read(ref)
+	if err := o.eval.pay(got.leaves); err != nil {
+		return jobRead{}, err
+	}
+
 	if !got.exists {
 		return jobRead{}, fmt.Errorf("%w: profile %q reads a path that is not in values: %s",
 			ErrReference, o.rev.at.Name, joinRef(ref))

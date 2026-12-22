@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -596,6 +597,18 @@ func fireCases() []fireCase {
 			"runner.pool-required", "",
 		},
 		{
+			"a withheld profile", ``, func(r *rig) { r.disp.err = job.ErrSecretsWithheld }, http.StatusConflict,
+			"job.secrets-withheld", "",
+		},
+		{
+			"a secret variable", ``, func(r *rig) { r.disp.err = profile.ErrSecretVariable },
+			http.StatusUnprocessableEntity, "profile.secret-variable", "",
+		},
+		{
+			"an attachment authority", ``, func(r *rig) { r.disp.err = profile.ErrAttachmentAuthority },
+			http.StatusForbidden, "profile.attachment-authority", "",
+		},
+		{
 			"an unsupported operation",
 			``,
 			func(r *rig) { r.disp.err = job.ErrUnsupported },
@@ -639,6 +652,12 @@ func TestFireStartDenial(t *testing.T) {
 	}{
 		{"missing pool", fmt.Errorf("planner: %w", runner.ErrPoolRequired), "runner.pool-required"},
 		{"unsupported", job.ErrUnsupported, "job.unsupported"},
+		{
+			"withheld", job.ErrSecretsWithheld,
+			"the code is not a protected branch of the repository of the unit, and a profile covers the unit",
+		},
+		{"secret variable", profile.ErrSecretVariable, "a job cannot open a profile of the unit"},
+		{"attachment authority", profile.ErrAttachmentAuthority, "a job cannot open a profile of the unit"},
 		{"server failure", errDatabaseDown, ""},
 		{"denial takes precedence", denied, refusal.ReasonPolicy},
 	} {

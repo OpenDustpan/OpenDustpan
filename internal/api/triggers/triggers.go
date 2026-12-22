@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -222,8 +223,9 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classify}.Write(ctx, w, err)
 }
 
-// keepDenied answers the one class of the triggers API that wraps a denial and
-// keeps its own code: a save whose last saver lost access.
+// keepDenied answers the classes of the triggers API that wrap a denial and
+// keep their own code: a save whose last saver lost access, and a start that the
+// authority of an attached profile refuses.
 func keepDenied(err error) (problem.Problem, bool) {
 	if errors.Is(err, trigger.ErrSaverDenied) {
 		return problem.New(http.StatusForbidden, errcode.TriggerSaverDenied,
@@ -231,7 +233,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 				"the unit and to start a plan on it, and to read the source unit of a follows trigger"), true
 	}
 
-	return problem.Pass()
+	return startrefusal.KeepDenied(err)
 }
 
 // classify returns the answer to an error of the triggers API, and false for an
@@ -301,6 +303,10 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 
 // classifyJob maps the refusals of the job service to a manual fire.
 func classifyJob(err error) (problem.Problem, bool) {
+	if answer, ok := startrefusal.Classify(err); ok {
+		return answer, true
+	}
+
 	switch {
 	case errors.Is(err, job.ErrUnitOutsideFence):
 		// The text of this refusal can hold the text of a driver error. Send a

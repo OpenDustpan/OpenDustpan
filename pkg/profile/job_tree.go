@@ -145,6 +145,8 @@ type jobRead struct {
 	marks   jobMarks
 	exists  bool
 	unknown bool
+	// leaves is the number of leaves that the read covers.
+	leaves int
 }
 
 // read finds path in n. The marks are those of each leaf at the path, below it
@@ -157,19 +159,20 @@ func (n *jobNode) read(path []string) jobRead {
 			exists := at.leaf.unknown ||
 				pathExists(map[string]any{"": at.leaf.value}, append([]string{""}, path[i:]...))
 
-			return jobRead{marks: at.leaf.marks, exists: exists, unknown: at.leaf.unknown}
+			return jobRead{marks: at.leaf.marks, exists: exists, unknown: at.leaf.unknown, leaves: 1}
 		}
 
 		if at = at.kids[seg]; at == nil {
-			return jobRead{marks: jobMarks{secrets: nil, never: false}, exists: false, unknown: false}
+			return jobRead{marks: jobMarks{secrets: nil, never: false}, exists: false, unknown: false, leaves: 0}
 		}
 	}
 
-	out := jobRead{marks: jobMarks{secrets: nil, never: false}, exists: len(path) == 0, unknown: false}
+	out := jobRead{marks: jobMarks{secrets: nil, never: false}, exists: len(path) == 0, unknown: false, leaves: 0}
 
 	at.each(nil, func(_ []string, l *jobLeaf) {
 		out.marks.add(l.marks)
 		out.exists, out.unknown = true, out.unknown || l.unknown
+		out.leaves++
 	})
 
 	return out
@@ -206,14 +209,47 @@ func (n *jobNode) plain() (any, bool) {
 	return out, len(out) > 0
 }
 
-// env returns the values of n as the environment of an expression.
-func (n *jobNode) env() map[string]any {
-	v, _ := n.plain()
-	if m, ok := v.(map[string]any); ok {
-		return m
+// valuesAt returns the environment of an expression with these reads: only the
+// values at them. It builds nothing for the rest of the tree, so an expression
+// costs what it reads.
+func (n *jobNode) valuesAt(reads [][]string) map[string]any {
+	part := map[string]any{}
+
+	for _, ref := range reads {
+		if len(ref) == 0 {
+			v, _ := n.plain()
+			if m, ok := v.(map[string]any); ok {
+				return m
+			}
+
+			return map[string]any{}
+		}
 	}
 
-	return map[string]any{}
+	for _, ref := range reads {
+		held := slices.ContainsFunc(reads, func(up []string) bool {
+			return len(up) < len(ref) && slices.Equal(up, ref[:len(up)])
+		})
+		if held {
+			continue
+		}
+
+		at, depth := n, 0
+		for depth < len(ref) && at != nil && at.leaf == nil {
+			at, depth = at.kids[ref[depth]], depth+1
+		}
+
+		if at == nil {
+			continue
+		}
+
+		if v, ok := at.plain(); ok {
+			setNested(part, ref[:depth], v)
+		}
+	}
+
+	// A leaf above a read can hold more than the read names.
+	return valuesAt(part, reads)
 }
 
 // overlaps reports whether one of a and b is the other or is above it.

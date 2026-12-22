@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/driftsvc"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
@@ -247,7 +248,7 @@ func refusalReason(err error) (string, bool) {
 		return reason, true
 	}
 
-	if reason, ok := profileReason(err); ok {
+	if reason, ok := startrefusal.Reason(err); ok {
 		return reason, true
 	}
 

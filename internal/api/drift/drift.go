@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -185,7 +186,7 @@ var errBody = errors.New("request body is not valid")
 // classifier of this API answers the errors of a drift check, and package
 // problem answers the rest.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
-	problem.Writer{Logger: h.logger, KeepDenied: nil, Classify: classify}.Write(ctx, w, err)
+	problem.Writer{Logger: h.logger, KeepDenied: startrefusal.KeepDenied, Classify: classify}.Write(ctx, w, err)
 }
 
 // classify returns the answer to an error of the drift API, and false for an
@@ -201,6 +202,10 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
 	default:
+		if answer, ok := startrefusal.Classify(err); ok {
+			return answer, true
+		}
+
 		return classifyStart(err)
 	}
 }

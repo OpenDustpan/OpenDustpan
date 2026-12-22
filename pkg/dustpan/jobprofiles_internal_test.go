@@ -3,10 +3,13 @@ package dustpan
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -81,29 +84,38 @@ func TestProfileAuthority(t *testing.T) {
 	}
 }
 
-func TestJobProfilesOwnLocation(t *testing.T) {
+func TestJobProfilesCheckLocation(t *testing.T) {
 	t.Parallel()
 
 	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 	own := plannerLocation("fcn-1", "acme/infra", "main", "web")
 	conns := fakeForge{records: []forge.ConnectionRecord{forgeRecord("acme", "fcn-1", true)}, getErr: nil, listErr: nil}
 	planner := newSettingsPlanner(fakePools{}, conns, unitRecord("", own), "")
-	port := jobProfiles{attachments: nil, profiles: nil, settings: &planner}
+	port := jobProfiles{attachments: nil, profiles: nil, settings: &planner, gates: nil, log: nil}
 
 	for name, row := range map[string]struct {
 		loc  job.Location
-		want bool
+		want string
 	}{
-		"the settings":               {own, true},
-		"another ref and directory":  {plannerLocation("fcn-1", "acme/infra", "prod", "db"), true},
-		"another repository":         {plannerLocation("fcn-1", "acme/evil", "main", "web"), false},
-		"another connection":         {plannerLocation("fcn-2", "acme/infra", "main", "web"), false},
-		"no connection":              {plannerLocation("", "acme/infra", "main", "web"), false},
-		"other letter cases":         {plannerLocation("fcn-1", "Acme/Infra", "main", "web"), false},
-		"a location with no content": {plannerLocation("", "", "", ""), false},
+		"the settings":               {own, ""},
+		"another ref and directory":  {plannerLocation("fcn-1", "acme/infra", "prod", "db"), ""},
+		"another repository":         {plannerLocation("fcn-1", "acme/evil", "main", "web"), "setting repository"},
+		"another connection":         {plannerLocation("fcn-2", "acme/infra", "main", "web"), "setting connection"},
+		"no connection":              {plannerLocation("", "acme/infra", "main", "web"), "setting connection"},
+		"other letter cases":         {plannerLocation("fcn-1", "Acme/Infra", "main", "web"), "setting repository"},
+		"a location with no content": {plannerLocation("", "", "", ""), "setting repository"},
 	} {
-		if got, err := port.OwnLocation(t.Context(), unit, row.loc); err != nil || got != row.want {
-			t.Errorf("%s: OwnLocation = %v, %v, want %v", name, got, err, row.want)
+		err := port.CheckLocation(t.Context(), unit, row.loc)
+		if row.want == "" {
+			if err != nil {
+				t.Errorf("%s: CheckLocation = %v, want nil", name, err)
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, job.ErrSecretsWithheld) || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: CheckLocation = %v, want ErrSecretsWithheld with %q", name, err, row.want)
 		}
 	}
 
@@ -116,8 +128,8 @@ func TestJobProfilesOwnLocation(t *testing.T) {
 	)
 	port.settings = &byDefault
 
-	if got, err := port.OwnLocation(t.Context(), unit, own); err != nil || !got {
-		t.Errorf("the default connection: OwnLocation = %v, %v, want true", got, err)
+	if err := port.CheckLocation(t.Context(), unit, own); err != nil {
+		t.Errorf("the default connection: CheckLocation = %v, want nil", err)
 	}
 
 	// A unit with no settings owns no location, not even an empty one.
@@ -125,23 +137,23 @@ func TestJobProfilesOwnLocation(t *testing.T) {
 	port.settings = &none
 
 	for _, l := range []job.Location{own, plannerLocation("fcn-1", "", "", ""), plannerLocation("", "", "", "")} {
-		if got, err := port.OwnLocation(t.Context(), unit, l); err != nil || got {
-			t.Errorf("no settings: OwnLocation(%+v) = %v, %v, want false", l, got, err)
+		if err := port.CheckLocation(t.Context(), unit, l); !errors.Is(err, job.ErrSecretsWithheld) {
+			t.Errorf("no settings: CheckLocation(%+v) = %v, want ErrSecretsWithheld", l, err)
 		}
 	}
 
 	port.settings = nil
 
-	if got, err := port.OwnLocation(t.Context(), unit, own); err != nil || got {
-		t.Errorf("no settings store: OwnLocation = %v, %v, want false", got, err)
+	if err := port.CheckLocation(t.Context(), unit, own); !errors.Is(err, job.ErrSecretsWithheld) {
+		t.Errorf("no settings store: CheckLocation = %v, want ErrSecretsWithheld", err)
 	}
 
 	broken := newSettingsPlanner(fakePools{}, conns, nil, "")
 	broken.settings = settingsFailing(nil, errRecordsDown, nil)
 	port.settings = &broken
 
-	if got, err := port.OwnLocation(t.Context(), unit, own); !errors.Is(err, errRecordsDown) || got {
-		t.Errorf("a failed store: OwnLocation = %v, %v, want the error", got, err)
+	if err := port.CheckLocation(t.Context(), unit, own); !errors.Is(err, errRecordsDown) {
+		t.Errorf("a failed store: CheckLocation = %v, want the error", err)
 	}
 }
 
@@ -158,11 +170,72 @@ func TestNoJobProfilesFailsClosed(t *testing.T) {
 		t.Errorf("HasProfiles = %v, %v, want false", covered, err)
 	}
 
-	if own, err := port.OwnLocation(t.Context(), unit, plannerLocation("", "", "", "")); err != nil || own {
-		t.Errorf("OwnLocation = %v, %v, want false", own, err)
+	if err := port.CheckLocation(
+		t.Context(),
+		unit,
+		plannerLocation("", "", "", ""),
+	); !errors.Is(
+		err,
+		job.ErrSecretsWithheld,
+	) {
+		t.Errorf("CheckLocation = %v, want ErrSecretsWithheld", err)
 	}
 
 	if pins, err := port.FixProfiles(t.Context(), unit); err == nil || pins != nil {
 		t.Errorf("FixProfiles = %v, %v, want an error", pins, err)
+	}
+}
+
+// TestJobProfilesGates proves that an enforced gate at profile.open stops the
+// pins of a job, before the port reads a profile.
+func TestJobProfilesGates(t *testing.T) {
+	t.Parallel()
+
+	ns := gate.NamespaceScope("acme")
+	live := inventoryOf(inventoryEntry("web", "ws-1"))
+	unit := jobTestUnit(t, "acme", "web")
+
+	for name, row := range map[string]struct {
+		snaps *fakeSnapshots
+		want  error
+		text  string
+	}{
+		"enforced":         {snapshotsOf(testGate(ns, "ask", gate.PointProfileOpen, gate.ModeEnforce)), job.ErrGateEnforced, "ask"},
+		"an unknown mode":  {snapshotsOf(testGate(ns, "odd", gate.PointProfileOpen, gate.Mode(""))), job.ErrGateEnforced, "odd"},
+		"evaluate mode":    {snapshotsOf(testGate(ns, "watch", gate.PointProfileOpen, gate.ModeEvaluate)), nil, ""},
+		"a gate of a save": {snapshotsOf(testGate(ns, "save", gate.PointProfileSave, gate.ModeEnforce)), nil, ""},
+		"unreadable gates": {&fakeSnapshots{cfg: configOf(), err: errJobStoreDown, chains: nil}, job.ErrGateEnforced, "cannot be read"},
+	} {
+		port := jobProfiles{
+			attachments: nil, profiles: nil, settings: nil, log: slog.New(slog.DiscardHandler),
+			gates: jobGates{snapshots: row.snaps, members: inventoryFacts{reader: live, ids: nil, deleted: nil}},
+		}
+
+		err := port.refuseGates(t.Context(), unit)
+		if !errors.Is(err, row.want) || (err != nil && (!strings.Contains(err.Error(), row.text) ||
+			strings.Contains(err.Error(), errJobStoreDown.Error()))) {
+			t.Errorf("%s: refuseGates = %v, want %v with %q", name, err, row.want, row.text)
+		}
+	}
+
+	var bare profile.Service
+
+	port := jobProfiles{
+		attachments: nil,
+		profiles:    &bare,
+		settings:    nil,
+		log:         slog.New(slog.DiscardHandler),
+		gates: jobGates{
+			snapshots: snapshotsOf(testGate(ns, "ask", gate.PointProfileOpen, gate.ModeEnforce)),
+			members:   inventoryFacts{reader: live, ids: nil, deleted: nil},
+		},
+	}
+	if pins, err := port.FixProfiles(t.Context(), unit); !errors.Is(err, job.ErrGateEnforced) || pins != nil {
+		t.Errorf("FixProfiles = %v, %v, want ErrGateEnforced", pins, err)
+	}
+
+	port.gates = nil
+	if _, err := port.FixProfiles(t.Context(), unit); !errors.Is(err, ErrMissingOption) {
+		t.Errorf("FixProfiles with no gates = %v, want ErrMissingOption", err)
 	}
 }

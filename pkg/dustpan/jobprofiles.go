@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -18,7 +20,7 @@ import (
 // field Profiles of job.ServiceConfig describes each method.
 type jobProfilePort interface {
 	HasProfiles(ctx context.Context, unit identity.Object) (bool, error)
-	OwnLocation(ctx context.Context, unit identity.Object, l job.Location) (bool, error)
+	CheckLocation(ctx context.Context, unit identity.Object, l job.Location) error
 	FixProfiles(ctx context.Context, unit identity.Object) ([]job.ProfilePin, error)
 }
 
@@ -32,13 +34,27 @@ type jobProfiles struct {
 	// settings reads the code location of a unit, or is nil when the server
 	// keeps no unit settings: then no location is the location of the unit.
 	settings *settingsPlanner
+	// gates finds the gates at profile.open, which the server cannot evaluate
+	// for a job yet.
+	gates profileGates
+	log   *slog.Logger
 }
 
-var _ jobProfilePort = jobProfiles{attachments: nil, profiles: nil, settings: nil}
+// profileGates reads the enforced gates of a unit at some decision points.
+// jobGates implements it.
+type profileGates interface {
+	enforcedAt(ctx context.Context, unit identity.Object, points ...gate.DecisionPoint) ([]job.EnforcedGate, error)
+}
+
+var _ jobProfilePort = jobProfiles{attachments: nil, profiles: nil, settings: nil, gates: nil, log: nil}
 
 // newJobProfiles returns the profile port of the job service.
-func newJobProfiles(svc services, cfg *settings, planner job.Planner) (jobProfiles, error) {
-	out := jobProfiles{attachments: nil, profiles: nil, settings: nil}
+func newJobProfiles(svc services, cfg *settings, planner job.Planner, gates profileGates) (jobProfiles, error) {
+	out := jobProfiles{attachments: nil, profiles: nil, settings: nil, gates: gates, log: cfg.logger}
+	if out.log == nil {
+		out.log = slog.Default()
+	}
+
 	if cfg.profiles.store == nil {
 		return out, nil
 	}
@@ -70,11 +86,11 @@ func (p jobProfiles) HasProfiles(ctx context.Context, unit identity.Object) (boo
 	return len(found) > 0, nil
 }
 
-// OwnLocation implements jobProfilePort. It compares the stored values, and a
-// name in other letter cases is another repository.
-func (p jobProfiles) OwnLocation(ctx context.Context, unit identity.Object, l job.Location) (bool, error) {
+// CheckLocation implements jobProfilePort. It compares the stored values, and a
+// repository name in other letter cases is another repository.
+func (p jobProfiles) CheckLocation(ctx context.Context, unit identity.Object, l job.Location) error {
 	if p.settings == nil {
-		return false, nil
+		return fmt.Errorf("%w: this server keeps no settings of the unit", job.ErrSecretsWithheld)
 	}
 
 	// No location: the default connection of the namespace counts too.
@@ -82,11 +98,24 @@ func (p jobProfiles) OwnLocation(ctx context.Context, unit identity.Object, l jo
 
 	eff, err := p.settings.effectiveFor(ctx, unit, none)
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	return eff.Repository.Value != "" && l.Repository == eff.Repository.Value &&
-		l.Connection == eff.Connection.Value, nil
+	const fix = "start the job from the code location of the unit"
+
+	switch {
+	case eff.Repository.Value == "":
+		return fmt.Errorf("%w: the setting repository of the unit is empty: set the code location of the unit",
+			job.ErrSecretsWithheld)
+	case l.Repository != eff.Repository.Value:
+		return fmt.Errorf("%w: repository %q is not the setting repository of the unit: %s",
+			job.ErrSecretsWithheld, l.Repository, fix)
+	case l.Connection != eff.Connection.Value:
+		return fmt.Errorf("%w: connection %q is not the setting connection of the unit: %s",
+			job.ErrSecretsWithheld, l.Connection, fix)
+	default:
+		return nil
+	}
 }
 
 // FixProfiles implements jobProfilePort.
@@ -95,12 +124,41 @@ func (p jobProfiles) FixProfiles(ctx context.Context, unit identity.Object) ([]j
 		return nil, fmt.Errorf("%w: profiles", ErrMissingOption)
 	}
 
+	if err := p.refuseGates(ctx, unit); err != nil {
+		return nil, err
+	}
+
 	pins, err := p.profiles.FixForUnit(ctx, unit)
 	if err != nil {
 		return nil, fmt.Errorf("profiles of %s: %w", unit, err)
 	}
 
 	return pins, nil
+}
+
+// refuseGates refuses a unit with an enforced gate at profile.open. This server
+// cannot evaluate the gate for a job yet, so the job must not open the profile as
+// if there were no gate.
+func (p jobProfiles) refuseGates(ctx context.Context, unit identity.Object) error {
+	if p.gates == nil {
+		return fmt.Errorf("%w: the gates of the profiles", ErrMissingOption)
+	}
+
+	enforced, err := p.gates.enforcedAt(ctx, unit, gate.PointProfileOpen)
+	if err != nil {
+		// The text of the cause may hold detail of a driver. The log keeps it and
+		// the caller reads a fixed text.
+		p.log.ErrorContext(ctx, "read the gates of a unit at profile.open", slog.String("unit", unit.String()),
+			slog.String("error", err.Error()))
+
+		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", job.ErrGateEnforced)
+	}
+
+	if len(enforced) > 0 {
+		return &job.GateError{Gates: enforced}
+	}
+
+	return nil
 }
 
 // sharedProfileService returns the one profile service of the server, for the

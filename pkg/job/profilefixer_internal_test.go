@@ -1,0 +1,37 @@
+package job
+
+import (
+	"context"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+)
+
+// uncovered is a profile port that finds no profile.
+type uncovered struct{}
+
+func (uncovered) HasProfiles(context.Context, identity.Object) (bool, error) { return false, nil }
+
+func (uncovered) CheckLocation(context.Context, identity.Object, Location) error { return nil }
+
+func (uncovered) FixProfiles(context.Context, identity.Object) ([]ProfilePin, error) { return nil, nil }
+
+// TestFixProfilesDropsForeignPins sends pins that the port did not make directly
+// to the last layer, as if the check of the planned job failed.
+func TestFixProfilesDropsForeignPins(t *testing.T) {
+	t.Parallel()
+
+	for _, executor := range []ExecutorKind{ExecutorRunner, ExecutorWriteBack} {
+		var (
+			req  StartRequest
+			spec Spec
+			unit identity.Object
+		)
+
+		spec.Executor, spec.Profiles = executor, make([]ProfilePin, 1)
+
+		if err := fixProfiles(t.Context(), uncovered{}, unit, &req, &spec); err != nil || spec.Profiles != nil {
+			t.Errorf("%s: pins = %+v, %v, want none", executor, spec.Profiles, err)
+		}
+	}
+}

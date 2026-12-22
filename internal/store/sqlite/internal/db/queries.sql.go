@@ -10981,7 +10981,7 @@ func (q *Queries) GetPrincipalState(ctx context.Context, id string) (GetPrincipa
 	return i, err
 }
 
-const getProfileAttachment = `-- name: GetProfileAttachment :one
+const getProfileAttachment = `-- name: GetProfileAttachment :many
 SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
     a.created_at_ms, a.version,
     CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
@@ -11018,25 +11018,42 @@ type GetProfileAttachmentRow struct {
 
 // One attachment. The names are the names that the stable ID of its object has
 // now. A deleted unit keeps its name until its purge.
-func (q *Queries) GetProfileAttachment(ctx context.Context, arg GetProfileAttachmentParams) (GetProfileAttachmentRow, error) {
-	row := q.db.QueryRowContext(ctx, getProfileAttachment, arg.NamespaceID, arg.ID)
-	var i GetProfileAttachmentRow
-	err := row.Scan(
-		&i.ID,
-		&i.ProfileID,
-		&i.ObjectKind,
-		&i.ObjectID,
-		&i.Tag,
-		&i.Position,
-		&i.AuthorityID,
-		&i.CreatedBy,
-		&i.CreatedAtMs,
-		&i.Version,
-		&i.UnitTool,
-		&i.UnitName,
-		&i.CollectionName,
-	)
-	return i, err
+// Two units with one ID give two rows, and the caller refuses them.
+func (q *Queries) GetProfileAttachment(ctx context.Context, arg GetProfileAttachmentParams) ([]GetProfileAttachmentRow, error) {
+	rows, err := q.db.QueryContext(ctx, getProfileAttachment, arg.NamespaceID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetProfileAttachmentRow
+	for rows.Next() {
+		var i GetProfileAttachmentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getProfileAttachmentVersion = `-- name: GetProfileAttachmentVersion :one
@@ -23475,6 +23492,9 @@ type ListProfileAttachmentsForUnitRow struct {
 
 // The attachments that cover a unit, in merge order: the namespace, the
 // collection that holds the unit now, the unit, each by position.
+// Defense in depth: the ID of a collection is unique in the database, so the
+// join on c.id finds one row. The namespace in that join stays so that a schema
+// without the constraint gives no name of another namespace.
 func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListProfileAttachmentsForUnitParams) ([]ListProfileAttachmentsForUnitRow, error) {
 	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsForUnit, arg.NamespaceID, arg.UnitID)
 	if err != nil {

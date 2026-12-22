@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -243,6 +244,10 @@ func TestStartCheckErrors(t *testing.T) {
 			"job.unsupported",
 		},
 		{"no pool", runner.ErrPoolRequired, http.StatusConflict, "runner.pool-required"},
+		{"withheld", job.ErrSecretsWithheld, http.StatusConflict, "job.secrets-withheld"},
+		{"secret variable", profile.ErrSecretVariable, http.StatusUnprocessableEntity, "profile.secret-variable"},
+		{"profile not found", profile.ErrNotFound, http.StatusNotFound, "profile.not-found"},
+		{"attachment authority", profile.ErrAttachmentAuthority, http.StatusForbidden, "profile.attachment-authority"},
 		{"frozen", job.ErrFrozen, http.StatusConflict, "job.frozen"},
 		{"same minute, other request", job.ErrKeyConflict, http.StatusConflict, "drift.start-conflict"},
 		{"fenced", namespace.ErrFenced, http.StatusConflict, "namespace.fenced"},
@@ -389,6 +394,9 @@ func TestStartWritesADenialForEachRefusal(t *testing.T) {
 		{"limit", job.ErrLimit, "too many open jobs"},
 		{"gate", &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}, "no-plans"},
 		{"no pool", runner.ErrPoolRequired, "runner.pool-required"},
+		{"withheld", fmt.Errorf("%w: hunter2", job.ErrSecretsWithheld), "not a protected branch"},
+		{"secret variable", fmt.Errorf("%w: hunter2", profile.ErrSecretVariable), "cannot open a profile"},
+		{"attachment authority", fmt.Errorf("%w: hunter2", profile.ErrAttachmentAuthority), "cannot open a profile"},
 		{"unsupported", fmt.Errorf("%w: hunter2", job.ErrUnsupported), "the server cannot start this job"},
 		{
 			"policy that also wraps denied",
