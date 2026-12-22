@@ -8973,6 +8973,7 @@ var pkg/stack.ErrInvalidTags error
 var pkg/stack.ErrInvalidUpdate error
 var pkg/stack.ErrInvalidUpdateKey error
 var pkg/stack.ErrItemKeyUnavailable error
+var pkg/stack.ErrJobNotOwn error
 var pkg/stack.ErrJobWrite error
 var pkg/stack.ErrJournalBatch error
 var pkg/stack.ErrJournalBuildTimeout error

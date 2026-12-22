@@ -428,3 +428,43 @@ func TestJobCancelsOnlyItsOwnUpdate(t *testing.T) {
 		})
 	}
 }
+
+// changedOwner gives the update to a job on its first read only, as when a
+// start gives the update to another caller between two reads.
+type changedOwner struct {
+	stack.UpdateStore
+
+	job   string
+	reads int
+}
+
+func (s *changedOwner) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID) (stack.Update, error) {
+	u, err := s.UpdateStore.GetUpdate(ctx, ref, id)
+
+	s.reads++
+	if s.reads == 1 {
+		u.JobID = s.job
+	}
+
+	return u, err
+}
+
+// TestJobCancelComparesTheJobAgain cancels the update of a person as a job, when only
+// the first read names this job. It fails when the cancel does not compare the job of
+// the row that it ends.
+func TestJobCancelComparesTheJobAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	u := startedUpdate(t, f, f.svc, "")
+	svc := withUpdateStore(t, f, nil, &changedOwner{UpdateStore: f.store, job: jobWriter, reads: 0})
+
+	_, err := svc.Cancel(stack.WithJob(t.Context(), jobWriter), f.ref, u.ID)
+	if !errors.Is(err, stack.ErrJobNotOwn) {
+		t.Fatalf("cancel = %v, want %v", err, stack.ErrJobNotOwn)
+	}
+
+	if after, readErr := f.svc.Get(t.Context(), f.ref, u.ID); readErr != nil || after.Status != stack.StatusRunning {
+		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, stack.StatusRunning)
+	}
+}

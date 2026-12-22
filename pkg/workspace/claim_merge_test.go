@@ -619,8 +619,10 @@ func TestMergeAtomicCommit_DisjointLaterCommitMerges(t *testing.T) {
 
 // checkTruncatedUploadRefused sends state JSON that ends early under a claim
 // and expects a refusal with the current version unchanged.
-func checkTruncatedUploadRefused(ctx context.Context, t *testing.T, f fixture) {
+func checkTruncatedUploadRefused(t *testing.T, f fixture) {
 	t.Helper()
+
+	ctx := t.Context()
 
 	curBefore, err := f.svc.Current(ctx, f.ws.ID)
 	if err != nil {
@@ -700,7 +702,7 @@ func TestMergeAtomicCommit_NoHalfState(t *testing.T) {
 		t.Fatalf("failed merge leaked into current: %s", got)
 	}
 	checkConcurrentWinner(t, baseContent)
-	checkTruncatedUploadRefused(ctx, t, f)
+	checkTruncatedUploadRefused(t, f)
 	checkCrashAtCommit(t, baseContent)
 }
 
