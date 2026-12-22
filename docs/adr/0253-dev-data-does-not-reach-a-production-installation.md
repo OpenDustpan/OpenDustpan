@@ -5,6 +5,7 @@ Status: accepted · 2026-10-19. The project owner decided it. Applies ADR 250 to
 Changed by:
 
 - ADR 389 changes decision 6: on the path with `KeepAccessTables`, the swap keeps the live `temp_admins` rows. The test row 2g changes with it.
+- ADR 460 changes decision 2: the manifest format number goes from 3 to 4.
 
 ## Context
 

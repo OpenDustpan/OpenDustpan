@@ -7,6 +7,7 @@ Changed by:
 - ADR 248 changes: the deferred restore into another region in the
   consequences is moot.
 - ADR 253 changes decision 4: the manifest format number rises from 2 to 3.
+- ADR 460 changes decision 4: the manifest format number goes to 4.
 
 ## Context
 
