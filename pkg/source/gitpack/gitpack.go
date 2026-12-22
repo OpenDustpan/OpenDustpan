@@ -39,16 +39,22 @@ const (
 	SHA256 Format = "sha256"
 )
 
-// newHash returns the hash of f, or nil for an unknown format.
-func (f Format) newHash() hash.Hash {
-	switch f {
-	case SHA1:
-		return newSHA1()
-	case SHA256:
-		return sha256.New()
-	default:
-		return nil
+// check returns ErrFormat for an unknown format.
+func (f Format) check() error {
+	if f != SHA1 && f != SHA256 {
+		return ErrFormat
 	}
+
+	return nil
+}
+
+// newHash returns the hash of f. The caller has the result of check.
+func (f Format) newHash() hash.Hash {
+	if f == SHA1 {
+		return newSHA1()
+	}
+
+	return sha256.New()
 }
 
 // Type is the type of an object.
@@ -227,13 +233,12 @@ func (p *Pack) find(name string, t Type) (id, object, error) {
 func parseID(f Format, name string) (id, error) {
 	var key id
 
-	h := f.newHash()
-	if h == nil {
-		return key, ErrFormat
+	if err := f.check(); err != nil {
+		return key, err
 	}
 
-	if len(name) != hex.EncodedLen(h.Size()) {
-		return key, fmt.Errorf("%w: an object ID of %s has %d characters", ErrCorrupt, f, hex.EncodedLen(h.Size()))
+	if size := hex.EncodedLen(f.newHash().Size()); len(name) != size {
+		return key, fmt.Errorf("%w: an object ID of %s has %d characters", ErrCorrupt, f, size)
 	}
 
 	n, err := hex.Decode(key[:], []byte(name))

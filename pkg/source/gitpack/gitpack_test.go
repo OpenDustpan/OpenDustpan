@@ -264,8 +264,12 @@ func TestDeltaSpool(t *testing.T) {
 	}
 
 	info, err := file.Stat()
-	if err != nil || info.Size() > 1<<16 {
-		t.Errorf("the spool has %d bytes, %v, want at most %d", info.Size(), err, 1<<16)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+
+	if info.Size() > 1<<16 {
+		t.Errorf("the spool has %d bytes, want at most %d", info.Size(), 1<<16)
 	}
 }
 
