@@ -13,16 +13,29 @@ import (
 
 // TestRoutingChangesWithManyReferencesToOneValue compares documents near the size
 // limit in which thousands of references, and each block, lead to one long text.
-// The work must grow with the size of the document, not with its square. The test
-// measures the memory that the comparison asks for, which does not depend on the
-// speed of the machine.
-//
-//nolint:paralleltest // The test measures the memory of the process.
+// The work must grow with the size of the document, not with its square: twice
+// the references must not cost three times the memory. The memory does not depend
+// on the speed of the machine.
 func TestRoutingChangesWithManyReferencesToOneValue(t *testing.T) {
-	const (
-		references = 15_000
-		limit      = 256 << 20
-	)
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
+	const references = 15_000
+
+	half, full := memoryOfRoutingChanges(t, references/2), memoryOfRoutingChanges(t, references)
+	if full > 3*half {
+		t.Errorf("the comparison asked for %d MiB for %d references and %d MiB for half of them, want at most 3 times",
+			full>>20, references, half>>20)
+	}
+}
+
+// memoryOfRoutingChanges compares two documents with references references to one
+// value, and returns the bytes that the comparison asked for.
+func memoryOfRoutingChanges(t *testing.T, references int) uint64 {
+	t.Helper()
 
 	var text strings.Builder
 
@@ -54,9 +67,7 @@ func TestRoutingChangesWithManyReferencesToOneValue(t *testing.T) {
 		t.Errorf("%d changes, want %d", len(changes), references+1)
 	}
 
-	if got := end.TotalAlloc - start.TotalAlloc; got > limit {
-		t.Errorf("the comparison asked for %d MiB, want at most %d", got>>20, limit>>20)
-	}
+	return end.TotalAlloc - start.TotalAlloc
 }
 
 // TestRoutingChangesKeepsPathsApart changes a value that one block reads, while

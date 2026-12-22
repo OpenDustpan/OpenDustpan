@@ -31,13 +31,116 @@ type readTarget struct {
 	reads []ID
 }
 
+// readBudget gives a save the profile revisions that it reads, each once. It
+// ends the save with ErrLimit after MaxOpenRevisions revisions, and the saved
+// one counts too, so a save and an open have the same limit. A small document
+// can name thousands of profiles, and each one costs two reads of the store.
+type readBudget struct {
+	svc   *Service
+	ns    namespace.Name
+	spent int
+	// named holds the profile and the revision of each name that the document
+	// reads, and newest the newest revision of each profile.
+	named  map[profileAt]readTarget
+	newest map[ID]readTarget
+	// gone holds the profiles that do not exist any more.
+	gone map[ID]bool
+}
+
+// profileAt is a profile name with a revision number or a tag.
+type profileAt struct {
+	name Name
+	at   string
+}
+
+func newReadBudget(svc *Service, ns namespace.Name) *readBudget {
+	return &readBudget{
+		svc: svc, ns: ns, spent: 1, named: map[profileAt]readTarget{}, newest: map[ID]readTarget{}, gone: map[ID]bool{},
+	}
+}
+
+// spend takes one revision, before its reads of the store.
+func (b *readBudget) spend() error {
+	b.spent++
+	if b.spent > MaxOpenRevisions {
+		return fmt.Errorf("%w: a save reads at most %d revisions: its own one and the ones that it reads, "+
+			"with their reads", ErrLimit, MaxOpenRevisions)
+	}
+
+	return nil
+}
+
+// target returns the live profile and the revision that ref names.
+func (b *readBudget) target(ctx context.Context, ref reference) (readTarget, error) {
+	key := profileAt{name: ref.Name, at: ref.At}
+	if ref.At == string(TagLatest) {
+		key.at = ""
+	}
+
+	if target, ok := b.named[key]; ok {
+		target.ref = ref
+
+		return target, nil
+	}
+
+	if err := b.spend(); err != nil {
+		return readTarget{}, err
+	}
+
+	target, err := b.svc.resolveRead(ctx, b.ns, ref)
+	if err != nil {
+		return readTarget{}, err
+	}
+
+	b.named[key] = target
+	if key.at == "" {
+		b.newest[target.p.ID] = target
+	}
+
+	return target, nil
+}
+
+// next returns the profile id with the reads of its newest revision. It reports
+// false for a deleted profile.
+func (b *readBudget) next(ctx context.Context, id ID) (readTarget, bool, error) {
+	if target, ok := b.newest[id]; ok || b.gone[id] {
+		return target, ok, nil
+	}
+
+	if err := b.spend(); err != nil {
+		return readTarget{}, false, err
+	}
+
+	p, err := b.svc.store.Get(ctx, b.ns, RefByID(id))
+	if errors.Is(err, ErrNotFound) {
+		b.gone[id] = true
+
+		return readTarget{}, false, nil
+	}
+
+	if err != nil {
+		return readTarget{}, false, fmt.Errorf("get profile %s: %w", id, err)
+	}
+
+	rev, err := b.svc.store.Revision(ctx, b.ns, p.ID, At{Number: 0, Tag: ""})
+	if err != nil {
+		return readTarget{}, false, fmt.Errorf("read revision of %s: %w", p.Name, err)
+	}
+
+	target := readTarget{ref: reference{Name: p.Name, At: "", Kind: ""}, p: p, reads: rev.Reads}
+	b.newest[id] = target
+
+	return target, true, nil
+}
+
 // resolveReads checks each read of job.doc at the save and answers the IDs
 // of the profiles that it reads, in ID order. Each read must name a live
 // profile of the namespace and a revision of it that exists: a number or a
 // tag of that profile. The caller needs profile:open on each profile
 // that the revision reads and the revision before did not. The reads must
-// not make a cycle back to the profile, and must not be deeper than
-// MaxOpenDepth levels. Each refusal writes an audit entry.
+// not make a cycle back to the profile, must not be deeper than MaxOpenDepth
+// levels, and must not be more than MaxOpenRevisions revisions. Each refusal
+// writes an audit entry.
 func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]ID, error) {
 	refs, err := job.doc.references()
 	if err != nil {
@@ -48,7 +151,9 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 		return nil, mergeErr
 	}
 
-	targets, err := s.resolveTargets(ctx, job, refs)
+	budget := newReadBudget(s, job.ns)
+
+	targets, err := resolveTargets(ctx, budget, job, refs)
 	if err != nil {
 		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, err)
 	}
@@ -57,7 +162,7 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 		return nil, openErr
 	}
 
-	if graphErr := s.checkReadGraph(ctx, job, targets); graphErr != nil {
+	if graphErr := checkReadGraph(ctx, budget, job, targets); graphErr != nil {
 		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, graphErr)
 	}
 
@@ -76,15 +181,15 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 
 // resolveTargets resolves each read of refs. A read of the profile of job
 // itself is a cycle.
-func (s *Service) resolveTargets(ctx context.Context, job readsJob, refs []reference) ([]readTarget, error) {
-	targets := make([]readTarget, 0, len(refs))
+func resolveTargets(ctx context.Context, budget *readBudget, job readsJob, refs []reference) ([]readTarget, error) {
+	var targets []readTarget
 
 	for _, ref := range refs {
 		if ref.Name == job.name {
 			return nil, fmt.Errorf("%w: %s -> %s", ErrImportCycle, job.name, ref)
 		}
 
-		target, err := s.resolveRead(ctx, job.ns, ref)
+		target, err := budget.target(ctx, ref)
 		if err != nil {
 			return nil, err
 		}
@@ -169,8 +274,8 @@ func (s *Service) resolveRead(ctx context.Context, ns namespace.Name, ref refere
 // from the document, and the stored reads of each profile after it. A path
 // back to the profile fails with ErrImportCycle, which names the path. A path
 // of more than MaxOpenDepth levels fails with ErrLimit.
-func (s *Service) checkReadGraph(ctx context.Context, job readsJob, targets []readTarget) error {
-	w := readWalk{svc: s, ns: job.ns, root: job.id, path: []string{string(job.name)}, height: map[ID]int{}}
+func checkReadGraph(ctx context.Context, budget *readBudget, job readsJob, targets []readTarget) error {
+	w := readWalk{budget: budget, root: job.id, path: []string{string(job.name)}, height: map[ID]int{}}
 
 	for i := range targets {
 		if _, err := w.visit(ctx, targets[i].p, targets[i].reads, 1); err != nil {
@@ -183,10 +288,9 @@ func (s *Service) checkReadGraph(ctx context.Context, job readsJob, targets []re
 
 // readWalk is one walk of checkReadGraph.
 type readWalk struct {
-	svc  *Service
-	ns   namespace.Name
-	root ID
-	path []string
+	budget *readBudget
+	root   ID
+	path   []string
 	// height holds, for each profile that the walk finished, the number of
 	// levels of reads below it. A second path to the profile uses it, so
 	// the walk reads each profile once.
@@ -231,30 +335,25 @@ func (w *readWalk) step(ctx context.Context, id ID, depth int) (int, error) {
 		return 0, fmt.Errorf("%w: %s", ErrImportCycle, strings.Join(append(w.path, w.path[0]), " -> "))
 	}
 
-	next, err := w.svc.store.Get(ctx, w.ns, RefByID(id))
-	if errors.Is(err, ErrNotFound) {
+	next, live, err := w.budget.next(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+
+	if !live {
 		// A deleted profile reads nothing: the open of a profile that reads
 		// it fails there.
 		return 0, nil
 	}
 
-	if err != nil {
-		return 0, fmt.Errorf("get profile %s: %w", id, err)
-	}
-
-	if slices.Contains(w.path, string(next.Name)) {
+	if slices.Contains(w.path, string(next.p.Name)) {
 		// A cycle that does not pass through the saved profile is a cycle
 		// of stored revisions. The open refuses it. The walk does not
 		// follow it again.
 		return 0, nil
 	}
 
-	rev, err := w.svc.store.Revision(ctx, w.ns, next.ID, At{Number: 0, Tag: ""})
-	if err != nil {
-		return 0, fmt.Errorf("read revision of %s: %w", next.Name, err)
-	}
-
-	h, err := w.visit(ctx, next, rev.Reads, depth+1)
+	h, err := w.visit(ctx, next.p, next.reads, depth+1)
 	if err != nil {
 		return 0, err
 	}
