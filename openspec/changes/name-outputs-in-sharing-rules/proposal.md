@@ -75,7 +75,7 @@ Not in this change:
   output, and the stable ID of each unit and collection, as before.
 - **ADR 322** (changed by ADR 325, 326 and 362): "until the first tag, each dialect keeps one
   numbered baseline. A change to the schema edits it in place."
-- **ADR 250** (owner): the layers and one hostile test for each are in `design.md`.
+- **ADR 250** (owner; see the ADRs 382 and 396 in its list "Changed by"): the layers and one hostile test for each are in `design.md`.
 
 No conflict.
 

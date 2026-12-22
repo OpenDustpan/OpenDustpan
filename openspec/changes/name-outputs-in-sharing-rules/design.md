@@ -8,6 +8,11 @@
   answers the names that they share. So three facts come from one read of the rules: what the
   answer holds, what the audit entry says, and which rule gave each name. A rule that somebody
   narrows during the load has its new names. The zero `Decision` shares nothing.
+- **Each read by a job has two checks.** On main, only a Pulumi producer has a check before and
+  after the load. A workspace has one check, before the load, so its names would come too late.
+  The reader now uses both checks for each tool. The final check compares the ID of the state that
+  the reader loaded with the latest one, and a new state answers `outputshare.ErrStateMoved` with
+  no entry. So the entry never names a state that the job did not get.
 - **`Find` returns each match.** One rule can share a part of what another rule shares. The
   union of all matches does not depend on the order of the IDs.
 
@@ -44,13 +49,16 @@ type OutputName struct {
 }
 
 // ReadRequest gets Loaded []OutputName: the outputs that the caller loaded and wants to
-// answer. It is empty for a check before the load.
+// answer. It is empty for a check before the load. Only a job of another unit uses it.
+//
+// ReadRequest gets Single bool: the route answers one output. When Loaded then holds a secret
+// that a rule names, the checker denies with CheckSecrets.
 
 // Decision keeps Kind and Secrets, and gets Rules []ID in place of Rule: each rule that gave
 // a name of the answer, sorted.
 
 // Shares reports whether the answer may hold the output of Loaded with this name. A read by a
-// principal and a read by a job of its own unit share each name of Loaded.
+// principal and a read by a job of its own unit have no filter: it answers true for each name.
 func (d Decision) Shares(name string) bool
 
 type Store interface {
@@ -91,7 +99,9 @@ by a job of its own unit.
   same work, write the same kind of entry and answer the same 404.
 - The handler does not set `Secrets` for a job. On main it does, so a job gets 403 for a secret
   output and 404 for an unknown name, and it can probe for the names of secret outputs.
-- A secret output that a rule names answers 403, as today. The job knows its name from the list.
+- A secret output that a rule names answers 403, as today. The checker decides it (`Single`), so
+  the refusal keeps its denied entry with `CheckSecrets` and counts toward the limit of denials.
+  The job knows the name from the list.
 - Neither 404 counts as a denial, so the limit of denials does not tell the two apart.
 
 Routes, for a unit, a collection and a namespace as the producer:
@@ -135,6 +145,9 @@ The route makes the states in this order:
 The save commits before the read of the states. So an error of the read never changes the status
 of a save.
 
+The body of a rule route has a limit of 512 KiB. The limit on main is 1 KiB, and two full lists need
+more than 50 KiB. The switch of output sharing keeps its limit of 1 KiB.
+
 Stored schema, both dialects. `output_sharing_rules` gets `shares_each_plain` (SQLite `INTEGER`
 0 or 1, PostgreSQL `BOOLEAN`, not null, no default) and `version` (integer, 1 or more). NEW table
 `output_sharing_rule_outputs`: `namespace`, `rule_id`, `name` (text) and `secret` (as
@@ -146,20 +159,33 @@ Foreign key: the rule, with a delete in the same transaction. The new table is i
 
 The entry of a save, a change and a delete lists the names of both lists. The entry of a change
 holds the lists before and after. The checker writes the entry of a read by a job in the final
-check, as on main. The entry lists the names that the answer holds, and each rule that gave one
-of them. A read that shares no output lists none. No entry holds a value.
+check, as on main. No entry holds a value.
+
+The entry of a read has one change with the key `outputs`. Its new value has one line for each
+output of the answer: the name and the IDs of the rules that gave it. The reason names the unit
+of the job, as on main. A second change with the key `rules` lists each rule that matched, so a read that
+shares no output still says which rule allowed it.
+
+A name can come from the state, and `audit.Entry` refuses a hidden character. So the entry holds each
+name in the form of `strconv.QuoteToASCII`. A name of more than 256 bytes appears as its first 200
+bytes and its SHA-256. A list of more than 1 MiB continues in the next change. So no name of an
+output can make the append fail, and a read that works on main still works.
+
+`Selection` refuses each character that `ident.IsHiddenRune` reports and text that is not valid
+UTF-8. An output with such a name is shared only by a rule that shares each plain output.
 
 ## Layers
 
 | Input | Layer | Guard | Hostile test |
 | --- | --- | --- | --- |
 | Body | handler | strict decode, both limits, the text check of `internal/textbody` | `TestRuleOutputsHostile` |
-| Names | domain | the rules of `Selection`: empty, too long, a control rune, a name in both lists | `TestSelection` |
+| Names | domain | the rules of `Selection`: empty, too long, a hidden character, not UTF-8, a name in both lists | `TestSelection` |
 | Change | service | `unit:manage-sharing` on the producer of the route | `TestReplaceRuleAuthority` |
 | States of a rule | handler | no fact of the state without `unit:read-outputs` | `TestRuleStatesUnknown` |
 | Stored row | store | constraints, and a row that fails `Rule.Validate` never matches | `outputsharetest` hostile rows |
 | Read by a job | domain | the zero `Decision` and a name that was not in `Loaded` share nothing | `TestDecisionShares` |
 | Read by a job | checker | the live rules at the final check, and the union of the matches | `TestJobReadNarrowedRule` |
-| Read by a job | each outputs route | an output that no rule shares is in no answer, and one name answers the same 404 as an unknown name | `TestJobReadsNamedOutputs`, one row for each route |
+| Name from the state | checker | a hostile name is escaped in the entry | `TestJobReadHostileName` |
+| Read by a job | each outputs route | an output that no rule shares is in no answer, and one name answers the same 404 as an unknown name | `TestJobReadsNamedOutputs`, one row for each route and each tool |
 
 Each check stays when another layer has the same check, with a comment that says so.

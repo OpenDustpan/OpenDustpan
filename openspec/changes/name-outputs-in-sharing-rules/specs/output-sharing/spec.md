@@ -19,6 +19,18 @@ A sharing rule SHALL share each root output that is not secret when it has no li
 - **WHEN** a job asks for one output that the rules do not share, plain or secret
 - **THEN** the answer is the same 404 as for an output that does not exist
 
+#### Scenario: One named secret
+- **WHEN** a job asks for one secret output that a rule names
+- **THEN** the answer is 403, and the audit log has a denied entry with the check `secrets`
+
+#### Scenario: State that moves during a read
+- **WHEN** a new state of the producer comes in while the server loads the outputs, for a producer of each tool
+- **THEN** the server answers no value, and no entry says that the job read a state
+
+#### Scenario: Output name with a hidden character
+- **WHEN** the state has a plain output whose name has a hidden character, and the rule shares each plain output
+- **THEN** the job gets the output, and the audit entry has the name in its escaped form
+
 #### Scenario: Read of the own unit
 - **WHEN** a job reads the outputs of its own unit
 - **THEN** no rule applies, and the answer does not change
