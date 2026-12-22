@@ -23,21 +23,37 @@ import (
 // member set. The error wraps errBadBody. The answer to the client holds only the
 // text of errBadBody, never the text of the body.
 func decodeBody(body []byte, v any) (int, error) {
-	if err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(false)); err != nil {
+	// This read comes first, so that a body with too many unknown members costs little.
+	//
+	// Defense in depth: this decoder refuses a repeated name and invalid UTF-8 too. It
+	// does not rely on the decode below.
+	n, err := ignoredMembers(jsontext.NewDecoder(bytes.NewReader(body)), reflect.TypeOf(v))
+	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errBadBody, err)
 	}
 
-	// Defense in depth: this decoder refuses a repeated name and invalid UTF-8 too. It
-	// does not rely on the decode above.
-	n, err := ignoredMembers(jsontext.NewDecoder(bytes.NewReader(body)), reflect.TypeOf(v))
-	if err != nil {
+	if err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(false)); err != nil {
 		return 0, fmt.Errorf("%w: %w", errBadBody, err)
 	}
 
 	return n, nil
 }
 
-// ignoredMembers reads the next value of dec, which the caller decoded into a value
+// maxIgnoredMembers bounds the unknown members of one body. A later release adds a
+// few. Some paths read the body before they check a token, so a body of unknown
+// members must not cost much.
+const maxIgnoredMembers = 256
+
+// boundIgnored returns an error for more than maxIgnoredMembers unknown members.
+func boundIgnored(n int) error {
+	if n > maxIgnoredMembers {
+		return fmt.Errorf("%w: a body has at most %d unknown members", errBadBody, maxIgnoredMembers)
+	}
+
+	return nil
+}
+
+// ignoredMembers reads the next value of dec, which the caller decodes into a value
 // of the type t, and returns the number of object members that t does not have. It
 // returns an error for a member that differs from a member of t only in letter case.
 // The error does not hold the name: the name is text of the client.
@@ -82,6 +98,9 @@ func ignoredInObject(dec *jsontext.Decoder, members map[string]reflect.Type) (in
 		}
 
 		count += n
+		if err := boundIgnored(count); err != nil {
+			return 0, err
+		}
 	}
 
 	if _, err := dec.ReadToken(); err != nil {
@@ -124,6 +143,9 @@ func ignoredInArray(dec *jsontext.Decoder, elem reflect.Type) (int, error) {
 		}
 
 		count += n
+		if err := boundIgnored(count); err != nil {
+			return 0, err
+		}
 	}
 
 	if _, err := dec.ReadToken(); err != nil {

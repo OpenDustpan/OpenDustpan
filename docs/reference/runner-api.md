@@ -106,7 +106,8 @@ The server ignores a member that it does not know, because a later release of
 the runner or the launcher can send one. The server then writes one log line at
 the level `debug` for each runner, or for the workspace of a claim. The line has
 the number of the ignored members. It has no name and no value of one. A server
-writes the line again after a restart. The objects `stepUser` and `runAs` name
+writes the line again after a restart. A body with more than 256 unknown members
+gets 400 with the code `invalid`. The objects `stepUser` and `runAs` name
 the user of a step, so they accept only the keys `uid` and `gid`.
 
 A runner and a launcher also ignore a member of an answer that they do not know.
@@ -493,6 +494,8 @@ the next entry.
 | `unknown` | the recorder refuses the chunk with a cap or a rule that the server does not know | the answer of the error of the recorder |
 
 The end of a step names the number of chunks and the SHA-256 of the whole log.
+It must have `exitCode`: the server refuses an end with no `exitCode`, or with
+`null`, with 400 and the code `invalid`.
 It also names `cleanupMode` and, after a failed sweep, `sweepFailure`. The
 `cleanupMode` is `pid1`, `subreaper` or `process-group`. The server refuses an
 empty or unknown mode with 400 and the code `invalid`. The `sweepFailure` is

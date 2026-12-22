@@ -3,6 +3,7 @@ package runnerapi
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -108,10 +109,66 @@ func TestDecodeBodyIgnoresNewMembers(t *testing.T) {
 				t.Fatalf("decodeBody = %d, %v; want %d, refused %t", n, err, tc.want, tc.refused)
 			}
 
-			if req.ExitCode != 3 {
-				t.Fatalf("exit code = %d, want 3", req.ExitCode)
+			if want := 3; !tc.refused && req.ExitCode != want {
+				t.Fatalf("exit code = %d, want %d", req.ExitCode, want)
 			}
 		})
+	}
+}
+
+// TestDecodeBodyBoundsNewMembers proves that a body with more unknown members than
+// the bound is refused, also when they are in many elements.
+func TestDecodeBodyBoundsNewMembers(t *testing.T) {
+	t.Parallel()
+
+	members := func(n int) string {
+		names := make([]string, 0, n)
+		for i := range n {
+			names = append(names, `"new`+strconv.Itoa(i)+`":0`)
+		}
+
+		return strings.Join(names, ",")
+	}
+
+	elements := strings.TrimSuffix(strings.Repeat(`{"new":0},`, maxIgnoredMembers+1), ",")
+
+	for _, tc := range []struct {
+		name, body string
+		refused    bool
+	}{
+		{"at the bound", "{" + members(maxIgnoredMembers) + "}", false},
+		{"above the bound", "{" + members(maxIgnoredMembers+1) + "}", true},
+		{"above the bound in elements", `{"helperDenials":[` + elements + `]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var req protocol.StepEnd
+
+			if _, err := decodeBody([]byte(tc.body), &req); tc.refused != errors.Is(err, errBadBody) {
+				t.Fatalf("decodeBody = %v, want refused %t", err, tc.refused)
+			}
+		})
+	}
+}
+
+// TestStepEndNeedsItsExitCode sends bodies straight to needExitCode. A wrong name of
+// the exit code must not read as a success.
+func TestStepEndNeedsItsExitCode(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{
+		`{}`, `{"exitCode":null}`, `{"exit_code":1}`, `{"exitcode":1}`, `{"exitCode":"1"}`, `{"runAs":{"exitCode":1}}`,
+	} {
+		if err := needExitCode([]byte(body)); err == nil {
+			t.Errorf("needExitCode(%s) = nil, want an error", body)
+		}
+	}
+
+	for _, body := range []string{`{"exitCode":0}`, `{"exitCode":-1,"new":true}`} {
+		if err := needExitCode([]byte(body)); err != nil {
+			t.Errorf("needExitCode(%s) = %v, want nil", body, err)
+		}
 	}
 }
 

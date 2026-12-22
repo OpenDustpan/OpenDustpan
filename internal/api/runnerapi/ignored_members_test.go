@@ -1,11 +1,17 @@
 package runnerapi_test
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -100,6 +106,86 @@ func TestUnverifiedRunnerGetsNoLine(t *testing.T) {
 
 			if strings.Contains(s.logs.String(), "fields=") {
 				t.Fatal("the server wrote the line for a caller that it did not verify")
+			}
+		})
+	}
+}
+
+// TestJoinWithNewFieldsWritesALine proves that a join of a later release is accepted,
+// and that the line names the runner that joined.
+func TestJoinWithNewFieldsWritesALine(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			r := s.newRunner("builder-2")
+			token := s.joinToken(s.pool)
+
+			status, raw := r.raw(protocol.PathJoin, newMembers(t, protocol.JoinRequest{
+				Token: token, Pool: s.pool, Name: r.name, Kind: string(runner.KindMachine),
+				Isolation: string(runner.IsolationGVisor), Labels: nil, PublicKey: r.pub,
+				Proof: ed25519.Sign(r.priv, runner.JoinChallenge(serverURL, s.pool, r.name, token)),
+			}), r.release)
+			if status != http.StatusOK {
+				t.Fatalf("join = %d %s, want 200", status, raw)
+			}
+
+			var joined protocol.JoinResponse
+
+			decode(t, raw, &joined)
+
+			if !strings.Contains(s.logs.String(), "runner="+joined.Runner+" fields=2\n") {
+				t.Fatal("the server wrote no line for the runner that joined")
+			}
+		})
+	}
+}
+
+// TestClaimWithNewFieldsWritesALine proves that a workspace claim of a later release is
+// accepted, and that the line names the workspace.
+func TestClaimWithNewFieldsWritesALine(t *testing.T) {
+	t.Parallel()
+
+	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	w := newClaimWorldWith(t, allowAllAuthorizer{}, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+		func(cfg *runnerapi.Config) {
+			cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		})
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-1"),
+		newMembers(t, registerBody(w, "job-1", "a.b")))
+	if status != http.StatusCreated {
+		t.Fatalf("register = %d %s, want 201", status, raw)
+	}
+
+	if !strings.Contains(logs.String(), "workspace="+w.wsID+" fields=2\n") {
+		t.Fatal("the server wrote no line for the workspace of the claim")
+	}
+}
+
+// TestStepEndWithNoExitCode proves that the route refuses a step end whose exit code
+// has a wrong name, and records no end.
+func TestStepEndWithNoExitCode(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			l := s.launch()
+
+			l.expect(t, "step end", l.post(strings.Replace(protocol.PathSessionStepEnd, "{step}", "plan", 1),
+				map[string]any{"exit_code": 1, "cleanupMode": "process-group"}), http.StatusBadRequest, "invalid")
+
+			s.jobs.mu.Lock()
+			defer s.jobs.mu.Unlock()
+
+			if len(s.jobs.ended) != 0 {
+				t.Fatalf("ended steps = %v, want none", s.jobs.ended)
 			}
 		})
 	}

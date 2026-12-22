@@ -55,6 +55,16 @@ that the first release notes must hold.
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
 
+### The runner protocol ignores unknown fields
+
+- Each path of `/runner/v1` ignores a field of a request that the server does
+  not know. Earlier builds answered 400 `invalid`. A wrong name of a field now
+  reads as a missing field. A body can have at most 256 unknown fields.
+- `POST /runner/v1/session/steps/{step}/end` answers 400 `invalid` when the body
+  has no `exitCode`. Earlier builds read a missing `exitCode` as 0.
+- What to do: send `exitCode` in each step end. The launcher of this build
+  always sends it.
+
 ### The reason of a claim release is checked
 
 - `POST /runner/v1/claims/{operation}/release` checks a reason that is not
