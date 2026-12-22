@@ -142,11 +142,12 @@ func (p *dispatchProbe) Authorize(
 
 func TestFollowsDispatchGrants(t *testing.T) {
 	t.Parallel()
-	const service = " final prn-ci"
+	const initialTrace = " final"
+	const service = initialTrace + " prn-ci"
 	const plan = service + " b plan"
 	const read = plan + " a read"
 	for trace, modes := range map[string][]string{
-		" final": {
+		initialTrace: {
 			"read failure", "unbound", "replaced", "disabled", "foreign", "new target", "new source", "wrong trigger",
 			"new target tool", "new source tool", "new saver", "new saver ID", "no authorizer",
 		},
