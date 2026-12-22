@@ -127,8 +127,12 @@ func newLostLab(t *testing.T) *lostLab {
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	//nolint:exhaustruct_v5 // The lab uses only the request helpers of the harness.
-	h := &rtHarness{t: t, cluster: cluster, client: &http.Client{Transport: transport, Timeout: requestLimit}}
+	// The lab uses only the request helpers of the harness.
+	h := new(rtHarness)
+	h.t = t
+	h.cluster = cluster
+	h.client = &http.Client{Transport: transport, Timeout: requestLimit}
+
 	h.call(http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
 
 	return &lostLab{rtHarness: h, loser: loser, units: 0}
