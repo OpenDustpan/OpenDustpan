@@ -68,6 +68,7 @@ func recordBody() apidesc.Body {
 		apidesc.Named[gate.UnitFacts]("DecisionRecordUnitFacts"),
 		apidesc.Named[gate.ChangeFacts]("DecisionRecordChangeFacts"),
 		apidesc.Named[gate.PolicyResult]("DecisionRecordPolicy"),
+		apidesc.Named[gate.AccessRefusal]("DecisionRecordAccess"),
 		apidesc.Named[gate.Requirement]("DecisionRecordRequirement"),
 		apidesc.Named[gate.Approvers]("DecisionRecordApprovers"),
 		apidesc.Named[gate.Signature]("DecisionRecordSignature"),

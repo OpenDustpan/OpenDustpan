@@ -427,10 +427,22 @@ func jobTokenWrite(c Change) error {
 // error. It writes the record of a refusal with Records.NoteRefusal and
 // AccessRefusalWindow.
 //
-// This version evaluates the limits for a call on a unit. It returns nil for
-// a break-glass account, and an error that wraps ErrUnavailable for a call
-// on any other object.
+// The limits of each scope that holds the object count: see ObjectChain. The
+// unit facts of the request are empty for an object that is not a unit.
 func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
+	// The two reads of the limits below share one read of the store.
+	if memoOf(ctx) == nil {
+		ctx = withFactMemo(ctx)
+	}
+
+	// A call that no limit covers needs no subject. The gates refuse a
+	// principal of a kind that they do not know, for example an agent, and
+	// that refusal must not reach a call that has no limit.
+	covered, err := s.hasLimits(ctx, call)
+	if err != nil || !covered {
+		return err
+	}
+
 	subject, err := s.subjects.Subject(ctx, call.Principal)
 	if err != nil {
 		return fmt.Errorf("access limits of %s: %w", call.Action, err)

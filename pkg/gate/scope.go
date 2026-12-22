@@ -471,6 +471,30 @@ func UnitChain(unit identity.Object, c collection.Name) ([]Scope, error) {
 	return append(chain, u), nil
 }
 
+// ObjectChain returns the scopes whose access limits hold for obj, widest
+// first. Every object is in the installation. An object of a namespace is in
+// that namespace too, a collection is also in its own scope, and a unit has the
+// chain of UnitChain. The empty collection name is for a unit in no collection
+// and for an object that is not a unit. It returns ErrInvalid for the zero
+// object, so an object that nobody named never passes with no limit.
+func ObjectChain(obj identity.Object, c collection.Name) ([]Scope, error) {
+	switch {
+	case obj.IsUnit():
+		return UnitChain(obj, c)
+	case obj.String() == "":
+		return nil, fmt.Errorf("%w: the object of the call has no name", ErrInvalid)
+	case obj.Namespace() == "":
+		return []Scope{InstallationScope()}, nil
+	}
+
+	chain := []Scope{InstallationScope(), NamespaceScope(obj.Namespace())}
+	if obj.IsCollection() {
+		chain = append(chain, CollectionScope(obj.Namespace(), collection.Name(obj.CollectionName())))
+	}
+
+	return chain, nil
+}
+
 // unreserved reports whether c is an unreserved character of RFC 3986,
 // which a segment holds as is.
 func unreserved(c byte) bool {

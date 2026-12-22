@@ -144,6 +144,12 @@ func refusalKey(r gate.Record) string {
 		}
 	}
 
+	if r.Access != nil {
+		for i := range r.Access.Limits {
+			limits = append(limits, r.Access.Limits[i].Policy.String())
+		}
+	}
+
 	slices.Sort(limits)
 
 	var b strings.Builder

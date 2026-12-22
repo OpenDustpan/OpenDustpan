@@ -208,6 +208,7 @@
   "result": "awaiting-approval",
   "onlyGateErrors": false,
   "action": "",
+  "access": null,
   "count": 1,
   "lastAt": "2026-10-19T12:00:00Z"
 }

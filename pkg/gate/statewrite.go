@@ -401,11 +401,11 @@ func (r *gateRun) record() Record {
 		AutoApply:      false,
 		Controls:       nil,
 		BreakGlass:     "",
-		OnlyGateErrors: false,
-		Result:         ResultAllow,
-		Action:         "",
-		Count:          1,
-		LastAt:         at,
+		OnlyGateErrors: false, Access: nil,
+		Result: ResultAllow,
+		Action: "",
+		Count:  1,
+		LastAt: at,
 	}
 
 	total := unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
