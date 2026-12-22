@@ -150,15 +150,15 @@ yes.
    now.
    - **A new unknown property needs a new approval (owner, 22 December
      2026. Details by the lead).** This applies when a new plan leaves a property unknown that the approved plan did not show
-     as unknown, also when the set of operations is the same. Each approval records the
+     as unknown, also when the set of operations is the same. Each approval at L1 records the
      unknown and the masked properties that the approver saw. When the server
      cannot read this record, it asks for a new approval. The server names
      the resource and the property. A property that became known does not void
      the approval. The reason: nobody can decide about a property that they
      did not see.
-   - **The rule is for L1 only (owner, 2026-12-22).** An approval at L0 binds to
-     the commit and not to a plan, so it does not get this rule. A review on the Git host in mode 1 binds at
-     L0 at most (ADR 299 decision 3). So with such an approval, an apply can use
+   - **The rule is for L1 only (owner, 2026-12-22).** An approval at L0,
+     also a review on the Git host, binds to the commit and not to a plan, so it
+     does not get this rule. ADR 299 decision 3 has the level of such a review. So with such an approval, an apply can use
      an unknown property that the approver did not see.
    - **A masked value (owner, 22 December 2026).** `plan-display` can hide the
      value of a secret. The approval shows such a property as a secret that may be unknown. It
