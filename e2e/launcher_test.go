@@ -199,12 +199,16 @@ func buildLauncherBinary(t *testing.T) string {
 	return bin
 }
 
+// answerShow is the part of a tofu shim that answers the command show with a
+// readable plan and does nothing else.
+const answerShow = `if [ "$1" = show ]; then echo '{}'; exit; fi
+`
+
 // writePlan is the part of a tofu shim that writes the plan file which the
 // argument -out names, and the readable plan of the command show. The launcher
 // fails a plan phase that leaves one of them out.
 const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
-if [ "$1" = show ]; then echo '{}'; fi
-`
+` + answerShow
 
 // runLauncher runs the launcher binary in the mode run against env, with the
 // handoff token on the pipe of file descriptor 3, and returns its exit code

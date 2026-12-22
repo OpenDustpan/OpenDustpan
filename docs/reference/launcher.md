@@ -272,7 +272,8 @@ reason too. In an apply phase, the launcher also records a refusal.
 | `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
 | `the program of output "<kind>" ended with exit code <number>` | The program failed. | Run the program of the log on a plan in a local checkout. |
 | `the program of output "<kind>" did not start: <cause>` | The image has no such program. | Add the program to the image. |
-| `the program of output "<kind>" failed: <cause>` | The program had more time than its step allows, or the launcher could not end it. | Read the cause. For a timeout, increase the timeout of the step. |
+| `the program of output "<kind>" failed: <cause>` | The step and the program together took more time than the timeout of the step, or the launcher could not end the program. | Read the cause. For a timeout, increase the timeout of the step. |
+| `the step has no time left for the program of output "<kind>"` | The step used all the time of its timeout. | Increase the timeout of the step. |
 | `the program of output "<kind>" is not valid` | The output has a program that the launcher does not run, or the phase declares the output two times. | Update the server and the launcher to the same release. |
 | `the launcher could not write output "<kind>" to its work directory` | The disk of the launcher is full. | Increase the storage of the launcher. |
 | `the program of output "<kind>" wrote nothing` | The program ended with success and no output. | Run the program of the log on a plan in a local checkout. |

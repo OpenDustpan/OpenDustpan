@@ -278,12 +278,10 @@ type Limits struct {
 
 // LimitsFor returns the limits of a launcher that runs steps: the deadline
 // is the sum of the timeout (job.DefaultStepTimeout for zero) and the grace
-// period of each step, plus StartAllowance and ReportTime. A program that writes
-// an output runs after the steps, with the timeout of its step. The launcher runs
-// one program at most, so the deadline has the time of the longest one. The grace
-// is the largest grace period of the steps, plus ReportTime.
+// period of each step, plus StartAllowance and ReportTime. The grace is the
+// largest grace period of the steps, plus ReportTime.
 func LimitsFor(steps []job.Step) Limits {
-	var deadline, program time.Duration
+	var deadline time.Duration
 
 	maxGrace := GraceOther
 
@@ -298,13 +296,9 @@ func LimitsFor(steps []job.Step) Limits {
 		g := GraceFor(s)
 		deadline += t + g
 		maxGrace = max(maxGrace, g)
-
-		if slices.ContainsFunc(s.Outputs, func(o job.Output) bool { return len(o.Args) != 0 }) {
-			program = max(program, t+GraceOther)
-		}
 	}
 
-	return Limits{Deadline: StartAllowance + deadline + program + ReportTime, Grace: maxGrace + ReportTime}
+	return Limits{Deadline: StartAllowance + deadline + ReportTime, Grace: maxGrace + ReportTime}
 }
 
 // Kubernetes Jobs. The Kubernetes coordinator creates one Job for each

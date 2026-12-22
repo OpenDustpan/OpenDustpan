@@ -65,6 +65,10 @@ Out of scope:
 - ADR 134 decision 4 item 6 (accepted; current rule: this ADR, with ADR 199, 330,
   414 and 416): "Upload the plan, if the phase has one, then finish the phase." It
   agrees.
+- ADR 134 decision 9 (owner-tagged): "The deadline is the sum of the timeouts and
+  the grace periods of the steps, plus 2 minutes to report, plus a fixed allowance
+  of 40 minutes". The program gets only the time that its step has left, so the
+  deadline does not change. It agrees.
 - ADR 250 (owner-tagged). The server, the launcher and the start of the program
   each check the program alone. It agrees.
 - Conflict: none.

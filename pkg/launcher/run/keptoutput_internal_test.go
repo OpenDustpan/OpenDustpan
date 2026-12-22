@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -195,7 +196,7 @@ func planRun(t *testing.T, steps ...protocol.Step) *phaseRun {
 // displayFrom returns a step whose readable plan comes from the program args.
 func displayFrom(name string, args ...string) protocol.Step {
 	s := stepOf()
-	s.Name = name
+	s.Name, s.Timeout = name, protocol.FromStd(time.Minute)
 	s.Outputs = []protocol.Output{{Kind: "plan-display", Path: "", Args: args, Needed: false}}
 
 	return s
@@ -286,10 +287,13 @@ func TestOutputProgramIsAPartOfTheLastStep(t *testing.T) {
 	step := displayFrom("plan", "tofu", "show")
 	step.Dir, step.ChangesResources = "net", true
 
-	got := outputProgram(&step, "last", step.Outputs[0])
-	if got.Name != "last" || !slices.Equal(got.Args, []string{"tofu", "show"}) || got.Dir != "net" ||
-		got.Outputs != nil || got.ChangesResources {
-		t.Fatalf("program = %+v, want a part of the last step with no output and no change", got)
+	last := stepOf()
+	last.Name, last.Timeout = "last", protocol.FromStd(time.Second)
+
+	got := outputProgram(&step, &last, step.Outputs[0])
+	if got.Name != "last" || got.Timeout != last.Timeout || got.Dir != "net" || got.Outputs != nil ||
+		!slices.Equal(got.Args, []string{"tofu", "show"}) || got.ChangesResources {
+		t.Fatalf("program = %+v, want a part of the last step with its time, no output and no change", got)
 	}
 
 	if step.Name != "plan" || len(step.Outputs) != 1 {
@@ -317,5 +321,52 @@ func TestRunOutputRefusesAnotherUser(t *testing.T) {
 
 	if n := guardRefusals(t, r); n != 1 {
 		t.Fatalf("refusals = %d, want 1", n)
+	}
+}
+
+// TestAProgramNeedsTimeOfItsStep checks that no program starts after a step that
+// used all its time.
+func TestAProgramNeedsTimeOfItsStep(t *testing.T) {
+	t.Parallel()
+
+	step := displayFrom("plan", "echo", "{}")
+	step.Timeout = protocol.FromStd(-time.Second)
+
+	kept, text, err := keepIn(t, planRun(t, step), &step)
+	if err == nil || !strings.Contains(err.Error(), "no time left") || kept != 0 || text != "" {
+		t.Fatalf("error = %v, outputs = %d, log = %q, want a refusal and no start", err, kept, text)
+	}
+}
+
+// TestRunOutputDropsTheErrorOutput checks that the error output of a program goes
+// to the null device, and not to the launcher.
+func TestRunOutputDropsTheErrorOutput(t *testing.T) {
+	t.Parallel()
+
+	step := displayFrom("plan", "true")
+	r := planRun(t, step)
+
+	if err := r.store.Store(step.Name, newStartingState(step.Name, guardClock())); err != nil {
+		t.Fatalf("store the state: %v", err)
+	}
+
+	k, err := newKeptOutput(t.TempDir())
+	if err != nil {
+		t.Fatalf("newKeptOutput: %v", err)
+	}
+
+	defer closeQuietly(k.file)
+
+	cmd, err := r.command(&step)
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+
+	log := launcher.NewMasker(func([]byte) error { return nil })
+
+	// A nil Stderr is the null device.
+	if res := r.runOutput(t.Context(), &step, cmd, k, log); cmd.Process == nil || cmd.Stderr != nil {
+		t.Fatalf("result = %+v, started = %v, error output = %v, want a start and none", res, cmd.Process != nil,
+			cmd.Stderr)
 	}
 }

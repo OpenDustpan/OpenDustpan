@@ -1004,9 +1004,15 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
+	started := time.Now()
 	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log, nil))
 
-	return r.storePlan(ctx, step, log, res)
+	// A program of an output is a part of this step, so it gets only the time
+	// that the step has left.
+	ended := *step
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+
+	return r.storePlan(ctx, &ended, log, res)
 }
 
 // execStarted starts the process of the step with its command and waits for
@@ -1507,6 +1513,15 @@ func (w *waiter) onEvent() {
 	}
 }
 
+// stepTimeout returns the timeout of step.
+func stepTimeout(step *protocol.Step) time.Duration {
+	if t := step.Timeout.Std(); t > 0 {
+		return t
+	}
+
+	return job.DefaultStepTimeout
+}
+
 // wait waits for the end of the process of the step, and leaves the process
 // unreaped: the caller kills the group first, then reaps. At the timeout, a
 // cancel or a stop, it sends SIGINT to the process group, and SIGKILL after
@@ -1517,10 +1532,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 	go func() { ended <- r.sys.waitEnd(cmd.Process.Pid) }()
 
-	timeout := step.Timeout.Std()
-	if timeout <= 0 {
-		timeout = job.DefaultStepTimeout
-	}
+	timeout := stepTimeout(step)
 
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()

@@ -194,3 +194,18 @@ func TestACancelEndsTheProgram(t *testing.T) {
 		t.Fatalf("finish = %+v, want the reason %q alone", f.finish, want)
 	}
 }
+
+// TestAProgramHasTheTimeThatItsStepLeft checks that the step and the program
+// together have the timeout of the step: the time limit of the launcher counts
+// that timeout once.
+func TestAProgramHasTheTimeThatItsStepLeft(t *testing.T) {
+	t.Parallel()
+
+	step := planStep("plan", "sleep 3", programOutput("echo x; sleep 3"))
+	step.Timeout = protocol.FromStd(5 * time.Second)
+
+	f := newFake(step)
+	wantExit(t, config(t, f), launcher.ExitOK)
+	wantFailed(t, f, `the program of output "plan-display" failed: `)
+	wantNoPlan(t, f, "failed: ")
+}

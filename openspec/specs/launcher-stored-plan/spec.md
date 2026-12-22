@@ -104,8 +104,8 @@ ended with success, the launcher SHALL run that program as the user of the steps
 with no credentials, and store its standard output as the part. It SHALL NOT write
 the standard output or the error output of the program to a log. The log of the
 step SHALL name the program, the size and the SHA-256. The launcher SHALL remove
-the credential files of the step before the program starts. The time limit of the
-launcher SHALL include the timeout and the grace period of the program.
+the credential files of the step before the program starts. The step and
+the program together SHALL have the timeout of the step.
 
 #### Scenario: Readable plan of an OpenTofu job
 - **WHEN** the plan step of an OpenTofu job ends with success
@@ -118,6 +118,10 @@ launcher SHALL include the timeout and the grace period of the program.
 #### Scenario: Full disk
 - **WHEN** the launcher cannot write the output of the program to its work directory
 - **THEN** it reads the output to its end, stores no plan, and fails the phase with the reason `the launcher could not write output "plan-display" to its work directory`
+
+#### Scenario: Step that leaves too little time
+- **WHEN** the program does not end in the time that its step has left
+- **THEN** the launcher stops the program, stores no plan, and fails the phase
 
 #### Scenario: Credential files that stay
 - **WHEN** the launcher cannot remove the credential files of the step

@@ -107,7 +107,8 @@ func validOutputProgram(o protocol.Output) bool {
 }
 
 // keepOutputs runs the program of each output of the phase that has one, and
-// keeps its standard output. last is the step that just ended. The caller closes
+// keeps its standard output. last is the step that just ended, with the time that
+// it has left as its timeout. The caller closes
 // the outputs, also after an error.
 func (r *phaseRun) keepOutputs(ctx context.Context, last *protocol.Step, log launcher.Masker) (keptOutputs, error) {
 	kept := keptOutputs{}
@@ -120,7 +121,7 @@ func (r *phaseRun) keepOutputs(ctx context.Context, last *protocol.Step, log lau
 				continue
 			}
 
-			program := outputProgram(s, last.Name, o)
+			program := outputProgram(s, last, o)
 			if err := r.keepProgram(ctx, &program, o, kept, log); err != nil {
 				return kept, err
 			}
@@ -142,6 +143,11 @@ func (r *phaseRun) keepProgram(
 		return refusePlanf("the program of output %q is not valid", o.Kind)
 	}
 
+	// Zero would give the program the default timeout.
+	if program.Timeout <= 0 {
+		return refusePlanf("the step has no time left for the program of output %q", o.Kind)
+	}
+
 	if err := r.dropCredentials(); err != nil {
 		return err
 	}
@@ -158,11 +164,12 @@ func (r *phaseRun) keepProgram(
 
 // outputProgram returns the step that runs the program of the output o of step.
 // The program runs as a part of the last step: the local state and the variables
-// name that step. It changes no resource and has no output, and it has the
-// directory, the variables and the timeout of the step that declares the output.
-func outputProgram(step *protocol.Step, last string, o protocol.Output) protocol.Step {
+// name that step, and it has the time that this step has left. It changes no
+// resource and has no output, and it has the directory and the variables of the
+// step that declares the output.
+func outputProgram(step, last *protocol.Step, o protocol.Output) protocol.Step {
 	program := *step
-	program.Name, program.Args = last, o.Args
+	program.Name, program.Args, program.Timeout = last.Name, o.Args, last.Timeout
 	program.Outputs, program.ChangesResources = nil, false
 
 	return program
