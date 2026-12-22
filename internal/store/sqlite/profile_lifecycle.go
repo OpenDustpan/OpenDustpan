@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -105,18 +104,18 @@ func checkProfileDeletable(
 		return err
 	}
 
-	jobs, jobCount, err := jobsOfProfile(ctx, q, nsID, profile.ID(row.ID))
+	jobs, err := jobsOfProfile(ctx, q, nsID, profile.ID(row.ID))
 	if err != nil {
 		return err
 	}
 
-	if len(refs) == 0 && count == 0 && jobCount == 0 {
+	if len(refs) == 0 && count == 0 && !jobs.Any() {
 		return nil
 	}
 
 	inUse := &profile.InUseError{
 		Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs)), Attached: attached,
-		AttachedCount: count, Jobs: jobs, JobsCount: jobCount,
+		AttachedCount: count, Jobs: jobs.Jobs, JobsCount: jobs.Count, JobsUnchecked: jobs.Unchecked,
 	}
 	for _, r := range refs {
 		inUse.Referrers = append(inUse.Referrers,
@@ -131,27 +130,32 @@ func checkProfileDeletable(
 // fence of the namespace, so no job can start between this read and the delete.
 func jobsOfProfile(
 	ctx context.Context, q *db.Queries, nsID string, id profile.ID,
-) (map[job.ID]identity.Object, int, error) {
-	jobs, count, err := jobstore.ProfileUsers(id, func(after int64, limit int32) ([]jobstore.Row, error) {
-		rows, err := q.ListOpenJobsWithText(ctx, db.ListOpenJobsWithTextParams{
-			NamespaceID: nsID, Text: string(id), AfterSeq: after, PageLimit: int64(limit),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("select jobs of the profile: %w", err)
-		}
+) (jobstore.ProfileReaders, error) {
+	var none jobstore.ProfileReaders
 
-		out := make([]jobstore.Row, 0, len(rows))
-		for i := range rows {
-			out = append(out, jobRow(db.GetJobRow(rows[i])))
-		}
-
-		return out, nil
-	})
+	rows, err := q.ListOpenJobsWithText(ctx, db.ListOpenJobsWithTextParams{NamespaceID: nsID, Text: string(id)})
 	if err != nil {
-		return nil, 0, fmt.Errorf("read the jobs of the profile: %w", err)
+		return none, fmt.Errorf("select jobs of the profile: %w", err)
 	}
 
-	return jobs, count, nil
+	found := make([]jobstore.OpenJob, 0, len(rows))
+	for _, r := range rows {
+		found = append(found, jobstore.OpenJob{ID: job.ID(r.ID), Bytes: r.BodyBytes})
+	}
+
+	readers, err := jobstore.ProfileUsers(id, found, func(jobID job.ID) (jobstore.Row, error) {
+		row, getErr := q.GetJob(ctx, string(jobID))
+		if getErr != nil {
+			return jobstore.Row{}, fmt.Errorf("select job %s: %w", jobID, getErr)
+		}
+
+		return jobRow(row), nil
+	})
+	if err != nil {
+		return none, fmt.Errorf("read the jobs of the profile: %w", err)
+	}
+
+	return readers, nil
 }
 
 // deletedProfileRow reads the deleted profile id of the namespace with the

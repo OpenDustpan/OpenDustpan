@@ -153,9 +153,9 @@ type Domain interface {
 	// CutJobBody removes the last byte of the body of the job id. The body
 	// does not decode, and it still holds the IDs of the profiles.
 	CutJobBody(ctx context.Context, id job.ID) error
-	// EscapeJobBody writes the last byte of each text in the body of the job id
-	// as a JSON escape. The new body has the same meaning.
-	EscapeJobBody(ctx context.Context, id job.ID, text string) error
+	// ReplaceInJobBody replaces each old in the body of the job id with text and
+	// checks nothing, as another version of the server can leave a row.
+	ReplaceInJobBody(ctx context.Context, id job.ID, old, text string) error
 	// SetJobUnitID replaces the unit ID of the stored row of the job id with
 	// unitID and checks nothing, as a restore or another version of the
 	// server can leave a row: a job row names its unit by the unit ID only.

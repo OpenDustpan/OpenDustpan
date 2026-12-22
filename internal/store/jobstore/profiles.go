@@ -10,12 +10,30 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
-// profileUsersPage is the number of job rows that ProfileUsers holds in memory.
-const profileUsersPage = 10
-
-// maxProfileUserRows is the number of job rows that ProfileUsers decodes. The
+// maxProfileUserBytes is the size of the job bodies that ProfileUsers decodes. The
 // read runs in the transaction of a delete, which stops each other write.
-const maxProfileUserRows = 100
+const maxProfileUserBytes = 64 << 20
+
+// OpenJob is a job that is not terminal and that can read a profile, with the size
+// of its body.
+type OpenJob struct {
+	ID    job.ID
+	Bytes int64
+}
+
+// ProfileReaders are the jobs that read a profile.
+type ProfileReaders struct {
+	// Jobs holds at most profile.MaxNamedJobs jobs with their units.
+	Jobs map[job.ID]identity.Object
+	// Count is their number. A number above profile.MaxNamedJobs means that there
+	// can be more.
+	Count int
+	// Unchecked reports that some jobs are too large to check.
+	Unchecked bool
+}
+
+// Any reports whether a job reads the profile or can read it.
+func (r ProfileReaders) Any() bool { return r.Count > 0 || r.Unchecked }
 
 // checkProfilesLive refuses a job with a profile that is not live in the
 // namespace of the fence. The pins are older than this transaction, so a delete
@@ -52,54 +70,48 @@ func checkProfilesLive(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name
 	return nil
 }
 
-// ProfileUsers returns the first profile.MaxNamedJobs jobs that read the profile
-// id, and their number. It stops after one job more than it names, so a number
-// above profile.MaxNamedJobs means that there can be more. page returns at most
-// limit rows after the sequence number after, oldest first: the jobs that are not
-// terminal and whose body holds the text of the ID or can hold it as an escape.
+// ProfileUsers returns the jobs of found that read the profile id. found holds
+// the jobs that are not terminal and whose body holds the text of the ID or can
+// hold it as an escape, oldest first. read returns the row of one of them. It
+// stops after one job more than it names, and before the bodies are larger than
+// maxProfileUserBytes.
 //
-// A row that does not decode counts as a job that reads the profile, with no
-// unit: another version of the server may read it. A cancel of the damaged job
-// makes the row terminal, and then it counts no more. After maxProfileUserRows
-// rows, the rows that are left count as one such job.
-func ProfileUsers(
-	id profile.ID, page func(after int64, limit int32) ([]Row, error),
-) (map[job.ID]identity.Object, int, error) {
-	var (
-		out   = map[job.ID]identity.Object{}
-		count int
-		after int64
-	)
+// A job that names the ID in another field is not a reader. A row that does not
+// decode counts as a job that reads the profile, with no unit: another version of
+// the server may read it. A cancel of the damaged job makes the row terminal, and
+// then it counts no more.
+func ProfileUsers(id profile.ID, found []OpenJob, read func(job.ID) (Row, error)) (ProfileReaders, error) {
+	out := ProfileReaders{Jobs: map[job.ID]identity.Object{}, Count: 0, Unchecked: false}
+	left := int64(maxProfileUserBytes)
 
-	for range maxProfileUserRows / profileUsersPage {
-		rows, err := page(after, profileUsersPage)
+	for _, f := range found {
+		left -= f.Bytes
+		if left < 0 {
+			out.Unchecked = true
+
+			return out, nil
+		}
+
+		row, err := read(f.ID)
 		if err != nil {
-			return nil, 0, err
+			return ProfileReaders{}, err
 		}
 
-		for i := range rows {
-			after = rows[i].Seq
-
-			unit, ok := profileUse(&rows[i], id)
-			if !ok {
-				continue
-			}
-
-			count++
-
-			if count > profile.MaxNamedJobs {
-				return out, count, nil
-			}
-
-			out[rows[i].ID] = unit
+		unit, ok := profileUse(&row, id)
+		if !ok {
+			continue
 		}
 
-		if len(rows) < profileUsersPage {
-			return out, count, nil
+		out.Count++
+
+		if out.Count > profile.MaxNamedJobs {
+			return out, nil
 		}
+
+		out.Jobs[f.ID] = unit
 	}
 
-	return out, count + 1, nil
+	return out, nil
 }
 
 // profileUse returns the unit of the job of the row r, and false when it does not read the

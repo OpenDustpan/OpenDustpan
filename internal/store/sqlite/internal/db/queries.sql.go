@@ -22651,57 +22651,32 @@ func (q *Queries) ListObjectContextBatch(ctx context.Context, objects string) ([
 }
 
 const listOpenJobsWithText = `-- name: ListOpenJobsWithText :many
-SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
-       j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
-       j.state_changed_at_ms
+SELECT j.id, CAST(length(CAST(j.body AS BLOB)) AS INTEGER) AS body_bytes
 FROM jobs AS j
-JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE j.namespace_id = ?1
   AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
   AND (instr(j.body, CAST(?2 AS TEXT)) > 0
-    OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*') AND j.seq > ?3
+    OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*')
 ORDER BY j.seq
-LIMIT ?4
 `
 
 type ListOpenJobsWithTextParams struct {
 	NamespaceID string
 	Text        string
-	AfterSeq    int64
-	PageLimit   int64
 }
 
 type ListOpenJobsWithTextRow struct {
-	ID               string
-	Namespace        string
-	NamespaceID      string
-	UnitID           string
-	Seq              int64
-	State            string
-	Wait             string
-	CurrentPhase     int64
-	CurrentChanges   bool
-	CurrentOperation string
-	IdempotencyKey   string
-	Version          int64
-	Body             string
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	StateChangedAtMs int64
+	ID        string
+	BodyBytes int64
 }
 
-// One page of the jobs of a namespace that are not terminal and whose body
-// holds the text, oldest first. The caller decodes each body: the text can
-// stand in any field. JSON can also write a letter, a digit or a hyphen as an
-// escape. This server never does, so a body with such an escape is on the page
-// too, and the decode decides.
+// The jobs of a namespace that are not terminal and whose body holds the text,
+// oldest first, with the size of each body. The caller decodes each body: the
+// text can stand in any field. JSON can also write a letter, a digit or a hyphen
+// as an escape, and a body with such an escape is in the answer too. One read
+// finds all of them, so the search reads each body one time.
 func (q *Queries) ListOpenJobsWithText(ctx context.Context, arg ListOpenJobsWithTextParams) ([]ListOpenJobsWithTextRow, error) {
-	rows, err := q.db.QueryContext(ctx, listOpenJobsWithText,
-		arg.NamespaceID,
-		arg.Text,
-		arg.AfterSeq,
-		arg.PageLimit,
-	)
+	rows, err := q.db.QueryContext(ctx, listOpenJobsWithText, arg.NamespaceID, arg.Text)
 	if err != nil {
 		return nil, err
 	}
@@ -22709,24 +22684,7 @@ func (q *Queries) ListOpenJobsWithText(ctx context.Context, arg ListOpenJobsWith
 	var items []ListOpenJobsWithTextRow
 	for rows.Next() {
 		var i ListOpenJobsWithTextRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Namespace,
-			&i.NamespaceID,
-			&i.UnitID,
-			&i.Seq,
-			&i.State,
-			&i.Wait,
-			&i.CurrentPhase,
-			&i.CurrentChanges,
-			&i.CurrentOperation,
-			&i.IdempotencyKey,
-			&i.Version,
-			&i.Body,
-			&i.CreatedAtMs,
-			&i.UpdatedAtMs,
-			&i.StateChangedAtMs,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.BodyBytes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
