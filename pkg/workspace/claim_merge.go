@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ctxread"
@@ -45,6 +46,10 @@ var errEmptyUpload = fmt.Errorf("%w: upload holds no resource instance change", 
 
 // providerFieldName is the wire name of the provider of a state resource.
 const providerFieldName = "provider"
+
+// deposedFieldName is the member of an instance object that holds the key of a
+// deposed object. The current object of an instance has no such member.
+const deposedFieldName = "deposed"
 
 type claimMerge struct {
 	baseID     StateVersionID
@@ -220,14 +225,26 @@ func instanceAttrs(inst map[string]any) any {
 
 func sameInstance(a, b map[string]any) bool {
 	return reflect.DeepEqual(instanceAttrs(a), instanceAttrs(b)) &&
-		reflect.DeepEqual(a["index_key"], b["index_key"])
+		reflect.DeepEqual(a["index_key"], b["index_key"]) &&
+		reflect.DeepEqual(a[deposedFieldName], b[deposedFieldName])
 }
 
-func instanceMap(obj map[string]any) map[string]map[string]any {
+// instanceObjects holds the objects of each instance address, in the order of
+// their deposed keys. An address has more than one object when an apply made the
+// new object and could not destroy the old one: the old one stays deposed.
+type instanceObjects map[string][]map[string]any
+
+func instanceMap(obj map[string]any) instanceObjects {
 	instances := tofuInstances(obj)
-	out := make(map[string]map[string]any, len(instances))
+	out := make(instanceObjects, len(instances))
 	for _, inst := range instances {
-		out[tofuInstanceAddress(obj, inst)] = inst
+		addr := tofuInstanceAddress(obj, inst)
+		out[addr] = append(out[addr], inst)
+	}
+	for _, objects := range out {
+		slices.SortStableFunc(objects, func(a, b map[string]any) int {
+			return strings.Compare(tofuField(a, deposedFieldName), tofuField(b, deposedFieldName))
+		})
 	}
 	return out
 }
@@ -248,7 +265,7 @@ func changedInstanceAddresses(base, other map[string]any) (map[string]struct{}, 
 			changed[addr] = struct{}{}
 			continue
 		}
-		if !sameInstance(bi, oi) {
+		if !slices.EqualFunc(bi, oi, sameInstance) {
 			changed[addr] = struct{}{}
 		}
 	}
@@ -312,7 +329,7 @@ func resourceLike(obj map[string]any) map[string]any {
 	}
 }
 
-func sortedInstances(inst map[string]map[string]any) []any {
+func sortedInstances(inst instanceObjects) []any {
 	addrs := make([]string, 0, len(inst))
 	for a := range inst {
 		addrs = append(addrs, a)
@@ -320,7 +337,9 @@ func sortedInstances(inst map[string]map[string]any) []any {
 	slices.Sort(addrs)
 	out := make([]any, 0, len(addrs))
 	for _, a := range addrs {
-		out = append(out, inst[a])
+		for _, object := range inst[a] {
+			out = append(out, object)
+		}
 	}
 	return out
 }
@@ -463,7 +482,7 @@ func checkMergeDocs(
 
 func checkInstanceConflicts(
 	instChanges, curChanges map[string]struct{},
-	upInst, curInst map[string]map[string]any,
+	upInst, curInst instanceObjects,
 ) error {
 	for addr := range instChanges {
 		if _, conflict := curChanges[addr]; !conflict {
@@ -471,7 +490,7 @@ func checkInstanceConflicts(
 		}
 		ui, uok := upInst[addr]
 		ci, cok := curInst[addr]
-		if uok && cok && sameInstance(ui, ci) {
+		if uok && cok && slices.EqualFunc(ui, ci, sameInstance) {
 			continue
 		}
 		if !uok && !cok {
@@ -552,11 +571,15 @@ func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]s
 			delete(mergedInst, addr)
 			continue
 		}
-		copied, cloneErr := cloneObject(ui)
-		if cloneErr != nil {
-			return cloneErr
+		objects := make([]map[string]any, 0, len(ui))
+		for _, object := range ui {
+			copied, cloneErr := cloneObject(object)
+			if cloneErr != nil {
+				return cloneErr
+			}
+			objects = append(objects, copied)
 		}
-		mergedInst[addr] = copied
+		mergedInst[addr] = objects
 	}
 	mergedObj[instancesMemberName] = sortedInstances(mergedInst)
 	if len(mergedInst) == 0 && !r.uOK && !r.cOK {
