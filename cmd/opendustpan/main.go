@@ -388,6 +388,7 @@ type serveFlags struct {
 	ipAllowlists              bool
 	freshAuthEnabled          bool
 	gitHostAllowedRanges      string
+	casAllowedRanges          string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
 	profileProviderNetworks   string
@@ -713,6 +714,7 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	allowlistsErr := cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
 	freshAuthErr := cli.ByFlag("fresh-auth-enabled").Bool(fs, &f.freshAuthEnabled)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
+	cli.ByFlag("cas-allowed-ranges").String(fs, &f.casAllowedRanges)
 	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
 	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
@@ -1505,7 +1507,19 @@ func (f *serveFlags) gitHostOptions() ([]dustpan.Option, error) {
 	return []dustpan.Option{dustpan.WithGitHostAllowedRanges(ranges...)}, nil
 }
 
-// storeOptions returns the options of the components, the Git host ranges,
+// casOptions returns the option of the address ranges that a connection to a CAS
+// server may reach. checkEgressFlags refused a bad value, so the parse fails only
+// on a bug.
+func (f *serveFlags) casOptions() ([]dustpan.Option, error) {
+	ranges, err := egress.ParseAllowedRanges(splitList(f.casAllowedRanges))
+	if err != nil {
+		return nil, fmt.Errorf("invalid --cas-allowed-ranges %q: %w", f.casAllowedRanges, err)
+	}
+
+	return []dustpan.Option{dustpan.WithCASAllowedRanges(ranges...)}, nil
+}
+
+// storeOptions returns the options of the components, the Git host and CAS ranges,
 // the settings resource, the sink ports and the installation kind.
 func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
 	set, err := dustpan.ParseComponents(f.components)
@@ -1518,7 +1532,13 @@ func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
 		return nil, err
 	}
 
+	casOpts, err := f.casOptions()
+	if err != nil {
+		return nil, err
+	}
+
 	opts := append([]dustpan.Option{dustpan.WithComponents(set)}, gitHostOpts...)
+	opts = append(opts, casOpts...)
 
 	wiring, wireErr := f.settingsWiring(st)
 	if wireErr != nil {
@@ -2343,11 +2363,15 @@ func blobStoreKind(v string) string {
 	}
 }
 
-// checkEgressFlags stops the start for a range of a Git host or a value of
+// checkEgressFlags stops the start for a range of a Git host or of a CAS server, or a value of
 // the profile provider settings that does not parse.
 func (f *serveFlags) checkEgressFlags() error {
 	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
 		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	}
+
+	if _, err := egress.ParseAllowedRanges(splitList(f.casAllowedRanges)); err != nil {
+		return fmt.Errorf("invalid --cas-allowed-ranges: %w", err)
 	}
 
 	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)

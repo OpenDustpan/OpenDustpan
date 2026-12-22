@@ -306,7 +306,8 @@ func newProviderEnvLockout(
 				// the sign-in, so its rule has none.
 				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),
 				// The CAS server of a test is on a loopback address.
-				Egress: egress.Rules{Allow: nil, LoopbackForTests: true},
+				Egress:    egress.Rules{Allow: nil, LoopbackForTests: true},
+				PublicURL: signInBase, CASAllowed: nil,
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)

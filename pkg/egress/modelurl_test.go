@@ -399,6 +399,8 @@ func TestAllowlist_CannotAllowDeniedRange(t *testing.T) {
 		{"metadata alibaba", "100.100.100.200/32", "https://100.100.100.200/"},
 		{"metadata azure", "168.63.129.16/32", "https://168.63.129.16/"},
 		{"metadata oracle", "192.0.0.192/32", "https://192.0.0.192/"},
+		{"Google metadata v6", "fd20:ce::/32", "https://[fd20:ce::254]/"},
+		{"Oracle metadata v6", "fd00:c1::/32", "https://[fd00:c1::a9fe:a9fe]/"},
 		{"metadata v6 exact", "fd00:ec2::254/128", "https://[fd00:ec2::254]/"},
 		{"metadata v6 unique local", "fc00::/7", "https://[fd00:ec2::254]/"},
 		{"link-local v6", "fe80::/10", "https://[fe80::1]/"},

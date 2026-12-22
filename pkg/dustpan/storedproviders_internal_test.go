@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -56,7 +57,7 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		Scopes: nil, AutoCreate: true,
 	}}
 
-	admin, err := newProviderAdmin(cfg, wrap(st))
+	admin, err := newProviderAdmin(cfg, wrap(st), "https://dustpan.example")
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
@@ -70,6 +71,7 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		RootCAs:    nil,
 		Base:       "https://dustpan.example",
 		Loopback:   false,
+		CASAllowed: nil,
 	})
 
 	return storedFixture{admin: admin, lookup: lookup}
@@ -277,8 +279,12 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 
 	f := newStoredFixture(t)
 
-	for _, mode := range []session.ProviderMode{
-		session.ModeSAML, session.ModeLDAP, session.ModeHeader, "", "kerberos",
+	// The header mode has a method, and its method refuses a record with no
+	// header settings.
+	for mode, want := range map[session.ProviderMode]error{
+		session.ModeSAML: session.ErrInvalidProvider, session.ModeLDAP: session.ErrInvalidProvider,
+		session.ModeHeader: headerauth.ErrConfig, "": session.ErrInvalidProvider,
+		"kerberos": session.ErrInvalidProvider,
 	} {
 		p := session.ProviderConfig{
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
@@ -292,8 +298,8 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
-		if !errors.Is(err, session.ErrInvalidProvider) || got.Method != nil {
-			t.Fatalf("build of mode %q = %+v, %v, want ErrInvalidProvider", mode, got, err)
+		if !errors.Is(err, want) || got.Method != nil || got.Header != nil {
+			t.Fatalf("build of mode %q = %+v, %v, want %v", mode, got, err, want)
 		}
 	}
 }

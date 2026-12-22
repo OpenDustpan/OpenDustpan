@@ -314,6 +314,24 @@ func TestFinishErrorHoldsNoTicket(t *testing.T) {
 	}
 }
 
+// TestFinishErrorHoldsNoUnknownCode proves that a failure code that the CAS
+// protocol does not define never goes to the error, because a hostile CAS server
+// can put the ticket in it.
+func TestFinishErrorHoldsNoUnknownCode(t *testing.T) {
+	t.Parallel()
+
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+	cb := s.issue(t, s.begin(t, false), alice(), castest.AnswerUnknownCode)
+
+	a, err := s.method.Finish(t.Context(), cb)
+	refused(t, a, err, session.ErrMethodRejected)
+
+	if !strings.Contains(err.Error(), "a code that the CAS protocol does not define") ||
+		strings.Contains(err.Error(), castest.UnknownCode) {
+		t.Errorf("Finish() = %v, want the fixed text and no code of the server", err)
+	}
+}
+
 // TestParseErrorQuotesNoAnswer proves that the error of an answer that is not
 // valid XML, or not a CAS response, quotes no text of the answer. A hostile CAS
 // server can put the ticket there.
