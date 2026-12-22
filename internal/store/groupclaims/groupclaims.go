@@ -89,6 +89,9 @@ type Tx interface {
 	// Group returns the source and the closed flag of the group, and false
 	// when the group does not exist or was deleted.
 	Group(ctx context.Context, groupID string) (GroupInfo, bool, error)
+	// FullSync reports whether the installation setting
+	// principal.SettingFullSync is on. It reads the value in the transaction.
+	FullSync(ctx context.Context) (bool, error)
 	// Memberships returns each current membership of the principal.
 	Memberships(ctx context.Context, principalID string) ([]Membership, error)
 	// AddMember inserts m, and reports false when a current membership of
@@ -246,7 +249,8 @@ func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups, co
 // closed-group rule, the protected-group rule and the cover rule for the
 // sources scim, claim and ldap. A closed group refuses the add. A protected
 // group refuses the add, unless a person marked the group as trusted from the
-// identity provider. The server derives "protected" from the reach of the
+// identity provider or full sync is on. While full sync is on, each removal
+// ends the membership with no suspension. The server derives "protected" from the reach of the
 // group. An error of that check counts as protected. The cover rule refuses
 // an add when the reach of the member does not cover the reach of each
 // delegation grant of the group, as a member add through the API does. It runs
@@ -298,6 +302,7 @@ func (a *Applier) ApplyGroupClaims(
 			res: &principal.GroupClaimResult{
 				Added: nil, Removed: nil, Suspended: nil, Refused: nil, Unmapped: nil, NoMapping: false,
 			},
+			fullSync: false,
 		}
 
 		if applyErr := r.apply(ctx, plan); applyErr != nil {
@@ -353,6 +358,7 @@ func (a *Applier) noMapping(
 
 		r := &run{
 			tx: tx, e: e, c: c, protected: nil, protectErr: nil, check: nil, member: "", checks: nil, res: nil,
+			fullSync: false,
 		}
 
 		return tx.Append(ctx, r.entry(principal.AuditActionClaimNoMapping, audit.OutcomeDenied,
@@ -383,6 +389,9 @@ type run struct {
 	// checks holds the cover check of an add to each planned group.
 	checks map[string]principal.MemberCheck
 	res    *principal.GroupClaimResult
+	// fullSync reports whether full sync is on, as apply read it in the
+	// transaction.
+	fullSync bool
 }
 
 // apply computes the adds and the removals and writes them with their audit
@@ -406,6 +415,11 @@ func (r *run) apply(ctx context.Context, plan groupPlan) error {
 	if t.Subject != r.member {
 		return fmt.Errorf("%w: the subject of %s changed during the call", principal.ErrNotSignInTarget,
 			principal.Ref(r.c.PrincipalID))
+	}
+
+	r.fullSync, err = r.tx.FullSync(ctx)
+	if err != nil {
+		return fmt.Errorf("read the full sync setting: %w", err)
 	}
 
 	current, err := r.tx.Memberships(ctx, r.c.PrincipalID)
@@ -502,10 +516,10 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 		return r.refuse(ctx, gid, "the group is closed to the identity provider")
 	}
 
-	// The trust lifts the protected-group rule only. The closed switch is
-	// checked before it, and the cover rule after it.
+	// The trust and full sync lift the protected-group rule only. The closed
+	// switch is checked before it, and the cover rule after it.
 	protection := r.protectionReason(gid)
-	if protection != "" && info.TrustedBy == "" {
+	if protection != "" && info.TrustedBy == "" && !r.fullSync {
 		return r.refuse(ctx, gid, protection)
 	}
 
@@ -533,19 +547,28 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 
 	r.res.Added = append(r.res.Added, gid)
 
-	// The entry of an add that only the trust allows names the protection and
-	// the subject that set the trust.
-	var why []audit.Change
-	if protection != "" {
-		why = []audit.Change{change("reason", protection), change("trustedBy", info.TrustedBy)}
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimAdd, audit.OutcomeSuccess, "group:"+gid,
+		r.whyAllowed(protection, info.TrustedBy)...))
+}
+
+// whyAllowed returns the changes of the entry of an add to a group with the
+// protection reason protection: the reason, and the subject that set the trust
+// or full sync. An add to a group that is not protected has none.
+func (r *run) whyAllowed(protection, trustedBy string) []audit.Change {
+	if protection == "" {
+		return nil
 	}
 
-	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimAdd, audit.OutcomeSuccess, "group:"+gid, why...))
+	if trustedBy != "" {
+		return []audit.Change{change("reason", protection), change("trustedBy", trustedBy)}
+	}
+
+	return []audit.Change{change("reason", protection), change(principal.GroupFullSyncChangeKey, "on")}
 }
 
 // remove ends each active membership of the source and the source ID that
 // the claims no longer name. A membership in a protected group is suspended
-// in place of the end. It never changes a membership of another source or
+// in place of the end, unless full sync is on. It never changes a membership of another source or
 // source ID, a pinned membership, or a suspended membership.
 func (r *run) remove(ctx context.Context, current []Membership, desired []string) error {
 	var gone []*Membership
@@ -573,7 +596,8 @@ func (r *run) remove(ctx context.Context, current []Membership, desired []string
 	reasons := r.removalProtection(ctx, gone)
 
 	for _, m := range gone {
-		if reason := reasons[m.GroupID]; reason != "" {
+		reason := reasons[m.GroupID]
+		if reason != "" && !r.fullSync {
 			if err := r.suspend(ctx, m.GroupID, reason); err != nil {
 				return err
 			}
@@ -581,7 +605,7 @@ func (r *run) remove(ctx context.Context, current []Membership, desired []string
 			continue
 		}
 
-		if err := r.end(ctx, m.GroupID); err != nil {
+		if err := r.end(ctx, m.GroupID, reason); err != nil {
 			return err
 		}
 	}
@@ -659,8 +683,10 @@ func (r *run) keepLastSiteAdministrator(ctx context.Context, gid string) error {
 		"group:"+gid, change("reason", "the removal would leave no site administrator")))
 }
 
-// end ends the membership in the group gid.
-func (r *run) end(ctx context.Context, gid string) error {
+// end ends the membership in the group gid. protection is the reason that the
+// group is protected, or "". A protected group reaches it only with full sync,
+// and the entry then names both.
+func (r *run) end(ctx context.Context, gid, protection string) error {
 	ended, err := r.tx.EndMember(ctx, gid, r.c.PrincipalID, r.e.At)
 	if errors.Is(err, access.ErrLastSiteAdministrator) {
 		return r.keepLastSiteAdministrator(ctx, gid)
@@ -676,7 +702,8 @@ func (r *run) end(ctx context.Context, gid string) error {
 
 	r.res.Removed = append(r.res.Removed, gid)
 
-	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRemove, audit.OutcomeSuccess, "group:"+gid))
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRemove, audit.OutcomeSuccess, "group:"+gid,
+		r.whyAllowed(protection, "")...))
 }
 
 // entry returns the audit entry of one effect of the claims, from the entry

@@ -389,7 +389,9 @@ suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
 ended membership does. The server keeps the last site administrator: when a
 suspension would leave no site administrator, the membership stays active and
 the server writes `group-claim:refuse-member` with the reason
-`the removal would leave no site administrator`.
+`the removal would leave no site administrator`. While
+[full sync](group-trust-identity-provider.md#trust-the-identity-provider-for-every-group)
+is on, the server ends the membership and does not suspend it.
 
 A claim add also runs the cover check of a member add through the API. A group
 can hold `principal:manage-tokens` on a service principal of a namespace, and

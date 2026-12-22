@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -115,18 +117,18 @@ func RestoreAccessSettingDeclarations() []setting.Declaration {
 
 // KeptSettingKeys returns the keys of the installation settings whose live
 // rows a restore keeps when its caller does not hold server:restore-access.
-// Each of these keys widens a later restore, so a backup must not set it
-// through the restore of the settings table. A key that needs an extra
+// Each of these keys widens what a restore or the identity provider can change,
+// so a backup must not set it through the restore of the settings table. A key that needs an extra
 // action to change is in this list.
 func KeptSettingKeys() []string {
-	return []string{SettingRestoreAccessTables}
+	return []string{SettingRestoreAccessTables, principal.SettingFullSync}
 }
 
 // IsKeptSettingKey reports whether key is one of KeptSettingKeys. The stores
 // check each key of a swap with it, so a swap cannot keep or replace a row
 // that this package did not name.
 func IsKeptSettingKey(key string) bool {
-	return key == SettingRestoreAccessTables
+	return slices.Contains(KeptSettingKeys(), key)
 }
 
 // readAccessSetting returns the stored text of the restore access setting.

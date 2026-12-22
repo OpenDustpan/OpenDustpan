@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // Names and IDs that the cases of the group claims use.
@@ -400,6 +401,9 @@ type GroupClaimsFixture struct {
 	// Store is the store of the principals and the groups. It also keeps the
 	// audit log, so that a case can read the entries.
 	Store principal.Store
+	// Settings is the store of the settings of the installation, in the
+	// database of Store.
+	Settings setting.Store
 	// Mapping sets the mapping of the mapper that Applier uses.
 	Mapping GroupMapperFixture
 	// WithMapper returns an applier over the same store that reads the
@@ -424,12 +428,8 @@ type GroupClaimsFixture struct {
 	BreakAuditAppends func(t *testing.T)
 }
 
-// skipFullSync is the reason of a case whose rule has no stored data yet.
-const skipFullSync = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
-
 // RunGroupClaims runs the conformance suite of a
-// principal.GroupClaimApplier. Each case names one rule. The cases of the
-// rules for protected groups are skipped, each with the data it lacks. A case
+// principal.GroupClaimApplier. Each case names one rule. A case
 // that sends hostile input tests one defense-in-depth layer alone, as if every
 // other layer had failed.
 func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture) {
@@ -437,92 +437,91 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 
 	cases := []struct {
 		name string
-		skip string
 		test func(t *testing.T, fx GroupClaimsFixture)
 	}{
-		{"ClaimsNotPresentChangeNothing", "", testClaimsNotPresent},
-		{"NoMappingJoinsNoGroupAndChangesNothing", "", testNoMappingChangesNothing},
-		{"NoMappingWritesOneAuditEntry", "", testNoMappingAudit},
-		{"AnEmptyPresentListEndsEachMembershipOfTheSource", "", testEmptyListEndsMemberships},
-		{"AMappedValueAddsAnActiveMembership", "", testMappedValueAdds},
-		{"AnUnmappedValueIsListedAndJoinsNoGroup", "", testUnmappedValue},
-		{"TheCallNeverMakesAGroup", "", testNeverMakesAGroup},
-		{"TheMembershipRecordsTheSourceAndTheSourceID", "", testMembershipRecordsSource},
-		{"AMembershipThatIsAlreadyActiveIsNotAddedAgain", "", testNotAddedAgain},
-		{"AGroupMissingFromTheClaimsEndsTheMembership", "", testMissingGroupEnds},
-		{"AClaimNeverEndsTheMembershipOfTheLastSiteAdministrator", "", testLastSiteAdminKept},
-		{"AClaimMayEndTheMembershipOfASiteAdministratorWhenAnotherExists", "", testSiteAdminRemovedWithAnother},
-		{"OfTwoRemovalsThatEndTheLastSiteAdministratorTheSecondIsRefused", "", testSecondOfLastTwoRefused},
-		{"ALocalMembershipNeverChanges", "", testLocalNeverChanges},
-		{"AMembershipOfAnotherSourceIDNeverChanges", "", testOtherSourceIDNeverChanges},
-		{"APinnedMembershipNeverChanges", "", testPinnedNeverChanges},
+		{"ClaimsNotPresentChangeNothing", testClaimsNotPresent},
+		{"NoMappingJoinsNoGroupAndChangesNothing", testNoMappingChangesNothing},
+		{"NoMappingWritesOneAuditEntry", testNoMappingAudit},
+		{"AnEmptyPresentListEndsEachMembershipOfTheSource", testEmptyListEndsMemberships},
+		{"AMappedValueAddsAnActiveMembership", testMappedValueAdds},
+		{"AnUnmappedValueIsListedAndJoinsNoGroup", testUnmappedValue},
+		{"TheCallNeverMakesAGroup", testNeverMakesAGroup},
+		{"TheMembershipRecordsTheSourceAndTheSourceID", testMembershipRecordsSource},
+		{"AMembershipThatIsAlreadyActiveIsNotAddedAgain", testNotAddedAgain},
+		{"AGroupMissingFromTheClaimsEndsTheMembership", testMissingGroupEnds},
+		{"AClaimNeverEndsTheMembershipOfTheLastSiteAdministrator", testLastSiteAdminKept},
+		{"AClaimMayEndTheMembershipOfASiteAdministratorWhenAnotherExists", testSiteAdminRemovedWithAnother},
+		{"OfTwoRemovalsThatEndTheLastSiteAdministratorTheSecondIsRefused", testSecondOfLastTwoRefused},
+		{"ALocalMembershipNeverChanges", testLocalNeverChanges},
+		{"AMembershipOfAnotherSourceIDNeverChanges", testOtherSourceIDNeverChanges},
+		{"APinnedMembershipNeverChanges", testPinnedNeverChanges},
 		// The rules for groups from an identity provider.
-		{"AProtectedGroupRefusesTheAdd", "", testProtectedGroupRefusesAdd},
-		{"AProtectedGroupRefusesTheAddForSCIM", "", testProtectedGroupRefusesAddSCIM},
-		{"AProtectedGroupRefusesTheAddForLDAP", "", testProtectedGroupRefusesAddLDAP},
-		{"AProtectedCheckFailureRefusesTheAdd", "", testProtectedCheckFailureRefusesAdd},
-		{"AProtectedCheckErrorWithAnAnswerRefusesTheAdd", "", testProtectedCheckErrorWithAnswerRefusesAdd},
-		{"AProtectedCheckWithNoAnswerRefusesTheAdd", "", testProtectedCheckMissingAnswerRefusesAdd},
-		{"AMissingProtectedCheckRefusesTheAdd", "", testNoProtectedCheckRefusesAdd},
-		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", "", testTrustedProtectedAdd},
-		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForSCIM", "", testTrustedProtectedAddSCIM},
-		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForLDAP", "", testTrustedProtectedAddLDAP},
-		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAdd", "", testTrustedClosedRefused},
-		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForSCIM", "", testTrustedClosedRefusedSCIM},
-		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForLDAP", "", testTrustedClosedRefusedLDAP},
-		{"AProtectedGroupWhoseTrustWasClearedRefusesTheAdd", "", testClearedTrustRefuses},
-		{"TheTrustOfOneGroupDoesNotOpenAnother", "", testTrustOfAnotherGroupRefuses},
-		{"TheCoverRuleHoldsForATrustedGroup", "", testTrustedCoverRefuses},
-		{"ARemovalFromATrustedProtectedGroupSuspendsTheMembership", "", testTrustedRemovalSuspends},
-		{"AnAddNeverFollowsAClearOfTheTrust", "", testTrustRace},
-		{"AnAddNeverFollowsACloseOfATrustedGroup", "", testCloseRace},
-		{"ACoverCheckThatRefusesKeepsTheMemberOut", "", testCoverRefusalKeepsMemberOut},
-		{"TheCoverCheckRunsAsTheMemberInTheWriteTransaction", "", testCoverRunsAsMemberInTx},
-		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", "", testClosedGroupRefusesAdd},
-		{"AGroupClosedToTheIdentityProviderRefusesTheAddForSCIM", "", testClosedGroupRefusesAddSCIM},
-		{"AGroupClosedToTheIdentityProviderRefusesTheAddForLDAP", "", testClosedGroupRefusesAddLDAP},
-		{"ARefusedClosedAddWritesAuditAndKeepsLocalSource", "", testRefusedClosedAddKeepsLocalSource},
-		{"ARefusedProtectedAddWritesAuditAndKeepsLocalSource", "", testRefusedProtectedAddKeepsLocalSource},
-		{"ARefusedAddAuditFailureKeepsLocalSource", "", testRefusedAddAuditFailureKeepsLocalSource},
-		{"FullSyncAcceptsTheAddToAProtectedGroup", skipFullSync, nil},
-		{"ARemovalFromAProtectedGroupSuspendsTheMembership", "", testProtectedRemovalSuspends},
-		{"ARemovalFromAProtectedGroupWithFullSyncIsFinal", skipFullSync, nil},
-		{"ASuspendedMembershipThatTheClaimsNameAgainStaysSuspended", "", testSuspendedStaysSuspended},
-		{"ARemovalFromAGroupWhoseCheckFailsSuspendsTheMembership", "", testFailedCheckRemovalSuspends},
-		{"RemovalsCountForTheMassSuspensionAlert", "", testSuspensionsCount},
-		{"AClaimNeverSuspendsTheMembershipOfTheLastSiteAdministrator", "", testLastSiteAdminNotSuspended},
+		{"AProtectedGroupRefusesTheAdd", testProtectedGroupRefusesAdd},
+		{"AProtectedGroupRefusesTheAddForSCIM", testProtectedGroupRefusesAddSCIM},
+		{"AProtectedGroupRefusesTheAddForLDAP", testProtectedGroupRefusesAddLDAP},
+		{"AProtectedCheckFailureRefusesTheAdd", testProtectedCheckFailureRefusesAdd},
+		{"AProtectedCheckErrorWithAnAnswerRefusesTheAdd", testProtectedCheckErrorWithAnswerRefusesAdd},
+		{"AProtectedCheckWithNoAnswerRefusesTheAdd", testProtectedCheckMissingAnswerRefusesAdd},
+		{"AMissingProtectedCheckRefusesTheAdd", testNoProtectedCheckRefusesAdd},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", testTrustedProtectedAdd},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForSCIM", testTrustedProtectedAddSCIM},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForLDAP", testTrustedProtectedAddLDAP},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAdd", testTrustedClosedRefused},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForSCIM", testTrustedClosedRefusedSCIM},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForLDAP", testTrustedClosedRefusedLDAP},
+		{"AProtectedGroupWhoseTrustWasClearedRefusesTheAdd", testClearedTrustRefuses},
+		{"TheTrustOfOneGroupDoesNotOpenAnother", testTrustOfAnotherGroupRefuses},
+		{"TheCoverRuleHoldsForATrustedGroup", testTrustedCoverRefuses},
+		{"ARemovalFromATrustedProtectedGroupSuspendsTheMembership", testTrustedRemovalSuspends},
+		{"AnAddNeverFollowsAClearOfTheTrust", testTrustRace},
+		{"AnAddNeverFollowsACloseOfATrustedGroup", testCloseRace},
+		{"ACoverCheckThatRefusesKeepsTheMemberOut", testCoverRefusalKeepsMemberOut},
+		{"TheCoverCheckRunsAsTheMemberInTheWriteTransaction", testCoverRunsAsMemberInTx},
+		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", testClosedGroupRefusesAdd},
+		{"AGroupClosedToTheIdentityProviderRefusesTheAddForSCIM", testClosedGroupRefusesAddSCIM},
+		{"AGroupClosedToTheIdentityProviderRefusesTheAddForLDAP", testClosedGroupRefusesAddLDAP},
+		{"ARefusedClosedAddWritesAuditAndKeepsLocalSource", testRefusedClosedAddKeepsLocalSource},
+		{"ARefusedProtectedAddWritesAuditAndKeepsLocalSource", testRefusedProtectedAddKeepsLocalSource},
+		{"ARefusedAddAuditFailureKeepsLocalSource", testRefusedAddAuditFailureKeepsLocalSource},
+		{"FullSyncAcceptsTheAddToAProtectedGroup", testFullSyncAdd},
+		{"AClosedGroupRefusesTheAddWithFullSync", testFullSyncClosedRefused},
+		{"TheCoverRuleHoldsWithFullSync", testFullSyncCoverRefuses},
+		{"AProtectedGroupRefusesTheAddAfterFullSyncIsOff", testFullSyncOffRefuses},
+		{"AnAddNeverFollowsTheEndOfFullSync", testFullSyncRace},
+		{"ARemovalFromAProtectedGroupSuspendsTheMembership", testProtectedRemovalSuspends},
+		{"ARemovalFromAProtectedGroupWithFullSyncIsFinal", testFullSyncRemovalFinal},
+		{"ASuspendedMembershipThatTheClaimsNameAgainStaysSuspended", testSuspendedStaysSuspended},
+		{"ARemovalFromAGroupWhoseCheckFailsSuspendsTheMembership", testFailedCheckRemovalSuspends},
+		{"RemovalsCountForTheMassSuspensionAlert", testSuspensionsCount},
+		{"AClaimNeverSuspendsTheMembershipOfTheLastSiteAdministrator", testLastSiteAdminNotSuspended},
 		// Audit entries.
-		{"EachAddRemovalSuspensionAndRefusalWritesAnAuditEntry", "", testEachEffectAudited},
-		{"TheAuditEntriesAreInTheTransactionOfTheChanges", "", testAuditEntriesCarryTheCall},
-		{"UnmappedValuesWriteOneAuditEntryWithTheBoundedList", "", testUnmappedAudit},
+		{"EachAddRemovalSuspensionAndRefusalWritesAnAuditEntry", testEachEffectAudited},
+		{"TheAuditEntriesAreInTheTransactionOfTheChanges", testAuditEntriesCarryTheCall},
+		{"UnmappedValuesWriteOneAuditEntryWithTheBoundedList", testUnmappedAudit},
 		// Layer 1: the boundary.
-		{"MoreThanTheLimitOfGroupsIsErrInvalid", "", testTooManyGroups},
-		{"AGroupValueLongerThanTheLimitIsErrInvalid", "", testLongValue},
-		{"AGroupValueWithControlCharactersIsErrInvalid", "", testControlCharacters},
-		{"TheSourceLocalIsErrInvalid", "", testSourceLocal},
-		{"AnEmptySourceIDIsErrInvalid", "", testEmptySourceID},
+		{"MoreThanTheLimitOfGroupsIsErrInvalid", testTooManyGroups},
+		{"AGroupValueLongerThanTheLimitIsErrInvalid", testLongValue},
+		{"AGroupValueWithControlCharactersIsErrInvalid", testControlCharacters},
+		{"TheSourceLocalIsErrInvalid", testSourceLocal},
+		{"AnEmptySourceIDIsErrInvalid", testEmptySourceID},
 		// Layer 2: the value as text for SQL.
-		{"AValueThatIsSQLTextJoinsNoGroup", "", testSQLText},
+		{"AValueThatIsSQLTextJoinsNoGroup", testSQLText},
 		// Layer 4: the principal of the claims.
-		{"AnUnknownPrincipalIsErrNotFound", "", testUnknownPrincipal},
-		{"ADisabledPrincipalIsErrDisabled", "", testDisabledPrincipal},
-		{"AServicePrincipalIsErrNotSignInTarget", "", testServicePrincipal},
-		{"ABreakGlassAccountIsErrNotSignInTarget", "", testBreakGlassAccount},
-		{"ATemporaryAdministratorIsErrNotSignInTarget", "", testTempAdmin},
-		{"AGroupIDOfAnotherHomeFromTheMapperIsRefused", "", testGroupOfAnotherHome},
+		{"AnUnknownPrincipalIsErrNotFound", testUnknownPrincipal},
+		{"ADisabledPrincipalIsErrDisabled", testDisabledPrincipal},
+		{"AServicePrincipalIsErrNotSignInTarget", testServicePrincipal},
+		{"ABreakGlassAccountIsErrNotSignInTarget", testBreakGlassAccount},
+		{"ATemporaryAdministratorIsErrNotSignInTarget", testTempAdmin},
+		{"AGroupIDOfAnotherHomeFromTheMapperIsRefused", testGroupOfAnotherHome},
 		// Layer 5: fail closed.
-		{"AFailedMapperReadChangesNothingAndReturnsTheError", "", testFailedMapper},
-		{"AFailedWriteChangesNothingAndReturnsTheError", "", testFailedWrite},
-		{"AFailedAuditWriteChangesNothing", "", testFailedAudit},
+		{"AFailedMapperReadChangesNothingAndReturnsTheError", testFailedMapper},
+		{"AFailedWriteChangesNothingAndReturnsTheError", testFailedWrite},
+		{"AFailedAuditWriteChangesNothing", testFailedAudit},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			if tc.skip != "" {
-				t.Skip(tc.skip)
-			}
 
 			tc.test(t, fixture(t))
 		})
