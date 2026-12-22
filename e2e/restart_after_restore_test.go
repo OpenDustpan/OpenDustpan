@@ -87,7 +87,9 @@ func restartAfterRestore(t *testing.T, env *e2e.Env) {
 		t.Fatalf("ring in maintenance mode = %+v, want no version", ring.Keys)
 	}
 
-	status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, sessionKeysPath+"/rotate", `{"reason":"in the mode"}`)
+	const reason = `{"reason":"in the mode"}`
+
+	status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, sessionKeysPath+"/rotate", reason)
 	if err != nil || status != http.StatusServiceUnavailable {
 		t.Fatalf("rotate in maintenance mode = %d, %v, want %d (%s)", status, err, http.StatusServiceUnavailable, body)
 	}
@@ -103,7 +105,8 @@ func restartAfterRestore(t *testing.T, env *e2e.Env) {
 
 	for i := range env.HA(t).Size() {
 		status, body, err := env.InstanceServerAPIGet(ctx, i, sessionKeysPath)
-		if err != nil || status != http.StatusOK || strings.Count(body, `"sealsFrom"`) != 1 || !strings.Contains(body, id) {
+		if err != nil || status != http.StatusOK || strings.Count(body, `"sealsFrom"`) != 1 ||
+			!strings.Contains(body, id) {
 			t.Fatalf("instance %d: ring = %d, %v, want only the version %s (%s)", i, status, err, id, body)
 		}
 	}

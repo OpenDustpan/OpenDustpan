@@ -41,45 +41,18 @@ func NewMemKeyStore() *MemKeyStore {
 
 // AddKey implements session.KeyStore.
 func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
-	return s.addKey(k, e, false)
+	return s.insert(k, e, func(int) error { return nil })
 }
 
 // AddFirstKey implements session.KeyStore.
 func (s *MemKeyStore) AddFirstKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
-	return s.addKey(k, e, true)
-}
+	return s.insert(k, e, func(open int) error {
+		if open > 0 {
+			return fmt.Errorf("%w: the ring has a session key", session.ErrAlreadyExists)
+		}
 
-// addKey stores k with e. With first it refuses a store that lists a version.
-func (s *MemKeyStore) addKey(k session.WrappedKey, e audit.Entry, first bool) error {
-	if err := k.Validate(); err != nil {
-		return err
-	}
-
-	if err := e.Validate(); err != nil {
-		return fmt.Errorf("%w: %w", audit.ErrInvalidEntry, err)
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.inMode {
-		return fmt.Errorf("transaction: %w", maintenance.ErrInMaintenance)
-	}
-
-	if first && len(s.openSorted()) > 0 {
-		return fmt.Errorf("%w: the ring has a session key", session.ErrAlreadyExists)
-	}
-
-	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
-		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
-	}
-
-	k.Ciphertext = slices.Clone(k.Ciphertext)
-	s.keys = append(s.keys, k)
-	s.setSealsUntil()
-	s.entries = append(s.entries, e)
-
-	return nil
+		return nil
+	})
 }
 
 // ListKeys implements session.KeyStore.
@@ -122,8 +95,8 @@ func (s *MemKeyStore) RetireKeys(_ context.Context, ids []string, at time.Time, 
 		return ErrStoreDown
 	}
 
-	if s.inMode {
-		return fmt.Errorf("transaction: %w", maintenance.ErrInMaintenance)
+	if err := s.writable(); err != nil {
+		return err
 	}
 
 	open := s.openSorted()
@@ -271,4 +244,47 @@ func (s *MemKeyStore) openSorted() []int {
 	})
 
 	return out
+}
+
+// writable returns the refusal of a write in maintenance mode. The caller holds
+// s.mu.
+func (s *MemKeyStore) writable() error {
+	if s.inMode {
+		return fmt.Errorf("transaction: %w", maintenance.ErrInMaintenance)
+	}
+
+	return nil
+}
+
+// insert stores k with e when admit accepts the count of the listed versions.
+func (s *MemKeyStore) insert(k session.WrappedKey, e audit.Entry, admit func(open int) error) error {
+	if err := k.Validate(); err != nil {
+		return err
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", audit.ErrInvalidEntry, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.writable(); err != nil {
+		return err
+	}
+
+	if err := admit(len(s.openSorted())); err != nil {
+		return err
+	}
+
+	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
+		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
+	}
+
+	k.Ciphertext = slices.Clone(k.Ciphertext)
+	s.keys = append(s.keys, k)
+	s.setSealsUntil()
+	s.entries = append(s.entries, e)
+
+	return nil
 }

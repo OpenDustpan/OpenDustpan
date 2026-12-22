@@ -77,8 +77,9 @@ The server adds a version at these times. Each add writes the audit entry
 
 In maintenance mode, the server adds no version. A rotation that is due waits,
 and the current version continues to seal. The server writes one log line about
-the wait and rotates after the mode ends. A request to rotate in the mode
-answers 503.
+the wait and rotates after the mode ends. The retirement of a superseded
+version waits in the same way, with its own log line, and the server does not
+use this version in that time. A request to rotate in the mode answers 503.
 
 A superseded version retires 604860 seconds (`retireAfterSeconds`) after the
 next version starts to seal: the longest maximum length of a session (7 days)
@@ -199,7 +200,10 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 ```
 
 The leave needs the action `server:maintenance`. It needs no session and no
-fresh step. After the leave, the server makes one version within one reload
+fresh step. If you have no token, restart the server with a new value of
+`DUSTPAN_ADMIN_TOKEN`, or with a new token in the file that
+`DUSTPAN_ADMIN_TOKEN_FILE` names. Then use this bootstrap admin token as
+`$TOKEN`. After the leave, the server makes one version within one reload
 interval, with no restart. All instances use the same version.
 
 A restore of the database outside the backup feature, for example from a

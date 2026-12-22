@@ -12,6 +12,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
 
+// ringKeyDoc is one session key version of the API.
+type ringKeyDoc struct {
+	ID string `json:"id"`
+}
+
 // ringKeysOf returns the IDs of the session key versions that server i lists.
 // The read reloads the ring of that server.
 func ringKeysOf(t *testing.T, c *servertest.Cluster, i int) []string {
@@ -20,9 +25,7 @@ func ringKeysOf(t *testing.T, c *servertest.Cluster, i int) []string {
 	status, body := c.Do(t, i, http.MethodGet, "/api/dustpan/v1/session-keys", "")
 
 	var ring struct {
-		Keys []struct {
-			ID string `json:"id"`
-		} `json:"keys"`
+		Keys []ringKeyDoc `json:"keys"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &ring); err != nil || status != http.StatusOK {
@@ -35,6 +38,51 @@ func ringKeysOf(t *testing.T, c *servertest.Cluster, i int) []string {
 	}
 
 	return ids
+}
+
+// restoreInMaintenance makes a backup, enters maintenance mode and restores the
+// backup.
+func restoreInMaintenance(t *testing.T, c *servertest.Cluster) {
+	t.Helper()
+
+	id := startBackup(t, c, 0)
+	if got := waitBackup(t, c, 0, id, restoreLimit); got.State != string(backup.StateSucceeded) {
+		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
+	}
+
+	if status, body := c.Do(t, 0, http.MethodPost, "/api/dustpan/v1/maintenance/enter", ""); status != http.StatusOK {
+		t.Fatalf("enter maintenance mode: status %d, body %s", status, body)
+	}
+
+	if got := runRestore(t, c, id); got.State != string(backup.RestoreSucceeded) {
+		t.Fatalf("restore ended %q (%s), want succeeded", got.State, got.Error)
+	}
+}
+
+// leaveWhileOneStarts leaves maintenance mode on server 1 while server 2
+// starts and the servers 0 and 1 reload their rings.
+func leaveWhileOneStarts(t *testing.T, c *servertest.Cluster) {
+	t.Helper()
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() { c.Restart(t, 2) })
+
+	status, body := c.Do(t, 1, http.MethodPost, "/api/dustpan/v1/maintenance/leave", "")
+
+	for i := range 2 {
+		wg.Go(func() {
+			if ids := ringKeysOf(t, c, i); len(ids) != 1 {
+				t.Errorf("server %d lists the session keys %v after the leave, want one", i, ids)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if status != http.StatusOK {
+		t.Fatalf("leave maintenance mode: status %d, body %s", status, body)
+	}
 }
 
 // TestEveryInstanceRestartsAfterARestoreInMaintenance proves that instances
@@ -53,18 +101,7 @@ func TestEveryInstanceRestartsAfterARestoreInMaintenance(t *testing.T) {
 	c := servertest.Start(t, 3, dustpan.WithBackupTarget(target, "test"))
 	before := ringKeysOf(t, c, 0)
 
-	id := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, id, restoreLimit); got.State != string(backup.StateSucceeded) {
-		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
-	}
-
-	if status, body := c.Do(t, 0, http.MethodPost, "/api/dustpan/v1/maintenance/enter", ""); status != http.StatusOK {
-		t.Fatalf("enter maintenance mode: status %d, body %s", status, body)
-	}
-
-	if got := runRestore(t, c, id); got.State != string(backup.RestoreSucceeded) {
-		t.Fatalf("restore ended %q (%s), want succeeded", got.State, got.Error)
-	}
+	restoreInMaintenance(t, c)
 
 	for i := range 3 {
 		c.Stop(t, i)
@@ -79,27 +116,7 @@ func TestEveryInstanceRestartsAfterARestoreInMaintenance(t *testing.T) {
 		}
 	}
 
-	var wg sync.WaitGroup
-
-	// The third instance starts while a person leaves the mode, and the other
-	// two reload their rings at the same time.
-	wg.Go(func() { c.Restart(t, 2) })
-
-	status, body := c.Do(t, 1, http.MethodPost, "/api/dustpan/v1/maintenance/leave", "")
-
-	for i := range 2 {
-		wg.Go(func() {
-			if ids := ringKeysOf(t, c, i); len(ids) != 1 {
-				t.Errorf("server %d lists the session keys %v after the leave, want one", i, ids)
-			}
-		})
-	}
-
-	wg.Wait()
-
-	if status != http.StatusOK {
-		t.Fatalf("leave maintenance mode: status %d, body %s", status, body)
-	}
+	leaveWhileOneStarts(t, c)
 
 	keys, err := c.Store(t, 0).ListKeys(t.Context())
 	if err != nil || len(keys) != 1 || keys[0].ID == before[0] {

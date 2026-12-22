@@ -376,6 +376,25 @@ func (h *Handler) failSignIn(ctx context.Context) {
 	}
 }
 
+// startableProvider returns the provider id for the start of a sign-in, or the
+// error of a provider that does not exist or that this server keeps off.
+func (h *Handler) startableProvider(ctx context.Context, id string) (SignInProvider, error) {
+	provider, ok, err := h.signIn.provider(ctx, id)
+	if err != nil || !ok {
+		return provider, cmp.Or(err, errUnknownProvider)
+	}
+
+	// Defense in depth: the method reads the same switch at the start and at
+	// the callback, and refuses too. This check stays so that the answer tells
+	// that this server keeps the provider off, and it does not rely on the
+	// method.
+	if !provider.Stored && h.signIn.offReason(provider.ID) != ProviderOn {
+		return provider, errProviderOff
+	}
+
+	return provider, nil
+}
+
 // startSignIn stores a new sign-in request, binds the browser to it with
 // the sign-in cookie, and sends the browser to the identity provider. The
 // query parameter return names where the browser goes after the sign-in:
@@ -393,19 +412,9 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 
 	h.failSignIn(ctx)
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
-
-		return
-	}
-
-	// Defense in depth: the method reads the same switch at the start and at
-	// the callback, and refuses too. This check stays so that the answer tells
-	// that this server keeps the provider off, and it does not rely on the
-	// method.
-	if !provider.Stored && h.signIn.offReason(provider.ID) != ProviderOn {
-		h.writeError(ctx, w, errProviderOff)
+	provider, err := h.startableProvider(ctx, r.PathValue("provider"))
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}

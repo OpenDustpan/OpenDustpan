@@ -15,9 +15,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// BindWaitingProvidersOnce runs one try of the loop that binds the providers
+// TryWaitingBinds runs one try of the loop that binds the providers
 // after maintenance mode.
-func (s *Server) BindWaitingProvidersOnce(ctx context.Context) { s.bindWaitingProvidersOnce(ctx) }
+func (s *Server) TryWaitingBinds(ctx context.Context) { s.bindWaitingProvidersOnce(ctx) }
 
 // modeBindings refuses each bind before the time until, as maintenance mode
 // does, and then records the issuer.
@@ -125,7 +125,7 @@ func TestTheMethodsReadTheSwitch(t *testing.T) {
 	corp, err := signInProvider(OIDCProvider{
 		HTTPClient: nil, ID: "corp", DisplayName: "Corp", Issuer: "https://idp.example", ClientID: "dustpan",
 		ClientSecret: "not-a-secret", Scopes: nil, AutoCreate: false,
-	}, "https://dustpan.example", time.Now, tlspolicy.Policy{}, b.enabled("corp"), nil)
+	}, "https://dustpan.example", providerDeps{now: time.Now, tls: tlspolicy.Policy{}, enabled: b.enabled("corp")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

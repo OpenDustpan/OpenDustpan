@@ -26,10 +26,10 @@ type maintenanceProviderDoc struct {
 }
 
 // askAdmin sends a request with the token of the administrator to srv.
-func askAdmin(t *testing.T, srv *dustpan.Server, method, path, body string) *httptest.ResponseRecorder {
+func askAdmin(t *testing.T, srv *dustpan.Server, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	req.Header.Set("Content-Type", "application/json")
 
@@ -39,15 +39,18 @@ func askAdmin(t *testing.T, srv *dustpan.Server, method, path, body string) *htt
 	return rec
 }
 
-// wantProviders fails t when a provider of srv has another state.
-func wantProviders(t *testing.T, srv *dustpan.Server, enabled bool, reason string) {
+// wantProviders fails t when a provider of srv is off for another reason. An
+// empty reason means that each provider is on.
+func wantProviders(t *testing.T, srv *dustpan.Server, reason string) {
 	t.Helper()
+
+	enabled := reason == ""
 
 	var list struct {
 		Providers []maintenanceProviderDoc `json:"providers"`
 	}
 
-	rec := askAdmin(t, srv, http.MethodGet, "/api/server/sign-in-providers", "")
+	rec := askAdmin(t, srv, http.MethodGet, "/api/server/sign-in-providers")
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || rec.Code != http.StatusOK ||
 		len(list.Providers) != 2 {
 		t.Fatalf("list = %d %s, %v, want 2 providers", rec.Code, rec.Body.String(), err)
@@ -60,7 +63,7 @@ func wantProviders(t *testing.T, srv *dustpan.Server, enabled bool, reason strin
 
 		var one maintenanceProviderDoc
 
-		rec := askAdmin(t, srv, http.MethodGet, "/api/server/sign-in-providers/"+p.ID, "")
+		rec := askAdmin(t, srv, http.MethodGet, "/api/server/sign-in-providers/"+p.ID)
 		if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil || one != p {
 			t.Errorf("provider %s = %d %s, %v, want %+v", p.ID, rec.Code, rec.Body.String(), err, p)
 		}
@@ -85,7 +88,7 @@ func wantKeys(t *testing.T, srv *dustpan.Server, n int) {
 		Keys []json.RawMessage `json:"keys"`
 	}
 
-	rec := askAdmin(t, srv, http.MethodGet, "/api/dustpan/v1/session-keys", "")
+	rec := askAdmin(t, srv, http.MethodGet, "/api/dustpan/v1/session-keys")
 	if err := json.Unmarshal(rec.Body.Bytes(), &ring); err != nil || rec.Code != http.StatusOK || len(ring.Keys) != n {
 		t.Fatalf("ring = %d %s, %v, want %d versions", rec.Code, rec.Body.String(), err, n)
 	}
@@ -117,9 +120,9 @@ func TestStartInMaintenanceWithAnEmptyStore(t *testing.T) {
 	}
 
 	wantKeys(t, srv, 0)
-	wantProviders(t, srv, false, "issuer-not-recorded")
+	wantProviders(t, srv, "issuer-not-recorded")
 
-	wantSignInOff(t, askAdmin(t, srv, http.MethodGet, "/api/server/sign-in/corp", ""))
+	wantSignInOff(t, askAdmin(t, srv, http.MethodGet, "/api/server/sign-in/corp"))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
 		"/api/dustpan/v1/sign-in/providers/corp-ldap/password", strings.NewReader(`{"userName":"ada","password":"pw"}`))
@@ -131,15 +134,15 @@ func TestStartInMaintenanceWithAnEmptyStore(t *testing.T) {
 	wantSignInOff(t, rec)
 
 	// The next try in the mode changes nothing.
-	srv.BindWaitingProvidersOnce(t.Context())
-	wantProviders(t, srv, false, "issuer-not-recorded")
+	srv.TryWaitingBinds(t.Context())
+	wantProviders(t, srv, "issuer-not-recorded")
 
-	if rec := askAdmin(t, srv, http.MethodPost, "/api/dustpan/v1/maintenance/leave", ""); rec.Code != http.StatusOK {
+	if rec := askAdmin(t, srv, http.MethodPost, "/api/dustpan/v1/maintenance/leave"); rec.Code != http.StatusOK {
 		t.Fatalf("leave maintenance mode with an access token = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 
-	srv.BindWaitingProvidersOnce(t.Context())
-	wantProviders(t, srv, true, "")
+	srv.TryWaitingBinds(t.Context())
+	wantProviders(t, srv, "")
 	wantKeys(t, srv, 1)
 
 	if got, err := st.BindProvider(t.Context(), "corp", "https://other.example", bindTime()); err != nil ||
@@ -206,8 +209,8 @@ func TestAnIssuerThatAnotherInstanceRecordedKeepsTheProviderOff(t *testing.T) {
 		}
 	}
 
-	srv.BindWaitingProvidersOnce(t.Context())
-	wantProviders(t, srv, false, "issuer-changed")
+	srv.TryWaitingBinds(t.Context())
+	wantProviders(t, srv, "issuer-changed")
 
-	wantSignInOff(t, askAdmin(t, srv, http.MethodGet, "/api/server/sign-in/corp", ""))
+	wantSignInOff(t, askAdmin(t, srv, http.MethodGet, "/api/server/sign-in/corp"))
 }

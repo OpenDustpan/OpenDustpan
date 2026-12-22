@@ -224,7 +224,9 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	providers := make([]serverapi.SignInProvider, 0, len(cfg.oidcProviders))
 
 	for _, p := range cfg.oidcProviders {
-		provider, err := signInProvider(p, base, cfg.now, cfg.tlsPolicy, cfg.providerBinds.enabled(p.ID), providers)
+		provider, err := signInProvider(p, base, providerDeps{
+			now: cfg.now, tls: cfg.tlsPolicy, enabled: cfg.providerBinds.enabled(p.ID),
+		}, providers)
 		if err != nil {
 			return nil, err
 		}
@@ -419,13 +421,19 @@ func signInOrigin(base string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// providerDeps is what each sign-in provider of the configuration uses. The
+// method reads enabled at each sign-in. When the provider has no HTTP client,
+// its requests use tls.
+type providerDeps struct {
+	now     func() time.Time
+	enabled func(ctx context.Context) (bool, error)
+	tls     tlspolicy.Policy
+}
+
 // signInProvider returns the provider of p for the public URL base. It
-// refuses an ID of the wrong form or one that an earlier provider has. The
-// method reads enabled at each sign-in. When
-// p has no HTTP client, the requests to the provider use tlsPolicy.
+// refuses an ID of the wrong form or one that an earlier provider has.
 func signInProvider(
-	p OIDCProvider, base string, now func() time.Time, tlsPolicy tlspolicy.Policy,
-	enabled func(ctx context.Context) (bool, error), earlier []serverapi.SignInProvider,
+	p OIDCProvider, base string, deps providerDeps, earlier []serverapi.SignInProvider,
 ) (serverapi.SignInProvider, error) {
 	var none serverapi.SignInProvider
 
@@ -455,7 +463,7 @@ func signInProvider(
 	}
 
 	client, err := oauth.NewLazy(oauth.Config{
-		HTTPClient: p.HTTPClient, TLS: tlsPolicy, Now: now,
+		HTTPClient: p.HTTPClient, TLS: deps.tls, Now: deps.now,
 		Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: p.ClientSecret,
 		RedirectURL: base + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 	})
@@ -463,7 +471,7 @@ func signInProvider(
 		return none, fmt.Errorf("%w: provider %q: %w", errSignInSetup, p.ID, err)
 	}
 
-	method, err := redirectMethod(client, p.ID, session.MethodOIDC, enabled, now)
+	method, err := redirectMethod(client, p.ID, session.MethodOIDC, deps.enabled, deps.now)
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errSignInSetup, err)
 	}

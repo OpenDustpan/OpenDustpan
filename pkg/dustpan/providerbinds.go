@@ -93,8 +93,8 @@ func (s *Server) bindSignInProviders(ctx context.Context) error {
 		switch {
 		case errors.Is(err, maintenance.ErrInMaintenance):
 			b.binds.set(p.ID, serverapi.ProviderOffNotRecorded)
-			s.logger.WarnContext(ctx, "the installation is in maintenance mode, so the server cannot record the issuer "+
-				"of the sign-in provider: the provider is off, and the server records it after maintenance mode ends",
+			s.logger.WarnContext(ctx, "the installation is in maintenance mode, so the server cannot record the "+
+				"issuer of the sign-in provider: the provider is off, and the server records it after maintenance mode ends",
 				slog.String("provider", p.ID))
 		case err != nil:
 			return err
