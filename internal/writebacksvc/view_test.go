@@ -298,6 +298,14 @@ func TestViewKeepsTheLastViews(t *testing.T) {
 		t.Errorf("View again = %s, %v after %d calls and %d entries", show(again), err, w.count("Open"), len(w.entries))
 	}
 
+	// The same applies to an answer from memory.
+	clear(again.Values[0].After)
+
+	third, err := w.view()
+	if err != nil || show(third) != want || w.count("Open") != 1 {
+		t.Errorf("third View = %s, %v, want %s", show(third), err, want)
+	}
+
 	holds := w.holds
 	w.holds = nil
 
