@@ -4,83 +4,72 @@ Status: proposed · 2026-12-22. The lead proposes it. The project owner did not 
 
 Changes:
 
-- Extends ADR 38 decision 5: the jobs, the wait of a forced restore, the hold of new changes, and the skip.
+- Extends ADR 38 decision 5: the jobs, the wait, the hold of new changes, the skip, and the lock after the swap.
 
 ## Context
 
 ADR 38 decision 5 says that the server does not enter maintenance mode while an
 update or a run is active, unless the request sets `force`. It is older than the
-jobs and names none.
+jobs. In maintenance mode a runner cannot renew its claim, so it kills the tool, and
+the last state of the tool can be lost. But a wait with no end can block the
+restore that repairs the installation.
 
-In maintenance mode, the server refuses the renewals of a runner. The runner
-loses its claim and kills the tool. The last state of the tool can be lost. A
-cancel before maintenance mode gives the tool its grace. But a wait with no end
-can block the restore that repairs the installation.
+## Questions to the owner
+
+Decisions 1 to 9 need one yes. The two gaps below need an answer.
+
+**Question 1. What holds a Pulumi stack after the restore?** ADR 439 decision 1 asks for a
+lock until a person examined the infrastructure. A workspace gets it (decision 9). A stack has no
+such lock: a running update or a manual lock stops a new update. When the backup is older
+than the update of the job, no update holds the stack.
+
+| Option | Effect |
+| --- | --- |
+| A. A warning only (recommended) | The restore names the stack and the job. The next update can run on the old checkpoint and create resources again. |
+| B. A manual lock from the server | No update starts. But a person with `unit:manage` removes it, and not `unit:write-forced`. A stack that has a manual lock already gets no second one. |
+
+The lead recommends A because B gives the lock to people whom ADR 439 decision 17 excludes, and
+the operator of a restore must compare every unit with the restored state anyway. B is the choice when a
+second creation costs more than a stopped team.
+
+**Question 2. Can a restore lose the record of the job?** ADR 439 decisions 15, 16.2 and 16.3 ask for an alert, for
+banners on the unit and on the job, and for the record of a late result. When the backup does not hold
+the job, no page of the job exists and nothing can record its result. The lead recommends yes: the workspace shows the
+banner from its lock, the restore sends the alert for each unit, and the audit log names a late result.
 
 ## Decision
 
-1. **Without `force` (lead, 2026-12-22, owner to confirm).** The server does not
-   enter maintenance mode while a job runs, or is about to run, a phase that
-   changes resources, state or the code in git. The answer names each job.
-2. **With `force` (lead, 2026-12-22, owner to confirm).** The restore cancels
-   these jobs in the normal way before maintenance mode. It lists the jobs
-   again and cancels new ones. It does not wait longer than one stored deadline: the
-   longest grace in use plus the report time, from the stored start of the wait.
-   The restore stores this start before its first list of the jobs. If the
-   cancel of a job fails, the restore names the job in a warning and goes on at the
-   deadline. A job row that the server cannot read and a lost runner do not stop it. A warning
-   and the audit log name each job that still runs.
-3. **An end before maintenance mode (lead, 2026-12-22, owner to confirm).** A forced
-   restore can still end with an error of the database or by a cancel. In the wait it
-   changed no live data, so it raises no failover version, and a tool in its
-   grace can still save its state. The canceled jobs stay canceled.
-4. **No new change during the wait (lead, 2026-12-22, owner to confirm).** While
-   the forced restore waits, no phase of a job that changes a unit dispatches, and no
-   update and no run that changes a unit starts. `tofu plan` takes the same lock as
-   `tofu apply`, so the server refuses it too, and the plan of an OpenTofu job stays queued.
-   Pulumi previews start. A job shows that it waits
-   for a restore. The CLI user gets an answer that names the restore. An update or a run that
-   already started can save and end. Each forced restore that replaces the data stops new
-   changes, also when it finds no job.
-5. **A visible wait (lead, 2026-12-22, owner to confirm).** The API and the
-   command show the jobs and the end of the wait.
-6. **The skip (lead, 2026-12-22, owner to confirm).** One explicit option goes on
-   with no wait. Its help says that the skip kills running tools and can lose their
-   last state. The server writes an audit entry.
-7. **The right to cancel (lead, 2026-12-22, owner to confirm).** A forced restore
-   needs `server:restore` and no `job:cancel`, as for updates and runs. The guide
-   says so.
-8. **The maintenance route (lead, 2026-12-22, owner to confirm).** `POST /maintenance/enter`
-   never cancels a job. It refuses and names the jobs, also with `force`. It lists the
-   jobs before it cancels an update or releases a lock.
-9. **The locks of jobs (lead, 2026-12-22, owner to confirm).** The enter of a forced restore does not
-   release the workspace lock of a job whose phase changes the unit, and does not cancel the Pulumi update of such a job.
-   The swap releases every lock in the restored data. In the same transaction, it then sets a new lock on each
-   restored workspace that such a job held. The lock names the restore and the job. Only a person with
-   `unit:write-forced` releases it. When the backup does not hold the workspace, there is no lock, and the restore names it.
-10. **A Pulumi stack gets no such lock (question to the owner).** Only a running update holds a stack, and the
-    updates come from the backup. So after the restore, nothing holds the stack of a job that gave no result, and a
-    person can start an update at once. ADR 439 decision 1 asks for a held lock, so this is a gap. The restore names each
-    such stack in a warning. The nearest tool is a manual lock on the stack, which stops a new update. But its
-    release needs `unit:manage` and not `unit:write-forced`, and a stack can hold only one manual lock. **The question: is
-    the warning enough, or must the swap put a manual lock on the stack?** The lead proposes the warning for now.
+Each decision is from the lead (2026-12-22, owner to confirm).
+
+1. **Without `force`.** The server does not enter maintenance mode while a job runs, or is about
+   to run, a phase that changes resources, state or the code in git. The answer names each job.
+2. **With `force`.** The restore cancels these jobs in the normal way before maintenance mode, and
+   waits for them until one stored deadline: the longest grace in use plus the report time, from the stored
+   start of the wait. A failed cancel, a row that the server cannot read and a lost runner do not make it
+   longer. A warning and the audit log name each job that still runs.
+3. **An end in the wait.** An error of the database or a cancel can end the restore. It changed no live
+   data and raises no failover version, so a tool in its grace can still save its state. The canceled jobs stay canceled.
+4. **No new change during the wait.** No phase that changes a unit dispatches, and no update and no run that
+   changes a unit starts, also when the restore finds no job. `tofu plan` takes the lock of `tofu apply`,
+   so the server refuses it too. Pulumi previews start. Work that already started can save and end.
+5. **A visible wait.** The API and the command show the jobs and the end of the wait.
+6. **The skip.** One explicit option goes on with no wait. Its help says that running tools are killed and that
+   their last state can be lost. The server writes an audit entry.
+7. **The right to cancel.** A forced restore needs `server:restore` and no `job:cancel`, as for updates and runs.
+8. **The maintenance route.** `POST /maintenance/enter` never cancels a job. It refuses and names the jobs, also with `force`.
+9. **The lock of a job with no result.** The enter does not release the workspace lock of a job whose phase changes
+   the unit, and does not cancel the Pulumi update of such a job. The swap then sets a marked lock on the restored
+   workspace, from the old data and from the backup. No tool, no holder and no later restore ends a marked
+   lock. Only a force-unlock with `unit:write-forced` does. The restore names each unit that cannot have the lock.
 
 ## Consequences
 
-- A forced restore can take the whole wait when a runner does not answer. No team can
-  start a change or run `tofu plan` in that time.
-- The wait is at most 12 minutes today: 10 minutes of grace and 2 minutes of report time. It can be
-  32 minutes when a runner pool sets the longest grace of ADR 439.
-- No break-glass passes the stop of new changes. For an emergency change, a person must first cancel the restore.
-- An OpenTofu plan that dispatched before the stop of new changes, and that asks for its lock after it, can fail with 503.
-- ADR 439 lets the evidence of the end of a job arrive up to 15 minutes late. A forced restore can go on before
-  that. Then the restored data decides, and the evidence of a job that the backup does not hold changes nothing.
-- When no worker of the server runs, a stopped restore keeps new changes out until a
-  worker runs again.
-- A job can start after `POST /maintenance/enter` listed the jobs and before it writes the
-  mode. The server then goes back to normal mode, and the answer also names the updates that it
-  canceled.
-- A job that still runs at the deadline can write late. The fence of its
-  claim must refuse these writes. This is a separate change.
-- A person who starts a forced restore can stop the work of teams on whose
-  units the person has no right.
+- The wait is at most 12 minutes today, and 32 minutes when a pool sets the longest grace of ADR 439. No team can start a change or
+  run `tofu plan` in that time.
+- No break-glass passes the stop of new changes. An emergency change needs a cancel of the restore first.
+- An OpenTofu plan that dispatched before the wait and asks for its lock in it can fail with 503.
+- The evidence of the end of a job can come up to 15 minutes late (ADR 439 decision 5). A forced restore can go on earlier.
+  Then the restored data decides.
+- When no worker of the server runs, a stopped restore keeps new changes out until one runs again.
+- A job that still runs at the deadline can write late. The fence of its claim must refuse this. It is a separate change.
+- A person who starts a forced restore can stop the work of teams on whose units the person has no right.

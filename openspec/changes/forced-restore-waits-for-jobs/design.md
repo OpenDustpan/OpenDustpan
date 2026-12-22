@@ -40,7 +40,7 @@ starts a new wait. So the bound belongs to the restore.
    The same is true for a Pulumi update that belongs to a job (`updates.job_id`): the enter does not cancel it,
    because that cancel is a release that needs a person (ADR 439 decision 17). The update keeps its stack locked, and its
    lease ends with the claim of the job, or with the higher failover version of the restore. A warning names each lock and
-   each update that the enter left. Decision 15 gives what the swap does with them. The lock of a job in a plan phase is released as on main.
+   each update that the enter left. A marked lock (decision 15) also stays. Decision 15 gives what the swap does with them. The lock of a job in a plan phase is released as on main.
 7. **A stop in the wait changes nothing live.** On main, `touchedLive` (`pkg/backup/restore_service.go`) reports
    a restore that stored an audit event, and `fenceEnded` then raises the failover version of every
    namespace. Each lease, lock and token is stale after that, and a tool in its grace cannot save its state. So the
@@ -97,24 +97,44 @@ starts a new wait. So the bound belongs to the restore.
     main, and the approval enters again. At the approval, the answer is the refusal of active work, and it names the jobs. The person
     approves again after the jobs ended.
 15. **The lock after the swap.** On main, the swap releases every workspace lock (`fenceRestored` on PostgreSQL,
-    `releaseStagedWorkspaceLocks` on SQLite), and the updates come from the backup. So a lock that the enter left would
-    be gone. The swap can set it again, because both dialects read the old live data in the transaction of the swap.
-    - **Which locks.** Each workspace of the old live data with a `lock_job_id`, when the row of that job says that its phase
-      changes the unit, or when the old live data does not hold that job. The second part keeps the lock through a
-      second restore. The swap reads the old data itself and takes no list from an earlier step.
-    - **The new lock.** The swap finds the restored workspace by its stable ID. After it released all locks, it writes
-      `lock_id`, `lock_holder`, `lock_reason`, `lock_job_id` and `locked_at_ms`, and the lock of the inventory entry.
-      The lock ID is new, so the old tool cannot write or unlock with the ID that it knows. The token ID is
-      empty, and the holder is the principal of the server that runs the restore, so no person and no job is the holder. The reason is
-      `a job of before the restore gave no result: restore <restore ID>, job <job ID>`.
-    - **The release.** Only a force-unlock with `unit:write-forced` ends it. No lease, no end of a job and no
-      housekeeping ends it. A later restore with no `force` stops at it, as at each lock, and one with `force` carries it.
-    - **A workspace that the backup does not hold** gets no lock. The warning `job-locks-lost` names it.
-    - **A Pulumi stack.** Only a running update holds a stack. The swap makes no update, because an update has a program, a lease
-      and a checkpoint, and history would show an operation that never ran. So the stack is in `job-locks-lost` with the job. ADR 459
-      decision 10 asks the owner if a manual lock must close this gap.
-    - This applies to each restore that swaps, also with no `force`: the lock of an unknown outcome can be there with no active job.
-    - The swap returns the two lists. The step stores them in its result, and the warnings and the audit entries read them there.
+    `releaseStagedWorkspaceLocks` on SQLite), and the updates come from the backup. The swap now sets a new lock, with a mark on the
+    lock itself: the column `workspaces.lock_restore_id` holds the restore that set it, and is empty for each other lock.
+    - **Which locks.** The swap reads the old live data and the restored data, each before the release. From both, it takes each workspace
+      with a marked lock, and each lock with a `lock_job_id` whose job row says `current_changes`, or whose job row does not exist. A
+      marked lock is taken with no look at the job row: a backup can hold the same job in its plan phase. The lock that is only in the backup counts too, for
+      example on a new server, and also when the old live data knows the end of that job: the restored state does not hold its result.
+    - **Where the read happens.** On PostgreSQL in `finishSwap`, before it drops the schema `previous` (`names.drop`). It passes the
+      list to `fenceRestored`, which writes the locks after its release. On SQLite in `releaseStagedWorkspaceLocks`, from
+      `live` and `main`. Both are in the transaction of the swap.
+    - **The new lock.** The swap finds the restored workspace by its stable ID, and writes `lock_id` (new), `lock_holder`,
+      `lock_reason`, `lock_job_id`, `lock_restore_id`, `locked_at_ms` and the lock of the inventory entry. `lock_token_id` is empty.
+      The reason is `a job of before the restore gave no result: restore <restore ID>, job <job ID>`. A lock that had a mark keeps its first restore ID and job.
+    - **The holder** is the subject `housekeeping:restore`. No API and no sign-in can make a subject with this prefix
+      (`refuseHousekeepingSubject`), and no credential resolves to it. The subject `maintenance`, which the enter uses on main, is not
+      reserved: an administrator can create it, so it cannot be the holder. The holder has no grant.
+    - **Two layers.** The TFE protocol sends no lock ID, and `Lock.TakenBy` is true for the old job, because the job ID is on the new lock. So
+      the new lock ID protects only the HTTP backend. The first layer is the holder. The second layer is the mark: `TakenBy` is false for a marked lock,
+      and the unlock, the state write, the declare and the finalize refuse a marked lock also when the subject is the holder.
+    - **The release.** Only a force-unlock with `unit:write-forced`. No lease, no end of a job and no housekeeping ends it. A client-encrypted state has no fence, so its
+      force-unlock also needs the forced-write switches of the namespace and of the workspace, as on main (ADR 44 decision 4).
+    - **A later enter or restore.** No tool runs under a marked lock, so it is no active work: it stops no enter, also without `force`, and no enter
+      releases it.
+    - **A workspace with no lock.** When the restored data does not hold the ID, the warning `job-locks-lost` names the workspace and the job, and says
+      when another workspace with this name exists in the restored data.
+    - **A Pulumi stack.** A running update that the backup holds stays `running` and holds its stack, as on main. When the backup is older than the update,
+      nothing holds the stack, and `job-locks-lost` names it. A manual lock on the stack, its collection or its namespace would stop a new update. ADR 459 question 1 asks the owner.
+      The swap makes no update, because history would then show an operation that never ran.
+    - This applies to each restore that swaps, also with no `force`.
+    - The swap returns the lists. The step stores them in its result, and the warnings, the alerts and the audit entries read them there.
+16. **The lock of a job through the HTTP backend.** On main, `LockWithIDForJob` gets the job and stores none (`lockAs` writes `JobID: ""`), so only a
+    lock of the TFE API has a `lock_job_id`. Without it, the enter takes the lock of a job for the lock of a person. The first task stores the job there too, as its own bug fix.
+    The effect: a state write by another job or token of the same subject is refused (`refuseOtherBinding`, `lockTakenByOtherToken`). The job itself passes,
+    because each write and each unlock of the HTTP backend carries the job (`workspace.WithJob`). The unlock by lock ID does not change.
+17. **What the person sees.** A 423 of the HTTP backend holds the reason in `Info`. The 409 of the TFE API names only the holder on main. For a marked lock, `lockConflictDetail` adds the reason
+    after the phrase `is locked by User <holder>`, which go-tfe reads. The CLI may not print this detail, so the e2e step records the text, and the guide tells where the reason is.
+    The API of a workspace shows the restore ID of the mark, so a page can show a banner until the force-unlock. The restore sends one alert of high severity for each marked lock and each unit of
+    `job-locks-lost` (ADR 439 decision 15). A late result for a job that the restored data does not hold is refused, with an audit entry that names the job and the outcome that it reported.
+18. **Denied unlocks.** On main, `unlockWorkspace` of the TFE API writes a denial entry only for `ErrLockTokenMismatch`. It writes one for each `ErrLockedByOther` now, so a try to unlock a marked lock is in the audit log.
 
 ## Structure
 
@@ -183,10 +203,11 @@ entry in the namespace of the unit.
 
 New value of the restore error code: `maintenance.active-work`, for a restore that active work stopped.
 
-Stored schema, table `restores`, in the baseline of each dialect:
+Stored schema, table `restores` and one column of `workspaces`, in the baseline of each dialect:
 
 | Column | SQLite | PostgreSQL | Meaning |
 | --- | --- | --- | --- |
+| `workspaces.lock_restore_id` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | the restore that set the lock, empty for each other lock. A backup holds it, and the stage refuses a value that is no restore ID |
 | `job_wait_started_at_ms` | `INTEGER` | `bigint` | UTC milliseconds, NULL with no wait |
 | `job_wait_until_ms` | `INTEGER` | `bigint` | UTC milliseconds, NULL with no wait |
 | `job_wait_jobs` | `TEXT NOT NULL DEFAULT '[]'` | `text NOT NULL DEFAULT '[]'` | JSON list, at most 100 jobs |
@@ -254,7 +275,9 @@ the reason, and the entry of the wait records the hold.
 | Store | the write of the hold waits for each write in flight | a dispatch that read no hold and did not commit yet |
 | Store | the hold is read in the transaction of the dispatch, of the start of an update and of the lock of a workspace | each one from a second instance during the wait |
 | Store | the swap sets the lock of a job again in its transaction | remove the write and run a `tofu apply` after the restore |
-| Store | the new lock has a new ID | write state and unlock with the old lock ID after the restore |
+| Store | the holder of a marked lock is a reserved subject | create the subject through each API and a sign-in; use the TFE API with the token of the old job |
+| Domain | a marked lock refuses the normal unlock and each state write | the same calls with the subject of the holder, as if the first layer failed |
+| Store | the new lock has a new ID (HTTP backend only) | write state and unlock with the old lock ID after the restore |
 | Use | a stored end that is later than the longest bound counts as ended | store the year 9999 and see the restore go on |
 | Limit | at most 100 jobs in the row and in an entry | 101 jobs |
 | Fail closed, without `force` | an unreadable row or a list that fails refuses the restore | damage a row |

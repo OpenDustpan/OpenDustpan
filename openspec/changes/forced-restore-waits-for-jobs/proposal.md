@@ -62,8 +62,10 @@ The user path after this change:
   already runs can save and end. Each forced restore has this hold, also when it finds no job.
 - `POST /maintenance/enter` never cancels a job. It refuses and names the jobs, also with `force`.
 - The restore shows the wait in the API and in the CLI.
-- The swap of each restore sets a new lock on a restored workspace that a job with no result held. Only a
-  person with the right to force-unlock releases it. A Pulumi stack gets no such lock, and a warning names it.
+- The swap of each restore sets a marked lock on a restored workspace that a job with no result held, in the old data or in the
+  backup. Only a force-unlock releases it. A Pulumi stack gets no such lock, and a warning names it.
+- A lock that a job takes through the OpenTofu HTTP backend stores the job. This is a bug fix of its own, before the rest.
+- The TFE API shows the reason of a marked lock, and writes a denial entry for each unlock that another holder stops.
 - NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
 
 Not in this change:
@@ -97,13 +99,17 @@ Not in this change:
   outcome or of a result after the lease needs `unit:write-forced`, for OpenTofu
   and for Pulumi." So this change takes no lock of a job away and cancels no Pulumi update of a job, not before the
   deadline and not after it, and the swap sets the lock of a workspace again (design, decisions 6 and 15). For a Pulumi
-  stack nothing equal exists. ADR 459 decision 10 asks the owner about this gap.
+  stack nothing equal exists. ADR 459 question 1 asks the owner about this gap.
 - **ADR 439 decisions 5, 6, 16.1 and 16.2**: Decision 5 (owner): "the server waits at most 15 minutes for the evidence". Decision 6
   (lead): "The wait starts when the lease of the claim expires." Decision 16.1 (lead): "The server accepts the signed
   result until the deadline of decision 6". Decision 16.2 (owner): "The server records this result, but the state
   lock stays held until a person examines the infrastructure". The deadline of a forced restore can come before this evidence.
   The restore then goes on, and the restored data decides. A result for a job that the restored data does not hold
-  is refused. The lock of decision 15 of the design stays until a person releases it.
+  is refused. The marked lock stays until a person releases it.
+- **ADR 439 decisions 15, 16.2 and 16.3** (owner): "The server sends a separate event with a high severity", "The page of the unit and
+  the page of the job show a banner until the audited force-unlock", and the record of a late result. The mark of the lock carries the banner of a
+  workspace, and the restore sends the alert. A job that the backup does not hold has no page and no record. ADR 459 question 2 asks the owner.
+- **ADR 44 decision 4**: the force-unlock of a client-encrypted state needs the forced-write switches. This stays.
 - **ADR 100 decision 13**: "A phase that changes resources never dispatches again because of a
   restore." This change does not touch it. The hold ends when the restore ends.
 - **ADR 103 decision 4** (changed by ADR 141 and others): "While a freeze is active, no phase
@@ -120,8 +126,8 @@ Not in this change:
 - **ADR 439 decision 9** (owner): "The runner pool sets the
   grace". The design follows the longest grace in use, so the two fit.
 
-One gap against an owner-tagged decision: a Pulumi stack after the swap (ADR 439 decision 1). ADR 459 decision 10
-holds the question, and no code merges before the answer. No other conflict.
+Two gaps against owner-tagged decisions: a Pulumi stack after the swap (ADR 439 decision 1), and the banner and the late result of a job that
+the backup does not hold (ADR 439 decisions 15, 16.2 and 16.3). ADR 459 asks the owner about both, and no code of this change merges before the answers.
 
 ## Open questions
 
@@ -159,4 +165,5 @@ Considered:
    a tool in its grace can still save its state (lead, 2026-12-22).
 12. `POST /maintenance/enter`. It cancels no job, because a request cannot wait for the grace, and
    because its right is `server:maintenance` and not `server:restore` (lead, 2026-12-22).
-13. The second review pass by another provider. The owner dropped it, and #5706 removes the rule.
+13. The reason of a marked lock. It shows two IDs and no name, also to a person with no `job:read`. The IDs give no access.
+14. The second review pass by another provider. The owner dropped it, and #5706 removes the rule.
