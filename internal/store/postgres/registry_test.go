@@ -282,7 +282,8 @@ func whileNamespaceLocked(
 	}
 
 	defer func() {
-		if endErr := tx.Rollback(context.WithoutCancel(t.Context())); endErr != nil && !errors.Is(endErr, pgx.ErrTxClosed) {
+		endErr := tx.Rollback(context.WithoutCancel(t.Context()))
+		if endErr != nil && !errors.Is(endErr, pgx.ErrTxClosed) {
 			t.Errorf("rollback: %v", endErr)
 		}
 	}()
@@ -318,7 +319,8 @@ func whileNamespaceLocked(
 	}
 
 	if add == nil {
-		exec(`UPDATE registry_blob_holds SET expires_at_ms = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`)
+		exec(`UPDATE registry_blob_holds
+			SET expires_at_ms = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`)
 	} else {
 		purpose := "publish"
 		if add.Delete {
