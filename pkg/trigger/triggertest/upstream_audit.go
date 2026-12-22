@@ -3,6 +3,7 @@ package triggertest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -137,7 +138,7 @@ func checkAuditFailure(t *testing.T, h Harness, rec *Recorder, want auditFailure
 	checkAuditOutcomes(t, out, want)
 	var parts []string
 	for _, i := range slices.Sorted(maps.Keys(want.fails)) {
-		parts = append(parts, " "+string(want.ids[i])+": ", want.fails[i].Error())
+		parts = append(parts, " "+string(want.ids[i])+": ", fmt.Sprint(want.fails[i]))
 	}
 	if len(want.attempts) < len(out) {
 		parts = append(parts, errVersionsDown.Error())
