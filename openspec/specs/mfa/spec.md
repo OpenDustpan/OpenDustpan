@@ -1,7 +1,7 @@
 # mfa Specification
 
 ## Purpose
-Multi-factor authentication (MFA) asks a person who signs in with a password to also prove identity with a second factor. This capability covers the storage of the second factors (TOTP factors and recovery codes) and of pending sign-ins. The gate, the sign-in route and the user path come in the change mfa.
+Multi-factor authentication (MFA) asks a person who signs in with a password to also prove identity with a second factor. This capability covers the storage of the second factors (TOTP factors and recovery codes) and of pending sign-ins. It also covers the gate of a password sign-in, the route of the second factor and the fresh step that the factor gives.
 
 ## Requirements
 
