@@ -23,7 +23,7 @@ import (
 // chainApprovalStore is the store surface the approval tests use: the audit
 // chain state, the server scope list and check, and the atomic approval.
 type chainApprovalStore interface {
-	audit.ChainRecordStore
+	audit.ChainStore
 
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	Check(ctx context.Context, ns namespace.Name) (audit.CheckResult, error)
