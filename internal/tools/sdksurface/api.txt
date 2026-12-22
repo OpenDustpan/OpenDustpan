@@ -5128,6 +5128,7 @@ func pkg/outputshare.ValidStableID(s string) bool
 func pkg/outputshare/outputsharetest.EntryForSetting(fence pkg/namespace.Fence, d pkg/outputshare.Default) pkg/audit.Entry
 func pkg/outputshare/outputsharetest.HostileOutputRows() []pkg/outputshare/outputsharetest.HostileOutputRow
 func pkg/outputshare/outputsharetest.HostileRuleRows() []pkg/outputshare/outputsharetest.HostileRuleRow
+func pkg/outputshare/outputsharetest.HostileRuleUpdates() []string
 func pkg/outputshare/outputsharetest.Names() []string
 func pkg/outputshare/outputsharetest.RawOutputInsertPostgres() string
 func pkg/outputshare/outputsharetest.RawOutputInsertSQLite() string

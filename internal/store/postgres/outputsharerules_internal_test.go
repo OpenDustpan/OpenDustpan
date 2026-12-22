@@ -41,6 +41,15 @@ func TestRuleInsertMapsATableRefusalToErrInvalid(t *testing.T) {
 		t.Fatalf("insert of the good row = %d, %v, want 1 row", n, err)
 	}
 
+	checkOutputInsert(t, tx, &good)
+	checkSelectionUpdate(t, tx, &good)
+}
+
+// checkOutputInsert proves the mapping of a refusal of the table of the outputs,
+// for the stored rule good.
+func checkOutputInsert(t *testing.T, tx ruleTx, good *outputsharestore.Insert) {
+	t.Helper()
+
 	output := outputsharestore.Output{Namespace: good.Namespace, RuleID: good.ID, Name: "vpc_id", Secret: false}
 	noName, noRule := output, output
 	noName.Name, noRule.RuleID = "", "rule-004"
@@ -53,5 +62,29 @@ func TestRuleInsertMapsATableRefusalToErrInvalid(t *testing.T) {
 
 	if err := tx.InsertOutput(t.Context(), output); err != nil {
 		t.Fatalf("insert of the good output: %v", err)
+	}
+}
+
+// checkSelectionUpdate proves the conditions of the update alone: another
+// producer and another version change no row.
+func checkSelectionUpdate(t *testing.T, tx ruleTx, good *outputsharestore.Insert) {
+	t.Helper()
+
+	update := outputsharestore.Update{
+		SharesEachPlain: 1, Namespace: good.Namespace, ID: good.ID, ProducerKind: good.ProducerKind,
+		ProducerID: good.ProducerID, Version: 1,
+	}
+	otherProducer, oldVersion := update, update
+	otherProducer.ProducerKind, otherProducer.ProducerID = "unit", "ws-other"
+	oldVersion.Version = 2
+
+	for name, u := range map[string]outputsharestore.Update{"producer": otherProducer, "version": oldVersion} {
+		if n, updateErr := tx.Update(t.Context(), u); updateErr != nil || n != 0 {
+			t.Fatalf("update with another %s = %d, %v, want 0 rows", name, n, updateErr)
+		}
+	}
+
+	if n, updateErr := tx.Update(t.Context(), update); updateErr != nil || n != 1 {
+		t.Fatalf("update of the good row = %d, %v, want 1 row", n, updateErr)
 	}
 }

@@ -565,3 +565,20 @@ func TestSharingRuleOutputTableRefusesHostileRows(t *testing.T) {
 		})
 	}
 }
+
+// TestSharingRuleTablesRefuseHostileValues proves the constraints on the version
+// and on the marks alone, with no store code.
+func TestSharingRuleTablesRefuseHostileValues(t *testing.T) {
+	t.Parallel()
+
+	s, path := openOutputShare(t)
+	outputsharetest.RuleWithOutput(t, s.OutputSharingStore(), ensureNamespace(t, s, "acme"))
+
+	raw := rawSettingDB(t, path)
+
+	for _, statement := range outputsharetest.HostileRuleUpdates() {
+		if _, err := raw.ExecContext(t.Context(), statement); err == nil {
+			t.Errorf("the table accepted %q", statement)
+		}
+	}
+}

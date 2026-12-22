@@ -468,8 +468,8 @@ func (t ruleTx) InsertOutput(ctx context.Context, out outputsharestore.Output) e
 		Namespace: out.Namespace, RuleID: out.RuleID, Name: out.Name, Secret: secret,
 	})
 	// Defense in depth: outputshare.Selection refuses the names that the CHECK
-	// constraint refuses. This mapping stays so that a refusal of the table
-	// reaches the caller as an invalid rule, and never as a raw driver error.
+	// constraint refuses. This mapping stays so that a refusal by the CHECK or by
+	// the foreign key reaches the caller as an invalid rule.
 	if isCheckViolation(err) || isForeignKeyViolation(err) {
 		return fmt.Errorf("%w: the table refused the output", outputshare.ErrInvalid)
 	}

@@ -34,6 +34,7 @@ func ruleSelectionCases() []suiteCase {
 		},
 		{testSelectionReplaceInvalid, "store: replace refuses an invalid selection, version, ID, producer and entry"},
 		{testSelectionReplaceFence, "store: replace refuses a stale fence and a fence of another namespace"},
+		{testSelectionOtherNamespace, "store: rules of two namespaces with one ID keep their own outputs and version"},
 		{testSelectionDelete, "store: a rule with the ID of a deleted rule does not get its outputs"},
 		{testSelectionPurge, "store: the purge of a unit removes a rule that names outputs"},
 		{testSelectionDamaged, "store: a rule with a stored output that is not valid matches nothing"},
@@ -300,6 +301,68 @@ func testSelectionReplaceFence(t *testing.T, h Harness) {
 	}
 }
 
+// wantOnlyRule fails the test unless rule is the one rule of its producer, at the
+// version and with its own outputs.
+func wantOnlyRule(t *testing.T, h Harness, rule *outputshare.Rule, version int64) {
+	t.Helper()
+
+	got, err := h.Store.Get(t.Context(), rule.Producer, rule.ID)
+	if err != nil || got.Version != version || !reflect.DeepEqual(got.Shares, rule.Shares) {
+		t.Fatalf("Get in %s = %+v, %v, want version %d with %+v",
+			rule.Producer.Namespace(), got, err, version, rule.Shares)
+	}
+
+	list, err := h.Store.List(t.Context(), rule.Producer)
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0].Shares, rule.Shares) {
+		t.Fatalf("List in %s = %+v, %v, want %+v", rule.Producer.Namespace(), list, err, rule.Shares)
+	}
+}
+
+// testSelectionOtherNamespace saves one rule ID in two namespaces. The ID is
+// unique in one namespace only, so each read and each change must also match
+// the namespace.
+func testSelectionOtherNamespace(t *testing.T, h Harness) {
+	t.Helper()
+
+	fences := []namespace.Fence{h.Namespace(t, acme.String()), h.Namespace(t, globex.String())}
+	names := [][]string{{"acme_output"}, {"globex_output", plainOutput}}
+	rules := make([]*outputshare.Rule, 0, len(fences))
+
+	for i, fence := range fences {
+		rule := namespaceRule(fence, "rule-same", mustNamed(t, names[i], nil))
+		if err := h.Store.Put(t.Context(), *rule, fence, ruleEntry(fence, *rule)); err != nil {
+			t.Fatalf("Put in %s: %v", fence.Namespace, err)
+		}
+
+		rules = append(rules, rule)
+	}
+
+	wantOnlyRule(t, h, rules[0], 1)
+	wantOnlyRule(t, h, rules[1], 1)
+
+	rules[0].Shares = mustNamed(t, []string{"new_output"}, nil)
+
+	_, err := h.Store.Replace(t.Context(), outputshare.Change{
+		Producer: rules[0].Producer, ID: rules[0].ID, Version: 1, Shares: rules[0].Shares,
+	}, fences[0], replaceEntry(fences[0], rules[0].Producer, rules[0].ID))
+	if err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+
+	const changed = 2
+
+	wantOnlyRule(t, h, rules[0], changed)
+	wantOnlyRule(t, h, rules[1], 1)
+
+	r := newRuleRig(t, h)
+	a, b := r.unit("a", ""), r.unit("b", "")
+
+	found, err := r.find(a, b)
+	if err != nil || len(found) != 1 || !reflect.DeepEqual(found[0].Shares, rules[0].Shares) {
+		t.Fatalf("Find = %+v, %v, want the outputs %+v", found, err, rules[0].Shares)
+	}
+}
+
 func testSelectionDelete(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -460,6 +523,20 @@ func HostileOutputRows() []HostileOutputRow {
 		},
 		{Name: "a name that the rule has", Rule: heldRule, Output: "taken", OK: false},
 		{Name: "a rule that does not exist", Rule: "rule-2", Output: plainOutput, OK: false},
+	}
+}
+
+// HostileRuleUpdates are statements that set a value that no writer could make,
+// on the rule rule-1 of HostileOutputRows. The constraints of the tables refuse
+// each of them.
+func HostileRuleUpdates() []string {
+	return []string{
+		"UPDATE output_sharing_rules SET version = 0",
+		"UPDATE output_sharing_rules SET version = NULL",
+		"UPDATE output_sharing_rules SET shares_each_plain = 2",
+		"UPDATE output_sharing_rules SET shares_each_plain = NULL",
+		"UPDATE output_sharing_rule_outputs SET secret = 2",
+		"UPDATE output_sharing_rule_outputs SET secret = NULL",
 	}
 }
 
