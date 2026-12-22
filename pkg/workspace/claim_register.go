@@ -704,6 +704,12 @@ func (r *ClaimRegistry) registerIn(
 // plan, with its audit entry, and returns the other claims. Without it, the old
 // claim of a job that planned again would refuse the new one, and the refusal
 // would block the job for good. The end and the new claim commit together.
+//
+// A job that has no newest plan while it holds a claim for one is planning
+// again. That is ErrClaimPlanChanged and not a refusal, because a refusal would
+// block the job behind its own claim. ErrClaimPlanChanged also follows a call
+// that read an older plan than the claim: it must not end the claim of an apply
+// that runs.
 func (r *ClaimRegistry) endSuperseded(
 	ctx context.Context, tx ClaimTx, claims []Claim, call *registerCall,
 ) ([]Claim, error) {
@@ -717,7 +723,11 @@ func (r *ClaimRegistry) endSuperseded(
 			continue
 		}
 
-		if err := tx.EndSuperseded(ctx, claims[i].ID, now); err != nil {
+		if call.proof.planID == "" {
+			return nil, fmt.Errorf("%w: job %s has no newest plan", ErrClaimPlanChanged, call.req.JobID)
+		}
+
+		if err := tx.EndSuperseded(ctx, claims[i].ID, call.proof.planID, now); err != nil {
 			return nil, fmt.Errorf("end the claim %s of the older plan: %w", claims[i].ID, err)
 		}
 	}

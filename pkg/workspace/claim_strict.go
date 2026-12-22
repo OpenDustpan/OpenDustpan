@@ -103,12 +103,17 @@ func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) 
 	}
 }
 
-// supersededBy reports whether the live claim of a job is for an older plan of
-// the job that registers now with proof. The job planned again, so the apply of
-// the old claim can never start.
+// ErrClaimPlanChanged reports that the plan of a job changed while the job
+// registered a claim. Nothing is stored and nothing ends. The caller sends the
+// registration again, and the server reads the newest plan.
+var ErrClaimPlanChanged = errors.New("the plan of the job changed during the registration")
+
+// supersededBy reports whether c is a live claim of the job that registers now
+// with proof, for another plan than the plan of proof. It does not say which
+// plan is newer: the plan was read before the transaction, so
+// ClaimTx.EndSuperseded reads the newest plan again.
 func (c *Claim) supersededBy(jobID string, proof claimProof) bool {
-	return jobID != "" && c.JobID == jobID && c.State == ClaimAccepted &&
-		proof.planID != "" && c.PlanID != proof.planID
+	return c.JobID == jobID && c.State == ClaimAccepted && c.PlanID != proof.planID
 }
 
 // ValidClaimPlan reports whether the plan ID and the strict case of a claim

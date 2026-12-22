@@ -64,6 +64,7 @@ func strictCases() []struct {
 		{"strict claim: hostile records", strictHostileRecords},
 		{"new plan: the claim of the older plan ends", newPlanEndsOldClaim},
 		{"new plan: the old claim ends also when the new one is refused", newPlanRefusedEndsOldClaim},
+		{"a plan that changed keeps the claim of its job", changedPlanKeepsClaim},
 		{"new plan: only an accepted claim of a job ends", endSupersededHostile},
 	}
 }
@@ -393,21 +394,48 @@ func (w *claimWorld) wantAcceptCaseAudit(t *testing.T, c *workspace.Claim) {
 	t.Fatalf("accept entry has the changes %v, want the case %s", entries[0].Changes, c.StrictCase)
 }
 
-// replannedPlans answers for every job with a second plan.
-type replannedPlans struct{}
+// readPlans answers for every job with the plan whose number it holds, or with
+// no plan when the number is negative.
+type readPlans int
 
-func (replannedPlans) ReadClaimPlan(
+func (n readPlans) ReadClaimPlan(
 	_ context.Context, _ namespace.Name, _ workspace.ID, jobID string,
 ) (string, bool, error) {
-	return claimplantest.PlanID(jobID, 1), false, nil
+	if n < 0 {
+		return "", false, claimplan.ErrUnproven
+	}
+
+	return claimplantest.PlanID(jobID, int(n)), false, nil
 }
 
-// replan makes the registry of the world read a second plan for every job.
+// replan stores the two jobs with a second plan as their newest one, and makes the
+// registry of the world read a second plan for every job.
 func (w *claimWorld) replan(t *testing.T) {
 	t.Helper()
 
+	for _, jobID := range []string{claimJob1, claimJob2} {
+		w.storePlan(t, jobID, claimplantest.PlanID(jobID, 1))
+	}
+
+	w.readPlan(t, 1)
+}
+
+// storePlan stores the job jobID on wsAcme with the newest plan planID.
+func (w *claimWorld) storePlan(t *testing.T, jobID, planID string) {
+	t.Helper()
+
+	j := JobWithPlan(t, w.acme.Namespace, w.wsAcme, jobID, planID)
+	if err := w.backend.CreatePlannedJob(t.Context(), j, w.acme); err != nil {
+		t.Fatalf("create the job %s: %v", jobID, err)
+	}
+}
+
+// readPlan makes the registry of the world read the plans of n.
+func (w *claimWorld) readPlan(t *testing.T, n readPlans) {
+	t.Helper()
+
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: nil, Plans: replannedPlans{},
+		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: nil, Plans: n,
 		Store: w.backend, Now: w.now, Lease: 0,
 	})
 	if err != nil {
@@ -470,6 +498,39 @@ func newPlanEndsOldClaim(t *testing.T, w *claimWorld) {
 	}
 }
 
+// changedPlanKeepsClaim proves that a registration whose plan is not the newest
+// plan of the job ends and stores nothing: a call that read the plan before the
+// job planned again, a call of a job that is planning again, and a call for a
+// job that the store does not hold. The claim can be the one of an apply that
+// runs.
+func changedPlanKeepsClaim(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	first := w.register(t, claimJob1, "aws_instance.a")
+
+	wantKept := func(name string, n readPlans) {
+		t.Helper()
+
+		w.readPlan(t, n)
+
+		_, err := w.registry.Register(t.Context(), w.request(claimJob1, "aws_instance.a"), w.acme)
+		if !errors.Is(err, workspace.ErrClaimPlanChanged) {
+			t.Fatalf("%s: register = %v, want ErrClaimPlanChanged", name, err)
+		}
+
+		list := w.list(t, w.wsAcme)
+		if len(list) != 1 || list[0].ID != first.ID || list[0].State != workspace.ClaimAccepted {
+			t.Fatalf("%s: claims = %+v, want the first claim alone", name, list)
+		}
+	}
+
+	wantKept("a job that the store does not hold", 1)
+
+	w.storePlan(t, claimJob1, first.PlanID)
+	wantKept("a plan that is not the newest", 1)
+	wantKept("no newest plan", -1)
+}
+
 // endSupersededHostile ends claims that the method must not end.
 func endSupersededHostile(t *testing.T, w *claimWorld) {
 	t.Helper()
@@ -488,7 +549,7 @@ func endSupersededHostile(t *testing.T, w *claimWorld) {
 		"no claim": "clm-none", "a wrapper claim": wrapper.ID, "a claim of another workspace": foreign.ID,
 	} {
 		err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
-			return tx.EndSuperseded(t.Context(), id, w.now())
+			return tx.EndSuperseded(t.Context(), id, claimplantest.PlanID(claimJob1, 1), w.now())
 		})
 		if !errors.Is(err, workspace.ErrClaimNotFound) {
 			t.Errorf("%s: end = %v, want ErrClaimNotFound", name, err)
@@ -496,4 +557,22 @@ func endSupersededHostile(t *testing.T, w *claimWorld) {
 	}
 
 	w.wantAccepted(t, w.wsAcme, 1)
+
+	// The store itself refuses an empty plan, also for a job with no plan.
+	held := w.register(t, claimJob2, "aws_instance.held")
+	w.storePlan(t, claimJob2, "")
+
+	for name, plan := range map[string]string{"no plan": "", "an unknown plan": "pln-unknown"} {
+		err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+			return tx.EndSuperseded(t.Context(), held.ID, plan, w.now())
+		})
+		if !errors.Is(err, workspace.ErrClaimPlanChanged) {
+			t.Errorf("%s: end = %v, want ErrClaimPlanChanged", name, err)
+		}
+	}
+
+	list := w.list(t, w.wsAcme)
+	if got := list[len(list)-1]; got.ID != held.ID || got.State != workspace.ClaimAccepted {
+		t.Fatalf("claim after the refused ends = %+v, want %s accepted", got, held.ID)
+	}
 }

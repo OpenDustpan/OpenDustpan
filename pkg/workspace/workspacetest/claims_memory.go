@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -26,6 +27,7 @@ type MemoryClaimBackend struct {
 	locked     map[namespace.Name]bool
 	deleted    map[workspace.ID]workspace.Workspace
 	current    map[workspace.ID]workspace.StateVersionID
+	jobs       map[string]job.Job
 }
 
 var _ ClaimBackend = (*MemoryClaimBackend)(nil)
@@ -41,6 +43,7 @@ func NewMemoryClaimBackend() *MemoryClaimBackend {
 		locked:           make(map[namespace.Name]bool),
 		deleted:          make(map[workspace.ID]workspace.Workspace),
 		current:          make(map[workspace.ID]workspace.StateVersionID),
+		jobs:             make(map[string]job.Job),
 	}
 	b.MemoryClaimStore = workspace.NewMemoryClaimStore(b)
 	b.SetCurrentVersions(func(_ context.Context, ws workspace.ID) workspace.StateVersionID {
@@ -48,6 +51,14 @@ func NewMemoryClaimBackend() *MemoryClaimBackend {
 		defer b.mu.Unlock()
 
 		return b.current[ws]
+	})
+	b.SetNewestPlans(func(jobID string) string {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		j := b.jobs[jobID]
+
+		return j.NewestPlanID()
 	})
 	b.SetManualLocks(func(ctx context.Context, ws workspace.ID) []manuallock.Lock {
 		w, err := b.GetWorkspaceByID(ctx, ws)
@@ -78,6 +89,16 @@ func (b *MemoryClaimBackend) CreateNamespace(_ context.Context, ns namespace.Nam
 	defer b.mu.Unlock()
 
 	b.namespaces[ns.Name] = ns
+
+	return nil
+}
+
+// CreatePlannedJob implements ClaimBackend.
+func (b *MemoryClaimBackend) CreatePlannedJob(_ context.Context, j *job.Job, _ namespace.Fence) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.jobs[string(j.ID)] = *j
 
 	return nil
 }

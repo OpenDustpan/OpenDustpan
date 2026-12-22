@@ -199,7 +199,7 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 }
 
 // EndSuperseded implements workspace.ClaimTx.
-func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID string, at time.Time) error {
+func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
 	claims, err := t.Claims(ctx)
 	if err != nil {
 		return err
@@ -210,6 +210,15 @@ func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID string, at
 	})
 	if i < 0 {
 		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, claimID)
+	}
+
+	newest, err := newestPlanOfJob(ctx, t.q, t.fence.Namespace, claims[i].JobID)
+	if err != nil {
+		return err
+	}
+
+	if planID == "" || newest != planID {
+		return fmt.Errorf("%w: job %s", workspace.ErrClaimPlanChanged, claims[i].JobID)
 	}
 
 	w, err := t.Workspace(ctx)

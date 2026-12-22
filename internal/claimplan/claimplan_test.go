@@ -1,6 +1,7 @@
 package claimplan_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -176,6 +177,7 @@ func TestReaderHostile(t *testing.T) {
 		plan string
 	}{
 		"no job":                     {good, job.ErrNotFound, part, ""},
+		"a job that does not decode": {good, job.ErrDamaged, part, ""},
 		"another job":                {jobOf("job-2", good.Spec.Unit, "pln-1"), nil, part, ""},
 		"a job of the Pulumi CLI":    {jobOf("job-1", unitOf(t, "pulumi", "acme", "ws-1"), "pln-1"), nil, part, ""},
 		"a job with no phase":        {jobOf("job-1", good.Spec.Unit), nil, part, ""},
@@ -328,5 +330,33 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 
 	if _, err := claimplan.New(fakeJobs{}, fakeParts{}, nil); !errors.Is(err, claimplan.ErrMissingDependency) {
 		t.Errorf("New with no logger = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestReaderLogsWhyAPlanProvesNothing proves that an operator finds the job, the
+// plan and the reason of a claim that takes turns.
+func TestReaderLogsWhyAPlanProvesNothing(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	good := jobOf("job-1", unitOf(t, "opentofu", "acme", "ws-1"), "pln-1")
+	part := partsFunc(func() (io.ReadCloser, error) { return nil, errFault })
+
+	r, err := claimplan.New(
+		jobsFunc(func() (job.Job, error) { return good, nil }), part, slog.New(slog.NewTextHandler(&out, nil)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1"); !errors.Is(err, claimplan.ErrUnproven) {
+		t.Fatalf("ReadClaimPlan = %v, want ErrUnproven", err)
+	}
+
+	for _, want := range []string{"level=WARN", "job=job-1", "plan=pln-1", errFault.Error()} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("log = %q, want %q", out.String(), want)
+		}
 	}
 }

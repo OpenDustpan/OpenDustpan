@@ -146,7 +146,7 @@ func (r *Reader) newestPlan(ctx context.Context, ns namespace.Name, ws workspace
 	}
 
 	j, err := r.jobs.Get(ctx, job.ID(jobID))
-	if err != nil && !errors.Is(err, job.ErrNotFound) {
+	if err != nil && !errors.Is(err, job.ErrNotFound) && !errors.Is(err, job.ErrDamaged) {
 		return "", fmt.Errorf("read job %s: %w: %w", jobID, namespace.ErrUnavailable, err)
 	}
 

@@ -71,6 +71,10 @@ code `claim-required`. The job then registers a claim for its new plan. The
 server ends the old claim in the same transaction and writes an audit entry with
 the reason `claim ended: the job planned again`.
 
+If the job plans again while the server registers the claim, the server answers
+503 and changes nothing. Send the same request again after the new plan is
+stored.
+
 ## Strict claims
 
 The server reads the stored plan of the job when it registers the claim. A

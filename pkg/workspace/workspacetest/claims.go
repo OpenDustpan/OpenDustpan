@@ -35,6 +35,7 @@ type ClaimBackend interface {
 	workspace.ClaimDeleted
 	claimAuditReader
 	claimSeeder
+	plannedJobSeeder
 }
 
 // claimAuditReader reads the audit entries of a namespace, newest first, as
@@ -226,7 +227,7 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 // version on each, and returns the fence, the ID of the first workspace and
 // its base ID.
 func seedClaimNamespace(
-	t *testing.T, b ClaimBackend, name string, wsID workspace.ID, base workspace.StateVersionID,
+	t *testing.T, b claimSeeder, name string, wsID workspace.ID, base workspace.StateVersionID,
 ) (namespace.Fence, workspace.ID, workspace.StateVersionID) {
 	t.Helper()
 
@@ -269,7 +270,7 @@ type claimSeed struct {
 
 // createClaimWorkspace creates the workspace of seed in the namespace ns, and
 // its base state version.
-func createClaimWorkspace(t *testing.T, b ClaimBackend, ns *namespace.Namespace, seed *claimSeed) {
+func createClaimWorkspace(t *testing.T, b claimSeeder, ns *namespace.Namespace, seed *claimSeed) {
 	t.Helper()
 
 	fence, wsID, name, base := ns.Fence(), seed.id, seed.name, seed.base
@@ -2095,7 +2096,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 // one base state version in b, and returns the fence and the workspace ID. A
 // test of one adapter uses it to set up a case that the suite cannot run on
 // every adapter.
-func SeedClaimWorkspace(t *testing.T, b ClaimBackend) (namespace.Fence, workspace.ID) {
+func SeedClaimWorkspace(t *testing.T, b claimSeeder) (namespace.Fence, workspace.ID) {
 	t.Helper()
 
 	fence, ws, _ := seedClaimNamespace(t, b, "acme", "ws-acme", "sv-acme")

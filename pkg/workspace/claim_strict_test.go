@@ -167,6 +167,9 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	f := newClaimFixture()
 	first := f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
 	r := f.registryWith(t, planAnswer("pln-2", false, nil))
+	newest := "pln-2"
+
+	f.store.SetNewestPlans(func(string) string { return newest })
 
 	second := f.register(t, r, "job-1", "aws_instance.a")
 	if second.ID == first.ID || second.PlanID != "pln-2" {
@@ -182,6 +185,15 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	// The claim of another job never ends this way.
 	if overlap := f.refuse(t, r, "job-2", "aws_instance.a"); overlap.Blocker != second.ID {
 		t.Fatalf("refusal of job-2 = %+v, want the blocker %s", overlap, second.ID)
+	}
+
+	// A third plan ends the second claim alone: the first one ended before.
+	newest = "pln-3"
+	third := f.register(t, f.registryWith(t, planAnswer("pln-3", false, nil)), "job-1", "aws_instance.a")
+
+	list = f.list(t, r)
+	if list[1].State != workspace.ClaimEnded || list[len(list)-1].ID != third.ID {
+		t.Fatalf("claims = %+v, want the second ended and the third accepted", list)
 	}
 }
 
