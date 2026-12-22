@@ -1,6 +1,6 @@
 ## Context
 
-The OpenTofu cloud block drives runs through the TFE-compatible API. ADR 254 ships speculative plans on runners. The apply stays open in ADR 254 decision 10, so the roadmap step stays partly open until the owner accepts the partial scope.
+The OpenTofu cloud block drives runs through the TFE-compatible API. ADR 254 ships speculative plans on runners. The apply stays open in ADR 254 decision 10, so the roadmap step stays partly open until the partial scope is accepted.
 
 ## Decisions
 
@@ -120,11 +120,48 @@ C --> L
 | Gate and authorization check | Gate refusal or missing grant after the run exists | No retry | run errored, job not claimed |
 | Signed log read | Log URL expired or key rotated | The CLI asks the runs API for a fresh log-read-url and resumes | job keeps running, log read resumes |
 
-## Runner pool required (owner decision Q43-3, 2026-12-05)
+## ADR check
 
-Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+Agent proposal for #917. The mapping below still needs the short decision requested in the issue. This change neither records acceptance nor enables remote execution.
 
-- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
-- **Code.** The adapter maps `runner.ErrPoolRequired` to 409 and a JSON:API error with the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The meta args are `purpose` (`jobs`) and `feature` (`remote-plans`). The first change that lands adds the sentinel and the code. Each later change reuses them.
-- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason.
-- **Structure.** One sentinel and one code serve every feature. The check reads the pool store of the namespace only.
+- In `docs/adr/INDEX.md`, ADR 254 replaces ADR 25 decisions 1 and 3 in part. Decisions 2 and 9 (untagged) still say “Opt in for each workspace” and “Each route has its e2e step first.” Decision 4 says “The job runs on the pool that the workspace names.” Follow 300 (signed log), 310 (options and per-run values) and 350 (agent boundary). None replaces 2 or 9.
+- ADR 350.4 (tagged, current) says “the server does not serve the TFE agent pool API.” Its consequences explicitly preserve the workspace field. Keep the token refusal in `internal/api/tfe/routes.go`. Add no pool lookup route, management, token issuance or agent protocol. RFC 30 option 6(a) proposes read-only projection. #917 requests writable workspace settings. Draft #5682 proposes a last-pool guard and #5678 concerns apply. Neither supplies authority to activate this mapping.
+- Tagged constraints from the same index apply. ADR 362.1 “Stable IDs” (363, 424, 435), 343.4 “A pool may have more than one purpose” (396), 407.5 “Without a runner, the feature is unavailable” (409, 412, 413) and 417.4 “come only from the trusted source” (current) retain stable references, jobs eligibility and trusted routing. No proposed revision, upload or run argument chooses the pool.
+
+## Workspace contract proposed for #917
+
+On main at `e15d1c410e64`, `internal/api/tfe/routes.go` lacks workspace PATCH. In that package, `workspaces.go` builds local documents in `workspaceDocument` and derives queue permission from `unit:write`. In `tfe.go`, `entitlementSet` answers false. Preserve these paths in every preparatory build.
+
+### Write and read
+
+Start with `PATCH /api/v2/workspaces/{id}`. Resolve the immutable workspace and its current unit in the same namespace. Require JSON:API type `workspaces`. Allow absent body ID as sent by the SDK, reject a different ID with 409. Malformed JSON or duplicate keys give 400. Reject unsupported combinations with 422. Return JSON:API errors with safe field pointers, never raw values.
+
+| Requested attributes or relationship | Result |
+| --- | --- |
+| New or legacy unit, no explicit mode | Local, even with a unit pool, namespace default or one available runner |
+| `execution-mode: agent` | Require an explicit eligible pool ID in this request or already on the unit. Never select by name, list order, sole pool or inherited default. |
+| Pool only | Replace the explicit pool on an agent workspace. Refuse on local to avoid changing other jobs through an implicit opt-in. |
+| `execution-mode: local` | Allow omission, empty pool string or null relationship. Detach the TFE relationship and retain native pool settings for other jobs. Refuse a nonempty pool with local. Allow recovery even after pool loss. |
+| Hosted `remote`, inherited/default mode, unknown or null mode, deprecated `operations`, empty patch or clearing the pool while agent | Refuse with 422. OpenDustpan has no hosted executor. |
+
+Accept `data.attributes.agent-pool-id` or `data.relationships.agent-pool.data` with type `agent-pools` and the same stable `rp-` ID. Require agreement if both occur. Reject malformed linkage and null scalar IDs. Return 200 with the same projection as reads by ID, name and authorized list. Agent exposes the ID in the attribute and relationship, without pool details or links. Local omits the ID and has null linkage. A native settings read returns the actual unit pool in either mode.
+
+Wire evidence comes from `hashicorp/terraform-provider-tfe` v0.84.0, `internal/provider/resource_tfe_workspace.go` (resourceTFEWorkspaceUpdate and AgentPool.ID read) and `resource_tfe_workspace_settings.go` (updateSettings), and its `hashicorp/go-tfe` v1.112.0, `workspace.go` (WorkspaceUpdateOptions, UpdateByID, Workspace) and `agent_pool.go` (AgentPool). UpdateByID sends PATCH directly. Changes can arrive separately. Settings can send an empty pool for local or synthesize remote. Fixture both resources including companion fields. Accept explicit true `setting-overwrites` for mode or pool and echo effective overrides. Reject inheritance and unrelated changes atomically. Allow only proven unchanged companion values such as the current name or working directory and supported fixed defaults. An unrepresentable sharing or apply setting must fail, even in a mixed request. This is a bounded provider subset.
+
+### Authority and routing
+
+Use the native settings policy (`internal/api/settings/{routes,serve}.go`, `pkg/identity/identity.go`). Check `unit:read` for visibility then `unit:manage` for PATCH before protected pool reads. Preserve concealed 404 and visible denial 403. Neither state write nor `namespace:manage-runners` substitutes for manage. Refuse job-token mutation. Use `unit:run-plan` for agent queue permission and plan admission, then the existing change.propose gates. Poll requires `job:read`, logs additionally `job:read-logs`, cancel additionally `job:cancel` (`internal/api/jobs/{start,routes}.go`). Keep local permissions unchanged.
+
+Store an opt-in bit alongside trusted unit settings. Use `pkg/unitsettings.Settings.Pool` as the sole routing reference. Share the version, fence and audit transaction of the settings write. Merge only requested fields, preserve unrelated values, reject stale versions with 409 and roll back both fields on failure. Native edits preserve mode and validate any replacement. Require explicit local before clearing or resetting an active binding. Serialize deletion against **each selected ID**, even if another jobs pool remains. Block deletion while referenced. A rename keeps routing, a recreated name cannot inherit it.
+
+Use one eligibility check for entitlement, binding, projection and dispatch. Verify the returned ID, namespace and jobs capability (`pkg/unitsettings/validate.go`, `internal/unitsettingssvc.Service.checkPool`, `pkg/runner/runner.go`, Pool and CheckJobPool). Main has a single Purpose and no pool enabled bit. Treat disabled runner support as unavailable. If a pool disable flag lands, filter it at every check and serialize disable like deletion. A sweeps-only pool never qualifies. Count a configured jobs pool even between runner connections so transient disconnects do not switch execution sites. Queue availability does not guarantee a live worker.
+
+After authorization, no eligible jobs pool on agent opt-in or run gives 409 `runner.pool-required` with meta arguments `purpose=jobs`, `feature=remote-plans` (existing runner.ErrPoolRequired and `internal/errcode/catalog_runner.go`). With eligible alternatives, a missing or invalid selection gives 422 `unit-settings.pool-unknown` on PATCH (`internal/api/settings/settings.go`) and a stale binding gives 409 on use. Never substitute another pool. Failed dependency reads give 5xx, never false or local.
+
+### CLI bootstrap and activation
+
+Keep `enforceDiscovery` (namespace read or a scoped grant, concealed 404 otherwise). After activation only, advertise namespace `operations` when the entire speculative path is available and an eligible pool exists. Do not require a first agent workspace to discover capability. Return agent only for an opted-in unit with a valid binding and that capability. Keep other units local even in the same namespace.
+
+OpenTofu `073d2cd`, `internal/cloud/backend.go` and `backend_{plan,apply}.go` (trace in `docs/research/m5-precedents.md` §1.2–1.3) runs locally on forced local, false entitlement **or** exact local mode. It ignores pool linkage. A false entitlement alone cannot produce the spec's run refusal. For restored or unavailable agent bindings fail direct workspace reads with 409 before dispatch and suppress broken entries in discovery lists. Preserve direct run refusal independently. Keep local recovery PATCH independent of the agent read projection. Do not downgrade stored agent intent. Clients can cache discovery across a configuration change or force local themselves. The server cannot fence workstation execution. Revalidate identity, grants, unit version and selected pool at enqueue and claim, including retries. Reject changed bindings instead of rerouting queued work.
+
+Build the real cloud-block test first. Compose candidate routes only in the isolated e2e server with production handlers, stores, authentication and runner protocol. This breaks the bootstrap cycle without a shipped switch or fabricated CLI responses. Bootstrap with a manager PATCH, then plan as a separately authorized developer. Main omits both apply precheck fields. For agent only, set `can-update` from actual PATCH authority and keep `can-queue-apply` false. Test apply on a non-VCS workspace as a manager with plan access. Trace the server refusal under ADR 254.7 separately from a plan-only user's client-side refusal. Keep activation separate until that trace passes. The remote backend waits for its own evidence.
