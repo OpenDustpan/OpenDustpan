@@ -1,0 +1,211 @@
+package workspace_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/jobwritestest"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+// jobPort is the port that answers whether a job may write a workspace.
+type jobPort = jobwritestest.Port[workspace.ID]
+
+// TestJobWritesConformance runs the suite of the port on the adapter in
+// memory.
+func TestJobWritesConformance(t *testing.T) {
+	t.Parallel()
+
+	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[workspace.ID]) jobPort {
+		return jobwritestest.Jobs[workspace.ID]{j}
+	})
+}
+
+// errJobStoreDown is the error of a job store that does not answer.
+var errJobStoreDown = errors.New("job store down")
+
+// brokenJobs is a job port that cannot read a job.
+type brokenJobs struct{}
+
+func (brokenJobs) CheckStateWrite(context.Context, string, workspace.ID) error {
+	return errJobStoreDown
+}
+
+// jobWriter is the job that writes state in the tests of the port.
+const jobWriter = "job-a"
+
+// jobStateWrite is one method of the service that writes state.
+type jobStateWrite struct {
+	name  string
+	write func(ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID) error
+}
+
+func jobStateWrites() []jobStateWrite {
+	allow := namespace.Overrides{Forced: true, Unlocked: true}
+	record := func(workspace.Override) error { return nil }
+
+	return []jobStateWrite{
+		{name: "declare", write: func(
+			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
+		) error {
+			_, err := svc.BeginState(ctx, f.ws.ID, "alice", newState("l1", 9, "{}"), authority(allow, record))
+
+			return err
+		}},
+		{name: "declare in a collection", write: func(
+			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
+		) error {
+			_, err := svc.BeginStateInCollection(
+				ctx,
+				f.ws.ID,
+				"alice",
+				newState("l1", 9, "{}"),
+				authority(allow, record),
+			)
+
+			return err
+		}},
+		{name: "streamed write", write: func(
+			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
+		) error {
+			w, err := svc.GetByID(ctx, f.ws.ID)
+			if err != nil {
+				return err
+			}
+
+			_, err = svc.WriteState(ctx, f.ws.ID,
+				workspace.StreamInput{Holder: "alice", LockID: w.Lock.ID, MD5: "", ExpectCurrent: nil},
+				streamAuthority(allow, func(workspace.Override, int64) error { return nil }),
+				strings.NewReader(`{"serial":9,"lineage":"l1"}`))
+
+			return err
+		}},
+		{name: "restore", write: func(
+			ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID,
+		) error {
+			_, err := svc.Restore(ctx, f.ws.ID, from, "alice", restoreTemplate(f.ws))
+
+			return err
+		}},
+	}
+}
+
+// checkJobStateWrite writes state with method from the job job-a, which holds
+// the lock, on a service with the port that jobs returns. It fails t unless the
+// write gives want, and unless a refused write leaves the current version.
+func checkJobStateWrite(
+	t *testing.T, method jobStateWrite, jobs func(id workspace.ID) jobPort, want error,
+) {
+	t.Helper()
+
+	f := newFixture(t)
+	putInCollection(f)
+	mustLock(t, f, "alice")
+
+	first := pushVersion(t, f, 1, "{\"v\":1}")
+	current := pushVersion(t, f, 2, "{\"v\":2}")
+
+	mustUnlock(t, f)
+
+	svc := newServiceWithJobs(t, f, f.blobs, jobs(f.ws.ID))
+
+	if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	err := method.write(workspace.WithJob(t.Context(), jobWriter), f, svc, first.ID)
+	if want == nil {
+		if err != nil {
+			t.Fatalf("write = %v, want success", err)
+		}
+
+		return
+	}
+
+	// Only a refused job is a denial. A port that cannot answer is a fault.
+	if !errors.Is(err, want) || errors.Is(err, identity.ErrDenied) != errors.Is(want, identity.ErrDenied) {
+		t.Fatalf("write = %v, want %v", err, want)
+	}
+
+	got, err := svc.Current(t.Context(), f.ws.ID)
+	if err != nil || got.ID != current.ID {
+		t.Fatalf("current version = %s, %v, want %s: a refused write changed the state", got.ID, err, current.ID)
+	}
+}
+
+// TestJobWritesStateOnlyWithThePortsAnswer writes state from a job that holds
+// the lock of the workspace, with every override on. The service runs alone:
+// no adapter and no guard checks the caller first. The service refuses the
+// write when the port refuses the job, when the port cannot answer and when it
+// has no port. It fails when the service stops asking the port, or when a
+// missing port or a read error lets the write pass.
+func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
+	t.Parallel()
+
+	jobOf := func(id workspace.ID, passed, ended bool) jobPort {
+		return jobwritestest.Jobs[workspace.ID]{
+			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
+		}
+	}
+
+	tests := []struct {
+		name string
+		jobs func(id workspace.ID) jobPort
+		// want is the error of the write, or nil for a write that passes.
+		want error
+	}{
+		{"an apply phase", func(id workspace.ID) jobPort { return jobOf(id, true, false) }, nil},
+		{
+			"a plan phase",
+			func(id workspace.ID) jobPort { return jobOf(id, false, false) },
+			workspace.ErrJobWrite,
+		},
+		{
+			"a job that ended",
+			func(id workspace.ID) jobPort { return jobOf(id, true, true) },
+			workspace.ErrJobWrite,
+		},
+		{"a job of another workspace", func(workspace.ID) jobPort {
+			return jobOf("ws-other", true, false)
+		}, workspace.ErrJobWrite},
+		{"no port", func(workspace.ID) jobPort { return nil }, workspace.ErrJobWrite},
+		{"a port that cannot answer", func(workspace.ID) jobPort { return brokenJobs{} }, errJobStoreDown},
+	}
+
+	for _, method := range jobStateWrites() {
+		for _, tc := range tests {
+			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				checkJobStateWrite(t, method, tc.jobs, tc.want)
+			})
+		}
+	}
+}
+
+// TestAWriteWithNoJobNeverAsksThePort proves that a person writes state on a
+// service with no port.
+func TestAWriteWithNoJobNeverAsksThePort(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range jobStateWrites() {
+		t.Run(method.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+			mustLock(t, f, "alice")
+
+			first := pushVersion(t, f, 1, "{\"v\":1}")
+			pushVersion(t, f, 2, "{\"v\":2}")
+
+			if err := method.write(t.Context(), f, newServiceWithJobs(t, f, f.blobs, nil), first.ID); err != nil {
+				t.Fatalf("write = %v, want success", err)
+			}
+		})
+	}
+}

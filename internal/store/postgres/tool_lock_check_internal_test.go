@@ -127,3 +127,41 @@ func TestToolLockCheckFailsClosedOnAStoreError(t *testing.T) {
 		})
 	}
 }
+
+// TestUnlockedWriteCheckFailsClosed proves that the manual lock check of an
+// unlocked write refuses the write when it cannot read the manual locks, and
+// when the inventory does not hold the workspace. A check that finds no unit
+// must not read as a unit with no lock.
+func TestUnlockedWriteCheckFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for name, statement := range map[string]string{
+		"the read of the manual locks fails": "ALTER TABLE manual_locks RENAME TO manual_locks_gone",
+		"the inventory has no such unit":     "DELETE FROM inventory",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openToolLockCheckStore(t)
+			w := toolLockUnderNamespaceLock(t, s)
+
+			row, err := s.queries.GetWorkspaceByID(t.Context(), w.ID.String())
+			if err != nil {
+				t.Fatalf("read the workspace: %v", err)
+			}
+
+			err = refuseUnlockedWriteUnderManualLock(t.Context(), s.queries, row)
+			if !errors.Is(err, workspace.ErrLocked) || !errors.Is(err, manuallock.ErrLocked) {
+				t.Fatalf("check under the namespace lock = %v, want both lock errors", err)
+			}
+
+			if _, err = s.pool.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("change the tables: %v", err)
+			}
+
+			if err = refuseUnlockedWriteUnderManualLock(t.Context(), s.queries, row); err == nil {
+				t.Fatal("check that cannot tell = nil, want an error")
+			}
+		})
+	}
+}

@@ -12,7 +12,8 @@ import (
 type BusyHarness struct {
 	// Hold starts a write that the enter of maintenance mode waits for, and
 	// returns when that write runs. The write stays in flight until the
-	// returned function runs.
+	// returned function runs. That function also gives the store a long bound,
+	// so that the next enter does not depend on the speed of the machine.
 	Hold func(t *testing.T) (release func())
 }
 
