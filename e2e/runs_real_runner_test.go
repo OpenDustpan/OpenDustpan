@@ -127,14 +127,14 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 
 	// Keep the module blocked until the server records the second init.
 	// A second HTTP request alone could be a retry from the first claim.
-	realRunWait(t, env, jobID, "running")
+	realRunWaitSecondInit(t, env, jobID)
 	realRunClaim(t, env, jobID, second.ID(), 2)
 	if checkJobInventory(ctx, t, env, workspace, "running") != since {
 		t.Fatal("runner takeover changed the start time of running")
 	}
 	modules.release()
 
-	realRunWait(t, env, jobID, "succeeded")
+	realRunWait(t, env, jobID)
 	checkJobInventory(ctx, t, env, workspace, "")
 
 	if err := second.Stop(); err != nil {
@@ -320,12 +320,29 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 	return doc
 }
 
-func secondInit(doc realRunDoc) bool {
-	return len(doc.Phases) == 1 && len(realRunInits(&doc.Phases[0])) == 2
+// realRunWait waits until the job id succeeds. It fails at once on another final
+// state.
+func realRunWait(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	realRunWaitFor(t, env, id, "a job that succeeded", func(doc *realRunDoc) bool {
+		return doc.State == "succeeded"
+	})
 }
 
-// realRunWait waits for the second claim to run or for the job to finish.
-func realRunWait(t *testing.T, env *e2e.Env, id, want string) {
+// realRunWaitSecondInit waits until the job id runs and its plan phase began a
+// second init step. It fails at once on a final state.
+func realRunWaitSecondInit(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	realRunWaitFor(t, env, id, "a second init step", func(doc *realRunDoc) bool {
+		return doc.State == "running" && len(doc.Phases) == 1 && len(realRunInits(&doc.Phases[0])) == 2
+	})
+}
+
+// realRunWaitFor reads the job id until reached allows it. The text want names
+// that condition in a failure.
+func realRunWaitFor(t *testing.T, env *e2e.Env, id, want string, reached func(*realRunDoc) bool) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunLimit)
@@ -336,19 +353,18 @@ func realRunWait(t *testing.T, env *e2e.Env, id, want string) {
 
 	for {
 		doc := realRunRead(t, env, id)
-		state := doc.State
-		if state == want && (want != "running" || secondInit(doc)) {
+		if reached(&doc) {
 			return
 		}
 
-		if realRunEnded(state) {
-			t.Fatalf("the job ended %s, want %s:\n%s", state, want, realRunLog(t, env, id))
+		if realRunEnded(doc.State) {
+			t.Fatalf("the job ended %s, want %s:\n%s", doc.State, want, realRunLog(t, env, id))
 		}
 
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatalf("the job is %s after %v, want %s", state, realRunLimit, want)
+			t.Fatalf("the job is %s after %v, want %s", doc.State, realRunLimit, want)
 		}
 	}
 }

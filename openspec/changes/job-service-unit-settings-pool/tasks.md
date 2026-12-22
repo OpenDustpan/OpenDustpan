@@ -4,13 +4,15 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write failing planner tests for settings resolution, override authorization, manual lock refusal and missing location in pkg/dustpan/jobservice_internal_test.go. Check: TestStartResolvesFromSettings fails on main (main lacks NEW `TestStartResolvesFromSettings`; the nearest test on main is pkg/dustpan/jobservice_internal_test.go:347)
+- [x] 1.1 Check the manual start route with `TestStartResolvesFromSettings` in `pkg/dustpan/jobservice_internal_test.go` (#5681). A start uses the stored location and pool. Unauthorized overrides return 403 and a missing location returns 422. Neither creates a job. A manual lock returns 201 and queues the job with wait reason `locked` and no dispatch (ADR 213, decision 10).
+  - [ ] Test how the planner resolves and snapshots the stable profile ID and stored steps. Check that a removed profile stops the start and that a scheduled start uses the stored inputs.
 - [ ] 1.2 Write failing read-check tests for run-as principal loss and manual-fire intersection in the existing file pkg/trigger/readcheck_test.go: extend it in place and add new tests for the new behavior only. Check: TestTriggerOutputReadDeniesAfterGrantLoss fails on main (main lacks NEW `TestTriggerOutputReadDeniesAfterGrantLoss`; the nearest test on main is pkg/trigger/readcheck_test.go:32)
 - [x] 1.3 Write a failing role test for the role mapping in pkg/access/planner_role_test.go. Check: TestJobActionsInBuiltInRoles fails on main (main lacks NEW `TestJobActionsInBuiltInRoles`; the nearest test on main is pkg/access/planner_role_test.go:13)
 
 ## 2. Build
 
-- [ ] 2.1 Add location, pool, profile ID and steps to unit settings with validation in internal/api/settings/serve.go. Check: go test ./pkg/unitsettings/...
+- [ ] 2.1 Add a stable profile ID to unit settings. Validate it on the settings write path and test that it round-trips through the API and both stores. Use the ID, never the profile name.
+  - [x] Location, pool and steps already pass through `internal/api/settings/serve.go` and `internal/unitsettingssvc`. `pkg/unitsettings/validate.go` checks them. Check with `go test ./pkg/unitsettings/... ./internal/unitsettingssvc ./internal/api/settings` and `TestUnitSettingsConformance` on SQLite and PostgreSQL.
 - [ ] 2.2 Wire the read check into the output read handlers in pkg/dustpan/triggers.go. Check: go test ./pkg/dustpan
 - [x] 2.3 Add the actions to the built-in roles in pkg/access (done by the change builtin-roles-job-actions). Check: go test ./pkg/access -run TestActionsWithoutRoutesAreUnclassified
 
