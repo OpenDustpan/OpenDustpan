@@ -1,6 +1,7 @@
 package signinsvc_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1300,5 +1301,23 @@ func TestCompleteSubjectMissingReason(t *testing.T) {
 
 	if len(w.signInInputs) != 0 {
 		t.Fatalf("an answer with no subject reached the principal service: %+v", w.signInInputs)
+	}
+}
+
+// TestCompleteRefusalOfAClientThatLeft refuses a sign-in for a client that
+// closed its connection. The entry of the refusal is written.
+func TestCompleteRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var none session.Assertion
+
+	_, err := w.service(t).Complete(gone, requestOf(oidcProvider(), none, session.ErrReplay))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
 	}
 }
