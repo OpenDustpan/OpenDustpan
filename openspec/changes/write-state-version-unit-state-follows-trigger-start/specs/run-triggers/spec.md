@@ -2,7 +2,7 @@
 
 ### Requirement: Start follows plan on final version
 
-When the server records a final state version of a source unit, the server SHALL start a plan job with source kind trigger for each follows trigger whose source is that unit and whose when is applied.
+Once automatic starts are safe, for each still-current final OpenTofu version the server SHALL start a plan job with source kind trigger for each eligible authorized follows trigger whose source is that unit and whose when is applied.
 
 #### Scenario: OpenTofu apply starts follower plan
 - **WHEN** unit A writes a final state version and unit B has a follows trigger on A
@@ -14,55 +14,90 @@ When the server records a final state version of a source unit, the server SHALL
 
 ### Requirement: One run per version
 
-When the same final version event arrives again, the server SHALL start no new job.
+When the same final version event arrives again, the server SHALL resume pending work without duplicating a job.
 
 #### Scenario: Duplicate event
 - **WHEN** the same event arrives a second time
-- **THEN** the server starts no new job.
+- **THEN** the server starts no duplicate job.
 
 ### Requirement: Older version is refused
 
-If an event names a version older than the last final version of the unit, then the server SHALL return ErrVersionMismatch.
+If a direct Dispatcher.Upstream call names a version older than the last final version of the unit, then the server SHALL return ErrVersionMismatch.
 
 #### Scenario: Older version
 - **WHEN** an event names an older version
 - **THEN** the server returns ErrVersionMismatch and starts nothing.
 
-### Requirement: Refire after a missed event
+### Requirement: Durable final version delivery
 
-When a caller fires a final state version through the trigger fire route, the server SHALL start one plan for each matching follows trigger that did not process that version.
+For OpenTofu the store SHALL commit the final version and its event
+together and expand the event idempotently into one delivery per eligible
+trigger at publication. Within a namespace the key SHALL be (trigger ID,
+source unit ID, version ID). The following cases apply independently to
+SQLite and PostgreSQL with a controlled store clock.
 
-#### Scenario: Refire of unfired version
-- **WHEN** a caller fires a version that no follower processed
-- **THEN** the server starts one plan for each matching follower.
+#### Scenario: Only a new final counts
+- **WHEN** a locked upload is followed by another upload and release
+- **THEN** only the released version has an event. Unlocked and forced final writes each emit once. A duplicate release, restore derivation, failed claim or rollback emits nothing.
 
-### Requirement: Per-trigger errors
+#### Scenario: Atomic publication and expansion
+- **WHEN** event insertion fails, or a worker crashes after publication, partway through expansion or after expansion commit
+- **THEN** insertion failure rolls back finality and waiting job closure. Otherwise two workers recovering the event produce one complete set without resetting outcomes or adding later subscribers.
 
-When the job service refuses the plan of one follower, the server SHALL record the error on that trigger.
+### Requirement: One durable outcome per follower
 
-#### Scenario: One refusal
-- **WHEN** the job service refuses one follower
-- **THEN** the server stores the error on that trigger and starts the other followers.
+The worker SHALL dispatch one pending delivery at a time with the original
+UpstreamKey and record attempts, next attempt and a safe error code.
+Automatic starts SHALL remain blocked until the job and output paths
+enforce the bound service and the store can check finality at job commit.
 
-### Requirement: Saver read check
+#### Scenario: Closed automatic path
+- **WHEN** an enabled bound service passes lookup before the end-to-end checks exist
+- **THEN** the dispatcher and job starter each independently refuse automatic starts with ErrRunAs. Neither uses the namespace service.
 
-While a plan started by a follows trigger reads a source output, the server SHALL allow the read only when the current grants of the last saver hold unit:read-outputs on the source.
+#### Scenario: Duplicate or expired claim
+- **WHEN** two workers compete, a lease expires or a worker loses the job commit response
+- **THEN** a stale claimant changes nothing. Recovery yields at most one plan and success audit, and started names that job. A conflicting key for another source or actor never counts as success.
 
-#### Scenario: Missing saver
-- **WHEN** the last saver is missing, deleted or disabled
-- **THEN** the server denies the read and writes an audit entry.
+#### Scenario: A denial cannot disappear in a successful batch
+- **WHEN** one service is denied or an authorized follower lacks a jobs pool
+- **THEN** only that delivery becomes refused with exactly one denied StartAction for its namespace, target, trigger and version with trigger.run-as-denied or runner.pool-required respectively. No job or success metadata is written for it. Other followers progress independently.
 
-#### Scenario: Secret output
-- **WHEN** the plan reads a secret output and the saver lacks unit:read-secrets
-- **THEN** the server denies the read.
+#### Scenario: A failed audit or outcome write
+- **WHEN** either write fails independently, even if the outer dispatch error is nil
+- **THEN** neither commits. The delivery remains pending with no job. Recovery records one denial in total and never retries a successful sibling.
 
-#### Scenario: Service job without a trigger
-- **WHEN** a job that the namespace service started, for example a schedule or forge job, has no trigger reference and reads a shared output of another unit
-- **THEN** the server denies the read as an unknown producer (404) and writes an audit entry that names the cause class.
+#### Scenario: Bounded retries
+- **WHEN** a dependency read fails repeatedly
+- **THEN** no plan starts, no denial is inferred and no attempt runs early. After eight attempts the pending row has no next attempt and a safe failure code.
+
+#### Scenario: Hostile evidence or changed authority
+- **WHEN** one restored field mismatches the event, namespace, owner, claim or binding, a version is malformed, a trigger is recreated or rebound, or the service loses access
+- **THEN** no protected lookup follows a known denial, no foreign row changes and no job starts. Untrusted evidence cannot select an audit scope. No supplied canary appears in errors, logs or audit metadata.
+
+#### Scenario: A newer final wins
+- **WHEN** a newer version commits before expansion, during checks or just before job commit
+- **THEN** older pending deliveries become superseded with the newer version ID. Replays never backfill them. Previously committed starts stand. A failed final read alone cannot supersede anything.
+
+### Requirement: Manual fire stays separate
+
+The fire route SHALL retain the manual caller and key and SHALL leave automatic deliveries unchanged.
+
+#### Scenario: Manual fire during recovery
+- **WHEN** a caller fires one trigger while a delivery is pending
+- **THEN** the request neither acknowledges that delivery nor fires its siblings.
+
+### Requirement: Current authority on output reads
+
+An automatic plan SHALL read only under its bound service's current grants and the producer sharing rule. Manual checks remain separate.
+
+#### Scenario: Missing service or stale claim
+- **WHEN** the binding or claim no longer matches or the service lacks access
+- **THEN** deny the read with the hidden 404 and audit once.
 
 #### Scenario: Cause of a refusal
 - **WHEN** the server denies a read by a trigger job
-- **THEN** the audit entry names one cause class: no valid trigger start, trigger gone, saver gone, grant missing, or a check that could not complete. It never names the subject of the saver.
+- **THEN** the audit entry names one safe cause class for the failed identity, grant or dependency check without exposing the supplied subject.
 
 ### Requirement: Version ID charset
 
@@ -94,15 +129,15 @@ If a stored follows trigger row fails validation, then the server SHALL start no
 
 ### Requirement: Refuse a hand fire without a runner pool
 
-When a caller fires a final state version through the trigger fire route in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL start no job and mark no version as processed.
+When an authorized caller fires one trigger through the trigger fire route in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL start no job and mark no version as processed.
 
 #### Scenario: No runner pool refused
-- **WHEN** a caller fires a final state version in a namespace with no runner pool for jobs
+- **WHEN** an authorized caller fires one trigger in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and starts no job and marks no version as processed.
 
 ### Requirement: Follows start without a runner pool
 
-When the server records a final state version of a source unit and the namespace of a follower has no runner pool with the purpose `jobs`, the server SHALL start no plan for that follower and SHALL write an audit entry with the code `runner.pool-required`.
+When an authorized automatic start reaches the pool check and the namespace of a follower has no runner pool with the purpose `jobs`, the server SHALL start no plan for that follower and SHALL write an audit entry with the code `runner.pool-required`.
 
 #### Scenario: No runner pool when due
 - **WHEN** the last runner pool for jobs of the namespace of a follower was deleted and its source records a final state version
