@@ -36,10 +36,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -64,6 +66,7 @@ import (
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -2655,6 +2658,9 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		TLSConfig:         tlsCfg,
+		// net/http can quote a peer in a line of this log, so a line becomes a
+		// record of the server with no text of it.
+		ErrorLog: log.New(defaultlog.NewWriter(s.logger, time.Now), "", log.Lshortfile),
 	}
 
 	if s.polls != nil {
@@ -4415,7 +4421,7 @@ func withRequestLog(
 		start := time.Now()
 
 		if !admitted.refused {
-			next.ServeHTTP(wrapped, r)
+			serveLogged(wrapped, r, next, logger)
 		}
 
 		elapsed := time.Since(start)
@@ -4448,6 +4454,28 @@ func withRequestLog(
 
 		logger.LogAttrs(ctx, level, "request", attrs...)
 	})
+}
+
+// serveLogged serves r with next. It logs a panic of next, with the stack and the
+// type of the value: the log of net/http shows no text, and the value can hold a
+// part of the request. Then it stops the request as net/http does after a panic.
+func serveLogged(w http.ResponseWriter, r *http.Request, next http.Handler, logger *slog.Logger) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+
+		if err, ok := v.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+			logger.ErrorContext(r.Context(), "a request handler panicked",
+				slog.String("request_id", requestid.FromContext(r.Context())),
+				slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
+		}
+
+		panic(http.ErrAbortHandler)
+	}()
+
+	next.ServeHTTP(w, r)
 }
 
 // logRoute answers the route label of the request log line: the matched

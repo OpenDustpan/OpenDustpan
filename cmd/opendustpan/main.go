@@ -52,6 +52,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
@@ -213,6 +214,8 @@ type exitCoder interface {
 }
 
 func main() {
+	redirectDefaultLog()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
@@ -249,6 +252,13 @@ type common struct {
 func (c *common) register(fs *flag.FlagSet) {
 	cli.ByFlag("database").String(fs, &c.database)
 	cli.ByFlag("installation").String(fs, &c.installation)
+}
+
+// redirectDefaultLog sends the default logger of the standard library to standard
+// error, with no text of a line. net/http writes the bytes of an answer that it
+// did not expect to that logger, and they can hold a token or a password.
+func redirectDefaultLog() {
+	defaultlog.Redirect(slog.New(logguard.New(slog.NewTextHandler(os.Stderr, nil))))
 }
 
 // serveCommand runs the serve subcommand of the binary, with the fixed drain
@@ -766,7 +776,12 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 	f.app = app
 	logger := app.logger
 
+	// The lines of the default logger go to the sinks of the server while it
+	// runs. The defer comes back before the sinks close.
+	defaultlog.Redirect(logger)
+
 	defer closeAppLog(ctx, &app, stderr)
+	defer redirectDefaultLog()
 
 	cli.LogResolved(ctx, logger, f.resolved)
 

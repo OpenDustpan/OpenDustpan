@@ -17,11 +17,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/logguard"
 )
 
@@ -169,6 +171,10 @@ type apiErrorResponse struct {
 }
 
 func main() {
+	// net/http writes the bytes of an answer that it did not expect to the
+	// default logger, and they can hold the admin token of the request.
+	defaultlog.Redirect(slog.New(logguard.New(slog.NewTextHandler(os.Stderr, nil))))
+
 	ctx := context.Background()
 
 	if err := runMain(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
