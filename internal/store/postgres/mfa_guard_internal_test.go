@@ -255,10 +255,9 @@ FOR EACH ROW WHEN (OLD.pending = FALSE) EXECUTE FUNCTION drop_pending_with_activ
 
 	refusal := storetest.ServerChange(at, "mfa:confirm-race-refusal")
 
-	err = s.ConfirmTOTP(
+	_, err = s.ConfirmTOTP(
 		ctx,
-		stepup.TOTPRef{PersonID: person, ID: pending},
-		at,
+		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: person, ID: pending}, Step: 1, At: at, Generation: 0},
 		storetest.ServerChange(at, "mfa:confirm-race"),
 		refusal,
 	)

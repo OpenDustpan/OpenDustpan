@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/stepup"
@@ -23,6 +24,8 @@ type secondFactorWiring struct {
 	gate     *mfasvc.Gate
 	policy   mfa.PolicySource
 	password signinsvc.SecondFactor
+	// codes seals and checks the TOTP secrets. It is nil when gate is nil.
+	codes *totp.Codes
 }
 
 // secondFactorStore is a store that keeps the factors and the count of the
@@ -39,7 +42,7 @@ type secondFactorStore interface {
 func newSecondFactorGate(
 	cfg *settings, deps installationDeps, policy mfa.PolicySource, entries audit.ServerStore, passkeys *mfasvc.Service,
 ) (secondFactorWiring, error) {
-	none := secondFactorWiring{gate: nil, policy: nil, password: nil}
+	none := secondFactorWiring{gate: nil, policy: nil, password: nil, codes: nil}
 
 	if policy == nil {
 		cfg.logger.Info("built-in MFA is off: the server keeps no settings")
@@ -57,7 +60,7 @@ func newSecondFactorGate(
 			return none, fmt.Errorf("closed second factor gate: %w", err)
 		}
 
-		return secondFactorWiring{gate: nil, policy: policy, password: closed}, nil
+		return secondFactorWiring{gate: nil, policy: policy, password: closed, codes: nil}, nil
 	}
 
 	secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
@@ -88,5 +91,31 @@ func newSecondFactorGate(
 		return none, fmt.Errorf("second factor gate: %w", err)
 	}
 
-	return secondFactorWiring{gate: gate, policy: policy, password: gate}, nil
+	return secondFactorWiring{gate: gate, policy: policy, password: gate, codes: codes}, nil
+}
+
+// wireTOTPEnrollment gives the console sign-in the service that adds a TOTP
+// factor. A server that keeps no factor or no enrollment code gets no service,
+// and the handler then mounts no route of the factor.
+func wireTOTPEnrollment(
+	cfg *settings, signIn *serverapi.SignIn, gate secondFactorWiring, entries audit.ServerStore,
+) error {
+	store, ok := cfg.namespaceStore.(secondFactorStore)
+	codes, issues := signIn.EnrollmentCodes.(*mfasvc.EnrollmentCodes)
+
+	if !ok || !issues || gate.codes == nil {
+		return nil
+	}
+
+	svc, err := mfasvc.NewTOTPEnrollment(mfasvc.TOTPEnrollmentConfig{
+		TOTP: store, Passkeys: store, Codes: gate.codes, Enrollment: codes, Audit: entries, Locks: store,
+		Now: cfg.now, Log: cfg.logger,
+	})
+	if err != nil {
+		return fmt.Errorf("TOTP enrollment: %w", err)
+	}
+
+	signIn.TOTPEnrollment = svc
+
+	return nil
 }

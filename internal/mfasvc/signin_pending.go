@@ -299,25 +299,7 @@ func (g *Gate) Finish(
 // A suspended passkey and a disabled TOTP factor count: a factor that stops
 // working must never make a password enough.
 func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
-	keys, err := g.cfg.Store.Passkeys(ctx, personID)
-	if err != nil {
-		return false, fmt.Errorf("read the passkeys: %w", err)
-	}
-
-	if len(keys) > 0 {
-		return true, nil
-	}
-
-	_, err = g.cfg.TOTP.TOTP(ctx, personID)
-
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, stepup.ErrNotFound):
-		return false, nil
-	default:
-		return false, fmt.Errorf("read the TOTP factor: %w", err)
-	}
+	return hasFactor(ctx, g.cfg.Store, g.cfg.TOTP, personID)
 }
 
 // open returns the pending sign-in of cookie. The seal proves the person, the

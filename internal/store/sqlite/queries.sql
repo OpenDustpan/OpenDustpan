@@ -7539,9 +7539,9 @@ UPDATE mfa_totp_factors SET last_step = sqlc.arg('step'), failures = 0, locked_u
 WHERE id = sqlc.arg('id') AND pending = 0 AND disabled = 0 AND last_step < sqlc.arg('step');
 
 -- name: ActivateTOTPFactor :execrows
--- Makes the pending factor active. A row count of 0 is no pending factor with
+-- Makes the pending factor active, with the step of its first code. A row count of 0 is no pending factor with
 -- that ID for that person.
-UPDATE mfa_totp_factors SET pending = 0, pending_until_ms = 0
+UPDATE mfa_totp_factors SET pending = 0, pending_until_ms = 0, last_step = sqlc.arg('step')
 WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = 1;
 
 -- name: ConsumeTOTPAttempt :execrows

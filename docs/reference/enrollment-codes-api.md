@@ -4,7 +4,7 @@ An enrollment code lets a person with no factor add the first one. An
 administrator issues it and gives it to the person. The server shows the code
 one time, and keeps only its hash.
 
-This version issues, shows and revokes the codes. No route takes a code yet.
+The person uses the code to [enroll a TOTP factor](totp-factor-api.md#enroll).
 
 The paths of the API start with `/api/dustpan/v1`.
 

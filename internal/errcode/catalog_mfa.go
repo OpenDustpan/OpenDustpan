@@ -15,6 +15,8 @@ const (
 	MFAEnrollmentCodeInvalid = "mfa.enrollment-code-invalid"
 	// MFAEnrollmentCodeNotFound means that the person has no open enrollment code with this ID.
 	MFAEnrollmentCodeNotFound = "mfa.enrollment-code-not-found"
+	// MFAFactorInvalid means that the request for a TOTP factor has a body that is not valid.
+	MFAFactorInvalid = "mfa.factor-invalid"
 	// MFAFreshStepRequired means that the write needs a fresh authentication step.
 	MFAFreshStepRequired = "mfa.fresh-step-required"
 	// MFAKeyExists means that a person already holds the passkey of the authenticator.
@@ -29,7 +31,7 @@ const (
 	MFAKeySuspended = "mfa.passkey-suspended"
 	// MFARateLimited means that the person started too many passkey ceremonies in a short time.
 	MFARateLimited = "mfa.rate-limited"
-	// MFASecondFactorFailed means that the second factor of a sign-in is not valid and the person signs in again.
+	// MFASecondFactorFailed means that the second factor or the enrollment code is not valid.
 	MFASecondFactorFailed = "mfa.second-factor-failed"
 	// MFASessionRequired means that the passkey route needs the console session of a person.
 	MFASessionRequired = "mfa.session-required"
@@ -75,6 +77,7 @@ func mfaSpecs() []Spec {
 			Meaning: "the person has no open enrollment code with this ID",
 			Args:    nil,
 		},
+		{Code: MFAFactorInvalid, Meaning: "the request for a TOTP factor has a body that is not valid", Args: nil},
 		{Code: MFAFreshStepRequired, Meaning: "the write needs a fresh authentication step", Args: nil},
 		{
 			Code:    MFAKeyExists,
@@ -105,7 +108,7 @@ func mfaSpecs() []Spec {
 		},
 		{
 			Code:    MFASecondFactorFailed,
-			Meaning: "the second factor of the sign-in is not valid and the person signs in again",
+			Meaning: "the second factor or the enrollment code is not valid",
 			Args:    nil,
 		},
 		{

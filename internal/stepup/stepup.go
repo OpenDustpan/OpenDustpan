@@ -664,6 +664,18 @@ type TOTPRef struct {
 	ID string
 }
 
+// TOTPConfirm is the confirm of a pending factor with its first valid code.
+type TOTPConfirm struct {
+	TOTPRef
+
+	// Step is the time step of the code that the service accepted.
+	Step int64
+	At   time.Time
+	// Generation is the session generation of the sign-in that confirms. 0
+	// expects no generation.
+	Generation uint64
+}
+
 // ReservationTTL is how long the reservation of a TOTP attempt lasts. The
 // service checks a code at once after BeginTOTPAttempt, so a reservation that
 // is older than this is not a live attempt.
@@ -710,13 +722,21 @@ type TOTPStore interface {
 	// factor that is not pending or has an empty field. A refusal appends
 	// refusal instead of e.
 	EnrollTOTP(ctx context.Context, f TOTP, e, refusal audit.Entry) error
-	// ConfirmTOTP makes the pending factor r.ID of the person r.PersonID
-	// active at the time at: it deletes the earlier active factor and
-	// appends e, in one transaction. It returns ErrNotFound for no pending
-	// factor with that id, and ErrExpired after its PendingUntil. The store
-	// keeps no step-up credential yet, so this call revokes nothing. A
-	// refusal appends refusal instead of e.
-	ConfirmTOTP(ctx context.Context, r TOTPRef, at time.Time, e, refusal audit.Entry) error
+	// ConfirmTOTP makes the pending factor c.ID of the person c.PersonID
+	// active at the time c.At: it deletes the earlier active factor, records
+	// c.Step as the last accepted step, adds 1 to the session generation of
+	// the person for session.BumpFactor, and appends e and the entry of the
+	// bump, in one transaction. It returns the new generation. So the code of
+	// the confirm works once, and every other sign-in of the person ends. It
+	// returns ErrInvalid for a step below 1, ErrNotFound for no pending factor
+	// with that id, and ErrExpired after its PendingUntil. Each of these
+	// refusals appends refusal instead of e. With a c.Generation other than 0,
+	// it returns session.ErrGenerationChanged when the person has another
+	// generation, and then writes nothing at all.
+	ConfirmTOTP(ctx context.Context, c TOTPConfirm, e, refusal audit.Entry) (uint64, error)
+	// PendingTOTP returns the pending factor of the person personID, also
+	// after its PendingUntil, or ErrNotFound.
+	PendingTOTP(ctx context.Context, personID string) (TOTP, error)
 	// TOTP returns the active factor of the person personID, or
 	// ErrNotFound.
 	TOTP(ctx context.Context, personID string) (TOTP, error)

@@ -162,10 +162,9 @@ func (r *mfaRig) activeFactor(person, id string) {
 		r.t.Fatalf("enroll factor %s: %v", id, err)
 	}
 
-	err = r.s.ConfirmTOTP(
+	_, err = r.s.ConfirmTOTP(
 		r.t.Context(),
-		stepup.TOTPRef{PersonID: person, ID: id},
-		r.now,
+		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: person, ID: id}, Step: 1, At: r.now, Generation: 0},
 		r.entry(audit.OutcomeSuccess),
 		r.entry(audit.OutcomeDenied),
 	)
@@ -718,13 +717,14 @@ func mfaRefusals() []mfaRefusal {
 			name: "confirm with no pending factor",
 			want: stepup.ErrNotFound,
 			call: func(r *mfaRig, e audit.Entry) error {
-				return r.s.ConfirmTOTP(
+				_, err := r.s.ConfirmTOTP(
 					r.t.Context(),
-					stepup.TOTPRef{PersonID: "prn-refused", ID: "tot-none"},
-					r.now,
+					stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: "prn-refused", ID: "tot-none"}, Step: 1, At: r.now, Generation: 0},
 					r.entry(audit.OutcomeSuccess),
 					e,
 				)
+
+				return err
 			},
 		},
 		{

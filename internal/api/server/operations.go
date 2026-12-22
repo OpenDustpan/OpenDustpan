@@ -180,6 +180,7 @@ func joinLabels() map[string]apidesc.Label {
 	maps.Copy(labels, passkeyOperationLabels())
 	maps.Copy(labels, breakGlassOperationLabels())
 	maps.Copy(labels, enrollmentCodeOperationLabels())
+	maps.Copy(labels, totpFactorOperationLabels())
 	maps.Copy(labels, firstAdministratorOperationLabels())
 	maps.Copy(labels, callerOperationLabels())
 	maps.Copy(labels, tokenListOperationLabels())

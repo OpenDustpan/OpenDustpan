@@ -98,7 +98,7 @@ func testSignInCountersStay(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	f.drive(fewAttempts, at)
-	f.wantState(fewAttempts, 0, stateActive)
+	f.wantState(fewAttempts, confirmStep, stateActive)
 	f.mustSignIn(firstStep, at)
 	f.wantState(fewAttempts, firstStep, stateActive)
 	f.refuseSignIn(firstStep, at, stepup.ErrUsed)
@@ -160,7 +160,7 @@ func testSignInLockedGood(t *testing.T, s TOTPStore) {
 	lockSignIn(t, f, at)
 	f.refuseSignIn(firstStep, at, stepup.ErrLocked)
 	f.refuseSignIn(firstStep, at.Add(stepup.TOTPLockDuration/twice), stepup.ErrLocked)
-	f.wantState(0, 0, stateActive)
+	f.wantState(0, confirmStep, stateActive)
 }
 
 func testSignInFailWhileLocked(t *testing.T, s TOTPStore) {
@@ -217,7 +217,7 @@ func testSignInIndependent(t *testing.T, s TOTPStore) {
 	if a := g.mustBegin(at); a.Count != 1 {
 		t.Fatalf("count of the attempt in a sign-in lock = %d, want 1", a.Count)
 	}
-	g.wantState(1, 0, stateActive)
+	g.wantState(1, confirmStep, stateActive)
 
 	// An attempt of the step-up is no failed sign-in check.
 	h := newFixture(t, s, "prn-p3", "tot-3")
@@ -236,7 +236,7 @@ func testSignInDisabled(t *testing.T, s TOTPStore) {
 	if r := f.fail(at); r.err != nil {
 		t.Fatalf("failed check on a disabled factor: %v", r.err)
 	}
-	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
+	f.wantState(stepup.TOTPDisableLimit, confirmStep, stateDisabled)
 }
 
 func testSignInForeignEntry(t *testing.T, s TOTPStore) {
@@ -249,7 +249,7 @@ func testSignInForeignEntry(t *testing.T, s TOTPStore) {
 	)
 	wantErr(t, "sign-in step with an entry of another scope", err, audit.ErrInvalidEntry)
 	wantNoEntries(t, s, e.Object)
-	f.wantState(0, 0, stateActive)
+	f.wantState(0, confirmStep, stateActive)
 	f.mustSignIn(firstStep, at)
 }
 
@@ -262,7 +262,7 @@ func testAcceptStepNotFoundExpired(t *testing.T, s TOTPStore) {
 	missing.ID = "tra-missing"
 	f.refuseAccept(missing, firstStep, at, stepup.ErrNotFound)
 	f.refuseAccept(a, firstStep, a.ExpiresAt, stepup.ErrExpired)
-	f.wantState(1, 0, stateActive)
+	f.wantState(1, confirmStep, stateActive)
 }
 
 func testAcceptStepUsed(t *testing.T, s TOTPStore) {

@@ -1,0 +1,87 @@
+# TOTP factor API
+
+A person can add an authenticator app as a second factor. The app shows a new
+code of 6 digits every 30 seconds. This page describes the two routes that add
+the factor. This version has no route that lists or removes it.
+
+The paths of the API start with `/api/dustpan/v1`.
+
+## Paths
+
+| Method and path | Answer |
+| --- | --- |
+| `POST /me/factors/totp/enroll` | 201 with the secret of a pending factor |
+| `POST /me/factors/totp/{id}/confirm` | 204, and the factor is active |
+
+Each route needs the action `caller:manage-sign-in`, which every person who
+signs in holds with no grant. Each route needs the console session of a person.
+A request with an access token gets 403 with `mfa.session-required`.
+
+The routes are present only when the server has a console sign-in, settings and
+a store that keeps the factors.
+
+## Enroll
+
+The server needs one proof before it gives a secret:
+
+- A fresh step of the session, as for a passkey. Send `{}`.
+- An enrollment code, when the person has no factor yet:
+
+```json
+{ "enrollmentCode": "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YA" }
+```
+
+An administrator issues the code: see the
+[Enrollment codes API](enrollment-codes-api.md). A person who has a factor
+cannot use a code instead of the fresh step.
+
+The answer holds the secret. The server shows it one time:
+
+```json
+{
+  "id": "tot-...",
+  "secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+  "uri": "otpauth://totp/OpenDustpan:Alice?issuer=OpenDustpan&secret=...",
+  "expiresAt": "2026-12-22T09:10:00Z"
+}
+```
+
+Give the `uri` to the app as a QR code, or type the `secret`. The factor is
+pending for 10 minutes and does nothing before the confirm. A new enroll
+replaces a pending factor. An active factor stays until the confirm.
+
+## Confirm
+
+Send the code that the app shows now:
+
+```json
+{ "code": "123456" }
+```
+
+The confirm makes the factor active and replaces an earlier TOTP factor. It ends
+every session of the person. The browser that sent the request gets a new session
+cookie. This session has no fresh step. The code of the confirm does not work
+again at a sign-in, so wait for the next code.
+
+## Errors
+
+| Status | Error code | Cause |
+| --- | --- | --- |
+| 400 | `mfa.factor-invalid` | The body is not valid. |
+| 403 | `mfa.fresh-step-required` | The request has no fresh step and no enrollment code, or the sign-in ended. |
+| 403 | `mfa.second-factor-failed` | The code is wrong or expired, the ID names no pending factor of the person, or the factors are locked. |
+| 403 | `mfa.session-required` | The request has no console session of a person. |
+| 503 | `mfa.unavailable` | A store cannot answer. |
+
+Each code counts as one attempt in the lock of the factors, also a correct one.
+10 attempts with no full sign-in lock every factor of the person for 30 minutes.
+
+## Audit entries
+
+| Action | When |
+| --- | --- |
+| `totp.enrolled` | The server made a pending factor. |
+| `totp.confirmed` | The first code made the factor active. |
+| `totp.refused` | The server refused a request. The entry has the reason. |
+
+No entry holds a code or a secret.

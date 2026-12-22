@@ -21,6 +21,7 @@ func enrollmentCodeOperationLabels() map[string]apidesc.Label {
 			On(apidesc.KindServer).
 			WithBodies(apidesc.NoBody, apidesc.Typed[enrollmentCodeResponse]("EnrollmentCode")),
 		apidesc.Pattern(http.MethodDelete, enrollmentCodePath): apidesc.Name("revokeEnrollmentCode", tagEnrollmentCodes).
+			WithStatus(http.StatusNoContent).
 			On(apidesc.KindServer),
 	}
 }

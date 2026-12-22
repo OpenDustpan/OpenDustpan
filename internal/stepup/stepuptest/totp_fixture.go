@@ -28,6 +28,8 @@ const (
 	factorNine   = "tot-9"
 	factorOther  = "tot-other"
 	slashBad     = "prn/bad"
+	// confirmStep is the time step of the code of a confirm.
+	confirmStep = 1
 	// firstStep is the time step that a case accepts first.
 	firstStep = 1000
 	// startSecond is the second of the first attempt of a case.
@@ -116,10 +118,9 @@ func (f *totpFixture) enroll(id string, sealed []byte) {
 
 func (f *totpFixture) confirm(id string) {
 	f.t.Helper()
-	err := f.s.ConfirmTOTP(
+	_, err := f.s.ConfirmTOTP(
 		f.t.Context(),
-		stepup.TOTPRef{PersonID: f.person, ID: id},
-		totpAt(confirmSecond),
+		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: f.person, ID: id}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
 		f.successEntry("confirm"),
 		f.entry("confirm-refusal"),
 	)

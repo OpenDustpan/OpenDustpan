@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // totpFake selects the mutation that the store of a child process has.
@@ -55,6 +56,7 @@ type fakeTOTPStore struct {
 	reservations   map[string]*fakeReservation
 	entries        []audit.Entry
 	failAppend     map[string]bool
+	generations    map[string]uint64
 	reservationSeq int
 }
 
@@ -66,6 +68,7 @@ func newFakeTOTPStore(mut string) *fakeTOTPStore {
 	s.pending = make(map[string]stepup.TOTP)
 	s.reservations = make(map[string]*fakeReservation)
 	s.failAppend = make(map[string]bool)
+	s.generations = make(map[string]uint64)
 	return s
 }
 
@@ -110,28 +113,39 @@ func (s *fakeTOTPStore) EnrollTOTP(
 }
 
 func (s *fakeTOTPStore) ConfirmTOTP(
-	_ context.Context, r stepup.TOTPRef, at time.Time, e, refusalEntry audit.Entry,
-) error {
+	_ context.Context, r stepup.TOTPConfirm, e, refusalEntry audit.Entry,
+) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := entryErr(e); err != nil {
-		return err
+		return 0, err
 	}
 	if err := entryErr(refusalEntry); err != nil {
-		return err
+		return 0, err
+	}
+	if r.Step < 1 && !s.is("confirm-any-step") {
+		s.appendEntry(refusalEntry)
+		return 0, fmt.Errorf("%w: the step %d", stepup.ErrInvalid, r.Step)
 	}
 	p, ok := s.pending[r.PersonID]
 	if !ok || (p.ID != r.ID && !s.is("confirm-any-pending")) {
 		s.appendEntry(refusalEntry)
-		return fmt.Errorf("%w: no pending factor %q", stepup.ErrNotFound, r.ID)
+		return 0, fmt.Errorf("%w: no pending factor %q", stepup.ErrNotFound, r.ID)
 	}
-	expired := at.After(p.PendingUntil)
+	expired := r.At.After(p.PendingUntil)
 	if s.is("confirm-expiry-inclusive") {
-		expired = !at.Before(p.PendingUntil)
+		expired = !r.At.Before(p.PendingUntil)
 	}
 	if expired {
 		s.appendEntry(refusalEntry)
-		return fmt.Errorf("%w: the pending factor %q", stepup.ErrExpired, r.ID)
+		return 0, fmt.Errorf("%w: the pending factor %q", stepup.ErrExpired, r.ID)
+	}
+	g := s.generations[r.PersonID] + 1
+	if r.Generation != 0 && r.Generation != g && !s.is("confirm-any-generation") {
+		return 0, session.ErrGenerationChanged
+	}
+	if !s.is("confirm-forgets-step") {
+		p.LastStep = r.Step
 	}
 	p.Pending = false
 	delete(s.pending, r.PersonID)
@@ -142,7 +156,21 @@ func (s *fakeTOTPStore) ConfirmTOTP(
 	if !s.is("confirm-no-entry") {
 		s.appendEntry(e)
 	}
-	return nil
+	if !s.is("confirm-no-bump") {
+		s.generations[r.PersonID]++
+	}
+	return s.generations[r.PersonID] + 1, nil
+}
+
+func (s *fakeTOTPStore) PendingTOTP(_ context.Context, personID string) (stepup.TOTP, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pending[personID]
+	if !ok {
+		return stepup.TOTP{}, stepup.ErrNotFound
+	}
+	p.Sealed = bytes.Clone(p.Sealed)
+	return p, nil
 }
 
 func (s *fakeTOTPStore) TOTP(_ context.Context, personID string) (stepup.TOTP, error) {

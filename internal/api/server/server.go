@@ -316,15 +316,17 @@ type Handler struct {
 	passkeys PasskeyService
 	// enrollmentCodes is the service of the enrollment codes, or nil.
 	enrollmentCodes EnrollmentCodeService
-	passkeyBegins   *beginLimiter
-	settings        *setting.Service
-	gitHost         *forge.Service
-	idem            *idempotent.Middleware
-	instances       installation.InstanceStore
-	storeChecks     *storecheck.Service
-	cursors         secret.Wrapper
-	proxyRules      *jobproxysvc.Service
-	agent           *agentsvc.Service
+	// totpEnrollment adds the TOTP factor of a person, or nil.
+	totpEnrollment TOTPEnrollmentService
+	passkeyBegins  *beginLimiter
+	settings       *setting.Service
+	gitHost        *forge.Service
+	idem           *idempotent.Middleware
+	instances      installation.InstanceStore
+	storeChecks    *storecheck.Service
+	cursors        secret.Wrapper
+	proxyRules     *jobproxysvc.Service
+	agent          *agentsvc.Service
 	// freshGuard says if a change needs a fresh authentication. Without a
 	// SetFreshPolicy call it requires the step (fail closed).
 	freshGuard freshstep.Guard
@@ -419,7 +421,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(), enrollmentCodes: nil,
+		passkeys:         nil, passkeyBegins: newBeginLimiter(), enrollmentCodes: nil, totpEnrollment: nil,
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
@@ -442,6 +444,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 	if signIn != nil {
 		h.passkeys = signIn.passkeys
 		h.enrollmentCodes = signIn.enrollmentCodes
+		h.totpEnrollment = signIn.totpEnrollment
 	}
 
 	return h

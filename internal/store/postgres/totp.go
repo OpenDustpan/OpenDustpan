@@ -13,8 +13,10 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var _ stepup.TOTPStore = (*Store)(nil)
@@ -133,30 +135,56 @@ func (s *Store) inRefusingTx(ctx context.Context, refusalEntry audit.Entry, fn f
 
 // ConfirmTOTP implements stepup.TOTPStore. A refusal commits the entry
 // refusalEntry.
-func (s *Store) ConfirmTOTP(ctx context.Context, r stepup.TOTPRef, at time.Time, e, refusalEntry audit.Entry) error {
+func (s *Store) ConfirmTOTP(
+	ctx context.Context, c stepup.TOTPConfirm, e, refusalEntry audit.Entry,
+) (uint64, error) {
 	if err := validServerEntry(e); err != nil {
-		return err
+		return 0, err
 	}
 
 	if err := validServerEntry(refusalEntry); err != nil {
-		return err
+		return 0, err
 	}
 
-	return s.inRefusingTx(ctx, refusalEntry, func(tx serverAuditTx) error {
-		if err := confirmTOTPIn(ctx, tx.q, r, at); err != nil {
+	var generation uint64
+
+	err := s.inRefusingTx(ctx, refusalEntry, func(tx serverAuditTx) error {
+		if err := confirmTOTPIn(ctx, tx.q, c); err != nil {
 			return err
 		}
 
-		return appendEntryIn(ctx, tx, e)
+		if err := appendEntryIn(ctx, tx, e); err != nil {
+			return err
+		}
+
+		// A generation that changed is not a refusal: it rolls the activation
+		// back too.
+		g, err := bumpFor(ctx, tx, generationstore.Request{
+			ID: c.PersonID, Cause: session.BumpFactor, Expected: c.Generation,
+		}, &e)
+		generation = g
+
+		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+
+	return generation, nil
 }
 
-// confirmTOTPIn activates the pending factor r in the transaction of q. It
-// returns a refusal for a factor that does not exist, is not the pending
-// factor, or expired at the time at.
-func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time.Time) error {
-	f, err := q.GetPendingTOTPFactor(ctx, r.PersonID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && f.ID != r.ID) {
+// confirmTOTPIn activates the pending factor of c in the transaction of q. It
+// returns a refusal for a step below 1, and for a factor that does not exist,
+// is not the pending factor, or expired at the time of c.
+func confirmTOTPIn(ctx context.Context, q *db.Queries, c stepup.TOTPConfirm) error {
+	// Defense in depth: the service passes the step that its check returned.
+	// This check stays so that a caller with no checked code activates nothing.
+	if c.Step < 1 {
+		return refusal{fmt.Errorf("%w: the step %d", stepup.ErrInvalid, c.Step)}
+	}
+
+	f, err := q.GetPendingTOTPFactor(ctx, c.PersonID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && f.ID != c.ID) {
 		return refusal{stepup.ErrNotFound}
 	}
 
@@ -164,15 +192,15 @@ func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time
 		return fmt.Errorf("select pending TOTP factor: %w", err)
 	}
 
-	if f.PendingUntilMs < codec.Millis(at) {
+	if f.PendingUntilMs < codec.Millis(c.At) {
 		return refusal{stepup.ErrExpired}
 	}
 
-	if _, delErr := q.DeleteActiveTOTPFactor(ctx, r.PersonID); delErr != nil {
+	if _, delErr := q.DeleteActiveTOTPFactor(ctx, c.PersonID); delErr != nil {
 		return fmt.Errorf("delete active TOTP factor: %w", delErr)
 	}
 
-	n, err := q.ActivateTOTPFactor(ctx, db.ActivateTOTPFactorParams{ID: r.ID, PersonID: r.PersonID})
+	n, err := q.ActivateTOTPFactor(ctx, db.ActivateTOTPFactorParams{Step: c.Step, ID: c.ID, PersonID: c.PersonID})
 	if err != nil {
 		return fmt.Errorf("activate TOTP factor: %w", err)
 	}
@@ -182,6 +210,20 @@ func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time
 	}
 
 	return nil
+}
+
+// PendingTOTP implements stepup.TOTPStore.
+func (s *Store) PendingTOTP(ctx context.Context, personID string) (stepup.TOTP, error) {
+	r, err := s.queries.GetPendingTOTPFactor(ctx, personID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return stepup.TOTP{}, stepup.ErrNotFound
+	}
+
+	if err != nil {
+		return stepup.TOTP{}, fmt.Errorf("select pending TOTP factor: %w", err)
+	}
+
+	return totpOf(r), nil
 }
 
 // TOTP implements stepup.TOTPStore.

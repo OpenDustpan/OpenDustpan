@@ -234,10 +234,9 @@ BEGIN DELETE FROM mfa_totp_factors WHERE person_id = OLD.person_id AND pending =
 
 	refusal := storetest.ServerChange(at, "mfa:confirm-race-refusal")
 
-	err = s.ConfirmTOTP(
+	_, err = s.ConfirmTOTP(
 		ctx,
-		stepup.TOTPRef{PersonID: person, ID: pending},
-		at,
+		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: person, ID: pending}, Step: 1, At: at, Generation: 0},
 		storetest.ServerChange(at, "mfa:confirm-race"),
 		refusal,
 	)

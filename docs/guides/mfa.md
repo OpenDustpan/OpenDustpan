@@ -17,8 +17,9 @@ a passkey alone does not change either, because a passkey has two factors.
 - The action `server:manage-settings`. The `site-administrator` role holds it.
 - The bootstrap admin token or another token of an administrator, in `$TOKEN`.
 
-A passkey is the only factor that a person can add now. The sign-in also takes
-a TOTP code and a recovery code, but no route adds them yet.
+A person can add a [passkey](passkeys.md) or an authenticator app. See the
+[TOTP factor API](../reference/totp-factor-api.md). The sign-in also takes a
+recovery code, but no route makes the recovery codes yet.
 
 ## When the server asks
 

@@ -84,19 +84,20 @@ func (q *Queries) AcceptTOTPStep(ctx context.Context, arg AcceptTOTPStepParams) 
 }
 
 const activateTOTPFactor = `-- name: ActivateTOTPFactor :execrows
-UPDATE mfa_totp_factors SET pending = 0, pending_until_ms = 0
-WHERE id = ?1 AND person_id = ?2 AND pending = 1
+UPDATE mfa_totp_factors SET pending = 0, pending_until_ms = 0, last_step = ?1
+WHERE id = ?2 AND person_id = ?3 AND pending = 1
 `
 
 type ActivateTOTPFactorParams struct {
+	Step     int64
 	ID       string
 	PersonID string
 }
 
-// Makes the pending factor active. A row count of 0 is no pending factor with
+// Makes the pending factor active, with the step of its first code. A row count of 0 is no pending factor with
 // that ID for that person.
 func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactorParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, activateTOTPFactor, arg.ID, arg.PersonID)
+	result, err := q.db.ExecContext(ctx, activateTOTPFactor, arg.Step, arg.ID, arg.PersonID)
 	if err != nil {
 		return 0, err
 	}

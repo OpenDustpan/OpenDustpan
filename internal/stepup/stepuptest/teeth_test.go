@@ -47,6 +47,14 @@ func teethRows() []teethRow {
 			mutation: "confirm-expiry-inclusive",
 			find:     "a confirm after the pending expiry",
 		},
+		{name: "confirm-any-step", mutation: "confirm-any-step", find: "a confirm with a step below 1"},
+		{name: "confirm-forgets-step", mutation: "confirm-forgets-step", find: "the code of a confirm works once"},
+		{name: "confirm-no-bump", mutation: "confirm-no-bump", find: "a confirm adds 1 to the session generation"},
+		{
+			name:     "confirm-any-generation",
+			mutation: "confirm-any-generation",
+			find:     "a confirm that expects another session generation",
+		},
 		{name: "confirm-any-pending", mutation: "confirm-any-pending", find: "a confirm with no pending factor"},
 		{name: "totp-returns-pending", mutation: "totp-returns-pending", find: "a person with no active factor"},
 		{

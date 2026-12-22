@@ -127,7 +127,7 @@ func (s mfaServer) enroll(t *testing.T) []byte {
 		t.Fatalf("enroll: %v", err)
 	}
 
-	err = s.st.ConfirmTOTP(t.Context(), ref, at, s.entry(audit.OutcomeSuccess), s.entry(audit.OutcomeDenied))
+	_, err = s.st.ConfirmTOTP(t.Context(), stepup.TOTPConfirm{TOTPRef: ref, Step: 1, At: at, Generation: 0}, s.entry(audit.OutcomeSuccess), s.entry(audit.OutcomeDenied))
 	if err != nil {
 		t.Fatalf("confirm: %v", err)
 	}

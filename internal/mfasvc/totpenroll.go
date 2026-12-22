@@ -1,0 +1,362 @@
+package mfasvc
+
+import (
+	"context"
+	"encoding/base32"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/internal/totp"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// Audit actions of the TOTP factor of a person. They are not authorization
+// actions.
+const (
+	// ActionTOTPEnrolled is a new pending factor, which waits for its first
+	// code.
+	ActionTOTPEnrolled = "totp.enrolled"
+	// ActionTOTPConfirmed is the first valid code, which makes the factor
+	// active.
+	ActionTOTPConfirmed = "totp.confirmed"
+	// ActionTOTPRefused is an enroll or a confirm that changed no factor.
+	ActionTOTPRefused = "totp.refused"
+)
+
+// TOTPPendingLife is how long a new factor waits for its first code.
+const TOTPPendingLife = 10 * time.Minute
+
+// totpIDPrefix is the prefix of the ID of a TOTP factor.
+const totpIDPrefix = "tot-"
+
+// TOTPSealer seals the secret of a new factor and checks a code against a
+// sealed one. *totp.Codes meets it.
+type TOTPSealer interface {
+	TOTPCodes
+	Seal(ctx context.Context, ref stepup.TOTPRef, secret []byte) ([]byte, error)
+}
+
+// CodeUser takes an enrollment code. *EnrollmentCodes meets it.
+type CodeUser interface {
+	Use(ctx context.Context, a *Actor, text string) error
+}
+
+// passkeyReader reads the passkeys of a person.
+type passkeyReader interface {
+	Passkeys(ctx context.Context, personID string) ([]mfa.Passkey, error)
+}
+
+// TOTPEnrollmentConfig holds the dependencies of a TOTPEnrollment. Now and Log
+// may be nil. Every other field is required.
+type TOTPEnrollmentConfig struct {
+	TOTP     stepup.TOTPStore
+	Passkeys passkeyReader
+	Codes    TOTPSealer
+	// Enrollment takes the enrollment code of a person with no factor.
+	Enrollment CodeUser
+	Audit      Auditor
+	// Locks holds the count of wrong factors of each person. A wrong code of a
+	// confirm counts there too.
+	Locks FactorLocks
+	Now   func() time.Time
+	Log   *slog.Logger
+}
+
+// TOTPEnrollment adds the TOTP factor of a person in two steps: the enroll
+// gives the secret, and the confirm proves that the app of the person has it.
+type TOTPEnrollment struct {
+	guards
+
+	cfg   TOTPEnrollmentConfig
+	locks factorCounter
+}
+
+// NewTOTPEnrollment returns a TOTPEnrollment. It returns ErrMissingDependency
+// for a required dependency that is nil.
+func NewTOTPEnrollment(cfg TOTPEnrollmentConfig) (*TOTPEnrollment, error) {
+	for name, missing := range map[string]bool{
+		"TOTP store": cfg.TOTP == nil, "passkeys": cfg.Passkeys == nil, "TOTP codes": cfg.Codes == nil,
+		"enrollment codes": cfg.Enrollment == nil, "audit": cfg.Audit == nil, "locks": cfg.Locks == nil,
+	} {
+		if missing {
+			return nil, fmt.Errorf("%w: %s", ErrMissingDependency, name)
+		}
+	}
+
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+
+	return &TOTPEnrollment{
+		guards: guards{
+			audit: cfg.Audit, now: cfg.Now, log: cfg.Log, authz: nil, reach: nil, freshWindow: nil,
+		},
+		cfg: cfg, locks: factorCounter{locks: cfg.Locks, now: cfg.Now},
+	}, nil
+}
+
+// NewTOTP is a pending factor. Secret is the base32 text of its secret: the
+// server cannot show it again.
+type NewTOTP struct {
+	ID        string
+	Secret    string
+	ExpiresAt time.Time
+}
+
+// Enroll makes a pending TOTP factor for the caller a and returns its secret.
+// It never changes the active factor.
+//
+// The caller needs a fresh step, or, with no factor yet, an enrollment code. A
+// person with a factor cannot use a code instead of the fresh step: else an
+// administrator who issues a code could add a factor to that account. It
+// returns mfa.ErrFreshStep, ErrSecondFactorFailed for a code that is not valid,
+// or mfa.ErrUnavailable. Each refusal writes one denial entry.
+func (s *TOTPEnrollment) Enroll(ctx context.Context, a *Actor, code string) (NewTOTP, error) {
+	var none NewTOTP
+
+	refused, err := s.checkCaller(ctx, a)
+	if err != nil {
+		return none, err
+	}
+
+	if err = s.prove(ctx, a, refused, code); err != nil {
+		return none, err
+	}
+
+	secret, err := totp.NewSecret()
+	if err != nil {
+		return none, s.unavailable(ctx, a, refused, "no secret can be made", err)
+	}
+
+	ref := stepup.TOTPRef{PersonID: a.PrincipalID, ID: ident.NewID(totpIDPrefix)}
+
+	sealed, err := s.cfg.Codes.Seal(ctx, ref, secret)
+	if err != nil {
+		return none, s.unavailable(ctx, a, refused, "the secret cannot be sealed", err)
+	}
+
+	until := s.now().Add(TOTPPendingLife)
+	factor := stepup.TOTP{
+		ID: ref.ID, PersonID: ref.PersonID, Sealed: sealed, Pending: true, PendingUntil: until, LastStep: 0,
+		Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+	}
+
+	err = s.cfg.TOTP.EnrollTOTP(ctx, factor, s.success(a, ActionTOTPEnrolled, ref.ID),
+		s.denied(a, "the store refused the factor"))
+
+	switch {
+	case err == nil:
+	case errors.Is(err, stepup.ErrInvalid):
+		// The store wrote the denial in its transaction.
+		return none, fmt.Errorf("%w: enroll the factor: %w", mfa.ErrInvalid, err)
+	default:
+		return none, s.unavailable(ctx, a, refused, "the factor cannot be stored", err)
+	}
+
+	return NewTOTP{
+		ID: ref.ID, Secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret), ExpiresAt: until,
+	}, nil
+}
+
+// ConfirmTOTPInput is the first code of the pending factor ID. Generation is
+// the session generation of the sign-in of the caller, and is required.
+type ConfirmTOTPInput struct {
+	ID         string
+	Code       string
+	Generation uint64
+}
+
+// Confirm makes the pending factor of the caller a active when the code is
+// valid, and returns the new session generation of the person. It ends every
+// session of the person, also the one of the caller, who gets new cookies with
+// the new generation.
+//
+// The attempt counts in the factor lock before the check. The code of the
+// confirm works once: the store records its step. It returns
+// ErrSecondFactorFailed for a wrong code, a factor that is not the pending one
+// or expired, and a person whose factors are locked. It returns
+// mfa.ErrFreshStep for a person who got a factor after the enroll and has no
+// fresh step, session.ErrGenerationChanged for a sign-in that ended, and
+// mfa.ErrUnavailable. Each refusal writes one denial entry.
+func (s *TOTPEnrollment) Confirm(ctx context.Context, a *Actor, in ConfirmTOTPInput) (uint64, error) {
+	refused, err := s.checkCaller(ctx, a)
+	if err != nil {
+		return 0, err
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if in.Generation == 0 {
+		return 0, s.refuse(ctx, a.Entry, refused, "no session generation", session.ErrGenerationChanged)
+	}
+
+	// The enroll already asked for the proof. This check stays for a person who
+	// got another factor after the enroll: a change now needs that factor.
+	has, err := hasFactor(ctx, s.cfg.Passkeys, s.cfg.TOTP, a.PrincipalID)
+	if err != nil {
+		return 0, s.unavailable(ctx, a, refused, "the factors cannot be read", err)
+	}
+
+	if has && !a.Fresh {
+		return 0, s.refuse(ctx, a.Entry, refused, "no fresh step", mfa.ErrFreshStep)
+	}
+
+	step, err := s.match(ctx, a, refused, in)
+	if err != nil {
+		return 0, err
+	}
+
+	g, err := s.cfg.TOTP.ConfirmTOTP(
+		ctx,
+		stepup.TOTPConfirm{
+			TOTPRef: stepup.TOTPRef{PersonID: a.PrincipalID, ID: in.ID}, Step: step, At: s.now(), Generation: in.Generation,
+		},
+		s.success(a, ActionTOTPConfirmed, in.ID), s.denied(a, "no such pending factor"),
+	)
+
+	switch {
+	case err == nil:
+		return g, nil
+	case errors.Is(err, stepup.ErrNotFound), errors.Is(err, stepup.ErrExpired), errors.Is(err, stepup.ErrInvalid):
+		// The store wrote the denial in its transaction.
+		return 0, ErrSecondFactorFailed
+	case errors.Is(err, session.ErrGenerationChanged):
+		return 0, s.refuse(ctx, a.Entry, refused, "the sign-in ended", session.ErrGenerationChanged)
+	default:
+		return 0, s.unavailable(ctx, a, refused, "the factor cannot be stored", err)
+	}
+}
+
+// match counts the attempt, and returns the time step of the code when it is a
+// code of the pending factor of in.
+func (s *TOTPEnrollment) match(ctx context.Context, a *Actor, refused target, in ConfirmTOTPInput) (int64, error) {
+	err := s.locks.add(ctx, a.Entry, a.PrincipalID)
+
+	switch {
+	case err == nil:
+	case errors.Is(err, authgate.ErrNameLocked):
+		return 0, s.refuse(ctx, a.Entry, refused, "the factors of the person are locked", ErrSecondFactorFailed)
+	default:
+		return 0, s.unavailable(ctx, a, refused, "the factor lock cannot be written", err)
+	}
+
+	f, err := s.cfg.TOTP.PendingTOTP(ctx, a.PrincipalID)
+
+	switch {
+	case err == nil:
+	case errors.Is(err, stepup.ErrNotFound):
+		return 0, s.refuse(ctx, a.Entry, refused, "no such pending factor", ErrSecondFactorFailed)
+	default:
+		return 0, s.unavailable(ctx, a, refused, "the pending factor cannot be read", err)
+	}
+
+	if f.ID != in.ID {
+		return 0, s.refuse(ctx, a.Entry, refused, "no such pending factor", ErrSecondFactorFailed)
+	}
+
+	step, ok, err := s.cfg.Codes.Match(ctx, &f, in.Code, s.now())
+	if err != nil {
+		return 0, s.unavailable(ctx, a, refused, "the code cannot be checked", err)
+	}
+
+	if !ok {
+		return 0, s.refuse(ctx, a.Entry, refused, "wrong TOTP code", ErrSecondFactorFailed)
+	}
+
+	return step, nil
+}
+
+// checkCaller refuses a caller with no person or no session, and returns the
+// target of the later refusals. Defense in depth: the route needs a session of
+// a person too. This check does not rely on it.
+func (s *TOTPEnrollment) checkCaller(ctx context.Context, a *Actor) (target, error) {
+	if a == nil {
+		return target{action: "", object: ""}, s.refuseNilActor(ctx, ActionTOTPRefused)
+	}
+
+	if a.PrincipalID == "" || a.SessionID == "" {
+		return target{action: "", object: ""}, s.refuse(ctx, a.Entry, on(ActionTOTPRefused, unknownPerson),
+			"not the own account in a session", mfa.ErrWrongPerson)
+	}
+
+	return on(ActionTOTPRefused, principal.Ref(a.PrincipalID)), nil
+}
+
+// prove checks the proof of an enroll: a fresh step, or the enrollment code of
+// a person with no factor.
+func (s *TOTPEnrollment) prove(ctx context.Context, a *Actor, refused target, code string) error {
+	if a.Fresh {
+		return nil
+	}
+
+	has, err := hasFactor(ctx, s.cfg.Passkeys, s.cfg.TOTP, a.PrincipalID)
+	if err != nil {
+		return s.unavailable(ctx, a, refused, "the factors cannot be read", err)
+	}
+
+	if has || code == "" {
+		return s.refuse(ctx, a.Entry, refused, "no fresh step", mfa.ErrFreshStep)
+	}
+
+	return s.cfg.Enrollment.Use(ctx, a, code)
+}
+
+// unavailable refuses because a dependency failed with err.
+func (s *TOTPEnrollment) unavailable(ctx context.Context, a *Actor, refused target, cause string, err error) error {
+	return s.refuse(ctx, a.Entry, refused, cause, fmt.Errorf("%w: %s: %w", mfa.ErrUnavailable, cause, err))
+}
+
+// success returns the entry of action on the factor id of the caller a.
+func (s *TOTPEnrollment) success(a *Actor, action, id string) audit.Entry {
+	e := s.entry(a.Entry, action, principal.Ref(a.PrincipalID), audit.KindSecurity, audit.OutcomeSuccess)
+	e.Changes = []audit.Change{{Key: "totpFactor", Old: nil, New: id, Layer: "", TakesEffect: ""}}
+
+	return e
+}
+
+// denied returns the entry of a refusal that the store writes in its
+// transaction.
+func (s *TOTPEnrollment) denied(a *Actor, cause string) audit.Entry {
+	e := s.entry(a.Entry, ActionTOTPRefused, principal.Ref(a.PrincipalID), audit.KindSecurity, audit.OutcomeDenied)
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+
+	return e
+}
+
+// hasFactor reports whether the person has a passkey or an active TOTP factor.
+// A suspended passkey and a disabled TOTP factor count: a factor that stops
+// working must never open the way of a person with no factor.
+func hasFactor(ctx context.Context, keys passkeyReader, codes stepup.TOTPStore, personID string) (bool, error) {
+	own, err := keys.Passkeys(ctx, personID)
+	if err != nil {
+		return false, fmt.Errorf("read the passkeys: %w", err)
+	}
+
+	if len(own) > 0 {
+		return true, nil
+	}
+
+	_, err = codes.TOTP(ctx, personID)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, stepup.ErrNotFound):
+		return false, nil
+	default:
+		return false, fmt.Errorf("read the TOTP factor: %w", err)
+	}
+}
