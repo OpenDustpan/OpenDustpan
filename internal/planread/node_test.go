@@ -203,6 +203,30 @@ func TestCompareCountsBeforeTheLimit(t *testing.T) {
 	}
 }
 
+// TestCompareListsWhatThePlanDoesNotTell checks that the limit does not hide a
+// value that can be unknown behind the values that the plan does tell.
+func TestCompareListsWhatThePlanDoesNotTell(t *testing.T) {
+	t.Parallel()
+
+	before, after := map[string]*planread.Node{}, map[string]*planread.Node{}
+
+	for i := range planread.MaxValues + 50 {
+		key := fmt.Sprintf("a%03d", i)
+		before[key], after[key] = planread.Scalar("old"), planread.Scalar("new")
+	}
+
+	before["secret"] = planread.Masked(plansummary.MaskNotStored, "[secret]")
+	after["secret"] = planread.Masked(plansummary.MaskNotStored, "[secret]")
+	after["zz-open"] = planread.Unknown(1)
+
+	got := planread.Compare(planread.Object(before), planread.Object(after))
+	if len(got.List) != planread.MaxValues || got.List[0].Path != "/zz-open" || got.List[1].Path != "/secret" ||
+		got.Omitted != 52 {
+		t.Errorf("first paths %q and %q, %d omitted; want the open value, the secret and 52",
+			got.List[0].Path, got.List[1].Path, got.Omitted)
+	}
+}
+
 func TestCompareCountsUnknownValuesAboveTheLimit(t *testing.T) {
 	t.Parallel()
 

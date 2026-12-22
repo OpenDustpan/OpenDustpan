@@ -267,28 +267,29 @@ type Values struct {
 }
 
 // Compare returns the values that differ between the two sides, and each value
-// that a side leaves unknown. The unknown values come first. It lists at most
-// MaxValues of them and counts each one.
+// that a side leaves unknown. The unknown values come first, and then the values
+// for which the plan does not tell, because they can also be unknown. It lists
+// at most MaxValues of them and counts each one.
 func Compare(before, after *Node) Values {
-	c := comparer{open: nil, known: nil, openCount: 0, knownCount: 0, unknown: 0, differs: false}
+	c := comparer{open: nil, untold: nil, known: nil, count: 0, unknown: 0, differs: false}
 	c.walk("", 0, before, after)
 
-	list := slices.Concat(c.open, c.known)
+	list := slices.Concat(c.open, c.untold, c.known)
 	list = list[:min(len(list), MaxValues)]
 
 	return Values{
 		List:    slices.Clip(list),
 		Differs: c.differs,
 		Unknown: c.unknown,
-		Omitted: c.openCount + c.knownCount - len(list),
+		Omitted: c.count - len(list),
 	}
 }
 
 // comparer collects the values that differ. Each list stops at MaxValues, so
 // the memory does not grow with the change.
 type comparer struct {
-	open, known           []plansummary.ValueChange
-	openCount, knownCount int
+	open, untold, known []plansummary.ValueChange
+	count               int
 	// unknown counts the unknown values. One path can hold more than one, when
 	// Compare does not list the paths below it.
 	unknown int
@@ -297,7 +298,7 @@ type comparer struct {
 
 // walk compares two nodes at one path.
 func (c *comparer) walk(path string, depth int, before, after *Node) {
-	listed := c.openCount + c.knownCount
+	listed := c.count
 
 	if keys, ok := sharedKeys(path, depth, before, after); ok {
 		for _, key := range keys {
@@ -311,7 +312,7 @@ func (c *comparer) walk(path string, depth int, before, after *Node) {
 
 	// A list that gets a null item differs, and no path below it does: no item
 	// and a null item look the same there.
-	if c.openCount+c.knownCount == listed {
+	if c.count == listed {
 		c.leaf(path, before, after)
 	}
 }
@@ -335,18 +336,27 @@ func (c *comparer) leaf(path string, before, after *Node) {
 		reason = after.mask()
 	}
 
-	list, count := &c.known, &c.knownCount
-	if unknown > 0 {
-		list, count = &c.open, &c.openCount
-	}
-
-	*count++
+	list := c.listFor(unknown > 0, before.opaque || after.opaque)
+	c.count++
 	c.unknown += unknown
 
 	if len(*list) < MaxValues {
 		*list = append(*list, plansummary.ValueChange{
 			Path: path, Before: before.show(reason), After: after.show(reason),
 		})
+	}
+}
+
+// listFor returns the list of a value that a side leaves unknown, or for which
+// the plan does not tell.
+func (c *comparer) listFor(unknown, opaque bool) *[]plansummary.ValueChange {
+	switch {
+	case unknown:
+		return &c.open
+	case opaque:
+		return &c.untold
+	default:
+		return &c.known
 	}
 }
 
