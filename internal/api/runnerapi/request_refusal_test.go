@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,6 +124,7 @@ func TestRunnerProofRefusalIsAudited(t *testing.T) {
 			t.Parallel()
 
 			s, log := newAuditedSessionEnv(t, b, nil)
+			act := actAs(t, s, clientAddrA)
 			r := s.runner
 			beat := protocol.Heartbeat{Claims: nil, Free: 0}
 
@@ -137,9 +140,20 @@ func TestRunnerProofRefusalIsAudited(t *testing.T) {
 			wantStatus(t, "unknown runner", status, http.StatusUnauthorized)
 			log.checkRefusal(t, requestRefusedAction, "runner-unknown", "unverified-caller", unknown.id)
 
+			// The same client gets no second entry: the time of the append would
+			// tell it that the runner of the second request exists.
 			_, other := newKeyPair(t)
 			status, _ = r.callWith(other, protocol.PathHeartbeat, beat)
 			wantStatus(t, "another key", status, http.StatusUnauthorized)
+
+			if got := len(log.withReason(requestRefusedAction, "proof-key")); got != 0 {
+				t.Errorf("entries of another key after an unknown runner = %d, want 0", got)
+			}
+
+			act(clientAddrB)
+
+			status, _ = r.callWith(other, protocol.PathHeartbeat, beat)
+			wantStatus(t, "another key of another client", status, http.StatusUnauthorized)
 			log.checkRefusal(t, requestRefusedAction, "proof-key", "unverified-caller", r.id)
 
 			st := fresh(t)
@@ -203,7 +217,7 @@ func TestRunnerStoreRefusalIsAudited(t *testing.T) {
 		change       func(rn *runner.Runner) error
 	}{
 		{"retired", "runner-retired", http.StatusForbidden, true, func(rn *runner.Runner) error {
-			rn.RetiredAt = time.Now()
+			rn.RetiredAt = time.UnixMilli(1)
 
 			return nil
 		}},
@@ -247,7 +261,7 @@ func TestJoinRefusalIsAudited(t *testing.T) {
 
 			s, log := newAuditedSessionEnv(t, b, nil)
 
-			join := func(name, pool, token string, signer ed25519.PrivateKey, status int, reason string) {
+			join := func(name, pool, token string, signer ed25519.PrivateKey, status int, reason, subject string) {
 				t.Helper()
 
 				r := s.newRunner(name)
@@ -264,26 +278,45 @@ func TestJoinRefusalIsAudited(t *testing.T) {
 					t.Fatalf("join with %s = %d %s, want %d", reason, got, body, status)
 				}
 
-				log.checkRefusal(t, joinRefusedAction, reason, "unverified-runner", token, sha256Hex(token))
+				log.checkRefusal(t, joinRefusedAction, reason, subject, token, sha256Hex(token))
+			}
+
+			// known joins with a token that the server knows: the entry names it.
+			known := func(name, pool, token string, signer ed25519.PrivateKey, status int, reason string) {
+				t.Helper()
+				join(name, pool, token, signer, status, reason, s.joinTokenID(token))
 			}
 
 			_, other := newKeyPair(t)
 			used := s.joinToken(s.pool)
 			joinedWith(t, s, "builder-2", used)
 
-			join("builder-3", s.pool, "dpj_"+strings.Repeat("a", 43), nil, http.StatusNotFound, "token-unknown")
-			join("builder-3", s.pool, used, nil, http.StatusUnauthorized, "token-used")
-			join("builder-3", "another-pool", s.joinToken(s.pool), nil, http.StatusBadRequest, "pool-mismatch")
-			join("builder-3", s.pool, s.joinToken(s.pool), other, http.StatusUnauthorized, "challenge")
-			join("builder-2", s.pool, s.joinToken(s.pool), nil, http.StatusConflict, "runner-online")
-			join("", s.pool, s.joinToken(s.pool), nil, http.StatusBadRequest, "join-request")
+			join("builder-3", s.pool, "dpj_"+strings.Repeat("a", 43), nil, http.StatusNotFound, "token-unknown",
+				"unverified-runner")
+			known("builder-3", s.pool, used, nil, http.StatusUnauthorized, "token-used")
+			known("builder-3", "another-pool", s.joinToken(s.pool), nil, http.StatusBadRequest, "pool-mismatch")
+			known("builder-3", s.pool, s.joinToken(s.pool), other, http.StatusUnauthorized, "challenge")
+			known("builder-2", s.pool, s.joinToken(s.pool), nil, http.StatusConflict, "runner-online")
+			join("", s.pool, s.joinToken(s.pool), nil, http.StatusBadRequest, "join-request", "unverified-runner")
 
 			late := s.joinToken(s.pool)
 
 			s.clock.advance(8 * 24 * time.Hour)
-			join("builder-3", s.pool, late, nil, http.StatusUnauthorized, "token-expired")
+			known("builder-3", s.pool, late, nil, http.StatusUnauthorized, "token-expired")
 		})
 	}
+}
+
+// joinTokenID returns the ID of the join token with the secret.
+func (s *sessionEnv) joinTokenID(secret string) string {
+	s.t.Helper()
+
+	tok, _, err := s.store.runners.LookupJoin(s.t.Context(), sha256Hex(secret))
+	if err != nil {
+		s.t.Fatalf("look up join token: %v", err)
+	}
+
+	return tok.ID
 }
 
 func joinedWith(t *testing.T, s *sessionEnv, name, token string) {
@@ -305,6 +338,8 @@ func TestRequestRefusalFloodIsBounded(t *testing.T) {
 
 			s, log := newAuditedSessionEnv(t, b, nil)
 
+			act := actAs(t, s, clientAddrB)
+
 			for range 20 {
 				status, _ := s.runner.raw(protocol.PathHeartbeat, json.RawMessage(`{}`), s.runner.release)
 				wantStatus(t, "no proof", status, http.StatusUnauthorized)
@@ -315,6 +350,16 @@ func TestRequestRefusalFloodIsBounded(t *testing.T) {
 
 			log.checkRefusal(t, requestRefusedAction, "proof-header", "unverified-caller")
 			log.checkRefusal(t, requestRefusedAction, "release", "unverified-caller")
+
+			// The flood of one client does not hide the refusal of another.
+			act(clientAddrA)
+
+			status, _ = s.runner.raw(protocol.PathHeartbeat, json.RawMessage(`{}`), s.runner.release)
+			wantStatus(t, "no proof of another client", status, http.StatusUnauthorized)
+
+			if got := len(log.withReason(requestRefusedAction, "proof-header")); got != 2 {
+				t.Errorf("entries of two clients = %d, want 2", got)
+			}
 		})
 	}
 }
@@ -339,4 +384,302 @@ func TestClaimRouteReleaseRefusalIsAudited(t *testing.T) {
 	status, _ := w.env.send(req)
 	wantStatus(t, "no release", status, http.StatusBadRequest)
 	log.checkRefusal(t, requestRefusedAction, "release", "unverified-caller", strings.TrimPrefix(auth, "Bearer "))
+}
+
+// failingMembers is the store of the runners with a Join that fails.
+type failingMembers struct {
+	runner.MemberStore
+
+	err error
+}
+
+func (f failingMembers) Join(
+	context.Context, runner.Joining, namespace.Fence, runner.JoinAudit,
+) (runner.Joined, error) {
+	return runner.Joined{}, f.err
+}
+
+var errAppendRefused = errors.New("append refused")
+
+// brokenServerAudit is an audit log of the installation scope that fails.
+type brokenServerAudit struct{ *testAudit }
+
+func (brokenServerAudit) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, errAppendRefused
+}
+
+// TestJoinStoreRefusalIsAudited proves the reason of each refusal of the store
+// at a join.
+func TestJoinStoreRefusalIsAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tt := range []struct {
+			reason string
+			err    error
+			status int
+		}{
+			{"limit", runner.ErrLimit, http.StatusTooManyRequests},
+			{"namespace-not-home", namespace.ErrNotHome, http.StatusServiceUnavailable},
+			{"join-store", namespace.ErrUnavailable, http.StatusServiceUnavailable},
+			{"token-unknown", runner.ErrNotFound, http.StatusNotFound},
+		} {
+			t.Run(b.name+" "+tt.reason, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+					cfg.Members = joinOnce{failingMembers{MemberStore: cfg.Members, err: tt.err}, new(atomic.Bool)}
+				})
+
+				token := s.joinToken(s.pool)
+				status, _ := s.newRunner("builder-3").join(s.pool, token)
+				wantStatus(t, tt.reason, status, tt.status)
+				log.checkRefusal(t, joinRefusedAction, tt.reason, s.joinTokenID(token), token)
+			})
+		}
+	}
+}
+
+// joinOnce lets the first join pass, which makes the runner of the
+// environment, and fails each later one.
+type joinOnce struct {
+	failingMembers
+
+	joined *atomic.Bool
+}
+
+func (j joinOnce) Join(
+	ctx context.Context, in runner.Joining, fence namespace.Fence, audited runner.JoinAudit,
+) (runner.Joined, error) {
+	if j.joined.CompareAndSwap(false, true) {
+		out, err := j.MemberStore.Join(ctx, in, fence, audited)
+		if err != nil {
+			return runner.Joined{}, fmt.Errorf("first join: %w", err)
+		}
+
+		return out, nil
+	}
+
+	return j.failingMembers.Join(ctx, in, fence, audited)
+}
+
+// TestNonceStoreRefusalIsAudited proves the entry of a store that cannot keep
+// the nonce of a verified runner.
+func TestNonceStoreRefusalIsAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+
+			var log *testAudit
+
+			armed := new(atomic.Bool)
+			armed.Store(true)
+
+			s.server.URL = s.replica(func(cfg *runnerapi.Config) {
+				cfg.Handoffs = failingNonceStore{SessionStore: cfg.Handoffs, armed: armed}
+				log = newTestAudit()
+				cfg.Audit = log
+			})
+
+			req := protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion}
+			status, _ := s.runner.call(protocol.PathPoll, req)
+			wantStatus(t, "poll", status, http.StatusInternalServerError)
+			log.checkRefusal(t, requestRefusedAction, "runner-store", s.runner.id)
+		})
+	}
+}
+
+// TestPollRateWritesOneEntry proves that a poll above the rate keeps its own
+// entry and writes no second entry that names a store fault.
+func TestPollRateWritesOneEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			req := protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion}
+
+			status := 0
+			for range 30 {
+				if status, _ = s.runner.call(protocol.PathPoll, req); status == http.StatusTooManyRequests {
+					break
+				}
+			}
+
+			wantStatus(t, "poll above the rate", status, http.StatusTooManyRequests)
+
+			if got := len(log.entriesOf(requestRefusedAction)); got != 0 {
+				t.Errorf("entries of the route wrapper = %d, want 0", got)
+			}
+
+			if got := len(log.entriesOf("runner.poll.refused")); got != 1 {
+				t.Errorf("entries of the rate = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// TestRotateRefusalIsAudited proves the entry of a rotation to a key that the
+// server refuses.
+func TestRotateRefusalIsAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			pub, _ := newKeyPair(t)
+			_, other := newKeyPair(t)
+			next := runner.Key{Public: pub, CreatedAt: time.Time{}}
+
+			status, _ := s.runner.call(protocol.PathRotate, protocol.RotateRequest{
+				PublicKey: pub, NextProof: ed25519.Sign(other, runner.RotateChallenge(s.runner.id, next)),
+			})
+			wantStatus(t, "another signer", status, http.StatusUnauthorized)
+			log.checkRefusal(t, "runner.rotate.refused", "new-key-proof", s.runner.id)
+
+			status, _ = s.runner.call(protocol.PathRotate, protocol.RotateRequest{PublicKey: pub[:4], NextProof: nil})
+			wantStatus(t, "short key", status, http.StatusBadRequest)
+			log.checkRefusal(t, "runner.rotate.refused", "new-key", s.runner.id)
+		})
+	}
+}
+
+// TestOtherRunnersClaimIsAudited proves the entry of a runner that renews or
+// releases the claim of another runner.
+func TestOtherRunnersClaimIsAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			other := s.newRunner("builder-2")
+
+			if status, body := other.join(s.pool, s.joinToken(s.pool)); status != http.StatusOK {
+				t.Fatalf("join = %d %s, want 200", status, body)
+			}
+
+			for suffix, action := range map[string]string{
+				"renew": "runner.claim.renew.refused", "release": "runner.claim.release.refused",
+			} {
+				status, _ := other.call(opPath(s.work.Operation, suffix), nil)
+				wantStatus(t, suffix, status, http.StatusConflict)
+				log.checkRefusal(t, action, "wrong-runner", other.id)
+			}
+		})
+	}
+}
+
+// TestRefusalStaysWhenTheAppendFails proves that an audit log that fails does
+// not change the answer of a refusal.
+func TestRefusalStaysWhenTheAppendFails(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			s.server.URL = s.replica(func(cfg *runnerapi.Config) { cfg.Audit = brokenServerAudit{newTestAudit()} })
+
+			beat := protocol.Heartbeat{Claims: nil, Free: 0}
+			status, _ := s.runner.raw(protocol.PathHeartbeat, beat, s.runner.release)
+			wantStatus(t, "no proof", status, http.StatusUnauthorized)
+
+			status, _ = s.newRunner("builder-3").join(s.pool, "dpj_"+strings.Repeat("a", 43))
+			wantStatus(t, "unknown token", status, http.StatusNotFound)
+		})
+	}
+}
+
+func refusalHandler(t *testing.T, log *testAudit) *runnerapi.Handler {
+	t.Helper()
+
+	h, err := runnerapi.NewRefusalHandler(log)
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+
+	return h
+}
+
+// TestClosedRequestWritesNoRefusal proves that a client that closes its request
+// during a read of the store does not make an entry of a store fault. A store
+// that reports a canceled call for an open request still makes one.
+func TestClosedRequestWritesNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	h := refusalHandler(t, log)
+
+	closed, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := runnerapi.RefuseStoreError(closed, h, context.Canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the error of the store", err)
+	}
+
+	if got := len(log.entriesOf(requestRefusedAction)) + len(log.entriesOf(joinRefusedAction)); got != 0 {
+		t.Fatalf("entries of a closed request = %d, want 0", got)
+	}
+
+	if err := runnerapi.RefuseStoreError(t.Context(), h, context.Canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the error of the store", err)
+	}
+	log.checkRefusal(t, requestRefusedAction, "runner-store", "unverified-caller")
+	log.checkRefusal(t, joinRefusedAction, "join-store", "unverified-runner")
+}
+
+// TestParseJoinChecksTheRelease sends a join with no release directly to the
+// parse of the body, as if the check before it did not run.
+func TestParseJoinChecksTheRelease(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+
+	if err := runnerapi.ParseJoinWithoutRelease(t.Context(), refusalHandler(t, log)); err == nil {
+		t.Fatal("a join with no release passes the parse")
+	}
+
+	log.checkRefusal(t, joinRefusedAction, "release", "unverified-runner")
+}
+
+// TestJoinOfAnotherInstallationIsAudited proves the entry of a join to a pool
+// whose namespace another installation holds.
+func TestJoinOfAnotherInstallationIsAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			token := s.joinToken(s.pool)
+
+			other, err := namespace.NewService(
+				namespace.Config{Store: s.store.namespaces, Now: nil, Installation: "another-installation"},
+			)
+			if err != nil {
+				t.Fatalf("namespace service: %v", err)
+			}
+
+			log := newTestAudit()
+			s.server.URL = s.replica(func(cfg *runnerapi.Config) { cfg.Namespaces, cfg.Audit = other, log })
+
+			if status, _ := s.newRunner("builder-3").join(s.pool, token); status < http.StatusBadRequest {
+				t.Fatalf("join = %d, want a refusal", status)
+			}
+
+			log.checkRefusal(t, joinRefusedAction, "namespace-not-home", s.joinTokenID(token), token)
+		})
+	}
 }

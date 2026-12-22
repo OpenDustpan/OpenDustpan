@@ -133,18 +133,43 @@ one denial entry in the installation scope. The action is
 | `nonce-replay` | the server saw the nonce before | the runner ID |
 | `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
 
-A join that the server refuses after it decoded the body writes one entry with
-the action `runner.join.refused` and the subject `unverified-runner`. The
-reason is `release`, `join-request` (a field of the join is not valid),
-`token-unknown`, `token-used`, `token-expired`, `pool-mismatch` (the token is
-for another pool), `challenge` (the signature does not match the key),
-`runner-online`, `limit` (the pool has no room for another runner),
-`namespace-not-home` (another installation holds the namespace) or
-`join-store`.
+A join that the server refuses after the release check and the decode of the
+body writes one entry with the action `runner.join.refused`. The subject is the
+ID of the join token when the server knows the token, so you can revoke it, and
+`unverified-runner` if not. The reason is one of these codes:
+
+| Reason | What the server refused |
+| --- | --- |
+| `join-request` | a field of the join is not valid |
+| `token-unknown` | the server does not know the token, or its pool is gone |
+| `token-used`, `token-expired` | the token |
+| `pool-mismatch` | the token is for another pool |
+| `challenge` | the signature does not match the key |
+| `runner-online` | a runner with this name is online |
+| `limit` | the pool has no room for another runner |
+| `namespace-not-home` | another installation holds the namespace |
+| `join-store` | the server could not read or write the join |
+
+A join with a refused release writes `runner.request.refused`, and a join with a
+body that does not decode writes `runner.join.refused` with the reason
+`invalid-body`.
+
+A runner whose proof verified can also get these entries, with the runner ID as
+the subject:
+
+| Action | Reason | What the server refused |
+| --- | --- | --- |
+| `runner.rotate.refused` | `new-key` | the new key is not valid |
+| `runner.rotate.refused` | `new-key-proof` | the signature of the new key |
+| `runner.claim.renew.refused` | `wrong-runner` | another runner holds the claim |
+| `runner.claim.release.refused` | `wrong-runner` | another runner holds the claim |
 
 These entries never hold a runner ID that no proof verified, a join token, a
 proof or the text of an error. The server limits the entries as for the session
-exchange below. The answer to the runner does not depend on the entry.
+exchange below. For one client, `runner-unknown` and `proof-key` share one entry
+in a window, so that the time of the answer does not tell whether a runner ID
+exists. The answer to the runner does not depend on the entry. A client that
+closes its request during a read of the store writes no entry.
 
 | Method and path | Body | Answer |
 | --- | --- | --- |
