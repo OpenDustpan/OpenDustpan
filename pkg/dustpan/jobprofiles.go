@@ -165,7 +165,7 @@ func (p jobProfiles) refuseGates(ctx context.Context, unit identity.Object) erro
 		p.log.ErrorContext(ctx, "read the gates of a unit at profile.open", slog.String("unit", unit.String()),
 			slog.String("error", err.Error()))
 
-		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", job.ErrGateEnforced)
+		return fmt.Errorf("%w: the gates of the unit cannot be read, so the job gets no profile", job.ErrGateEnforced)
 	}
 
 	if len(enforced) > 0 {
