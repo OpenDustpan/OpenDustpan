@@ -225,7 +225,9 @@ type Config struct {
 	// Key is the current key of the runner.
 	Key ed25519.PrivateKey
 	// NextKey is the key of a rotation that did not complete before a restart,
-	// or empty. It needs Keys.
+	// or empty. It needs Keys. Do not swap it with Key: the loop would rotate
+	// from the new key back to the old one, and the server would accept that. A
+	// damaged next key is dropped with a log record.
 	NextKey ed25519.PrivateKey
 	// Keys stores the keys of a rotation. Nil means that the loop never rotates
 	// its key: the runner must join again when the key is older than
@@ -298,6 +300,13 @@ func New(cfg Config) (*Loop, error) {
 		cfg.Random = CryptoRandom(rand.Reader, log)
 	}
 
+	// The current key may still work, so a damaged next key does not stop the
+	// runner. The loop would repeat its rotation until the current key expires.
+	if len(cfg.NextKey) != 0 && !wholeKey(cfg.NextKey) {
+		log.Error("the next key of the runner is damaged: the runner continues with its current key")
+		cfg.NextKey = nil
+	}
+
 	return &Loop{
 		cfg: cfg, log: log, keys: newKeyRing(cfg.Key, cfg.NextKey),
 		mu: sync.Mutex{}, current: "", stopWork: nil, draining: false,
@@ -307,12 +316,12 @@ func New(cfg Config) (*Loop, error) {
 // checkIdentity checks the key, the runner ID, the release and the transport
 // of cfg.
 func checkIdentity(cfg Config) error {
-	if len(cfg.Key) != ed25519.PrivateKeySize {
+	if !wholeKey(cfg.Key) {
 		return fmt.Errorf("%w: the key of the runner is not an ed25519 key", ErrInvalid)
 	}
 
-	if len(cfg.NextKey) != 0 && (len(cfg.NextKey) != ed25519.PrivateKeySize || cfg.Keys == nil) {
-		return fmt.Errorf("%w: the next key of the runner is not an ed25519 key, or has no key store", ErrInvalid)
+	if len(cfg.NextKey) != 0 && cfg.Keys == nil {
+		return fmt.Errorf("%w: the next key of the runner has no key store", ErrInvalid)
 	}
 
 	if cfg.RunnerID == "" || cfg.Release == "" {
@@ -573,32 +582,48 @@ func retryAfter(err error) time.Duration {
 //
 // When the server refuses the proof, a rotation can be the reason: the key
 // changed while the request was on its way, or the answer of the rotation got
-// lost. Then post sends the request once more with the other key. A success with
-// the next key ends the rotation.
+// lost. Then post sends the request again with the other key. The
+// server checks the proof before it does any work, so a refused request has no
+// effect. No other refusal is sent again.
 func (l *Loop) post(ctx context.Context, path string, body any) (session.Response, error) {
+	resp, _, err := l.postSigned(ctx, path, body)
+
+	return resp, err
+}
+
+// postSigned is post that also returns the key that signed the last try.
+func (l *Loop) postSigned(
+	ctx context.Context, path string, body any,
+) (session.Response, ed25519.PrivateKey, error) {
 	raw, err := encodeBody(path, body)
 	if err != nil {
-		return session.Response{Status: 0, Body: nil, RetryAfter: 0}, err
+		return session.Response{Status: 0, Body: nil, RetryAfter: 0}, nil, err
 	}
 
 	key := l.keys.key()
-
 	resp, err := l.postWith(ctx, key, path, raw)
-	if err != nil || !errors.Is(answerError(resp), ErrBadProof) {
-		return resp, err
+
+	// The third try is for a rotation that the server stores between the first
+	// try with the new key and the second try with the old one.
+	for range proofTries - 1 {
+		if err != nil || !errors.Is(answerError(resp), ErrBadProof) {
+			break
+		}
+
+		other := l.keys.other(key)
+		if other == nil {
+			break
+		}
+
+		key = other
+
+		resp, err = l.postWith(ctx, key, path, raw)
+		if err == nil && (resp.Status == statusNoContent || answerError(resp) == nil) {
+			l.keys.prefer(key)
+		}
 	}
 
-	other := l.keys.after(key)
-	if other == nil {
-		return resp, nil
-	}
-
-	resp, err = l.postWith(ctx, other, path, raw)
-	if err == nil && (resp.Status == statusNoContent || answerError(resp) == nil) {
-		l.useNext(ctx, other)
-	}
-
-	return resp, err
+	return resp, key, err
 }
 
 // encodeBody returns the JSON of the body of a request to path, or nil for no
@@ -1113,13 +1138,15 @@ func stopsWorkOnHeartbeat(err error) bool {
 	return errors.Is(err, ErrClaimLost) || errors.Is(err, ErrNotFound)
 }
 
-func (l *Loop) heartbeatAnswer(ctx context.Context, claims []string, free int) (session.Response, error) {
-	resp, err := l.post(ctx, protocol.PathHeartbeat, protocol.Heartbeat{Claims: claims, Free: free})
+func (l *Loop) heartbeatAnswer(ctx context.Context, claims []string, free int) (
+	session.Response, ed25519.PrivateKey, error,
+) {
+	resp, signer, err := l.postSigned(ctx, protocol.PathHeartbeat, protocol.Heartbeat{Claims: claims, Free: free})
 	if err != nil {
-		return resp, err
+		return resp, signer, err
 	}
 
-	return resp, answerError(resp)
+	return resp, signer, answerError(resp)
 }
 
 // heartbeats sends a heartbeat every runner.HeartbeatEvery until ctx ends.
@@ -1145,7 +1172,7 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 
 		l.mu.Unlock()
 
-		resp, err := l.heartbeatAnswer(ctx, claims, free)
+		resp, signer, err := l.heartbeatAnswer(ctx, claims, free)
 		if stopsWorkOnHeartbeat(err) {
 			l.stopNamedClaim(ctx, claims, err)
 
@@ -1182,7 +1209,7 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 		}
 
 		l.applyHeartbeat(hr)
-		l.checkKeys(ctx, hr)
+		l.checkKeys(ctx, hr, signer)
 	}
 }
 

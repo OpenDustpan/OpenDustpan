@@ -5,8 +5,8 @@
 1. The heartbeat answer has `rotateKey`.
 2. The loop makes a key and calls `SaveNext`. After an error it sends nothing and tries again after the next heartbeat.
 3. The loop sends the rotation, signed with the old key.
-4. The first success with the new key makes it the current key in memory. A 204 to the rotation counts as a success.
-5. After the next heartbeat that succeeds, the loop calls `Promote`, and the store removes the old key. After an error it tries again after each heartbeat.
+4. After a 204, the new key signs the first try of each request. The old key stays, because the answer can come from a proxy or from a server that loses its write.
+5. A heartbeat that the new key signed and that has a valid answer proves that the server holds the new key. The loop then calls `Promote`, and the store removes the old key. After an error it keeps both keys and tries again after each heartbeat.
 
 ## A crash at each step
 
@@ -21,18 +21,23 @@
 
 ## Which key signs a request
 
-Each request uses the current key. When the server refuses its proof, the loop sends the request one more time with the other key: the current key when it changed after the first try, else the next key of an open rotation. When no key works, the loop ends as before.
+When the server refuses the proof, the loop sends the request again with the other key, while a rotation is open. There are at most three tries: a rotation can reach the server between the first try with the new key and the second try with the old one. The server checks the proof before it does any work, so a refused request has no effect. The loop repeats no other refusal. When no key works, the loop ends as before.
 
-The loop decides with one copy of its state. A poll can end a rotation at each time. With a second look, the loop could make a third key before it promoted the second one, and a crash would then lose the runner.
+Only the goroutine of the heartbeats changes the two keys. So no other request can open a third key or drop one.
 
 ## Security
 
 | Layer | Test |
 | --- | --- |
 | No rotation before the key is stored | `TestLoopRotationWithABrokenStore` |
-| Only a success ends a rotation | `TestLoopKeepsBothKeysAfterARefusal`, `TestPostKeepsTheKeysAfterAFailedSecondTry` |
-| At most two keys at a time | `TestCheckKeysPromotesBeforeANewKey` |
-| No private key in the log | `checkOneRotation` in each rotation test |
-| A next key needs a valid size and a key store | `TestLoopRefusesANextKey` |
+| Only a heartbeat with the new key ends a rotation | `TestOnlyAHeartbeatEndsARotation`, `TestCheckKeysNeedsTheNextKeyAsSigner` |
+| A refused or lost rotation keeps the old key | `TestLoopKeepsBothKeysAfterARefusal`, `TestLoopRotationSurvivesALostWrite` |
+| At most two keys at a time | `checkOneRotation` in each rotation test |
+| Only a refused proof is sent again | `TestPostRepeatsOnlyABadProof` |
+| No private key in the log | `checkOneRotation`, `TestStoreErrorHidesTheText` |
+| Each call of the store has a deadline | `TestStoreCallsHaveADeadline` |
+| A damaged key signs nothing, and a next key needs a key store | `TestNewDropsADamagedNextKey`, `TestLoopRefusesANextKey` |
 
-The key store of the program protects the file of the keys. This change does not make a store.
+The key store of the program protects the file of the keys. This change does not make a store. No program of this repository uses the loop with a key store yet: the runner program does this in its own change.
+
+Limit: the loop cannot see that a program swapped the two keys. It would then rotate back to the old key. The documentation of `Config` says so.

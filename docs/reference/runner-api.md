@@ -203,7 +203,7 @@ A runner replaces its key before that. After 25 days the heartbeat answer has
    store fails, it sends nothing and tries again after a later heartbeat.
 2. It repeats the rotation with the same new key when it gets no answer. The
    server takes the repeat from the old key for 5 minutes.
-3. It gives up the old key only after a request with the new key succeeds.
+3. It gives up the old key only after a heartbeat with the new key succeeds.
 
 After a restart in the middle of a rotation, the program gives both keys to the
 loop. The loop continues with the key that the server holds. Without a key

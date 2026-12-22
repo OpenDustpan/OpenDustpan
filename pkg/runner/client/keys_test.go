@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,6 +110,9 @@ type keyServer struct {
 	first string
 	// loseRotation drops that many answers of the rotation after its commit.
 	loseRotation int
+	// forget answers that many rotations with a success and stores nothing, as a
+	// server that loses its last write.
+	forget int
 	// faults holds the status that the server gives to the next requests of a
 	// path after the check of the proof.
 	faults map[string][]int
@@ -214,6 +218,12 @@ func (s *keyServer) rotate(signer runner.Key, body []byte) (*client.Answer, erro
 		return refuse(http.StatusUnauthorized, protocol.ErrorBadProof)
 	}
 
+	if s.forget > 0 {
+		s.forget--
+
+		return &client.Answer{Status: http.StatusNoContent, RetryAfter: 0, Body: nil}, nil
+	}
+
 	if replace {
 		s.runner.PreviousKey, s.runner.RotatedAt, s.runner.Key = s.runner.Key, s.now, next
 		s.rotations++
@@ -277,8 +287,17 @@ func newRotation(t *testing.T) *rotation {
 
 	return &rotation{
 		srv: &keyServer{
-			mu: sync.Mutex{}, runner: rn, now: testNow(), first: "", rotations: 0, heartbeats: 0, loseRotation: 0,
-			faults: map[string][]int{}, onRotate: func() {}, crashed: false,
+			mu:           sync.Mutex{},
+			runner:       rn,
+			now:          testNow(),
+			first:        "",
+			rotations:    0,
+			heartbeats:   0,
+			loseRotation: 0,
+			forget:       0,
+			faults:       map[string][]int{},
+			onRotate:     func() {},
+			crashed:      false,
 		},
 		disk: &diskKeys{
 			mu: sync.Mutex{}, current: private, next: nil, saves: 0, failSaves: 0, failPromotes: 0,
@@ -288,15 +307,13 @@ func newRotation(t *testing.T) *rotation {
 	}
 }
 
-// run starts the program of the runner with the keys of the disk, and runs it
-// until done is true or the loop ends. It sends heartbeats all the time.
-func (r *rotation) run(t *testing.T, done func() bool) error {
+// loop starts the program of the runner with the keys of the disk. It sends
+// heartbeats all the time.
+func (r *rotation) loop(t *testing.T) (*client.Loop, context.Context, context.CancelFunc) {
 	t.Helper()
 
 	keys := r.disk.state()
-
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
 
 	r.srv.mu.Lock()
 	r.srv.crashed, r.srv.first = false, ""
@@ -313,8 +330,19 @@ func (r *rotation) run(t *testing.T, done func() bool) error {
 		Now: r.now, Random: nil, Logger: slog.New(r.logs),
 	})
 	if err != nil {
+		cancel()
 		t.Fatalf("New: %v", err)
 	}
+
+	return l, ctx, cancel
+}
+
+// run runs the loop until done is true or the loop ends.
+func (r *rotation) run(t *testing.T, done func() bool) error {
+	t.Helper()
+
+	l, ctx, cancel := r.loop(t)
+	defer cancel()
 
 	stopped := make(chan bool, 1)
 
@@ -324,7 +352,7 @@ func (r *rotation) run(t *testing.T, done func() bool) error {
 		cancel()
 	}()
 
-	err = l.Run(ctx, func(context.Context, protocol.Work) error { return nil })
+	err := l.Run(ctx, func(context.Context, protocol.Work) error { return nil })
 
 	cancel()
 
@@ -504,6 +532,71 @@ func TestLoopRotationRepeatsWithTheSameKey(t *testing.T) {
 	r.checkOneRotation(t)
 }
 
+// TestLoopRotationSurvivesALostWrite checks a server that accepts a rotation and
+// then does not have it.
+//
+// Removal test: drop the old key after the answer to the rotation.
+func TestLoopRotationSurvivesALostWrite(t *testing.T) {
+	t.Parallel()
+
+	r := newRotation(t)
+	r.srv.forget = 3
+
+	if err := r.run(t, r.complete); err != nil {
+		t.Fatal(err)
+	}
+
+	r.checkOneRotation(t)
+}
+
+// TestLoopRotationWithManyRequests rotates the key while the program sends its
+// own requests: no caller gets a refusal.
+//
+// Removal test: remove the lock from a method of keyRing, or the second try.
+func TestLoopRotationWithManyRequests(t *testing.T) {
+	t.Parallel()
+
+	r := newRotation(t)
+	r.srv.loseRotation = 2
+
+	l, ctx, stop := r.loop(t)
+	defer stop()
+
+	var (
+		wg      sync.WaitGroup
+		refused atomic.Int64
+	)
+
+	for range 8 {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				resp, err := l.Send(ctx, protocol.PathPoll, nil)
+				if err == nil && resp.Status != http.StatusNoContent {
+					refused.Add(1)
+				}
+			}
+		})
+	}
+
+	wg.Go(func() {
+		waitFor(ctx, r.complete)
+		stop()
+	})
+
+	if err := l.Run(ctx, func(context.Context, protocol.Work) error { return nil }); err != nil {
+		t.Errorf("Run = %v, want nil", err)
+	}
+
+	stop()
+	wg.Wait()
+
+	if refused.Load() != 0 || !r.complete() {
+		t.Errorf("%d refused requests, want none and a complete rotation", refused.Load())
+	}
+
+	r.checkOneRotation(t)
+}
+
 // TestLoopKeepsBothKeysAfterARefusal checks that only a success ends a rotation:
 // a refused rotation keeps the old key, and so does a failed request with the
 // next key.
@@ -592,16 +685,11 @@ func TestLoopRefusesANextKey(t *testing.T) {
 
 	r := newRotation(t)
 
-	short := testConfig(t, newFakeServer(nil), newFakeTicks())
-	short.Keys, short.NextKey = r.disk, short.Key[:10]
-
 	noStore := testConfig(t, newFakeServer(nil), newFakeTicks())
 	noStore.NextKey = r.disk.current
 
-	for name, cfg := range map[string]client.Config{"a short key": short, "no key store": noStore} {
-		if _, err := client.New(cfg); !errors.Is(err, client.ErrInvalid) {
-			t.Errorf("%s: New = %v, want ErrInvalid", name, err)
-		}
+	if _, err := client.New(noStore); !errors.Is(err, client.ErrInvalid) {
+		t.Errorf("no key store: New = %v, want ErrInvalid", err)
 	}
 }
 
