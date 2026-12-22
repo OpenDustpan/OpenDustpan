@@ -213,6 +213,106 @@ func TestWriteBack(t *testing.T) {
 	check(t, failed.Result{Change: failed.Change{ID: "job-a", Job: true}, EndMS: 30, Failed: true}, failed.FromJob(&j))
 }
 
+func damaged() failed.JobRow {
+	return failed.JobRow{
+		Namespace: "ns-a", Unit: "stk-a", ID: "job-a", State: job.StateFailed, StateChangedAt: time.UnixMilli(30),
+	}
+}
+
+func TestDamagedEvidence(t *testing.T) {
+	t.Parallel()
+	var none failed.Result
+	row := damaged()
+	jobA := failed.Change{ID: "job-a", Job: true}
+	check(t, failed.Result{Change: jobA, EndMS: 30, Failed: true}, failed.FromDamagedJob(&row))
+	s, u := update()
+	u.Status, u.EndedAt = stack.StatusSucceeded, time.UnixMilli(20)
+	unproven := failed.FromUnprovenUpdate(&s, &u)
+	check(t, failed.Result{Change: jobA, EndMS: 20, Failed: true}, unproven)
+	// The columns move the end of the damaged job past the success of another job.
+	b := terminal(t)
+	b.ID, b.StateChangedAt = "job-b", time.UnixMilli(25)
+	checkOrders(t, failed.Result{Change: jobA, EndMS: 30, Failed: true},
+		unproven, failed.FromJob(&b), failed.FromDamagedJob(&row))
+	for _, state := range []job.State{job.StateSucceeded, job.StateCanceled, job.StateRunning, "unknown"} {
+		row.State = state
+		check(t, none, failed.FromDamagedJob(&row))
+	}
+	u.DryRun = true
+	check(t, none, failed.FromUnprovenUpdate(&s, &u))
+	if err := failed.FromUnprovenUpdate(&s, &u).Check("ns-a", "stk-a"); err != nil {
+		t.Errorf("an ignored end is refused: %v", err)
+	}
+}
+
+// TestMergeEqualsRebuild takes the ends in each order. After each one, the
+// stored winner merged with the changed identity must equal the rebuild of all.
+func TestMergeEqualsRebuild(t *testing.T) {
+	t.Parallel()
+	type named struct {
+		id  string
+		end failed.End
+	}
+	var ends []named
+	add := func(id string, ms int64, state job.State) {
+		j := terminal(t)
+		j.ID, j.StateChangedAt, j.State = job.ID(id), time.UnixMilli(ms), state
+		ends = append(ends, named{id, failed.FromJob(&j)})
+	}
+	add("job-a", 10, job.StateFailed)
+	add("job-b", 20, job.StateSucceeded)
+	add("job-a", 30, job.StateSucceeded)
+	add("job-c", 30, job.StateFailed)
+	add("job-b", 30, job.StateFailed)
+	add("job-d", 5, job.StateFailed)
+	winner := func(of ...failed.End) failed.Result {
+		r, err := failed.Winner("ns-a", "stk-a", of...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	replay := func() {
+		var stored failed.Result
+		all := make([]failed.End, 0, len(ends))
+		byID := map[string][]failed.End{}
+		for i, e := range ends {
+			all = append(all, e.end)
+			byID[e.id] = append(byID[e.id], e.end)
+			stored = failed.Merge(stored, winner(byID[e.id]...))
+			if want := winner(all...); stored != want {
+				t.Fatalf("after %d ends: stored %+v, rebuild %+v", i+1, stored, want)
+			}
+		}
+	}
+	var permute func(int)
+	permute = func(start int) {
+		if start == len(ends) {
+			replay()
+			return
+		}
+		for i := start; i < len(ends); i++ {
+			ends[start], ends[i] = ends[i], ends[start]
+			permute(start + 1)
+			ends[start], ends[i] = ends[i], ends[start]
+		}
+	}
+	permute(0)
+}
+
+func TestMergeKeepsKnownFailure(t *testing.T) {
+	t.Parallel()
+	a := failed.Change{ID: "job-a", Job: true}
+	stored := failed.Result{Change: a, EndMS: 30, Failed: true}
+	if got := failed.Merge(stored, failed.Result{Change: a, EndMS: 20, Failed: false}); got != stored {
+		t.Errorf("less evidence changed the stored failure to %+v", got)
+	}
+	var none failed.Result
+	if got := failed.Merge(stored, none); got != stored {
+		t.Errorf("no end changed the stored winner to %+v", got)
+	}
+}
+
 func TestInvalidTarget(t *testing.T) {
 	t.Parallel()
 	var empty failed.Result
@@ -243,8 +343,23 @@ func TestInvalidEvidence(t *testing.T) {
 	j = terminal(t)
 	j.ID = "canary"
 	reject(failed.FromJob(&j))
-	j.ID, j.StateChangedAt = "job-a", time.Time{}
-	reject(failed.FromJob(&j))
+	j.ID = "job-a"
+	for _, at := range []time.Time{{}, time.UnixMilli(0), time.UnixMilli(-5)} {
+		j.StateChangedAt = at
+		reject(failed.FromJob(&j))
+	}
+	row := damaged()
+	row.ID = "canary"
+	reject(failed.FromDamagedJob(&row))
+	row = damaged()
+	row.Namespace = "ns-b"
+	reject(failed.FromDamagedJob(&row))
+	row = damaged()
+	row.Unit = "stk-b"
+	reject(failed.FromDamagedJob(&row))
+	row = damaged()
+	row.StateChangedAt = time.UnixMilli(0)
+	reject(failed.FromDamagedJob(&row))
 	s, u := update()
 	s.NamespaceID = "ns-b"
 	reject(failed.FromUpdate(&s, &u))

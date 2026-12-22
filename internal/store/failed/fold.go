@@ -45,7 +45,8 @@ type End struct {
 // FromJob uses the final state, including failures after a cancel request
 // or a lost claim. Later edits to the job do not move the end. A write-back job
 // is not a change: it delivers a commit, and the server ends it as succeeded
-// when any state version arrives, also the version of a failed update.
+// when any state version arrives, also the version of a failed update. Each
+// other executor counts, so that a new one cannot hide a failure.
 func FromJob(j *job.Job) End {
 	if j.Spec.Executor == job.ExecutorWriteBack || j.Spec.Purpose == job.PurposeDriftCheck ||
 		(j.Spec.Operation != job.OperationApply && j.Spec.Operation != job.OperationDestroy) ||
@@ -86,6 +87,59 @@ func FromUpdate(s *stack.Stack, u *stack.Update) End {
 	}
 }
 
+// FromUnprovenUpdate is FromUpdate for an update whose linked job row is damaged
+// or belongs to another unit. The job cannot tell its own result, so the change
+// counts as failed at the end of the update.
+func FromUnprovenUpdate(s *stack.Stack, u *stack.Update) End {
+	end := FromUpdate(s, u)
+	var ignored End
+	if end != ignored {
+		end.failed = true
+	}
+	return end
+}
+
+// JobRow holds the columns of a job row whose body does not decode.
+type JobRow struct {
+	Namespace      namespace.ID
+	Unit           string
+	ID             job.ID
+	State          job.State
+	StateChangedAt time.Time
+}
+
+// FromDamagedJob uses the columns of a damaged job row. The operation is
+// unknown, so a failed row counts: a hidden failure is worse than one too many.
+// A row in each other state gives no end.
+func FromDamagedJob(r *JobRow) End {
+	if r.State != job.StateFailed {
+		var ignored End
+		return ignored
+	}
+	return End{
+		ns: r.Namespace, unit: r.Unit, change: Change{ID: string(r.ID), Job: true},
+		at: r.StateChangedAt, failed: true, invalid: !job.ValidID(r.ID),
+	}
+}
+
+// Merge returns the winner after one change of the unit ended again. stored is
+// the winner so far, and folded is the Winner of all retained ends of that one
+// change. The answer equals the Winner of all ends of the unit.
+func Merge(stored, folded Result) Result {
+	if stored.Change == folded.Change {
+		// Evidence that is damaged later must not take a known failure or a
+		// later time away.
+		folded.EndMS = max(folded.EndMS, stored.EndMS)
+		folded.Failed = folded.Failed || stored.Failed
+		return folded
+	}
+	// An empty result has the time 0, so each real one is later.
+	if folded.later(stored) {
+		return folded
+	}
+	return stored
+}
+
 // Winner combines all ends of each change before comparing changes.
 // Keeping only the previous winner would lose A's failure if B succeeds
 // between A's failure and A's later success.
@@ -97,12 +151,12 @@ func Winner(ns namespace.ID, unit string, ends ...End) (Result, error) {
 
 	results := make(map[Change]Result)
 	for _, e := range ends {
+		if err := e.Check(ns, unit); err != nil {
+			return Result{}, err
+		}
 		var ignored End
 		if e == ignored {
 			continue
-		}
-		if !e.validFor(ns, unit) {
-			return Result{}, ErrEvidence
 		}
 
 		r, ok := results[e.change]
@@ -117,8 +171,18 @@ func Winner(ns namespace.ID, unit string, ends ...End) (Result, error) {
 	return latest(results), nil
 }
 
-func (e End) validFor(ns namespace.ID, unit string) bool {
-	return !e.invalid && e.ns == ns && e.unit == unit && !e.at.IsZero()
+// Check returns ErrEvidence when Winner would refuse e for the unit. A rebuild
+// uses it to leave out and log one bad row. An ignored end passes.
+func (e End) Check(ns namespace.ID, unit string) error {
+	var ignored End
+	if e == ignored {
+		return nil
+	}
+	// A stored time of 0 is not the zero time of Go, and it is no end time.
+	if e.invalid || e.ns != ns || e.unit != unit || e.at.UnixMilli() <= 0 {
+		return ErrEvidence
+	}
+	return nil
 }
 
 func latest(results map[Change]Result) Result {
