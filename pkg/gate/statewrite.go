@@ -90,6 +90,49 @@ func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, 
 	return d, nil
 }
 
+// GuardJobWrite applies the job model to w, a write under a lock that the
+// caller holds. The gates ran at that lock and do not run again: a refusal of
+// a gate after an apply would leave resources that no stored state records.
+// The lock proves nothing about the phase of a job, because a phase that did
+// not pass change.apply may take the lock of its plan. So this check reads the
+// job on each write.
+//
+// It returns nil for a principal with no job token, and for a job whose phase
+// passed change.apply and that holds the unit of w. It ignores PlanLock: a
+// write of state is never the lock of a plan. A refusal of the job model is a
+// *RefusalError that wraps identity.ErrDenied. Any other error also refuses
+// the write: the guard fails closed. It writes no decision record.
+func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return nil
+	}
+
+	subject, err := s.subjects.Subject(ctx, w.Principal)
+	if err != nil {
+		return fmt.Errorf("state.write under a lock: %w", err)
+	}
+
+	// Defense in depth: the authenticator sets a job ID only with the
+	// credential of a job token. This check does not rely on it: a principal
+	// with a job ID and another credential writes no state here.
+	if subject.Credential != CredentialJobToken {
+		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
+	}
+
+	denied := jobTokenWrite(Change{
+		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
+		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author: subject.ID, Operation: w.Operation,
+		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "",
+		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil, PathSets: nil,
+	})
+	if denied != nil {
+		return withJobClaim(denied, subject.Job)
+	}
+
+	return nil
+}
+
 // withJobClaim returns err with the job claim on its refusal. A refusal of
 // the job model is not a *RefusalError, so it becomes one that wraps it. Any
 // other error comes back unchanged.
