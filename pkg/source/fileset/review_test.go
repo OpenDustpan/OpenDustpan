@@ -33,7 +33,7 @@ func longLinks(count int) []member {
 	return members
 }
 
-// longOwners returns files with short paths in long extended headers.
+// longOwners returns files and links with short names in long extended headers.
 func longOwners() []member {
 	const files = 5000
 
@@ -41,6 +41,10 @@ func longOwners() []member {
 
 	for i := range files {
 		m := file(fmt.Sprintf("\u00e9%d", i), "")
+		if i%2 == 1 {
+			m = link(m.hdr.Name, "\u00e90")
+		}
+
 		m.hdr.Uname = strings.Repeat("u", 14_000)
 		members = append(members, m)
 	}
@@ -390,5 +394,54 @@ func TestUnpackModes(t *testing.T) {
 		if err != nil || info.Mode().Perm() != want {
 			t.Errorf("Stat(%q) = %v, %v, want the mode %o", name, info, err, want)
 		}
+	}
+}
+
+// lastReader gives an error one time, with the last bytes, and then io.EOF.
+type lastReader struct{ data []byte }
+
+func (r *lastReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+
+	n := copy(p, r.data)
+
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, errLost
+	}
+
+	return n, nil
+}
+
+// TestUnpackErrorWithLastBytes checks that an error that comes with the last
+// bytes is not lost.
+func TestUnpackErrorWithLastBytes(t *testing.T) {
+	t.Parallel()
+
+	set, raw := mustConvert(t, file("a", "x"))
+	if err := set.Unpack(&lastReader{data: raw}, openRoot(t)); !errors.Is(err, errLost) {
+		t.Errorf("Unpack = %v, want the error of the reader", err)
+	}
+}
+
+// TestConvertFileOverTarLimit sends the header of a file that a tar header of the
+// canonical form cannot hold, with limits that allow the file.
+func TestConvertFileOverTarLimit(t *testing.T) {
+	t.Parallel()
+
+	var raw bytes.Buffer
+
+	hdr := &tar.Header{Typeflag: tar.TypeReg, Name: "a", Mode: 0o644, Size: 8 << 30, Format: tar.FormatGNU}
+	if err := tar.NewWriter(&raw).WriteHeader(hdr); err != nil {
+		t.Fatalf("WriteHeader: %v", err)
+	}
+
+	l := fileset.DefaultLimits()
+	l.File, l.Content = 1<<40, 1<<40
+
+	if _, _, err := convert(t, gzipped(t, raw.Bytes()), l); !errors.Is(err, fileset.ErrLimit) {
+		t.Errorf("Convert = %v, want ErrLimit", err)
 	}
 }
