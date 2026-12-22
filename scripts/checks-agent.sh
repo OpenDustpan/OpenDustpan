@@ -201,8 +201,9 @@ step_postgres() {
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
   CONTAINER="checks-agent-pg-$$"
   # The PostgreSQL suite holds many connections and locks at the same time. The
-  # defaults of the server (100 connections, 64 locks for each transaction) are
-  # too small for it. CI uses the same two values.
+  # defaults of the server (100 connections, and one table of 6,400 locks that
+  # all sessions share) are too small for it. The PostgreSQL store job of CI
+  # uses the same two values.
   if ! docker run -d --rm --name "$CONTAINER" -e POSTGRES_PASSWORD=pg --shm-size=1g \
     -p "$port":5432 --tmpfs /var/lib/postgresql \
     mirror.gcr.io/library/postgres:18 \
