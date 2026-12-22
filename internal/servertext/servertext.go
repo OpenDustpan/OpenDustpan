@@ -11,7 +11,6 @@ package servertext
 
 import (
 	"encoding/base64"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -54,15 +53,17 @@ type form struct {
 // Filter removes a set of credentials from a text. The zero value removes
 // nothing.
 type Filter struct {
-	forms []form
-	// starts holds each byte that can start a match.
-	starts [utf8.RuneSelf]bool
+	// forms holds the forms by their first rune, so that the scan of a large
+	// answer compares only the forms that can match.
+	forms map[rune][]form
+	// ascii holds each ASCII rune that is a key of forms.
+	ascii [utf8.RuneSelf]bool
 }
 
 // New returns the filter of the access tokens in tokens. It ignores an empty
 // token.
 func New(tokens ...string) *Filter {
-	f := &Filter{forms: nil, starts: [utf8.RuneSelf]bool{}}
+	f := &Filter{forms: map[rune][]form{}, ascii: [utf8.RuneSelf]bool{}}
 	for _, token := range tokens {
 		f.add(schemeBearer, token)
 	}
@@ -120,11 +121,12 @@ func (f *Filter) add(scheme, secret string) {
 }
 
 func (f *Filter) addForm(add form) {
-	if first := add.runes[0]; first < utf8.RuneSelf {
-		f.starts[first] = true
+	first := add.runes[0]
+	if first < utf8.RuneSelf {
+		f.ascii[first] = true
 	}
 
-	f.forms = append(f.forms, add)
+	f.forms[first] = append(f.forms[first], add)
 }
 
 // encodedCore returns the base64 characters that only secret decides, when pad
@@ -164,10 +166,16 @@ func skipped(r rune) bool {
 func (f *Filter) Redact(text string) string {
 	var out strings.Builder
 
+	// A text with no escape character reads the same at each level.
+	levels := 0
+	if strings.ContainsAny(text, `\%`) {
+		levels = maxLevel
+	}
+
 	kept := 0
 
 	for i := 0; i < len(text); {
-		start, end := f.match(text, i)
+		start, end := f.match(text, i, levels)
 		if end < 0 {
 			i++
 
@@ -190,23 +198,18 @@ func (f *Filter) Redact(text string) string {
 }
 
 // match returns the bounds of the longest credential that starts at i, or an
-// end of -1.
-func (f *Filter) match(text string, i int) (int, int) {
+// end of -1. It reads the text through at most levels layers of escapes.
+func (f *Filter) match(text string, i, levels int) (int, int) {
 	start, end := i, -1
 
-	for level := range maxLevel + 1 {
-		// Most characters of a text start no credential. This keeps the scan of
-		// a large answer short.
+	if c := text[i]; c < utf8.RuneSelf && c != '\\' && c != '%' && !f.ascii[c] {
+		return start, end
+	}
+
+	for level := range levels + 1 {
 		first, _ := read(text, i, level)
-		if first < utf8.RuneSelf && !f.starts[first] {
-			if c := text[i]; c != '\\' && c != '%' {
-				break
-			}
 
-			continue
-		}
-
-		for _, candidate := range f.forms {
+		for _, candidate := range f.forms[first] {
 			if from, to := candidate.match(text, i, level); to > end {
 				start, end = from, to
 			}
@@ -309,29 +312,33 @@ func readEscape(text string, i, level int) (rune, int) {
 
 func readHex(text string, i, level, digits int) (rune, int, bool) {
 	const (
-		hexBase  = 16
-		runeBits = 32
+		hexBits = 4
+		letters = 10
 	)
 
-	var hex strings.Builder
+	var value rune
 
 	for range digits {
 		r, next := read(text, i, level)
-		if next == i {
+
+		switch {
+		case next == i:
+			return 0, i, false
+		case r >= '0' && r <= '9':
+			r -= '0'
+		case r >= 'a' && r <= 'f':
+			r += letters - 'a'
+		case r >= 'A' && r <= 'F':
+			r += letters - 'A'
+		default:
 			return 0, i, false
 		}
 
-		hex.WriteRune(r)
-
+		value = value<<hexBits | r
 		i = next
 	}
 
-	value, err := strconv.ParseUint(hex.String(), hexBase, runeBits)
-	if err != nil {
-		return 0, i, false
-	}
-
-	return rune(value), i, true
+	return value, i, true
 }
 
 // Text returns text ready to print: with no credential, no hidden rune, and at

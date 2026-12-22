@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,17 +69,29 @@ func noTokenCommands() map[string]string {
 
 // echoAnswers returns the answers of a hostile server. Each one sends the
 // Authorization header back in one place of the answer.
-func echoAnswers() map[string]http.HandlerFunc {
+func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
+	t.Helper()
+
+	send := func(w io.Writer, format string, values ...any) {
+		if _, err := fmt.Fprintf(w, format, values...); err != nil {
+			t.Logf("send the answer: %v", err)
+		}
+	}
+
 	raw := func(answer string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			conn, _, err := http.NewResponseController(w).Hijack()
 			if err != nil {
+				t.Errorf("take the connection: %v", err)
+
 				return
 			}
 
-			//nolint:errcheck // The client reports a lost answer.
-			fmt.Fprintf(conn, answer, r.Header.Get("Authorization"))
-			_ = conn.Close() //nolint:errcheck // The client reports a lost answer.
+			send(conn, answer, r.Header.Get("Authorization"))
+
+			if err := conn.Close(); err != nil {
+				t.Logf("close the connection: %v", err)
+			}
 		}
 	}
 
@@ -94,19 +107,23 @@ func echoAnswers() map[string]http.HandlerFunc {
 	for _, status := range []int{200, 201, 202, 400, 401, 403, 404, 409, 500, 503} {
 		answers[fmt.Sprintf("JSON %d", status)] = func(w http.ResponseWriter, r *http.Request) {
 			text := "bad header " + r.Header.Get("Authorization") + ", request " + echoRequestID
-			w.WriteHeader(status)
-			//nolint:errcheck,errchkjson // The client reports a lost answer.
-			json.NewEncoder(w).Encode(map[string]any{
+
+			body, err := json.Marshal(map[string]string{
 				"message": text, "errorCode": "echo.refused", "error": text, "id": "bkp-aaaa",
 				"state": "failed", "name": text, "phase": text, "verdict": text, "installationKind": text,
 			})
+			if err != nil {
+				t.Errorf("encode the answer: %v", err)
+			}
+
+			w.WriteHeader(status)
+			send(w, "%s", body)
 		}
 		answers[fmt.Sprintf("text %d", status)] = func(w http.ResponseWriter, r *http.Request) {
 			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 
 			w.WriteHeader(status)
-			//nolint:errcheck // The client reports a lost answer.
-			fmt.Fprintf(w, "bad header %s %s, request %s",
+			send(w, "bad header %s %s, request %s",
 				token, base64.StdEncoding.EncodeToString([]byte("user:"+token)), echoRequestID)
 		}
 	}
@@ -124,7 +141,7 @@ func TestNoCommandPrintsItsTokenFromAnAnswer(t *testing.T) {
 
 	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("user:"+token)), "=")
 
-	for name, answer := range echoAnswers() {
+	for name, answer := range echoAnswers(t) {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int64
 
