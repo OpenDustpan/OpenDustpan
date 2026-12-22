@@ -403,8 +403,9 @@ give the person the grants that the service holds, or add the member through
 `POST /api/server/groups/{id}/members` as a caller whose reach covers it.
 
 The server does not create a grant of `token-manager` on a service principal of
-a namespace. If a group holds such a grant, for example from an old backup, each
-add of a member gets the same refusal. Revoke the grant to let members join.
+a namespace. If a group holds such a grant, for example from an old backup, the
+server refuses each add of a member, except one by the bootstrap administrator.
+Revoke the grant to let members join.
 
 A read that can return secret material stays sensitive. A secret setting, for
 example the database URL or a credential, shows only whether it holds a value,

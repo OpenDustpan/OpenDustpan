@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,14 +30,68 @@ const claimKeeperGroup = "bot-keepers"
 
 // TestSignInRefusesAClaimAddThatGivesMoreReach signs alice in through the
 // route of the server with an LDAP provider whose directory puts alice in the
-// group bot-keepers, which has a mapping. The group holds token-manager on a
-// service principal of the installation, and that service holds viewer on
-// acme. The group trusts the identity provider. Alice holds no grant, so her reach does not cover the reach of the
-// service. The server refuses the add with an audit entry, as a member add
-// through the API does. Remove the cover rule of the claim add and the test
-// fails.
+// group bot-keepers, which has a mapping. The group trusts the identity
+// provider. It holds token-manager on a service principal of the
+// installation, and that service holds viewer on acme. With no grant, the
+// reach of alice does not cover the reach of the service, so the server
+// refuses the add with an audit entry, as a member add through the API does.
+// With viewer on acme, alice covers it and the server adds her. Remove the
+// cover rule of the claim add and the first case fails. The second case proves
+// that the refusal comes from the reach and not from a failed check.
 func TestSignInRefusesAClaimAddThatGivesMoreReach(t *testing.T) {
 	t.Parallel()
+
+	for name, tc := range map[string]claimCoverCase{
+		"no grant":                 {seed: func(*testing.T, *sqlite.Store) {}, member: false},
+		"the grant of the service": {seed: seedAliceWithViewer, member: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkClaimCover(t, tc)
+		})
+	}
+}
+
+// claimCoverCase is one sign-in of alice.
+type claimCoverCase struct {
+	// seed stores the grants of alice before the sign-in.
+	seed func(t *testing.T, st *sqlite.Store)
+	// member says whether the sign-in adds alice to the group.
+	member bool
+}
+
+// checkClaimCover signs alice in and checks her groups and the audit entries.
+func checkClaimCover(t *testing.T, tc claimCoverCase) {
+	t.Helper()
+
+	st := openAuditStore(t)
+	groupID := seedKeeperGroup(t, st)
+	tc.seed(t, st)
+	signInAlice(t, keeperServer(t, st))
+
+	added, refused := []string{}, []string{"the member does not cover the reach of the group"}
+	if tc.member {
+		added, refused = []string{groupID}, nil
+	}
+
+	if got := groupsOfAlice(t, st); !slices.Equal(got, added) {
+		t.Errorf("groups of alice = %v, want %v", got, added)
+	}
+
+	reasons, entries := claimEntries(t, st)
+	if got := reasons["group:"+groupID]; !slices.Equal(got, refused) {
+		t.Errorf("refusal reasons of group %s = %q, want %q", groupID, got, refused)
+	}
+
+	if len(entries) != len(added) {
+		t.Errorf("add entries = %v, want %d", entries, len(added))
+	}
+}
+
+// keeperServer starts a server on st with the LDAP provider tls-ldap, whose
+// directory holds alice in the group bot-keepers.
+func keeperServer(t *testing.T, st *sqlite.Store) *dustpan.Server {
+	t.Helper()
 
 	dir := ldaptest.Start(t)
 	dir.AddUser(ldaptest.User{
@@ -54,11 +109,11 @@ func TestSignInRefusesAClaimAddThatGivesMoreReach(t *testing.T) {
 	provider.Groups, provider.GroupBaseDN = "memberOf", ldaptest.GroupsDN
 	provider.GroupMemberOfAttribute, provider.GroupNameAttribute = "memberOf", "cn"
 
-	st := openAuditStore(t)
-	groupID := seedKeeperGroup(t, st)
-
+	// The cover check reads the settings of the access package. Without their
+	// declarations it fails, and a failed check also refuses.
+	declarations := append(plainconn.SettingDeclarations(), access.SettingDeclarations()...)
 	opts := append(auditSinkServerOptions(t, st),
-		dustpan.WithSettings(st.SettingStore(), plainconn.SettingDeclarations(), nil),
+		dustpan.WithSettings(st.SettingStore(), declarations, nil),
 		dustpan.WithPublicURL("https://dustpan.example"), dustpan.WithLDAPLoopbackForTests(),
 		dustpan.WithLDAPProvider(provider))
 
@@ -71,14 +126,42 @@ func TestSignInRefusesAClaimAddThatGivesMoreReach(t *testing.T) {
 		t.Fatalf("Start: %v", startErr)
 	}
 
-	signInAlice(t, srv)
+	return srv
+}
+
+// seedAliceWithViewer stores alice, as a first sign-in does, with viewer on
+// acme.
+func seedAliceWithViewer(t *testing.T, st *sqlite.Store) {
+	t.Helper()
+
+	at := time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
+	alice := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-alice",
+		Subject: session.SubjectPrefix("tls-ldap") + ldapAliceUUID, DisplayName: "alice",
+		Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
+
+	if err := st.CreatePrincipal(t.Context(), alice, storetest.ServerChange(at, principal.Ref(alice.ID))); err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+
+	seedGrant(t, st, at, access.Grant{
+		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: identity.NamespaceObject("acme"),
+		ID: "grt-claim-alice", Role: access.RoleViewer, CreatedBy: "admin",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: alice.ID},
+	})
+}
+
+// groupsOfAlice returns the IDs of the groups of alice.
+func groupsOfAlice(t *testing.T, st *sqlite.Store) []string {
+	t.Helper()
 
 	person, err := st.GetPrincipalBySubject(t.Context(), session.SubjectPrefix("tls-ldap")+ldapAliceUUID)
 	if err != nil {
 		t.Fatalf("read alice: %v", err)
 	}
 
-	member, _, err := st.ListGroupsOf(
+	groups, _, err := st.ListGroupsOf(
 		t.Context(),
 		person.ID,
 		principal.Query{After: "", Low: "", High: "", Limit: principal.MaxLimit, InstallationOnly: false},
@@ -87,20 +170,12 @@ func TestSignInRefusesAClaimAddThatGivesMoreReach(t *testing.T) {
 		t.Fatalf("list the groups of alice: %v", err)
 	}
 
-	if len(member) != 0 {
-		t.Fatalf("groups of alice = %v, want none: the reach of alice does not cover the group", member)
+	ids := make([]string, 0, len(groups))
+	for i := range groups {
+		ids = append(ids, groups[i].ID)
 	}
 
-	refused, added := claimEntries(t, st)
-	want := "the member does not cover the reach of the group"
-
-	if got := refused["group:"+groupID]; len(got) != 1 || got[0] != want {
-		t.Errorf("refusal reasons of group %s = %q, want [%q]", groupID, got, want)
-	}
-
-	if len(added) != 0 {
-		t.Errorf("add entries = %v, want none", added)
-	}
+	return ids
 }
 
 // signInAlice signs alice in through the password route of the provider
@@ -126,8 +201,9 @@ func signInAlice(t *testing.T, srv *dustpan.Server) {
 }
 
 // seedKeeperGroup stores the namespace acme, a service principal of the
-// installation with viewer on acme, the trusted group bot-keepers with token-manager on that service, and
-// a mapping of the group for the provider tls-ldap. It returns the group ID.
+// installation with viewer on acme, the trusted group bot-keepers with
+// token-manager on that service, and a mapping of the group for the provider
+// tls-ldap. It returns the group ID.
 func seedKeeperGroup(t *testing.T, st *sqlite.Store) string {
 	t.Helper()
 
