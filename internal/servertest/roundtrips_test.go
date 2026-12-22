@@ -1194,6 +1194,11 @@ type requestFlow struct {
 // checkpoints and the journal batches) pay nothing for this check: the store
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
+//
+// Each start of a mutating update also reads the manual locks that cover the
+// stack in the transaction of the start, so that a lock that commits after the
+// check of the service is still seen. So "pulumi update cycle", "pulumi stack
+// import" and "pulumi stack restore" each hold 1 round trip for that read.
 func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
@@ -1242,7 +1247,9 @@ func requestFlows() []requestFlow {
 		// post-commit answer path in internal/api/jobs/serve.go answerStartedJob
 		// and poolName, which reads the runner pool after the cancel commit; that
 		// step reads the reach setting again without the access request cache.
-		{"job cancel", 49 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The end of the job also appends its notification in the same
+		// transaction, noticeTrips round trips.
+		{"job cancel", 49 + noticeTrips + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
@@ -1295,7 +1302,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			70 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			71 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1339,7 +1346,7 @@ func requestFlows() []requestFlow {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
-		{"pulumi stack import", 74 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack import", 75 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"version":3,"deployment":` + deployment(3) + `}`
 			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
@@ -1347,7 +1354,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 78 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 79 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -1960,6 +1967,12 @@ const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+reachSettingReadTrips)
 // statement, so backupModel does not hold it.
 const reachSettingReadTrips = settingReadTrips
 
+// noticeTrips is the cost of one notification of a job, in the transaction of
+// the job write: the namespace ID, the counter row of the scope (insert and
+// read), the check of the dedupe key, the check of the ID, the insert and the
+// new counter.
+const noticeTrips = 7
+
 // attemptClaimTrips is the number of round trips that the reads of the claim
 // before the writes that are not a table file add to the fixed part of a
 // backup. The value is the measured one on PostgreSQL.
@@ -2087,8 +2100,8 @@ func restoreModel() costModel {
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
-			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
-			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
+			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
+			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
@@ -2202,6 +2215,10 @@ func TestHousekeepingSeedFitsOneBatch(t *testing.T) {
 // sponsors, and a principal of the kind agent without a record. It does not
 // grow with the units or the tables.
 const stagedAgentRecordCheckTrips = 4
+
+// stagedProbeUsageCheckTrips is the one query of the staged check of the probe
+// ledger (checkStagedProbeUsage). It does not grow with the units.
+const stagedProbeUsageCheckTrips = 1
 
 // stagedAuditChainTrips is the number of round trips of the staged check of
 // the audit chain (checkStagedAuditChain): one read of the newest change of
@@ -2517,6 +2534,10 @@ const agentConnectionTablesTrips = -13
 // leaves the table empty, so the swap neither deletes nor copies its rows.
 // A failed swap does not repeat the column check.
 const agentProbeTableTrips = 1
+
+// The restore makes two fewer trips for the empty ledger than for a
+// table that the dev strip counts. The difference is the same at both sizes.
+const probeUsageTrips = 2
 
 // redactionTablesTrips is the change in the fixed part for the tables
 // redactions and redaction_targets, which are in Tables. The model gave 1744

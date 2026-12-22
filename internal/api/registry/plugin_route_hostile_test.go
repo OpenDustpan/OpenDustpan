@@ -340,20 +340,20 @@ func wantNoArchiveNoEcho(t *testing.T, got response, archive []byte, file string
 }
 
 // checkInvalidRequestEntry checks that the refused download wrote exactly one
-// denied entry for the read action in the installation scope, with the subject
-// reader and the fixed reason "invalid-request", and none in the namespace
-// acme. The request is refused before any store read, so no namespace record
-// names a scope for it. The entry holds no hostile text, as sent or as decoded.
+// denied entry for the read action in the namespace acme, where reader holds a
+// grant, with the subject reader and the fixed reason "invalid-request", and
+// none in the installation scope. The entry holds no hostile text, as sent or
+// as decoded.
 func checkInvalidRequestEntry(t *testing.T, f fixture, file string) {
 	t.Helper()
 
-	if got := deniedReadEntries(t, f, "acme"); len(got) != 0 {
-		t.Fatalf("got %d denied read entries in the namespace, want 0: %+v", len(got), got)
+	if got := deniedReadEntries(t, f, audit.ServerScope); len(got) != 0 {
+		t.Fatalf("got %d denied read entries in the installation scope, want 0: %+v", len(got), got)
 	}
 
-	matched := deniedReadEntries(t, f, audit.ServerScope)
+	matched := deniedReadEntries(t, f, "acme")
 	if len(matched) != 1 {
-		t.Fatalf("got %d denied read entries in the installation scope, want 1: %+v", len(matched), matched)
+		t.Fatalf("got %d denied read entries in the namespace, want 1: %+v", len(matched), matched)
 	}
 
 	e := matched[0]

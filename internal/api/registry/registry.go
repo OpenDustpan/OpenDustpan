@@ -45,6 +45,10 @@ type Config struct {
 	Service       *service.Service
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil sends each
+	// refusal to the installation scope.
+	Grants refusal.GrantHolders
 	// AddressGate checks the client address against the IP allowlist of
 	// the namespace in the path, with no policy, before the lookup. Nil
 	// skips that check.
@@ -115,7 +119,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		service:   cfg.Service,
 		authn:     cfg.Authenticator,
 		authz:     cfg.Authorizer,
-		guard:     recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry"),
+		guard:     recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry").WithGrantScope(cfg.Grants),
 		addresses: cfg.AddressGate,
 		sessions:  cfg.Sessions,
 		idem:      cfg.Idempotency,

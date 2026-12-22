@@ -509,6 +509,7 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 	v := pgpverify.Verifier{Now: func() time.Time { return at }}
 
 	return service.Config{
+		Grants:                      nil,
 		MaxPluginSpoolsPerPrincipal: 0,
 		PluginURLs:                  nil,
 		Store:                       store,
