@@ -595,9 +595,12 @@ func TestFilesHaveATotalLimit(t *testing.T) {
 	w := newDelivery(t)
 	w.job.Spec.Edits = nil
 
+	files := map[string]string{}
+	w.files[base] = files
+
 	for i := range 5 {
 		name := fmt.Sprintf("f%d.tfvars.json", i)
-		w.files[base]["live/"+name] = `{"a": "` + strings.Repeat("x", 1<<20-100) + `"}`
+		files["live/"+name] = `{"a": "` + strings.Repeat("x", 1<<20-100) + `"}`
 		w.job.Spec.Edits = append(w.job.Spec.Edits, job.FileEdit{Path: name, Keys: map[string][]byte{"b": []byte(`1`)}})
 	}
 
