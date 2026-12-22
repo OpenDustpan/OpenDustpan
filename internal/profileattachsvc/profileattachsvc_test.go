@@ -442,6 +442,53 @@ func TestAuthorityNeedsAPrincipal(t *testing.T) {
 	}
 }
 
+// TestAttachHidesTheContentOfAnImport breaks an import two levels down. The error
+// names it, and only a caller that may open the profile above it may read that.
+func TestAttachHidesTheContentOfAnImport(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	vault := f.save(t, "vault")
+	target := profile.Target{Namespace: "acme", Ref: profile.RefByID(vault.ID)}
+
+	if _, _, err := f.profiles.SetTag(t.Context(), caller("maker"), target, "breach", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	inner := f.save(t, "inner", `"vault@breach"`)
+	app := f.save(t, "app", "inner")
+
+	att, err := f.svc.Attach(t.Context(), caller("bo"), f.request(app))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err = f.profiles.SetTag(t.Context(), caller("maker"), target, "breach", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	in := f.request(app)
+	in.Kind, in.ObjectID = profile.AttachmentNamespace, ""
+
+	if _, err = f.svc.Attach(t.Context(), caller("bo"), in); !errors.Is(err, profile.ErrNotFound) {
+		t.Errorf("attach with each action = %v, want ErrNotFound", err)
+	}
+
+	f.deny[string(open)+" "+objectOf(t, inner).String()] = true
+
+	for i, call := range []func() error{
+		func() error { _, err := f.svc.Attach(t.Context(), caller("bo"), in); return err },
+		func() error { _, err := f.svc.Reauthorize(t.Context(), caller("bo"), anchor(att), ""); return err },
+	} {
+		err := call()
+		f.wantDenied(t, err, open, objectOf(t, inner), i+1)
+
+		if errors.Is(err, profile.ErrNotFound) || strings.Contains(err.Error(), "vault") {
+			t.Errorf("refusal = %v, want no text about the import of inner", err)
+		}
+	}
+}
+
 // TestRefusalWithNoAuditLog proves that a refusal stays a refusal when its
 // entry fails, and that the caller sees both errors.
 func TestRefusalWithNoAuditLog(t *testing.T) {

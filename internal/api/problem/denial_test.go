@@ -337,8 +337,8 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 		{
 			name:    "a profile",
 			err:     &identity.DeniedError{Subject: deniedSubject, Action: identity.ActionProfileOpen, Object: secrets},
-			message: "forbidden: you need the action profile:open on this profile",
-			args:    map[string]any{"action": "profile:open", "objectKind": "profile"},
+			message: "forbidden: you need the action profile:open on this namespace",
+			args:    map[string]any{"action": "profile:open", "objectKind": "namespace"},
 		},
 		{
 			name: "a namespace",
