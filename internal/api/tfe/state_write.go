@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -380,7 +381,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r, p, obj)
-	h.writeClassError(r.Context(), w, lockConflict(ws.ID, ws.Lock.Holder))
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, holdername.Name(r.Context(), ws.Lock.Holder, ws.Lock.JobID)))
 
 	return true
 }
