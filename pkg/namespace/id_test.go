@@ -122,8 +122,7 @@ func TestHasIDForm(t *testing.T) {
 }
 
 // TestNewNameRefusesIDForm proves that a new namespace cannot take a name with
-// the form of an ID, in the name rule and in the service, and that the rule
-// for a stored name still accepts it.
+// the form of an ID, and that the rule for a stored name still accepts it.
 func TestNewNameRefusesIDForm(t *testing.T) {
 	t.Parallel()
 
@@ -149,6 +148,14 @@ func TestNewNameRefusesIDForm(t *testing.T) {
 	if _, err := namespace.ParseName(taken); err != nil {
 		t.Errorf("ParseName of a stored name with the form of an ID = %v, want no error", err)
 	}
+}
+
+// TestServiceRefusesNameWithIDForm proves that the service makes no namespace
+// with a name that has the form of an ID.
+func TestServiceRefusesNameWithIDForm(t *testing.T) {
+	t.Parallel()
+
+	const taken = "ns-abcdefghij234567klmn"
 
 	store := &idFake{storeOnly: storeOnly{}, created: nil}
 	svc := openService(t, store)

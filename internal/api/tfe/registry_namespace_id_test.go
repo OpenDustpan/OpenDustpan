@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/registry"
 )
 
 const (
@@ -343,6 +345,70 @@ func TestRegistryAddressWithUnknownIDDenied(t *testing.T) {
 		if len(entries) != 2 || entries[1].Object != identity.ServerObject().String() ||
 			entries[1].Outcome != audit.OutcomeDenied {
 			t.Errorf("GET %s wrote %+v, want a second denied entry for the server", target, entries)
+		}
+	}
+}
+
+// countedRegistry counts the lookups of a release.
+type countedRegistry struct {
+	*fakeRegistry
+
+	lookups atomic.Int64
+}
+
+func (c *countedRegistry) ServableReleases(
+	ctx context.Context, ns namespace.Name, name string, id namespace.ID,
+) ([]registry.Release, error) {
+	c.lookups.Add(1)
+
+	return c.fakeRegistry.ServableReleases(ctx, ns, name, id)
+}
+
+func (c *countedRegistry) ServableRelease(
+	ctx context.Context, ns namespace.Name, name, version string, id namespace.ID,
+) (registry.Release, error) {
+	c.lookups.Add(1)
+
+	return c.fakeRegistry.ServableRelease(ctx, ns, name, version, id)
+}
+
+func (c *countedRegistry) IndexedModuleReleases(
+	ctx context.Context, addr registry.Address, id namespace.ID,
+) ([]registry.Release, error) {
+	c.lookups.Add(1)
+
+	return c.fakeRegistry.IndexedModuleReleases(ctx, addr, id)
+}
+
+func (c *countedRegistry) ModuleRelease(
+	ctx context.Context, addr registry.Address, version string, id namespace.ID,
+) (registry.Release, error) {
+	c.lookups.Add(1)
+
+	return c.fakeRegistry.ModuleRelease(ctx, addr, version, id)
+}
+
+// TestRegistryAddressWithUnknownIDStops proves that a request for an ID that no
+// namespace has ends before the registry service, also for a caller with the read
+// action on the installation.
+func TestRegistryAddressWithUnknownIDStops(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range protocolPaths() {
+		svc := &countedRegistry{fakeRegistry: newFakeRegistry(), lookups: atomic.Int64{}}
+		f := buildRegistryFixtureKeys(t, registryParts{
+			host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: svc, keys: nil,
+			namespaces: acmeByID(), noGrants: false,
+		})
+
+		rec := f.get(t, withNamespace(target, unknownID))
+		if n := svc.lookups.Load(); rec.Code != http.StatusNotFound || n != 0 {
+			t.Errorf("GET %s with an unknown ID = %d with %d lookups, want 404 with 0", target, rec.Code, n)
+		}
+
+		// The same request with a known ID reaches the service.
+		if f.get(t, withNamespace(target, acmeID)); svc.lookups.Load() == 0 {
+			t.Errorf("GET %s with a known ID made no lookup", target)
 		}
 	}
 }
