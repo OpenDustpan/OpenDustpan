@@ -17,6 +17,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
+// AllowRequireForAll lets the settings take mfa.requireForAll, which a server
+// refuses. The tests of the gate use it.
+func AllowRequireForAll() Option {
+	return func(o *settings) { o.requireForAllAllowed = true }
+}
+
 // RouteSource is the list of the route patterns of one mounted adapter.
 type RouteSource struct {
 	Name     string

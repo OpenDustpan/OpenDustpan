@@ -25,7 +25,7 @@ a TOTP code and a recovery code, but no route adds them yet.
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `mfa.enabled` | `false` | Turns built-in MFA on or off. |
-| `mfa.requireForAll` | `false` | Each password sign-in needs a second factor. |
+| `mfa.requireForAll` | `false` | Each password sign-in needs a second factor. This version refuses `true`. |
 | `mfa.enrollmentGraceDays` | `0` | No effect in this version. It is for the days in which a person can add a first factor. |
 | `mfa.enrollmentCodeLife` | `1h0m0s` | The life of a new enrollment code. See [Enrollment codes API](../reference/enrollment-codes-api.md). |
 
@@ -33,7 +33,6 @@ While `mfa.enabled` is `true`, a password sign-in needs a second factor in each
 of these cases:
 
 - The person has a factor.
-- `mfa.requireForAll` is `true`.
 - The installation has an identity provider or an LDAP provider, and
   `signIn.localPassword.enabled` is `"true"`.
 
@@ -65,21 +64,23 @@ The change applies at once, with no restart. A change back to `false` can make
 the installation less secure. With `freshAuthEnabled` on, it needs a fresh
 sign-in.
 
-## Before you require MFA for everyone
+## Before you use MFA next to an identity provider
 
-> **Warning:** A person with no factor cannot sign in with a password while
-> `mfa.requireForAll` is `true`. The person cannot add a first factor either,
-> because that needs a session.
+> **Warning:** While `mfa.enabled` is `true` and the installation has an
+> identity provider, a local user with no factor cannot sign in with a password.
+> The person cannot add a first factor either, because that needs a session.
 
-Do these steps before you set `mfa.requireForAll` to `true`:
+Do these steps before you add an identity provider, or before you turn built-in
+MFA on next to one:
 
-1. Ask each person with a password to add a passkey.
+1. Ask each local user to add a passkey.
 2. Sign in as an administrator with a password and a passkey, and keep that
    session open.
 3. Make sure that a second administrator can sign in with a passkey.
 
-The same warning applies when you add an identity provider to an installation
-that uses local passwords.
+The setting `mfa.requireForAll` gives the same condition to each person with a
+password. This version refuses the value `true`, in the settings API and at the
+start, because a person with no factor cannot enroll one at the sign-in yet.
 
 ## Sign in with a password and a passkey
 
@@ -166,8 +167,8 @@ that replaces the access tables removes the recovery codes, and each person then
 makes new codes. It also replaces the passkeys and the settings with the ones of
 the backup.
 
-After the restore, read the settings `mfa.enabled` and `mfa.requireForAll` and
-set them again if they changed. A backup from before you turned built-in MFA on
+After the restore, read the setting `mfa.enabled` and set it again if it
+changed. A backup from before you turned built-in MFA on
 turns it off, and a password alone then gives a session. See
 [Backup, restore and upgrade](backup-restore-upgrade.md).
 

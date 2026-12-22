@@ -33,6 +33,22 @@ func TestSettingDefaultsAreOff(t *testing.T) {
 	}
 }
 
+// TestRequireForAllIsRefused proves that no layer of the settings takes the
+// value that locks out each person with no factor.
+func TestRequireForAllIsRefused(t *testing.T) {
+	t.Parallel()
+
+	d := declarationOf(t, mfa.SettingRequireForAll)
+
+	if err := d.CheckValue("true"); !errors.Is(err, setting.ErrInvalidValue) {
+		t.Errorf("true = %v, want ErrInvalidValue", err)
+	}
+
+	if err := d.CheckValue("false"); err != nil {
+		t.Errorf("false = %v, want no error", err)
+	}
+}
+
 func TestParsePolicyFailsClosed(t *testing.T) {
 	t.Parallel()
 
