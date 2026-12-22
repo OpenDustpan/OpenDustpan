@@ -21,7 +21,7 @@ The pod of an operation is a short-lived Kubernetes pod with a helper, which kee
 
 ### Requirement: Parts that the cluster adds
 
-`launcher.CheckAdmittedPod` SHALL check each designed part of the admitted pod, and SHALL refuse a part that the cluster adds and that reaches no designed part only when the pod check is not `designed`. An empty or unknown pod check SHALL count as `strict`.
+`launcher.CheckAdmittedPod` SHALL check each designed part of the admitted pod, and SHALL refuse an ephemeral container with each pod check. It SHALL refuse another part that the cluster adds and that reaches no designed part only when the pod check is not `designed`. An empty or unknown pod check SHALL count as `strict`.
 
 #### Scenario: Sidecar with the default pod check
 
@@ -32,6 +32,11 @@ The pod of an operation is a short-lived Kubernetes pod with a helper, which kee
 
 - **WHEN** a mutating admission adds a container with the name of a designed container, a container that mounts a designed volume, or a mount or an environment variable in a designed container that breaks a limit of ADR 434 decision 2
 - **THEN** the check must refuse the admitted pod, with each value of the pod check
+
+#### Scenario: Added ephemeral container
+
+- **WHEN** the admitted pod holds an ephemeral container, and the pod check is `designed` or `strict`
+- **THEN** the check must refuse the admitted pod with the code `volume`
 
 #### Scenario: Strict pod check
 
@@ -54,7 +59,7 @@ The checkout of the pod SHALL be a new `emptyDir` on disk that the helper and th
 
 #### Scenario: Workspace reuse refused
 
-- **WHEN** the pod template gives the checkout a volume that is not a new `emptyDir` on disk
+- **WHEN** the pod template gives the checkout a volume that is not a `hostPath` volume and not a new `emptyDir` on disk (a `hostPath` volume gets the code `host-path`)
 - **THEN** the check must refuse the template with the code `workspace-reuse`
 
 ### Requirement: Private controls
@@ -77,7 +82,7 @@ Delivered credentials SHALL be only on a memory-backed volume with a size limit,
 
 #### Scenario: Secrets volume not in memory
 
-- **WHEN** the secrets volume of a pod template is not in memory or has no size limit
+- **WHEN** the secrets volume of a pod template is an `emptyDir` that is not in memory or has no size limit (another kind of volume gets the code `volume`, and a `hostPath` volume the code `host-path`)
 - **THEN** the check must refuse the template with the code `secrets-volume`
 
 #### Scenario: Workload reports a secrets volume that is not in memory
@@ -101,7 +106,7 @@ Delivered credentials SHALL be only on a memory-backed volume with a size limit,
 
 ### Requirement: Pool limits
 
-`launcher.CheckAdmittedPod` SHALL refuse an admitted pod whose service account, image, user, mounts, size limits or security settings differ from the checked pod.
+`launcher.CheckAdmittedPod` SHALL refuse an admitted pod whose service account differs from the checked pod. It SHALL also refuse one in which the image, the user, the designed mounts, the size limits or the security settings of a designed container or volume differ. A read-only mount that the cluster adds follows the pod check and the capability `operation-pod-check`.
 
 #### Scenario: Pool limits
 
