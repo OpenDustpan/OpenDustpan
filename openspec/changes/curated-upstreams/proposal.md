@@ -2,6 +2,8 @@
 version: 5
 ---
 
+**Stopped.** This change conflicts with ADR 351 decisions 2 and 6. It waits for the answers of the owner to the open questions of RFC 93. Do not implement it.
+
 Roadmap: `docs/roadmap.md:383` (Curated upstreams).
 
 ## Why
@@ -70,13 +72,32 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 351: OpenDustpan computes provenance signals, and administrators write the policy** (owner-tagged: "Decided by the project owner on 7 November 2026").
+
+- Decisions that apply: 2 and 6 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote, decision 2: "The policy is a gate over those facts, with the gate model of ADR 222 to ADR 230. An administrator puts it at the installation, the namespace or the unit."
+- Quote, decision 6: "The same facts and the same gates serve every package. This covers the public packages of RFC 93, the private packages of ADR 269 and RFC 101, and the sweep plugins of RFC 123."
+- Quote, "Consequences": "The decision point, the fact schema, the actions and the routes stay open in RFC 93 until the owner accepts them in a later ADR."
+- Conflict: yes. This change adds curation rules (host, address prefix and version constraint) with their own on/off setting, routes and refusal. The rules are not gates over facts, so they are a second policy mechanism for public packages. The conflict is with an owner-tagged decision, so the change stops until the owner decides.
 
 ## Open questions
 
-none
+The change is not ready. The project owner decides questions 1 to 5. They are the five open questions of RFC 93 (`docs/rfc/0093-vetted-supply-chain-for-providers-modules-and-plugins.md`), with the same numbers. The RFC holds the options and the recommendations.
 
-Each question below has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). The owner reviews them on 14 Nov. No provisional answer changes the words of an owner decision.
+1. Is `package.admit` one decision point for every kind of package?
+2. Who decides when no policy decides?
+3. Which signals come in the first slice?
+4. Where do the example policies live?
+5. Does an approval expire?
+
+Questions 6 and 7 are defects of this design. The author of the next version of this change answers them after questions 1 to 5.
+
+6. From which hosts can one rule fetch? The design allows only the exact host of the matched rule and stops on a redirect to any other host (`design.md`, port adapter). RFC 93 section G names three hosts for a provider from GitHub: `registry.opentofu.org`, `github.com` and the release-asset host. So the design cannot fetch such a provider.
+7. What does the registry serve while curation is off? The spec says "the server SHALL serve the cached release without a curation check". Main has no fetch from an upstream registry, so it has no cached release. The command `git grep -n -E 'http\.(Client|NewRequest)|egresshttp' -- internal/registry internal/api/registry pkg/registry ':!*_test.go'` gives no output.
+
+The two questions below are from version 5 of this change. Each has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). This change has no record of the owner review of 14 Nov. The provisional answer to the first one contradicts the spec, which says last-write-wins. The spec has no rate limit for the second one.
 
 1. Does PUT of a curation rule need an ETag or version check to detect a lost edit?
    - Options: Keep last-write-wins; Require ETag or version check on PUT of a rule.
@@ -91,7 +112,7 @@ Each question below has a provisional answer by the PM decision rule (a benchmar
 
 Questions considered and answered:
 
-- Which ADRs govern curated upstreams? No ADR in the context pack governs curation. The pack names no ADR and the roadmap step says the curation part of RFC 10 is open, so this change defines the behavior and links the open curation questions below.
+- Which ADRs govern curated upstreams? ADR 351 decisions 2 and 6 govern the policy for public packages. See "ADR check". Version 5 of this change said that no ADR governs curation. That was wrong.
 - Does curation default to on or off for a new namespace? Off per namespace. The setting is stored with default off and its effective value shows in the API.
 - Does curation need a new protocol or a check inside the registry fetch path? A check inside the registry fetch path that also gates the tool-compatible fetch endpoints. The tool protocols stay unchanged.
 - In which order do the 403 refusal and the 404 missing release apply, and what happens to old cache entries? The curation check runs before the cache lookup, so a refusal does not reveal whether a release is cached. Cache entries are keyed by namespace ID and re-checked on serve.
