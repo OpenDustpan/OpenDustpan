@@ -18,6 +18,7 @@ func dispatcherCases() []suiteCase {
 	return []suiteCase{
 		{"dispatcher: upstream refuses each enabled follower", caseUpstream},
 		{"dispatcher: audit failure on the second follower", caseAuditFailure},
+		{"dispatcher: a failed fence read of a refusal", caseAuditFenceFailure},
 		{"dispatcher: audit failure before a final version read fails", caseAuditBeforeStop},
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},

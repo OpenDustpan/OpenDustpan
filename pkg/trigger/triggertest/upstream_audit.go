@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,25 +16,78 @@ import (
 
 const runAsDenied = "trigger.run-as-denied"
 
-var errSecondAudit = errors.New("second refusal write failed")
+var (
+	errFirstAudit = errors.New("first failed refusal write")
+	errLastAudit  = errors.New("last failed refusal write")
+	errFenceDown  = errors.New("the fence of the namespace is down")
+)
 
+// refusalLog fails the attempts whose index is in fails.
 type refusalLog struct {
 	log      *Doubles
+	fences   trigger.Fences
+	fails    map[int]error
 	attempts []audit.Entry
 }
 
 func (l *refusalLog) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
 	l.attempts = append(l.attempts, e)
-	const second = 2
-	if len(l.attempts) == second {
-		return audit.Entry{}, errSecondAudit
+	if err := l.fails[len(l.attempts)-1]; err != nil {
+		return audit.Entry{}, err
 	}
 	return l.log.Append(ctx, fence, e)
 }
 
 func caseAuditFailure(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()
-	checkAuditFailure(t, h, rec, []string{"b", "c", "d"}, []trigger.ID{"f1", "f2", "f3"})
+	checkAuditFailure(t, h, rec, auditFailure{
+		fails:    map[int]error{0: errFirstAudit, 2: errLastAudit},
+		attempts: []string{"b", "c", "d"}, ids: []trigger.ID{"f1", "f2", "f3"},
+	})
+}
+
+// downFences is a fence reader that fails, so no refusal reaches the log.
+type downFences struct{}
+
+func (downFences) Fence(context.Context, namespace.Name) (namespace.Fence, error) {
+	var none namespace.Fence
+	return none, errFenceDown
+}
+
+func caseAuditFenceFailure(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	follower(t, h, "f2", unit(acme, "c"), a)
+	log := &refusalLog{log: h.Doubles, fences: downFences{}, fails: nil, attempts: nil}
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+	out, err := auditedUpstream(t, h, rec, log, event)
+	wantErr(t, "upstream", err, errFenceDown)
+	wantErr(t, "upstream", err, trigger.ErrRunAs)
+	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) || len(rec.Starts()) != 0 || len(log.attempts) != 0 {
+		t.Fatal("want both followers refused, with no start and no entry")
+	}
+	for _, o := range out {
+		if !errors.Is(o.Err, errFenceDown) || !errors.Is(o.Err, trigger.ErrRunAs) {
+			t.Fatalf("wrong outcome for %s: %v", o.Trigger, o.Err)
+		}
+	}
+}
+
+// auditedUpstream gives event to a dispatcher with the log and its fences.
+func auditedUpstream(
+	t *testing.T, h Harness, rec *Recorder, log *refusalLog, event trigger.Applied,
+) ([]trigger.Outcome, error) {
+	t.Helper()
+	d, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Follows: h.Doubles, Store: selectedStore{h.Store}, Starter: rec, Savers: h.Doubles,
+		Units: h.Doubles, Audit: log, Fences: log.fences,
+		Versions: h.Doubles, Now: func() time.Time { return at(0) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.Upstream(t.Context(), event)
 }
 
 func caseAuditBeforeStop(t *testing.T, h Harness, rec *Recorder) {
@@ -47,36 +101,64 @@ func caseAuditBeforeStop(t *testing.T, h Harness, rec *Recorder) {
 		}
 		return nil
 	}
-	checkAuditFailure(t, h, rec, []string{"b", "c"}, []trigger.ID{"f1", "f2", "f3", "f4"})
+	checkAuditFailure(t, h, rec, auditFailure{
+		fails:    map[int]error{0: errFirstAudit, 1: errLastAudit},
+		attempts: []string{"b", "c"}, ids: []trigger.ID{"f1", "f2", "f3", "f4"},
+	})
 }
 
-func checkAuditFailure(t *testing.T, h Harness, rec *Recorder, attempts []string, ids []trigger.ID) {
+// auditFailure is an event with failed audit writes: the attempts that fail,
+// the units of all attempts and the triggers of all outcomes.
+type auditFailure struct {
+	fails    map[int]error
+	attempts []string
+	ids      []trigger.ID
+}
+
+func checkAuditFailure(t *testing.T, h Harness, rec *Recorder, want auditFailure) {
 	t.Helper()
 	a := unit(acme, "a")
 	follower(t, h, "f3", unit(acme, "d"), a)
 	follower(t, h, "f1", unit(acme, "b"), a)
 	follower(t, h, "f2", unit(acme, "c"), a)
-	log := &refusalLog{log: h.Doubles, attempts: nil}
-	d, err := trigger.NewDispatcher(trigger.DispatcherConfig{
-		Follows: h.Doubles, Store: selectedStore{h.Store}, Starter: rec, Savers: h.Doubles,
-		Units: h.Doubles, Audit: log, Fences: scheduleFence{fence: h.Namespace(t, string(acme))},
-		Versions: h.Doubles, Now: func() time.Time { return at(0) },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	fences := scheduleFence{fence: h.Namespace(t, string(acme))}
+	log := &refusalLog{log: h.Doubles, fences: fences, fails: want.fails, attempts: nil}
 	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
-	out, err := d.Upstream(t.Context(), event)
-	wantErr(t, "upstream", err, errSecondAudit)
+	out, err := auditedUpstream(t, h, rec, log, event)
+	wantErr(t, "upstream", err, errFirstAudit)
+	wantErr(t, "upstream", err, errLastAudit)
 	wantErr(t, "upstream", err, trigger.ErrRunAs)
-	if !slices.Equal(idsOf(out), ids) || len(rec.Starts()) != 0 {
+	if !slices.Equal(idsOf(out), want.ids) || len(rec.Starts()) != 0 {
 		t.Fatal("want ordered outcomes and no starts")
 	}
-	checkAuditOutcomes(t, out, err, len(attempts))
-	if len(log.attempts) != len(attempts) || len(h.Doubles.Refusals(acme)) != len(attempts)-1 {
-		t.Fatal("want one attempt per refusal and one failed write")
+	checkAuditOutcomes(t, out, want)
+	parts := []string{errFirstAudit.Error(), errLastAudit.Error()}
+	if len(want.attempts) < len(out) {
+		parts = append(parts, errVersionsDown.Error())
+	} else if errors.Is(err, errVersionsDown) {
+		t.Fatal("wrong final version error")
 	}
-	checkAuditEntries(t, log.attempts, attempts, event.Version, ids)
+	checkErrorParts(t, err, parts)
+	if len(log.attempts) != len(want.attempts) ||
+		len(h.Doubles.Refusals(acme)) != len(want.attempts)-len(want.fails) {
+		t.Fatal("want one attempt per refusal and no entry for a failed write")
+	}
+	checkAuditEntries(t, log.attempts, want.attempts, event.Version, want.ids)
+}
+
+// checkErrorParts checks that the error of the event holds each part one time
+// and in order: the failed writes as the followers come, then a stop.
+func checkErrorParts(t *testing.T, err error, parts []string) {
+	t.Helper()
+	text := err.Error()
+	last := -1
+	for _, part := range parts {
+		at := strings.Index(text, part)
+		if at <= last || strings.Count(text, part) != 1 {
+			t.Fatalf("want %q one time and in order in: %s", part, text)
+		}
+		last = at
+	}
 }
 
 func checkAuditEntries(t *testing.T, entries []audit.Entry, attempts []string, version string, ids []trigger.ID) {
@@ -99,15 +181,18 @@ func checkTriggerChange(t *testing.T, changes []audit.Change, id trigger.ID) {
 	}
 }
 
-func checkAuditOutcomes(t *testing.T, out []trigger.Outcome, err error, refused int) {
+func checkAuditOutcomes(t *testing.T, out []trigger.Outcome, want auditFailure) {
 	t.Helper()
-	if errors.Is(err, errVersionsDown) != (refused < len(out)) {
-		t.Fatal("wrong final version error")
-	}
 	for i, o := range out {
-		if o.Job != "" || errors.Is(o.Err, errSecondAudit) != (i == 1) ||
-			errors.Is(o.Err, trigger.ErrRunAs) != (i < refused) || errors.Is(o.Err, errVersionsDown) != (i >= refused) {
+		refused := i < len(want.attempts)
+		if o.Job != "" || errors.Is(o.Err, trigger.ErrRunAs) != refused ||
+			errors.Is(o.Err, errVersionsDown) == refused {
 			t.Fatalf("wrong outcome for %s: %v", o.Trigger, o.Err)
+		}
+		for _, failure := range []error{errFirstAudit, errLastAudit} {
+			if own := want.fails[i]; errors.Is(o.Err, failure) != (own != nil && errors.Is(own, failure)) {
+				t.Fatalf("wrong audit failure for %s: %v", o.Trigger, o.Err)
+			}
 		}
 	}
 }
