@@ -760,7 +760,8 @@ func (run *reconcileRun) afterRefusedDispatch(ctx context.Context, j *Job, err e
 		// again with no end.
 		return false, run.failQueued(ctx, j, ReasonNoPlan)
 	case errors.Is(err, ErrUnitGone):
-		// The unit does not come back: a new unit with the name gets a new ID.
+		// A new unit with the name gets a new ID. A restore of the deleted unit
+		// brings the ID back, but its state can be older than the plan of the job.
 		return false, run.failQueued(ctx, j, ReasonUnitGone)
 	case errors.Is(err, ErrPlanStale):
 		return false, run.replan(ctx, j, err)
@@ -922,6 +923,9 @@ func (run *reconcileRun) recheck(ctx context.Context, j *Job) (bool, error) {
 	var request Job
 	request.ID, request.NamespaceID, request.Spec = j.ID, j.NamespaceID, j.Spec
 	d, err := read(ctx, &request)
+	if errors.Is(err, ErrUnitGone) {
+		return false, run.failQueued(ctx, j, ReasonUnitGone)
+	}
 	kind := j.Phases[j.Current].Kind
 	defaults, found := d.Gates[kind]
 	if err != nil || !d.Allow || len(d.Gates) > 0 && (!found || len(defaults) == 0 || len(d.Gates) != 1) {
