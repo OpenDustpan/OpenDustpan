@@ -248,6 +248,8 @@ func TestHostileTree(t *testing.T) {
 	for _, name := range []string{
 		"", ".", "..", "a/b", "/a", "../a", ".git", ".GIT", ".Git", ".g\u200cit", "\ufeff.git", ".git\u206f",
 		"git~1", "GIT~1", ".git.", ".git ", ".git :x", ".git . .", ".git::$INDEX_ALLOCATION", ".git:x", "git~1.", ".git\u200d.",
+		".g\u200fit", ".g\u202ait", ".g\u202eit", ".g\u00adit", ".g\u034fit", ".g\ufe0fit", ".git\\config", "git~1\\x", "x\\.git\\config",
+		"x\\.GIT :y",
 	} {
 		for _, mode := range []string{"100644", "120000", "40000", "160000"} {
 			p := newPacker(t)
@@ -448,6 +450,33 @@ func TestLengthLimits(t *testing.T) {
 	p = newPacker(t)
 	refusal{"path", checkout.ErrTooLarge, "4096"}.check(t, p, commit(p, name, 16, "f"), checkout.DefaultLimits())
 
+	// 17 names of 240 bytes and 16 slashes are 4096 bytes. The write opens each
+	// directory alone, so the limit of the system for a path does not count.
+	p = newPacker(t)
+	long := commit(p, name[:240], 16, name[:240])
+	pack := p.pack()
+
+	err := checkout.Write(t.Context(), input(t, sourceOf(long, gitpack.SHA256, pack), bytes.NewReader(pack)),
+		newTarget(t).root, checkout.DefaultLimits())
+	if err != nil {
+		t.Errorf("Write of a path of 4096 bytes = %v", err)
+	}
+
+	p = newPacker(t)
+	refusal{"path + 1", checkout.ErrTooLarge, "4096"}.check(
+		t, p, commit(p, name[:240], 16, name[:241]), checkout.DefaultLimits(),
+	)
+
+	p = newPacker(t)
+	if _, err = write(t, p, commit(p, "d", 128, "f"), checkout.DefaultLimits()); err != nil {
+		t.Errorf("Write of a file in 128 directories = %v", err)
+	}
+
+	p = newPacker(t)
+	refusal{"depth", checkout.ErrTooLarge, "128 directories"}.check(
+		t, p, commit(p, "d", 129, "f"), checkout.DefaultLimits(),
+	)
+
 	p = newPacker(t)
 	target := strings.Repeat("t/", 2047) + "t"
 
@@ -467,6 +496,135 @@ func TestLengthLimits(t *testing.T) {
 		p.commit(p.tree(item{"120000", "l", p.blob(target + "/")})),
 		checkout.DefaultLimits(),
 	)
+}
+
+// TestObjectBytesLimits has objects that no tree names, so only the limits of the
+// pack count them.
+func TestObjectBytesLimits(t *testing.T) {
+	t.Parallel()
+
+	p := newPacker(t)
+	base := p.blob("base")
+	p.delta(gitpack.Blob, base, "base", strings.Repeat("y", 5000))
+	commit := p.commit(p.tree(item{"100644", "f", base}))
+
+	enough := limits(func(l *checkout.Limits, _ int) { l.Bytes, l.Delta = 20_000, 6000 }, 0)
+	if _, err := write(t, p, commit, enough); err != nil {
+		t.Errorf("Write below the limits = %v", err)
+	}
+
+	for name, change := range map[string]func(l *checkout.Limits, _ int){
+		"all objects": func(l *checkout.Limits, _ int) { l.Bytes = 4000 },
+		"a delta":     func(l *checkout.Limits, _ int) { l.Delta = 4999 },
+	} {
+		refusal{name, checkout.ErrTooLarge, ""}.check(t, p, commit, limits(change, 0))
+	}
+}
+
+// brokenSpool calls do at one read of the spool. A result of do that is not nil
+// is the error of the read.
+type brokenSpool struct {
+	*os.File
+
+	after int
+	do    func(p []byte) error
+}
+
+func (b *brokenSpool) ReadAt(p []byte, off int64) (int, error) {
+	n, err := b.File.ReadAt(p, off)
+
+	b.after--
+	if b.after == 0 {
+		if doErr := b.do(p[:n]); doErr != nil {
+			return 0, doErr
+		}
+	}
+
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("a read of the test: %w", err)
+	}
+
+	return n, eof(err)
+}
+
+var errDisk = errors.New("a disk error")
+
+// TestSpoolErrors has a commit whose objects are all in the spool. It stops the
+// context, gives a disk error and changes the content at each read of the spool.
+func TestSpoolErrors(t *testing.T) {
+	t.Parallel()
+
+	p := newPacker(t)
+	made := func(typ gitpack.Type, content string) string {
+		base := p.add(typ, "a base for "+content[:1])
+
+		return p.delta(typ, base, "a base for "+content[:1], content)
+	}
+	commit := made(gitpack.Commit, "tree "+made(gitpack.Tree, treeText(t,
+		item{"100644", "f", made(gitpack.Blob, strings.Repeat("x", 100_000))},
+		item{"40000", "d", made(gitpack.Tree, treeText(t, item{"120000", "l", made(gitpack.Blob, "f")}))},
+	))+"\n"+strings.Repeat("a message\n", 1000))
+	pack := p.pack()
+
+	src := sourceOf(commit, gitpack.SHA256, pack)
+
+	for name, want := range map[string]error{
+		"a cancel": context.Canceled, "a disk error": errDisk, "a change": checkout.ErrCorrupt,
+	} {
+		for after := 1; ; after++ {
+			ctx, cancel := context.WithCancel(t.Context())
+			broken := &brokenSpool{File: spool(t), after: after, do: breakRead(want, cancel)}
+			err := checkout.Write(ctx, checkout.Input{Source: src, Pack: bytes.NewReader(pack), Spool: broken},
+				newTarget(t).root, checkout.DefaultLimits())
+
+			cancel()
+
+			if broken.after > 0 {
+				if err != nil || after < 7 {
+					t.Errorf("%s: Write with %d reads = %v, want nil after more reads", name, after, err)
+				}
+
+				break
+			}
+
+			checkSpoolError(t, fmt.Sprintf("%s at read %d of the spool", name, after), err, want)
+
+			if errors.Is(want, context.Canceled) && broken.after != 0 {
+				t.Errorf("%d reads of the spool after the cancel at read %d", -broken.after, after)
+			}
+		}
+	}
+}
+
+// breakRead returns what makes a read of the spool end the work with want.
+func breakRead(want error, cancel func()) func(p []byte) error {
+	return func(p []byte) error {
+		switch {
+		case errors.Is(want, context.Canceled):
+			cancel()
+
+			return nil
+		case errors.Is(want, errDisk):
+			return errDisk
+		default:
+			p[len(p)-1] ^= 1
+
+			return nil
+		}
+	}
+}
+
+func checkSpoolError(t *testing.T, name string, err, want error) {
+	t.Helper()
+
+	if err == nil && errors.Is(want, context.Canceled) {
+		// The context ended in the last read, and the files are complete.
+		return
+	}
+
+	if !errors.Is(err, want) || errors.Is(err, checkout.ErrCorrupt) != errors.Is(want, checkout.ErrCorrupt) {
+		t.Errorf("%s: Write = %v, want %v", name, err, want)
+	}
 }
 
 // TestShortSize has a hash that is correct for the pack, and a size that is not.

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
@@ -100,6 +101,7 @@ func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
 
 	s := in.Source
 	data := &stopReader{stop: ctx.Err, r: in.Pack}
+	spool := &stopSpool{Writer: in.Spool, stop: ctx.Err, r: in.Spool}
 
 	if err := checkPack(s, data, l); err != nil {
 		return err
@@ -108,7 +110,7 @@ func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
 	pack, err := gitpack.Read(
 		ctx,
 		gitpack.Input{Data: data, Size: s.PackSize, Format: s.Format},
-		in.Spool,
+		spool,
 		gitpack.Limits{Objects: l.Objects, Inflated: l.Bytes, Delta: l.Delta},
 	)
 	if err != nil {
@@ -185,7 +187,7 @@ func packError(err error) error {
 	}
 }
 
-// stopReader is a pack that gives no more bytes after the end of the context. The
+// stopReader is a file that gives no more bytes after the end of the context. The
 // reader of an object has no context of its own.
 type stopReader struct {
 	r    io.ReaderAt
@@ -195,7 +197,7 @@ type stopReader struct {
 // ReadAt implements io.ReaderAt.
 func (s *stopReader) ReadAt(b []byte, off int64) (int, error) {
 	if err := s.stop(); err != nil {
-		return 0, fmt.Errorf("read the pack: %w", err)
+		return 0, fmt.Errorf("read the pack or the spool: %w", err)
 	}
 
 	n, err := s.r.ReadAt(b, off)
@@ -205,8 +207,28 @@ func (s *stopReader) ReadAt(b []byte, off int64) (int, error) {
 	}
 
 	if err != nil {
-		return n, fmt.Errorf("read the pack: %w", err)
+		return n, fmt.Errorf("read the pack or the spool: %w", err)
 	}
 
 	return n, nil
+}
+
+// stopSpool is a spool that gives no more bytes after the end of the context: an
+// object that a delta makes is in the spool, and not in the pack.
+type stopSpool struct {
+	io.Writer
+	stopReader
+}
+
+// maxQuoted is the largest part of a path in an error, in bytes.
+const maxQuoted = 200
+
+// quote returns a name of the commit for the text of an error, with no character
+// that a person cannot see.
+func quote(name string) string {
+	if len(name) > maxQuoted {
+		return strconv.Quote(name[:maxQuoted]) + "..."
+	}
+
+	return strconv.Quote(name)
 }
