@@ -7,8 +7,8 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 1. **The proxy log is a part of the phase, not a step.** `job.Phase` gets `ProxyLogs []ProxyLog`, one for each claim that opened a proxy session. A step record is not used: the rule for a lost claim (`job.AfterLostClaim`) reads the step records to decide if a phase can run again, and a proxy log must not change that.
 2. **The bytes use the store of the job logs.** A proxy log has a `job.LogRef`. Its chunks go through the same reserve, seal and confirm as a chunk of a step log, with a row in `job_logs`. So the retention, the artifact sweep, the backup and the item keys work with no second path. The `step` of the row is empty, which no step name can be. Two things differ from a step log. A proxy log has no hash of the whole log, because its phase can end with no live claim. The seal of each chunk still binds the chunk to its place, and the job counts the chunks. A person cannot replace text in a proxy log, because the server writes it from checked fields.
 3. **The server writes the stored bytes.** The body of a batch is a JSON list of records. The handler decodes it strictly, checks each field, and stores its own encoding, one JSON object on each line. The bytes of the job proxy are never stored.
-4. **Two parts for one allowed request.** A record has an `id` that counts up in one job proxy, and a `part`: `start`, `end` or `refused`. The start is in the buffer before the job proxy connects to the host. A refused request has only the part `refused`. The read route joins `start` and `end`.
-5. **A barrier before the server.** The job proxy sends all waiting records before it answers a CONNECT to the host of the server. If the server does not take them in 5 seconds, the CONNECT gets 503 with the reason `records-unavailable`. The launcher closes its idle connections before it ends a phase, so the end always passes this barrier.
+4. **One record for each request, in at most two writes.** A record has an `id` that counts up in one job proxy. The job proxy writes the record of an allowed request two times: the start, before it connects to the host, and the end. A refused request has one write. The field `part` of a write is `start`, `end` or `refused`. The API and the job log show one record for each request, never a write. A record that got no end shows this: its field `end` is `not-recorded`.
+5. **No wait before the server.** The only stop is a full buffer of 10,000 records, as ADR 330 says. A CONNECT to the host of the server starts a send of the waiting records at once, and the CONNECT does not wait for the answer. So a server that is slow to take records does not hold back the state or the end of a phase. The launcher closes its idle connections before it ends a phase, so the end of a phase starts such a send too. The server can still miss a record that the job proxy made just before the end of the phase. The record is then lost, and the job proxy writes the number of lost records to the log of the coordinator.
 6. **One audit entry in the transaction that ends the phase.** A phase ends one time, so the entry exists one time. It has the counts of all proxy logs of the phase. No sweep and no later write is needed.
 
 ## Contract
@@ -21,7 +21,7 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 - `jobproxy.RecordBatch` has an unexported field. `jobproxy.NewRecordBatch(records []Record) (RecordBatch, error)` checks each record and returns `jobproxy.ErrRecord` with the index and the field, never the value. The types are in `pkg/jobproxy`, because the job proxy, the runner API and the job store all use them.
 - `jobproxy.Record.Clean()` empties a method, a host or a path that a record must not hold. The job proxy calls it before it sends a record. So a hostile request of a step cannot make the server refuse a batch.
 - `POST /runner/v1/proxy/session/records/{seq}` with `{"records": [...]}`, 1 to 1000 records and at most `job.MaxLogChunk` bytes. The answer is 204. A launcher session gets 403 `wrong-session-kind`.
-- `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records?phase=plan&after=<cursor>&limit=<1 to 1000>`. The default limit is 100. The answer is `{"proxied": bool, "rulesDigest": "...", "allowed": n, "refused": n, "records": [...], "next": "<cursor>"}`. Each record has `id`, `time`, `mode`, `method`, `host`, `path`, `rule`, `allowed`, `reason`, `status`, `bytes` and `ended`.
+- `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records?phase=plan&after=<cursor>&limit=<1 to 1000>`. The default limit is 100. The answer is `{"proxied": bool, "rulesDigest": "...", "allowed": n, "refused": n, "records": [...], "next": "<cursor>"}`. It has one record for each request, with `id`, `time`, `mode`, `method`, `host`, `path`, `rule`, `allowed`, `reason`, `status`, `bytes` and `end`. `end` is `recorded` or `not-recorded`. For `not-recorded`, `status` and `bytes` are absent.
 - Audit entry: action `runner:claim`, kind `change`, the reason `proxy-phase-ended`, the object of the unit, the job, and the changes `phase`, `allowed`, `refused`, `rulesDigest`, `sessions` and `lastSession`. The digest is the one of the last session.
 
 ## Structure
@@ -52,13 +52,13 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
 | Time to send a record | 1 | s at most, when the server answers | each record |
-| Barrier before a connection to the server | 5 | s at most | each CONNECT to the server |
+| Wait for the records before a connection to the server | 0 | s | each CONNECT to the server |
 
 ## Threat model
 
 | Boundary | STRIDE | Threat | Control | Test |
 | --- | --- | --- | --- | --- |
-| Step to job proxy | R | A step hides a request by a fast end of the phase. | The start record comes before the send, and the barrier comes before the end of the phase. | End the phase at once after a request. The record is stored. |
+| Step to job proxy | R | A step hides a request by a fast end of the phase. | The start is in the buffer before the request leaves, and the end of the phase starts a send. A small rest risk stays: decision 5. | End the phase at once after a request. With a server that answers, the record is stored. |
 | Step to job proxy | D | A step fills the buffer so that its next requests have no record. | The job proxy refuses a request with no place for its record. | Fill the buffer. |
 | Job proxy to server | T | A changed job proxy sends records for another job. | The server takes the claim from the session. | A session of another claim. |
 | Job proxy to server | I | A record carries a secret in a field. | The allowlist of each field. No free text. | A header value in the reason. |
@@ -72,3 +72,4 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 | Send a batch | The server does not answer. | The job proxy sends the same batch again with the same number. | The buffer keeps the records. |
 | Send a batch | The server refuses the batch (400 or the limit of the log). | No retry of that batch. | The job proxy refuses each new request with `records-unavailable`. |
 | End of the phase | The job proxy stopped before it sent its records. | None. | The stored records and the audit entry have what the server got. The phase failed with `proxy-lost`. |
+| End of the phase | The server did not take the last records before the claim ended. | None. | The stored records and the audit entry have what the server got. The log of the coordinator has the number of lost records. |

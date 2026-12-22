@@ -28,8 +28,8 @@ Errors the person may hit, and the one command that helps:
 ## What Changes
 
 - NEW route of the runner protocol `POST /runner/v1/proxy/session/records/{seq}`. Only a proxy session can use it.
-- The job proxy sends its records in batches. It writes one record before it sends an allowed request to the host, and one record when the request ends.
-- The job proxy sends all waiting records before it opens a connection to the OpenDustpan server. So the server has the records of the steps before the launcher ends the phase.
+- The job proxy sends its records in batches. It writes the record of an allowed request before it sends the request to the host, and completes it when the request ends. A reader sees one record for each request.
+- A connection to the OpenDustpan server starts a send of the waiting records. The connection does not wait for it.
 - A phase gets a new kind of job log, the proxy log. It uses the chunks, the item key and the retention period of the job logs.
 - One audit entry for each phase with a job proxy, in the transaction that ends the phase.
 - NEW route `GET .../jobs/{job_id}/proxy-records`.
@@ -46,7 +46,8 @@ Depends on: nothing that is not on main. `job-proxy-sandbox-isolation` and this 
 
 Where the path still costs the person time or surprises them:
 
-- A request that is open when its phase ends has a start record and no end record. The answer shows it with `ended: false`.
+- A request that is open when its phase ends has a record with no end. The answer shows it with `end: "not-recorded"`, and the docs page calls it "end not recorded".
+- A record that the job proxy made just before the end of the phase can be missing, if the server did not take it in time.
 - The records show the path of a request. A person who can read them can read each path that the job used. For this reason the route needs `job:read-logs`, as the job log does.
 
 ## What main already does
@@ -61,7 +62,7 @@ Where the path still costs the person time or surprises them:
 ## ADR check
 
 - **ADR 330** (owner). Current rule: this ADR, with ADR 353 and ADR 430.
-  - Decision 10: "The job proxy writes one record for each request: the job, the phase, the unit, the operation, the mode, the method, the host, the path when it is canonical, the proxy rule, the decision, a fixed reason, the status, the bytes and the time. A record never holds a header, a body, a query value, a credential or the error text of a library. The records of a phase are a new kind of job log, under the retention of job logs, and are sealed with an item key. The audit log gets one entry for each phase, with the counts of allowed and denied requests and the digest of the proxy rule set. If the job proxy cannot send its records, it refuses new requests when its buffer of 10,000 records is full. No request passes without a record." This change builds it. The start and the end of one request are two parts of its one record: the read route joins them.
+  - Decision 10: "The job proxy writes one record for each request: the job, the phase, the unit, the operation, the mode, the method, the host, the path when it is canonical, the proxy rule, the decision, a fixed reason, the status, the bytes and the time. A record never holds a header, a body, a query value, a credential or the error text of a library. The records of a phase are a new kind of job log, under the retention of job logs, and are sealed with an item key. The audit log gets one entry for each phase, with the counts of allowed and denied requests and the digest of the proxy rule set. If the job proxy cannot send its records, it refuses new requests when its buffer of 10,000 records is full. No request passes without a record." This change builds it. The start and the end of one request are two writes of its one record: the read route and the job log show one record.
   - Decision 12: "`GET .../jobs/{id}/proxy-records`. The runner protocol gets the proxy session paths under `/runner/v1`."
   - Decision 7.5: "It never follows a redirect." Decision 7.6: "On a match, it breaks the stream." The earlier version of this change said that the proxy checks each redirect host, redacts a match and refuses a body over 1 MiB. Those requirements are removed. Main does what the ADR says.
 - The spec `openspec/specs/job-proxy-session/spec.md` says: "A proxy session SHALL authenticate nothing after its claim is no longer live". This change keeps that rule: no record is accepted after the end of the claim.
@@ -73,8 +74,8 @@ none
 
 Questions considered and answered:
 
-- What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The rule "the proxy sends all waiting records before it connects to the server" makes the case small: the launcher ends the phase over such a connection. Only the end of a request that was still open can be lost, and its start record is stored.
-- Can the launcher end the phase over a connection that was open before? Yes, so the launcher closes its idle connections first. The next request then opens a new one.
+- What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The launcher ends the phase over a new connection, and that connection starts a send of the waiting records, so the case is small. It is not zero: the connection does not wait for the send. ADR 330 gives one stop only, the full buffer.
+- Can the launcher end the phase over a connection that was open before? Yes, so the launcher closes its idle connections first. The next request then opens a new one and starts the send.
 - Who counts the requests for the audit entry? The server, from the records that it stored. A count that the job proxy sends could differ from the records.
 - Can a step fill the log with records? The proxy log has the limits of one step log (`protocol.MaxLogChunksPerStep`, `protocol.MaxLogBytesPerStep`). At the limit the server refuses the next batch, the buffer of the job proxy fills, and the job proxy refuses new requests. ADR 330 asks for this.
 - Which action reads the records? `job:read-logs`, because the ADR calls the records a kind of job log.
