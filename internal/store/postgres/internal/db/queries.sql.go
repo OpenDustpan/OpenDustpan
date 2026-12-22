@@ -549,6 +549,44 @@ func (q *Queries) AppendInventoryChange(ctx context.Context, arg AppendInventory
 	return seq, err
 }
 
+const attachIdempotencyFingerprint = `-- name: AttachIdempotencyFingerprint :execrows
+UPDATE idempotency_records SET fingerprint = $1
+WHERE principal = $2 AND method = $3 AND path = $4
+  AND idem_key = $5 AND token = $6
+  AND status = 0 AND length(fingerprint) = 0
+  AND created_at_ms >= (
+    CASE WHEN $7::bigint <> 0 THEN $7::bigint
+            ELSE (extract(epoch FROM clock_timestamp()) * 1000)::bigint END) - $8::bigint
+`
+
+type AttachIdempotencyFingerprintParams struct {
+	Fingerprint   []byte
+	Principal     string
+	Method        string
+	Path          string
+	IdemKey       string
+	Token         string
+	NowOverrideMs int64
+	TtlMs         int64
+}
+
+func (q *Queries) AttachIdempotencyFingerprint(ctx context.Context, arg AttachIdempotencyFingerprintParams) (int64, error) {
+	result, err := q.db.Exec(ctx, attachIdempotencyFingerprint,
+		arg.Fingerprint,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+		arg.Token,
+		arg.NowOverrideMs,
+		arg.TtlMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const backupBlobs = `-- name: BackupBlobs :many
 SELECT content_key, size, md5, sealed
 FROM state_versions
@@ -1367,7 +1405,7 @@ const completeIdempotencyRecord = `-- name: CompleteIdempotencyRecord :execrows
 UPDATE idempotency_records
 SET status = $1, headers = $2, body = $3
 WHERE principal = $4 AND method = $5 AND path = $6
-  AND idem_key = $7 AND token = $8 AND status = 0
+  AND idem_key = $7 AND token = $8 AND status = 0 AND length(fingerprint) > 0
 `
 
 type CompleteIdempotencyRecordParams struct {
@@ -10438,6 +10476,41 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 		&i.Holder,
 	)
 	return i, err
+}
+
+const getLiveIdempotencyFingerprint = `-- name: GetLiveIdempotencyFingerprint :one
+SELECT fingerprint FROM idempotency_records
+WHERE principal = $1 AND method = $2 AND path = $3
+  AND idem_key = $4 AND token = $5
+  AND status <> 0
+  AND created_at_ms >= (
+    CASE WHEN $6::bigint <> 0 THEN $6::bigint
+            ELSE (extract(epoch FROM clock_timestamp()) * 1000)::bigint END) - $7::bigint
+`
+
+type GetLiveIdempotencyFingerprintParams struct {
+	Principal     string
+	Method        string
+	Path          string
+	IdemKey       string
+	Token         string
+	NowOverrideMs int64
+	TtlMs         int64
+}
+
+func (q *Queries) GetLiveIdempotencyFingerprint(ctx context.Context, arg GetLiveIdempotencyFingerprintParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getLiveIdempotencyFingerprint,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+		arg.Token,
+		arg.NowOverrideMs,
+		arg.TtlMs,
+	)
+	var fingerprint []byte
+	err := row.Scan(&fingerprint)
+	return fingerprint, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
@@ -26729,6 +26802,32 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockGateRefusal(ctx context.Context, lockKey string) error {
 	_, err := q.db.Exec(ctx, lockGateRefusal, lockKey)
 	return err
+}
+
+const lockIdempotencyReservation = `-- name: LockIdempotencyReservation :one
+SELECT token FROM idempotency_records
+WHERE principal = $1 AND method = $2 AND path = $3
+  AND idem_key = $4 FOR UPDATE
+`
+
+type LockIdempotencyReservationParams struct {
+	Principal string
+	Method    string
+	Path      string
+	IdemKey   string
+}
+
+// Wait for a competing writer before sampling the clock in the update.
+func (q *Queries) LockIdempotencyReservation(ctx context.Context, arg LockIdempotencyReservationParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockIdempotencyReservation,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+	)
+	var token string
+	err := row.Scan(&token)
+	return token, err
 }
 
 const lockInstallationState = `-- name: LockInstallationState :one

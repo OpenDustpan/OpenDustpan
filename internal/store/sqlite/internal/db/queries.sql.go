@@ -442,6 +442,45 @@ func (q *Queries) AdvanceWorkspaceBlameCursor(ctx context.Context, arg AdvanceWo
 	return result.RowsAffected()
 }
 
+const attachIdempotencyFingerprint = `-- name: AttachIdempotencyFingerprint :execrows
+UPDATE idempotency_records SET fingerprint = ?1
+WHERE principal = ?2 AND method = ?3 AND path = ?4
+  AND idem_key = ?5 AND token = ?6
+  AND status = 0 AND length(fingerprint) = 0
+  AND created_at_ms >= (
+    CASE WHEN CAST(?7 AS INTEGER) <> 0 THEN CAST(?7 AS INTEGER)
+            ELSE CAST(strftime('%s', 'now') AS INTEGER) * 1000
+                 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) END) - CAST(?8 AS INTEGER)
+`
+
+type AttachIdempotencyFingerprintParams struct {
+	Fingerprint   []byte
+	Principal     string
+	Method        string
+	Path          string
+	IdemKey       string
+	Token         string
+	NowOverrideMs int64
+	TtlMs         int64
+}
+
+func (q *Queries) AttachIdempotencyFingerprint(ctx context.Context, arg AttachIdempotencyFingerprintParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, attachIdempotencyFingerprint,
+		arg.Fingerprint,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+		arg.Token,
+		arg.NowOverrideMs,
+		arg.TtlMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const blobKeyNamed = `-- name: BlobKeyNamed :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM checkpoints AS c
@@ -938,7 +977,7 @@ const completeIdempotencyRecord = `-- name: CompleteIdempotencyRecord :execrows
 UPDATE idempotency_records
 SET status = ?1, headers = ?2, body = ?3
 WHERE principal = ?4 AND method = ?5 AND path = ?6
-  AND idem_key = ?7 AND token = ?8 AND status = 0
+  AND idem_key = ?7 AND token = ?8 AND status = 0 AND length(fingerprint) > 0
 `
 
 type CompleteIdempotencyRecordParams struct {
@@ -9716,6 +9755,42 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 		&i.Holder,
 	)
 	return i, err
+}
+
+const getLiveIdempotencyFingerprint = `-- name: GetLiveIdempotencyFingerprint :one
+SELECT fingerprint FROM idempotency_records
+WHERE principal = ?1 AND method = ?2 AND path = ?3
+  AND idem_key = ?4 AND token = ?5
+  AND status <> 0
+  AND created_at_ms >= (
+    CASE WHEN CAST(?6 AS INTEGER) <> 0 THEN CAST(?6 AS INTEGER)
+            ELSE CAST(strftime('%s', 'now') AS INTEGER) * 1000
+                 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) END) - CAST(?7 AS INTEGER)
+`
+
+type GetLiveIdempotencyFingerprintParams struct {
+	Principal     string
+	Method        string
+	Path          string
+	IdemKey       string
+	Token         string
+	NowOverrideMs int64
+	TtlMs         int64
+}
+
+func (q *Queries) GetLiveIdempotencyFingerprint(ctx context.Context, arg GetLiveIdempotencyFingerprintParams) ([]byte, error) {
+	row := q.db.QueryRowContext(ctx, getLiveIdempotencyFingerprint,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+		arg.Token,
+		arg.NowOverrideMs,
+		arg.TtlMs,
+	)
+	var fingerprint []byte
+	err := row.Scan(&fingerprint)
+	return fingerprint, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one

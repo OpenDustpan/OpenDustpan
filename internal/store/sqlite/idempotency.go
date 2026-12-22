@@ -182,6 +182,10 @@ func startOrFind(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt
 		return idempotency.Result{}, fmt.Errorf("select idempotency record: %w", err)
 	}
 
+	if len(fp) == 0 {
+		return codec.StreamConflict(codec.IdempotencyRow(row))
+	}
+
 	return codec.ClassifyIdempotency(codec.IdempotencyRow(row), fp)
 }
 
@@ -298,4 +302,53 @@ func finishCompletion(ctx context.Context, q *db.Queries, result any) error {
 	return c.Finish(result, func(token string, a idempotency.Answer) error {
 		return completeIdempotencyRecord(ctx, q, c.Ref, token, a)
 	})
+}
+
+// BeginStream implements idempotency.StreamStore on the normal write path.
+func (i *Idempotency) BeginStream(
+	ctx context.Context,
+	r idempotency.Ref,
+	in idempotency.Stream,
+) (idempotency.Result, error) {
+	ops := codec.StreamOps[*db.Queries]{
+		Run: i.store.inTx, Keys: i.keys, KeyOps: idempotencyKeyOps, Exclusive: idempotencyKeyOps,
+		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint,
+	}
+	return ops.BeginStream(ctx, r, in)
+}
+
+func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) error {
+	r := at.Ref
+	n, err := q.AttachIdempotencyFingerprint(ctx, db.AttachIdempotencyFingerprintParams{
+		Principal:     r.Principal,
+		Method:        r.Method,
+		Path:          r.Path,
+		IdemKey:       string(r.Key),
+		Token:         at.Token,
+		Fingerprint:   at.Fingerprint,
+		NowOverrideMs: codec.IdempotencyOverrideMillis(at.Now),
+		TtlMs:         idempotency.PendingTTL.Milliseconds(),
+	})
+	if err != nil {
+		return fmt.Errorf("attach idempotency fingerprint: %w", err)
+	}
+	if n != 1 {
+		return idempotency.ErrLost
+	}
+	return nil
+}
+
+func liveFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) ([]byte, error) {
+	r := at.Ref
+	fp, err := q.GetLiveIdempotencyFingerprint(ctx, db.GetLiveIdempotencyFingerprintParams{
+		Principal: r.Principal, Method: r.Method, Path: r.Path, IdemKey: string(r.Key), Token: at.Token,
+		NowOverrideMs: codec.IdempotencyOverrideMillis(at.Now), TtlMs: idempotency.RecordTTL.Milliseconds(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, idempotency.ErrLost
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read idempotency fingerprint: %w", err)
+	}
+	return fp, nil
 }
