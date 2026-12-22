@@ -220,9 +220,13 @@ func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err    error
 		status int
+		reason string
 	}{
-		"a strict claim holds the workspace": {held, http.StatusLocked},
-		"the base is superseded":             {workspace.ErrBaseSuperseded, http.StatusConflict},
+		"a strict claim holds the workspace": {held, http.StatusLocked, "an apply holds the workspace"},
+		"the base is superseded": {
+			workspace.ErrBaseSuperseded, http.StatusConflict,
+			"another version became current after the base of the claim",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -249,7 +253,7 @@ func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
 			}
 
-			checkDenial(t, entries, "an apply holds the workspace")
+			checkDenial(t, entries, tc.reason)
 		})
 	}
 }

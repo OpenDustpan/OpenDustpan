@@ -313,12 +313,19 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity
 // claim of a runner job refuses, or whose base is superseded. Each other error
 // writes nothing here. The entry names no claim: the answer does.
 func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Object, err error) {
-	if !errors.Is(err, workspace.ErrWholeUnitLocked) && !errors.Is(err, workspace.ErrBaseSuperseded) {
+	reason := ""
+
+	switch {
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		reason = "an apply holds the workspace"
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		reason = "another version became current after the base of the claim"
+	default:
 		return
 	}
 
 	h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
-		Action: identity.ActionUnitWrite, Object: obj, Reason: "an apply holds the workspace",
+		Action: identity.ActionUnitWrite, Object: obj, Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
 }
