@@ -169,7 +169,7 @@ func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to i
 	}
 
 	return s.authorizeChange(ctx, a, documentChange{
-		p: p, before: before, after: after, arrived: Arrival{Plain: nil, NoID: nil},
+		p: p, before: before, after: after, arrived: arrival{plain: nil, noID: nil},
 	})
 }
 

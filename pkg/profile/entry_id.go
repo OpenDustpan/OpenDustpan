@@ -18,16 +18,13 @@ const (
 
 var entryIDRx = regexp.MustCompile(`^ent-[a-z2-7]{26}$`)
 
-// EntryID is the stable ID of an entry map or of a login block. The server makes
-// it at the save. It stays when the entry gets another name or another parent
-// map.
-type EntryID string
-
-// newEntryID returns a new ID from at least 128 random bits.
-func newEntryID() EntryID { return EntryID(entryIDPrefix + strings.ToLower(rand.Text())) }
+// newEntryID returns a new ID of an entry map or of a login block, from at least
+// 128 random bits. The server makes it at the save. It stays when the entry gets
+// another name or another parent map.
+func newEntryID() string { return entryIDPrefix + strings.ToLower(rand.Text()) }
 
 // parseEntryID reads the ID in the node n.
-func parseEntryID(n *yaml.Node) (EntryID, error) {
+func parseEntryID(n *yaml.Node) (string, error) {
 	if n.Kind != yaml.ScalarNode || !entryIDRx.MatchString(n.Value) {
 		return "", fmt.Errorf(
 			"%w: the ID of an entry is %q and 26 characters of a-z and 2-7, and only the server makes it",
@@ -36,21 +33,13 @@ func parseEntryID(n *yaml.Node) (EntryID, error) {
 		)
 	}
 
-	return EntryID(n.Value), nil
+	return n.Value, nil
 }
 
-// LoginBlock is one block of providers.
-type LoginBlock struct {
-	Name string
-	// ID is empty in a document that no save of this server wrote.
-	ID EntryID
-	// AllowUntrustedPreviews lets the plan of an untrusted ref use the block.
-	AllowUntrustedPreviews bool
-}
-
-// blockNode is one login block and the node that holds it.
+// blockNode is one login block and the node that holds it. The path of the entry is
+// the name of the block.
 type blockNode struct {
-	block LoginBlock
+	entry Entry
 	node  *yaml.Node
 }
 
@@ -64,20 +53,20 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 	}
 
 	for i := 0; i+1 < len(n.Content); i += pairSize {
-		b := blockNode{block: LoginBlock{Name: n.Content[i].Value, ID: "", AllowUntrustedPreviews: false}, node: n.Content[i+1]}
+		b := blockNode{entry: newEntry(n.Content[i].Value), node: n.Content[i+1]}
 
 		if idNode := mapGet(b.node, blockID); idNode != nil {
 			id, err := parseEntryID(idNode)
 			if err != nil {
-				return fmt.Errorf("%s.%s: %w", topProviders, b.block.Name, err)
+				return fmt.Errorf("%s.%s: %w", topProviders, b.entry.Path, err)
 			}
 
-			b.block.ID = id
+			b.entry.ID = id
 		}
 
 		if flag := mapGet(b.node, blockPreviews); flag != nil {
-			if err := setTrue(&b.block.AllowUntrustedPreviews, blockPreviews, flag); err != nil {
-				return fmt.Errorf("%s.%s: %w", topProviders, b.block.Name, err)
+			if err := setTrue(&b.entry.AllowUntrustedPreviews, blockPreviews, flag); err != nil {
+				return fmt.Errorf("%s.%s: %w", topProviders, b.entry.Path, err)
 			}
 		}
 
@@ -87,11 +76,12 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 	return nil
 }
 
-// LoginBlocks returns the blocks of providers in document order.
-func (d *Document) LoginBlocks() []LoginBlock {
-	out := make([]LoginBlock, 0, len(d.blocks))
+// LoginBlocks returns the blocks of providers in document order, each with its name
+// as the path. The ID is empty in a document that no save of this server wrote.
+func (d *Document) LoginBlocks() []Entry {
+	out := make([]Entry, 0, len(d.blocks))
 	for _, b := range d.blocks {
-		out = append(out, b.block)
+		out = append(out, b.entry)
 	}
 
 	return out
@@ -100,7 +90,7 @@ func (d *Document) LoginBlocks() []LoginBlock {
 // identified is one place of a document that holds an ID.
 type identified struct {
 	at    string
-	id    EntryID
+	id    string
 	block bool
 }
 
@@ -115,8 +105,8 @@ func (d *Document) identities() []identified {
 	}
 
 	for _, b := range d.blocks {
-		if b.block.ID != "" {
-			out = append(out, identified{at: topProviders + "." + b.block.Name, id: b.block.ID, block: true})
+		if b.entry.ID != "" {
+			out = append(out, identified{at: topProviders + "." + b.entry.Path, id: b.entry.ID, block: true})
 		}
 	}
 
@@ -125,7 +115,7 @@ func (d *Document) identities() []identified {
 
 // checkUniqueIDs refuses a document that holds one ID two times.
 func (d *Document) checkUniqueIDs() error {
-	seen := map[EntryID]string{}
+	seen := map[string]string{}
 
 	for _, i := range d.identities() {
 		if first, ok := seen[i.id]; ok {
@@ -155,26 +145,26 @@ func (d *Document) checkKnownIDs(before *Document) error {
 
 // assignIDs writes an ID into each entry map and each login block that has none.
 // It returns how the entries arrived.
-func (d *Document) assignIDs() Arrival {
-	arrived := Arrival{Plain: map[EntryID]bool{}, NoID: map[EntryID]bool{}}
+func (d *Document) assignIDs() arrival {
+	arrived := arrival{plain: map[string]bool{}, noID: map[string]bool{}}
 
 	for i := range d.leaves {
 		l := &d.leaves[i]
 		if l.entry.ID == "" && isEntryMap(l.node) {
 			l.entry.ID = newEntryID()
-			d.addPair(l.node, keyID, string(l.entry.ID))
-			arrived.NoID[l.entry.ID] = true
+			d.addPair(l.node, keyID, l.entry.ID)
+			arrived.noID[l.entry.ID] = true
 		}
 
 		if l.entry.Secret && mapGet(l.node, keySecret) != nil {
-			arrived.Plain[l.entry.ID] = true
+			arrived.plain[l.entry.ID] = true
 		}
 	}
 
 	for i := range d.blocks {
-		if b := &d.blocks[i]; b.block.ID == "" {
-			b.block.ID = newEntryID()
-			d.addPair(b.node, blockID, string(b.block.ID))
+		if b := &d.blocks[i]; b.entry.ID == "" {
+			b.entry.ID = newEntryID()
+			d.addPair(b.node, blockID, b.entry.ID)
 		}
 	}
 

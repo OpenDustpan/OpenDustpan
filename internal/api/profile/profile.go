@@ -234,8 +234,8 @@ func profileErrors(err error) (problem.Problem, bool) {
 // keep their own code: a refused change of a flag, and a refused change of the
 // routing of a profile.
 func keepDenied(err error) (problem.Problem, bool) {
-	if flag, ok := errors.AsType[*profile.FlagError](err); ok {
-		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, flag.Error()), true
+	if errors.Is(err, profile.ErrFlagChange) {
+		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, err.Error()), true
 	}
 
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {

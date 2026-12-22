@@ -156,24 +156,30 @@ func toRevision(r profile.Revision) revisionEntry {
 	return out
 }
 
-func toLoginBlocks(blocks []profile.LoginBlock) []loginBlock {
+func toLoginBlocks(blocks []profile.Entry) []loginBlock {
 	out := make([]loginBlock, 0, len(blocks))
 	for _, b := range blocks {
 		out = append(out, loginBlock{
-			Name: b.Name, ID: string(b.ID), AllowUntrustedPreviews: b.AllowUntrustedPreviews,
+			Name: b.Path, ID: b.ID, AllowUntrustedPreviews: b.AllowUntrustedPreviews,
 		})
 	}
 
 	return out
 }
 
-func toWarnings(warnings []profile.Warning) []warningEntry {
-	out := make([]warningEntry, 0, len(warnings))
-	for _, w := range warnings {
-		out = append(out, warningEntry(w))
+// toWarnings answers the warnings about the entries of a revision.
+func toWarnings(entries []profile.Entry) []warningEntry {
+	n := profile.OpenAccessCount(entries)
+	if n == 0 {
+		return nil
 	}
 
-	return out
+	text := strconv.Itoa(n) + " entries have no access. Plans receive them."
+	if n == 1 {
+		text = "1 entry has no access. Plans receive it."
+	}
+
+	return []warningEntry{{Code: "default-access", Message: text}}
 }
 
 func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue {
@@ -182,8 +188,8 @@ func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue 
 	for _, e := range entries {
 		v := entryValue{
 			Path:        e.Path,
-			ID:          string(e.ID),
-			Access:      string(e.EffectiveAccess()),
+			ID:          e.ID,
+			Access:      e.EffectiveAccess(),
 			Secret:      e.Secret,
 			Final:       e.Final,
 			NeverStore:  e.NeverStore,
@@ -799,7 +805,7 @@ func (h *Handler) readRevision(w http.ResponseWriter, r *http.Request, p identit
 	rev.Document = &doc
 	rev.Entries = toEntries(view.Entries, view.Secrets)
 	rev.LoginBlocks = toLoginBlocks(view.Blocks)
-	rev.Warnings = toWarnings(profile.Warnings(view.Entries))
+	rev.Warnings = toWarnings(view.Entries)
 
 	h.writeJSON(r.Context(), w, http.StatusOK, rev)
 }

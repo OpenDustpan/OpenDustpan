@@ -465,7 +465,7 @@ exports:
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := routingChanges(before, mustDoc(t, tc.after))
+			got := profile.RoutingChanges(before, mustDoc(t, tc.after))
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("RoutingChanges() = %v, want %v", got, tc.want)
 			}
@@ -565,7 +565,7 @@ exports:
 			[]string{"values"},
 		},
 	} {
-		got := routingChanges(mustDoc(t, tc.before), mustDoc(t, tc.after))
+		got := profile.RoutingChanges(mustDoc(t, tc.before), mustDoc(t, tc.after))
 		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 			t.Errorf("%s: RoutingChanges() = %v, want %v", tc.name, got, tc.want)
 		}
@@ -575,7 +575,7 @@ exports:
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := routingChanges(before, mustDoc(t, tc.after))
+			got := profile.RoutingChanges(before, mustDoc(t, tc.after))
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("RoutingChanges() = %v, want %v", got, tc.want)
 			}
@@ -624,7 +624,7 @@ func TestRoutingChangesReadsOfEachLauncherExport(t *testing.T) {
 			}
 
 			for _, tc := range tests {
-				got := routingChanges(before, mustDoc(t, tc.after))
+				got := profile.RoutingChanges(before, mustDoc(t, tc.after))
 				if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 					t.Errorf("%s: RoutingChanges() = %v, want %v", tc.name, got, tc.want)
 				}

@@ -32,19 +32,19 @@ func (d *Document) checkFlaggedBlocks() error {
 	for _, b := range d.blocks {
 		if mapGet(b.node, blockApplies) != nil {
 			return fmt.Errorf("%w: %s.%s: only a static secret with %s: %s can hold %s", ErrInvalid, topProviders,
-				b.block.Name, keyEntryAccess, AccessWrite, keyApplies)
+				b.entry.Path, keyEntryAccess, AccessWrite, keyApplies)
 		}
 
-		if !b.block.AllowUntrustedPreviews {
+		if !b.entry.AllowUntrustedPreviews {
 			continue
 		}
 
 		if login := mapGet(b.node, "login"); login != nil {
 			return fmt.Errorf("%w: %s.%s: a block with %s cannot use the block %s: remove the flag or the field login",
-				ErrInvalid, topProviders, b.block.Name, blockPreviews, login.Value)
+				ErrInvalid, topProviders, b.entry.Path, blockPreviews, login.Value)
 		}
 
-		in := blockInputs{doc: d, name: b.block.Name, seen: map[string]bool{}}
+		in := blockInputs{doc: d, name: b.entry.Path, seen: map[string]bool{}}
 		if err := in.follow(b.node); err != nil {
 			return err
 		}

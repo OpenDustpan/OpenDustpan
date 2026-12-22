@@ -15,7 +15,7 @@ const entryIDDoc = "schemaVersion: 1\nproviders:\n  p: { use: login/x }\nvalues:
 
 // readIDs returns the ID of each entry map and each login block of a revision, by
 // path or by the name of the block.
-func readIDs(t *testing.T, fx openFixture, name string, revision int) map[string]profile.EntryID {
+func readIDs(t *testing.T, fx openFixture, name string, revision int) map[string]string {
 	t.Helper()
 
 	v, err := fx.svc.Read(t.Context(), openActor("reader"),
@@ -25,7 +25,7 @@ func readIDs(t *testing.T, fx openFixture, name string, revision int) map[string
 		t.Fatalf("read revision %d: %v", revision, err)
 	}
 
-	out := map[string]profile.EntryID{}
+	out := map[string]string{}
 
 	for _, e := range v.Entries {
 		if e.ID != "" {
@@ -34,7 +34,7 @@ func readIDs(t *testing.T, fx openFixture, name string, revision int) map[string
 	}
 
 	for _, b := range v.Blocks {
-		out[b.Name] = b.ID
+		out[b.Path] = b.ID
 	}
 
 	return out
@@ -87,7 +87,7 @@ func TestSaveWritesIDs(t *testing.T) {
 	}
 
 	for at, id := range first {
-		if !regexp.MustCompile(`^ent-[a-z2-7]{26}$`).MatchString(string(id)) {
+		if !regexp.MustCompile(`^ent-[a-z2-7]{26}$`).MatchString(id) {
 			t.Errorf("the ID of %s is %q", at, id)
 		}
 	}
@@ -166,15 +166,15 @@ func TestCallerCannotChooseAnID(t *testing.T) {
 		}
 	}
 
-	for what, id := range map[string]profile.EntryID{
+	for what, id := range map[string]string{
 		"an ID of the caller": made, "an ID of another profile": other["size"], "the ID of a block": own["p"],
 	} {
-		_, err := saveAs(t, fx, "admin", "root", "schemaVersion: 1\nvalues:\n  a: { $value: 1, $id: "+string(id)+" }\n")
+		_, err := saveAs(t, fx, "admin", "root", "schemaVersion: 1\nvalues:\n  a: { $value: 1, $id: "+id+" }\n")
 		refused(what, err)
 	}
 
 	_, err := saveAs(t, fx, "admin", "root",
-		"schemaVersion: 1\nproviders:\n  p: { use: login/x, id: "+string(own["size"])+" }\n")
+		"schemaVersion: 1\nproviders:\n  p: { use: login/x, id: "+own["size"]+" }\n")
 	refused("the ID of an entry on a block", err)
 
 	_, _, err = fx.svc.Create(t.Context(), openActor("admin"), fx.ns,

@@ -45,7 +45,7 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen,
 		},
 		{
-			"flag change", &profile.FlagError{Changes: []string{"values.a"}},
+			"flag change", fmt.Errorf("%w: %w", profile.ErrFlagChange, identity.ErrDenied),
 			http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage,
 		},
 		{"no permission", identity.ErrDenied, http.StatusForbidden, errcode.AccessDenied},

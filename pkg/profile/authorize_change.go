@@ -14,7 +14,7 @@ import (
 type documentChange struct {
 	p             Profile
 	before, after *Document
-	arrived       Arrival
+	arrived       arrival
 }
 
 // authorizeChange checks the right to make the change c, and returns the flags that
@@ -22,14 +22,14 @@ type documentChange struct {
 // profile:manage. A refusal writes an audit entry with the outcome denied. Each
 // write that replaces a document calls it, so no write has its own rule.
 func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChange) ([]flagChange, error) {
-	routing, flags := RoutingChanges(c.before, c.after, c.arrived), FlagChanges(c.before, c.after, c.arrived)
+	routing, flags := routingChanges(c.before, c.after, c.arrived), flagChanges(c.before, c.after, c.arrived)
 
 	var missing []identity.Action
 
 	for _, need := range []struct {
 		action  identity.Action
 		changes []string
-	}{{identity.ActionProfileManage, flags}, {identity.ActionProfileOpen, routing.Changes}} {
+	}{{identity.ActionProfileManage, flags}, {identity.ActionProfileOpen, routing.changes}} {
 		if len(need.changes) == 0 {
 			continue
 		}
@@ -48,9 +48,9 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 		return toggles(c.before, c.after), nil
 	}
 
-	var refusal error = &RoutingError{Changes: routing.Changes, MissingIDs: routing.MissingIDs}
+	var refusal error = &RoutingError{Changes: routing.changes, MissingIDs: routing.missingIDs}
 	if missing[0] == identity.ActionProfileManage {
-		refusal = &FlagError{Changes: flags}
+		refusal = flagError(flags)
 	}
 
 	return nil, s.refuse(ctx, a, c.p, missing, refusal)
@@ -69,7 +69,7 @@ func flagEntries(e *audit.Entry, flags []flagChange) []audit.Entry {
 		one.Action = string(identity.ActionProfileManage)
 		one.Changes = []audit.Change{
 			e.Changes[0],
-			{Key: "entry", Old: nil, New: string(f.id), Layer: "", TakesEffect: ""},
+			{Key: "entry", Old: nil, New: f.id, Layer: "", TakesEffect: ""},
 			{Key: strings.TrimPrefix(f.flag, "$"), Old: &old, New: word[f.on], Layer: "", TakesEffect: ""},
 		}
 

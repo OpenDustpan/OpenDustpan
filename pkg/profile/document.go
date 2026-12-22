@@ -60,10 +60,10 @@ type Entry struct {
 	Path string
 	// ID is the stable ID of an entry map. A plain value with no entry map has
 	// none.
-	ID EntryID
+	ID string
 	// Access says which jobs get a static secret. It is empty when the entry has
 	// no $access.
-	Access Access
+	Access string
 	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
 	AllowUntrustedPreviews bool
 	// AllowReviewUnitApplies gives a write secret to the applies of a review unit.
@@ -123,7 +123,14 @@ func ParseDocument(text []byte) (*Document, error) {
 		return nil, err
 	}
 
-	d := &Document{head: head, root: head.Content[0], text: slices.Clone(text), leaves: nil, blocks: nil, changed: false}
+	d := &Document{
+		head:    head,
+		root:    head.Content[0],
+		text:    slices.Clone(text),
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+	}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
@@ -286,7 +293,13 @@ func (d *Document) storedText() ([]byte, error) {
 // Two more things are routing changes: a stored secret that before does not hold
 // with the same entry ID, bytes and access, and a login block with the ID of
 // another block.
-func RoutingChanges(before, after *Document, arrived Arrival) RoutingDiff {
+func RoutingChanges(before, after *Document) []string {
+	return routingChanges(before, after, arrival{plain: nil, noID: nil}).changes
+}
+
+// routingChanges is RoutingChanges for a document that arrived in a request, where a
+// $secret is no stored secret.
+func routingChanges(before, after *Document, arrived arrival) routingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
 
 	var out []string
@@ -322,27 +335,18 @@ func RoutingChanges(before, after *Document, arrived Arrival) RoutingDiff {
 		}
 	}
 
-	diff := RoutingDiff{Changes: out, MissingIDs: nil}
+	diff := routingDiff{changes: out, missingIDs: nil}
 	diff.add(movedBlockIDs(b, a)...)
 
 	for _, s := range unboundSecrets(b, a, arrived) {
 		diff.add(s.at)
 
-		if arrived.NoID[s.id] {
-			diff.MissingIDs = append(diff.MissingIDs, s.at)
+		if arrived.noID[s.id] {
+			diff.missingIDs = append(diff.missingIDs, s.at)
 		}
 	}
 
 	return diff
-}
-
-// add adds each name that Changes does not hold.
-func (r *RoutingDiff) add(names ...string) {
-	for _, name := range names {
-		if !slices.Contains(r.Changes, name) {
-			r.Changes = append(r.Changes, name)
-		}
-	}
 }
 
 // blockChanges compares the blocks of one group in two documents. It returns
@@ -544,7 +548,14 @@ func (d *Document) orEmpty() *Document {
 		return d
 	}
 
-	return &Document{head: nil, root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, blocks: nil, changed: false}
+	return &Document{
+		head:    nil,
+		root:    newNode(yaml.MappingNode, tagMap, ""),
+		text:    nil,
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+	}
 }
 
 type secretNode struct {

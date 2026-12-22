@@ -183,7 +183,7 @@ type View struct {
 	Profile  Profile
 	Revision Revision
 	Entries  []Entry
-	Blocks   []LoginBlock
+	Blocks   []Entry
 	Secrets  map[string]string
 }
 
@@ -528,7 +528,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []fl
 	arrived := job.doc.assignIDs()
 	if job.rollback {
 		// The caller sent no text, so no entry can keep its $id line.
-		arrived.NoID = nil
+		arrived.noID = nil
 	}
 
 	text, err := job.doc.Seal(func(plain [][]byte) ([][]byte, error) {

@@ -72,32 +72,25 @@ func swapParts(t *testing.T, doc, one, two, key string) string {
 	return strings.Replace(doc, b, strings.Replace(b, pb, pa, 1), 1)
 }
 
-// refusal is the parts of a refused change that a test checks.
+// refusal is the parts of a refused change that a test checks. A flag refusal names
+// its changes in the text only.
 type refusal struct {
 	flag    bool
 	changes []string
 	missing []string
 }
 
-func refusalOf(err error) (refusal, bool) {
-	if flag, ok := errors.AsType[*profile.FlagError](err); ok {
-		return refusal{flag: true, changes: flag.Changes, missing: nil}, true
-	}
-
-	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
-		return refusal{flag: false, changes: routing.Changes, missing: routing.MissingIDs}, true
-	}
-
-	return refusal{flag: false, changes: nil, missing: nil}, false
-}
-
 func wantRefusal(t *testing.T, fx openFixture, err error, want refusal, denied int) {
 	t.Helper()
 
-	got, ok := refusalOf(err)
-	if !ok || !errors.Is(err, identity.ErrDenied) || got.flag != want.flag ||
-		!slices.Equal(got.changes, want.changes) || !slices.Equal(got.missing, want.missing) {
-		t.Fatalf("error = %v (%+v), want %+v", err, got, want)
+	if !errors.Is(err, identity.ErrDenied) || errors.Is(err, profile.ErrFlagChange) != want.flag ||
+		!strings.Contains(err.Error(), "("+strings.Join(want.changes, ", ")+")") {
+		t.Fatalf("error = %v, want %+v", err, want)
+	}
+
+	if routing, ok := errors.AsType[*profile.RoutingError](err); ok == want.flag ||
+		ok && !slices.Equal(routing.MissingIDs, want.missing) {
+		t.Fatalf("error = %v (%+v), want %+v", err, routing, want)
 	}
 
 	if n := changesWithOutcome(fx, audit.OutcomeDenied); n != denied+1 {
@@ -437,7 +430,7 @@ func TestCreateWithAFlag(t *testing.T) {
 	}
 
 	e := lastEntry(t, fx)
-	if id := readIDs(t, fx, "two", 1)["a"]; e.Changes[1].New != string(id) || id == "" || e.Changes[2].New != "true" {
+	if id := readIDs(t, fx, "two", 1)["a"]; e.Changes[1].New != id || id == "" || e.Changes[2].New != "true" {
 		t.Errorf("entry of the flag = %+v, want the ID %s", e, id)
 	}
 }

@@ -1843,6 +1843,9 @@ const pkg/principal.SourceLocal pkg/principal.Source = "local"
 const pkg/principal.SourceOAuth pkg/principal.Source = "oauth"
 const pkg/principal.SourceOIDC pkg/principal.Source = "oidc"
 const pkg/principal.SourceSCIM pkg/principal.Source = "scim"
+const pkg/profile.AccessDefault untyped string = "read+write (default)"
+const pkg/profile.AccessRead untyped string = "read"
+const pkg/profile.AccessWrite untyped string = "write"
 const pkg/profile.ActiveKeyLifetime time.Duration = 7776000000000000
 const pkg/profile.ConsumerJobProxy pkg/profile.Consumer = "job-proxy"
 const pkg/profile.ConsumerLauncher pkg/profile.Consumer = "launcher"
@@ -3117,9 +3120,11 @@ func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
 func (*pkg/profile.CopyCheck).Holds(issuerURL string, id pkg/profile.KeyID) bool
 func (*pkg/profile.Discovery).UnmarshalJSON(raw []byte) error
 func (*pkg/profile.Document).Entries() []pkg/profile.Entry
+func (*pkg/profile.Document).LoginBlocks() []pkg/profile.Entry
 func (*pkg/profile.Document).Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error)
 func (*pkg/profile.Document).Secrets() ([]pkg/profile.Secret, error)
 func (*pkg/profile.Document).Text() []byte
+func (*pkg/profile.Entry).EffectiveAccess() string
 func (*pkg/profile.InUseError).Error() string
 func (*pkg/profile.InUseError).Unwrap() error
 func (*pkg/profile.RoutingError).Error() string
@@ -7210,7 +7215,7 @@ type pkg/profile.DeletedPage struct{Next *pkg/profile.DeletedCursor; Profiles []
 type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
-type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
+type pkg/profile.Entry struct{Path string; ID string; Access string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
 type pkg/profile.Evaluation struct{Value any; Kind string; Paths [][]string}
 type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error)}
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
@@ -7280,7 +7285,7 @@ type pkg/profile.TagName string
 type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.TagMove, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Tags(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Tag, error)}
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
-type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
+type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Blocks []pkg/profile.Entry; Secrets map[string]string}
 type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store

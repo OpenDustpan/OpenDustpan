@@ -20,7 +20,7 @@ func TestEntryAccess(t *testing.T) {
 	d := mustDoc(t, "schemaVersion: 1\nvalues:\n  r: { $secret: x, $access: read }\n"+
 		"  w: { $sealed: eA==, $access: write }\n  d: { $secret: x }\n  p: 1\n  e: { $value: 1 }\n")
 
-	want := []profile.Access{profile.AccessRead, profile.AccessWrite, profile.AccessDefault, "", ""}
+	want := []string{profile.AccessRead, profile.AccessWrite, profile.AccessDefault, "", ""}
 	for i, e := range d.Entries() {
 		if got := e.EffectiveAccess(); got != want[i] {
 			t.Errorf("access of %s = %q, want %q", e.Path, got, want[i])
@@ -79,11 +79,11 @@ func TestRoutingChangesIgnoreIDs(t *testing.T) {
 	}
 
 	plain, withIDs := doc("", ""), doc(", $id: "+idA, ", id: "+idB)
-	if got := routingChanges(plain, withIDs); len(got) != 0 {
+	if got := profile.RoutingChanges(plain, withIDs); len(got) != 0 {
 		t.Errorf("RoutingChanges = %v, want none for the IDs", got)
 	}
 
-	if got := routingChanges(plain, doc(", $final: true", "")); len(got) != 1 {
+	if got := profile.RoutingChanges(plain, doc(", $final: true", "")); len(got) != 1 {
 		t.Errorf("RoutingChanges = %v, want the changed entry", got)
 	}
 }
@@ -162,38 +162,19 @@ func TestFlagsThatFit(t *testing.T) {
 	}
 }
 
-// TestWarnings counts the secrets with no access.
-func TestWarnings(t *testing.T) {
+// TestOpenAccessCount counts the secrets with no access.
+func TestOpenAccessCount(t *testing.T) {
 	t.Parallel()
 
 	const three = "  a: { $secret: x }\n  b: { $secret: x }\n  c: { $secret: x }\n  p: 1\n"
 
-	for doc, want := range map[string]string{
-		three + "  w: { $secret: x, $access: write }\n":              "3 entries have no access. Plans receive them.",
-		"  a: { $secret: x }\n  w: { $secret: x, $access: write }\n": "1 entry has no access. Plans receive it.",
-		three + "  r: { $secret: x, $access: read }\n":               "",
-		"  p: 1\n  w: { $secret: x, $access: write }\n":              "",
+	for doc, want := range map[string]int{
+		three + "  w: { $secret: x, $access: write }\n": 3,
+		three + "  r: { $secret: x, $access: read }\n":  0,
+		"  p: 1\n  w: { $secret: x, $access: write }\n": 0,
 	} {
-		text := ""
-		for _, w := range profile.Warnings(mustDoc(t, "schemaVersion: 1\nvalues:\n"+doc).Entries()) {
-			text += w.Message
+		if got := profile.OpenAccessCount(mustDoc(t, "schemaVersion: 1\nvalues:\n"+doc).Entries()); got != want {
+			t.Errorf("OpenAccessCount(%q) = %d, want %d", doc, got, want)
 		}
-
-		if text != want {
-			t.Errorf("Warnings(%q) = %q, want %q", doc, text, want)
-		}
-	}
-}
-
-// TestFlagOfAnEntryWithNoID compares two stored documents whose entries have no
-// ID. Nothing shows that they are the same entry, so the flag is a change.
-func TestFlagOfAnEntryWithNoID(t *testing.T) {
-	t.Parallel()
-
-	doc := mustDoc(t, "schemaVersion: 1\nvalues:\n  a: { $sealed: eA==, $access: read, $allowUntrustedPreviews: true }\n")
-
-	got := profile.FlagChanges(doc, doc, profile.Arrival{Plain: nil, NoID: nil})
-	if len(got) != 1 || got[0] != "values.a" {
-		t.Errorf("FlagChanges = %v, want values.a", got)
 	}
 }

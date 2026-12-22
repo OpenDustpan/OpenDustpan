@@ -2,30 +2,39 @@ package profile
 
 import "slices"
 
-// Arrival says how the entries of a document arrived in a request. Two stored
-// documents have none: each secret in them is a stored secret.
-type Arrival struct {
-	// Plain are the entries that arrived as $secret. The caller knows their
+// arrival says how the entries of a document arrived in a request, by entry ID. Two
+// stored documents have none: each secret in them is a stored secret.
+type arrival struct {
+	// plain are the entries that arrived as $secret. The caller knows their
 	// value.
-	Plain map[EntryID]bool
-	// NoID are the entries that arrived with no $id.
-	NoID map[EntryID]bool
+	plain map[string]bool
+	// noID are the entries that arrived with no $id.
+	noID map[string]bool
 }
 
-// RoutingDiff is what a change does to where secrets go.
-type RoutingDiff struct {
-	// Changes names each block, import, export, path and entry.
-	Changes []string
-	// MissingIDs are the stored secrets of Changes that arrived with no $id.
-	MissingIDs []string
+// routingDiff is what a change does to where secrets go.
+type routingDiff struct {
+	// changes names each block, import, export, path and entry.
+	changes []string
+	// missingIDs are the stored secrets of changes that arrived with no $id.
+	missingIDs []string
+}
+
+// add adds each name that changes does not hold.
+func (r *routingDiff) add(names ...string) {
+	for _, name := range names {
+		if !slices.Contains(r.changes, name) {
+			r.changes = append(r.changes, name)
+		}
+	}
 }
 
 // stored is the identity of one stored secret: the ID of its entry, its bytes and
 // its access.
 type stored struct {
 	at     string
-	id     EntryID
-	access Access
+	id     string
+	access string
 	sealed string
 }
 
@@ -52,13 +61,13 @@ func (d *Document) storedSecrets() []stored {
 // unboundSecrets returns each stored secret of after that before does not hold
 // with the same entry ID, bytes and access. An entry with no ID is never the same
 // entry.
-func unboundSecrets(before, after *Document, arrived Arrival) []stored {
+func unboundSecrets(before, after *Document, arrived arrival) []stored {
 	held := before.storedSecrets()
 
 	var out []stored
 
 	for _, s := range after.storedSecrets() {
-		if arrived.Plain[s.id] {
+		if arrived.plain[s.id] {
 			continue
 		}
 
@@ -79,9 +88,9 @@ func movedBlockIDs(before, after *Document) []string {
 	var out []string
 
 	for _, a := range after.blocks {
-		b, ok := before.blockByID(a.block.ID)
-		if ok && a.block.Name != b.block.Name && !sameBlock(a, b) {
-			out = append(out, topProviders+"."+a.block.Name)
+		b, ok := before.blockByID(a.entry.ID)
+		if ok && a.entry.Path != b.entry.Path && !sameBlock(a, b) {
+			out = append(out, topProviders+"."+a.entry.Path)
 		}
 	}
 
@@ -89,10 +98,10 @@ func movedBlockIDs(before, after *Document) []string {
 }
 
 // blockByID returns the login block with the ID id. No block has an empty ID.
-func (d *Document) blockByID(id EntryID) (blockNode, bool) {
-	n := slices.IndexFunc(d.blocks, func(b blockNode) bool { return id != "" && b.block.ID == id })
+func (d *Document) blockByID(id string) (blockNode, bool) {
+	n := slices.IndexFunc(d.blocks, func(b blockNode) bool { return id != "" && b.entry.ID == id })
 	if n < 0 {
-		return blockNode{block: LoginBlock{Name: "", ID: "", AllowUntrustedPreviews: false}, node: nil}, false
+		return blockNode{entry: newEntry(""), node: nil}, false
 	}
 
 	return d.blocks[n], true

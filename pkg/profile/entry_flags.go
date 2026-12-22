@@ -2,6 +2,7 @@ package profile
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -21,21 +22,15 @@ const (
 	blockApplies  = "allowReviewUnitApplies"
 )
 
-// FlagError reports a change of a flag, or of what a flag allows, that the caller
-// may not make because the caller lacks profile:manage. Changes names each entry
-// and each login block. It wraps identity.ErrDenied.
-type FlagError struct {
-	Changes []string
-}
+// ErrFlagChange reports a change of a flag, or of what a flag allows, that the
+// caller may not make because the caller lacks profile:manage. The error names each
+// entry and each login block, and wraps identity.ErrDenied too.
+var ErrFlagChange = errors.New("this change sets or clears a flag, or changes what a flag allows")
 
-// Error implements error.
-func (e *FlagError) Error() string {
-	return "this change sets or clears a flag, or changes what a flag allows (" + strings.Join(e.Changes, ", ") +
-		") and needs profile:manage"
+func flagError(changes []string) error {
+	return fmt.Errorf("%w (%s) and needs profile:manage: %w", ErrFlagChange, strings.Join(changes, ", "),
+		identity.ErrDenied)
 }
-
-// Unwrap returns identity.ErrDenied.
-func (e *FlagError) Unwrap() error { return identity.ErrDenied }
 
 // setTrue reads a flag that is true or absent.
 func setTrue(dst *bool, key string, val *yaml.Node) error {
@@ -68,7 +63,7 @@ func (e *Entry) checkFlags() error {
 // flagState is the value of one flag of one entry or login block.
 type flagState struct {
 	at   string
-	id   EntryID
+	id   string
 	flag string
 }
 
@@ -96,8 +91,8 @@ func (d *Document) flags() []flagState {
 	}
 
 	for _, b := range d.blocks {
-		if b.block.AllowUntrustedPreviews {
-			out = append(out, flagState{at: topProviders + "." + b.block.Name, id: b.block.ID, flag: blockPreviews})
+		if b.entry.AllowUntrustedPreviews {
+			out = append(out, flagState{at: topProviders + "." + b.entry.Path, id: b.entry.ID, flag: blockPreviews})
 		}
 	}
 
@@ -130,12 +125,12 @@ func toggles(before, after *Document) []flagChange {
 	return out
 }
 
-// FlagChanges returns what a change from before to after changes in the flags, or
+// flagChanges returns what a change from before to after changes in the flags, or
 // in what a flag allows: a flag that is set or cleared, a stored secret that is new
 // in an entry with a flag, and a login block with a flag whose text or whose input
 // changed. Each item names the entry or the block, sorted. A nil before is an empty
 // document.
-func FlagChanges(before, after *Document, arrived Arrival) []string {
+func flagChanges(before, after *Document, arrived arrival) []string {
 	b, a := before.orEmpty(), after.orEmpty()
 	found := map[string]bool{}
 
@@ -155,13 +150,13 @@ func FlagChanges(before, after *Document, arrived Arrival) []string {
 	}
 
 	for _, block := range a.blocks {
-		old, ok := b.blockByID(block.block.ID)
-		if !ok || !block.block.AllowUntrustedPreviews && !old.block.AllowUntrustedPreviews {
+		old, ok := b.blockByID(block.entry.ID)
+		if !ok || !block.entry.AllowUntrustedPreviews && !old.entry.AllowUntrustedPreviews {
 			continue
 		}
 
 		if !sameBlock(old, block) || inputsChanged(b, a, old.node, block.node) {
-			found[topProviders+"."+block.block.Name] = true
+			found[topProviders+"."+block.entry.Path] = true
 		}
 	}
 
@@ -174,11 +169,5 @@ func inputsChanged(b, a *Document, old, block *yaml.Node) bool {
 	reads := b.taint(old)
 	maps.Copy(reads, a.taint(block))
 
-	for _, p := range reads {
-		if nodeText(withoutIDs(b.nodeAt(p))) != nodeText(withoutIDs(a.nodeAt(p))) {
-			return true
-		}
-	}
-
-	return false
+	return len(changedReads(b, a, reads)) > 0
 }
