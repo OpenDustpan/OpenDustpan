@@ -65,7 +65,12 @@ type doctorSettings struct {
 }
 
 // source answers the source of the effective value of the flag name.
-func (d doctorSettings) source(name string) cli.Source { return cli.SourceOf(d.resolved, name) }
+func (d doctorSettings) source(name string) cli.Source { return cli.ResolvedSource(d.resolved, name) }
+
+// nameSource gives each refusal in err the source of its value.
+func (d doctorSettings) nameSource(err error) error {
+	return cli.NameSource(err, func(s *cli.Setting) cli.Source { return d.source(s.Flag) })
+}
 
 // value answers the effective value of the flag name, without space around it.
 func (d doctorSettings) value(name string) string {

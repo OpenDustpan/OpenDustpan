@@ -193,11 +193,14 @@ func TestDoctorLocalChecks(t *testing.T) {
 			wantErr: client.ErrDoctorFailed,
 		},
 		{
-			name: "plain HTTP with an http public URL", env: map[string]string{"DUSTPAN_ADMIN_TOKEN": doctorToken},
+			name: "plain HTTP with an http public URL",
+			env:  map[string]string{"DUSTPAN_ADMIN_TOKEN": doctorToken},
 			args: func(dir, key string) []string {
 				return append(goodArgs(dir, key), "--listen", ":8080", "--public-url", "http://dustpan.example")
 			},
-			want:    []string{`fail  listen address: invalid --listen (DUSTPAN_LISTEN), set by the flag: the address is not a loopback address`},
+			want: []string{
+				`fail  listen address: invalid --listen (DUSTPAN_LISTEN), set by the flag: the address is not a loopback address`,
+			},
 			wantErr: client.ErrDoctorFailed,
 		},
 		{

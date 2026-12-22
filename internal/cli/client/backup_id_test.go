@@ -28,7 +28,8 @@ func TestBackupCheckNamesAnInvalidID(t *testing.T) {
 				t.Fatalf("backup check = %v, want ErrInvalidID and not ErrBackupID", err)
 			}
 
-			if strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "invalid --backup, set by the flag: set an ID") {
+			if strings.Contains(err.Error(), "missing") ||
+				!strings.Contains(err.Error(), "invalid --backup, set by the flag: set an ID") {
 				t.Fatalf("backup check = %v, want a text that says what to set and not that the ID is missing", err)
 			}
 		})

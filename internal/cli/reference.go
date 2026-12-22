@@ -84,6 +84,22 @@ const ConfigExample = `# opendustpan serve --config /etc/opendustpan/config.yaml
 }
 `
 
+// writeConfigRefusals writes what the error of a refused setting holds.
+func writeConfigRefusals(out *strings.Builder) {
+	out.WriteString("When a command refuses a setting, the error names the flag, the variable, the\n")
+	out.WriteString("layer and what to set. It never holds the value, because each setting can\n")
+	out.WriteString("hold a secret that was put in the wrong place. For example:\n")
+	out.WriteString("\n")
+	out.WriteString("```text\n")
+	out.WriteString("invalid --log-level (DUSTPAN_LOG_LEVEL), set by the variable: use debug, info, warn or error\n")
+	out.WriteString("```\n")
+	out.WriteString("\n")
+	out.WriteString("In a password in the database URL, encode each character that is not a letter\n")
+	out.WriteString("or a digit, for example `@` as `%40` and `/` as `%2F`. A command refuses a\n")
+	out.WriteString("database URL in which the user part, the host or the port is not clear.\n")
+	out.WriteString("\n")
+}
+
 // writeConfigFile writes the configuration file section: the rules of the
 // decoder, the start log and the example.
 func writeConfigFile(out *strings.Builder) {
@@ -126,18 +142,8 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("value. When two layers set different values, the WARN line shows only the\n")
 	out.WriteString("value that applies. The other one shows as `set`.\n")
 	out.WriteString("\n")
-	out.WriteString("When a command refuses a setting, the error names the flag, the variable, the\n")
-	out.WriteString("layer and what to set. It never holds the value, because each setting can\n")
-	out.WriteString("hold a secret that was put in the wrong place. For example:\n")
-	out.WriteString("\n")
-	out.WriteString("```text\n")
-	out.WriteString("invalid --log-level (DUSTPAN_LOG_LEVEL), set by the variable: use debug, info, warn or error\n")
-	out.WriteString("```\n")
-	out.WriteString("\n")
-	out.WriteString("In a password in the database URL, encode each character that is not a letter\n")
-	out.WriteString("or a digit, for example `@` as `%40` and `/` as `%2F`. A command refuses a\n")
-	out.WriteString("database URL in which the user part, the host or the port is not clear.\n")
-	out.WriteString("\n")
+	writeConfigRefusals(out)
+
 	out.WriteString("At the log level `warn` or `error`, the server does not write these INFO\n")
 	out.WriteString("lines: the level that the operator sets wins. The start audit entry (see\n")
 	out.WriteString("\"Reload\") records the whole configuration at each level.\n")

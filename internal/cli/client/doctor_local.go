@@ -78,11 +78,11 @@ func keyChecks(d doctorSettings) []checkResult {
 }
 
 // errKeyNotRegular is a key file that is a directory or a device.
-const errKeyNotRegular = cli.Reason("the key file is not a regular file")
+const errKeyNotRegular = cli.ReasonError("the key file is not a regular file")
 
 // refuseKeyFile answers the refusal of the key file. The path can be the key
 // itself, put in the wrong setting, so it is not shown.
-func refuseKeyFile(source cli.Source, reason cli.Reason, cause error) error {
+func refuseKeyFile(source cli.Source, reason cli.ReasonError, cause error) error {
 	return cli.ByFlag("key-encryption-key-file").Refuse(source, reason, cause)
 }
 
@@ -151,10 +151,10 @@ func databaseTransportCheck(d doctorSettings) checkResult {
 	}
 
 	transport, err := cli.DatabaseTransport(cli.DatabaseSettings{
-		URL: database, Source: d.source("database"), AllowInsecure: d.value(cli.AllowInsecureDatabaseFlag) == settingTrue,
+		URL: database, AllowInsecure: d.value(cli.AllowInsecureDatabaseFlag) == settingTrue,
 	})
 	if err != nil {
-		return checkResult{statusFail, nameDatabase, err.Error()}
+		return checkResult{statusFail, nameDatabase, d.nameSource(err).Error()}
 	}
 
 	if !transport.Verified() {
@@ -244,14 +244,13 @@ func listenCheck(d doctorSettings) checkResult {
 
 	reason, err := cli.CheckListen(cli.ListenSettings{
 		Address:        listen,
-		Source:         d.source("listen"),
 		TLSCert:        d.value("tls-cert"),
 		TLSKey:         d.value("tls-key"),
 		PublicURL:      d.value("public-url"),
 		AllowPlainHTTP: d.value(cli.AllowPlainHTTPFlag) == settingTrue,
 	})
 	if err != nil {
-		return checkResult{statusFail, nameListen, err.Error()}
+		return checkResult{statusFail, nameListen, d.nameSource(err).Error()}
 	}
 
 	switch reason {

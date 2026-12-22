@@ -120,8 +120,8 @@ func TestDoctorAgreesWithServeOnTheDatabase(t *testing.T) {
 		"postgres://db.example/app?sslmode=prefer",
 		"postgres://db.example/app",
 	} {
-		checkDoctorAgrees(t, cli.DatabaseSettings{URL: url, Source: cli.SourceFlag, AllowInsecure: false})
-		checkDoctorAgrees(t, cli.DatabaseSettings{URL: url, Source: cli.SourceFlag, AllowInsecure: true})
+		checkDoctorAgrees(t, cli.DatabaseSettings{URL: url, AllowInsecure: false})
+		checkDoctorAgrees(t, cli.DatabaseSettings{URL: url, AllowInsecure: true})
 	}
 }
 

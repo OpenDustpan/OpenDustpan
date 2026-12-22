@@ -124,47 +124,39 @@ func checkLDAPSettings(p dustpan.LDAPProvider) error {
 		return fmt.Errorf("check the --ldap-* settings: %w", err)
 	}
 
-	name, reason := ldapFieldSetting(field.Field)
+	setting, ok := ldapFieldSettings()[field.Field]
+	if !ok {
+		return fmt.Errorf("check the --ldap-* settings: %w", err)
+	}
 
-	return refuse(name, reason, err)
+	return refuse(setting.flag, setting.reason, err)
 }
 
-// ldapFieldSetting answers the flag of a field that ldapauth.CheckSettings
-// checks, and what to set.
-func ldapFieldSetting(field ldapauth.Field) (string, cli.Reason) {
-	switch field {
-	case ldapauth.FieldBindDN:
-		return "ldap-bind-dn", errLDAPDN
-	case ldapauth.FieldBaseDN:
-		return "ldap-base-dn", errLDAPDN
-	case ldapauth.FieldGroupBaseDN:
-		return "ldap-group-base-dn", errLDAPDN
-	case ldapauth.FieldUserFilter:
-		return "ldap-user-filter", errLDAPUserFilter
-	case ldapauth.FieldGroupFilter:
-		return "ldap-group-filter", errLDAPGroupFilter
-	case ldapauth.FieldSubject:
-		return "ldap-subject", errLDAPSubject
-	case ldapauth.FieldUserNameAttribute:
-		return "ldap-user-name-attribute", errLDAPAttribute
-	case ldapauth.FieldEmailAttribute:
-		return "ldap-email-attribute", errLDAPAttribute
-	case ldapauth.FieldNameAttribute:
-		return "ldap-name-attribute", errLDAPAttribute
-	case ldapauth.FieldDisabledAttribute:
-		return "ldap-disabled-attribute", errLDAPDisabled
-	case ldapauth.FieldGroups:
-		return "ldap-groups", errLDAPGroups
-	case ldapauth.FieldGroupMemberAttribute:
-		return "ldap-group-member-attribute", errLDAPAttribute
-	case ldapauth.FieldGroupMemberOfAttribute:
-		return "ldap-group-member-of-attribute", errLDAPAttribute
-	case ldapauth.FieldGroupNameAttribute:
-		return "ldap-group-name-attribute", errLDAPAttribute
-	case ldapauth.FieldURL:
-		return "ldap-url", errLDAPURL
-	default:
-		return "ldap-url", errLDAPURL
+// ldapFieldSetting is the flag of a field of the LDAP method, and what to set.
+type ldapFieldSetting struct {
+	flag   string
+	reason cli.ReasonError
+}
+
+// ldapFieldSettings answers the setting of each field that
+// ldapauth.CheckSettings checks.
+func ldapFieldSettings() map[ldapauth.Field]ldapFieldSetting {
+	return map[ldapauth.Field]ldapFieldSetting{
+		ldapauth.FieldBindDN:                 {"ldap-bind-dn", errLDAPDN},
+		ldapauth.FieldBaseDN:                 {"ldap-base-dn", errLDAPDN},
+		ldapauth.FieldGroupBaseDN:            {"ldap-group-base-dn", errLDAPDN},
+		ldapauth.FieldUserFilter:             {"ldap-user-filter", errLDAPUserFilter},
+		ldapauth.FieldGroupFilter:            {"ldap-group-filter", errLDAPGroupFilter},
+		ldapauth.FieldSubject:                {"ldap-subject", errLDAPSubject},
+		ldapauth.FieldUserNameAttribute:      {"ldap-user-name-attribute", errLDAPAttribute},
+		ldapauth.FieldEmailAttribute:         {"ldap-email-attribute", errLDAPAttribute},
+		ldapauth.FieldNameAttribute:          {"ldap-name-attribute", errLDAPAttribute},
+		ldapauth.FieldDisabledAttribute:      {"ldap-disabled-attribute", errLDAPDisabled},
+		ldapauth.FieldGroups:                 {"ldap-groups", errLDAPGroups},
+		ldapauth.FieldGroupMemberAttribute:   {"ldap-group-member-attribute", errLDAPAttribute},
+		ldapauth.FieldGroupMemberOfAttribute: {"ldap-group-member-of-attribute", errLDAPAttribute},
+		ldapauth.FieldGroupNameAttribute:     {"ldap-group-name-attribute", errLDAPAttribute},
+		ldapauth.FieldURL:                    {"ldap-url", errLDAPURL},
 	}
 }
 

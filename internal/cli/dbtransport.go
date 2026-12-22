@@ -40,18 +40,22 @@ const (
 // The reasons for a PostgreSQL URL that a command refuses.
 const (
 	// ErrDatabaseUnclear is a URL whose user part, host or port is not clear.
-	ErrDatabaseUnclear = Reason("the user part, the host or the port of the URL is not clear: encode @ as %40 in the " +
-		"password, and encode each other character that is not a letter or a digit in it too, for example / as %2F")
+	ErrDatabaseUnclear = ReasonError(
+		"the user part, the host or the port of the URL is not clear: encode @ as %40 in the " +
+			"password, and encode each other character that is not a letter or a digit in it too, for example / as %2F",
+	)
 
-	errDatabaseDriver = Reason("the database driver refuses the URL: check each setting after the ?, for example " +
-		"sslmode and sslrootcert")
-	errDatabaseTLSForm = Reason("the database URL has a TLS configuration of an unknown form. " + verifyFullFix)
-	errDatabaseAllow   = Reason("the database URL uses sslmode allow" + acceptFallback)
-	errDatabasePrefer  = Reason("the database URL uses sslmode prefer or has no sslmode" + acceptFallback)
-	errDatabaseCA      = Reason("the database URL uses sslmode verify-ca" + acceptInsecure)
-	errDatabaseRequire = Reason("the database URL uses sslmode require" + acceptInsecure)
-	errDatabasePlain   = Reason("the database URL uses sslmode disable" + acceptInsecure)
-	errDatabaseSocket  = Reason("the database URL uses a Unix socket (sslmode unix-socket)" + acceptInsecure)
+	errDatabaseDriver = ReasonError(
+		"the database driver refuses the URL: check each setting after the ?, for example " +
+			"sslmode and sslrootcert",
+	)
+	errDatabaseTLSForm = ReasonError("the database URL has a TLS configuration of an unknown form. " + verifyFullFix)
+	errDatabaseAllow   = ReasonError("the database URL uses sslmode allow" + acceptFallback)
+	errDatabasePrefer  = ReasonError("the database URL uses sslmode prefer or has no sslmode" + acceptFallback)
+	errDatabaseCA      = ReasonError("the database URL uses sslmode verify-ca" + acceptInsecure)
+	errDatabaseRequire = ReasonError("the database URL uses sslmode require" + acceptInsecure)
+	errDatabasePlain   = ReasonError("the database URL uses sslmode disable" + acceptInsecure)
+	errDatabaseSocket  = ReasonError("the database URL uses a Unix socket (sslmode unix-socket)" + acceptInsecure)
 )
 
 // DatabaseSettings holds the settings that decide whether serve may open its
@@ -59,22 +63,21 @@ const (
 type DatabaseSettings struct {
 	// URL is the value of --database.
 	URL string
-	// Source is the source of URL, for the text of a refusal.
-	Source Source
 	// AllowInsecure is the value of --allow-insecure-database.
 	AllowInsecure bool
 }
 
 // CheckDatabaseURL refuses a PostgreSQL URL whose user part, host or port is
-// not clear, before the driver reads it. A value of another form passes: the
+// not clear, before the driver reads it. The caller adds the source of the
+// value with NameSource. A value of another form passes: the
 // form checks of the caller and of the store refuse it.
-func CheckDatabaseURL(source Source, value string) error {
+func CheckDatabaseURL(value string) error {
 	if !IsPostgresURL(value) {
 		return nil
 	}
 
 	if err := pgtransport.CheckURL(value); err != nil {
-		return ByFlag(databaseFlag).Refuse(source, ErrDatabaseUnclear, err)
+		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseUnclear, err)
 	}
 
 	return nil
@@ -94,7 +97,7 @@ func DatabaseTransport(s DatabaseSettings) (pgtransport.Transport, error) {
 		return none, nil
 	}
 
-	if err := CheckDatabaseURL(s.Source, s.URL); err != nil {
+	if err := CheckDatabaseURL(s.URL); err != nil {
 		return none, err
 	}
 
@@ -116,8 +119,8 @@ func IsPostgresURL(database string) bool {
 }
 
 // refuse answers the refusal of the transport of s.
-func (s DatabaseSettings) refuse(reason Reason, cause error) error {
-	return ByFlag(databaseFlag).Refuse(s.Source, reason, errors.Join(ErrDatabaseTransport, cause))
+func (s DatabaseSettings) refuse(reason ReasonError, cause error) error {
+	return ByFlag(databaseFlag).Refuse(SourceDefault, reason, errors.Join(ErrDatabaseTransport, cause))
 }
 
 // parseRefusal answers the refusal of a URL that the classifier refused. The
@@ -135,7 +138,7 @@ func (s DatabaseSettings) parseRefusal(err error) error {
 		return s.refuse(errDatabaseTLSForm, err)
 	}
 
-	return ByFlag(databaseFlag).Refuse(s.Source, errDatabaseDriver, err)
+	return ByFlag(databaseFlag).Refuse(SourceDefault, errDatabaseDriver, err)
 }
 
 // CheckDatabaseTransport applies the transport rule of the start to t:
@@ -143,7 +146,7 @@ func (s DatabaseSettings) parseRefusal(err error) error {
 // caller logs a warning when a weaker mode passes. An unknown mode fails
 // closed, also with s.AllowInsecure. It does not read s.URL.
 func CheckDatabaseTransport(s DatabaseSettings, t pgtransport.Transport) error {
-	var reason Reason
+	var reason ReasonError
 
 	switch t.Mode {
 	case pgtransport.ModeVerifyFull:

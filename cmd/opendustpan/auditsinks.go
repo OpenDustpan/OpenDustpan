@@ -98,7 +98,7 @@ type sinkConfig struct {
 
 // refuse answers the refusal of a sink of the setting of c. The spec of a sink
 // can hold a token in its URL, so no part of it is shown.
-func (c *sinkConfig) refuse(reason cli.Reason, cause error) error {
+func (c *sinkConfig) refuse(reason cli.ReasonError, cause error) error {
 	name := "audit-sink"
 	if errors.Is(c.setting, errLogSink) {
 		name = "log-sink"

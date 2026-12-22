@@ -14,8 +14,8 @@ import (
 	"opendustpan.org/opendustpan/internal/fakecred"
 )
 
-// refusalReason is the reason of the refusals in these tests.
-const refusalReason = cli.Reason("set another value")
+// errRefusal is the reason of the refusals in these tests.
+const errRefusal = cli.ReasonError("set another value")
 
 // TestRefusalText checks the exact text for each source, and proves that the
 // text of the cause is not in it.
@@ -33,17 +33,17 @@ func TestRefusalText(t *testing.T) {
 		cli.SourceFile:    names + ", set by the key " + setting.File + " of the configuration file: set another value",
 		cli.SourceDefault: names + ": set another value",
 	} {
-		err := setting.Refuse(source, refusalReason, cause)
+		err := setting.Refuse(source, errRefusal, cause)
 		if err.Error() != want {
 			t.Errorf("text = %q, want %q", err, want)
 		}
 
-		if !errors.Is(err, refusalReason) || !errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, errRefusal) || !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%v does not match its reason and its cause", err)
 		}
 	}
 
-	if got := setting.Refuse(cli.SourceFlag, refusalReason, nil).Item(2).Error(); !strings.HasSuffix(
+	if got := setting.Refuse(cli.SourceFlag, errRefusal, nil).Item(2).Error(); !strings.HasSuffix(
 		got, ": item 2: set another value",
 	) {
 		t.Errorf("text = %q, want the position of the item", got)
@@ -57,7 +57,7 @@ func TestRefusalShowsTheSystemError(t *testing.T) {
 
 	_, cause := os.ReadFile("/none/" + usageCanary)
 
-	got := cli.ByFlag("config").Refuse(cli.SourceFlag, refusalReason, cause).Error()
+	got := cli.ByFlag("config").Refuse(cli.SourceFlag, errRefusal, cause).Error()
 	if !strings.HasSuffix(got, "(no such file or directory)") || strings.Contains(got, usageCanary) {
 		t.Errorf("text = %q, want the system error and no path", got)
 	}
@@ -68,9 +68,9 @@ func TestRefusalShowsTheSystemError(t *testing.T) {
 func TestNameSource(t *testing.T) {
 	t.Parallel()
 
-	first := cli.ByFlag("listen").Refuse(cli.SourceDefault, refusalReason, nil)
-	second := cli.ByFlag("installation").Refuse(cli.SourceDefault, refusalReason, nil)
-	known := cli.ByFlag("public-url").Refuse(cli.SourceFile, refusalReason, nil)
+	first := cli.ByFlag("listen").Refuse(cli.SourceDefault, errRefusal, nil)
+	second := cli.ByFlag("installation").Refuse(cli.SourceDefault, errRefusal, nil)
+	known := cli.ByFlag("public-url").Refuse(cli.SourceFile, errRefusal, nil)
 
 	err := cli.NameSource(errors.Join(first, second, known), func(s *cli.Setting) cli.Source {
 		if s.Flag == "listen" {
@@ -171,7 +171,8 @@ func TestParseKeepsTheRules(t *testing.T) {
 	help, out := parseSet()
 	help.Usage = func() { cli.PrintUsage(help, nil) }
 
-	if err := cli.Parse(help, []string{"-h"}); !errors.Is(err, flag.ErrHelp) || !strings.Contains(out.String(), "-text") {
+	err := cli.Parse(help, []string{"-h"})
+	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(out.String(), "-text") {
 		t.Errorf("Parse -h = %v, output %q, want ErrHelp and the flags", err, out)
 	}
 }
@@ -230,7 +231,9 @@ func TestDatabaseTransportRefusesAnUnclearURL(t *testing.T) {
 		fakecred.URL("postgres", "app", placeholder, "db.example", "app"), placeholder, "x@"+usageCanary, 1,
 	)
 
-	_, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: raw, Source: cli.SourceEnv, AllowInsecure: true})
+	_, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: raw, AllowInsecure: true})
+	err = cli.NameSource(err, func(*cli.Setting) cli.Source { return cli.SourceEnv })
+
 	if !errors.Is(err, cli.ErrDatabaseUnclear) {
 		t.Fatalf("DatabaseTransport = %v, want ErrDatabaseUnclear", err)
 	}

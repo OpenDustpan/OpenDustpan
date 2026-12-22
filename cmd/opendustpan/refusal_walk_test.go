@@ -117,6 +117,7 @@ func badValues(s *cli.Setting) []string {
 		out = append(out, "a.example:636,*."+usageCanary+":636")
 	case "out":
 		out = []string{"/" + usageCanary + "/none/x.key"}
+	default:
 	}
 
 	return out
@@ -180,6 +181,7 @@ func companions(t *testing.T, s *cli.Setting) map[string]string {
 	case id == "audit-signing-key-file" || id == "audit-verify-keys-file":
 		out["audit-checkpoints"] = "true"
 		out["audit-signing-key-file"] = key
+	default:
 	}
 
 	delete(out, s.Flag)
@@ -211,6 +213,7 @@ func ldapCompanions(id string) map[string]string {
 		out["ldap-disabled-mask"] = "2"
 	case id == "ldap-disabled-values" || id == "ldap-disabled-mask":
 		out["ldap-disabled-attribute"] = "status"
+	default:
 	}
 
 	return out
@@ -218,7 +221,7 @@ func ldapCompanions(id string) map[string]string {
 
 // flagArgs answers values as arguments, in a fixed order.
 func flagArgs(values map[string]string) []string {
-	var out []string
+	out := make([]string, 0, len(values))
 
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		out = append(out, "--"+name+"="+values[name])
@@ -247,7 +250,6 @@ func startWith(t *testing.T, s *cli.Setting, source cli.Source, value string) (s
 
 	args := flagArgs(companions(t, s))
 
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 	t.Setenv("DUSTPAN_LDAP_BIND_PASSWORD", "reader-password")
 	t.Setenv("DUSTPAN_OIDC_CLIENT_SECRET", "client-secret")
 
@@ -259,6 +261,9 @@ func startWith(t *testing.T, s *cli.Setting, source cli.Source, value string) (s
 	case cli.SourceFile:
 		args = append(args, "--config="+writeConfig(t, configWith(t, s, value)))
 	case cli.SourceDefault:
+		t.Fatal("a default is not a source of a wrong value")
+	default:
+		t.Fatalf("unknown source %q", source)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), shutdownWait)
@@ -297,6 +302,22 @@ func sourcesOf(s *cli.Setting) []cli.Source {
 	return out
 }
 
+// namedInAnotherWay reports whether err names s with another error than a
+// RefusalError. The rules of the configuration file name the key. A variable
+// with a bad number reads as -1, and the range check of the start names it.
+func namedInAnotherWay(s *cli.Setting, source cli.Source, err error) bool {
+	if source == cli.SourceFile && errors.Is(err, cli.ErrConfigType) {
+		return true
+	}
+
+	if errors.Is(err, cli.ErrConfigPassword) || errors.Is(err, cli.ErrFlagPassword) {
+		return true
+	}
+
+	return s.Kind == cli.KindInt &&
+		(strings.Contains(err.Error(), "--"+s.Flag) || strings.Contains(err.Error(), s.Name()))
+}
+
 // checkRefused fails when err does not refuse s with its name and its source,
 // or when a text shows a part of the value.
 func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string, err error) {
@@ -310,20 +331,12 @@ func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string
 		t.Errorf("the output or the error shows the value: %v\n%s", err, output)
 	}
 
-	// The rules of the configuration file name the key.
-	if source == cli.SourceFile && errors.Is(err, cli.ErrConfigType) || errors.Is(err, cli.ErrConfigPassword) ||
-		errors.Is(err, cli.ErrFlagPassword) {
+	if namedInAnotherWay(s, source, err) {
 		return
 	}
 
-	refusal, ok := errors.AsType[*cli.Refusal](err)
+	refusal, ok := errors.AsType[*cli.RefusalError](err)
 	if !ok {
-		// A variable with a bad number reads as -1, and the range check of the
-		// start names the setting.
-		if s.Kind == cli.KindInt && (strings.Contains(err.Error(), "--"+s.Flag) || strings.Contains(err.Error(), s.Name())) {
-			return
-		}
-
 		t.Fatalf("the error is not a refusal of a setting: %v", err)
 	}
 
@@ -345,7 +358,7 @@ func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string
 func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
 	t.Helper()
 
-	if refusal, ok := errors.AsType[*cli.Refusal](err); ok && settingID(refusal.Setting()) == settingID(s) {
+	if refusal, ok := errors.AsType[*cli.RefusalError](err); ok && settingID(refusal.Setting()) == settingID(s) {
 		t.Fatalf("the start refuses the value: remove the reason in settingClasses: %v", err)
 	}
 
@@ -365,6 +378,43 @@ func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
 // reads these.
 func secretVariable(s *cli.Setting) bool { return s.Sensitive && s.Flag == "" }
 
+// walkCase is one wrong value of one setting from one source.
+type walkCase struct {
+	setting *cli.Setting
+	source  cli.Source
+	name    string
+	value   string
+}
+
+// walkCases answers a case for each wrong value of each of settings, from each
+// of sources that can set it.
+func walkCases(settings []*cli.Setting, sources ...cli.Source) []walkCase {
+	var out []walkCase
+
+	for _, s := range settings {
+		for _, source := range sourcesOf(s) {
+			if !slices.Contains(sources, source) {
+				continue
+			}
+
+			for i, value := range badValues(s) {
+				name := settingID(s) + "/" + string(source) + "/" + strconv.Itoa(i)
+				out = append(out, walkCase{setting: s, source: source, name: name, value: value})
+			}
+		}
+	}
+
+	return out
+}
+
+// startSettings answers the serve settings that a start reads and that are not
+// a secret themselves.
+func startSettings() []*cli.Setting {
+	return slices.DeleteFunc(slices.Clone(cli.ServeSettings()), func(s *cli.Setting) bool {
+		return s.StepInput || secretVariable(s)
+	})
+}
+
 // TestNoStartShowsARefusedValue gives each serve setting a wrong value from
 // each source, one at a time. The start must refuse the value and name the
 // setting and the source, and no output, log line or error can hold the value.
@@ -372,24 +422,18 @@ func secretVariable(s *cli.Setting) bool { return s.Sensitive && s.Flag == "" }
 func TestNoStartShowsARefusedValue(t *testing.T) {
 	t.Chdir(t.TempDir())
 
-	for _, s := range cli.ServeSettings() {
-		if s.StepInput || secretVariable(s) {
-			continue
-		}
+	for _, c := range walkCases(startSettings(), cli.SourceFlag, cli.SourceEnv, cli.SourceFile) {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 
-		for _, source := range sourcesOf(s) {
-			for i, value := range badValues(s) {
-				t.Run(settingID(s)+"/"+string(source)+"/"+strconv.Itoa(i), func(t *testing.T) {
-					output, err := startWith(t, s, source, value)
+			output, err := startWith(t, c.setting, c.source, c.value)
 
-					if settingClasses()[settingID(s)].accepts != "" {
-						checkAccepted(t, s, output, err)
-					} else {
-						checkRefused(t, s, source, output, err)
-					}
-				})
+			if settingClasses()[settingID(c.setting)].accepts != "" {
+				checkAccepted(t, c.setting, output, err)
+			} else {
+				checkRefused(t, c.setting, c.source, output, err)
 			}
-		}
+		})
 	}
 }
 
@@ -404,6 +448,8 @@ func TestNoStartShowsASecretVariable(t *testing.T) {
 		}
 
 		t.Run(s.Env, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
+
 			output, err := startWith(t, s, cli.SourceEnv, badText)
 			if err != nil {
 				output += err.Error()
@@ -422,40 +468,42 @@ func TestNoStartShowsASecretVariable(t *testing.T) {
 func TestNoReloadShowsARefusedValue(t *testing.T) {
 	t.Parallel()
 
-	for _, s := range cli.ServeSettings() {
-		if s.File == "" {
-			continue
-		}
+	for _, c := range walkCases(cli.ServeSettings(), cli.SourceFile) {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 
-		for i, value := range badValues(s) {
-			t.Run(settingID(s)+"/"+strconv.Itoa(i), func(t *testing.T) {
-				t.Parallel()
+			checkReload(t, c.setting, c.value)
+		})
+	}
+}
 
-				// The start needs a database. The fixture sets one in a variable, which
-				// would win over the file.
-				good := `{}`
-				if s.Flag == "database" {
-					good = `{"database": "sqlite:/tmp/reload-test.db"}`
-				}
+// checkReload writes value for s to the configuration file of a running server
+// and reloads it.
+func checkReload(t *testing.T, s *cli.Setting, value string) {
+	t.Helper()
 
-				fx := newReloadFixture(t, good, map[string]string{
-					"DUSTPAN_LDAP_BIND_PASSWORD": "reader-password", "DUSTPAN_OIDC_CLIENT_SECRET": "client-secret",
-				}, flagArgs(companions(t, s))...)
-				fx.write(t, configWith(t, s, value))
-				fx.r.reload(t.Context(), triggerPoll)
+	// The start needs a database. The fixture sets one in a variable, which
+	// would win over the file.
+	good := `{}`
+	if s.Flag == "database" {
+		good = `{"database": "sqlite:/tmp/reload-test.db"}`
+	}
 
-				class := settingClasses()[settingID(s)]
-				accepts := class.accepts != "" || class.reload != ""
+	fx := newReloadFixture(t, good, map[string]string{
+		"DUSTPAN_LDAP_BIND_PASSWORD": "reader-password", "DUSTPAN_OIDC_CLIENT_SECRET": "client-secret",
+	}, flagArgs(companions(t, s))...)
+	fx.write(t, configWith(t, s, value))
+	fx.r.reload(t.Context(), triggerPoll)
 
-				if got := fx.results.list(); len(got) != 1 || got[0] != accepts {
-					t.Fatalf("results = %v, want one result %v:\n%s", got, accepts, fx.logs.String())
-				}
+	class := settingClasses()[settingID(s)]
+	accepts := class.accepts != "" || class.reload != ""
 
-				if strings.Contains(fx.logs.String(), usageCanary) && (!accepts || s.Sensitive) {
-					t.Errorf("the log shows the value:\n%s", fx.logs.String())
-				}
-			})
-		}
+	if got := fx.results.list(); len(got) != 1 || got[0] != accepts {
+		t.Fatalf("results = %v, want one result %v:\n%s", got, accepts, fx.logs.String())
+	}
+
+	if strings.Contains(fx.logs.String(), usageCanary) && (!accepts || s.Sensitive) {
+		t.Errorf("the log shows the value:\n%s", fx.logs.String())
 	}
 }
 
@@ -518,23 +566,26 @@ func TestNoCommandShowsARefusedValue(t *testing.T) {
 	for _, command := range commandTable() {
 		path := strings.Join(command.Path, " ")
 
-		for _, s := range command.Settings {
-			// serve has its own walk. The off switch of the host command has no flag.
-			if path == commandServe || s.StepInput || commandAccepts()[path+" "+settingID(s)] != "" {
+		// serve has its own walk.
+		if path == commandServe {
+			continue
+		}
+
+		settings := slices.DeleteFunc(slices.Clone(command.Settings), func(s *cli.Setting) bool {
+			return s.StepInput || commandAccepts()[path+" "+settingID(s)] != ""
+		})
+
+		for _, c := range walkCases(settings, cli.SourceFlag, cli.SourceEnv) {
+			// The off switch of the host command has no flag.
+			if c.source == cli.SourceFlag && c.setting.Flag == "disable-host-recovery" {
 				continue
 			}
 
-			for _, source := range sourcesOf(s) {
-				if source == cli.SourceFile || source == cli.SourceFlag && s.Flag == "disable-host-recovery" {
-					continue
-				}
+			t.Run(path+"/"+c.name, func(t *testing.T) {
+				t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 
-				for i, value := range badValues(s) {
-					t.Run(path+"/"+settingID(s)+"/"+string(source)+"/"+strconv.Itoa(i), func(t *testing.T) {
-						checkCommand(t, &command, s, source, value)
-					})
-				}
-			}
+				checkCommand(t, &command, c.setting, c.source, c.value)
+			})
 		}
 	}
 }
@@ -552,8 +603,6 @@ func checkCommand(t *testing.T, command *cli.Command, s *cli.Setting, source cli
 			args = append(args, "--"+other.Flag+"="+good)
 		}
 	}
-
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 
 	if source == cli.SourceFlag {
 		args = append(args, "--"+s.Flag+"="+value)

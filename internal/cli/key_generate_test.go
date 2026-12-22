@@ -191,7 +191,10 @@ func TestKeyGenerateNeverOverwrites(t *testing.T) {
 			t.Fatalf("key generate over %s: error = %v, want ErrKeyFileExists", filepath.Base(path), err)
 		}
 
-		if !strings.Contains(err.Error(), "invalid --out, set by the flag: a file exists at this path. Set the path of a new file") {
+		if !strings.Contains(
+			err.Error(),
+			"invalid --out, set by the flag: a file exists at this path. Set the path of a new file",
+		) {
 			t.Fatalf("error = %q, want the setting that helps", err)
 		}
 

@@ -249,13 +249,13 @@ func fieldError(field Field, reason string) error {
 // and answers a FieldError for the first one that is not valid. It needs no
 // password and no function, so a start can call it before it reads a secret.
 func CheckSettings(cfg Config) error {
-	_, err := checkSettings(cfg)
+	_, err := settingsEndpoint(cfg)
 
 	return err
 }
 
-// checkSettings is CheckSettings with the endpoint of the URL.
-func checkSettings(cfg Config) (endpoint, error) {
+// settingsEndpoint is CheckSettings with the endpoint of the URL.
+func settingsEndpoint(cfg Config) (endpoint, error) {
 	for _, check := range []func(Config) error{
 		checkDNSettings, checkUserFilter, checkSubject, checkAttributes, checkGroups,
 	} {
@@ -273,7 +273,7 @@ func checkConfig(cfg Config) (endpoint, error) {
 		return endpoint{host: "", address: "", transport: 0}, err
 	}
 
-	return checkSettings(cfg)
+	return settingsEndpoint(cfg)
 }
 
 // checkBasics checks the functions, the provider ID, the password of the

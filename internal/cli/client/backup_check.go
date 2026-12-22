@@ -35,7 +35,7 @@ import (
 var ErrBackupID = errors.New("backup id is missing: set --backup <id>")
 
 // errBackupIDForm is a backup ID of the wrong form.
-const errBackupIDForm = cli.Reason("set an ID that opendustpan backup printed, for example bkp-aaa")
+const errBackupIDForm = cli.ReasonError("set an ID that opendustpan backup printed, for example bkp-aaa")
 
 // backupCheckFlags holds the settings of the backup check subcommand: the
 // server to ask and the backup ID to check. The token comes from

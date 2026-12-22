@@ -52,7 +52,7 @@ func LoadAdminTokensFrom(lookup func(key string) (string, bool)) ([]string, erro
 
 // refuseTokenFile answers the refusal of the token file. The path can be a
 // token that was put in the wrong variable, so it is not shown.
-func refuseTokenFile(reason cli.Reason, cause error) error {
+func refuseTokenFile(reason cli.ReasonError, cause error) error {
 	return cli.ByEnv(AdminTokenFileEnvVar).Refuse(cli.SourceDefault, reason, cause)
 }
 

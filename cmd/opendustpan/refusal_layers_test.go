@@ -56,6 +56,7 @@ func TestAnOverriddenValueIsNotShown(t *testing.T) {
 				"blob-store": "fs", "log-level": "info",
 			}[name]
 
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 			t.Setenv(s.Env, usageCanary)
 
 			output, err := startWith(t, s, cli.SourceFlag, good)

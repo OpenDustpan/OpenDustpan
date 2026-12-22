@@ -12,7 +12,7 @@ import (
 
 // errJobRetention reports a plan or job log retention that is not a Go
 // duration from history.MinRetention to history.MaxRetention.
-const errJobRetention = cli.Reason("use a Go duration from 24h to 87600h, for example 9600h")
+const errJobRetention = cli.ReasonError("use a Go duration from 24h to 87600h, for example 9600h")
 
 // registerJobRetention registers the retention flags of plans and job logs.
 func (f *serveFlags) registerJobRetention(fs *flag.FlagSet) {
@@ -44,11 +44,19 @@ func (f *serveFlags) checkJobRetention() error {
 func (f *serveFlags) parseJobRetention(name, text string) (time.Duration, error) {
 	period, err := time.ParseDuration(text)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", errcode.SettingsRetentionInvalid, f.nameSource(refuse(name, errJobRetention, err)))
+		return 0, fmt.Errorf(
+			"%s: %w",
+			errcode.SettingsRetentionInvalid,
+			f.nameSource(refuse(name, errJobRetention, err)),
+		)
 	}
 
 	if err := history.ValidateRetention(name, period); err != nil {
-		return 0, fmt.Errorf("%s: %w", errcode.SettingsRetentionInvalid, f.nameSource(refuse(name, errJobRetention, err)))
+		return 0, fmt.Errorf(
+			"%s: %w",
+			errcode.SettingsRetentionInvalid,
+			f.nameSource(refuse(name, errJobRetention, err)),
+		)
 	}
 
 	return period, nil

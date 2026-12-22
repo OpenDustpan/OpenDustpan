@@ -743,7 +743,7 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 	}
 
 	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{
-		URL: f.database, Source: cli.SourceDefault, AllowInsecure: f.allowInsecureDatabase,
+		URL: f.database, AllowInsecure: f.allowInsecureDatabase,
 	})
 
 	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
@@ -894,7 +894,7 @@ func checkDatabaseTransport(database string, allowInsecure bool) error {
 	}
 
 	_, err := cli.DatabaseTransport(cli.DatabaseSettings{
-		URL: database, Source: cli.SourceDefault, AllowInsecure: allowInsecure,
+		URL: database, AllowInsecure: allowInsecure,
 	})
 
 	return err

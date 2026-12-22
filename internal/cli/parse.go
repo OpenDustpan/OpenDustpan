@@ -10,7 +10,7 @@ import (
 
 // ErrFlagSyntax reports an argument that starts like a flag and has no flag
 // name, for example ---database=<url>. The error does not show the argument.
-const ErrFlagSyntax = Reason("an argument starts with - and has no valid flag name: write --<flag>=<value>")
+const ErrFlagSyntax = ReasonError("an argument starts with - and has no valid flag name: write --<flag>=<value>")
 
 // Parse parses args with fs, and no text that it writes or returns holds the
 // value of a flag.
@@ -23,7 +23,7 @@ const ErrFlagSyntax = Reason("an argument starts with - and has no valid flag na
 // flag set with no usage function prints only the name of its command: the
 // flag package does not know the declared defaults of the flags.
 func Parse(fs *flag.FlagSet, args []string) error {
-	var refused *Refusal
+	var refused *RefusalError
 
 	guards := map[*flag.Flag]flag.Value{}
 
@@ -54,10 +54,10 @@ func Parse(fs *flag.FlagSet, args []string) error {
 		restore()
 		fs.SetOutput(out)
 
-		if usage == nil {
-			_, _ = fmt.Fprintf(out, "Usage of %s:\n", fs.Name())
-		} else {
+		if usage != nil {
 			usage()
+		} else {
+			PrintUsage(flag.NewFlagSet(fs.Name(), flag.ContinueOnError), nil)
 		}
 
 		fs.SetOutput(io.Discard)
@@ -109,7 +109,7 @@ func isBoolFlag(value flag.Value) bool {
 }
 
 // valueReason answers the reason for a refused value of a flag of this type.
-func valueReason(value flag.Value) Reason {
+func valueReason(value flag.Value) ReasonError {
 	if isBoolFlag(value) {
 		return ErrBadBool
 	}

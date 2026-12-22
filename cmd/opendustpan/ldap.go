@@ -331,13 +331,3 @@ func ldapRoots(path string) (*x509.CertPool, error) {
 
 	return pool, nil
 }
-
-// unwrapPathError returns the cause of a path error. The path error holds
-// only the last element of the path, and the caller names the whole path.
-func unwrapPathError(err error) error {
-	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
-		return pathErr.Err
-	}
-
-	return err
-}

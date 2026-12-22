@@ -3,6 +3,7 @@ package pgtransport
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -89,12 +90,10 @@ func CheckURL(raw string) error {
 	at := strings.Index(authority, "@") + 1
 	user, hosts := authority[:at], authority[at:]
 
-	if hosts != "" {
-		for host := range strings.SplitSeq(hosts, ",") {
-			if !clearHost(host) {
-				return ErrUnclear
-			}
-		}
+	// A URL with no host names it in the query, for example a Unix socket.
+	if hosts != "" &&
+		slices.ContainsFunc(strings.Split(hosts, ","), func(host string) bool { return !clearHost(host) }) {
+		return ErrUnclear
 	}
 
 	// The parser refuses a % with no two hex digits after it, and a character
@@ -114,32 +113,31 @@ func clearHost(text string) bool {
 	host, port, hasPort := strings.Cut(text, ":")
 
 	if inside, isIPv6 := strings.CutPrefix(text, "["); isIPv6 {
+		var rest string
+
 		var closed bool
 
-		host, port, closed = strings.Cut(inside, "]")
+		host, rest, closed = strings.Cut(inside, "]")
 		if !closed || strings.Trim(host, "0123456789abcdefABCDEF:.") != "" {
 			return false
 		}
 
-		if port == "" {
-			return host != ""
-		}
-
-		port, hasPort = strings.CutPrefix(port, ":")
-		if !hasPort {
+		port, hasPort = strings.CutPrefix(rest, ":")
+		if rest != "" && !hasPort {
 			return false
 		}
 	} else if strings.ContainsFunc(host, func(r rune) bool { return !hostRune(r) }) {
 		return false
 	}
 
-	if !hasPort {
-		return host != ""
-	}
+	return host != "" && (!hasPort || clearPort(port))
+}
 
-	n, err := strconv.ParseUint(port, 10, 16)
+// clearPort reports whether text is a number from 1 to 65535.
+func clearPort(text string) bool {
+	n, err := strconv.ParseUint(text, 10, 16)
 
-	return err == nil && n > 0 && host != ""
+	return err == nil && n > 0
 }
 
 // hostRune reports whether r can stand in a host name or an IPv4 address.

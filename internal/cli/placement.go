@@ -75,6 +75,8 @@ type placementAddFlags struct {
 // It returns the error of the server flags, so the command stops before it
 // sends a request.
 func (p *placementAddFlags) registerAll(fs *flag.FlagSet, server *serverFlags) error {
+	fs.Usage = func() { PrintUsage(fs, PlacementAddCommand(nil).Settings) }
+
 	p.register(fs)
 
 	return server.register(fs)
@@ -216,7 +218,6 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { PrintUsage(fs, PlacementAddCommand(nil).Settings) }
 
 	if err := pf.registerAll(fs, &f); err != nil {
 		return fmt.Errorf("read settings: %w", err)
