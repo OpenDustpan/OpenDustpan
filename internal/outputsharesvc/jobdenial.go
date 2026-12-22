@@ -37,7 +37,7 @@ func jobKey(p identity.Principal, jobNamespace namespace.Name) denylimit.Key {
 		Principal: p.JobTokenID(),
 		Action:    string(identity.ActionUnitReadOutputs),
 		Kind:      "job",
-		Scope:     jobNamespace.String(),
+		Scope:     jobNamespace,
 	}
 }
 

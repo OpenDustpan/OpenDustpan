@@ -217,3 +217,53 @@ func TestStepEndReportAuditFails(t *testing.T) {
 		}
 	}
 }
+
+// reportDown fails each append of the action and takes every other entry.
+type reportDown struct {
+	*testAudit
+
+	action string
+}
+
+func (a reportDown) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if e.Action == a.action {
+		return audit.Entry{}, context.DeadlineExceeded
+	}
+
+	return a.testAudit.Append(ctx, fence, e)
+}
+
+// TestFailedReportsWriteNoCounts proves that a report that cannot be written
+// does not fill the installation log: with a full limiter, each retry answers
+// 503 and writes no entry with a count.
+//
+// Removal test: write the count before the report, and each retry writes one.
+func TestFailedReportsWriteNoCounts(t *testing.T) {
+	t.Parallel()
+
+	for name, rep := range stepReports() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnvWith(t, wiringBackends()[0], func(cfg *runnerapi.Config) {
+				base, ok := cfg.Audit.(*testAudit)
+				if !ok {
+					t.Error("the handler has no test audit log")
+				}
+
+				cfg.Audit = reportDown{testAudit: base, action: rep.action}
+				cfg.DenialLimiter = fullLimiter()
+			})
+			l := s.launch()
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), http.StatusNoContent, "")
+
+			for range 5 {
+				l.expect(t, "end", rep.end(l, "init"), http.StatusServiceUnavailable, protocol.ErrorUnavailable)
+			}
+
+			if got := log.suppressedEntries(); len(got) != 0 {
+				t.Fatalf("entries with a count = %+v, want none", got)
+			}
+		})
+	}
+}

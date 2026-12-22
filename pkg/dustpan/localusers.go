@@ -202,7 +202,7 @@ const breakGlassLimitReason = "the break-glass session limit could not be read; 
 func breakGlassLimitKey() denylimit.Key {
 	return denylimit.Key{
 		Principal: history.ServerSubject, Action: session.ActionBreakGlassLimitUnread,
-		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: string(audit.ServerScope),
+		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: audit.ServerScope,
 	}
 }
 

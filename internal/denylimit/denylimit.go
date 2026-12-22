@@ -33,6 +33,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Default bounds. The values keep one principal to one entry for each action,
@@ -69,11 +71,15 @@ const AggregateMark = "*"
 // separate keys. The Kind also starts with the name of the adapter, so the
 // refusals of two adapters of one tool have separate keys. The sets of tools
 // and adapters are fixed in code, so the keys stay bounded.
+//
+// Scope is the namespace whose audit log gets the count of the denials, or the
+// installation scope. A recorder that shares the limiter writes the count of
+// another recorder there, so any other value belongs in Kind.
 type Key struct {
 	Principal string
 	Action    string
 	Kind      string
-	Scope     string
+	Scope     namespace.Name
 	// room says which room of the table the key uses. Only AllowClient sets it,
 	// so a key that a caller makes is never equal to the key of a client or to
 	// the aggregate key of a network, whatever its text.

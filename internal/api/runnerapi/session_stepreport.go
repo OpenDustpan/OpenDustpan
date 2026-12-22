@@ -11,14 +11,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// stepReportKeyKind is the kind of the limiter keys of the reports of a step
-// end. The action of the key tells the reports of one step apart.
+// stepReportKeyKind starts the kind of the limiter keys of the reports of a step
+// end. The step follows it. The action of the key tells the reports of one step
+// apart.
 const stepReportKeyKind = "runner:step-report"
 
 // stepReportKey returns the limiter key of the report with the action, for one
-// step of the session of c.
+// step of the session of c. A held count goes to the installation log.
 func stepReportKey(c *call, action identity.Action, step string) denylimit.Key {
-	return denylimit.Key{Principal: c.session.ID, Action: string(action), Kind: stepReportKeyKind, Scope: step}
+	return denylimit.Key{
+		Principal: c.session.ID, Action: string(action), Kind: stepReportKeyKind + ":" + step,
+		Scope: handoffScope(""),
+	}
 }
 
 // recordStepReport calls write, which appends the entries of one report of a
@@ -49,16 +53,9 @@ func (h *Handler) recordStepReport(
 	}
 
 	suppressed := decision.Suppressed
-
 	if decision.Overflow {
 		// The table of the limiter is full: its count stands for the reports
-		// of other keys, so it gets an entry of its own.
-		if err := h.appendServerEntry(ctx, handoffOverflowEntry(h.now(), suppressed)); err != nil {
-			h.limiter.Release(key, decision)
-
-			return fmt.Errorf("%w: append the count of the limiter: %w", namespace.ErrUnavailable, err)
-		}
-
+		// of other keys, so it gets an entry of its own below.
 		suppressed = 0
 	}
 
@@ -66,6 +63,15 @@ func (h *Handler) recordStepReport(
 		h.limiter.Release(key, decision)
 
 		return fmt.Errorf("%w: append the entries of a step report: %w", namespace.ErrUnavailable, err)
+	}
+
+	// The entry of the count comes after the report. Before it, each retry of a
+	// report that fails would write one more. When this entry fails, the limiter
+	// keeps the count, and a later flush writes it.
+	if decision.Overflow && decision.Suppressed > 0 {
+		h.flushHandoffPending(ctx, r, []denylimit.Pending{{
+			Key: key, Suppressed: decision.Suppressed, Overflow: true, Network: "", First: "",
+		}})
 	}
 
 	return nil

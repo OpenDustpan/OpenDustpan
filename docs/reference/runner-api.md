@@ -524,8 +524,9 @@ For each entry of the list, the server writes one audit entry before it answers
 204. The audit entry has the action `source:fetch`, the event
 `git-request-refused` and the outcome `denied`. It names the step, the reason,
 the repository, the count and the connection. The job, the namespace and the
-stack or workspace come from the claim of the session. When the server cannot write an entry, it answers 503 with the code
-`unavailable`, and the launcher sends the end again.
+stack or workspace come from the claim of the session. When the server cannot
+write an entry, it answers 503 with the code `unavailable`, and the launcher
+sends the end again.
 
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
@@ -542,7 +543,16 @@ no entry. For `helperDenials` and `sweepFailure`, the reason then ends with
 `; <n> further reports since the last entry`. For `gitRefusals`, the entry has the
 change `suppressed`. When the launcher sends no more step ends, the number goes
 to one entry in the installation log, as
-[each other limited refusal does](../guides/audit-log.md).
+[each other limited refusal does](../guides/audit-log.md). That entry has the
+outcome `denied`, also for a failed sweep. It names the session and the step in
+its object, and not the job.
+
+A later step end in the same minute can have other reasons. Its reasons get no
+entry, only the number does. A session has a limit of 64 keys, one for each
+report of each step. The reports above the limit share one key, so they get one
+report in each minute. When the server has no room for a new key, it writes one
+report in each minute for all the keys without room. The others are only in the
+number of the entry with the action `denials:suppressed`.
 
 Read the entries of a failed sweep with:
 

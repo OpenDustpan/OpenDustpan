@@ -117,7 +117,8 @@ func (h *Handler) handoffAppendFailed(ctx context.Context, appendErr error) {
 // flushHandoffPending writes one entry for each count that the limiter held back
 // in a window that ended. The keys can come from other adapters that share the
 // limiter, so each entry lands in the installation scope. A failed append logs
-// and counts the failure.
+// and counts the failure, and the limiter keeps that count and the rest for a
+// later flush.
 func (h *Handler) flushHandoffPending(ctx context.Context, r *http.Request, pending []denylimit.Pending) {
 	if len(pending) == 0 {
 		return
@@ -128,11 +129,16 @@ func (h *Handler) flushHandoffPending(ctx context.Context, r *http.Request, pend
 
 	for i := range pending {
 		if ctx.Err() != nil {
+			h.limiter.Hold(pending[i:])
+
 			return
 		}
 
 		if err := h.appendServerEntry(ctx, h.handoffPendingEntry(r, &pending[i])); err != nil {
 			h.handoffAppendFailed(ctx, err)
+			h.limiter.Hold(pending[i:])
+
+			return
 		}
 	}
 }
@@ -333,12 +339,12 @@ func (h *Handler) appendHandoffRefusal(
 var errNoServerAudit = errors.New("audit store has no installation scope")
 
 // handoffScope returns the scope part of the limiter key of ns.
-func handoffScope(ns namespace.Name) string {
+func handoffScope(ns namespace.Name) namespace.Name {
 	if ns == "" {
-		return audit.ServerScope.String()
+		return audit.ServerScope
 	}
 
-	return ns.String()
+	return ns
 }
 
 // handoffRefusalEntry returns the entry of ref in the scope. Its outcome is

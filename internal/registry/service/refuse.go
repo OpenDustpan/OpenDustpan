@@ -339,7 +339,7 @@ func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, w
 		Principal: e.Subject,
 		Action:    e.Action,
 		Kind:      limiterKind + kind,
-		Scope:     e.Namespace.String(),
+		Scope:     e.Namespace,
 	}
 
 	decision := s.limiter.Allow(key)
@@ -394,8 +394,8 @@ func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending)
 
 // appendFlush writes the flush entry e in the namespace scope when it names a
 // namespace that exists, and in the installation scope otherwise.
-func (s *Service) appendFlush(ctx context.Context, scope string, e audit.Entry) {
-	name, err := namespace.ParseName(scope)
+func (s *Service) appendFlush(ctx context.Context, scope namespace.Name, e audit.Entry) {
+	name, err := namespace.ParseName(scope.String())
 	if err != nil || name == audit.ServerScope {
 		s.appendServer(ctx, e)
 
