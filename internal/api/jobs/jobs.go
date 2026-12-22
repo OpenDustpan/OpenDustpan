@@ -21,9 +21,9 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -62,7 +62,7 @@ type Config struct {
 	// PlanReaders make the masked summary of a stored plan, one reader for
 	// each tool. Without one, or without Artifacts, the handler serves no plan
 	// route.
-	PlanReaders []changeorder.PlanReader
+	PlanReaders []plansummary.PlanReader
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
@@ -127,7 +127,7 @@ type Handler struct {
 	units      coreinventory.Reader
 	artifacts  job.ArtifactReader
 	// planReaders holds the reader of each tool.
-	planReaders map[string]changeorder.PlanReader
+	planReaders map[string]plansummary.PlanReader
 	// planReads limits the plan reads that run at one time.
 	planReads  *streamLimiter
 	authz      identity.Authorizer
@@ -182,7 +182,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		jobs:        cfg.Jobs,
 		units:       cfg.Units,
 		artifacts:   cfg.Artifacts,
-		planReaders: map[string]changeorder.PlanReader{},
+		planReaders: map[string]plansummary.PlanReader{},
 		planReads:   newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
 		authz:       cfg.Authorizer,
 		logs:        logLimits(cfg.Logs),
