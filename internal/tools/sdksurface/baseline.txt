@@ -423,8 +423,10 @@ pkg/identity/identitytest: AuthorizerFactory is not reachable
 pkg/identity/identitytest: ListCheck is not reachable
 pkg/identity/identitytest: PolicyAuthorizer is not reachable
 pkg/identity: AdminOnly is not reachable
+pkg/identity: CancelingJobRule is not reachable
 pkg/identity: Chain is not reachable
 pkg/identity: ExactScoper is not reachable
+pkg/identity: JobCancels is not reachable
 pkg/identity: JobTokenRule is not reachable
 pkg/identity: JobUnit is not reachable
 pkg/identity: JobUnits is not reachable

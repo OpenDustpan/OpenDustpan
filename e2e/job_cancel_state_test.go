@@ -134,6 +134,19 @@ resource "terraform_data" "stopped" {
 	}
 }
 
+// lockedDoc is the lock of a workspace document.
+type lockedDoc struct {
+	Data lockedData `json:"data"`
+}
+
+type lockedData struct {
+	Attributes lockedAttributes `json:"attributes"`
+}
+
+type lockedAttributes struct {
+	Locked bool `json:"locked"`
+}
+
 // checkCanceledState checks that the current state holds the resource that the apply
 // made, and that no lock stays.
 func checkCanceledState(ctx context.Context, t *testing.T, env *e2e.Env) {
@@ -151,14 +164,7 @@ func checkCanceledState(ctx context.Context, t *testing.T, env *e2e.Env) {
 		t.Fatalf("workspace after the cancel = %d, %v", status, err)
 	}
 
-	var doc struct {
-		Data struct {
-			Attributes struct {
-				Locked bool `json:"locked"`
-			} `json:"attributes"`
-		} `json:"data"`
-	}
-
+	var doc lockedDoc
 	if err = json.Unmarshal([]byte(body), &doc); err != nil || doc.Data.Attributes.Locked {
 		t.Fatalf("the workspace is locked after the cancel, or its document is not valid: %v", err)
 	}

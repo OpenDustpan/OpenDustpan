@@ -100,17 +100,25 @@ func TestCanceledApplyWritesItsStateAndUnlocks(t *testing.T) {
 					return
 				}
 
-				e.cancelJob(t, limit.age)
-
-				if status, body := e.send(t, e.token, tc.write(e)); status != tc.written {
-					t.Fatalf("write = %d %s, want %d", status, body, tc.written)
-				}
-
-				if status, body := e.send(t, e.token, unlockOf(e, tc)); status != http.StatusOK {
-					t.Fatalf("unlock = %d %s, want 200", status, body)
-				}
+				checkLastWrite(t, e, tc, limit.age)
 			})
 		}
+	}
+}
+
+// checkLastWrite cancels the job of e with the age age, and checks that the token
+// writes and unlocks.
+func checkLastWrite(t *testing.T, e gateEnv, tc lockedWrite, age time.Duration) {
+	t.Helper()
+
+	e.cancelJob(t, age)
+
+	if status, body := e.send(t, e.token, tc.write(e)); status != tc.written {
+		t.Fatalf("write = %d %s, want %d", status, body, tc.written)
+	}
+
+	if status, body := e.send(t, e.token, unlockOf(e, tc)); status != http.StatusOK {
+		t.Fatalf("unlock = %d %s, want 200", status, body)
 	}
 }
 
