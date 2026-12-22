@@ -277,10 +277,56 @@ func RoutingChanges(before, after *Document) []string {
 		}
 	}
 
-	for _, k := range slices.Sorted(maps.Keys(tainted)) {
-		p := tainted[k]
+	return append(out, changedReads(b, a, tainted)...)
+}
+
+// changedReads returns the paths of reads whose value differs between the two
+// documents, and the expressions among them that have another order. The open
+// computes the expressions in document order: an expression that reads a later one
+// gets the value of an import, so the order is a part of the value.
+func changedReads(b, a *Document, reads map[string][]string) []string {
+	var out []string
+
+	for _, k := range slices.Sorted(maps.Keys(reads)) {
+		p := reads[k]
 		if nodeText(b.nodeAt(p)) != nodeText(a.nodeAt(p)) {
 			out = append(out, topValues+joinSegments(p))
+		}
+	}
+
+	before, after := b.expressionOrder(reads), a.expressionOrder(reads)
+	inBoth := func(list, other []string) []string {
+		return slices.DeleteFunc(slices.Clone(list), func(at string) bool { return !slices.Contains(other, at) })
+	}
+
+	old := inBoth(before, after)
+	for i, at := range inBoth(after, before) {
+		if at != old[i] && !slices.Contains(out, at) {
+			out = append(out, at)
+		}
+	}
+
+	return out
+}
+
+// expressionOrder returns the path of each expression that reads touches, in
+// document order.
+func (d *Document) expressionOrder(reads map[string][]string) []string {
+	var out []string
+
+	for _, l := range d.leaves {
+		text, ok := l.entry.Value.(string)
+		if !ok || !strings.Contains(text, "${") {
+			continue
+		}
+
+		at := splitJoined(l.entry.Path)
+		for _, p := range reads {
+			if n := min(len(p), len(at)); slices.Equal(p[:n], at[:n]) {
+				out = append(out, topValues+joinSegments(at))
+
+				break
+			}
 		}
 	}
 
