@@ -382,14 +382,14 @@ func (c *HACluster) SetBinary(bin string) {
 // single instance answers, also when the proxy would send the request to
 // another one. It sends the "token" scheme of the Pulumi CLI.
 func (e *Env) InstanceRequest(ctx context.Context, i int, method, path, body string) (int, string, error) {
-	return e.instanceRequest(ctx, i, instanceCall{scheme: "token", method: method, path: path, body: body})
+	return e.callInstance(ctx, i, instanceCall{scheme: "token", method: method, path: path, body: body})
 }
 
 // InstanceServerAPIGet sends one GET of the installation API to instance i
 // itself, as InstanceRequest does. It sends the token as a Bearer credential,
 // the only scheme that the installation API reads.
 func (e *Env) InstanceServerAPIGet(ctx context.Context, i int, path string) (int, string, error) {
-	return e.instanceRequest(ctx, i, instanceCall{scheme: "Bearer", method: http.MethodGet, path: path, body: ""})
+	return e.callInstance(ctx, i, instanceCall{scheme: "Bearer", method: http.MethodGet, path: path, body: ""})
 }
 
 // instanceCall is one request to a single instance. scheme is the
@@ -398,8 +398,8 @@ type instanceCall struct {
 	scheme, method, path, body string
 }
 
-// instanceRequest sends call to instance i with the bootstrap token.
-func (e *Env) instanceRequest(ctx context.Context, i int, call instanceCall) (int, string, error) {
+// callInstance sends call to instance i with the bootstrap token.
+func (e *Env) callInstance(ctx context.Context, i int, call instanceCall) (int, string, error) {
 	cluster := e.ha
 	if cluster == nil || i < 0 || i >= len(cluster.instances) {
 		return 0, "", fmt.Errorf("%w: instance %d", errInstanceDown, i)
