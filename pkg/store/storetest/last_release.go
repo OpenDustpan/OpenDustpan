@@ -285,7 +285,7 @@ func testLastReleaseInventory(t *testing.T, s WorkspaceStore) {
 				locked := lockTestWorkspace(t, s, ns, current, "alice")
 				released := forcedRelease(locked, forcedAt)
 
-				err := s.SaveWorkspaceRecording(
+				err = s.SaveWorkspaceRecording(
 					t.Context(),
 					released,
 					ns.Fence(),
