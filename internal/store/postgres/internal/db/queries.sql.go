@@ -26716,11 +26716,12 @@ func (q *Queries) LockRunnerHandoffToken(ctx context.Context, sha256 string) (Ru
 }
 
 const lockServerAuditScope = `-- name: LockServerAuditScope :exec
-SELECT pg_advisory_xact_lock(418581342580)
+SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':server audit scope', 0))
 `
 
 // Orders the appends of the audit scope @server, which has no namespace row
-// to lock. The key is fixed: 0x6175646974 is "audit" in ASCII.
+// to lock. The key holds the schema, so installations that share a database
+// in several schemas do not wait for each other.
 func (q *Queries) LockServerAuditScope(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockServerAuditScope)
 	return err

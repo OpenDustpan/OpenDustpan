@@ -21,7 +21,7 @@ import (
 // lock of the scope first. The test holds the lock by hand: a path that does
 // not take the lock runs while the hold is open, and its append can then
 // read the same last entry as another append. Each case opens a database of
-// its own, because the key of the advisory lock is fixed.
+// its own, so no case waits for the lock of another one.
 func TestNameLockAppendsWaitForTheServerAuditScopeLock(t *testing.T) {
 	t.Parallel()
 

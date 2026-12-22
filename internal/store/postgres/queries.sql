@@ -2466,8 +2466,9 @@ SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':passkey sign
 
 -- name: LockServerAuditScope :exec
 -- Orders the appends of the audit scope @server, which has no namespace row
--- to lock. The key is fixed: 0x6175646974 is "audit" in ASCII.
-SELECT pg_advisory_xact_lock(418581342580);
+-- to lock. The key holds the schema, so installations that share a database
+-- in several schemas do not wait for each other.
+SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':server audit scope', 0));
 
 -- name: PutGroupMapping :execrows
 INSERT INTO group_mappings (source, source_id, claim_value, group_id, created_by, created_at_ms)
