@@ -909,8 +909,12 @@ func (h *Handler) refuseRenewal(ctx context.Context, e audit.Entry, caller *sess
 			"session renewal failed after a credential change", faultlog.Cause(err), "session.renew")
 	}
 
-	if _, appendErr := h.audit.AppendServer(ctx, e); appendErr != nil {
-		h.failAudit(ctx)
+	// A client that closes its connection cannot stop the append.
+	appendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalAppendTimeout)
+	defer cancel()
+
+	if _, appendErr := h.audit.AppendServer(appendCtx, e); appendErr != nil {
+		h.failAudit(appendCtx)
 	}
 }
 
