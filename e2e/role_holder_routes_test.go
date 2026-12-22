@@ -61,9 +61,9 @@ func roleHolderScenario(t *testing.T, env *e2e.Env) {
 	}
 
 	const (
-		secrets = "/api/agent/secrets"
-		secret  = `{"name":"model-key","value":"e2e-model-key"}`
-		publish = `{"draftVersion": 1}`
+		itemsPath = "/api/agent/secrets"
+		item      = `{"name":"model-key","value":"e2e-model-key"}`
+		publish   = `{"draftVersion": 1}`
 	)
 
 	step("the viewer cannot write a draft", viewer, http.MethodPut, pgBase+"/draft", pgDraft, http.StatusForbidden)
@@ -77,10 +77,10 @@ func roleHolderScenario(t *testing.T, env *e2e.Env) {
 	step("the viewer cannot retire", viewer, http.MethodPost, pgBase+"/versions/1/retire", "", http.StatusForbidden)
 	step("the namespace admin retires", admin, http.MethodPost, pgBase+"/versions/1/retire", "", http.StatusNoContent)
 
-	step("the namespace admin cannot store a model key", admin, http.MethodPost, secrets, secret, http.StatusForbidden)
-	step("the operator stores a model key", operator, http.MethodPost, secrets, secret, http.StatusCreated)
-	step("the site administrator lists the model keys", site, http.MethodGet, secrets, "", http.StatusOK)
-	step("the viewer cannot list the model keys", viewer, http.MethodGet, secrets, "", http.StatusForbidden)
+	step("the namespace admin cannot store a model key", admin, http.MethodPost, itemsPath, item, http.StatusForbidden)
+	step("the operator stores a model key", operator, http.MethodPost, itemsPath, item, http.StatusCreated)
+	step("the site administrator lists the model keys", site, http.MethodGet, itemsPath, "", http.StatusOK)
+	step("the viewer cannot list the model keys", viewer, http.MethodGet, itemsPath, "", http.StatusForbidden)
 }
 
 // roleHolderToken makes the person name, grants role with a POST to grants, and
