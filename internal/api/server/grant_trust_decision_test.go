@@ -158,8 +158,12 @@ func TestRefusedTrustDecisionIsInTheAuditLog(t *testing.T) {
 	}, nil)
 
 	e := auditEntryOf(t, f, "gm", identity.ActionServerManageSignIn, audit.OutcomeDenied)
-	if !strings.Contains(e.Reason, "trust of the group") {
-		t.Fatalf("reason = %q, want the decision on the trust", e.Reason)
+	failed := auditEntryOf(t, f, "gm", identity.ActionServerManageAccess, audit.OutcomeFailure)
+
+	for _, reason := range []string{e.Reason, failed.Reason} {
+		if !strings.Contains(reason, "trust of the group") || !strings.Contains(reason, "server:manage-sign-in") {
+			t.Fatalf("reason = %q, want the decision on the trust and the missing action", reason)
+		}
 	}
 
 	if got := f.trustOf(t, id); got.Trust != nil {

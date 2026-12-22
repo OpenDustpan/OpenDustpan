@@ -28,6 +28,11 @@ var errNotReachReads = fmt.Errorf(
 // action or of the reach.
 var ErrTrustDecisionDenied = errors.New("the caller may not decide the trust of the group")
 
+// ErrProtectionUnreadable reports a grant that the server refused because it
+// could not read the trust or the protection of the group. The caller is not the
+// cause.
+var ErrProtectionUnreadable = errors.New("the server could not read the trust or the protection of the group")
+
 // WithTrustDecisions returns a copy of s that takes a decision on the trust of
 // a group with a grant. fresh asks for a fresh authentication. A Service
 // without it refuses each decision with principal.ErrNoGroupTrust.
@@ -216,13 +221,10 @@ func (s *Service) protectedInWrite(ctx context.Context, reads ReachReads, groupI
 }
 
 // groupReadRefusal refuses a grant when the server cannot read the trust or the
-// protection of the group. Its text never holds cause, which may hold driver
-// detail.
+// protection of the group. cause may hold driver detail, so an adapter shows the
+// text of ErrProtectionUnreadable only.
 func groupReadRefusal(groupID string, cause error) error {
-	return &principalReachError{
-		text:    fmt.Sprintf("the server could not read the protection of group %q", groupID),
-		missing: nil, cause: cause,
-	}
+	return fmt.Errorf("%w %q: %w: %w", ErrProtectionUnreadable, groupID, identity.ErrDenied, cause)
 }
 
 // grantedReads are the reads of a write transaction with the grant that the

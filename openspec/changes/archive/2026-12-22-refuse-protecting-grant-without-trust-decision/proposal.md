@@ -19,7 +19,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The grant needs a decision. | 400 with `access.trust-decision-required`. The text names the group and the field `trustIdentityProvider`. The server stores nothing. | `POST /api/server/grants` with `trustIdentityProvider` as `true` or `false` |
-| The caller may not change the trust. | 403. The text names the group. The audit entry names the missing actions. | `GET /api/dustpan/v1/principals/{id}/access-review` |
+| The caller may not change the trust. | 403. For the action, the text names `server:manage-sign-in`. For the reach, the text names the group, and the audit entry names the missing actions. | `GET /api/dustpan/v1/principals/{id}/access-review` |
 
 Evidence for the claims above:
 

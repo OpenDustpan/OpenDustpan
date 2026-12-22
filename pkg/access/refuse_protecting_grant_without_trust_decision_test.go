@@ -596,3 +596,86 @@ func TestTrustDecisionCheckFailsClosed(t *testing.T) {
 		t.Fatalf("err = %v, want ErrDenied", err)
 	}
 }
+
+var errReadInWrite = errors.New("access test: read failed: driver detail")
+
+// brokenReads are the reads of a write with one read that fails.
+type brokenReads struct {
+	access.ReachReads
+
+	trustErr, grantsErr error
+}
+
+func (r brokenReads) GroupTrustState(ctx context.Context, groupID string) (principal.GroupTrust, bool, error) {
+	if r.trustErr != nil {
+		return principal.GroupTrust{}, false, r.trustErr
+	}
+
+	return r.ReachReads.GroupTrustState(ctx, groupID)
+}
+
+func (r brokenReads) GrantsOf(ctx context.Context, subject access.Subject) ([]access.Grant, error) {
+	if r.grantsErr != nil {
+		return nil, r.grantsErr
+	}
+
+	return r.ReachReads.GrantsOf(ctx, subject)
+}
+
+// TestAFailedReadRefusesAGrantWithNoDecision proves that the check refuses when
+// it cannot read the trust or the protection of the group, and that it does not
+// say that the caller holds too little.
+func TestAFailedReadRefusesAGrantWithNoDecision(t *testing.T) {
+	t.Parallel()
+
+	for name, broken := range map[string]brokenReads{
+		"the trust":      {ReachReads: nil, trustErr: errReadInWrite, grantsErr: nil},
+		"the protection": {ReachReads: nil, trustErr: nil, grantsErr: errReadInWrite},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			group := f.group(t, "ops")
+			f.providerMember(t, group, principal.MembershipStateActive)
+
+			at := time.Unix(1, 0)
+			g := access.Grant{
+				ExpiresAt: nil,
+				CreatedAt: at,
+				Condition: nil,
+				Object:    identity.ServerObject(),
+				ID: accesstest.GrantID(
+					"new",
+				),
+				Role:      access.RoleInstallationOperator,
+				CreatedBy: "admin",
+				Subject:   group,
+			}
+			check := f.svc.TrustDecisionCheckForTest(t.Context(), siteAdmin(), g, nil)
+			fence, e := storetest.GrantWrite(t, f.store, g.Object, at, access.GrantRef(g))
+
+			err := f.store.CreateGrant(t.Context(), g, fence, e, func(ctx context.Context, r access.GrantReads) error {
+				reads, ok := r.(access.ReachReads)
+				if !ok {
+					t.Error("the reads do not implement access.ReachReads")
+
+					return errReadInWrite
+				}
+
+				return check(
+					ctx,
+					brokenReads{ReachReads: reads, trustErr: broken.trustErr, grantsErr: broken.grantsErr},
+				)
+			})
+			if !errors.Is(err, access.ErrProtectionUnreadable) || !errors.Is(err, identity.ErrDenied) ||
+				errors.Is(err, access.ErrEscalation) {
+				t.Fatalf("err = %v, want ErrProtectionUnreadable and ErrDenied, and not ErrEscalation", err)
+			}
+
+			if f.holds(t, group, g.Role) {
+				t.Fatal("a refused grant is stored")
+			}
+		})
+	}
+}

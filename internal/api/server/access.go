@@ -292,7 +292,29 @@ const reasonEscalation = "grant gives more than the granter holds"
 
 // reasonTrustDecision is the reason of the entry of a grant with a decision on
 // the trust of its group, from a caller without the action.
-const reasonTrustDecision = "the decision on the trust of the group needs this action"
+const reasonTrustDecision = "the decision on the trust of the group needs the action server:manage-sign-in"
+
+// reasonTrustReach is the reason of the entry of a grant with a decision on the
+// trust of its group, when the server did not find that the reach of the caller
+// covers the group and has no missing action to name.
+const reasonTrustReach = "the server could not show that the reach of the caller covers the group"
+
+// The codes of the causes of a refused decision, for the key of the entry. A
+// flood of refusals of one cause then hides no refusal of the other.
+const (
+	causeTrustAction = "trust-decision-action"
+	causeTrustReach  = "trust-decision-reach"
+)
+
+// trustRefusalReason returns the reason of a refused decision on the trust of a
+// group, and the key hint of its cause.
+func trustRefusalReason(err error) (string, denials.KeyHint) {
+	if !errors.Is(err, access.ErrEscalation) {
+		return reasonTrustDecision, denials.KeyHint{Code: causeTrustAction, ByClient: false}
+	}
+
+	return reasonTrustReach, denials.KeyHint{Code: causeTrustReach, ByClient: false}
+}
 
 // recordEscalation writes the audit entry of a change that the access service
 // refused with access.ErrEscalation, or with access.ErrTrustDecisionDenied. The
@@ -303,9 +325,12 @@ const reasonTrustDecision = "the decision on the trust of the group needs this a
 func (h *Handler) recordEscalation(
 	ctx context.Context, r *http.Request, p identity.Principal, d denials.Denial, err error,
 ) {
+	hint := denials.KeyHint{Code: "", ByClient: false}
+
 	switch {
 	case errors.Is(err, access.ErrTrustDecisionDenied):
-		d.Action, d.Object, d.Reason = identity.ActionServerManageSignIn, identity.ServerObject(), reasonTrustDecision
+		d.Action, d.Object = identity.ActionServerManageSignIn, identity.ServerObject()
+		d.Reason, hint = trustRefusalReason(err)
 	case errors.Is(err, access.ErrEscalation):
 		d.Reason = reasonEscalation
 	default:
@@ -323,7 +348,7 @@ func (h *Handler) recordEscalation(
 		}
 	}
 
-	h.guard.Record(ctx, r, p, d)
+	h.guard.RecordKeyed(ctx, r, p, d, hint)
 }
 
 // Route paths of the roles and the grants.

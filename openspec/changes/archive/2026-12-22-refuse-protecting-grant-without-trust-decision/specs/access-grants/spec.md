@@ -2,7 +2,7 @@
 
 ### Requirement: Protecting grant needs a trust decision
 
-The server SHALL refuse a grant to a group when the group is protected after the grant, the request holds no decision on the trust of the group, and one of these is true: the group was not protected before and has a current membership that an identity provider manages, or the group is trusted from the identity provider. The server SHALL check this in the write transaction, SHALL store nothing on a refusal, and SHALL write the refusal to the audit log.
+The server SHALL refuse a grant to a group on the installation or on a principal of it when the group is protected after the grant, the request holds no decision on the trust of the group, and one of these is true: the group was not protected before and has a current membership that an identity provider manages, or the group is trusted from the identity provider. The server SHALL check this in the write transaction, SHALL store nothing on a refusal, and SHALL write the refusal to the audit log.
 
 #### Scenario: No decision
 - **WHEN** a protecting grant lacks a trust decision and the group has a member from the identity provider, active or suspended

@@ -217,9 +217,10 @@ each.
 A decision on a grant to a principal, or on a grant inside a namespace, answers
 `400`.
 
-The server asks only when you make a grant. A change of a custom role, and a
-grant to a service principal that the group can act as, can also give a group
-more rights. Read `protected` and `identityProviderTrust` of the group after such
+The server asks only when you make a grant to the group on the installation or on
+a principal of the installation. A change of a custom role, a
+grant to a service principal that the group can act as, and a grant to the group
+in a namespace can also give a group more rights. Read `protected` and `identityProviderTrust` of the group after such
 a change.
 
 ## Give a grant an expiry

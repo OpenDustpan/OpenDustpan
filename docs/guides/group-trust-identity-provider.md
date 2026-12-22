@@ -16,7 +16,8 @@ group. A person who can change the groups in the identity provider can then get
 the rights of this group.
 
 The trust stays when the rights of the group change. A new grant on the
-installation to a trusted group that is protected needs a new decision. See
+installation, or on a principal of it, to a trusted group that is protected needs
+a new decision. See
 [Give a sensitive role to a group](roles-and-grants.md#give-a-sensitive-role-to-a-group).
 Three changes ask for no new decision: a change of a custom role that the group
 holds, a grant to a service principal that the group can act as, and a grant to

@@ -89,7 +89,17 @@ func refusalReason(err error) string {
 		return errcode.NamespaceFenced
 	}
 
-	return reachReason(err)
+	if errors.Is(err, access.ErrProtectionUnreadable) {
+		return access.ErrProtectionUnreadable.Error()
+	}
+
+	if reason := reachReason(err); reason != "" || !errors.Is(err, access.ErrTrustDecisionDenied) {
+		return reason
+	}
+
+	reason, _ := trustRefusalReason(err)
+
+	return reason
 }
 
 // changeOutcome returns the outcome of the entry of a principal or group

@@ -8134,6 +8134,7 @@ var pkg/access.ErrMissingDependency error
 var pkg/access.ErrNoReview error
 var pkg/access.ErrNoTrustDecision error
 var pkg/access.ErrNotFound error
+var pkg/access.ErrProtectionUnreadable error
 var pkg/access.ErrRecordingUnsupported error
 var pkg/access.ErrReviewSource error
 var pkg/access.ErrStoredSource error
