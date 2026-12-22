@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +13,12 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -48,15 +51,26 @@ type proxyUpstream struct {
 	Password string `json:"password"`
 }
 
+// proxySessionKey is the proxy session of the claim, as the coordinator hands it
+// to the proxy mode. The mode sends the records of the requests with it.
+type proxySessionKey struct {
+	// Server is the URL of the server.
+	Server string `json:"server"`
+	ID     string `json:"id"`
+	// Seed is the Ed25519 seed of the key of the session, in base64.
+	Seed []byte `json:"seed"`
+}
+
 // proxyHandoff is the document that the coordinator writes to the standard
 // input of the proxy mode: the assignment of the claim, the session
-// credential of the proxy, and the credential of the upstream proxy of the
-// pool. The document holds secrets, so the mode reads it once and never
+// credential of the proxy, the credential of the upstream proxy of the pool, and
+// the proxy session. The document holds secrets, so the mode reads it once and never
 // echoes a part of it.
 type proxyHandoff struct {
 	Assignment protocol.ProxyAssignment `json:"assignment"`
 	Credential string                   `json:"credential"`
 	Upstream   *proxyUpstream           `json:"upstream"`
+	Session    proxySessionKey          `json:"session"`
 }
 
 // proxyUIDRefused reports whether the proxy mode refuses to run with the
@@ -184,8 +198,15 @@ func buildClaimProxy(
 		}
 	}
 
+	records, err := recordSender(&handoff, policy)
+	if err != nil {
+		log.Error("configure the connection for the records of the job proxy", slog.Any("error", err))
+
+		return nil, "", launcher.ExitHandoff
+	}
+
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
-		TLS: policy, Assignment: handoff.Assignment, Upstream: upstream, Log: stderr, Resolver: nil,
+		TLS: policy, Assignment: handoff.Assignment, Upstream: upstream, Records: records, Log: stderr, Resolver: nil,
 	})
 	if err != nil {
 		log.Error("build the job proxy of the claim", slog.Any("error", err))
@@ -194,6 +215,29 @@ func buildClaimProxy(
 	}
 
 	return srv, handoff.Credential, launcher.ExitOK
+}
+
+// recordSender returns the sender of the records with the proxy session of the
+// handoff. The server must be the one that the assignment names: the job proxy
+// waits for the records before a connection to that host.
+func recordSender(h *proxyHandoff, policy tlspolicy.Policy) (*runnerproxysvc.SessionSender, error) {
+	if h.Session.ID == "" || len(h.Session.Seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("%w: it holds no proxy session", errProxyHandoff)
+	}
+
+	tr, err := newTransport(h.Session.Server, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	if want := strings.ToLower(h.Assignment.ServerHost); want != strings.ToLower(tr.base.Host) &&
+		want != serverAddress(tr.base) {
+		return nil, fmt.Errorf("%w: the server of the session is not the server of the assignment", errProxyHandoff)
+	}
+
+	client := &session.Client{Server: h.Session.Server, Transport: tr, Release: release(), Now: nil, StepUser: nil}
+
+	return runnerproxysvc.NewSessionSender(client, h.Session.ID, ed25519.NewKeyFromSeed(h.Session.Seed)), nil
 }
 
 // listenProxy binds the listener of the proxy on the address of the command

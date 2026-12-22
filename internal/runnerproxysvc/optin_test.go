@@ -64,7 +64,14 @@ func TestNoServerWithoutRules(t *testing.T) {
 	log := newLogBuf()
 	a := assignment()
 	a.UpstreamURL = "http://pool-proxy.example"
-	cfg := &runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: log, Resolver: nil}
+	cfg := &runnerproxysvc.Config{
+		TLS:        tlspolicy.Policy{},
+		Assignment: a,
+		Upstream:   nil,
+		Records:    &fakeSender{},
+		Log:        log,
+		Resolver:   nil,
+	}
 
 	srv, err := runnerproxysvc.New(cfg)
 	if !errors.Is(err, runnerproxysvc.ErrNoRules) || srv != nil {

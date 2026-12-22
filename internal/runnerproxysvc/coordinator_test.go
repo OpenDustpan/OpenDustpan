@@ -283,7 +283,7 @@ func (f *fakeOpener) released() []protocol.ReleaseRequest {
 }
 
 func openerFor(rules ...protocol.ProxyRule) *fakeOpener {
-	opened := runnerproxysvc.Opened{Assignment: assignment(rules...), Upstream: nil}
+	opened := runnerproxysvc.Opened{Assignment: assignment(rules...), Upstream: nil, Records: &fakeSender{}}
 
 	return &fakeOpener{
 		opened: opened, err: nil, calls: atomic.Int32{}, releaseErr: nil, mu: sync.Mutex{}, releases: nil,

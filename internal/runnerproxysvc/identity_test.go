@@ -172,8 +172,14 @@ func claimB(t *testing.T) (*running, *target, *resolver) {
 	tg := newTarget(t, "")
 	res := answering([]string{"127.0.0.1"}, testHost)
 	cfg := &runnerproxysvc.Config{
-		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(tunnelRule(testHost, tg.port)), Upstream: nil, Log: nil, Resolver: res,
+		TLS: tlspolicy.Policy{},
+		Assignment: assignment(
+			tunnelRule(testHost, tg.port),
+		),
+		Upstream: nil,
+		Records:  &fakeSender{},
+		Log:      nil,
+		Resolver: res,
 	}
 
 	runnerproxysvc.WithLoopbackForTests(cfg)
@@ -330,8 +336,14 @@ func TestServeNeedsCredential(t *testing.T) {
 	t.Parallel()
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
-		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+		TLS: tlspolicy.Policy{},
+		Assignment: assignment(
+			inspectRule(testHost, 443),
+		),
+		Upstream: nil,
+		Records:  &fakeSender{},
+		Log:      newLogBuf(),
+		Resolver: nil,
 	})
 	if err != nil {
 		t.Fatal(err)

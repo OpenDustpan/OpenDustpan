@@ -95,7 +95,9 @@ func (c *OpenerClient) Open(ctx context.Context, operation string) (Opened, erro
 		upstream = cred
 	}
 
-	return Opened{Assignment: sess.assignment, Upstream: upstream}, nil
+	return Opened{
+		Assignment: sess.assignment, Upstream: upstream, Records: NewSessionSender(c.client, sess.id, sess.key),
+	}, nil
 }
 
 // Release gives the claim of operation back, with the proof of the runner key.

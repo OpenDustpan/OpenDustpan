@@ -2,6 +2,7 @@ package runnerproxysvc
 
 import (
 	"io"
+	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
@@ -34,4 +35,28 @@ func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {
 	var pc proxy.Config
 
 	return newProxyServer(g, &pc, b, nil)
+}
+
+// NewServerSinkForTest returns the sink that sends the records to the server.
+func NewServerSinkForTest(t *testing.T, log io.Writer, sender RecordSender) proxy.Records {
+	t.Helper()
+
+	blocked, err := NewBlockedLog(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &serverSink{blocked: blocked, sender: sender, seq: 0}
+}
+
+// NewLogSinkForTest returns the sink that writes the blocked lines.
+func NewLogSinkForTest(t *testing.T, log io.Writer) proxy.Records {
+	t.Helper()
+
+	blocked, err := NewBlockedLog(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &logSink{blocked: blocked, logged: 0}
 }

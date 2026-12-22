@@ -237,7 +237,14 @@ func start(t *testing.T, a protocol.ProxyAssignment, res *resolver) *running {
 
 	return startWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    &fakeSender{},
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 }
 
@@ -247,7 +254,14 @@ func startLoopback(t *testing.T, a protocol.ProxyAssignment, res *resolver) *run
 
 	return startLoopbackWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    &fakeSender{},
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 }
 

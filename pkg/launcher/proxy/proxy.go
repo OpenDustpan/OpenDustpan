@@ -21,6 +21,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -56,6 +57,8 @@ const (
 	defaultResponseTimeout  = 60 * time.Second
 	defaultIdleTimeout      = 2 * time.Minute
 	defaultRetry            = time.Second
+	defaultInterval         = time.Second
+	defaultBarrier          = 5 * time.Second
 	defaultMaxHeaderBytes   = 32 << 10
 	defaultMaxRequestBody   = 256 << 20
 	defaultMaxConnections   = 256
@@ -105,13 +108,19 @@ type Config struct {
 	// SystemRoots are the roots for the server trust "system". Nil means the
 	// roots of the system.
 	SystemRoots *x509.CertPool
-	// Records takes the records. It is required.
-	Records Records
+	// Records are the sinks. Each one gets every record. One is required.
+	Records []Records
 	// RecordBuffer is the number of records to keep. The default is
 	// DefaultRecordBuffer. A request starts only when two places are free.
 	RecordBuffer int
 	// RecordRetry is the time between two tries of a failing sink.
 	RecordRetry time.Duration
+	// RecordInterval is the time between two batches, unless a batch is full or a
+	// CONNECT to the barrier host waits.
+	RecordInterval time.Duration
+	// Barrier is the host that the job proxy connects to only after the sink took
+	// each record that waits. Its zero value is no barrier.
+	Barrier Barrier
 	// Resolver resolves host names. Nil means net.DefaultResolver.
 	Resolver Resolver
 	// CALifetime is the lifetime of the CA of the claim. It is required.
@@ -124,6 +133,15 @@ type Config struct {
 
 	// dial is the connect function; tests replace it.
 	dial dialFunc
+}
+
+// Barrier is a host with the longest wait for the records before a connection to
+// it. The host of the server is one: the calls that end a phase go through it, so
+// the records of the phase come before its end.
+type Barrier struct {
+	Host    string
+	Port    int
+	Timeout time.Duration
 }
 
 // hostKey is a host and a port of a proxy rule.
@@ -139,7 +157,7 @@ type Proxy struct {
 	byHost map[hostKey]jobproxy.Mode
 	byID   map[string]jobproxy.RenderedRule
 	guard  *guardDialer
-	queue  *recordQueue
+	queue  recordQueues
 	sem    chan struct{}
 
 	// closeErrors counts the failed closes of connections that ended.
@@ -163,7 +181,7 @@ func New(cfg Config) (*Proxy, error) {
 	switch {
 	case !cfg.Operation.Valid():
 		return nil, fmt.Errorf("%w: the operation", ErrConfig)
-	case cfg.Records == nil:
+	case len(cfg.Records) == 0 || slices.Contains(cfg.Records, nil):
 		return nil, fmt.Errorf("%w: the record sink", ErrConfig)
 	case cfg.CALifetime <= 0:
 		return nil, fmt.Errorf("%w: the CA lifetime", ErrConfig)
@@ -203,7 +221,7 @@ func New(cfg Config) (*Proxy, error) {
 		guard: &guardDialer{
 			rules: cfg.Egress, resolver: cfg.Resolver, timeout: cfg.Limits.DialTimeout, dial: cfg.dial,
 		},
-		queue:       newRecordQueue(cfg.Records, cfg.RecordBuffer, cfg.RecordRetry),
+		queue:       newRecordQueues(cfg),
 		sem:         make(chan struct{}, cfg.Limits.MaxConnections),
 		closeErrors: atomic.Int64{}, requests: atomic.Int64{},
 		mu:         sync.Mutex{},
@@ -242,6 +260,8 @@ func withDefaults(cfg Config) Config {
 	}
 
 	cfg.RecordRetry = orDuration(cfg.RecordRetry, defaultRetry)
+	cfg.RecordInterval = orDuration(cfg.RecordInterval, defaultInterval)
+	cfg.Barrier.Timeout = orDuration(cfg.Barrier.Timeout, defaultBarrier)
 
 	if cfg.Resolver == nil {
 		cfg.Resolver = net.DefaultResolver
@@ -434,16 +454,32 @@ func (p *Proxy) acquire() bool {
 func (p *Proxy) release() { <-p.sem }
 
 // begin reserves the slots for the records of a request. It returns false, and
-// answers 503, when the buffer of records is full: no request passes without
-// a record.
+// answers 503, when the buffer of records is full or the sink takes no more
+// records: no request passes without a record.
 func (p *Proxy) begin(w http.ResponseWriter) bool {
-	if p.queue.reserve(slotsPerRequest) {
+	err := p.queue.reserve(slotsPerRequest)
+	if err == nil {
 		return true
 	}
 
-	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: the records are full")
+	// The error is one of two fixed texts.
+	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: "+err.Error())
 
 	return false
+}
+
+// passBarrier waits for the records before a CONNECT to the barrier host. It
+// returns false when the sink did not take them in time.
+func (p *Proxy) passBarrier(ctx context.Context, key hostKey) bool {
+	b := p.cfg.Barrier
+	if b.Host == "" || key.host != b.Host || key.port != b.Port {
+		return true
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, b.Timeout)
+	defer cancel()
+
+	return p.queue.flush(ctx) == nil
 }
 
 // start queues the start of an allowed request. The caller calls it before it
@@ -471,7 +507,7 @@ func (p *Proxy) finish(rec *Record) {
 // note queues an extra record when a slot is free. It is for an event that
 // ends a connection, so a missing record cannot let a request pass.
 func (p *Proxy) note(rec *Record) {
-	if p.queue.reserve(1) {
+	if p.queue.reserve(1) == nil {
 		rec.Time = p.cfg.Now()
 		p.queue.put(*rec)
 	}

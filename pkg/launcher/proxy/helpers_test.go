@@ -112,7 +112,7 @@ func newSink() *sink {
 	return &sink{mu: sync.Mutex{}, recs: nil, starts: nil, fail: atomic.Bool{}}
 }
 
-func (s *sink) Write(rec proxy.Record) error {
+func (s *sink) Write(recs []proxy.Record) error {
 	if s.fail.Load() {
 		return errSinkDown
 	}
@@ -120,10 +120,12 @@ func (s *sink) Write(rec proxy.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if rec.Part == jobproxy.PartStart {
-		s.starts = append(s.starts, rec)
-	} else {
-		s.recs = append(s.recs, rec)
+	for _, rec := range recs {
+		if rec.Part == jobproxy.PartStart {
+			s.starts = append(s.starts, rec)
+		} else {
+			s.recs = append(s.recs, rec)
+		}
 	}
 
 	return nil
@@ -530,7 +532,8 @@ func baseConfig(s proxy.Records) proxy.Config {
 		Rendered: jobproxy.Rendered{}, Operation: jobproxy.OperationPlan,
 		Job: "job-1", Phase: "plan", Unit: "acme/payments",
 		Egress: egress.Rules{Allow: nil, LoopbackForTests: false}, Credentials: nil, Trust: nil,
-		SystemRoots: nil, Records: s, RecordBuffer: 0, RecordRetry: 10 * time.Millisecond,
+		SystemRoots: nil, Records: []proxy.Records{s}, RecordBuffer: 0, RecordRetry: 10 * time.Millisecond,
+		RecordInterval: time.Millisecond, Barrier: proxy.Barrier{Host: "", Port: 0, Timeout: 0},
 		Resolver: nil, CALifetime: time.Hour, Now: nil, Limits: noLimits(),
 	}
 }

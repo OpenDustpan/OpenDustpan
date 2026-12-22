@@ -147,6 +147,13 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 
 	rec.Mode = mode
 
+	if !p.passBarrier(r.Context(), hostKey{host: host, port: port}) {
+		rec.Reason, rec.Status = ReasonRecordsUnavailable, http.StatusServiceUnavailable
+		refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(host, port)+": "+string(rec.Reason))
+
+		return
+	}
+
 	switch mode {
 	case jobproxy.ModeTunnel:
 		p.tunnel(w, r, &rec, hostKey{host: host, port: port})

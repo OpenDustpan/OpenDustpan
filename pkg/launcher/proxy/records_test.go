@@ -488,3 +488,41 @@ func TestRequestNeedsTwoSlots(t *testing.T) {
 		t.Errorf("the host got %d requests", len(got))
 	}
 }
+
+// TestBarrier checks that a CONNECT to the barrier host waits for the records and
+// gets 503 when the sink does not take them. Another host has no barrier.
+//
+// Guard under test: passBarrier in connect.
+func TestBarrier(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, withRules(tunnelRules), func(o *options) {
+		o.edit = func(cfg proxy.Config) proxy.Config {
+			cfg.Barrier = proxy.Barrier{
+				Host: testHost, Port: cfg.Rendered.Rules()[0].Port, Timeout: 50 * time.Millisecond,
+			}
+
+			return cfg
+		}
+	})
+
+	e.sink.fail.Store(true)
+
+	if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", status)
+	}
+
+	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusServiceUnavailable {
+		t.Errorf("CONNECT = %d with records that wait, want 503", status)
+	}
+
+	e.sink.fail.Store(false)
+
+	if got := e.sink.waitFor(t, 2)[1]; got.Reason != proxy.ReasonRecordsUnavailable || got.Allowed {
+		t.Errorf("record %+v, want a refusal with the reason records-unavailable", got)
+	}
+
+	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusOK {
+		t.Errorf("CONNECT = %d after the sink took the records, want 200", status)
+	}
+}

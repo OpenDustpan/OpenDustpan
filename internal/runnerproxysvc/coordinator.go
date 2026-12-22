@@ -84,11 +84,13 @@ func (e *OpenError) reason() string {
 	return string(ReasonUnavailable)
 }
 
-// Opened is the answer of the proxy session open: the assignment of the claim
-// and the credential of the upstream proxy of the pool, or nil.
+// Opened is the answer of the proxy session open: the assignment of the claim,
+// the credential of the upstream proxy of the pool, or nil, and the sender of the
+// records of the session.
 type Opened struct {
 	Assignment protocol.ProxyAssignment
 	Upstream   *protocol.UpstreamCredentialResponse
+	Records    RecordSender
 }
 
 // Opener opens the proxy session of a claim over the runner protocol (the
@@ -310,8 +312,12 @@ func (c *Coordinator) startProxy(ctx context.Context, opened *Opened, plan *Plan
 		// The coordinator takes no TLS setting, so its job proxy uses the
 		// zero policy: TLS 1.3 for each upstream, with no exception. A caller
 		// that needs TLS 1.2 runs the proxy process with its TLS flags.
-		TLS:        tlspolicy.Policy{},
-		Assignment: opened.Assignment, Upstream: opened.Upstream, Log: log, Resolver: c.resolver,
+		TLS:              tlspolicy.Policy{},
+		Assignment:       opened.Assignment,
+		Upstream:         opened.Upstream,
+		Records:          opened.Records,
+		Log:              log,
+		Resolver:         c.resolver,
 		loopbackForTests: c.loopbackForTests,
 	}
 
@@ -362,24 +368,16 @@ func writeReason(log io.Writer, reason proxy.Reason) error {
 		return err
 	}
 
-	return bl.Write(proxy.Record{
-		ID:        0,
-		Part:      jobproxy.PartRefused,
-		Job:       "",
-		Phase:     "",
-		Unit:      "",
-		Operation: "",
-		Mode:      "",
-		Method:    "",
-		Host:      "",
-		Path:      "",
-		RuleID:    "",
-		Allowed:   false,
-		Reason:    reason,
-		Status:    0,
-		Bytes:     0,
-		Time:      time.Time{},
-	})
+	return bl.Write(coordinatorRecord(reason))
+}
+
+// coordinatorRecord returns a record that is of no request and has only the
+// reason.
+func coordinatorRecord(reason proxy.Reason) proxy.Record {
+	return proxy.Record{
+		ID: 0, Part: jobproxy.PartRefused, Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: "",
+		Host: "", Path: "", RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+	}
 }
 
 // openReason returns the fixed reason for the error of the proxy session open.

@@ -34,6 +34,8 @@ type Config struct {
 	// Upstream is the credential of the upstream proxy of the pool. It is nil
 	// when the pool has no upstream proxy, or when that proxy needs none.
 	Upstream *protocol.UpstreamCredentialResponse
+	// Records sends the records of the requests to the server. It is required.
+	Records RecordSender
 	// Log is the job log. The job proxy writes the blocked line of each refused
 	// request to it. It is required.
 	Log io.Writer
@@ -285,87 +287,6 @@ const statusProxyAuthRequired = 407
 const refusalAnswer = "HTTP/1.1 407 Proxy Authentication Required\r\n" +
 	"Proxy-Authenticate: Basic realm=\"job proxy\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
-// RenderedConfig is the configuration of a job proxy from the parts that a
-// coordinator rendered and checked: the rendered rules, the ranges of the
-// pool and the credential of its upstream proxy. The proxy mode of the
-// launcher binary builds its server with it.
-type RenderedConfig struct {
-	// TLS controls the minimum versions of the job proxy.
-	TLS tlspolicy.Policy
-	// Rendered holds the rendered proxy rules of the claim, with the built-in
-	// tunnel rule to the server. It must hold at least one rule.
-	Rendered jobproxy.Rendered
-	// Operation is the operation of the job. It must be valid.
-	Operation jobproxy.Operation
-	// Unit names the unit of the claim in each record. It may be empty.
-	Unit string
-	// AllowedRanges are the private ranges of the pool that the proxy may
-	// open, for example "10.20.0.0/16".
-	AllowedRanges []string
-	// UpstreamURL is the upstream proxy of the pool, or empty for none.
-	UpstreamURL string
-	// UpstreamCredential is the credential of the upstream proxy of the
-	// pool. It is nil when the pool has no upstream proxy, or when that
-	// proxy needs none.
-	UpstreamCredential *protocol.UpstreamCredentialResponse
-	// Log is the job log. It is required.
-	Log io.Writer
-	// Resolver resolves host names. Nil means the resolver of the system.
-	Resolver proxy.Resolver
-
-	// loopbackForTests lets the loopback addresses pass the outbound guard.
-	// Only the tests set it.
-	loopbackForTests bool
-}
-
-// NewRendered builds the job proxy of one claim from the parts that a
-// coordinator rendered and checked. It returns ErrNoRules when the rendered
-// rules hold no rule, an error that wraps ErrAssignment for parts that it
-// cannot apply, and ErrNoLog when Log is nil.
-func NewRendered(cfg *RenderedConfig) (*Server, error) {
-	if len(cfg.Rendered.Rules()) == 0 {
-		return nil, ErrNoRules
-	}
-
-	guard, err := NewGuard(cfg.AllowedRanges)
-	if err != nil {
-		return nil, err
-	}
-
-	if cfg.loopbackForTests {
-		guard.rules.LoopbackForTests = true
-	}
-
-	blocked, err := NewBlockedLog(cfg.Log)
-	if err != nil {
-		return nil, err
-	}
-
-	pc := proxy.Config{
-		TLS:      cfg.TLS,
-		Rendered: cfg.Rendered, Operation: cfg.Operation, Job: "", Phase: "", Unit: cfg.Unit,
-		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
-		Records: blocked, RecordBuffer: 0, RecordRetry: 0, Resolver: cfg.Resolver,
-		CALifetime: claimCALifetime, Now: nil,
-		Limits: proxy.Limits{
-			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
-			IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
-		},
-	}
-
-	up, set, err := upstreamOf(cfg.UpstreamURL, cfg.UpstreamCredential)
-	if err != nil {
-		return nil, err
-	}
-
-	var upstream *proxy.UpstreamProxy
-	if set {
-		upstream = &up
-	}
-
-	return newProxyServer(guard, &pc, blocked, upstream)
-}
-
 // New builds the job proxy of one claim from its assignment. It returns
 // ErrNoRules when the assignment has no proxy rules: a unit with no proxy
 // rules runs with no job proxy. It returns an error that wraps ErrAssignment
@@ -383,6 +304,11 @@ func New(cfg *Config) (*Server, error) {
 
 	if cfg.loopbackForTests {
 		guard.rules.LoopbackForTests = true
+	}
+
+	// Fail closed: no request passes without a record on the server.
+	if cfg.Records == nil {
+		return nil, ErrNoRecords
 	}
 
 	pc, blocked, err := coreConfig(cfg, guard)
@@ -417,11 +343,20 @@ func coreConfig(cfg *Config, guard Guard) (proxy.Config, *BlockedLog, error) {
 		return none, nil, err
 	}
 
+	host, port, err := serverTarget(cfg.Assignment.ServerHost)
+	if err != nil {
+		return none, nil, err
+	}
+
 	pc := proxy.Config{
 		TLS:      cfg.TLS,
 		Rendered: rendered, Operation: op, Job: "", Phase: "", Unit: cfg.Assignment.Unit,
 		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
-		Records: blocked, RecordBuffer: 0, RecordRetry: 0,
+		Records: []proxy.Records{
+			&logSink{blocked: blocked, logged: 0}, &serverSink{blocked: blocked, sender: cfg.Records, seq: 0},
+		},
+		RecordBuffer: 0, RecordRetry: 0, RecordInterval: 0,
+		Barrier:  proxy.Barrier{Host: host, Port: port, Timeout: 0},
 		Resolver: cfg.Resolver, CALifetime: claimCALifetime, Now: nil, Limits: proxy.Limits{
 			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
 			IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
@@ -453,7 +388,6 @@ func newProxyServer(
 	}
 
 	pc.Egress = guard.rules
-	pc.Records = blocked
 
 	var (
 		core *proxy.Proxy
