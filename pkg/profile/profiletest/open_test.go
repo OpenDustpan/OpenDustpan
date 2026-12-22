@@ -30,6 +30,18 @@ type openFixture struct {
 // openNow is the fixed clock of the services of the open tests.
 func openNow() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC) }
 
+// newEvaluator returns the real expression engine.
+func newEvaluator(t *testing.T) profile.Evaluator {
+	t.Helper()
+
+	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
+	if err != nil {
+		t.Fatalf("expr evaluator: %v", err)
+	}
+
+	return eval
+}
+
 func newOpenFixture(t *testing.T, opts ...profile.Option) openFixture {
 	t.Helper()
 
@@ -39,10 +51,7 @@ func newOpenFixture(t *testing.T, opts ...profile.Option) openFixture {
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}
 
-	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
-	if err != nil {
-		t.Fatalf("expr evaluator: %v", err)
-	}
+	eval := newEvaluator(t)
 
 	grants := map[string][]identity.Action{
 		"admin":  {read, write, open, manage},
