@@ -130,7 +130,7 @@ func toggles(before, after *Document) []flagChange {
 // in an entry with a flag, and a login block with a flag whose text or whose input
 // changed. Each item names the entry or the block, sorted. A nil before is an empty
 // document.
-func flagChanges(before, after *Document, arrived arrival) []string {
+func flagChanges(before, after *Document, arrived arrival, reads readsOf) []string {
 	b, a := before.orEmpty(), after.orEmpty()
 	found := map[string]bool{}
 
@@ -155,7 +155,7 @@ func flagChanges(before, after *Document, arrived arrival) []string {
 			continue
 		}
 
-		if !sameBlock(old, block) || inputsChanged(b, a, old.node, block.node) {
+		if !sameBlock(old, block) || inputsChanged(b, a, old.node, block.node, reads) {
 			found[topProviders+"."+block.entry.Path] = true
 		}
 	}
@@ -165,9 +165,9 @@ func flagChanges(before, after *Document, arrived arrival) []string {
 
 // inputsChanged reports whether a value that the block reads differs between the
 // two documents.
-func inputsChanged(b, a *Document, old, block *yaml.Node) bool {
-	reads := b.taint(old)
-	maps.Copy(reads, a.taint(block))
+func inputsChanged(b, a *Document, old, block *yaml.Node, reads readsOf) bool {
+	paths := b.taint(reads, old)
+	maps.Copy(paths, a.taint(reads, block))
 
-	return len(changedReads(b, a, reads)) > 0
+	return len(changedReads(b, a, paths)) > 0
 }

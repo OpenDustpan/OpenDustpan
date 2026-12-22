@@ -54,10 +54,8 @@ func TestLinkedDependencies(t *testing.T) {
 	// proxied claim and the job proxy of a claim are part of the binary by
 	// design: mode run runs the probe, and mode proxy runs the job proxy as
 	// a user of its own. Each links the standard library and the port
-	// packages only. The scan of the text of an expression is a part of the
-	// profile port that the job proxy links. It links only the standard library.
+	// packages only.
 	allowed := []string{
-		module + "internal/exprtext",
 		module + "internal/logguard",
 		module + "internal/runnerroute",
 		module + "internal/runnerproxysvc",

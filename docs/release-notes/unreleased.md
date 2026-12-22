@@ -76,8 +76,8 @@ that the first release notes must hold.
 - These actions now need `profile:open` as well as `profile:write`: a rollback or
   a tag move to another value of a secret, a new tag on a revision with a secret,
   a save of a `$sealed` text without its `$id`, and the first change of a profile
-  that has a secret and no IDs. A retract that moves a tag to another access of a
-  secret needs `profile:open` as well as `profile:manage`.
+  that has a secret and no IDs. A retract that moves a tag to another value,
+  another ID or another access of a secret needs `profile:open` as well as `profile:manage`.
 - A `$sealed` text that is not canonical base64 answers 400 with
   `profile.invalid`.
 - What to do: read the profile again before you edit it, and keep the `$id`

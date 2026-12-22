@@ -69,7 +69,7 @@ func checkSameDocument(t *testing.T, before, after *profile.Document) {
 	}
 
 	// The secret has no ID here, so it always counts as a new one.
-	if changes := profile.RoutingChanges(before, after); !slices.Equal(changes, []string{"values.s"}) {
+	if changes := routingChanges(t, before, after); !slices.Equal(changes, []string{"values.s"}) {
 		t.Errorf("RoutingChanges = %v, want values.s in\n%s", changes, after.Text())
 	}
 

@@ -17,7 +17,7 @@ func TestFlagWithNoID(t *testing.T) {
 		t.Fatalf("ParseDocument: %v", err)
 	}
 
-	got := flagChanges(doc, doc, arrival{plain: nil, noID: nil})
+	got := flagChanges(doc, doc, arrival{plain: nil, noID: nil}, nil)
 	if !slices.Equal(got, []string{"providers.p"}) {
 		t.Errorf("flagChanges = %v, want providers.p", got)
 	}

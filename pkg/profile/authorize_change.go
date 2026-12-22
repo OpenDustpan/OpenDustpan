@@ -18,11 +18,14 @@ type documentChange struct {
 }
 
 // authorizeChange checks the right to make the change c, and returns the flags that
-// it sets or clears. A routing change needs profile:open, and a flag change needs
+// it sets or clears. It refuses a login block with a flag that reads something outside
+// its document with ErrInvalid. A routing change needs profile:open, and a flag change needs
 // profile:manage. A refusal writes an audit entry with the outcome denied. Each
 // write that replaces a document calls it, so no write has its own rule.
 func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChange) ([]flagChange, error) {
-	routing, flags := diffRouting(c.before, c.after, c.arrived), flagChanges(c.before, c.after, c.arrived)
+	reads := readOnce(s.evaluator.Reads)
+	routing := diffRouting(c.before, c.after, c.arrived, reads)
+	flags := flagChanges(c.before, c.after, c.arrived, reads)
 
 	var missing []identity.Action
 
@@ -45,6 +48,10 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 	}
 
 	if len(missing) == 0 {
+		if err := c.after.checkFlaggedInputs(reads); err != nil {
+			return nil, err
+		}
+
 		return toggles(c.before, c.after), nil
 	}
 

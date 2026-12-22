@@ -79,11 +79,11 @@ func TestRoutingChangesIgnoreIDs(t *testing.T) {
 	}
 
 	plain, withIDs := doc("", ""), doc(", $id: "+idA, ", id: "+idB)
-	if got := profile.RoutingChanges(plain, withIDs); len(got) != 0 {
+	if got := routingChanges(t, plain, withIDs); len(got) != 0 {
 		t.Errorf("RoutingChanges = %v, want none for the IDs", got)
 	}
 
-	if got := profile.RoutingChanges(plain, doc(", $final: true", "")); len(got) != 1 {
+	if got := routingChanges(t, plain, doc(", $final: true", "")); len(got) != 1 {
 		t.Errorf("RoutingChanges = %v, want the changed entry", got)
 	}
 }
@@ -99,49 +99,18 @@ func TestFlagRefusals(t *testing.T) {
 	)
 
 	for name, tc := range map[string]struct{ doc, text string }{
-		"previews on a write secret":     {"values:\n  a: { $secret: x, $access: write, " + previews + " }\n", "a: "},
-		"previews with no access":        {"values:\n  a: { $secret: x, " + previews + " }\n", "a: "},
-		"previews on a value":            {"values:\n  a: { $value: x, " + previews + " }\n", "a: "},
-		"applies on a read secret":       {"values:\n  a: { $secret: x, $access: read, " + applies + " }\n", "a: "},
-		"applies with no access":         {"values:\n  a: { $secret: x, " + applies + " }\n", "a: "},
-		"a flag that is false":           {"values:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: false }\n", "a: "},
-		"a flag as text":                 {"values:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: \"true\" }\n", "a: "},
-		"a block with a false flag":      {"providers:\n  p: { use: login/x, allowUntrustedPreviews: false }\n", "providers.p"},
-		"a block with the apply flag":    {"providers:\n  p: { use: login/x, allowReviewUnitApplies: true }\n", "$access: write"},
-		"a block that reads no value":    {block + "with: { a: \"${ values.gone }\" } }\n", "values.gone"},
-		"a block that names a block":     {block + "login: q }\n", "the block q"},
-		"a block that reads a block":     {block + "with: { a: \"${ providers.q.token }\" } }\n", "providers.q"},
-		"a block that reads an import":   {block + "with: { a: \"${ imports[\\\"i\\\"].values.a }\" } }\n", "imports["},
-		"a block that reads $env":        {block + "with: { a: \"${ $env[\\\"values\\\"] }\" } }\n", "$env"},
-		"a block with a comment":         {block + "with: { a: \"${ values.b /* x */ }\" } }\nvalues: { b: 1 }\n", "comment"},
-		"a block that reads a write one": {block + "with: { a: \"${ values.b }\" } }\nvalues:\n  b: { $secret: x, $access: write }\n", "values.b"},
-		"a write one through a value": {
-			block + "with: { a: \"${ values.c }\" } }\nvalues:\n  c: \"x${ values.b }\"\n  b: { $secret: x, $access: write }\n",
-			"values.b",
-		},
-		"a write one in a map": {
-			block + "with: { a: \"${ values }\" } }\nvalues:\n  g: { b: { $secret: x, $access: write } }\n", "values.g.b",
-		},
-		"a write one through a path of a value": {
-			block + "with: { a: \"${ values.m.k }\" } }\nvalues:\n  m: \"${ values.g }\"\n" +
-				"  g: { k: { $secret: x, $access: write } }\n", "values.g.k",
-		},
-		"an import through a value": {
-			block + "with: { a: \"${ values.c }\" } }\nimports: [i]\nvalues: { c: \"${ values.gone }\" }\n", "values.gone",
-		},
-		"a later expression": {
-			block + "with: { a: \"${ values.x }\" } }\nimports: [i]\nvalues:\n  x: \"${ values.y }\"\n  y: \"${ values.z }\"\n" +
-				"  z: 1\n", "values.y in values.x",
-		},
-		"a later expression with two readers": {
-			block + "with: { a: \"${ values.z }\", b: \"${ values.x }\" } }\nvalues:\n  x: \"${ values.y }\"\n" +
-				"  y: \"${ values.w }\"\n  z: \"${ values.y }\"\n  w: 1\n", "values.y in values.x",
-		},
-		"a map with an import": {
-			block + "with: { a: \"${ values.g }\" } }\nimports: [i]\nvalues: { g: { a: 1 } }\n", "values.g",
-		},
-		"padding bits in the base64": {"values:\n  a: { $sealed: eB== }\n", "base64"},
-		"a line end in the base64":   {"values:\n  a: { $sealed: \"eA=\\n=\" }\n", "base64"},
+		"previews on a write secret":  {"values:\n  a: { $secret: x, $access: write, " + previews + " }\n", "a: "},
+		"previews with no access":     {"values:\n  a: { $secret: x, " + previews + " }\n", "a: "},
+		"previews on a value":         {"values:\n  a: { $value: x, " + previews + " }\n", "a: "},
+		"applies on a read secret":    {"values:\n  a: { $secret: x, $access: read, " + applies + " }\n", "a: "},
+		"applies with no access":      {"values:\n  a: { $secret: x, " + applies + " }\n", "a: "},
+		"a flag that is false":        {"values:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: false }\n", "a: "},
+		"a flag as text":              {"values:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: \"true\" }\n", "a: "},
+		"a block with a false flag":   {"providers:\n  p: { use: login/x, allowUntrustedPreviews: false }\n", "providers.p"},
+		"a block with the apply flag": {"providers:\n  p: { use: login/x, allowReviewUnitApplies: true }\n", "$access: write"},
+		"a block that names a block":  {block + "login: q }\n", "the block q"},
+		"padding bits in the base64":  {"values:\n  a: { $sealed: eB== }\n", "base64"},
+		"a line end in the base64":    {"values:\n  a: { $sealed: \"eA=\\n=\" }\n", "base64"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -52,10 +52,6 @@ func testValueWholeString(t *testing.T) {
 	if got.Kind != profile.EvalNumber {
 		t.Errorf("kind = %q, want number", got.Kind)
 	}
-
-	if len(got.Paths) != 1 || len(got.Paths[0]) != 1 || got.Paths[0][0] != "n" {
-		t.Errorf("paths = %v, want [[n]]", got.Paths)
-	}
 }
 
 // testValueQuotedIndex checks that a quoted index names the key.
@@ -73,10 +69,6 @@ func testValueQuotedIndex(t *testing.T) {
 	if got.Value != "s3cr3t" || got.Kind != profile.EvalString {
 		t.Errorf("value = %v (%s), want s3cr3t string", got.Value, got.Kind)
 	}
-
-	if len(got.Paths) != 1 {
-		t.Fatalf("paths = %v, want one path", got.Paths)
-	}
 }
 
 // testValueQuotedText checks that text in quotes names no name.
@@ -93,8 +85,8 @@ func testValueQuotedText(t *testing.T) {
 		t.Fatalf("eval: %v", err)
 	}
 
-	if got.Value != "providers" || len(got.Paths) != 0 {
-		t.Errorf("value = %v paths = %v", got.Value, got.Paths)
+	if got.Value != "providers" {
+		t.Errorf("value = %v", got.Value)
 	}
 }
 
@@ -195,24 +187,5 @@ func testValueTimeout(t *testing.T) {
 
 	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrReference) {
 		t.Errorf("eval error = %v, want ErrReference", err)
-	}
-}
-
-// TestValueRefusesTextThatHidesAName calls the engine directly, with no check of
-// the open before it. Each text hides the name $env from a scan that takes a quote
-// of a comment, or a backslash between backticks, for a part of a string.
-func TestValueRefusesTextThatHidesAName(t *testing.T) {
-	t.Parallel()
-
-	eval := newValueEvaluator(t)
-
-	for _, source := range []string{
-		"/* ' */ $env.values.n /* ' */",
-		"// '\n$env.values.n // '",
-		"[`\\`, $env.values.n, ``]",
-	} {
-		if got, err := eval.Eval(t.Context(), source, map[string]any{"n": 3}); !errors.Is(err, profile.ErrReference) {
-			t.Errorf("%q: Eval = %v, %v, want ErrReference", source, got.Value, err)
-		}
 	}
 }

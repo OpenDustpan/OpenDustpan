@@ -293,13 +293,17 @@ func (d *Document) storedText() ([]byte, error) {
 // Two more things are routing changes: a stored secret that before does not hold
 // with the same entry ID, bytes and access, and a login block with the ID of
 // another block.
-func RoutingChanges(before, after *Document) []string {
-	return diffRouting(before, after, arrival{plain: nil, noID: nil}).changes
+//
+// The function reads is the method Reads of the Evaluator that computes the
+// expressions of an open. An expression that it refuses counts as a read of all
+// values.
+func RoutingChanges(before, after *Document, reads func(source string) ([][]string, error)) []string {
+	return diffRouting(before, after, arrival{plain: nil, noID: nil}, readOnce(reads)).changes
 }
 
 // diffRouting is RoutingChanges for a document that arrived in a request, where a
 // $secret is no stored secret.
-func diffRouting(before, after *Document, arrived arrival) routingDiff {
+func diffRouting(before, after *Document, arrived arrival, reads readsOf) routingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
 
 	var out []string
@@ -310,22 +314,18 @@ func diffRouting(before, after *Document, arrived arrival) routingDiff {
 		}
 	}
 
-	tainted := map[string][]string{}
-
 	for _, group := range []string{topProviders, topRotators} {
-		changed, reads := blockChanges(b, a, group)
-		out = append(out, changed...)
-
-		maps.Copy(tainted, reads)
+		out = append(out, blockChanges(b, a, group)...)
 	}
+
+	tainted := map[string][]string{}
 
 	// A value that an export reads goes to the job proxy, to a file, to an
 	// environment variable or to the configuration of a tool. A change of
 	// such a value changes where a secret goes.
 	for _, doc := range []*Document{b, a} {
-		for _, n := range routedExports(doc) {
-			maps.Copy(tainted, doc.taint(n))
-		}
+		readers := append(routedExports(doc), mapGet(doc.root, topProviders), mapGet(doc.root, topRotators))
+		maps.Copy(tainted, doc.taint(reads, readers...))
 	}
 
 	diff := routingDiff{changes: append(out, changedReads(b, a, tainted)...), missingIDs: nil}
@@ -349,9 +349,22 @@ func diffRouting(before, after *Document, arrived arrival) routingDiff {
 func changedReads(b, a *Document, reads map[string][]string) []string {
 	var out []string
 
+	// Many paths can lead to one node, so each pair of nodes is compared one time.
+	differ := map[[2]*yaml.Node]bool{}
+
 	for _, k := range slices.Sorted(maps.Keys(reads)) {
 		p := reads[k]
-		if nodeText(withoutIDs(b.nodeAt(p))) != nodeText(withoutIDs(a.nodeAt(p))) {
+		// The same text at another depth is another value: "db: x" and
+		// "db: { host: x }" give one node for the path db.host.
+		was, wasDepth := b.resolve(p)
+		is, isDepth := a.resolve(p)
+
+		pair := [2]*yaml.Node{was, is}
+		if _, ok := differ[pair]; !ok {
+			differ[pair] = nodeText(withoutIDs(was)) != nodeText(withoutIDs(is))
+		}
+
+		if wasDepth != isDepth || differ[pair] {
 			out = append(out, topValues+joinSegments(p))
 		}
 	}
@@ -374,6 +387,16 @@ func changedReads(b, a *Document, reads map[string][]string) []string {
 // expressionOrder returns the path of each expression that reads touches, in
 // document order.
 func (d *Document) expressionOrder(reads map[string][]string) []string {
+	// above holds each path at or above a read. No path of a leaf is deeper than
+	// MaxDepth.
+	above := map[string]bool{}
+
+	for _, p := range reads {
+		for i := range min(len(p), MaxDepth) + 1 {
+			above[joinSegments(p[:i])] = true
+		}
+	}
+
 	var out []string
 
 	for _, l := range d.leaves {
@@ -383,22 +406,23 @@ func (d *Document) expressionOrder(reads map[string][]string) []string {
 		}
 
 		at := splitJoined(l.entry.Path)
-		for _, p := range reads {
-			if n := min(len(p), len(at)); slices.Equal(p[:n], at[:n]) {
-				out = append(out, topValues+joinSegments(at))
+		touched := above[joinSegments(at)]
 
-				break
-			}
+		for i := 0; i <= len(at) && !touched; i++ {
+			_, touched = reads[joinSegments(at[:i])]
+		}
+
+		if touched {
+			out = append(out, topValues+joinSegments(at))
 		}
 	}
 
 	return out
 }
 
-// blockChanges compares the blocks of one group in two documents. It returns
-// the names of the blocks that differ, and the paths that the blocks of
-// either document read.
-func blockChanges(b, a *Document, group string) ([]string, map[string][]string) {
+// blockChanges returns the names of the blocks of one group that differ between
+// the two documents.
+func blockChanges(b, a *Document, group string) []string {
 	names := map[string]bool{}
 
 	for _, doc := range []*Document{b, a} {
@@ -411,25 +435,14 @@ func blockChanges(b, a *Document, group string) ([]string, map[string][]string) 
 
 	var changed []string
 
-	reads := map[string][]string{}
-
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		bn, an := withoutBlockID(group, blockOf(b, group, name)), withoutBlockID(group, blockOf(a, group, name))
 		if nodeText(bn) != nodeText(an) {
 			changed = append(changed, group+"."+name)
 		}
-
-		for _, side := range []struct {
-			doc  *Document
-			node *yaml.Node
-		}{{b, bn}, {a, an}} {
-			if side.node != nil {
-				maps.Copy(reads, side.doc.taint(side.node))
-			}
-		}
 	}
 
-	return changed, reads
+	return changed
 }
 
 func (d *Document) check() error {
@@ -625,30 +638,44 @@ func (d *Document) secretNodes() []secretNode {
 // nodeAt returns the node at path under the values of d, or the nearest
 // node on the way when the path ends inside an entry or a plain value.
 func (d *Document) nodeAt(path []string) *yaml.Node {
+	n, _ := d.resolve(path)
+
+	return n
+}
+
+// resolve returns the node of nodeAt, and how many segments of path lead to it or,
+// with no node, to the last map on the way.
+func (d *Document) resolve(path []string) (*yaml.Node, int) {
 	cur := mapGet(d.root, topValues)
 
-	for _, seg := range path {
+	for depth, seg := range path {
 		if cur == nil || cur.Kind != yaml.MappingNode || isEntryMap(cur) {
-			return cur
+			return cur, depth
 		}
 
 		next := mapGet(cur, seg)
 		if next == nil {
-			return nil
+			return nil, depth
 		}
 
 		cur = next
 	}
 
-	return cur
+	return cur, len(path)
 }
 
-// taint returns the paths under values that feed the block n, directly or
-// through other expressions. The key escapes each segment, so two paths never
-// have one key.
-func (d *Document) taint(n *yaml.Node) map[string][]string {
+// taint returns the paths under values that feed the nodes of readers, directly or
+// through other expressions. A reader can be nil. The key escapes each segment, so
+// two paths never have one key.
+func (d *Document) taint(reads readsOf, readers ...*yaml.Node) map[string][]string {
 	out := map[string][]string{}
-	queue := refsIn(n)
+	seen := map[*yaml.Node]bool{nil: true}
+
+	var queue [][]string
+
+	for _, n := range readers {
+		queue = append(queue, refsIn(n, reads, seen)...)
+	}
 
 	for len(queue) > 0 {
 		p := queue[0]
@@ -662,7 +689,7 @@ func (d *Document) taint(n *yaml.Node) map[string][]string {
 		out[key] = p
 
 		if target := d.nodeAt(p); target != nil {
-			queue = append(queue, refsIn(target)...)
+			queue = append(queue, refsIn(target, reads, seen)...)
 		}
 	}
 
@@ -793,11 +820,14 @@ func nodeText(n *yaml.Node) string {
 
 func writeNode(sb *strings.Builder, n *yaml.Node) {
 	tag, value := n.ShortTag(), n.Value
-	if tag == tagNull {
+	// Only the forms of a null are the same. A tag can mark other text as a null,
+	// and a reader of the text sees the difference.
+	if tag == tagNull && slices.Contains([]string{"~", "null", "Null", "NULL"}, value) {
 		value = ""
 	}
 
-	fmt.Fprintf(sb, "%d %s %q %d\n", n.Kind, tag, value, len(n.Content))
+	// The tag is quoted too: a document can write any character in a tag.
+	fmt.Fprintf(sb, "%d %q %q %d\n", n.Kind, tag, value, len(n.Content))
 
 	for _, c := range n.Content {
 		writeNode(sb, c)

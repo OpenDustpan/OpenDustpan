@@ -102,14 +102,10 @@ starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
-`$secret` or an entry with no ID. Each value, the comments and the order of
-keys stay. The spacing and the quotes can change, and a folded text (`>`) becomes
-a literal text (`|`).
-
-An expression in `${ }` holds no comment, and a text between backticks holds
-no `\`. An open refuses such an expression, because a quote in it can hide a
-read of a secret. A computed value that reads a secret is a secret too, and one
-that reads a `$neverStore` value is not in the session.
+`$secret` or an entry with no ID. Each value and the order of keys stay. The
+spacing and the quotes can change, and a folded text (`>`) becomes a literal text
+(`|`). Comments stay, but one in an empty map or list can go, and one in a nested
+list can move.
 
 A document has at most 256 KiB, with the IDs that the server adds. It has at most
 4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
@@ -166,7 +162,8 @@ A block with a flag reads only values of its own document. The save answers 400
 when an input reads an import, another block, `$env`, a value that the document
 does not hold or a secret with `$access: write`, directly or through other
 expressions. It also answers 400 when an expression reads a later one: move the
-other one up.
+other one up. The save reads the names `providers`, `imports` and `context` in a
+quoted text of the block as reads too.
 
 ### IDs of entries and login blocks
 
@@ -332,6 +329,11 @@ import cannot change: the open answers 422. An expression reads `values`
 only: any other name answers 422. A profile with a provider block answers
 422, because no provider runs yet.
 
+A value that an expression computes from a secret is a secret too. The server
+finds the reads in the syntax of the expression. An index that is not a string
+literal, for example `values.db[values.key]`, counts as a read of all of
+`values.db`.
+
 An open needs `profile:open` only, with no fresh sign-in. A personal token
 opens with no recent sign-in. A job token answers 403. This differs from the
 reveal, which needs a console session with a recent sign-in. An open writes
@@ -340,7 +342,9 @@ profiles that it read, and never a value. A denial writes one entry with the
 outcome `denied`.
 
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
-and answers at most 4 MiB. The server sets no limit on the number of live
+and answers at most 4 MiB. The values that its expressions compute have the
+same limit of 4 MiB in total. Each computed value also counts 24 bytes of
+overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -367,9 +371,9 @@ answers 404.
 A change of a provider block, a rotator block, `imports` or `exports`
 changes where secrets go. So does a change of a value that a block or an
 export reads, directly or through other expressions. The exports are
-`variables`, `files`, `pulumi`, `opentofu` and `proxy`. Such a save needs
-`profile:open` as
-well as `profile:write`. Without it, the answer is 403 with the error code
+`variables`, `files`, `pulumi`, `opentofu` and `proxy`. So does another
+order of such expressions, because an expression reads only the ones before it.
+Such a save needs `profile:open` as well as `profile:write`. Without it, the answer is 403 with the error code
 `profile.routing-change-needs-open` and the list of the blocks and paths.
 
 A stored secret is bound to its entry. A `$sealed` text is a routing change when
@@ -380,7 +384,8 @@ the revision before does not hold the same text with the same `$id` and the same
 - The first change of a profile that has a secret and no IDs.
 - A rollback or a tag move to another value of a secret.
 - A new tag on a revision with a secret.
-- A retract that moves a tag to another access of a secret.
+- A retract that moves a tag to another value, another ID or another access of a
+  secret.
 
 A new `$secret` needs only `profile:write` when no block and no export reads it.
 A block that gets the `id` of another block is a routing change.
