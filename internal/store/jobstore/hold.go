@@ -8,11 +8,19 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// HoldDefaults keeps the queued job at job.WaitApprovalDefaults and appends
-// the denied entry e in one transaction. It changes no gate and no approval.
-func (s *Store) HoldDefaults(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
+// Hold keeps the queued job at the wait h and appends the denied entry e in one
+// transaction. It changes no gate and no approval.
+func (s *Store) Hold(
+	ctx context.Context, expected *job.Job, h job.WaitHold, fence namespace.Fence, e audit.Entry,
+) error {
 	if invalidHoldEntry(expected, e) {
 		return job.ErrInvalid
+	}
+
+	// Defense in depth: the reconcile builds the hold from the errors of the store.
+	// This check stays so that a new caller cannot store text as a holder.
+	if err := h.Validate(); err != nil {
+		return err
 	}
 
 	entries := []audit.Entry{e}
@@ -42,7 +50,7 @@ func (s *Store) HoldDefaults(ctx context.Context, expected *job.Job, fence names
 			return err
 		}
 
-		cur.Wait = job.WaitApprovalDefaults
+		cur.Wait, cur.WaitsFor = h.Reason, h.For
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
 		cur.Version++
 
@@ -54,8 +62,8 @@ func (s *Store) HoldDefaults(ctx context.Context, expected *job.Job, fence names
 	})
 }
 
-// invalidHoldEntry reports whether e is not the denied entry of the recheck
-// of the job expected.
+// invalidHoldEntry reports whether e is not the denied entry of a refused
+// dispatch of the job expected.
 func invalidHoldEntry(expected *job.Job, e audit.Entry) bool {
 	return expected == nil || e.JobID != string(expected.ID) || e.Object != expected.Spec.Unit.String() ||
 		e.ObjectID != expected.Spec.Unit.UnitID() ||

@@ -30,9 +30,11 @@ type queuedStore struct {
 	denied []audit.Entry
 	// denyErr fails DenyStart.
 	denyErr error
-	// held holds the entries of the calls of HoldDefaults.
+	// held holds the entries of the calls of Hold.
 	held []audit.Entry
-	// holdErr fails HoldDefaults.
+	// holds are the waits of the calls of Hold.
+	holds []job.WaitHold
+	// holdErr fails Hold.
 	holdErr error
 }
 
@@ -222,7 +224,14 @@ func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
 	queued := newFreezeJob(unit)
 	queued.BreakGlass = tt.breakGlass
 	store := &queuedStore{
-		Store: nil, queued: *queued, applied: atomic.Int32{}, denied: nil, denyErr: nil, held: nil, holdErr: nil,
+		Store:   nil,
+		queued:  *queued,
+		applied: atomic.Int32{},
+		denied:  nil,
+		denyErr: nil,
+		held:    nil,
+		holds:   nil,
+		holdErr: nil,
 	}
 
 	var jobs job.Store = store
@@ -275,7 +284,14 @@ func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
 
 	queued := newFreezeJob(unit)
 	store := &queuedStore{
-		Store: nil, queued: *queued, applied: atomic.Int32{}, denied: nil, denyErr: nil, held: nil, holdErr: nil,
+		Store:   nil,
+		queued:  *queued,
+		applied: atomic.Int32{},
+		denied:  nil,
+		denyErr: nil,
+		held:    nil,
+		holds:   nil,
+		holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
 		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
@@ -317,7 +333,7 @@ func TestReconcileFrozenDispatchWritesOneDenial(t *testing.T) {
 
 	store := &queuedStore{
 		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil, held: nil,
-		holdErr: nil,
+		holds: nil, holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
 		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
@@ -369,7 +385,7 @@ func TestReconcileReadFailureWithALineBreakWritesAValidDenial(t *testing.T) {
 	readErr := errFreezeReadBroken
 	store := &queuedStore{
 		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil, held: nil,
-		holdErr: nil,
+		holds: nil, holdErr: nil,
 	}
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
@@ -426,7 +442,7 @@ func TestReconcileNeedsAStoreThatRecordsDenials(t *testing.T) {
 
 	store := &queuedStore{
 		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil, held: nil,
-		holdErr: nil,
+		holds: nil, holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
 
@@ -492,7 +508,7 @@ func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
 
 			store := &queuedStore{
 				Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: errDenyWrite,
-				held: nil, holdErr: nil,
+				held: nil, holds: nil, holdErr: nil,
 			}
 
 			r, err := job.NewReconciler(job.ReconcilerConfig{
@@ -555,7 +571,7 @@ func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
 
 	store := &queuedStore{
 		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil, held: nil,
-		holdErr: nil,
+		holds: nil, holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
 		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),

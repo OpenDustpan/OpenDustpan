@@ -676,7 +676,7 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	// in this transaction, so that no queued job with a closed gate is ever
 	// visible to the code that dispatches queued jobs.
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -1094,7 +1094,7 @@ func rowOf(j *job.Job) (Row, error) {
 // names another namespace or another unit than the row.
 func jobOf(r *Row) (job.Job, error) {
 	j := job.Job{
-		ID: r.ID, NamespaceID: r.NamespaceID, Spec: emptySpec(), State: r.State, Wait: r.Wait, Reason: "",
+		ID: r.ID, NamespaceID: r.NamespaceID, Spec: emptySpec(), State: r.State, Wait: r.Wait, WaitsFor: "", Reason: "",
 		Phases: nil, Current: r.Phase, StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil,
 		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: r.Key,
 		RequestHash: "", Version: r.Version, CreatedAt: time.UnixMilli(r.CreatedMs).UTC(),
@@ -1191,11 +1191,11 @@ func emptySpec() job.Spec {
 // noJob returns the job that a lookup answers when it finds none.
 func noJob() job.Job {
 	return job.Job{
-		ID:             "",
-		NamespaceID:    "",
-		Spec:           emptySpec(),
-		State:          "",
-		Wait:           "",
+		ID:          "",
+		NamespaceID: "",
+		Spec:        emptySpec(),
+		State:       "",
+		Wait:        "", WaitsFor: "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        0,

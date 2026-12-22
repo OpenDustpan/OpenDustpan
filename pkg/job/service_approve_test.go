@@ -109,7 +109,7 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 			Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
-		State: job.StateAwaitingApproval, Wait: job.WaitNone, Reason: "",
+		State: job.StateAwaitingApproval, Wait: job.WaitNone, WaitsFor: "", Reason: "",
 		Phases: []job.Phase{
 			approvePhase(job.PhasePlan, &plan, nil),
 			approvePhase(job.PhaseApply, nil, []job.Gate{twoApprovals()}),

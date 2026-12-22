@@ -4944,6 +4944,9 @@
           },
           "wait": {
             "type": "string"
+          },
+          "waitsFor": {
+            "type": "string"
           }
         },
         "required": [

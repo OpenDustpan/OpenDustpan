@@ -400,8 +400,8 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State:  job.StateQueued,
-		Wait:   job.WaitNone,
+		State: job.StateQueued,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason: "",
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,

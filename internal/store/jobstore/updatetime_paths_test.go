@@ -75,7 +75,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
+		State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "",
 		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
 		Current: 0, StartedBy: "ada", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
 		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",

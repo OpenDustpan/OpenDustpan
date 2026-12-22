@@ -23,14 +23,17 @@ import (
 // request takes. PoolID is the ID of the pool. A pool that no longer exists, or
 // that belongs to another namespace, has no name in the answer.
 type jobResponse struct {
-	ID           string           `json:"id"`
-	Namespace    string           `json:"namespace"`
-	Unit         unitResponse     `json:"unit"`
-	Operation    string           `json:"operation"`
-	Purpose      string           `json:"purpose,omitempty"`
-	Executor     string           `json:"executor"`
-	State        string           `json:"state"`
-	Wait         string           `json:"wait,omitempty"`
+	ID        string       `json:"id"`
+	Namespace string       `json:"namespace"`
+	Unit      unitResponse `json:"unit"`
+	Operation string       `json:"operation"`
+	Purpose   string       `json:"purpose,omitempty"`
+	Executor  string       `json:"executor"`
+	State     string       `json:"state"`
+	Wait      string       `json:"wait,omitempty"`
+	// WaitsFor is the ID of the job or of the change freeze that holds a queued
+	// job, or the kind of the object with the manual lock that holds it.
+	WaitsFor     string           `json:"waitsFor,omitempty"`
 	Reason       string           `json:"reason,omitempty"`
 	Location     locationResponse `json:"location"`
 	Pool         string           `json:"pool,omitempty"`
@@ -371,19 +374,23 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// unitOf maps a unit to its wire shape.
+func unitOf(u identity.Object) unitResponse {
+	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName()}
+}
+
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
 	out := jobResponse{
-		ID:        string(j.ID),
-		Namespace: j.Spec.Unit.Namespace().String(),
-		Unit: unitResponse{
-			ID: j.Spec.Unit.UnitID(), Tool: toolLabel(j.Spec.Unit.Tool()), Name: j.Spec.Unit.UnitName(),
-		},
+		ID:             string(j.ID),
+		Namespace:      j.Spec.Unit.Namespace().String(),
+		Unit:           unitOf(j.Spec.Unit),
 		Operation:      string(j.Spec.Operation),
 		Purpose:        string(j.Spec.Purpose),
 		Executor:       string(j.Spec.Executor),
 		State:          string(j.State),
 		Wait:           string(j.Wait),
+		WaitsFor:       j.WaitsFor,
 		Reason:         j.Reason,
 		Location:       answerLocation(&j.Spec),
 		Pool:           "",

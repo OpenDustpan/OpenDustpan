@@ -103,8 +103,8 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State:  job.StateQueued,
-		Wait:   job.WaitNone,
+		State: job.StateQueued,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason: "",
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,

@@ -212,11 +212,31 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}
 
 	return job.Job{
-		ID: id, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: []job.Phase{phase}, Current: 0,
-		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
-		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
-		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		ID:             id,
+		NamespaceID:    "",
+		Spec:           spec,
+		State:          "",
+		Wait:           "",
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         []job.Phase{phase},
+		Current:        0,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   "",
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}, nil
 }
 
@@ -325,11 +345,31 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	var spec job.Spec
 
 	return job.Job{
-		ID: c.Job, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: phases, Current: 0,
-		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
-		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
-		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		ID:             c.Job,
+		NamespaceID:    "",
+		Spec:           spec,
+		State:          "",
+		Wait:           "",
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         phases,
+		Current:        0,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   "",
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 }
 

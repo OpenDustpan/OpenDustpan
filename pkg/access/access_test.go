@@ -1019,7 +1019,7 @@ func redactJobOn(unit identity.Object) job.Job {
 			Steps:    nil, Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
-		State: job.StateRunning, Wait: job.WaitNone, Reason: "",
+		State: job.StateRunning, Wait: job.WaitNone, WaitsFor: "", Reason: "",
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
