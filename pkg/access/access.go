@@ -138,6 +138,7 @@ var families = map[identity.Action]Family{
 	identity.ActionServerSweepArtifacts:                FamilyOperator,
 	identity.ActionServerSweepBlobs:                    FamilyOperator,
 	identity.ActionServerSweepCheckpoints:              FamilyOperator,
+	identity.ActionServerSweepSource:                   FamilyOperator,
 	identity.ActionServerExpireGrants:                  FamilyOperator,
 	identity.ActionServerPruneNameLocks:                FamilyOperator,
 	identity.ActionServerExpireTemporaryAdministrators: FamilyOperator,

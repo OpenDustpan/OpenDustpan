@@ -29,6 +29,7 @@ func sweepChainServer(
 		notifyDispatcher:     nil,
 		profilePurger:        noProfilePurger(),
 		sourceFetches:        nil,
+		sourceSweeper:        nil,
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,

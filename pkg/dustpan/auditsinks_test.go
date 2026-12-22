@@ -53,7 +53,7 @@ func TestRunShipsAuditEntriesToAFileSink(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := runServer(ctx, srv)
 
-	// A new store holds the eight install entries in the installation scope,
+	// A new store holds the install entries in the installation scope,
 	// and the start adds the entry of the first session key. The shipper
 	// sends them once, so the file holds them besides the two entries of the
 	// test.

@@ -156,6 +156,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		notifyDispatcher:     nil,
 		profilePurger:        noProfilePurger(),
 		sourceFetches:        nil,
+		sourceSweeper:        nil,
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,

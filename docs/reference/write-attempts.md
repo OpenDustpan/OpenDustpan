@@ -50,6 +50,7 @@ own, then commits the row that names the blob.
 | Checkpoints and journal batches of an update | the sweep of the update and the sweep of the stack | after a checkpoint save, and at the start of an update |
 | Checkpoint blobs that a later save replaced | the schedule `stack.superseded-checkpoint-sweep` | one time each 15 minutes, on one instance |
 | Plans and log chunks of a job | the schedule `job.artifact-sweep` | one time each hour, on one instance |
+| The code of the runner jobs | the schedule `source.sweep` | one time each 6 hours, on one instance |
 
 The schedule `stack.superseded-checkpoint-sweep` deletes the checkpoint blob
 that a later save of the same update replaced. It deletes a marked blob only
@@ -115,6 +116,28 @@ Each run of `job.artifact-sweep` keeps a record of what it did:
 A blob that the sweep keeps because its key is not a plan part or a chunk
 attempt, or because the blob store gives no modification time for it,
 counts as unknown.
+
+The schedule `source.sweep` deletes the code of runner jobs that no job needs.
+The server keeps the code of one commit as a snapshot. The sweep first deletes
+each snapshot 7 days after the end of the last job that names it. A job that
+waits for an approval is not at its end, so its code stays. The sweep then deletes the blobs that belong to no snapshot, for
+example after a restore. It does this for one snapshot ID when its newest blob
+is older than 7 days.
+
+The sweep acts as `housekeeping:source-sweep` and needs the action
+`server:sweep-source` on the installation. Without the grant, it deletes
+nothing and writes an audit entry with the outcome `denied`. It deletes
+nothing while a backup or a restore runs, or when the clocks of the server
+and the database do not agree.
+
+Each run of `source.sweep` keeps a record of what it did:
+
+| Record | Content |
+| --- | --- |
+| The output of the step of its durable operation | `snapshots`: the number of deleted snapshots. `orphans`: the number of snapshot IDs with no snapshot whose blobs the run deleted. `blobs`: the number of deleted blobs. `unknown`: the number of blobs that the run kept because it does not know their key or their time. `failed`: the number of snapshot IDs that the run could not delete. `snapshotIDs`: the deleted IDs, at most 1,000. `truncated` is `true` when the run deleted more. `skipped` gives the reason when the run stopped early. `principal`: the subject that the run acted as. |
+| One audit entry for each deleted snapshot ID, in its namespace | The action `source:sweep`, the snapshot ID and the number of blobs. A run that stops before the end of a delete can cause a second entry for the same ID. |
+| One audit entry in the scope `@server` | The action `source:sweep`, the object `source.sweep` and the counts. |
+| One log line, `source sweep` | The same counts. |
 
 ## The answer of the Pulumi Cloud-compatible API
 

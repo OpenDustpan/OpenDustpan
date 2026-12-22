@@ -148,8 +148,8 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 13 housekeeping principals at install time. It gives each
-of the following eight principals one grant on `@server`:
+The server creates 14 housekeeping principals at install time. It gives each
+of the following nine principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
 - `housekeeping:artifact-sweep`
@@ -157,6 +157,7 @@ of the following eight principals one grant on `@server`:
 - `housekeeping:checkpoint-sweep`
 - `housekeeping:grant-expiry`
 - `housekeeping:name-lock-prune`
+- `housekeeping:source-sweep`
 - `housekeeping:temp-admin-expiry`
 - `housekeeping:token-sweep`
 
@@ -360,6 +361,7 @@ These actions are sensitive:
 | `server:sweep-artifacts` | Deletes the expired job artifacts of the installation. |
 | `server:sweep-blobs` | Deletes the expired blobs of the installation. |
 | `server:sweep-checkpoints` | Deletes the superseded checkpoints of the installation. |
+| `server:sweep-source` | Deletes the old code of runner jobs of the installation. |
 
 Each `server:read-*` action is not in the table:
 `server:read-principals`, `server:read-access`, `server:read-tokens`,

@@ -87,6 +87,8 @@ const (
 	RoleHousekeepingProfilePurge = "housekeeping-profile-purge"
 	// RoleHousekeepingSavedViewCleanup deletes expired saved views.
 	RoleHousekeepingSavedViewCleanup = "housekeeping-saved-view-cleanup"
+	// RoleHousekeepingSourceSweep deletes the old code of runner jobs.
+	RoleHousekeepingSourceSweep = "housekeeping-source-sweep"
 	// RoleHousekeepingTempAdminExpiry expires temporary administrators.
 	RoleHousekeepingTempAdminExpiry = "housekeeping-temp-admin-expiry"
 	// RoleHousekeepingTokenSweep sweeps expired and inactive tokens.
@@ -193,6 +195,10 @@ var builtInDescriptions = []struct {
 		"Deletes expired saved views.",
 	},
 	{
+		RoleHousekeepingSourceSweep,
+		"Deletes the old code of runner jobs.",
+	},
+	{
 		RoleHousekeepingTempAdminExpiry,
 		"Expires temporary administrators.",
 	},
@@ -290,6 +296,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepArtifacts,
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerSweepSource,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -435,6 +442,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
 		{id: RoleHousekeepingProfilePurge, actions: []identity.Action{identity.ActionProfilePurge}},
 		{id: RoleHousekeepingSavedViewCleanup, actions: []identity.Action{identity.ActionViewDelete}},
+		{id: RoleHousekeepingSourceSweep, actions: []identity.Action{identity.ActionServerSweepSource}},
 		{
 			id:      RoleHousekeepingTempAdminExpiry,
 			actions: []identity.Action{identity.ActionServerExpireTemporaryAdministrators},
