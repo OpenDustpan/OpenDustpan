@@ -710,7 +710,7 @@ errors, `errorCode`.
 | 404 | An unknown namespace, profile, revision, tag or session |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
-| 409 | A delete of a profile that a live profile imports or reads, that has an attachment, or that a job reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
+| 409 | A delete of a profile that a live profile, an attachment or a job uses (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
 | 409 | A restore onto a name that a live profile holds, or of a profile that reads a deleted profile (`profile.conflict`) |
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |

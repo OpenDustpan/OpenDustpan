@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -274,7 +275,7 @@ type attachedStore struct {
 	*mem
 
 	objects []identity.Object
-	jobs    []profile.JobUse
+	jobs    map[job.ID]identity.Object
 }
 
 func (s attachedStore) Delete(
@@ -335,7 +336,7 @@ func TestDeleteNamesReadableJobsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jobs := []profile.JobUse{{ID: "job-1", Unit: unit}, {ID: "job-damaged", Unit: identity.Object{}}}
+	jobs := map[job.ID]identity.Object{"job-1": unit, "job-damaged": {}}
 
 	const start, end = "profile aws-prod is in use: jobs that did not end read it: 2",
 		": wait for each one or cancel it, then delete the profile"

@@ -21,8 +21,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // TestMemConformance runs the suite against the reference adapter in
@@ -491,7 +491,8 @@ func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id strin
 	defer m.mu.Unlock()
 
 	inUse := &profile.InUseError{
-		Profile: profile.Name(id), Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: nil, JobsCount: 0,
+		Profile: profile.Name(id), Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: map[job.ID]identity.Object{},
+		JobsCount: 0,
 	}
 
 	for _, jobID := range m.order {
@@ -503,7 +504,7 @@ func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id strin
 		inUse.JobsCount++
 
 		if len(inUse.Jobs) < profile.MaxNamedJobs {
-			inUse.Jobs = append(inUse.Jobs, profile.JobUse{ID: string(j.ID), Unit: j.Spec.Unit})
+			inUse.Jobs[j.ID] = j.Spec.Unit
 		}
 	}
 

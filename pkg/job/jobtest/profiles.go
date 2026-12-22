@@ -2,7 +2,7 @@ package jobtest
 
 import (
 	"errors"
-	"slices"
+	"maps"
 	"sync"
 	"testing"
 
@@ -39,14 +39,14 @@ func testProfileInUse(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 	j := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
-	want := []profile.JobUse{{ID: string(j.ID), Unit: f.unit}}
+	want := map[job.ID]identity.Object{j.ID: f.unit}
 
 	// importedProfile is in no attachment: only the import of baseProfile reads it.
 	for _, id := range []string{baseProfile, importedProfile, unitProfile} {
 		err := deleteProfile(t, h, f, id)
 
 		inUse, ok := errors.AsType[*profile.InUseError](err)
-		if !ok || inUse.JobsCount != 1 || !slices.Equal(inUse.Jobs, want) {
+		if !ok || inUse.JobsCount != 1 || !maps.Equal(inUse.Jobs, want) {
 			t.Fatalf("delete of %s = %v, want an InUseError with the job %s", id, err, j.ID)
 		}
 	}

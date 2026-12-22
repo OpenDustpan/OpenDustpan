@@ -2,7 +2,7 @@ package jobstore_test
 
 import (
 	"errors"
-	"slices"
+	"maps"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -51,8 +51,8 @@ func TestProfileUsers(t *testing.T) {
 		t.Fatalf("ProfileUsers = %v", err)
 	}
 
-	want := []profile.JobUse{{ID: "job-reads", Unit: reader.Spec.Unit}, {ID: "job-damaged", Unit: noUnit()}}
-	if count != len(want) || !slices.Equal(jobs, want) {
+	want := map[job.ID]identity.Object{"job-reads": reader.Spec.Unit, "job-damaged": noUnit()}
+	if count != len(want) || !maps.Equal(jobs, want) {
 		t.Errorf("ProfileUsers = %d %+v, want %+v", count, jobs, want)
 	}
 }

@@ -58,9 +58,9 @@ func checkProfilesLive(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name
 // makes the row terminal, and then it counts no more.
 func ProfileUsers(
 	id profile.ID, page func(after int64, limit int32) ([]Row, error),
-) ([]profile.JobUse, int, error) {
+) (map[job.ID]identity.Object, int, error) {
 	var (
-		out   []profile.JobUse
+		out   = map[job.ID]identity.Object{}
 		count int
 		after int64
 	)
@@ -74,7 +74,7 @@ func ProfileUsers(
 		for i := range rows {
 			after = rows[i].Seq
 
-			use, ok := profileUse(&rows[i], id)
+			unit, ok := profileUse(&rows[i], id)
 			if !ok {
 				continue
 			}
@@ -82,7 +82,7 @@ func ProfileUsers(
 			count++
 
 			if len(out) < profile.MaxNamedJobs {
-				out = append(out, use)
+				out[rows[i].ID] = unit
 			}
 		}
 
@@ -92,25 +92,21 @@ func ProfileUsers(
 	}
 }
 
-// profileUse returns the job of the row r, and false when it does not read the
+// profileUse returns the unit of the job of the row r, and false when it does not read the
 // profile id.
-func profileUse(r *Row, id profile.ID) (profile.JobUse, bool) {
-	use := profile.JobUse{ID: string(r.ID), Unit: identity.Object{}}
-
+func profileUse(r *Row, id profile.ID) (identity.Object, bool) {
 	j, err := jobOf(r)
 	if err != nil {
-		return use, true
+		return identity.Object{}, true
 	}
-
-	use.Unit = j.Spec.Unit
 
 	for i := range j.Spec.Profiles {
 		for _, rev := range j.Spec.Profiles[i].Revisions() {
 			if rev.ID == string(id) {
-				return use, true
+				return j.Spec.Unit, true
 			}
 		}
 	}
 
-	return use, false
+	return j.Spec.Unit, false
 }

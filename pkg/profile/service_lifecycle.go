@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -120,11 +121,11 @@ func (s *Service) readableUses(ctx context.Context, a *Actor, err error) error {
 		}
 	}
 
-	shown.Jobs = nil
+	shown.Jobs = map[job.ID]identity.Object{}
 
-	for _, j := range inUse.Jobs {
-		if j.Unit.IsUnit() && s.requireOn(ctx, a, j.Unit, identity.ActionJobRead) == nil {
-			shown.Jobs = append(shown.Jobs, j)
+	for id, unit := range inUse.Jobs {
+		if unit.IsUnit() && s.requireOn(ctx, a, unit, identity.ActionJobRead) == nil {
+			shown.Jobs[id] = unit
 		}
 	}
 

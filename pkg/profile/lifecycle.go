@@ -1,10 +1,12 @@
 package profile
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -21,13 +23,6 @@ const MaxPurgePage = 100
 // MaxNamedJobs is the largest number of jobs in InUseError.Jobs.
 const MaxNamedJobs = 10
 
-// JobUse is a job that is not terminal and that reads a profile. Unit is empty
-// when the server cannot read the job.
-type JobUse struct {
-	ID   string
-	Unit identity.Object
-}
-
 // MaxNamedAttached is the largest number of objects in InUseError.Attached.
 const MaxNamedAttached = 10
 
@@ -43,10 +38,11 @@ type InUseError struct {
 	Attached  []identity.Object
 	// AttachedCount is the number of attachments of the profile.
 	AttachedCount int
-	// Jobs names jobs that are not terminal and that read the profile, at most
-	// MaxNamedJobs. The service leaves out each job that the caller may not
+	// Jobs holds the unit of jobs that are not terminal and that read the
+	// profile, at most MaxNamedJobs. The unit is empty when the server cannot
+	// read the job. The service leaves out each job that the caller may not
 	// read. JobsCount is the number of all such jobs.
-	Jobs      []JobUse
+	Jobs      map[job.ID]identity.Object
 	JobsCount int
 }
 
@@ -87,9 +83,11 @@ func (e *InUseError) jobNames() string {
 	}
 
 	names := make([]string, 0, len(e.Jobs))
-	for i := range e.Jobs {
-		names = append(names, e.Jobs[i].ID)
+	for id := range e.Jobs {
+		names = append(names, string(id))
 	}
+
+	slices.Sort(names)
 
 	return ", for example " + strings.Join(names, ", ")
 }

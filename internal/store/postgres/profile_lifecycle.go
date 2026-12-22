@@ -12,6 +12,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -120,7 +122,9 @@ func checkProfileDeletable(
 // jobsOfProfile returns the jobs of the namespace that are not terminal and that
 // read the profile id. It runs in the transaction of the delete, which holds the
 // fence of the namespace, so no job can start between this read and the delete.
-func jobsOfProfile(ctx context.Context, q *db.Queries, nsID string, id profile.ID) ([]profile.JobUse, int, error) {
+func jobsOfProfile(
+	ctx context.Context, q *db.Queries, nsID string, id profile.ID,
+) (map[job.ID]identity.Object, int, error) {
 	jobs, count, err := jobstore.ProfileUsers(id, func(after int64, limit int32) ([]jobstore.Row, error) {
 		rows, err := q.ListOpenJobsWithText(ctx, db.ListOpenJobsWithTextParams{
 			NamespaceID: nsID, Text: string(id), AfterSeq: after, PageLimit: limit,
