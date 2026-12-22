@@ -248,6 +248,7 @@ func signInRows(handler *serverapi.Handler) []RouteRef {
 			strings.HasPrefix(ref.Path, "/api/dustpan/v1/local-users") || ref.Path == "/api/dustpan/v1/me/password" ||
 			strings.HasPrefix(ref.Path, "/api/dustpan/v1/me/passkeys") ||
 			strings.Contains(ref.Path, "/enrollment-codes") ||
+			strings.HasPrefix(ref.Path, "/api/dustpan/v1/me/factors") ||
 			ref.Path == "/api/server/session" ||
 			ref.Path == "/api/server/sign-out" {
 			out = append(out, ref)
@@ -376,6 +377,7 @@ func coverageSignIn(
 		PasskeyLimiter:      coveragePasswordLimiter{},
 		SecondFactor:        coverageSecondFactor{},
 		EnrollmentCodes:     coverageEnrollmentCodes{},
+		TOTPEnrollment:      coverageTOTPEnrollment{},
 		MFA:                 nil,
 		DevCode:             code,
 		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
@@ -406,6 +408,12 @@ func (coverageSecondFactor) HasFactor(context.Context, string) (bool, error) {
 // coverage gate never serves a request.
 type coverageEnrollmentCodes struct {
 	serverapi.EnrollmentCodeService
+}
+
+// coverageTOTPEnrollment mounts the routes of the second factors of a person.
+// The coverage gate never serves a request.
+type coverageTOTPEnrollment struct {
+	serverapi.TOTPEnrollmentService
 }
 
 // coverageSessionPolicyStore holds the default session policy: the route

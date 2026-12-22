@@ -17,6 +17,8 @@ func factorAllowEntries() []AllowEntry {
 		{http.MethodPost, "/api/dustpan/v1/principals/{principal}/enrollment-codes"},
 		{http.MethodGet, "/api/dustpan/v1/principals/{principal}/enrollment-codes"},
 		{http.MethodDelete, "/api/dustpan/v1/principals/{principal}/enrollment-codes/{code}"},
+		{http.MethodPost, "/api/dustpan/v1/me/factors/totp/enroll"},
+		{http.MethodPost, "/api/dustpan/v1/me/factors/totp/{id}/confirm"},
 	}
 
 	out := make([]AllowEntry, 0, len(routes))

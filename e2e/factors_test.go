@@ -4,12 +4,15 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/base32"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 )
 
@@ -111,6 +114,80 @@ func runFirstFactorOnStore(t *testing.T, env *e2e.Env) {
 	admin := newCodeIssuer(t, env, alice.principal)
 
 	checkEnrollmentCodes(t, admin, c, alice)
+
+	// The policy now needs a factor of each person. The session of alice stays,
+	// but her password alone is no fresh step any more, so she needs a code.
+	requireFactors(t, env)
+
+	alice.csrf = addTOTPWithCode(t, admin, c, alice)
+}
+
+// requireFactors turns MFA on for each person.
+func requireFactors(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	read, _ := settingsRead(t.Context(), t, env, settingsRoute)
+
+	resp, err := env.ServerAPIStatusKeyed(t.Context(), e2e.TypedRequest{
+		Token: env.AdminToken(), Method: http.MethodPatch, Path: settingsRoute,
+		ContentType: "application/merge-patch+json", Body: `{"mfa.enabled":true,"mfa.requireForAll":true}`,
+		IfMatch: read.Header.Get("ETag"),
+	}, e2e.NewIdempotencyKey())
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("require a factor = %d, %v: %s", resp.Status, err, resp.Body)
+	}
+}
+
+// addTOTPWithCode adds the TOTP factor of the person with an enrollment code,
+// and then signs the person in with the password and the factor. It returns
+// the CSRF value of the new session, which has a fresh step.
+func addTOTPWithCode(t *testing.T, admin codeIssuer, c localClient, person signedInPerson) string {
+	t.Helper()
+
+	const enroll = "/api/dustpan/v1/me/factors/totp/enroll"
+
+	c.send(t, http.MethodPost, enroll, `{}`, asBrowser(person.csrf)).
+		want(t, "enroll with no proof", http.StatusForbidden, "mfa.fresh-step-required")
+
+	code := `{"enrollmentCode":"` + admin.issue(t).Code + `"}`
+	added := c.send(t, http.MethodPost, enroll, code, asBrowser(person.csrf))
+	added.want(t, "enroll with a code", http.StatusCreated, "")
+	c.send(t, http.MethodPost, enroll, code, asBrowser(person.csrf)).
+		want(t, "the same code again", http.StatusForbidden, "mfa.second-factor-failed")
+
+	var factor struct {
+		ID     string `json:"id"`
+		Secret string `json:"secret"`
+	}
+
+	if err := json.Unmarshal([]byte(added.body), &factor); err != nil || factor.ID == "" {
+		t.Fatalf("the answer has no factor (%v)", err)
+	}
+
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(factor.Secret)
+	if err != nil {
+		t.Fatalf("decode the secret of the factor: %v", err)
+	}
+
+	step := totp.StepOf(time.Now())
+	c.send(t, http.MethodPost, "/api/dustpan/v1/me/factors/totp/"+factor.ID+"/confirm",
+		`{"code":"`+totp.Code(secret, step)+`"}`, asBrowser(person.csrf)).
+		want(t, "confirm", http.StatusNoContent, "")
+
+	signIn := func(name string, step int64, status int, code string) {
+		c.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
+			`{"userName":"alice","password":"`+e2ePassword+`"}`, asBrowser("")).
+			want(t, "password of a person with a factor", http.StatusAccepted, "")
+		c.send(t, http.MethodPost, secondFactorRoute,
+			`{"method":"totp","code":"`+totp.Code(secret, step)+`"}`, asBrowser("")).
+			want(t, name, status, code)
+	}
+
+	// The confirm used its step, so the sign-in takes the next one.
+	signIn("the code of the confirm again", step, http.StatusUnauthorized, "mfa.second-factor-failed")
+	signIn("the next code", step+1, http.StatusNoContent, "")
+
+	return c.readSession(t, person.subject)
 }
 
 // checkEnrollmentCodes issues, shows and revokes a code. A token has no fresh
