@@ -122,7 +122,7 @@ The server SHALL write one denial audit entry for each refusal of a start by the
 - **THEN** the server writes one more denial audit entry for that job, and none in the next passes
 
 #### Scenario: Another freeze with an ID that is not valid
-- **WHEN** a queued job shows a freeze, and a freeze with an empty ID or an ID that is not valid refuses its dispatch
+- **WHEN** a queued job shows a freeze with an ID, and a freeze with an empty ID or an ID that is not valid refuses its dispatch
 - **THEN** the server writes one denial audit entry in that pass
 
 ### Requirement: Permit break-glass start

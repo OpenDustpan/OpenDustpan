@@ -40,6 +40,7 @@ func reconcileCases() []suiteCase {
 		{"the reconcile leaves a locked job queued and dispatches it after the unlock", testReconcileLocked},
 		{"the reconcile dispatches a queued job when the unit is free again", testReconcileUnitBusy},
 		{"the reconcile shows the freeze that a queued job waits for", testReconcileFrozen},
+		{"a job that plans again records the freeze again", testReconcileFrozenAfterReplan},
 		{"the reconcile shows a new holder of a queued job one time", testReconcileNewHolder},
 		{"a hold refuses a wait that is not valid", testHoldHostile},
 		{"the reconcile moves a queued job with a closed gate to awaiting-approval", testReconcileGate},
@@ -280,6 +281,30 @@ func testReconcileFrozen(t *testing.T, h Harness) {
 
 	second := freeze(t, h, f)
 	waitsAt(t, h, f, queued.ID, job.WaitHold{Reason: job.WaitFrozen, For: second.ID})
+}
+
+// testReconcileFrozenAfterReplan checks that a job that waits in the same freeze after
+// a new plan phase has one more entry: the new plan phase ended the first wait.
+func testReconcileFrozenAfterReplan(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	waiting := planned(t, h, f, "1", time.Now())
+	hold := job.WaitHold{Reason: job.WaitFrozen, For: freeze(t, h, f).ID}
+
+	waitsAt(t, h, f, waiting.ID, hold)
+
+	cur := jobOf(t, h, waiting.ID)
+	cur = apply(t, h, f, change(&cur, job.EventReplan))
+	cur = apply(t, h, f, dispatch(&cur))
+	cur = claimed(t, h, f, &cur, "runner-1")
+
+	if cur = apply(t, h, f, change(&cur, job.EventPhaseDone)); cur.Current != 1 || cur.Wait != job.WaitNone {
+		t.Fatalf("job after the new plan phase is at phase %d and waits at %q; want phase 1 and no wait",
+			cur.Current, cur.Wait)
+	}
+
+	waitsAt(t, h, f, waiting.ID, hold)
 }
 
 // testReconcileNewHolder checks that a job shows the lock after the unit is free,
