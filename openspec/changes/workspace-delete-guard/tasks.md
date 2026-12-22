@@ -8,8 +8,8 @@ Each guard task names its removal test. The removal test sends the hostile input
 ## 1. Service and store
 
 - [ ] 1.1 Add the count and `CheckState`. Check: NEW `TestCountManagedResources`: no state version, data sources only, a managed resource with no instance, one instance, one deposed instance, an encrypted state, a missing and a wrong `resources` and `instances`, an unknown mode and version, and text that is not JSON.
-- [ ] 1.2 Give `DeleteWorkspace` the checked state and the mode. Check: conformance tests on SQLite and PostgreSQL write a state version, and add a follower, after the count. They get `ErrStateChanged` and `dependency.ErrHasDependents`. A zero `CheckedState` gets `ErrInvalid`. Removal: each fails without its guard.
-- [ ] 1.3 Replace `Delete` with `SafeDelete` and `ForceDelete`, and change each caller: the TFE handler, the suites in `internal/store/storetest` and the tests of `pkg/dustpan`. Check: NEW `TestSafeDeleteRefusesResources` and NEW `TestForceDeleteNeedsTheOverride`, with the hostile actions of the design. Removal: each fails without its guard. `make test-changed` passes.
+- [ ] 1.2 Give `DeleteWorkspace` the checked state and the mode. Check: conformance tests on SQLite and PostgreSQL write a state version, and add a follower, after the count. They get `ErrStateChanged` and `dependency.ErrHasDependents`. A zero `CheckedState` gets `ErrInvalid`. A count of "some" or "not readable" gets `ErrHasResources` or `ErrStateNotReadable` for a safe delete, and `ErrDeleteOverride` for a forced one with another action. NEW `TestNewCheckedState` covers an empty ID and an unknown count. Removal: each fails without its guard.
+- [ ] 1.3 Replace `Delete` with `SafeDelete` and `ForceDelete`, and change each caller: the TFE handler, the suites in `internal/store/storetest` and the tests of `pkg/dustpan`. Check: NEW `TestSafeDeleteRefusesResources` and NEW `TestForceDeleteNeedsTheOverride`, with the hostile actions of the design, and a forged count of "none" for a workspace with resources. Removal: each fails without its guard. `make test-changed` passes.
 
 ## 2. TFE-compatible API
 

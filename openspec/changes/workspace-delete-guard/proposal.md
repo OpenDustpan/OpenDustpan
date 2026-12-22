@@ -42,7 +42,7 @@ Out of scope:
 
 - The two safe-delete routes and their answers (#1211, task 2.3.2).
 - The capability flag for the button "create destroy change order" of the console. It stays on #925.
-- A stored count of the resources of a workspace. The delete reads the current state one time.
+- A stored count of the resources of a workspace. The delete reads the current state.
 
 ## Usability
 

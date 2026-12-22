@@ -5,7 +5,7 @@ The guard exists for a stack. This change gives a workspace the same guard, with
 ## Decisions
 
 1. **Count from the state, and fail closed.** The count has three results: none, some and not readable. A workspace with no state version has none. The result is "none" only for a state of version 4 whose `resources` is a list, whose entries each have a known `mode` and a list `instances`, and whose managed entries have no instance. A deposed instance counts. Each other shape is "not readable": an encrypted state, a missing `resources` or `instances`, an unknown mode or version, text that is not JSON, and a missing blob. "Not readable" needs the override, as resources do. A failed read of the store is an error, and deletes nothing.
-2. **One count for one delete.** `CheckState` makes a `CheckedState` with the workspace, its state version and the result. The handler uses it for the authorization, and gives the same value to `ForceDelete`. The store compares its state version with the current one in the transaction of the delete, and returns `ErrStateChanged` when they differ. So a run that writes resources between the count and the delete cannot lose them, and the caller gets 409 and not a wrong 403.
+2. **The delete names the state that was counted.** `CheckState` makes a `CheckedState` with the workspace, its state version and the result. The handler uses it for the authorization, and gives the same value to `ForceDelete`. `ForceDelete` does not trust it: for an entry that does not name `unit:delete-forced`, it counts again, as `ForceDelete` of a stack does. The store compares its state version with the current one in the transaction of the delete, and returns `ErrStateChanged` when they differ. So a run that writes resources between the count and the delete cannot lose them, and the caller gets 409 and not a wrong 403.
 3. **`Delete` becomes two methods.** `SafeDelete` never deletes a workspace with resources or with followers. `ForceDelete` deletes a workspace with resources only when the audit entry names `unit:delete-forced`. The method `Delete` goes away.
 4. **The store gets the delete mode.** `SafeDelete` uses the check for followers in the transaction of the delete, as the normal delete of a stack does. A check in the handler only would miss a follower that is added at the same time.
 5. **`DELETE` stays the forced delete.** With no resources it needs `unit:manage` only, also for a workspace with followers, as today.
@@ -14,7 +14,8 @@ The guard exists for a stack. This change gives a workspace the same guard, with
 ## Structure
 
 - `CheckedState` has unexported fields. `CheckState` fills them, or `NewCheckedState`, which refuses an empty workspace ID and an unknown count. Go lets a caller write the zero value, so the service and the store refuse a zero value with `ErrInvalid`.
-- `NewCheckedState` exists for the conformance suites, which have a store and no service. A caller in the process that gives it a wrong count passes the count, as it does with the `DeleteGuard` of a stack. The comparison of the store and the check of the action still hold.
+- `NewCheckedState` exists for a caller that has a store and no service, for example the conformance suites. It cannot prove that the count is right, as the `DeleteGuard` of a stack cannot. So `ForceDelete` counts again, and a wrong "none" does not pass the service. A caller that has the store itself can pass a wrong count to the store.
+- `CheckedState.Allow` holds the checks that both stores make, so that they cannot differ.
 
 ## Contract
 
@@ -61,6 +62,14 @@ func NewCheckedState(id ID, current StateVersionID, count ResourceCount) (Checke
 // true for the zero value.
 func (c CheckedState) NeedsOverride() bool
 
+// Allow is the check of a store in the transaction of the delete. id and current
+// are the values of the row, and action is the action of the audit entry. It
+// returns ErrInvalid for a zero value or an unknown mode, ErrStateChanged for
+// another workspace or state version, and for a state that needs the override
+// ErrHasResources or ErrStateNotReadable with DeleteSafe, and ErrDeleteOverride
+// with DeleteForced and another action than unit:delete-forced.
+func (c CheckedState) Allow(mode DeleteMode, action string, id ID, current StateVersionID) error
+
 // CheckState counts the managed resources of the current state of ref.
 func (s *Service) CheckState(ctx context.Context, ref Ref) (CheckedState, error)
 
@@ -103,6 +112,9 @@ No schema changes.
 | --- | --- | --- | --- |
 | handler | Authorizes `unit:delete-forced` on the workspace | A maintainer; a caller with the action on another workspace; an authorizer that fails | No delete. A denied entry for a refusal |
 | service | `ForceDelete` reads the action of the entry | Entries with an empty action, `unit:manage`, other case, a space, a line break | `ErrDeleteOverride`, and the store gets no delete |
+| service | `ForceDelete` counts again unless the entry names `unit:delete-forced` | A `CheckedState` that says "none" for a workspace with resources | `ErrDeleteOverride`, and the store gets no delete |
+| constructor | `NewCheckedState` checks its values | An empty workspace ID; the counts 0 and 4 | `ErrInvalid` |
+| store | A safe delete of a counted resource, and a forced one whose entry names another action | `CheckedState` with "some" and with "not readable", straight to each store | `ErrHasResources`, `ErrStateNotReadable` or `ErrDeleteOverride`, and no delete |
 | service | The count fails closed | An encrypted state, a missing blob, a missing or wrong `resources` or `instances`, an unknown mode or version | Counts as not readable |
 | service and store | A zero `CheckedState` | `workspace.CheckedState{}` straight to each | `ErrInvalid`, and no delete |
 | store | The comparison in the transaction | A state version that lands after the count, on both stores | `ErrStateChanged`, and the workspace stays |
@@ -120,6 +132,7 @@ No schema changes.
 
 ## Risks
 
+- A forced delete with `unit:manage` reads the state two times. Such a state holds no resources, so it is small in most cases.
 - A delete reads the whole state, up to the largest state of the installation. The read uses the budget for large bodies (`--max-body-bytes-in-flight`), like the other full reads.
 - The delete of the workspace service and of its store has callers in the TFE handler, the store suites and the tests of `pkg/dustpan`. An embedder reaches the service through `Server.Workspaces()`. Each caller changes, and the release notes name the change.
 - A script that runs `tofu workspace delete -force` as a maintainer now gets 403 for a workspace with resources.
