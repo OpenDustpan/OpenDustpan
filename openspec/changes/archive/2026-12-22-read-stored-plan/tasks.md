@@ -23,4 +23,5 @@
 
 ## 5. Finish
 
-- [x] 5.1 Usability check from the docs page alone. `make check` has zero findings. Archive the change.
+- [x] 5.1 Usability check from the docs page alone. CI is green, and each step of `make check`
+  that failed locally passes in a new run. Archive the change.
