@@ -20,7 +20,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | A push from a fork starts nothing. | No plan starts and an audit entry records the fork push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
-| A push that touches no path of the filter starts nothing. | No plan starts. Compare the paths of the trigger with the changed files of the push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
+| A push to a review request that touches no path of the filter starts nothing. | No plan starts. Compare the paths of the trigger with the changed files of the review request. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | A plan of a ref that is not protected, or a plan started by a commit hash or a file set, needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`, and says that the setting is not available yet. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | A trigger is saved with an empty, absolute or escaping paths pattern. | The save is refused with a request error that names the pattern. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A push trigger save fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so a push cannot start a plan. Make a pool, then save the trigger again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
