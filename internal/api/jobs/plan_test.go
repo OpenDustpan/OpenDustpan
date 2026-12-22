@@ -317,6 +317,16 @@ func TestPlanSummaryErrors(t *testing.T) {
 				j.Phases = append(j.Phases, again)
 			}, plansOf(valid), 404, errcode.JobPlanNotAvailable,
 		},
+		// A tool can write a part of its plan and then fail.
+		{
+			"a failed plan phase",
+			func(j *job.Job) { j.Current, j.State = 0, job.StateFailed },
+			plansOf(valid), 404, errcode.JobPlanNotAvailable,
+		},
+		{
+			"a plan phase that runs", func(j *job.Job) { j.Current = 0 }, plansOf(valid), 404,
+			errcode.JobPlanNotAvailable,
+		},
 		{
 			"redacted", func(j *job.Job) { j.Phases[0].Plan.RedactedAt = time.Now() }, plansOf(valid), 410,
 			errcode.JobPlanRedacted,
@@ -439,5 +449,117 @@ func TestPlanSummaryLimitsTheReads(t *testing.T) {
 
 	if rec, _ = getPlan(t, h, ""); rec.Code != http.StatusOK {
 		t.Errorf("a read after the others = %d, want 200", rec.Code)
+	}
+}
+
+// slowWriter is a client that does not read: each write waits for release.
+type slowWriter struct {
+	*deadlineWriter
+
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	w.entered <- struct{}{}
+	<-w.release
+
+	return w.deadlineWriter.Write(p)
+}
+
+// TestPlanSummaryLimitsTheWrites holds the answers of slow clients. Each one
+// counts in the limit until its write ends, and each write has a time limit.
+func TestPlanSummaryLimitsTheWrites(t *testing.T) {
+	t.Parallel()
+
+	const limit = 2
+
+	j := runningJob(t, testJob)
+	h := planHandler(t, planHolds(), &j, plansOf(realPlan(t)))
+	entered, release, done := make(chan struct{}, limit), make(chan struct{}), make(chan struct{})
+	writers := make([]*slowWriter, limit)
+	before := time.Now()
+
+	for i := range writers {
+		writers[i] = &slowWriter{deadlineWriter: newDeadlineWriter(false), entered: entered, release: release}
+
+		go func() {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, planURL, http.NoBody)
+			req.Header.Set("Authorization", "token "+testToken)
+			h.Handler.ServeHTTP(writers[i], req)
+
+			done <- struct{}{}
+		}()
+
+		<-entered
+	}
+
+	rec, got := getPlan(t, h, "")
+	if rec.Code != http.StatusTooManyRequests || got.ErrorCode != errcode.JobLimit {
+		t.Errorf("a read during %d slow writes = %d %s, want 429", limit, rec.Code, rec.Body.String())
+	}
+
+	close(release)
+
+	for range limit {
+		<-done
+	}
+
+	for _, w := range writers {
+		if len(w.deadlines) != 2 || !w.deadlines[0].After(before) || !w.deadlines[1].IsZero() {
+			t.Errorf("write deadlines = %v, want one ahead and then none", w.deadlines)
+		}
+	}
+}
+
+// TestPlanSummaryEndsALargePage reads a plan whose values are far above the
+// size of one page. No change is lost between the pages.
+func TestPlanSummaryEndsALargePage(t *testing.T) {
+	t.Parallel()
+
+	const (
+		changes = 60
+		pageTop = 5 << 20
+	)
+
+	value := strings.Repeat("a", 4000)
+	fields := make(map[string]string, 40)
+
+	for i := range 40 {
+		fields["f"+strconv.Itoa(i)] = value
+	}
+
+	after, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items := make([]string, changes)
+	for i := range items {
+		items[i] = `{"address":"r.a` + strconv.Itoa(i) + `","type":"r","change":{"actions":["create"],"before":null,` +
+			`"after":` + string(after) + `,"before_sensitive":false,"after_sensitive":{}}}`
+	}
+
+	j := runningJob(t, testJob)
+	h := planHandler(t, planHolds(), &j, plansOf(`{"format_version":"1.2","resource_changes":[`+
+		strings.Join(items, ",")+`]}`))
+
+	seen, pages, token := 0, 0, ""
+
+	for range changes {
+		rec, page := getPlan(t, h, "?pageSize=200&pageToken="+token)
+		if rec.Code != http.StatusOK || rec.Body.Len() > pageTop || len(page.Changes) == 0 {
+			t.Fatalf("page = %d with %d bytes and %d changes", rec.Code, rec.Body.Len(), len(page.Changes))
+		}
+
+		seen, pages = seen+len(page.Changes), pages+1
+
+		if token = page.NextPageToken; token == "" {
+			break
+		}
+	}
+
+	if seen != changes || pages < 2 {
+		t.Errorf("read %d changes in %d pages, want %d in more than one", seen, pages, changes)
 	}
 }
