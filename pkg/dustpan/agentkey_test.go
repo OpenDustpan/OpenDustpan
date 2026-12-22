@@ -133,8 +133,8 @@ func TestHMACKeyAfterApproval(t *testing.T) {
 func wantKeyCreations(t *testing.T, entries []audit.Entry, want int) {
 	t.Helper()
 	count := 0
-	for _, entry := range entries {
-		if entry.Action == "agent:hmac-key:create" {
+	for i := range entries {
+		if entries[i].Action == "agent:hmac-key:create" {
 			count++
 		}
 	}
