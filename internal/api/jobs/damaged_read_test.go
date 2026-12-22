@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/tofuplan"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -61,7 +61,7 @@ func damagedReadRig(
 		jobs: store, units: units, starter: svc,
 		entries:   &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
 		artifacts: newFakeLogs(fakeLog{data: "", bad: "", err: nil}), logs: fastLogs(), cursors: nil,
-		planReaders: []changeorder.PlanReader{tofuplan.SummaryReader{}},
+		planReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}},
 	}, nil)
 
 	return h, svc

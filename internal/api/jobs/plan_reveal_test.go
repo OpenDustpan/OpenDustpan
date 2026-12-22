@@ -12,10 +12,10 @@ import (
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -55,8 +55,8 @@ func newRevealRig(t *testing.T, freshOn bool, configure func(*jobsapi.Config)) *
 	r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
 		cfg.Jobs = newFakeJobs(runningJob(t, testJob))
 		cfg.Artifacts = plans
-		cfg.PlanReaders = []changeorder.PlanReader{tofuplan.SummaryReader{}}
-		cfg.PlanRevealers = []changeorder.PlanRevealer{tofuplan.SummaryRevealer{}}
+		cfg.PlanReaders = []plansummary.PlanReader{tofuplan.SummaryReader{}}
+		cfg.PlanRevealers = []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}}
 		cfg.Authorizer = newAuthorizer(revealHolds()...)
 
 		if configure != nil {
@@ -345,7 +345,7 @@ func TestPlanRevealUsesTheRevealerOfTheTool(t *testing.T) {
 	t.Parallel()
 
 	r := newRevealRig(t, false, func(cfg *jobsapi.Config) {
-		cfg.PlanRevealers = []changeorder.PlanRevealer{otherRevealer{SummaryRevealer: tofuplan.SummaryRevealer{}}}
+		cfg.PlanRevealers = []plansummary.PlanRevealer{otherRevealer{SummaryRevealer: tofuplan.SummaryRevealer{}}}
 	})
 
 	rec, got := reveal(t, r.h, revealBody)

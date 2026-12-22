@@ -9,8 +9,8 @@ import (
 	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/tofuplan"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -28,8 +28,8 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Jobs:           struct{ job.Store }{nil},
 		Units:          nil,
 		Artifacts:      struct{ job.ArtifactReader }{nil},
-		PlanReaders:    []changeorder.PlanReader{tofuplan.SummaryReader{}},
-		PlanRevealers:  []changeorder.PlanRevealer{tofuplan.SummaryRevealer{}},
+		PlanReaders:    []plansummary.PlanReader{tofuplan.SummaryReader{}},
+		PlanRevealers:  []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}},
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},

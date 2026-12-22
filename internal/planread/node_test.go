@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 // secretText is the value that no output may hold.
@@ -17,15 +17,15 @@ type fields = map[string]*planread.Node
 
 // render returns each listed value as "path: before -> after".
 func render(v planread.Values) string {
-	side := func(p changeorder.PlanValue) string {
+	side := func(p plansummary.PlanValue) string {
 		switch p.State() {
-		case changeorder.ValueShown:
+		case plansummary.ValueShown:
 			return string(p.JSON())
-		case changeorder.ValueMasked:
+		case plansummary.ValueMasked:
 			return "masked:" + string(p.Reason())
-		case changeorder.ValueOmitted:
+		case plansummary.ValueOmitted:
 			return fmt.Sprintf("omitted:%d", p.Size())
-		case changeorder.ValueUnknown, changeorder.ValueAbsent:
+		case plansummary.ValueUnknown, plansummary.ValueAbsent:
 			return string(p.State())
 		}
 
@@ -45,7 +45,7 @@ func TestCompare(t *testing.T) {
 	t.Parallel()
 
 	text := func(s string) *planread.Node { return planread.Scalar(s) }
-	secret := func(s string) *planread.Node { return planread.Masked(changeorder.MaskSensitive, s) }
+	secret := func(s string) *planread.Node { return planread.Masked(plansummary.MaskSensitive, s) }
 
 	var nobody planread.Node
 
@@ -124,8 +124,8 @@ func TestCompare(t *testing.T) {
 		},
 		{
 			"a value that the tool did not store is listed, also when both sides are equal",
-			planread.Object(fields{"a": planread.Masked(changeorder.MaskNotStored, nil)}),
-			planread.Object(fields{"a": planread.Masked(changeorder.MaskNotStored, nil)}),
+			planread.Object(fields{"a": planread.Masked(plansummary.MaskNotStored, nil)}),
+			planread.Object(fields{"a": planread.Masked(plansummary.MaskNotStored, nil)}),
 			"/a: masked:not-stored -> masked:not-stored",
 		},
 		{
@@ -136,7 +136,7 @@ func TestCompare(t *testing.T) {
 		},
 		{
 			"a masked value that the reader could not read",
-			planread.Absent(), planread.Masked(changeorder.MaskUnclassified, nil),
+			planread.Absent(), planread.Masked(plansummary.MaskUnclassified, nil),
 			": absent -> masked:unclassified",
 		},
 		{
@@ -235,13 +235,13 @@ func TestCompareDeepValue(t *testing.T) {
 		return leaf
 	}
 
-	masked := planread.Compare(planread.Absent(), nest(planread.Masked(changeorder.MaskSensitive, secretText)))
-	if len(masked.List) != 1 || masked.List[0].After.State() != changeorder.ValueMasked {
+	masked := planread.Compare(planread.Absent(), nest(planread.Masked(plansummary.MaskSensitive, secretText)))
+	if len(masked.List) != 1 || masked.List[0].After.State() != plansummary.ValueMasked {
 		t.Errorf("a deep secret = %s; want one masked value", render(masked))
 	}
 
 	open := planread.Compare(planread.Absent(), nest(planread.Unknown(1)))
-	if open.Unknown != 1 || open.List[0].After.State() != changeorder.ValueUnknown {
+	if open.Unknown != 1 || open.List[0].After.State() != plansummary.ValueUnknown {
 		t.Errorf("a deep unknown value = %s; want one unknown value", render(open))
 	}
 }
@@ -279,7 +279,7 @@ func TestCompareDiffers(t *testing.T) {
 	t.Parallel()
 
 	stored := func() *planread.Node {
-		return planread.Object(fields{"a": planread.Masked(changeorder.MaskNotStored, "x"), "b": planread.Scalar("y")})
+		return planread.Object(fields{"a": planread.Masked(plansummary.MaskNotStored, "x"), "b": planread.Scalar("y")})
 	}
 
 	if got := planread.Compare(stored(), stored()); got.Differs || len(got.List) != 1 {
@@ -315,7 +315,7 @@ func TestDigests(t *testing.T) {
 	}
 
 	nested := planread.Object(fields{"a": planread.List([]*planread.Node{
-		planread.Masked(changeorder.MaskSensitive, "x"), planread.Scalar(json.Number("1")), planread.Absent(),
+		planread.Masked(plansummary.MaskSensitive, "x"), planread.Scalar(json.Number("1")), planread.Absent(),
 	})})
 	if nested.Digest() != planread.DigestOf(map[string]any{"a": []any{"x", json.Number("1"), nil}}) {
 		t.Error("the digest of a node is not the digest of its value")
@@ -328,13 +328,13 @@ func TestHidden(t *testing.T) {
 	value := map[string]any{"a": []any{"secret-text"}}
 	plain := planread.Object(fields{"a": planread.List([]*planread.Node{planread.Scalar("secret-text")})})
 
-	got := planread.Compare(planread.Masked(changeorder.MaskSensitive, value), plain.Hidden())
+	got := planread.Compare(planread.Masked(plansummary.MaskSensitive, value), plain.Hidden())
 	if got.Differs || len(got.List) != 0 {
 		t.Errorf("Hidden is another value than the masked one: %+v", got)
 	}
 
 	got = planread.Compare(planread.Absent(), plain.Hidden())
-	if len(got.List) != 1 || got.List[0].After.State() != changeorder.ValueMasked || got.List[0].Path != "" {
+	if len(got.List) != 1 || got.List[0].After.State() != plansummary.ValueMasked || got.List[0].Path != "" {
 		t.Errorf("Hidden = %+v, want one masked value", got.List)
 	}
 

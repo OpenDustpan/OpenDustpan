@@ -21,9 +21,9 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -62,10 +62,10 @@ type Config struct {
 	// PlanReaders make the masked summary of a stored plan, one reader for
 	// each tool. Without one, or without Artifacts, the handler serves no plan
 	// route.
-	PlanReaders []changeorder.PlanReader
+	PlanReaders []plansummary.PlanReader
 	// PlanRevealers make the summary with the plain values, one revealer for
 	// each tool. Without one, the handler serves no reveal of a plan.
-	PlanRevealers []changeorder.PlanRevealer
+	PlanRevealers []plansummary.PlanRevealer
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
@@ -130,10 +130,10 @@ type Handler struct {
 	units      coreinventory.Reader
 	artifacts  job.ArtifactReader
 	// planReaders holds the reader of each tool.
-	planReaders map[string]changeorder.PlanReader
+	planReaders map[string]plansummary.PlanReader
 	// planRevealers holds the revealer of each tool. Only the reveal route
 	// uses it.
-	planRevealers map[string]changeorder.PlanRevealer
+	planRevealers map[string]plansummary.PlanRevealer
 	// audit keeps the entry of each reveal of a plan, and onAuditFailure counts
 	// an entry that the store did not keep.
 	audit          audit.Store
@@ -192,8 +192,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		jobs:          cfg.Jobs,
 		units:         cfg.Units,
 		artifacts:     cfg.Artifacts,
-		planReaders:   map[string]changeorder.PlanReader{},
-		planRevealers: map[string]changeorder.PlanRevealer{},
+		planReaders:   map[string]plansummary.PlanReader{},
+		planRevealers: map[string]plansummary.PlanRevealer{},
 		audit:         cfg.Audit, onAuditFailure: cfg.OnAuditFailure,
 		planReads: newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
 		authz:     cfg.Authorizer,

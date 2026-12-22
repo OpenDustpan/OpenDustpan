@@ -14,7 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/pagetoken"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -34,6 +34,9 @@ const (
 	// maxPlanPage ends a page early, in bytes of its texts. A page always has
 	// one change, and a change has a limit of its own.
 	maxPlanPage = 4 << 20
+	// planValueNames is about the length of the JSON names of one value, in
+	// bytes.
+	planValueNames = 128
 	// planWriteTimeout is the longest time that the write of an answer takes. A
 	// client that does not read must not hold the memory of a plan.
 	planWriteTimeout = 30 * time.Second
@@ -309,7 +312,7 @@ func storedPlan(j *job.Job) (*job.PlanRef, error) {
 
 // planRead makes the summary of a readable plan: the masked one or the plain
 // one.
-type planRead func(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error)
+type planRead func(ctx context.Context, display io.Reader) (plansummary.UnitSummary, error)
 
 // readPlanPage reads the plan with read and returns the page of its summary.
 func (h *Handler) readPlanPage(
@@ -335,8 +338,8 @@ func (h *Handler) readPlanPage(
 // the binding.
 func (h *Handler) readPlan(
 	ctx context.Context, t *target, plan *job.PlanRef, read planRead,
-) (changeorder.UnitSummary, error) {
-	var none changeorder.UnitSummary
+) (plansummary.UnitSummary, error) {
+	var none plansummary.UnitSummary
 
 	part, err := h.artifacts.OpenPlanPart(ctx, t.ns.Name, plan.ID, job.OutputPlanDisplay)
 	if err != nil {
@@ -374,9 +377,9 @@ func planReadError(err error) error {
 		return nil
 	case errors.Is(err, secret.ErrShredded):
 		return errPlanRedacted
-	case errors.Is(err, changeorder.ErrPlanTooLarge):
+	case errors.Is(err, plansummary.ErrPlanTooLarge):
 		return errPlanTooLarge
-	case errors.Is(err, changeorder.ErrPlanFormat):
+	case errors.Is(err, plansummary.ErrPlanFormat):
 		return errPlanFormat
 	default:
 		return fmt.Errorf("read the stored plan: %w", err)
@@ -407,7 +410,7 @@ func classifyPlan(err error) (problem.Problem, bool) {
 
 // planAnswer returns one page of the summary, with no tool.
 func planAnswer(
-	plan *job.PlanRef, page planPage, summary *changeorder.UnitSummary,
+	plan *job.PlanRef, page planPage, summary *plansummary.UnitSummary,
 ) (*planSummaryResponse, error) {
 	// A token of another plan, or of no page of this one, does not belong to
 	// this query. The same answer covers both.
@@ -454,13 +457,29 @@ func planAnswer(
 	return out, nil
 }
 
-// textSize returns the length in bytes of the texts of c.
-func textSize(c *changeorder.ResourceChange) int {
-	size := len(c.Address) + len(c.Type) + len(c.MovedFrom) + len(c.Deposed)
+// textSize returns about the length in bytes of the texts of c in the answer.
+func textSize(c *plansummary.ResourceChange) int {
+	size := jsonSize(c.Address) + jsonSize(c.Type) + jsonSize(c.MovedFrom) + jsonSize(c.Deposed)
 
 	for i := range c.Values {
 		v := &c.Values[i]
-		size += len(v.Path) + v.Before.Len() + v.After.Len()
+		size += planValueNames + jsonSize(v.Path) + v.Before.Len() + v.After.Len()
+	}
+
+	return size
+}
+
+// jsonSize returns the length in bytes of s in a JSON text. A control character
+// takes six bytes there, so a plan could make a page six times too large.
+func jsonSize(s string) int {
+	const escape = len(`\u0000`)
+
+	size := len(s)
+
+	for i := range len(s) {
+		if s[i] < ' ' {
+			size += escape - 1
+		}
 	}
 
 	return size
@@ -475,18 +494,18 @@ func bindingOf(b job.PlanBinding) bindingBody {
 
 // countKinds counts the changes of each kind. A kind that it does not know
 // counts as unknown.
-func countKinds(changes []changeorder.ResourceChange) planCounts {
-	by := map[changeorder.ChangeKind]int{}
+func countKinds(changes []plansummary.ResourceChange) planCounts {
+	by := map[plansummary.ChangeKind]int{}
 
 	for i := range changes {
 		by[changes[i].Kind]++
 	}
 
 	out := planCounts{
-		Create: by[changeorder.ChangeCreate], Update: by[changeorder.ChangeUpdate],
-		Replace: by[changeorder.ChangeReplace], Delete: by[changeorder.ChangeDelete],
-		Read: by[changeorder.ChangeRead], Forget: by[changeorder.ChangeForget],
-		Move: by[changeorder.ChangeMove], Import: by[changeorder.ChangeImport], Unknown: 0,
+		Create: by[plansummary.ChangeCreate], Update: by[plansummary.ChangeUpdate],
+		Replace: by[plansummary.ChangeReplace], Delete: by[plansummary.ChangeDelete],
+		Read: by[plansummary.ChangeRead], Forget: by[plansummary.ChangeForget],
+		Move: by[plansummary.ChangeMove], Import: by[plansummary.ChangeImport], Unknown: 0,
 	}
 
 	known := out.Create + out.Update + out.Replace + out.Delete + out.Read + out.Forget + out.Move + out.Import
@@ -496,7 +515,7 @@ func countKinds(changes []changeorder.ResourceChange) planCounts {
 }
 
 // planChangeOf returns the wire form of c.
-func planChangeOf(c *changeorder.ResourceChange) planChangeResponse {
+func planChangeOf(c *plansummary.ResourceChange) planChangeResponse {
 	out := planChangeResponse{
 		Address: c.Address, Deposed: c.Deposed, Type: c.Type, Kind: string(c.Kind), ReplaceOrder: string(c.Order),
 		MovedFrom: c.MovedFrom, Importing: c.Importing, ToolAction: c.ToolAction,
@@ -515,7 +534,7 @@ func planChangeOf(c *changeorder.ResourceChange) planChangeResponse {
 }
 
 // planValueOf returns the wire form of v.
-func planValueOf(v changeorder.PlanValue) planValueResponse {
+func planValueOf(v plansummary.PlanValue) planValueResponse {
 	return planValueResponse{
 		State: string(v.State()), Value: v.JSON(), Reason: string(v.Reason()), Size: v.Size(),
 	}
