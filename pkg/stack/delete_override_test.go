@@ -55,7 +55,6 @@ func newForcedService(t *testing.T, export deleteExportResult) (*stack.Service, 
 		Store: store, Namespaces: namespaces, Now: func() time.Time { return now },
 		State: &deleteState{mu: sync.Mutex{}, queue: []deleteExportResult{export}, calls: 0}, Retention: 0,
 		ManualLocks: nil,
-		JobWrites:   nil,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)

@@ -55,7 +55,6 @@ func newUpdateFixtureWithGate(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -146,7 +145,6 @@ func newSecretFixtureWithGate(t *testing.T, authz identity.Authorizer, maxBatch 
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

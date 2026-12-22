@@ -149,7 +149,7 @@ func recreatingStates(t *testing.T, f updatesFixture, swapAfter int64) *stack.Ou
 	}
 
 	stacks, err := stack.NewService(stack.Config{
-		Store: store, Namespaces: f.namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil, JobWrites: nil,
+		Store: store, Namespaces: f.namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
 	})
 	if err != nil {
 		t.Fatalf("new stack service: %v", err)

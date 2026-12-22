@@ -311,7 +311,6 @@ func newDeleteFixture(
 		State:       st,
 		Retention:   0,
 		ManualLocks: nil,
-		JobWrites:   nil,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -480,7 +479,6 @@ func TestDeleteServiceWithoutStatePassesEmptyGuard(t *testing.T) {
 		State:       nil,
 		Retention:   0,
 		ManualLocks: nil,
-		JobWrites:   nil,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -846,7 +844,6 @@ func newSequencedDeleteFixtureWithLimit(t *testing.T, limit int) sequencedDelete
 		State:       updates,
 		Retention:   0,
 		ManualLocks: nil,
-		JobWrites:   nil,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)

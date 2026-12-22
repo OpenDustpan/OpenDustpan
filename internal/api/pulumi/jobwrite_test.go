@@ -169,29 +169,15 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 	}
 }
 
-// TestJobTagsMeetTheGuard changes the tags of a stack with a job token. The
-// stack service lets each job write, so the handler is the only check.
-func TestJobTagsMeetTheGuard(t *testing.T) {
+// TestJobTokenChangesNoTags changes the tags of a stack with a job token. The
+// state guard and the port of the job allow each write. The body is not valid, so
+// the answer 403 comes from the check of the handler, before the stack service.
+func TestJobTokenChangesNoTags(t *testing.T) {
 	t.Parallel()
 
-	guard := newStateGuard("", fmt.Errorf("%w: plan phase", identity.ErrDenied))
-	f := jobFixture(t, guard, anyJob{})
+	f := jobFixture(t, newStateGuard(gate.ResultAllow, nil), anyJob{})
 
-	status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", `{"a":"b"}`))
-	if status != http.StatusForbidden || deniedCount(f) != 1 || len(guard.checks()) != 1 {
-		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
-	}
-}
-
-// TestJobTagsAuditTheRefusalOfTheStackService lets the guard allow the job, while
-// the stack service has no job port and refuses the change of the tags. The
-// answer is 403 with one denied entry.
-func TestJobTagsAuditTheRefusalOfTheStackService(t *testing.T) {
-	t.Parallel()
-
-	f := jobFixture(t, newStateGuard(gate.ResultAllow, nil), nil)
-
-	status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", `{"a":"b"}`))
+	status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", "not JSON"))
 	if status != http.StatusForbidden || deniedCount(f) != 1 {
 		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
 	}

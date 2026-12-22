@@ -193,28 +193,23 @@ func seedOneVersion(t *testing.T, f updatesFixture) {
 	}
 }
 
-// TestJobChangesTagsOnlyWithThePortsAnswer changes the tags of a stack from a
-// job on a service with no adapter and no guard. It fails when the service
-// stops asking the port. A person changes tags on a service with no port.
-func TestJobChangesTagsOnlyWithThePortsAnswer(t *testing.T) {
+// TestJobChangesNoTags changes the tags of a stack from a job on a service with no
+// adapter and no guard. It fails when the service lets a job change tags.
+func TestJobChangesNoTags(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name string
 		job  string
-		jobs stack.JobWrites
 		want error
 	}{
-		{"a job that may write", jobWriter, stacktest.AnyJob{}, nil},
-		{"a job that the port does not know", jobWriter, stacktest.JobWrites{}, stack.ErrJobWrite},
-		{"no port", jobWriter, nil, stack.ErrJobWrite},
-		{"a port that cannot answer", jobWriter, brokenJobs{}, errJobStoreDown},
-		{"a person", "", nil, nil},
+		{"a job", jobWriter, stack.ErrJobWrite},
+		{"a person", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			svc, rec, ref := tagServiceWithJobs(t, time.Unix(100, 0), tc.jobs)
+			svc, rec, ref := tagService(t, time.Unix(100, 0))
 
 			_, err := svc.UpdateTags(
 				stack.WithJob(t.Context(), tc.job), ref, map[string]string{"owner": "mallory"}, zeroEntry(),

@@ -2454,7 +2454,6 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 	stacks, err := stack.NewService(stack.Config{
 		Store: cfg.stackStore, Namespaces: namespaces, Now: cfg.now, State: updates, Retention: cfg.softDeleteRetention,
 		ManualLocks: stackLocks,
-		JobWrites:   jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
 	})
 	if err != nil {
 		return services{}, fmt.Errorf("stack service: %w", err)

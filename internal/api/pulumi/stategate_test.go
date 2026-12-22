@@ -467,7 +467,6 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

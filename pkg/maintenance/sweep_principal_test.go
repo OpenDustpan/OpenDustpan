@@ -201,7 +201,6 @@ func newSweepUpdates(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

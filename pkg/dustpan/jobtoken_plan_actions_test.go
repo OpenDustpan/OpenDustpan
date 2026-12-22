@@ -49,7 +49,6 @@ func planStackWrites() []planWrite {
 		{"update", identity.ActionUnitWrite, stackReq(http.MethodPost, "/update", "{}")},
 		{"refresh", identity.ActionUnitWrite, stackReq(http.MethodPost, "/refresh", "{}")},
 		{"destroy", identity.ActionUnitWrite, stackReq(http.MethodPost, "/destroy", "{}")},
-		{"tags", identity.ActionUnitWrite, stackReq(http.MethodPatch, "/tags", `{"owner":"mallory"}`)},
 		{"encrypt", identity.ActionUnitEncrypt, stackReq(http.MethodPost, "/encrypt", `{"plaintext":"YQ=="}`)},
 		{
 			"batch encrypt", identity.ActionUnitEncrypt,
