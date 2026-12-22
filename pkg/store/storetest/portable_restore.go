@@ -470,9 +470,8 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 
 // requireTablesRestored proves that every table of the second export holds the
 // rows of the first export. The namespaces table, the sink cursors and the
-// sign-in requests differ by design. The audit log also holds the entry of the
-// ended sessions. A table whose rows a restore normalizes is compared with the
-// normalization applied to both sides.
+// sign-in requests differ by design. A table whose rows a restore normalizes is
+// compared with the normalization applied to both sides.
 func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	t.Helper()
 
@@ -485,10 +484,6 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 
 		want := sink.files[path].Bytes()
 		got := again.files[path].Bytes()
-
-		if table == auditEntryTable {
-			got = withoutEndedSessionsEntry(got)
-		}
 
 		// A restore normalizes some tables: it releases the workspace locks,
 		// and it clears the client-encryption bit of a state version, a cache
@@ -513,36 +508,27 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	}
 }
 
-// withoutEndedSessionsEntry returns the lines of an export of the audit log
-// without the entry that a restore writes for the sessions that it ended.
-func withoutEndedSessionsEntry(lines []byte) []byte {
-	var out []byte
-
-	for line := range bytes.Lines(lines) {
-		if !bytes.Contains(line, []byte(`"`+backup.ActionEndedSessions+`"`)) {
-			out = append(out, line...)
-		}
-	}
-
-	return out
-}
-
 // restoredTableNormalized reports whether a restore normalizes the rows of the
 // table, so the round trip compares its rows after the normalization instead of
 // its bytes.
 func restoredTableNormalized(table string) bool {
-	return table == "workspaces" || table == "inventory" || table == "state_versions"
+	return table == "workspaces" || table == "inventory" || table == "state_versions" || table == auditEntryTable
 }
 
 // normalizedRestoredRows returns the rows of a table with the normalization
 // that a restore applies: a workspace lock is released, and the
-// client-encryption bit of a state version is cleared.
+// client-encryption bit of a state version is cleared. It takes out the audit
+// entry that a restore writes for the sessions that it ended.
 func normalizedRestoredRows(table string, rows []map[string]any) []map[string]any {
 	switch table {
 	case "workspaces", "inventory":
 		return releaseWorkspaceLocks(rows)
 	case "state_versions":
 		return clearClientEncryption(rows)
+	case auditEntryTable:
+		return slices.DeleteFunc(rows, func(row map[string]any) bool {
+			return row["action"] == backup.ActionEndedSessions
+		})
 	default:
 		return rows
 	}
