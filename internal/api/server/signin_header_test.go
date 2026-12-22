@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"errors"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -441,7 +442,11 @@ func TestRemovedHeaderIsRecordedAfterAPanic(t *testing.T) {
 	}))
 
 	func() {
-		defer func() { _ = recover() }()
+		defer func() {
+			if err, _ := recover().(error); !errors.Is(err, http.ErrAbortHandler) {
+				t.Errorf("panic = %v, want http.ErrAbortHandler", err)
+			}
+		}()
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
 		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")

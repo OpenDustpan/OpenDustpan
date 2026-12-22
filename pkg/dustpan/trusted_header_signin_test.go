@@ -55,7 +55,7 @@ func TestTrustedHeaderThroughTheServer(t *testing.T) {
 		t.Fatalf("NewServer: %v", err)
 	}
 
-	if err := srv.Start(t.Context()); err != nil {
+	if err = srv.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 

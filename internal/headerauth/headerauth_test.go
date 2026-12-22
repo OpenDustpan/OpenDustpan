@@ -108,9 +108,17 @@ func TestStripSharesAHeaderBetweenProviders(t *testing.T) {
 	t.Parallel()
 
 	rules := []headerauth.Rule{
-		{ProviderID: "one", Header: "X-Auth-Token", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}},
+		{
+			ProviderID:     "one",
+			Header:         "X-Auth-Token",
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")},
+		},
 		{ProviderID: "other", Header: "X-Other", TrustedProxies: proxies()},
-		{ProviderID: "two", Header: "x-auth-token", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.9.0.0/16")}},
+		{
+			ProviderID:     "two",
+			Header:         "x-auth-token",
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.9.0.0/16")},
+		},
 	}
 
 	for peer, want := range map[string][]string{
