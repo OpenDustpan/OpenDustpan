@@ -334,7 +334,8 @@ func testRestoreAreaCleanup(t *testing.T, newStore RestoreFactory) {
 	stale := cleanup
 	stale.Token--
 
-	if _, staleErr := r.staging.CleanRestoreAreas(ctx, stale, r.id, time.Second); !errors.Is(staleErr, durable.ErrClaimLost) {
+	_, staleErr := r.staging.CleanRestoreAreas(ctx, stale, r.id, time.Second)
+	if !errors.Is(staleErr, durable.ErrClaimLost) {
 		t.Fatalf("cleanup with a stale fence: error = %v, want ErrClaimLost", staleErr)
 	}
 
