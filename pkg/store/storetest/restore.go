@@ -1628,7 +1628,7 @@ func saveChainRecord(t *testing.T, s audit.ChainStore, rec audit.ChainRecord) {
 func migrateChain(t *testing.T, s chainRestoreStore, fences []namespace.Fence, change audit.ChainChange) {
 	t.Helper()
 
-	if err := audit.MigrateChain(t.Context(), s, fences, change); err != nil {
+	if err := audittest.Migrate(t.Context(), s, fences, change); err != nil {
 		t.Fatalf("migrate the chain: %v", err)
 	}
 }

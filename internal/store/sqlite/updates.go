@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -155,20 +156,7 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 			return err
 		}
 
-		if u.Mutates() {
-			u.Version, err = allocateVersion(ctx, q, stackID)
-		} else {
-			u.Version, err = q.GetStackVersion(ctx, db.GetStackVersionParams{
-				Namespace: u.Ref.Namespace.String(),
-				Project:   u.Ref.Project.String(),
-				Name:      u.Ref.Stack.String(),
-			})
-			if errors.Is(err, sql.ErrNoRows) {
-				return stack.ErrUpdateNotFound
-			}
-		}
-
-		if err != nil {
+		if u.Version, err = startVersion(ctx, q, u, stackID); err != nil {
 			return err
 		}
 
@@ -185,6 +173,68 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	}
 
 	return u, nil
+}
+
+// startVersion returns the version of the update u that starts on the stack
+// stackID: a new version for a mutating update, which a manual lock refuses,
+// and the version of the stack for any other update.
+func startVersion(ctx context.Context, q *db.Queries, u stack.Update, stackID string) (int64, error) {
+	if u.Mutates() {
+		if err := refuseStartUnderManualLock(ctx, q, u.Ref); err != nil {
+			return 0, err
+		}
+
+		return allocateVersion(ctx, q, stackID)
+	}
+
+	version, err := q.GetStackVersion(ctx, db.GetStackVersionParams{
+		Namespace: u.Ref.Namespace.String(),
+		Project:   u.Ref.Project.String(),
+		Name:      u.Ref.Stack.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, stack.ErrUpdateNotFound
+	}
+
+	return version, err
+}
+
+// refuseStartUnderManualLock returns an error that matches
+// stack.ErrUpdateConflict and manuallock.ErrLocked while a manual lock covers
+// the stack ref, on the stack, on its collection or on its namespace. A phase
+// of a job that started before the manual lock passes it: the service puts the
+// start of the phase in ctx with stack.WithLockPass. The check runs in the
+// transaction of the start, so a manual lock that commits after the check of
+// the service is still seen.
+//
+// Defense in depth: the service checks the manual lock before the start. This
+// check stays so that the store does not rely on its caller.
+func refuseStartUnderManualLock(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	unit := collection.UnitRef{
+		Namespace: ref.Namespace, Tool: stack.InventoryTool, Name: stackUnitName(ref),
+	}
+
+	locks, err := coveringLocks(ctx, q, unit)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of stack: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, stack.LockPassFrom(ctx))
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("apply the phase of the job to the manual lock of stack: %w", err)
+	}
+
+	return fmt.Errorf("%w: %w", stack.ErrUpdateConflict, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounStack, Name: ref.String(),
+	})
 }
 
 // SaveUpdate implements stack.UpdateStore. When a mutating update ends, the

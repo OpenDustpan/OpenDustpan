@@ -86,6 +86,8 @@ type memUpdateStore struct {
 	restores []audit.Entry
 	// readAt is the time of the database that each read of an update gives.
 	readAt time.Time
+	// failNextGet makes the next GetUpdate fail.
+	failNextGet atomic.Bool
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -116,6 +118,7 @@ func newMemUpdateStore() *memUpdateStore {
 		mu:           sync.Mutex{},
 		restores:     nil,
 		readAt:       time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
+		failNextGet:  atomic.Bool{},
 	}
 }
 
@@ -153,6 +156,10 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.failNextGet.Swap(false) {
+		return stack.Update{}, errUpdateRead
+	}
+
 	u, ok := m.updates[id]
 	if !ok || u.Ref != ref {
 		return stack.Update{}, stack.ErrUpdateNotFound
@@ -162,6 +169,9 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 
 	return u, nil
 }
+
+// errUpdateRead is the error of a read of an update that fails.
+var errUpdateRead = errors.New("read of the update failed")
 
 func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {

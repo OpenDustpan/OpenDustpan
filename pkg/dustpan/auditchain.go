@@ -457,7 +457,8 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 	c.approveMu.Lock()
 	defer c.approveMu.Unlock()
 
-	if err := c.requirePendingChange(ctx); err != nil {
+	rec, err := c.requirePendingChange(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -476,7 +477,9 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 		return err
 	}
 
-	if err := c.commitApproval(ctx, caller, change); err != nil {
+	approved := chainMigration{Change: change, Started: audit.ChangeOf(rec)}
+
+	if err := c.commitApproval(ctx, caller, approved); err != nil {
 		// The approval did not commit, so no migration runs and none leaves
 		// maintenance mode. Undo the entry of this call, also when another
 		// instance won the approval.
@@ -492,8 +495,8 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 
 // commitApproval starts the migration request and appends the entry of the
 // approval in one transaction.
-func (c *auditChain) commitApproval(ctx context.Context, caller audit.Entry, change audit.ChainChange) error {
-	input, err := json.Marshal(change)
+func (c *auditChain) commitApproval(ctx context.Context, caller audit.Entry, approved chainMigration) error {
+	input, err := json.Marshal(approved)
 	if err != nil {
 		return fmt.Errorf("encode audit chain change: %w", err)
 	}
@@ -504,7 +507,7 @@ func (c *auditChain) commitApproval(ctx context.Context, caller audit.Entry, cha
 	}
 
 	_, err = c.approve.ApproveChainChange(
-		ctx, audit.ChainSetEntry(caller, change), fixed, auditChainRetryKey(),
+		ctx, audit.ChainSetEntry(caller, approved.Change), fixed, auditChainRetryKey(),
 	)
 	if err != nil {
 		return fmt.Errorf("approve audit chain change: %w", err)
@@ -592,19 +595,19 @@ func (c *auditChain) checkApprovalGate(ctx context.Context, caller audit.Entry) 
 	return nil
 }
 
-// requirePendingChange answers nil when a change of the chain waits for
-// approval, else the reason no approval can run.
-func (c *auditChain) requirePendingChange(ctx context.Context) error {
+// requirePendingChange answers the stored record when a change of the chain
+// waits for approval, else the reason no approval can run.
+func (c *auditChain) requirePendingChange(ctx context.Context) (audit.ChainRecord, error) {
 	rec, err := c.store.ChainRecord(ctx)
 	if err != nil {
-		return fmt.Errorf("read audit chain state: %w", err)
+		return rec, fmt.Errorf("read audit chain state: %w", err)
 	}
 
 	if !rec.Pending {
-		return audit.ErrNoChainChange
+		return rec, audit.ErrNoChainChange
 	}
 
-	return nil
+	return rec, nil
 }
 
 // refuseWhileMigrating refuses an approval while a migration operation
@@ -846,7 +849,7 @@ func (c *auditChain) markWaitingChange(ctx context.Context, rec audit.ChainRecor
 	}
 
 	next := rec
-	next.Pending = true
+	next.Pending, next.MigratingAt = true, time.Time{}
 
 	if err := c.store.SwapChainRecord(ctx, rec, next); err != nil {
 		return rec, fmt.Errorf("save audit chain state: %w", err)
@@ -889,7 +892,7 @@ func (c *auditChain) cancelWaitingChange(ctx context.Context, rec audit.ChainRec
 	}
 
 	next := rec
-	next.Pending = false
+	next.Pending, next.MigratingAt = false, time.Time{}
 
 	if err := c.store.SwapChainRecord(ctx, rec, next); err != nil {
 		return rec, fmt.Errorf("save audit chain state: %w", err)
@@ -1202,15 +1205,22 @@ func (c *auditChain) current(ctx context.Context) audit.ChainRecord {
 	return rec
 }
 
-// decodeMigrationChange answers the approved change that op carries.
-func decodeMigrationChange(op durable.Operation) (audit.ChainChange, error) {
-	var change audit.ChainChange
+// chainMigration is the input of the operation: the approved change, and the
+// change that the record held at the approval.
+type chainMigration struct {
+	Change  audit.ChainChange `json:"change"`
+	Started audit.ChainChange `json:"started"`
+}
 
-	if err := json.Unmarshal(op.Input, &change); err != nil {
-		return audit.ChainChange{}, fmt.Errorf("decode audit chain change: %w", err)
+// decodeMigration answers the approved migration that op carries.
+func decodeMigration(op durable.Operation) (chainMigration, error) {
+	var m chainMigration
+
+	if err := json.Unmarshal(op.Input, &m); err != nil {
+		return m, fmt.Errorf("decode audit chain change: %w", err)
 	}
 
-	return change, nil
+	return m, nil
 }
 
 // runMigrationStep runs the single step of a migration operation: it writes
@@ -1220,7 +1230,7 @@ func decodeMigrationChange(op durable.Operation) (audit.ChainChange, error) {
 // scopes that already agree, and a retry that finds the stored state
 // already at the change does nothing.
 func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContext) ([]byte, error) {
-	change, err := decodeMigrationChange(sc.Operation)
+	approved, err := decodeMigration(sc.Operation)
 	if err != nil {
 		return nil, durable.Permanent(err)
 	}
@@ -1234,9 +1244,10 @@ func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContex
 		return nil, err
 	}
 
-	err = audit.MigrateChain(ctx, c.store, fences, change)
-	if errors.Is(err, audit.ErrChainRecordChanged) {
-		// A later change ended, so a retry of this migration cannot succeed.
+	err = audit.MigrateChain(ctx, c.store, fences, approved.Change, approved.Started)
+	if errors.Is(err, audit.ErrChainRecordChanged) || errors.Is(err, audit.ErrInvalidMigration) {
+		// A later change ended, or the input is not complete. A retry of this
+		// migration cannot succeed.
 		return nil, durable.Permanent(fmt.Errorf("migrate audit chain: %w", err))
 	}
 
@@ -1251,14 +1262,15 @@ func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContex
 	}
 
 	c.logger.InfoContext(ctx, "audit chain migration is complete",
-		slog.String("state", string(change.To)), slog.String("approved_by", change.By))
+		slog.String("state", string(approved.Change.To)), slog.String("approved_by", approved.Change.By))
 
 	return nil, nil
 }
 
 // leaveAfterMigration leaves maintenance mode after a migration. It leaves
 // only when the chain entered maintenance mode itself, else it keeps the
-// maintenance mode of the operator.
+// maintenance mode of the operator. While a change waits, it changes nothing:
+// another instance can have entered maintenance mode for that change.
 func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 	if c.maint == nil {
 		return nil
@@ -1269,7 +1281,7 @@ func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 		return fmt.Errorf("read audit chain state: %w", err)
 	}
 
-	if !rec.EnteredMaintenance {
+	if rec.Pending || !rec.EnteredMaintenance {
 		return nil
 	}
 

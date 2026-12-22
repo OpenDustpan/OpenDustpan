@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -180,6 +181,10 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 
 		u.Version = locked.Version
 		if u.Mutates() {
+			if lockErr := refuseStartUnderManualLock(ctx, q, u.Ref); lockErr != nil {
+				return lockErr
+			}
+
 			if u.Version, err = allocateVersion(ctx, q, locked.ID); err != nil {
 				return err
 			}
@@ -198,6 +203,44 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	}
 
 	return u, nil
+}
+
+// refuseStartUnderManualLock returns an error that matches
+// stack.ErrUpdateConflict and manuallock.ErrLocked while a manual lock covers
+// the stack ref, on the stack, on its collection or on its namespace. A phase
+// of a job that started before the manual lock passes it: the service puts the
+// start of the phase in ctx with stack.WithLockPass. The check runs in the
+// transaction of the start, so a manual lock that commits after the check of
+// the service is still seen.
+//
+// Defense in depth: the service checks the manual lock before the start. This
+// check stays so that the store does not rely on its caller.
+func refuseStartUnderManualLock(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	unit := collection.UnitRef{
+		Namespace: ref.Namespace, Tool: stack.InventoryTool, Name: stackUnitName(ref),
+	}
+
+	locks, err := coveringLocks(ctx, q, unit)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of stack: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, stack.LockPassFrom(ctx))
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("apply the phase of the job to the manual lock of stack: %w", err)
+	}
+
+	return fmt.Errorf("%w: %w", stack.ErrUpdateConflict, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounStack, Name: ref.String(),
+	})
 }
 
 // SaveUpdate implements stack.UpdateStore. When a mutating update ends, the

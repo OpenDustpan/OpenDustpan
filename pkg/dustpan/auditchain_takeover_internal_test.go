@@ -8,8 +8,12 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // takeoverLease is the short lease of the takeover test, so the test
@@ -63,9 +67,22 @@ func setupTakeoverChain(t *testing.T) (*auditChain, audit.ChainChange, durable.O
 
 	change := audit.ChainChange{At: time.Now(), By: "alice", To: audit.ChainStateOff}
 
-	input, marshalErr := json.Marshal(change)
+	return chain, change, startMigration(t, chain, change)
+}
+
+// startMigration starts the operation of change, as an approval on the stored
+// record does.
+func startMigration(t *testing.T, chain *auditChain, change audit.ChainChange) durable.Operation {
+	t.Helper()
+
+	rec, recordErr := chain.store.ChainRecord(t.Context())
+	if recordErr != nil {
+		t.Fatalf("chain record: %v", recordErr)
+	}
+
+	input, marshalErr := json.Marshal(chainMigration{Change: change, Started: audit.ChangeOf(rec)})
 	if marshalErr != nil {
-		t.Fatalf("encode change: %v", marshalErr)
+		t.Fatalf("encode migration: %v", marshalErr)
 	}
 
 	op, _, startErr := chain.durableOps.Start(t.Context(), durable.StartRequest{
@@ -78,7 +95,139 @@ func setupTakeoverChain(t *testing.T) (*auditChain, audit.ChainChange, durable.O
 		t.Fatalf("start migration operation: %v", startErr)
 	}
 
-	return chain, change, op
+	return op
+}
+
+// TestMigrationAfterALaterChangeFailsAtOnce ends a later change before the
+// runner claims the operation. The operation must fail after one run of its
+// step, because no retry can succeed, and the later change must stay.
+func TestMigrationAfterALaterChangeFailsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	chain, change, op := setupTakeoverChain(t)
+
+	later := audit.ChainRecord{
+		ChangedAt: change.At.Add(time.Minute), ChangedBy: "bob", State: audit.ChainStateOn, Pending: false,
+		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+	}
+	if err := audittest.StoreRecord(t.Context(), chain.store, later); err != nil {
+		t.Fatalf("store the later change: %v", err)
+	}
+
+	if got := runTakeoverChainRunner(t, chain).Load(); got != 1 {
+		t.Fatalf("the step ran %d times, want 1", got)
+	}
+
+	got, err := chain.durableOps.Get(t.Context(), op.ID)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+
+	if got.State != durable.StateFailed {
+		t.Errorf("operation state = %s, want %s and no retry", got.State, durable.StateFailed)
+	}
+
+	rec, err := chain.store.ChainRecord(t.Context())
+	if err != nil {
+		t.Fatalf("chain record: %v", err)
+	}
+
+	if !audit.ChangeOf(rec).At.Equal(audit.ChangeOf(later).At.Truncate(time.Millisecond)) || rec.ChangedBy != "bob" {
+		t.Errorf("chain record = %+v, want the later change %+v", rec, later)
+	}
+}
+
+// TestMigrationWithoutStartFailsAtOnce runs an operation whose input is no JSON,
+// or names no change at the approval. It must fail after one run of its step and
+// change nothing.
+func TestMigrationWithoutStartFailsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, input := range map[string]string{
+		"no JSON":   `"text"`,
+		"no change": `{}`,
+		"no start":  `{"change":{"at":"2026-01-02T03:04:05Z","by":"alice","to":"off"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			chain := newTestAuditChain(t, audit.ChainOff)
+
+			before, err := chain.store.ChainRecord(t.Context())
+			if err != nil {
+				t.Fatalf("chain record: %v", err)
+			}
+
+			op, _, err := chain.durableOps.Start(t.Context(), durable.StartRequest{
+				Key: auditChainKey, Kind: auditChainKind, Version: auditChainVersion, Input: []byte(input),
+			})
+			if err != nil {
+				t.Fatalf("start migration operation: %v", err)
+			}
+
+			runs := runTakeoverChainRunner(t, chain).Load()
+
+			got, err := chain.durableOps.Get(t.Context(), op.ID)
+			if err != nil || runs != 1 || got.State != durable.StateFailed {
+				t.Fatalf("operation = %s after %d runs, %v; want %s after 1", got.State, runs, err, durable.StateFailed)
+			}
+
+			if rec, recErr := chain.store.ChainRecord(t.Context()); recErr != nil || rec != before {
+				t.Fatalf("chain record = %+v, %v; want %+v", rec, recErr, before)
+			}
+		})
+	}
+}
+
+// TestMigrationEndKeepsMaintenanceOfAnotherWait ends a migration while another
+// instance waits for a change and holds maintenance mode for it. Maintenance
+// mode must stay. After the wait ends, the next call leaves it.
+func TestMigrationEndKeepsMaintenanceOfAnotherWait(t *testing.T) {
+	t.Parallel()
+
+	chain := newTestAuditChain(t, audit.ChainOn)
+
+	states, ok := chain.store.(maintenance.Store)
+	if !ok {
+		t.Fatal("chain store holds no installation state")
+	}
+
+	maint, err := maintenance.NewService(maintenance.Config{
+		Store: states, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
+		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: nil,
+	})
+	if err != nil {
+		t.Fatalf("new maintenance service: %v", err)
+	}
+
+	chain.maint = maint
+
+	if err = states.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	rec, err := chain.store.ChainRecord(t.Context())
+	if err != nil {
+		t.Fatalf("chain record: %v", err)
+	}
+
+	for _, step := range []struct {
+		pending bool
+		want    maintenance.State
+	}{{true, maintenance.StateMaintenance}, {false, maintenance.StateNormal}} {
+		rec.Pending, rec.EnteredMaintenance = step.pending, true
+		if err = audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
+			t.Fatalf("store the record: %v", err)
+		}
+
+		if err = chain.leaveAfterMigration(t.Context()); err != nil {
+			t.Fatalf("leave after the migration: %v", err)
+		}
+
+		if got, getErr := states.GetState(t.Context()); getErr != nil || got != step.want {
+			t.Fatalf("state with a wait %v = %v, %v; want %v", step.pending, got, getErr, step.want)
+		}
+	}
 }
 
 // appendTakeoverEntry appends one reveal entry to ns.
@@ -145,7 +294,7 @@ func claimAndRecordTakeoverStep(
 		t.Fatalf("fences: %v", fencesErr)
 	}
 
-	if migrateErr := audit.MigrateChain(t.Context(), chain.store, fences, change); migrateErr != nil {
+	if migrateErr := audittest.Migrate(t.Context(), chain.store, fences, change); migrateErr != nil {
 		t.Fatalf("migrate the chain: %v", migrateErr)
 	}
 

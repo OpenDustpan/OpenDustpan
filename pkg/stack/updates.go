@@ -69,6 +69,11 @@ type UpdateStore interface {
 	// u.Mutates(), else the stack's current version. A mutating u fails with
 	// ErrUpdateConflict while another mutating update of the stack is running:
 	// a *UpdateConflictError that names the running update.
+	// While a manual lock covers the stack, on the stack, on its collection or
+	// on its namespace, a mutating u fails with an error that matches
+	// ErrUpdateConflict and manuallock.ErrLocked, and stores nothing. The store
+	// reads the lock in the transaction of the start. A job phase that started
+	// before the lock passes it: LockPassFrom gives the start of the phase.
 	// Any u fails with ErrConcurrentModification unless the store holds
 	// u.Revision-1. It keeps the CreatedBy and RestoredFrom of u.
 	StartUpdate(ctx context.Context, u Update, fence namespace.Fence) (Update, error)
@@ -322,6 +327,9 @@ type ManualLocks interface {
 	// unit has no inventory entry, so CoveringFor cannot find the lock of its
 	// namespace.
 	NamespaceLock(ctx context.Context, ns namespace.Name) (manuallock.Lock, error)
+	// PhaseStart returns when the current phase of the job jobID on the unit
+	// started, or the zero time, which passes no lock, when it cannot tell.
+	PhaseStart(ctx context.Context, unit manuallock.Unit, jobID string) time.Time
 }
 
 // Updates implements the update cycle of the Pulumi CLI: create and start an
@@ -614,13 +622,14 @@ func (s *Updates) StartBy(
 		return Started{}, err
 	}
 
-	// The manual lock check and the start of the update below run in separate
-	// transactions. A manual lock that commits between them is missed by this
-	// one request, the same as a job phase that started before the lock. The
-	// update that started keeps running, and the next start meets the lock.
+	// Defense in depth: the store refuses the start under a manual lock in the
+	// transaction of the start, and sees a lock that commits after this check.
+	// This check stays so that the refusal does not rely on the store.
+	pass := time.Time{}
+
 	if u.Mutates() {
-		if lockErr := s.checkManualLock(ctx, ref, by.JobID); lockErr != nil {
-			return Started{}, lockErr
+		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
+			return Started{}, err
 		}
 	}
 
@@ -646,7 +655,9 @@ func (s *Updates) StartBy(
 	u.JobID = by.JobID
 	u.CLIVersion = by.CLIVersion
 
-	u, err = s.updates.StartUpdate(ctx, u, fence)
+	// The pass always comes from this service: it replaces a pass that the
+	// caller put in the context.
+	u, err = s.updates.StartUpdate(WithLockPass(ctx, pass), u, fence)
 	if err != nil {
 		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, err)
 	}
@@ -2243,17 +2254,39 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 // checkManualLock refuses the start of a mutating update on the stack ref while
 // a manual lock covers it. The error matches ErrUpdateConflict and
 // manuallock.ErrLocked, and names the holder and the reason of the manual lock.
-func (s *Updates) checkManualLock(ctx context.Context, ref Ref, jobID string) error {
+// It returns the start of the phase of the job jobID for the check of the
+// store, or the zero time, which passes no lock, when there is no job.
+func (s *Updates) checkManualLock(ctx context.Context, ref Ref, jobID string) (time.Time, error) {
 	if s.manual == nil {
-		return nil
+		return time.Time{}, nil
 	}
 
 	st, err := s.stacks.GetStack(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("read stack %s: %w", ref, err)
+		return time.Time{}, fmt.Errorf("read stack %s: %w", ref, err)
 	}
 
-	return refuseManualLock(ctx, s.manual, st, jobID)
+	if err := refuseManualLock(ctx, s.manual, st, jobID); err != nil {
+		return time.Time{}, err
+	}
+
+	if jobID == "" {
+		return time.Time{}, nil
+	}
+
+	return s.manual.PhaseStart(ctx, lockUnitOf(st), jobID), nil
+}
+
+// lockUnitOf returns the stack st as the manual locks name it.
+func lockUnitOf(st Stack) manuallock.Unit {
+	return manuallock.Unit{
+		Ref: collection.UnitRef{
+			Namespace: st.Ref.Namespace, Tool: InventoryTool,
+			Name: st.Ref.Project.String() + "/" + st.Ref.Stack.String(),
+		},
+		NamespaceID: st.NamespaceID,
+		UnitID:      st.ID.String(),
+	}
 }
 
 // refuseManualLock returns an error that matches ErrUpdateConflict and
@@ -2265,14 +2298,7 @@ func refuseManualLock(ctx context.Context, locks ManualLocks, st Stack, jobID st
 		return nil
 	}
 
-	unit := manuallock.Unit{
-		Ref: collection.UnitRef{
-			Namespace: st.Ref.Namespace, Tool: InventoryTool,
-			Name: st.Ref.Project.String() + "/" + st.Ref.Stack.String(),
-		},
-		NamespaceID: st.NamespaceID,
-		UnitID:      st.ID.String(),
-	}
+	unit := lockUnitOf(st)
 
 	l, err := locks.CoveringFor(ctx, unit, jobID)
 	if errors.Is(err, manuallock.ErrNotLocked) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -406,6 +407,9 @@ type fakeChain struct {
 	// beforeSwap runs before each comparison of a swap. A nil function does
 	// nothing.
 	beforeSwap func()
+	// beforeRead runs before each read of the record. A nil function does
+	// nothing.
+	beforeRead func()
 }
 
 func newFakeChain() *fakeChain {
@@ -415,10 +419,17 @@ func newFakeChain() *fakeChain {
 		fail:   nil,
 
 		beforeSwap: nil,
+		beforeRead: nil,
 	}
 }
 
-func (f *fakeChain) ChainRecord(context.Context) (audit.ChainRecord, error) { return f.rec, nil }
+func (f *fakeChain) ChainRecord(context.Context) (audit.ChainRecord, error) {
+	if f.beforeRead != nil {
+		f.beforeRead()
+	}
+
+	return f.rec, nil
+}
 
 func (f *fakeChain) SwapChainRecord(_ context.Context, old, next audit.ChainRecord) error {
 	if f.beforeSwap != nil {
@@ -556,7 +567,7 @@ func TestMigrateChain(t *testing.T) {
 	f.put(walkEntry(0))
 
 	off := audit.ChainChange{At: walkAt(5), By: "alice", To: audit.ChainStateOff}
-	if err := audit.MigrateChain(t.Context(), f, fences, off); err != nil {
+	if err := audittest.Migrate(t.Context(), f, fences, off); err != nil {
 		t.Fatalf("migrate off: %v", err)
 	}
 
@@ -565,7 +576,7 @@ func TestMigrateChain(t *testing.T) {
 	f.put(walkEntry(0))
 
 	on := audit.ChainChange{At: walkAt(9), By: "bob", To: audit.ChainStateOn}
-	if err := audit.MigrateChain(t.Context(), f, fences, on); err != nil {
+	if err := audittest.Migrate(t.Context(), f, fences, on); err != nil {
 		t.Fatalf("migrate on: %v", err)
 	}
 
@@ -593,14 +604,14 @@ func TestMigrateChainIsIdempotent(t *testing.T) {
 	f.put(walkEntry(0))
 
 	change := audit.ChainChange{At: walkAt(5), By: "alice", To: audit.ChainStateOff}
-	if err := audit.MigrateChain(t.Context(), f, fences, change); err != nil {
+	if err := audittest.Migrate(t.Context(), f, fences, change); err != nil {
 		t.Fatalf("migrate off: %v", err)
 	}
 
 	before := len(f.scopes["acme"])
 	rec := f.rec
 
-	if err := audit.MigrateChain(t.Context(), f, fences, change); err != nil {
+	if err := audittest.Migrate(t.Context(), f, fences, change); err != nil {
 		t.Fatalf("retry the migration: %v", err)
 	}
 
@@ -628,7 +639,7 @@ func TestMigrateChainStopsAtAReadError(t *testing.T) {
 	f.fail = errFakeRead
 
 	change := audit.ChainChange{At: walkAt(1), By: "alice", To: audit.ChainStateOff}
-	err := audit.MigrateChain(t.Context(), f, []namespace.Fence{audit.ServerFence()}, change)
+	err := audittest.Migrate(t.Context(), f, []namespace.Fence{audit.ServerFence()}, change)
 
 	if err == nil || f.rec.State != audit.ChainStateOn {
 		t.Fatalf("migrate with a read error: err %v, record %+v, want an error and the old record", err, f.rec)
@@ -714,7 +725,7 @@ func TestMigrationKeepsTheMarksOfAnotherWriter(t *testing.T) {
 			change := audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: state}
 			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
 
-			if err := audit.MigrateChain(t.Context(), f, fences, change); err != nil {
+			if err := audittest.Migrate(t.Context(), f, fences, change); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 
@@ -771,13 +782,190 @@ func TestMigrationKeepsALaterChange(t *testing.T) {
 			change := audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: state}
 			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
 
-			err := audit.MigrateChain(t.Context(), f, fences, change)
+			err := audittest.Migrate(t.Context(), f, fences, change)
 			if !errors.Is(err, audit.ErrChainRecordChanged) {
 				t.Errorf("migrate after a later change: err = %v, want ErrChainRecordChanged", err)
 			}
 
 			if f.rec != tc.later {
 				t.Fatalf("record after the old migration = %+v, want the later change %+v", f.rec, tc.later)
+			}
+		})
+	}
+}
+
+// opposite returns the other state.
+func opposite(state audit.ChainState) audit.ChainState {
+	if state == audit.ChainStateOn {
+		return audit.ChainStateOff
+	}
+
+	return audit.ChainStateOn
+}
+
+// staleMigration is a change and the change that the record held at its approval.
+type staleMigration struct {
+	Change  audit.ChainChange
+	Started audit.ChainChange
+}
+
+// staleRun is a migration by alice that a worker claimed and did not start.
+func staleRun(f *fakeChain, to audit.ChainState) staleMigration {
+	return staleMigration{
+		Change:  audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: to},
+		Started: audit.ChangeOf(f.rec),
+	}
+}
+
+// TestStoppedWorkerKeepsALaterChange stops a worker between its claim and its
+// first read. Another worker ends the change, and a later change of bob ends too.
+// The first worker then runs. It must not store its old state, and it must write
+// no entry.
+func TestStoppedWorkerKeepsALaterChange(t *testing.T) {
+	t.Parallel()
+
+	for _, to := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
+		t.Run(string(to), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChain()
+			f.put(walkEntry(1))
+
+			stale := staleRun(f, to)
+			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
+
+			if err := audit.MigrateChain(t.Context(), f, fences, stale.Change, stale.Started); err != nil {
+				t.Fatalf("migration of the second worker: %v", err)
+			}
+
+			later := audit.ChainChange{At: time.UnixMilli(9000).UTC(), By: "bob", To: opposite(to)}
+			if err := audittest.Migrate(t.Context(), f, fences, later); err != nil {
+				t.Fatalf("later change: %v", err)
+			}
+
+			rec, entries := f.rec, len(f.scopes["acme"])
+
+			err := audit.MigrateChain(t.Context(), f, fences, stale.Change, stale.Started)
+			if !errors.Is(err, audit.ErrChainRecordChanged) {
+				t.Errorf("migration of the stopped worker: err = %v, want ErrChainRecordChanged", err)
+			}
+
+			if f.rec != rec || len(f.scopes["acme"]) != entries {
+				t.Fatalf("after the stopped worker: record %+v with %d entries, want %+v with %d",
+					f.rec, len(f.scopes["acme"]), rec, entries)
+			}
+		})
+	}
+}
+
+// TestStoppedWorkerWritesNoEntryAfterALaterChange stops a worker between two
+// scopes. A later change ends before the worker reads the record again. The
+// second scope must get no entry.
+func TestStoppedWorkerWritesNoEntryAfterALaterChange(t *testing.T) {
+	t.Parallel()
+
+	for _, to := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
+		t.Run(string(to), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChain()
+			f.put(walkEntry(1))
+
+			stale := staleRun(f, to)
+			later := recordOf(opposite(to), 9)
+			later.ChangedBy = "bob"
+
+			// The read before the second scope finds the later change.
+			reads := 0
+			f.beforeRead = func() {
+				if reads++; reads == map[audit.ChainState]int{audit.ChainStateOn: 3, audit.ChainStateOff: 2}[to] {
+					f.rec = later
+				}
+			}
+
+			err := audit.MigrateChain(t.Context(), f, []namespace.Fence{
+				{Namespace: "empty", FailoverVersion: 0}, {Namespace: "acme", FailoverVersion: 0},
+			}, stale.Change, stale.Started)
+			if !errors.Is(err, audit.ErrChainRecordChanged) || f.rec != later || len(f.scopes["acme"]) != 1 {
+				t.Fatalf("stopped worker: err = %v, record %+v, %d entries, want ErrChainRecordChanged, %+v and 1",
+					err, f.rec, len(f.scopes["acme"]), later)
+			}
+		})
+	}
+}
+
+// TestStoppedWorkerKeepsTheWaitOfAnotherInstance stops a worker before its
+// first read or before its last store. Another worker ends the change, and an
+// instance then waits for another change. The first worker must keep the wait.
+func TestStoppedWorkerKeepsTheWaitOfAnotherInstance(t *testing.T) {
+	t.Parallel()
+
+	for _, to := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
+		// last is the store of the record that ends the change.
+		for name, last := range map[string]bool{"before the first read": false, "before the last store": true} {
+			t.Run(string(to)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFakeChain()
+				f.put(walkEntry(1))
+
+				stale := staleRun(f, to)
+				waiting := audit.ChainRecord{
+					ChangedAt: stale.Change.At, ChangedBy: stale.Change.By, State: to, Pending: true,
+					EnteredMaintenance: true, MigratingAt: time.Time{}, LogReplaced: false,
+				}
+
+				if last {
+					f.beforeSwap = func() {
+						if to == audit.ChainStateOff || f.rec.Pending {
+							f.rec = waiting
+						}
+					}
+				} else {
+					f.rec = waiting
+				}
+
+				if err := audit.MigrateChain(
+					t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}},
+					stale.Change, stale.Started,
+				); err != nil {
+					t.Fatalf("migration of the stopped worker: %v", err)
+				}
+
+				if f.rec != waiting {
+					t.Fatalf("record = %+v, want the wait of the other instance %+v", f.rec, waiting)
+				}
+			})
+		}
+	}
+}
+
+// TestMigrationRefusesAnInputThatIsNotValid proves that an input with no start,
+// no person, no time or an unknown state changes nothing.
+func TestMigrationRefusesAnInputThatIsNotValid(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(m *staleMigration){
+		"no start":         func(m *staleMigration) { m.Started = audit.ChainChange{At: time.Time{}, By: "", To: ""} },
+		"no person":        func(m *staleMigration) { m.Change.By = "" },
+		"no time":          func(m *staleMigration) { m.Change.At = time.Time{} },
+		"an unknown state": func(m *staleMigration) { m.Change.To = "auto" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChain()
+			f.put(walkEntry(1))
+
+			m := staleRun(f, audit.ChainStateOff)
+			change(&m)
+
+			rec := f.rec
+
+			err := audit.MigrateChain(t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}},
+				m.Change, m.Started)
+			if !errors.Is(err, audit.ErrInvalidMigration) || f.rec != rec || len(f.scopes["acme"]) != 1 {
+				t.Fatalf("migrate: err = %v, record %+v, want ErrInvalidMigration and no change", err, f.rec)
 			}
 		})
 	}
