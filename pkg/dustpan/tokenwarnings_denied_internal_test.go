@@ -151,12 +151,31 @@ func runWarnings(t *testing.T, entries *flakyAudit, denial error) durable.Operat
 	return runToEnd(t, s.durable, s.tokenWarningKind())
 }
 
+// endingStore sends the result of the write that ends an operation as failed.
+type endingStore struct {
+	durable.Store
+
+	ended chan error
+}
+
+// Fail implements durable.Store.
+func (s endingStore) Fail(ctx context.Context, c durable.Claim, f durable.Failure) error {
+	err := s.Store.Fail(ctx, c, f)
+	if f.Final || err != nil {
+		s.ended <- err
+	}
+
+	return err //nolint:wrapcheck // The runner compares the error of the store.
+}
+
 // runToEnd starts one operation of kind and runs it until it ends.
 func runToEnd(t *testing.T, store durable.Store, kind durable.KindSpec) durable.Operation {
 	t.Helper()
 
+	ending := endingStore{Store: store, ended: make(chan error, 1)}
+
 	runner, err := durable.NewRunner(durable.RunnerConfig{
-		Store: store, Owner: "one", Kinds: []durable.KindSpec{kind}, Lease: 10 * time.Second,
+		Store: ending, Owner: "one", Kinds: []durable.KindSpec{kind}, Lease: 10 * time.Second,
 		RenewEvery: time.Second, PollEvery: 5 * time.Millisecond, MaxAttempts: durable.DefaultMaxAttempts,
 		ExpiryLimit: 3, Backoff: durable.Backoff{Base: time.Millisecond, Max: 2 * time.Millisecond},
 		ClaimBackoff: durable.Backoff{Base: 0, Max: 0}, WriteTimeout: time.Second, Deferred: nil,
@@ -168,7 +187,7 @@ func runToEnd(t *testing.T, store durable.Store, kind durable.KindSpec) durable.
 
 	req := durable.StartRequest{Key: "tick-1", Kind: kind.Kind, Version: kind.Version, Input: nil}
 
-	op, _, err := store.Start(t.Context(), req)
+	op, _, err := ending.Start(t.Context(), req)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -187,22 +206,17 @@ func runToEnd(t *testing.T, store durable.Store, kind durable.KindSpec) durable.
 		<-done
 	}()
 
-	deadline := time.Now().Add(scheduleTestDeadline)
-
-	for !op.State.Terminal() {
-		if time.Now().After(deadline) {
-			t.Fatalf("operation = %+v, want an ended operation", op)
+	select {
+	case <-t.Context().Done():
+		t.Fatalf("test context done: %v", t.Context().Err())
+	case err = <-ending.ended:
+		if err != nil {
+			t.Fatalf("end the operation: %v", err)
 		}
+	}
 
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("test context done: %v", t.Context().Err())
-		case <-time.After(5 * time.Millisecond):
-		}
-
-		if op, err = store.Get(t.Context(), op.ID); err != nil {
-			t.Fatalf("get: %v", err)
-		}
+	if op, err = store.Get(t.Context(), op.ID); err != nil {
+		t.Fatalf("get: %v", err)
 	}
 
 	return op
