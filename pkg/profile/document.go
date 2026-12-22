@@ -667,11 +667,14 @@ func nodeText(n *yaml.Node) string {
 
 func writeNode(sb *strings.Builder, n *yaml.Node) {
 	tag, value := n.ShortTag(), n.Value
-	if tag == tagNull {
+	// Only the forms of a null are the same. A tag can mark other text as a null,
+	// and a reader of the text sees the difference.
+	if tag == tagNull && slices.Contains([]string{"~", "null", "Null", "NULL"}, value) {
 		value = ""
 	}
 
-	fmt.Fprintf(sb, "%d %s %q %d\n", n.Kind, tag, value, len(n.Content))
+	// The tag is quoted too: a document can write any character in a tag.
+	fmt.Fprintf(sb, "%d %q %q %d\n", n.Kind, tag, value, len(n.Content))
 
 	for _, c := range n.Content {
 		writeNode(sb, c)
