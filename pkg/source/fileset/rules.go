@@ -12,6 +12,7 @@ import (
 
 const (
 	maxPath     = 4096
+	maxTarget   = 4095 // Linux makes no link with a longer target.
 	maxPart     = 255
 	maxParts    = 64
 	maxProducer = 100
@@ -224,7 +225,7 @@ func validPath(p string) bool {
 // validTarget reports whether target is relative and in normal form: a part
 // ".." is only at the start.
 func validTarget(target string) bool {
-	if !validText(target, maxPath) {
+	if !validText(target, maxTarget) {
 		return false
 	}
 
