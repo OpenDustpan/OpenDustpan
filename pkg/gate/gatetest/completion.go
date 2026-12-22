@@ -170,3 +170,78 @@ func testCompletionLost[T gate.Object](t *testing.T, f objFixture[T]) {
 	wantErr(t, "Delete(lost record)", err, idempotency.ErrLost)
 	f.mustGet(t, f.acmeScope, "a")
 }
+
+// defaultText names the scope and the version of a put of an approval default.
+func defaultText(result any) (string, bool) {
+	d, ok := result.(gate.ApprovalDefault)
+
+	return fmt.Sprintf("default %s@%d", d.Scope.Key(), d.Version), ok
+}
+
+// scopeText names the scope of a delete of an approval default.
+func scopeText(result any) (string, bool) {
+	scope, ok := result.(gate.Scope)
+
+	return "deleted " + scope.Key(), ok
+}
+
+// carryText names the value and the version of a put of a carry-over setting.
+func carryText(result any) (string, bool) {
+	c, ok := result.(gate.CarryOverSetting)
+
+	return fmt.Sprintf("%s@%d", c.Value, c.Version), ok
+}
+
+func caseSettingsCompletion(t *testing.T, e *env) {
+	t.Helper()
+
+	s, scope := e.h.Store.Settings(), e.fx.acme
+
+	put := begin(t, e.h, "put", defaultText)
+	v, err := s.PutApprovalDefault(put.ctx(t), approvalDefault(scope, 1), 0, e.acme, entry("acme"))
+	mustNil(t, "PutApprovalDefault()", err)
+	put.wantReplay(t, e.h, "default "+scope.Key()+"@1")
+
+	remove := begin(t, e.h, "delete", scopeText)
+	mustNil(t, "DeleteApprovalDefault()", s.DeleteApprovalDefault(remove.ctx(t), scope, v, e.acme, entry("acme")))
+	remove.wantReplay(t, e.h, "deleted "+scope.Key())
+
+	on := begin(t, e.h, "carry-on", carryText)
+	v, err = s.PutCarryOver(on.ctx(t), carryOver(scope, gate.CarryOverOn), 0, e.acme, entry("acme"))
+	mustNil(t, "PutCarryOver(on)", err)
+	on.wantReplay(t, e.h, "on@1")
+
+	off := begin(t, e.h, "carry-off", carryText)
+	_, err = s.PutCarryOver(off.ctx(t), carryOver(scope, gate.CarryOverOff), v, e.acme, entry("acme"))
+	mustNil(t, "PutCarryOver(off)", err)
+	off.wantReplay(t, e.h, "off@0")
+}
+
+// caseSettingsCompletionLost lets a retry take the key of each request before
+// its write.
+func caseSettingsCompletionLost(t *testing.T, e *env) {
+	t.Helper()
+
+	s, scope := e.h.Store.Settings(), e.fx.acme
+	late := completionTime().Add(idempotency.PendingTTL + time.Second)
+
+	put := begin(t, e.h, "lost-put", defaultText)
+	start(t, e.h, put.ref, late)
+
+	_, err := s.PutApprovalDefault(put.ctx(t), approvalDefault(scope, 1), 0, e.acme, entry("acme"))
+	wantErr(t, "PutApprovalDefault(lost record)", err, idempotency.ErrLost)
+
+	_, err = s.ApprovalDefault(t.Context(), scope)
+	wantErr(t, "ApprovalDefault(lost put)", err, gate.ErrNotFound)
+
+	v := e.mustPutDefault(scope, 1)
+
+	remove := begin(t, e.h, "lost-delete", scopeText)
+	start(t, e.h, remove.ref, late)
+
+	err = s.DeleteApprovalDefault(remove.ctx(t), scope, v, e.acme, entry("acme"))
+	wantErr(t, "DeleteApprovalDefault(lost record)", err, idempotency.ErrLost)
+
+	_, err = s.ApprovalDefault(t.Context(), scope)
+	mustNil(t, "ApprovalDefault(lost delete)", err)
+}

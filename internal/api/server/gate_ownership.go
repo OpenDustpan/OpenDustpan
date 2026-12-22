@@ -224,44 +224,15 @@ func (h *Handler) writeOwnershipRule(
 	// before it.
 	enforced := h.freshRequired(r.Context())
 
-	h.keyed(w, r, p, keyedCall{
-		build: func(result any) (idempotency.Answer, error) {
-			stored, ok := result.(gate.OwnershipRule)
-			if !ok {
-				return idempotency.Answer{}, errOwnershipResult
-			}
-
-			return ownershipAnswer(stored, enforced)
+	serveGateSet(h, w, r, p, gateSet[gate.OwnershipRule]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.OwnershipRule, error) {
+			return h.putOwnershipRule(w, r, p, obj)
 		},
-		serve: func(w http.ResponseWriter, r *http.Request) {
-			stored, err := h.putOwnershipRule(w, r, p, obj)
-			if err != nil {
-				h.refuseOwnership(w, r, obj, err)
-
-				return
-			}
-
-			answer, err := ownershipAnswer(stored, enforced)
-			if err != nil {
-				h.writeError(r.Context(), w, err)
-
-				return
-			}
-
-			writeAnswer(w, answer)
+		answer: func(stored gate.OwnershipRule) (idempotency.Answer, error) {
+			return jsonAnswer(http.StatusOK, stored.Version, ownershipRuleOf(stored, enforced), "")
 		},
-		required: false,
+		refuse: func(w http.ResponseWriter, r *http.Request, err error) { h.refuseOwnership(w, r, obj, err) },
 	})
-}
-
-// errOwnershipResult reports a store that passed no ownership rule for the
-// answer of a set.
-var errOwnershipResult = errors.New("the store passed no ownership rule for the answer")
-
-// ownershipAnswer makes the answer of a set. The stored answer of a keyed
-// request and the sent answer both come from it.
-func ownershipAnswer(stored gate.OwnershipRule, enforced bool) (idempotency.Answer, error) {
-	return jsonAnswer(http.StatusOK, stored.Version, ownershipRuleOf(stored, enforced), "")
 }
 
 // putOwnershipRule reads, checks and stores the rule of the request r.
@@ -357,19 +328,10 @@ func stepOfRequest(rule gate.OwnershipRule, prev int64) bool {
 func (h *Handler) removeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	h.keyed(w, r, p, keyedCall{
-		build: noContentAnswer,
-		serve: func(w http.ResponseWriter, r *http.Request) {
-			if err := h.deleteOwnershipRule(r, p, obj); err != nil {
-				h.refuseOwnership(w, r, obj, err)
-
-				return
-			}
-
-			w.WriteHeader(http.StatusNoContent)
-		},
-		required: false,
-	})
+	h.serveGateRemove(w, r, p,
+		func(r *http.Request) error { return h.deleteOwnershipRule(r, p, obj) },
+		func(w http.ResponseWriter, r *http.Request, err error) { h.refuseOwnership(w, r, obj, err) },
+	)
 }
 
 // deleteOwnershipRule deletes the rule of the request r.

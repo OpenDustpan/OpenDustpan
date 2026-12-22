@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/gatepack"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -67,6 +68,7 @@ func gatePackInstallLabel() apidesc.Label {
 		On(apidesc.KindNamespace).
 		WithStatus(http.StatusCreated).
 		WithETag().
+		WithKey().
 		WithBodies(apidesc.NoBody, apidesc.Typed[gatePackInstallBody]("InstallGatePackResponse",
 			apidesc.Named[gatePackBody]("GatePack"), apidesc.Named[gateBody]("Gate")))
 }
@@ -94,26 +96,43 @@ func packFindError(err error) error {
 // one gate, so one write installs it all or not at all. The write takes version
 // 0, so the store refuses a gate ID that the namespace holds, also when two
 // installs run at the same time.
-func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+func (h *Handler) installGatePack(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	pack, err := gatepack.Find(r.PathValue("id"))
+	if err != nil {
+		h.writeError(r.Context(), w, packFindError(err))
+
+		return
+	}
+
+	serveGateSet(h, w, r, p, gateSet[gate.Gate]{
+		put: func(_ http.ResponseWriter, r *http.Request) (gate.Gate, error) {
+			return h.putPackGate(r, p, obj, pack)
+		},
+		answer: func(stored gate.Gate) (idempotency.Answer, error) {
+			return jsonAnswer(http.StatusCreated, stored.Version,
+				gatePackInstallBody{Pack: packBodyOf(&pack), Gate: gateOf(stored)}, "")
+		},
+		refuse: h.refuseGate,
+	})
+}
+
+// putPackGate stores the gate of pack.
+func (h *Handler) putPackGate(
+	r *http.Request, p identity.Principal, obj identity.Object, pack gatepack.Pack,
+) (gate.Gate, error) {
 	ctx := r.Context()
 
 	// The route takes no body. A body that it ignored could look like an
 	// accepted mode.
 	if n, readErr := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || !errors.Is(readErr, io.EOF) {
-		h.writeError(ctx, w, errPackBody)
-		return
-	}
-
-	pack, err := gatepack.Find(r.PathValue("id"))
-	if err != nil {
-		h.writeError(ctx, w, packFindError(err))
-		return
+		return gate.Gate{}, errPackBody
 	}
 
 	g, err := pack.GateAt(gate.NamespaceScope(obj.Namespace()))
 	if err != nil {
-		h.writeError(ctx, w, err)
-		return
+		return gate.Gate{}, err
 	}
 
 	entry := gateEntry(r, p, obj)
@@ -136,12 +155,10 @@ func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p iden
 		}
 	}
 	if err != nil {
-		h.writeError(ctx, w, err)
-		return
+		return gate.Gate{}, err
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusCreated, gatePackInstallBody{Pack: packBodyOf(&pack), Gate: gateOf(stored)})
+	return stored, nil
 }
 
 func (h *Handler) listGatePacks(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {

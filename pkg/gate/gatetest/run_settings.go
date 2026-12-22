@@ -28,6 +28,8 @@ func settingsRunners() map[string]runner {
 		"carry-over-round-trip":                   once(caseCarryOverRoundTrip),
 		"carry-over-off-deletes":                  once(caseCarryOverDeletes),
 		"carry-over-on-at-installation":           once(caseCarryOverInstallation),
+		"settings-completion":                     once(caseSettingsCompletion),
+		"settings-completion-lost":                once(caseSettingsCompletionLost),
 		"settings-fence":                          once(caseSettingsFence),
 		"snapshot-chain-in-order":                 once(caseSnapshotOrder),
 		"snapshot-one-transaction":                once(caseSnapshotAtomic),

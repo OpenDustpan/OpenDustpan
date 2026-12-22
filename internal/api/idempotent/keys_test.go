@@ -323,6 +323,36 @@ func TestASuccessWithoutFinishIsNotStored(t *testing.T) {
 	}
 }
 
+// TestASuccessWithNothingToWriteIsStored proves that a request that writes
+// nothing gets its answer again and does not run a second time.
+func TestASuccessWithNothingToWriteIsStored(t *testing.T) {
+	t.Parallel()
+
+	mw, out := logged(t, idempotencytest.NewMemory())
+	runs := 0
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		runs++
+
+		idempotency.NothingToWrite(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	}
+
+	for i := range 2 {
+		got, err := call(t, mw, serve)
+		if err != nil || got.Code != http.StatusNoContent {
+			t.Fatalf("call: %d, %v, want 204", got.Code, err)
+		}
+
+		if again := got.Header().Get("Idempotent-Replayed") == "true"; again != (i == 1) {
+			t.Errorf("call %d: replayed = %t", i+1, again)
+		}
+	}
+
+	if runs != 1 || out.Len() != 0 {
+		t.Errorf("runs = %d, log = %q, want 1 run and no log", runs, out.String())
+	}
+}
+
 func TestAnAnswerOverTheLimitIsNotStored(t *testing.T) {
 	t.Parallel()
 

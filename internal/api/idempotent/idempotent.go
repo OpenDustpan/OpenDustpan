@@ -382,7 +382,10 @@ func (m *Middleware) run(w http.ResponseWriter, r *http.Request, ref idempotency
 	// transaction of the write, and the store did not put it there. A store
 	// outside that transaction could keep an answer for an operation that
 	// rolled back, so the middleware keeps nothing and frees the key.
-	if !completion.Stored() && rec.code() >= http.StatusOK && rec.code() < http.StatusMultipleChoices {
+	// A request that wrote nothing has no such transaction, so end stores its
+	// answer.
+	if !completion.Stored() && !completion.WroteNothing() && rec.code() >= http.StatusOK &&
+		rec.code() < http.StatusMultipleChoices {
 		faultlog.LogFault(r.Context(), m.logger, "keyed route answered success and its store did not call Finish",
 			faultlog.CauseUnclassified, "idempotent.finish")
 		m.end(r, ref, token, nil, 0)

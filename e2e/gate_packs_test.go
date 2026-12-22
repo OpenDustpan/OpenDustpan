@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -118,6 +119,32 @@ func checkPackInstall(t *testing.T, env *e2e.Env, reader string) {
 		t.Fatalf("gate = %s, want evaluate mode", got)
 	}
 	call(pat.Secret, http.MethodPost, install, http.StatusConflict)
+	checkGateWriteKeys(t, env)
+}
+
+// checkGateWriteKeys sends each write two times with one Idempotency-Key. The
+// second request gets the first answer. Without the key, the install and the
+// path set would answer 409 and 428, and a delete of a gate 404.
+func checkGateWriteKeys(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	const base = "/api/dustpan/v1/namespaces/packtest"
+
+	gate := base + "/gates/require-plan"
+	rule := `{"count":1,"approvers":{"unitOwners":true}}`
+
+	for key, s := range []pathSetStep{
+		{http.MethodDelete, gate, "", `"1"`, http.StatusNoContent, ""},
+		{http.MethodPost, base + "/gate-packs/change-plan/install", "", "", http.StatusCreated, `"version":1`},
+		{http.MethodPut, base + "/path-sets/docs", pathSetDocsDoc, "", http.StatusOK, `"version":1`},
+		{http.MethodPut, base + "/approval-default", rule, "", http.StatusOK, `"version":1`},
+	} {
+		label := ownershipLabel{level: "namespace", key: "gate-write-" + strconv.Itoa(key)}
+
+		for range 2 {
+			ownershipKeyedCall(t.Context(), t, env, label, s)
+		}
+	}
 }
 
 func checkPackDenial(t *testing.T, env *e2e.Env) {

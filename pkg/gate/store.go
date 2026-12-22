@@ -141,7 +141,9 @@ type Settings interface {
 	// PutApprovalDefault stores d at its scope, with the version rules of
 	// Objects.Put. It returns ErrInvalid for a scope with no
 	// HoldsApprovalDefault, and when a path set in d.Reads does not
-	// resolve.
+	// resolve. When ctx carries an idempotency.Completion, it calls Finish
+	// with the stored default and its new version as the last step of the
+	// transaction.
 	PutApprovalDefault(
 		ctx context.Context,
 		d ApprovalDefault,
@@ -153,7 +155,9 @@ type Settings interface {
 	// version is prev. It returns ErrNotFound when scope sets none,
 	// ErrConflict for another version, and ErrInvalid for a scope with no
 	// HoldsApprovalDefault. The service asks for a fresh authentication
-	// before it calls DeleteApprovalDefault.
+	// before it calls DeleteApprovalDefault. When ctx carries an
+	// idempotency.Completion, it calls Finish with scope as the last step of
+	// the transaction.
 	DeleteApprovalDefault(ctx context.Context, scope Scope, prev int64, fence namespace.Fence, e audit.Entry) error
 	// ListApprovalDefaultsEveryScope returns the approval default of each
 	// scope of the installation that sets one. The order of the scopes is
@@ -168,7 +172,9 @@ type Settings interface {
 	// Objects.Put. It returns ErrInvalid for CarryOverOn at the
 	// installation. A put of CarryOverOff deletes the stored setting and
 	// returns version 0, so a PUT of off is the delete of the setting, and
-	// the next put takes prev 0.
+	// the next put takes prev 0. When ctx carries an idempotency.Completion,
+	// it calls Finish with the setting and its new version as the last step
+	// of the transaction.
 	PutCarryOver(
 		ctx context.Context,
 		s CarryOverSetting,

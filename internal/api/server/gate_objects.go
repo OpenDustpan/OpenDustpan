@@ -80,8 +80,6 @@ type gateObjectResource struct {
 	reasonQuery bool
 	// matchRequired is true when a replace and a delete need If-Match.
 	matchRequired bool
-	// keyed is true when a set and a delete take the Idempotency-Key header.
-	keyed bool
 	// single is true for an object that a scope holds once, with no ID in its
 	// path and no list route: the approval default.
 	single bool
@@ -121,7 +119,7 @@ func gateObjectResources() []gateObjectResource {
 		{
 			segment: "gates", plural: "Gates", singular: "Gate", tag: tagGates,
 			listBody: gateListSchema, listQuery: nil, itemBody: gateSchema,
-			reasonQuery: true, matchRequired: false, keyed: false, single: false,
+			reasonQuery: true, matchRequired: false, single: false,
 		},
 		{
 			segment:       "access-limits",
@@ -133,7 +131,6 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      accessLimitSchema,
 			reasonQuery:   false,
 			matchRequired: false,
-			keyed:         false,
 			single:        false,
 		},
 		{
@@ -146,7 +143,6 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      approvalRuleSchema,
 			reasonQuery:   false,
 			matchRequired: false,
-			keyed:         false,
 			single:        false,
 		},
 		{
@@ -159,7 +155,6 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      approvalDefaultSchema,
 			reasonQuery:   false,
 			matchRequired: false,
-			keyed:         false,
 			single:        true,
 		},
 		{
@@ -172,25 +167,14 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      pathSetSchema,
 			reasonQuery:   true,
 			matchRequired: true,
-			keyed:         false,
 			single:        false,
 		},
 		{
 			segment: "ownership-rules", plural: "OwnershipRules", singular: "OwnershipRule", tag: tagOwnershipRules,
 			listBody: ownershipRuleListSchema, listQuery: ownershipPageParams(), itemBody: ownershipRuleSchema,
-			reasonQuery: false, matchRequired: true, keyed: true, single: false,
+			reasonQuery: false, matchRequired: true, single: false,
 		},
 	}
-}
-
-// write returns the label l of a set or a delete, with the Idempotency-Key
-// header when the resource takes it.
-func (res *gateObjectResource) write(l apidesc.Label) apidesc.Label {
-	if res.keyed {
-		return l.WithKey()
-	}
-
-	return l
 }
 
 // holds reports whether the scope level has the routes of the resource.
@@ -319,7 +303,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 				match = apidesc.Label.WithIfMatchRequired
 			}
 
-			remove := res.write(match(apidesc.Name("delete"+name, res.tag))).On(sc.kind).
+			remove := match(apidesc.Name("delete"+name, res.tag)).WithKey().On(sc.kind).
 				WithBodies(apidesc.NoBody, apidesc.NoBody)
 			if res.reasonQuery {
 				remove = remove.WithQuery(reason)
@@ -327,7 +311,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 
 			// A PUT takes no If-Match when it makes a new object, so the
 			// header is never required on it.
-			set := res.write(apidesc.Name("set"+name, res.tag)).WithIfMatch().WithETag().On(sc.kind).
+			set := apidesc.Name("set"+name, res.tag).WithKey().WithIfMatch().WithETag().On(sc.kind).
 				WithBodies(res.itemBody, res.itemBody)
 			get := apidesc.Name("get"+name, res.tag).WithETag().On(sc.kind).WithBodies(apidesc.NoBody, res.itemBody)
 
@@ -586,27 +570,36 @@ func (h *Handler) gateObjectKey(r *http.Request, obj identity.Object) (gate.Scop
 // With If-Match, the write replaces that version only. Without it, the write
 // replaces the stored gate, or creates it. The body names no ID: the path names
 // it.
-func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+func (h *Handler) writeGate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	serveGateSet(h, w, r, p, gateSet[gate.Gate]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.Gate, error) {
+			return h.putGate(w, r, p, obj)
+		},
+		answer: gateAnswer,
+		refuse: h.refuseGate,
+	})
+}
+
+// putGate reads, checks and stores the gate of the request r.
+func (h *Handler) putGate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.Gate, error) {
 	ctx := r.Context()
 
 	scope, id, err := h.gateObjectKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.Gate{}, err
 	}
 
 	var in gateBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.Gate{}, decodeErr
 	}
 
 	if in.ID != "" {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
+		return gate.Gate{}, errInvalidBody
 	}
 
 	g := gateFrom(scope, id, in)
@@ -617,25 +610,19 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 		return cur.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.Gate{}, err
 	}
 
 	held, err := h.heldLocksOf(ctx, g)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.Gate{}, err
 	}
 
 	// A held lock was taken under the gates of its time, and a new gate does
 	// not change it. So the save goes on only when the request accepts the
 	// held locks, and its entry names each one.
 	if len(held) > 0 && !in.AcceptHeldLocks {
-		h.writeError(ctx, w, &heldLocksError{locks: held})
-
-		return
+		return gate.Gate{}, &heldLocksError{locks: held}
 	}
 
 	entry := gateEntry(r, p, obj)
@@ -643,13 +630,10 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 
 	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, entry)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.Gate{}, err
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, gateOf(stored))
+	return stored, nil
 }
 
 // gateFrom builds the gate of a request body. The values are not checked
@@ -676,14 +660,21 @@ func gateFrom(scope gate.Scope, id gate.ID, in gateBody) gate.Gate {
 
 // removeGate serves DELETE {scope}/gates/{id}. It answers 204. The query
 // parameter reason holds the reason that a final gate needs to be deleted.
-func (h *Handler) removeGate(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+func (h *Handler) removeGate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteGate(r, p, obj) }, h.refuseGate)
+}
+
+// deleteGate deletes the gate of the request r.
+func (h *Handler) deleteGate(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) error {
 	ctx := r.Context()
 
 	scope, id, err := h.gateObjectKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	version, err := h.existingVersion(r, func() (int64, error) {
@@ -692,19 +683,11 @@ func (h *Handler) removeGate(w http.ResponseWriter, r *http.Request, p identity.
 		return cur.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	ref := gate.ObjectRef{Scope: scope, ID: id, Version: version}
-	if err = h.gates.DeleteGate(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p, obj)); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	return h.gates.DeleteGate(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p, obj))
 }
 
 // listAccessLimits serves GET {scope}/access-limits. It lists the access limits
@@ -756,26 +739,33 @@ func (h *Handler) readAccessLimit(
 func (h *Handler) writeAccessLimit(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	serveGateSet(h, w, r, p, gateSet[gate.AccessLimit]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.AccessLimit, error) {
+			return h.putAccessLimit(w, r, p, obj)
+		},
+		answer: accessLimitAnswer,
+		refuse: h.refuseGate,
+	})
+}
+
+// putAccessLimit reads, checks and stores the access limit of the request r.
+func (h *Handler) putAccessLimit(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.AccessLimit, error) {
 	ctx := r.Context()
 
 	scope, id, err := h.gateObjectKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.AccessLimit{}, err
 	}
 
 	var in accessLimitBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.AccessLimit{}, decodeErr
 	}
 
 	if in.ID != "" {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
+		return gate.AccessLimit{}, errInvalidBody
 	}
 
 	// Defense in depth: PutAccessLimit checks the groups of the limit too,
@@ -783,9 +773,7 @@ func (h *Handler) writeAccessLimit(
 	// who may not manage groups has its own audit reason, and so that the
 	// handler does not rely on the port of the service.
 	if groupErr := h.checkLimitGroups(r, p, obj, scope, in.Policy); groupErr != nil {
-		h.writeError(ctx, w, groupErr)
-
-		return
+		return gate.AccessLimit{}, groupErr
 	}
 
 	prev, err := h.expectedVersion(r, func() (int64, error) {
@@ -794,22 +782,17 @@ func (h *Handler) writeAccessLimit(
 		return cur.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.AccessLimit{}, err
 	}
 
 	l := gate.AccessLimit{Scope: scope, ID: id, Version: 0, Policy: in.Policy}
 
 	stored, err := h.gates.PutAccessLimit(ctx, l, prev, p, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.AccessLimit{}, err
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, accessLimitOf(stored))
+	return stored, nil
 }
 
 // checkLimitGroups checks the groups that the text of an access limit names:
@@ -977,30 +960,27 @@ type objectRemoval struct {
 func (h *Handler) removeObject(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, spec objectRemoval,
 ) {
+	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteObject(r, p, obj, spec) }, h.refuseGate)
+}
+
+// deleteObject deletes the object of the request r.
+func (h *Handler) deleteObject(
+	r *http.Request, p identity.Principal, obj identity.Object, spec objectRemoval,
+) error {
 	ctx := r.Context()
 
 	scope, id, err := spec.key(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	version, err := h.existingVersion(r, func() (int64, error) { return spec.version(ctx, scope, id) })
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	ref := gate.ObjectRef{Scope: scope, ID: id, Version: version}
-	if err = spec.remove(ctx, ref, gateEntry(r, p, obj)); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	return spec.remove(ctx, ref, gateEntry(r, p, obj))
 }
 
 // removeAccessLimit serves DELETE {scope}/access-limits/{id}. It answers 204.

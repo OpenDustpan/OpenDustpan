@@ -16,6 +16,7 @@ import (
 // A store method that finds a Completion must call Finish. A route that
 // takes the key and whose store never calls Finish gets no stored answer:
 // the middleware logs an error and frees the key after a 2xx answer.
+// A request that succeeds with no write calls NothingToWrite.
 //
 // A Completion is for one request. Its methods are safe to call from many
 // goroutines.
@@ -27,13 +28,15 @@ type Completion struct {
 	build  func(result any) (Answer, error)
 	mu     sync.Mutex
 	stored bool
+	// nothing is true when the request has nothing to write.
+	nothing bool
 }
 
 // NewCompletion returns the Completion of the pending record that ref and
 // token name. build makes the answer from the result of the write. It must
 // not fail for a result that the store passes.
 func NewCompletion(ref Ref, token string, build func(result any) (Answer, error)) *Completion {
-	return &Completion{Ref: ref, Token: token, build: build, mu: sync.Mutex{}, stored: false}
+	return &Completion{Ref: ref, Token: token, build: build, mu: sync.Mutex{}, stored: false, nothing: false}
 }
 
 type completionKey struct{}
@@ -89,4 +92,29 @@ func (c *Completion) Stored() bool {
 	defer c.mu.Unlock()
 
 	return c.stored
+}
+
+// NothingToWrite tells the Completion of ctx that the request succeeds with no
+// write, so no transaction stores its answer. The middleware then stores the
+// answer itself: no write exists that could roll back. It does nothing when ctx
+// carries no Completion.
+func NothingToWrite(ctx context.Context) {
+	c, ok := CompletionFrom(ctx)
+	if !ok {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.nothing = true
+}
+
+// WroteNothing reports that NothingToWrite was called for the request and that
+// no write stored an answer.
+func (c *Completion) WroteNothing() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.nothing && !c.stored
 }
