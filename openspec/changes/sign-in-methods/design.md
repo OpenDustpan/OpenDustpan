@@ -39,6 +39,7 @@ The sign-in service (internal/signinsvc) already runs one order for OIDC, plain 
 | Boundary check (domain settings) | Provider validate refuses a CAS provider without a subject attribute and a header provider without a proxy list or with a plain mode. | TestValidateCASProviders, TestValidateHeaderProviders |
 | Service use check | The service maps the missing subject and the untrusted proxy to a code and writes the peer address. | TestCompleteSubjectMissingReason, TestCompleteUntrustedProxyCodeAndPeer |
 | HTTP containment | Declared fields only (`claims.subject` refused), generic browser answer, 401 `sign-in.untrusted-proxy` for the header path, the ticket read from the query. | TestProviderRefusesASubjectClaim, TestCallbackSubjectMissingAnswersGeneric, TestHeaderSignInRefusals, TestCASCallbackRefusals |
+| Removal in front of the routes | A trusted header from an unlisted TCP peer reaches no handler, and the audit log records it. | TestStripRemovesForgedHeadersOfAnUntrustedPeer, TestForgedHeaderNeverReachesAHandler, TestTrustedHeaderThroughTheServer |
 | Fail closed | Off by default, empty list off, unknown mode refused, store error refuses. | TestAnEmptyProxyListTurnsTheProviderOff (exists), TestHeaderSignInRefusals |
 
 ## Diagrams

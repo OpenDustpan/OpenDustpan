@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -304,13 +306,15 @@ type Handler struct {
 	auditSinks     AuditSinkSource
 	workers        WorkerSource
 	signIn         *signInState
-	consoleSignIn  consolesignin.Condition
-	kind           installation.Kind
-	stateWrite     stategate.Effective
-	preferences    *preferences.Service
-	gitHostLinks   *forgelinksvc.Service
-	localUsers     *localusersvc.Service
-	firstAdmin     FirstAdministratorService
+	// headers are the trusted headers of the enabled header providers.
+	headers       *headerRuleCache
+	consoleSignIn consolesignin.Condition
+	kind          installation.Kind
+	stateWrite    stategate.Effective
+	preferences   *preferences.Service
+	gitHostLinks  *forgelinksvc.Service
+	localUsers    *localusersvc.Service
+	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
@@ -430,6 +434,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		agent:      cfg.Agent,
 		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
 		mux:        newPatternMux(),
+		headers:    &headerRuleCache{last: atomic.Pointer[headerRules]{}, reading: sync.Mutex{}},
 		routes:     nil,
 	}
 

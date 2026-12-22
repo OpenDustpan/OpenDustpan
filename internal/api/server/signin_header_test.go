@@ -1,13 +1,17 @@
 package server_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/proxytest"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -26,6 +30,9 @@ type headerEnv struct {
 	providerEnv
 
 	proxy *proxytest.Proxy
+	// served is the handler behind the removal of the forged headers, as the
+	// server serves it.
+	served http.Handler
 }
 
 // newHeaderEnv starts the issuer of the proxy and creates its provider through
@@ -33,7 +40,13 @@ type headerEnv struct {
 func newHeaderEnv(t *testing.T) headerEnv {
 	t.Helper()
 
-	e := newProviderEnv(t)
+	return newHeaderEnvOn(t, newProviderEnv(t))
+}
+
+// newHeaderEnvOn is newHeaderEnv over the provider environment e.
+func newHeaderEnvOn(t *testing.T, e providerEnv) headerEnv {
+	t.Helper()
+
 	e.casTrust.proxy = proxytest.New(t, e.clock.Now)
 
 	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers",
@@ -42,7 +55,7 @@ func newHeaderEnv(t *testing.T) headerEnv {
 		t.Fatalf("create the header provider = %d %s, want 201", rec.Code, rec.Body.String())
 	}
 
-	return headerEnv{providerEnv: e, proxy: e.casTrust.proxy}
+	return headerEnv{providerEnv: e, proxy: e.casTrust.proxy, served: e.handler.RemoveUntrustedHeaders(e.handler)}
 }
 
 // headerBody is the body of a new provider "iap" with the key URL and the JSON
@@ -62,9 +75,26 @@ func (e headerEnv) open(t *testing.T, conn, query string, headers http.Header) *
 	req.Header = headers
 
 	rec := httptest.NewRecorder()
-	e.handler.ServeHTTP(rec, req)
+	e.served.ServeHTTP(rec, req)
 
 	return rec
+}
+
+// removals returns the audit entries of the requests whose header the server
+// removed and that are no sign-in.
+func (e headerEnv) removals(t *testing.T) []audit.Entry {
+	t.Helper()
+
+	var out []audit.Entry
+
+	entries := e.serverEntries(t)
+	for i := range entries {
+		if strings.HasPrefix(entries[i].Reason, "sign-in.untrusted-proxy") {
+			out = append(out, entries[i])
+		}
+	}
+
+	return out
 }
 
 // token returns the headers of a request with the token raw.
@@ -314,5 +344,188 @@ func TestHeaderProviderRequests(t *testing.T) {
 	rec = e.adminDo(t, http.MethodPatch, path+"/iap", `{"version":1,"header":{"trustedProxies":["10.0.0.6"]}}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"trustedProxies":["10.0.0.6/32"]`) {
 		t.Fatalf("change of the proxies = %d %s, want 200 with the new list", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHeaderSignInChecksThePeerWithNoRemoval sends a forged header straight to
+// the sign-in route, as if the removal in front of the routes did not exist. The
+// sign-in method refuses the address of the connection alone.
+func TestHeaderSignInChecksThePeerWithNoRemoval(t *testing.T) {
+	t.Parallel()
+
+	e := newHeaderEnv(t)
+	e.served = e.handler
+
+	h := token(e.proxy.Token(t, "0001"))
+	h.Set("X-Forwarded-For", "10.0.0.5")
+
+	e.checkUntrusted(t, e.open(t, strangerConn, "", h))
+}
+
+// TestForgedHeaderNeverReachesAHandler proves that no handler gets a trusted
+// header from another address than a proxy of the provider, that the audit log
+// names the provider and the address of the connection, and that a flood writes
+// one entry.
+func TestForgedHeaderNeverReachesAHandler(t *testing.T) {
+	t.Parallel()
+
+	e := newHeaderEnv(t)
+
+	var got http.Header
+
+	served := e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Header
+	}))
+	send := func(conn string, h http.Header) http.Header {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
+		req.RemoteAddr, req.Header = conn, h
+		served.ServeHTTP(httptest.NewRecorder(), req)
+
+		return got
+	}
+
+	if send(proxyConn, token("a.b.c")).Get(proxytest.Header) != "a.b.c" || len(e.removals(t)) != 0 {
+		t.Fatalf("the handler got %v from the proxy, want the header and no entry", got)
+	}
+
+	for range 5 {
+		h := http.Header{
+			proxytest.Header: {"a.b.c"}, "x_auth_token": {"a.b.c"}, "X-Forwarded-For": {"10.0.0.5"}, "Accept": {"*/*"},
+		}
+		if left := send(strangerConn, h); len(left) != 2 || left.Get("Accept") == "" {
+			t.Fatalf("the handler got %v, want no trusted header and each other header", left)
+		}
+	}
+
+	entries := e.removals(t)
+	if len(entries) != 1 {
+		t.Fatalf("5 forged headers wrote %d entries, want 1", len(entries))
+	}
+
+	if en := entries[0]; en.Outcome != audit.OutcomeDenied || en.Action != session.ActionSignIn ||
+		en.Subject != "sign-in:iap" || !strings.Contains(en.Reason, "provider iap ") ||
+		!strings.Contains(en.Reason, "peer "+strangerIP) {
+		t.Fatalf("entry = %+v, want a denied sign-in with the provider iap and the peer", en)
+	}
+}
+
+// TestRemovedHeaderIsRecordedAfterAPanic proves that a handler that panics does
+// not hide the audit entry of a removed header.
+func TestRemovedHeaderIsRecordedAfterAPanic(t *testing.T) {
+	t.Parallel()
+
+	e := newHeaderEnv(t)
+	served := e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+
+	func() {
+		defer func() { _ = recover() }()
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
+		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+		served.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	if n := len(e.removals(t)); n != 1 {
+		t.Fatalf("a panic left %d entries, want 1", n)
+	}
+}
+
+// TestRemovedHeadersFollowTheProviders proves that a change of the proxy list
+// applies to the removal after 10 seconds, that a disabled provider has no
+// header to remove, and that a sign-in uses the new list at once.
+func TestRemovedHeadersFollowTheProviders(t *testing.T) {
+	t.Parallel()
+
+	const path = "/api/server/sign-in-providers/iap"
+
+	e := newHeaderEnv(t)
+
+	reaches := func() bool {
+		reached := false
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
+		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+
+		e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			reached = r.Header.Get(proxytest.Header) != ""
+		})).ServeHTTP(httptest.NewRecorder(), req)
+
+		return reached
+	}
+
+	if reaches() {
+		t.Fatal("a forged header reached the handler")
+	}
+
+	rec := e.adminDo(t, http.MethodPatch, path, `{"version":1,"header":{"trustedProxies":["`+strangerIP+`"]}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("change = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	e.clock.Add(11 * time.Second)
+
+	if !reaches() {
+		t.Fatal("the header of a new proxy was removed 11 seconds after the change")
+	}
+
+	rec = e.open(t, proxyConn, "", token(e.proxy.Token(t, "0001")))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("sign-in from the removed proxy = %d, want 401", rec.Code)
+	}
+
+	if rec = e.adminDo(t, http.MethodPatch, path, `{"version":2,"enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("disable = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	before := len(e.removals(t))
+
+	e.clock.Add(11 * time.Second)
+
+	if !reaches() || len(e.removals(t)) != before {
+		t.Fatal("the server removed a header that no enabled provider reads")
+	}
+}
+
+// listFaultStore is a store whose list of the providers fails while down is
+// set.
+type listFaultStore struct {
+	session.ProviderConfigStore
+
+	down atomic.Bool
+}
+
+func (s *listFaultStore) ListProviderConfigs(ctx context.Context) ([]session.ProviderConfig, error) {
+	if s.down.Load() {
+		return nil, errStepProvidersDown
+	}
+
+	return s.ProviderConfigStore.ListProviderConfigs(ctx)
+}
+
+// TestRemovedHeadersKeepTheLastProviders proves that a read of the providers
+// that fails keeps the last list, so a forged header still reaches no handler.
+func TestRemovedHeadersKeepTheLastProviders(t *testing.T) {
+	t.Parallel()
+
+	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}}
+	e := newHeaderEnvOn(t, newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
+		store.ProviderConfigStore = s
+
+		return store
+	}))
+
+	for _, down := range []bool{false, true} {
+		store.down.Store(down)
+		e.clock.Add(11 * time.Second)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
+		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+
+		e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(proxytest.Header) != "" {
+				t.Errorf("a forged header reached the handler, store down: %t", down)
+			}
+		})).ServeHTTP(httptest.NewRecorder(), req)
 	}
 }

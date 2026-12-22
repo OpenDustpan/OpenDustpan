@@ -93,6 +93,22 @@ The list cannot be empty. To turn the provider off, set `"enabled": false`.
 The proxy list is a sensitive setting. Each change writes an audit entry with
 the old and the new list, and one WARN line in the log of the server.
 
+### Removal of the headers
+
+The server removes the header of each enabled header provider from a request,
+unless the connection comes from an address in the proxy list. It does this in
+front of each route, so no part of the server reads a header that a client
+forged. When two providers read the same header, a proxy of one of them is
+enough to keep it.
+
+The removal uses a change of a provider after at most 10 seconds. A sign-in
+uses the change at once.
+
+A removed header writes a denied audit entry. Its reason starts with
+`sign-in.untrusted-proxy` and names the provider and the address of the
+connection. The server writes the first entry of each client and minute, and
+counts the others in the next entry.
+
 ## The checks of the token
 
 The server checks these items:

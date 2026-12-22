@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -55,7 +56,19 @@ func (h *Handler) headerSignIn(
 	}
 
 	facts := headerFacts(r, provider, h.signIn.sessions.Now())
-	assertion, methodErr := provider.Header.FromRequest(ctx, facts)
+
+	var (
+		assertion session.Assertion
+		methodErr error
+	)
+
+	if takeStripped(r, provider.ID) {
+		// The method would only see a request with no token. The refusal must
+		// name the real cause: the server removed the header.
+		methodErr = fmt.Errorf("%w: the server removed the header", session.ErrUntrustedSource)
+	} else {
+		assertion, methodErr = provider.Header.FromRequest(ctx, facts)
+	}
 
 	h.completeSignIn(w, r, provider, &signInOutcome{
 		err: methodErr, assertion: assertion, peer: facts.Peer, returnPath: returnPath,

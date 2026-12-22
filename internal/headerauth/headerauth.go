@@ -201,40 +201,70 @@ func (m *Method) Close() {
 	m.keys.client.CloseIdleConnections()
 }
 
-// Strip removes each header of the method from r when peer is not in the
-// proxy list of the provider, and reports whether it removed a header. The
-// caller passes the TCP peer of the connection (clientip.Peer), never an
-// address from a forwarded header, and writes the audit entry of a refused
-// header.
-func (m *Method) Strip(r *http.Request, peer netip.Addr) bool {
-	if r == nil || m.trusted(peer) {
-		return false
-	}
-
-	return removeHeaders(r, m.Headers())
+// Rule names the header of one provider and the proxies that can send it.
+type Rule struct {
+	// ProviderID names the sign-in provider.
+	ProviderID string
+	// Header is the name of the header.
+	Header string
+	// TrustedProxies are the addresses and the ranges of the proxies.
+	TrustedProxies []netip.Prefix
 }
 
-// removeHeaders removes each name in names from r in each spelling of the
-// name, also with an underscore for a hyphen, and reports whether it
-// removed a header. A proxy or a handler that reads another form of the
-// name must not get the header.
-func removeHeaders(r *http.Request, names []string) bool {
+// Strip removes the header of each rule from r, unless peer is a proxy of a rule
+// with the same header. Two providers can read the same header from different
+// proxies. It returns the ID of the provider of each rule whose header it
+// removed, in the order of rules. The caller passes the TCP peer of the
+// connection (PeerOf), never an address from a forwarded header, and writes the
+// audit entry of a removed header.
+func Strip(r *http.Request, peer netip.Addr, rules []Rule) []string {
+	if r == nil {
+		return nil
+	}
+
+	removed := map[string]bool{}
+
+	for i := range rules {
+		name := strings.ToLower(rules[i].Header)
+
+		trusted := slices.ContainsFunc(rules, func(o Rule) bool {
+			return strings.EqualFold(o.Header, name) && contains(o.TrustedProxies, peer)
+		})
+		if _, done := removed[name]; !done && !trusted {
+			removed[name] = removeHeader(r, name)
+		}
+	}
+
+	var out []string
+
+	for i := range rules {
+		if removed[strings.ToLower(rules[i].Header)] {
+			out = append(out, rules[i].ProviderID)
+		}
+	}
+
+	return out
+}
+
+// removeHeader removes the header with the name want from r in each spelling of
+// the name, also with an underscore for a hyphen, and reports whether it removed
+// one. A proxy or a handler that reads another form of the name must not get
+// the header.
+func removeHeader(r *http.Request, want string) bool {
 	removed := false
 
-	for _, h := range names {
-		for name := range r.Header {
-			if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), h) {
-				delete(r.Header, name)
+	for name := range r.Header {
+		if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), want) {
+			delete(r.Header, name)
 
-				removed = true
-			}
+			removed = true
 		}
 	}
 
 	return removed
 }
 
-// PeerOf returns the TCP peer of r for Strip. It never reads a header.
+// PeerOf returns the TCP peer of r. It never reads a header.
 func PeerOf(r *http.Request) netip.Addr {
 	return clientip.Peer(r)
 }
@@ -294,14 +324,18 @@ func (m *Method) assertionFromRequest(ctx context.Context, f session.RequestFact
 
 // trusted reports whether peer is in the proxy list of the provider. An
 // empty list trusts no peer.
-func (m *Method) trusted(peer netip.Addr) bool {
+func (m *Method) trusted(peer netip.Addr) bool { return contains(m.proxies, peer) }
+
+// contains reports whether peer is in the list proxies. An address that is not
+// valid is in no list.
+func contains(proxies []netip.Prefix, peer netip.Addr) bool {
 	if !peer.IsValid() {
 		return false
 	}
 
 	peer = peer.Unmap().WithZone("")
 
-	for _, p := range m.proxies {
+	for _, p := range proxies {
 		if p.Contains(peer) {
 			return true
 		}
