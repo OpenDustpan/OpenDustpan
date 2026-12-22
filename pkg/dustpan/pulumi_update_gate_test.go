@@ -355,6 +355,70 @@ func TestJobTokenUpdateCreateMeetsTheGate(t *testing.T) {
 	}
 }
 
+// TestJobTokenStartOfAnotherUpdate has a person create an update before the gate
+// exists. A job starts it: the lease of the start would save state, so the start
+// meets the job model and the gates of the job. A refused start gives no lease
+// and leaves the update as it was.
+func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		create string
+		mode   gate.Mode
+		apply  bool
+		status int
+	}{
+		{"plan phase", `{}`, gate.ModeEvaluate, false, http.StatusForbidden},
+		{"plan phase and a dry run", `{"options":{"dryRun":true}}`, gate.ModeEnforce, false, http.StatusOK},
+		{"apply phase and a deny gate", `{}`, gate.ModeEnforce, true, http.StatusForbidden},
+		{"apply phase and evaluate mode", `{}`, gate.ModeEvaluate, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := setupJobTokenStateGate(t)
+			env.bindJobToStack(t)
+
+			start := pulumiReq(http.MethodPost, "/update/"+env.createByPerson(t, tc.create), `{}`)
+			env.putStackGate(t, tc.mode)
+
+			if tc.apply {
+				env.setApplyPhase(t, "job-1")
+			}
+
+			status, body := env.send(t, env.token, start)
+			if status != tc.status || strings.Contains(body, `"token"`) != (status == http.StatusOK) {
+				t.Fatalf("start with the job token = %d %s, want %d", status, body, tc.status)
+			}
+
+			if tc.status != http.StatusOK {
+				checkGateDeniedEntry(t, env, "job-1", "pulumi:acme/web/prod")
+
+				if status, body = env.send(t, adminToken, start); status != http.StatusOK {
+					t.Fatalf("start by the person = %d %s, want the update not started before", status, body)
+				}
+			}
+		})
+	}
+}
+
+// createByPerson creates an update with the token of a person and returns its ID.
+func (e gateEnv) createByPerson(t *testing.T, body string) string {
+	t.Helper()
+
+	var created struct {
+		UpdateID string `json:"updateID"`
+	}
+
+	status, answer := e.send(t, adminToken, pulumiReq(http.MethodPost, "/update", body))
+	if err := json.Unmarshal([]byte(answer), &created); err != nil || status != http.StatusOK {
+		t.Fatalf("create = %d %s, %v", status, answer, err)
+	}
+
+	return created.UpdateID
+}
+
 // putStackGate saves a deny gate for the operation kind apply on the stack
 // acme/web/prod.
 func (e gateEnv) putStackGate(t *testing.T, mode gate.Mode) {

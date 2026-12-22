@@ -497,7 +497,7 @@ func routesWithNoStateWrite() map[string]string {
 		"POST " + stackPattern + "/decrypt/log-batch-decryption":        "writes an audit entry, " + noState,
 		"POST " + stackPattern + "/preview":                             "creates a preview, which writes no state",
 		"POST " + stackPattern + "/state/{version}/reveal":              "reveals the secrets of a state, " + noState,
-		"POST " + stackPattern + "/update/{update}":                     updateCycle,
+		"POST " + stackPattern + "/update/{update}":                     updateCycle + ", and a job token meets it again",
 		"POST " + stackPattern + "/update/{update}/renew_lease":         updateCycle,
 		"POST " + stackPattern + "/update/{update}/events/batch":        updateCycle,
 		"POST " + stackPattern + "/update/{update}/complete":            updateCycle,

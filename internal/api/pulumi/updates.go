@@ -442,7 +442,7 @@ func (h *Handler) createUpdate(
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
 	}
 
-	if !h.guardUpdateCreate(w, r, p, obj, plan) {
+	if !h.guardUpdate(w, r, p, obj, plan) {
 		return
 	}
 
@@ -469,6 +469,10 @@ func (h *Handler) startUpdate(w http.ResponseWriter, r *http.Request, p identity
 
 	offer, ok := h.startOffer(w, r)
 	if !ok {
+		return
+	}
+
+	if !h.guardJobStart(w, r, p, obj) {
 		return
 	}
 

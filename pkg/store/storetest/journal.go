@@ -146,7 +146,11 @@ func testJournalRefusals(t *testing.T, f fixture) {
 	}
 
 	for id, plan := range map[string]stack.Plan{"p1": preview(), "d1": dryRun()} {
-		noState := f.run(t, f.ref, id, plan)
+		// The update has a journal version, so only its plan refuses the batch.
+		noState := f.create(t, f.ref, id, plan)
+		noState.JournalVersion = 1
+		noState = f.start(t, noState)
+
 		if _, err := f.s.PutJournalRow(t.Context(), journalRow(t, f.s, noState, 1, 1), f.fence); !errors.Is(
 			err, stack.ErrWrongUpdateState,
 		) {

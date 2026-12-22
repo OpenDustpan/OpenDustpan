@@ -190,7 +190,8 @@ the update from another person.
 
 The Pulumi CLI creates an update before it changes a resource, so a refusal at
 the create leaves no change behind. The operation kind is the kind of the
-command, not what the command does: a `pulumi up` that deletes each resource of
+route, not what the command does: `pulumi import` uses the route of `pulumi up`,
+so it has the kind `apply` and never the kind `import`, and a `pulumi up` that deletes each resource of
 the stack has the kind `apply`. To stop each change of a stack, write a gate
 that does not name one kind.
 
@@ -201,8 +202,9 @@ The Pulumi CLI marks such a preview with the option `dryRun`. The server keeps
 the option with the update and refuses each save of state of that update with
 `409`, so the option does not go around a gate.
 
-A new gate does not stop a Pulumi update that the CLI created before you saved
-the gate.
+A new gate does not stop a Pulumi update that a client created before you saved
+the gate. An update that no client started has no time limit, and each principal
+that can write the stack and knows the ID of the update can start it.
 
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass
@@ -212,7 +214,10 @@ Each other write with a job token is denied, also a write to a unit that the
 job does not hold. Such a denial runs no gate and writes no decision record.
 
 This rule also holds for the create of a Pulumi update, refresh or destroy. A
-job in its plan phase can create a preview or a dry run only.
+job in its plan phase can create a preview or a dry run only. The start of an
+update with a job token meets the same check again, because another principal can
+have created the update. So a job token meets the gates two times, and the server
+writes a decision record for each.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a

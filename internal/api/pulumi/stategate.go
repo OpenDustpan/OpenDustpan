@@ -67,15 +67,47 @@ func checkUpdate(kind stack.UpdateKind) (stateCheck, bool) {
 const unknownKindText = "The server does not know the operation kind of this update, so the update is refused. " +
 	"(error " + errcode.GateUnavailable + ")"
 
-// guardUpdateCreate asks the state guard before the create of the update plan.
-// It returns true when the create may go on. When it returns false, the
-// answer is written, as guardStateWrite does.
+// guardJobStart asks the state guard before the update of the path starts with a job
+// token. It returns true when the start may go on. When it returns false, the
+// answer is written.
+//
+// The create checked its own caller, and another caller can start the update.
+// The start gives the lease that saves state, so without this check a job that
+// may only plan could save state through the update of a person. Any other
+// credential starts an update that met the gates at its create.
+func (h *Handler) guardJobStart(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if p.Credential != identity.CredentialJobToken {
+		return true
+	}
+
+	ref, id, ok := h.updateTarget(w, r)
+	if !ok {
+		return false
+	}
+
+	u, err := h.updates.Get(r.Context(), ref, id)
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return false
+	}
+
+	return h.guardUpdate(w, r, p, obj, stack.Plan{
+		Kind: u.Kind, DryRun: u.DryRun, CreatedBy: u.CreatedBy, RestoredFrom: u.RestoredFrom, GitHead: u.GitHead,
+	})
+}
+
+// guardUpdate asks the state guard about the update of plan, before its
+// create or its start with a job token. It returns true when the request may go
+// on. When it returns false, the answer is written, as guardStateWrite does.
 //
 // A preview and a dry run meet no gate, because they write no state. The
 // client chooses the dry run, but the choice also holds for each later save:
 // the server stores it with the update, and the update service and the store
 // each refuse a checkpoint, a delta and a journal batch of a dry run.
-func (h *Handler) guardUpdateCreate(
+func (h *Handler) guardUpdate(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
 ) bool {
 	if plan.Kind == stack.KindPreview {
