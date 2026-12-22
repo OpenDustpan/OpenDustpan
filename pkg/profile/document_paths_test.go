@@ -3,10 +3,12 @@ package profile_test
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/testchild"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
@@ -47,12 +49,35 @@ func TestParseDocumentLimitsThePathOfAValue(t *testing.T) {
 	}
 }
 
+// alone reports whether the test runs in a process of its own. If it does not,
+// alone runs it again in a child process: the test measures the memory of the
+// whole process, and another test must not add to it.
+func alone(t *testing.T) bool {
+	t.Helper()
+
+	const marker = "DUSTPAN_TEST_ALONE"
+
+	if os.Getenv(marker) != "" {
+		return true
+	}
+
+	if out, err := testchild.Run(t, "^"+t.Name()+"$", marker+"=1"); err != nil {
+		t.Errorf("the test in its own process: %v\n%s", err, out)
+	}
+
+	return false
+}
+
 // TestParseDocumentDoesNotCopyALongKeyForEachChild parses a map under a long key,
 // in each place where a document can hold one. The memory that the parse asks for
 // must stay near the size of the document.
-//
-//nolint:paralleltest // The test measures the memory of the process.
 func TestParseDocumentDoesNotCopyALongKeyForEachChild(t *testing.T) {
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
 	const (
 		children = 4000
 		limit    = 128 << 20

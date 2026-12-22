@@ -33,7 +33,7 @@ Evidence for the claims above:
 - Approval rules have e2e coverage on main. Proof: `e2e/approval_rules_test.go` and `e2e/state_write_gate_test.go`.
 - The audit log has e2e and guide coverage on main. Proof: `e2e/audit_export_test.go` and `docs/guides/audit-log.md`.
 - The error codes `access.denied` and `mfa.fresh-step-required` exist. Proof: `internal/errcode/errcode.go:19` and `internal/errcode/catalog_mfa.go:15`.
-- No change order package, no confirm route and no change order action exist on main. Proof: `rg -n 'changeorder' -g '*.go' pkg internal` finds no such package. ADR 406 now names the action `changeorder:confirm` and the state `draft`. The confirm route comes with the change order package. The audit routes on main are `/api/audit/entries`, `/api/audit/entries/{sequence}`, `/api/audit/check` and `/api/audit/export` (`internal/api/audit/routes.go:49` to `:52`). `GET /api/audit/entries` has no filter on the object on main: it reads only `pageSize` and `pageToken` (`internal/api/audit/audit.go`, `parsePage`).
+- On 2026-12-21 the change order package is on main (`pkg/changeorder/changeorder.go`), with no confirm route and no action `changeorder:confirm`. ADR 406 now names the action `changeorder:confirm` and the state `draft`. The confirm route comes with the change order package. The audit routes on main are `/api/audit/entries`, `/api/audit/entries/{sequence}`, `/api/audit/check` and `/api/audit/export` (`internal/api/audit/routes.go:49` to `:52`). `GET /api/audit/entries` has no filter on the object on main: it reads only `pageSize`, `pageToken` and `claimID` (`internal/api/audit/audit.go`, `parsePage`).
 
 ## What Changes
 
@@ -42,6 +42,7 @@ Evidence for the claims above:
 - The confirm and the approval are two steps. The confirm makes the change order. The approval is a separate act with its own audit entry (ADR 406, D2-4).
 - The person may confirm a draft after the Dusty session or the approval ended (ADR 406, D2-3).
 - `GET /api/audit/entries` gets a NEW query parameter `objectID` that filters the entries on one object (ADR 406, D2-5).
+- A server whose store cannot list the entries of one object answers 501 with the NEW error code `audit.object-list-unavailable` to a request with `objectID`.
 - When the server cannot write the audit entry of a confirm, it changes nothing and answers 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6).
 - The person of the Dusty session may confirm (ADR 354 decision 1, as ADR 402 extends it).
 - The person is the proposer, so four-eyes sees the person. Under `authorMayApprove` false the person of the Dusty session is not a different second approver (RFC 121 decision 26).
@@ -59,7 +60,7 @@ Out of scope:
 Depends on:
 
 - `person-delegates-dusty` (re-written after ADR 402; the re-written change does not exist yet), `dusty-proposes-change-order` and `every-step-audited`.
-- The change that makes the change order package. It is a dependency to be written.
+- The change order package. It is on main (`pkg/changeorder`, 2026-12-21). The route and the action of the confirm are not.
 
 ## Usability
 
@@ -120,7 +121,7 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - Effect: with the setting on, a confirm needs a fresh step, and a person with no factor cannot confirm. With the setting off, no step.
 - Conflict: none.
 
-**ADR 406: Dusty ends, change-order drafts and agent audit** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+**ADR 406: Dusty ends, change-order drafts and agent audit** (owner, 2026-12-05). This ADR was not on main when this check was written. It is on main now (2026-12-21). This check gives the decisions in short form and quotes no line.
 
 - D2-1: a draft is a change order in the state `draft`, not a separate record. This amends ADR 344 decision 2. No review rule, approval, apply or gate treats a `draft` change order as a change order until the confirm. The list and read routes show the state.
 - D2-2: one action for the draft write, and the action `changeorder:confirm` on the namespace for the confirm. The server still checks the reach of the person on each unit.
