@@ -18,7 +18,7 @@ import (
 
 const (
 	// uncheckedRestoreID is the restore that the step plants.
-	uncheckedRestoreID = "rst-unchecked00000001"
+	uncheckedRestoreID = "rst-uncheckedaaaaaaaaaaa"
 	// uncheckedRestoreCode is the error code of its maintenance answer.
 	uncheckedRestoreCode = "restore.data-unchecked"
 )

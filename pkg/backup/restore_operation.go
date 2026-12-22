@@ -419,14 +419,6 @@ func RestoreEndText(text string, data RestoreData) string {
 	return text
 }
 
-// UncheckedRestore is a restore whose live data did not pass its checks.
-type UncheckedRestore struct {
-	ID RestoreID
-	// Error is the error text of the restore: the check that did not pass. It
-	// is for the audit entry. An API answer gives UncheckedRestoreMessage.
-	Error string
-}
-
 // RestoreOperations is the registry of the restores table for restores that
 // run as durable operations. Each SQL store adapter implements it on the
 // database of its durable.Store, and runs the conformance cases of package
@@ -475,7 +467,9 @@ type RestoreOperations interface {
 	// and sets the maintenance flag of the checking or applying restore id to
 	// next == maintenance.StateMaintenance, in one transaction. It checks f
 	// and records no step. It returns the errors of SetStateIf after the
-	// errors of the fence and the row.
+	// errors of the fence and the row. The step RestoreStepLeaveMaintenance runs
+	// after the checks of the live data, so in this step the move to normal
+	// clears the marks of the restores with unchecked data first.
 	SetRestoreMaintenance(
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
@@ -593,15 +587,17 @@ type RestoreOperations interface {
 	) ([]RestoreRecord, error)
 
 	// UncheckedRestore returns the newest restore whose live data did not pass
-	// its checks, and false when there is none.
-	UncheckedRestore(ctx context.Context) (UncheckedRestore, bool, error)
+	// its checks, and false when there is none. It returns ErrCorrupt for a
+	// stored ID that is not a restore ID.
+	UncheckedRestore(ctx context.Context) (RestoreID, bool, error)
 
 	// LeaveUncheckedRestore moves the installation from maintenance mode to
 	// normal operation, clears the mark of the restore id and appends entry to
-	// the audit log, in one transaction. It returns ErrRestoreNotFound when id
-	// is not the restore that UncheckedRestore returns, and
-	// maintenance.ErrStateChanged when the installation is not in maintenance
-	// mode, and changes nothing then.
+	// the audit log, in one transaction. It changes nothing and returns
+	//   - maintenance.ErrStateChanged when the installation is not in
+	//     maintenance mode;
+	//   - maintenance.ErrNoUncheckedRestore when no restore keeps the mode;
+	//   - an *maintenance.UncheckedRestoreError when another restore keeps it.
 	LeaveUncheckedRestore(ctx context.Context, id RestoreID, entry audit.Entry) error
 }
 

@@ -1,9 +1,11 @@
 package server_test
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -39,6 +41,16 @@ type uncheckedDoc struct {
 func plantUnchecked(t *testing.T, path, text string) string {
 	t.Helper()
 
+	id := ident.NewID("rst-")
+	plantUncheckedID(t, path, id, text)
+
+	return id
+}
+
+// plantUncheckedID is plantUnchecked with the restore ID of the caller.
+func plantUncheckedID(t *testing.T, path, id, text string) {
+	t.Helper()
+
 	conn, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
@@ -50,8 +62,6 @@ func plantUnchecked(t *testing.T, path, text string) string {
 		}
 	})
 
-	id := ident.NewID("rst-")
-
 	const query = `INSERT INTO restores
 		(id, state, backup_id, started_at_ms, ended_at_ms, error, data_unchecked)
 		VALUES (?, 'failed', ?, 1, 2, ?, 1)`
@@ -59,8 +69,6 @@ func plantUnchecked(t *testing.T, path, text string) string {
 	if _, execErr := conn.ExecContext(t.Context(), query, id, unreadableBackupID, text); execErr != nil {
 		t.Fatalf("plant the unchecked restore %s: %v", id, execErr)
 	}
-
-	return id
 }
 
 // enterForUnchecked moves the installation of the stores and of the handler to
@@ -112,6 +120,23 @@ func TestMaintenanceNamesTheUncheckedRestore(t *testing.T) {
 
 	mustNotLeak(t, body)
 
+	// Clients read this example answer, so the server gives exactly its shape.
+	want, err := os.ReadFile("testdata/maintenance-unchecked-restore.json")
+	if err != nil {
+		t.Fatalf("read the example answer: %v", err)
+	}
+
+	var compact bytes.Buffer
+
+	if err := json.Compact(&compact, want); err != nil {
+		t.Fatalf("compact the example answer: %v", err)
+	}
+
+	example := strings.Replace(compact.String(), "rst-kxhi2mzykvpfartzahi4", id, 1)
+	if strings.TrimSpace(body) != example {
+		t.Fatalf("GET maintenance answers %s, want the example %s", body, example)
+	}
+
 	var doc uncheckedDoc
 
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
@@ -122,6 +147,29 @@ func TestMaintenanceNamesTheUncheckedRestore(t *testing.T) {
 	if len(got) != 3 || got["id"] != id || got["code"] != errcode.RestoreDataUnchecked ||
 		got["message"] != backup.UncheckedRestoreMessage {
 		t.Fatalf("uncheckedRestore = %v, want the ID %s, the code and the fixed text", got, id)
+	}
+}
+
+// TestMaintenanceRefusesAHostileUncheckedID proves that a stored restore ID of
+// another shape reaches no answer and no audit entry, and that the leave stops.
+func TestMaintenanceRefusesAHostileUncheckedID(t *testing.T) {
+	t.Parallel()
+
+	stores := openBackupDeps(t)
+	fix := newRestoreFixtureOver(t, stores, stores.target)
+
+	const hostile = "rst-<b>../../hostile"
+
+	plantUncheckedID(t, stores.path, hostile, "backup data is corrupt")
+	enterForUnchecked(t, stores, fix.handler)
+
+	for method, path := range map[string]string{
+		http.MethodGet: maintenanceURL, http.MethodPost: maintenanceURL + "/leave",
+	} {
+		status, body := serveRestore(t, fix.handler, method, path, "")
+		if status < http.StatusInternalServerError || strings.Contains(body, "hostile") {
+			t.Fatalf("%s %s answers %d %s, want a server error with no stored ID", method, path, status, body)
+		}
 	}
 }
 

@@ -697,20 +697,22 @@ func endedData(ops map[string]durable.Operation) map[RestoreID]RestoreData {
 
 // Unchecked returns the newest restore whose live data did not pass its
 // checks, and false when there is none.
-func (s *RestoreService) Unchecked(ctx context.Context) (UncheckedRestore, bool, error) {
-	out, found, err := s.live.UncheckedRestore(ctx)
+func (s *RestoreService) Unchecked(ctx context.Context) (RestoreID, bool, error) {
+	id, found, err := s.live.UncheckedRestore(ctx)
 	if err != nil {
-		return UncheckedRestore{}, false, fmt.Errorf("read the restore with unchecked data: %w", err)
+		return "", false, fmt.Errorf("read the restore with unchecked data: %w", err)
 	}
 
-	return out, found, nil
+	return id, found, nil
 }
 
 // LeaveUnchecked leaves the maintenance mode that the restore id keeps, for an
 // operator who checked the data. The entry in the audit log names the restore
-// and the check that did not pass. The hold of the server refuses it with
-// maintenance.ErrHeld.
-func (s *RestoreService) LeaveUnchecked(ctx context.Context, restore UncheckedRestore, entry audit.Entry) error {
+// and its code. In normal operation it changes nothing, as another leave does.
+// The hold of the server refuses it with maintenance.ErrHeld. It returns
+// maintenance.ErrNoUncheckedRestore and maintenance.ErrRestoreUnchecked when id
+// is not the restore that keeps the mode.
+func (s *RestoreService) LeaveUnchecked(ctx context.Context, id RestoreID, entry audit.Entry) error {
 	held, err := s.maintenance.Held(ctx)
 	if err != nil {
 		return fmt.Errorf("read the maintenance hold: %w", err)
@@ -720,21 +722,15 @@ func (s *RestoreService) LeaveUnchecked(ctx context.Context, restore UncheckedRe
 		return maintenance.ErrHeld
 	}
 
-	// The stored text is data of the database. A text that no restore writes
-	// does not reach the audit log.
-	text := restore.Error
-	if !validFailureText(text) {
-		text = unknownRestoreFailureText
-	}
-
 	entry.At = s.now().UTC()
 	entry.Namespace = audit.ServerScope
 	entry.Kind = audit.KindChange
 	entry.Outcome = audit.OutcomeSuccess
-	entry.Object = "leave maintenance mode; restore " + restore.ID.String() + " failed: " + text
+	entry.Object = "leave maintenance mode; restore " + id.String() + ": " + string(CodeDataUnchecked)
 
-	if err := s.live.LeaveUncheckedRestore(ctx, restore.ID, entry); err != nil {
-		return fmt.Errorf("leave the maintenance mode of restore %s: %w", restore.ID, err)
+	err = s.live.LeaveUncheckedRestore(ctx, id, entry)
+	if err != nil && !errors.Is(err, maintenance.ErrStateChanged) {
+		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, err)
 	}
 
 	return nil

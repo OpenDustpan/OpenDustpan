@@ -417,8 +417,8 @@ func (l *restoreServiceLive) FailEndedRestores(
 
 // UncheckedRestore implements backup.RestoreOperations. The store suites prove
 // the mark of unchecked data: this fake holds none.
-func (l *restoreServiceLive) UncheckedRestore(context.Context) (backup.UncheckedRestore, bool, error) {
-	return backup.UncheckedRestore{ID: "", Error: ""}, false, nil
+func (l *restoreServiceLive) UncheckedRestore(context.Context) (backup.RestoreID, bool, error) {
+	return "", false, nil
 }
 
 // LeaveUncheckedRestore implements backup.RestoreOperations.

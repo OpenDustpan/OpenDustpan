@@ -72,6 +72,13 @@ var (
 	// maintenance mode: a change of the audit chain waits for its approval
 	// or its migration.
 	ErrHeld = errors.New("maintenance mode is held until the audit chain change ends")
+	// ErrRestoreUnchecked reports a leave of the maintenance mode that a restore
+	// keeps, because its live data did not pass its checks, when the leave names
+	// no restore or another one. The error is an *UncheckedRestoreError.
+	ErrRestoreUnchecked = errors.New("the live data of a restore did not pass its checks")
+	// ErrNoUncheckedRestore reports a leave that names a restore while no
+	// restore keeps maintenance mode.
+	ErrNoUncheckedRestore = errors.New("no restore keeps maintenance mode")
 	// ErrUnavailable reports that the installation state cannot be read or
 	// stored. Store adapters translate driver failures to it, so callers
 	// never see driver text.
@@ -124,9 +131,26 @@ type Store interface {
 	// ordered. It reports ErrStateChanged when the stored state is not
 	// expected and changes nothing, ErrInvalidState for any other expected
 	// or next value, and ErrUnavailable when the state cannot be stored. It
-	// reports ErrBusy as SetState does.
+	// reports ErrBusy as SetState does. A move from maintenance to normal
+	// reports ErrRestoreUnchecked and changes nothing while the live data of a
+	// restore did not pass its checks. The check runs in the transaction of the
+	// move.
 	SetStateIf(ctx context.Context, expected, next State) error
 }
+
+// UncheckedRestoreError is an ErrRestoreUnchecked that names the restore.
+type UncheckedRestoreError struct {
+	// Restore is the ID of the restore that keeps maintenance mode.
+	Restore string
+}
+
+// Error implements error.
+func (e *UncheckedRestoreError) Error() string {
+	return ErrRestoreUnchecked.Error() + ": name the restore " + e.Restore + " to leave maintenance mode"
+}
+
+// Unwrap returns ErrRestoreUnchecked.
+func (e *UncheckedRestoreError) Unwrap() error { return ErrRestoreUnchecked }
 
 // StateWriter changes the installation state for a caller that holds a
 // claim, for example a restore that runs as a durable operation. The

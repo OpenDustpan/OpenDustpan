@@ -297,6 +297,10 @@ func (s *Store) SetRestoreMaintenance(
 			return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
 		}
 
+		if next == maintenance.StateNormal && f.Step == backup.RestoreStepLeaveMaintenance {
+			return clearUnchecked(ctx, q)
+		}
+
 		return nil
 	})
 }
@@ -706,13 +710,8 @@ func (s *Store) RestoreMaintenanceEntered(ctx context.Context, id backup.Restore
 }
 
 // UncheckedRestore implements backup.RestoreOperations.
-func (s *Store) UncheckedRestore(ctx context.Context) (backup.UncheckedRestore, bool, error) {
-	row, found, err := uncheckedRestore(ctx, s.queries)
-	if err != nil || !found {
-		return backup.UncheckedRestore{}, false, err
-	}
-
-	return backup.UncheckedRestore{ID: backup.RestoreID(row.ID), Error: row.Error}, true, nil
+func (s *Store) UncheckedRestore(ctx context.Context) (backup.RestoreID, bool, error) {
+	return uncheckedRestore(ctx, s.queries)
 }
 
 // LeaveUncheckedRestore implements backup.RestoreOperations.
@@ -733,17 +732,10 @@ func (s *Store) LeaveUncheckedRestore(ctx context.Context, id backup.RestoreID, 
 }
 
 // leaveUnchecked moves the installation to normal operation and clears the
-// mark of the restore id, in the transaction of q.
+// mark of the restore id, in the transaction of q. The move comes first: it
+// locks the state row, so the read after it sees the end of every restore that
+// committed before, and a restore that ends later finds the new state.
 func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
-	row, found, err := uncheckedRestore(ctx, q)
-	if err != nil {
-		return err
-	}
-
-	if !found || row.ID != id.String() {
-		return backup.ErrRestoreNotFound
-	}
-
 	n, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
 		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
 	})
@@ -755,8 +747,40 @@ func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) err
 		return fmt.Errorf("installation is not in maintenance mode: %w", maintenance.ErrStateChanged)
 	}
 
+	keeper, found, err := uncheckedRestore(ctx, q)
+
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return maintenance.ErrNoUncheckedRestore
+	case keeper != id:
+		return &maintenance.UncheckedRestoreError{Restore: keeper.String()}
+	}
+
+	return clearUnchecked(ctx, q)
+}
+
+// clearUnchecked clears the marks of the restores with unchecked data.
+func clearUnchecked(ctx context.Context, q *db.Queries) error {
 	if _, err := q.ClearUncheckedRestores(ctx); err != nil {
 		return fmt.Errorf("clear the marks of unchecked restores: %w", maintenance.ErrUnavailable)
+	}
+
+	return nil
+}
+
+// refuseUnchecked returns an *maintenance.UncheckedRestoreError when a restore
+// keeps maintenance mode. The caller moved the state to normal in the
+// transaction of q before, for the reason that leaveUnchecked gives.
+func refuseUnchecked(ctx context.Context, q *db.Queries) error {
+	keeper, found, err := uncheckedRestore(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	if found {
+		return &maintenance.UncheckedRestoreError{Restore: keeper.String()}
 	}
 
 	return nil
@@ -866,6 +890,15 @@ func (s *Store) FinishRestore(
 // end.LeaveMaintenance, and when row says that the restore entered
 // maintenance mode, it leaves maintenance mode first.
 func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow) error {
+	// The lock of the state row orders this end and a leave by an operator. Each
+	// of them takes it before it reads or changes a mark.
+	_, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
+		State: string(maintenance.StateMaintenance), State_2: string(maintenance.StateMaintenance),
+	})
+	if err != nil {
+		return fmt.Errorf("lock the installation state for restore %s: %w", end.ID, maintenance.ErrUnavailable)
+	}
+
 	keep, err := keepsMaintenance(ctx, q, end.Data)
 	if err != nil {
 		return err
@@ -889,8 +922,8 @@ func keepsMaintenance(ctx context.Context, q *db.Queries, data backup.RestoreDat
 	case backup.RestoreDataUnchecked:
 		return true, nil
 	case backup.RestoreDataChecked:
-		if _, err := q.ClearUncheckedRestores(ctx); err != nil {
-			return true, fmt.Errorf("clear the marks of unchecked restores: %w", maintenance.ErrUnavailable)
+		if err := clearUnchecked(ctx, q); err != nil {
+			return true, err
 		}
 
 		return false, nil
@@ -905,17 +938,24 @@ func keepsMaintenance(ctx context.Context, q *db.Queries, data backup.RestoreDat
 
 // uncheckedRestore reads the newest restore whose live data did not pass its
 // checks, and reports false when there is none.
-func uncheckedRestore(ctx context.Context, q *db.Queries) (db.GetUncheckedRestoreRow, bool, error) {
-	row, err := q.GetUncheckedRestore(ctx)
+func uncheckedRestore(ctx context.Context, q *db.Queries) (backup.RestoreID, bool, error) {
+	stored, err := q.GetUncheckedRestore(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.GetUncheckedRestoreRow{}, false, nil
+		return "", false, nil
 	}
 
 	if err != nil {
-		return db.GetUncheckedRestoreRow{}, false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
+		return "", false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
 	}
 
-	return row, true, nil
+	// The ID is data of the database, and it reaches answers and the audit log.
+	// A row with another shape is not one that this server wrote.
+	id, err := backup.ParseRestoreID(stored.ID)
+	if err != nil {
+		return "", false, fmt.Errorf("select the restore with unchecked data: %w", backup.ErrCorrupt)
+	}
+
+	return id, true, nil
 }
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal
