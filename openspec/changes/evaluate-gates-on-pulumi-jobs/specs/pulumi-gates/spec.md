@@ -155,3 +155,11 @@ When a client creates a Pulumi update, refresh or destroy through the Pulumi Clo
 #### Scenario: Stack import keeps its own kind
 - **WHEN** a person runs a stack import
 - **THEN** the server evaluates state.write with the operation kind `state-import` and writes no record with the kind `apply`
+
+#### Scenario: Pulumi import has the kind apply
+- **WHEN** a person runs `pulumi import`, with any text in the headers and in the environment data of the update
+- **THEN** the server evaluates state.write with the operation kind `apply`
+
+#### Scenario: Gate that tests the kind import at state.write
+- **WHEN** a person saves a gate at state.write that compares the operation kind with `import`
+- **THEN** the server refuses the save and the message names the kind `apply`, and the same condition at change.planned is accepted

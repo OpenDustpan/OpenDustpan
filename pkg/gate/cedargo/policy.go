@@ -135,6 +135,12 @@ func buildGate(ts *typedSchema, p *gate.Policy) (*xast.Policy, error) {
 		return nil, err
 	}
 
+	if p.Point == gate.PointStateWrite {
+		if err := checkImportKind(xp); err != nil {
+			return nil, err
+		}
+	}
+
 	return xp, nil
 }
 

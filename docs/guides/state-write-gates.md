@@ -190,10 +190,16 @@ the update from another person.
 
 The Pulumi CLI creates an update before it changes a resource, so a refusal at
 the create leaves no change behind. The operation kind is the kind of the
-route, not what the command does: `pulumi import` uses the route of `pulumi up`,
-so it has the kind `apply` and never the kind `import`, and a `pulumi up` that deletes each resource of
+route, not what the command does. A `pulumi up` that deletes each resource of
 the stack has the kind `apply`. To stop each change of a stack, write a gate
 that does not name one kind.
+
+A `pulumi import` shows as `apply` too. The Pulumi CLI sends it to the route of
+`pulumi up`. Some versions of the CLI also send the name of the command, but a
+person can change that text, so the server does not use it for a decision. A
+gate cannot tell the two commands apart. The server refuses to save a gate at
+`state.write` that compares `context.operation.kind` with `import`, and the
+message names `apply`.
 
 A `pulumi preview`, and the preview that `pulumi up`, `pulumi refresh` and
 `pulumi destroy` run first, write no state. They meet no gate and write no

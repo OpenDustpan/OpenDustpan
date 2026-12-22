@@ -64,6 +64,29 @@ func TestUpdateCreateWarnGoesOn(t *testing.T) {
 	}
 }
 
+// TestImportCommandHasTheKindApply sends the create of an update as the Pulumi
+// CLI sends `pulumi import`, and with text that claims the kind import. The
+// text of the client never changes the kind that a gate reads.
+func TestImportCommandHasTheKindApply(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard(gate.ResultAllow, nil)
+	f := guardedFixture(t, guard)
+
+	req := accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/update",
+		`{"kind":"import","options":{"dryRun":false},"metadata":{"message":"import","environment":{"cmd":"import"}}}`)
+	req.UserAgent = "pulumi-cli/1 (v3.282.0; linux; cmd=import)"
+
+	if status, body := f.doUpdate(t, req); status != http.StatusOK {
+		t.Fatalf("create = %d %s, want 200", status, body)
+	}
+
+	checks := guard.checks()
+	if len(checks) != 1 || checks[0].Operation != gate.OperationApply {
+		t.Fatalf("checks = %+v, want one with the kind %s", checks, gate.OperationApply)
+	}
+}
+
 // TestPreviewAndDryRunMeetNoGate proves that a preview and a dry run of each
 // kind ask no guard, also when a gate denies each write: they write no state.
 func TestPreviewAndDryRunMeetNoGate(t *testing.T) {

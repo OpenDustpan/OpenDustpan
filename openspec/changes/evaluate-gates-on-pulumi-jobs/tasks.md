@@ -13,11 +13,12 @@
 ## 2. Implementation
 
 - [x] 2.0 Evaluate the gates of change.planned in the gate service, in NEW file pkg/gate/changeplanned.go. Check: `go test ./pkg/gate/ -count=1` passes
-- [ ] 2.0 Refuse a unit that joins a collection when both have an approval rule or a path set with one ID. Check: conformance cases of the store port on both stores. Do this before task 2.1.
+- [ ] 2.9 Refuse a unit that joins a collection when both have an approval rule or a path set with one ID. Check: conformance cases of the store port on both stores. Do this before task 2.1.
 - [ ] 2.1 Wire the three job evaluations in pkg/job/service.go (the file with the change.propose point at line 61). When `Evaluate` returns an error that is not a `RefusalError`, no record exists: refuse the change and write the refusal to the audit log. Check: `go test ./pkg/job/... -count=1` passes, and a test of such an error finds the audit entry
 - [x] 2.2 Wire state.write in the update create handler in internal/api/pulumi/stategate.go, called from `createUpdate` in internal/api/pulumi/updates.go. Move the path to the checked list in internal/api/stategate/stategate.go. The removal test and the test of the denial entry are both TestPulumiUpdateCreateMeetsTheGate. Check: `go test ./internal/api/pulumi/... ./internal/servertest -run 'StateWriteGuard|UpdateCreate' -count=1` passes
 - [x] 2.3 Add e2e steps in e2e/pulumi_state_write_gate_test.go with the real Pulumi CLI that run `pulumi up`, `pulumi refresh` and `pulumi destroy` against the routes `POST /api/stacks/{namespace}/{project}/{stack}/update`, `/refresh` and `/destroy` with an access-token credential of a person, for a gate in enforce mode (403 shown by the CLI) and in evaluate mode (update runs, record written) Check: `make e2e` passes the new Pulumi enforce and evaluate steps.
 - [x] 2.4 Update the docs page docs/guides/state-write-gates.md for the create of a Pulumi update. Check: `make docs-lint` passes
+- [x] 2.11 Refuse a gate at state.write that compares the operation kind with `import`, in NEW file pkg/gate/cedargo/importkind.go, and say in the docs why a `pulumi import` shows as `apply` (ADR 448). Check: `go test ./pkg/gate/cedargo ./pkg/gate/gatetest -count=1` passes
 
 ## 3. Side effects (computed from main)
 

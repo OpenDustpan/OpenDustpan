@@ -207,7 +207,8 @@ const (
 )
 
 // OperationKind is the operation of a change. The kinds after
-// OperationImport occur at state.write only.
+// OperationImport occur at state.write only, and OperationImport never occurs
+// there.
 type OperationKind string
 
 // The operation kinds.

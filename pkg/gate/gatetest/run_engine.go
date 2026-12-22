@@ -707,6 +707,23 @@ func runCheckRefusesGroupOfOtherPoint(t *testing.T, e gate.Engine) {
 	)
 }
 
+func runCheckRefusesImportAtStateWrite(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	const importOnly = `context.operation.kind == "import"`
+
+	id := pid(newFixtures().acme, "import-kind")
+
+	diags := check(t, e, schemaOf(string(gate.PointStateWrite)), gatePolicy(id, gate.PointStateWrite, importOnly, ""))
+	wantDiagnostics(t, diags, id)
+
+	if !strings.Contains(diags[0].Message, string(gate.OperationApply)) {
+		t.Errorf("diagnostic %q does not name the kind %s", diags[0].Message, gate.OperationApply)
+	}
+
+	wantDiagnostics(t, check(t, e, plannedSchema(), gatePolicy(id, pointPlanned, importOnly, "")))
+}
+
 func runCheckRefusesUnknownPathSet(t *testing.T, e gate.Engine) {
 	t.Helper()
 
@@ -787,6 +804,7 @@ func engineRunners() map[string]engineRunner {
 		"check-refuses-unread-available":        runCheckRefusesUnreadAvailable,
 		"check-refuses-type-error":              runCheckRefusesTypeError,
 		"check-refuses-group-of-other-point":    runCheckRefusesGroupOfOtherPoint,
+		"check-refuses-import-at-state-write":   runCheckRefusesImportAtStateWrite,
 		"check-refuses-unknown-path-set":        runCheckRefusesUnknownPathSet,
 		"check-one-diagnostic-each":             runCheckOneDiagnosticEach,
 		"check-limit-membership-needs-a-group":  runCheckLimitMembershipNeedsAGroup,

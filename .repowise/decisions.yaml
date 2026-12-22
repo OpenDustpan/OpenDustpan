@@ -4943,3 +4943,15 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0448"
+  title: "ADR 448: A `pulumi import` has the operation kind `apply` at `state.write`"
+  decision: "1. **The kind is `apply` (owner, 2026-12-22).** A `pulumi import` from a person's own CLI has the operation kind `apply` at `state.write`, always. The server does not read the kind from a header or from a field that the client sends. No fact tells the command to a gate.\n2. **A gate that tests `import` there is refused (owner, 2026-12-22).** A gate at `state.write` that compares the operation kind with `import` can never do what its text says. The server refuses to save it, and the message names `apply`. At `change.planned` the kind `import` stays."
+  reason: "ADR 224 decision 16 gives the create of a Pulumi update the kind `apply`, `destroy`, `refresh` or `import`. The server takes the kind from the route. The Pulumi CLI has no route for `pulumi import`. It sends the command to the route of `pulumi up`."
+  scope:
+  - "docs/adr/0448-a-pulumi-import-has-the-kind-apply-at-state-write.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0448-a-pulumi-import-has-the-kind-apply-at-state-write.md"
+  evidence:
+  - "docs/adr/0448-a-pulumi-import-has-the-kind-apply-at-state-write.md"
