@@ -8,9 +8,11 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const (
@@ -106,6 +108,21 @@ func TestStartRefusesHostileEdits(t *testing.T) {
 		{"too many edits", editStart(many, ""), "edits"},
 		{"a key two times", editStart(twice, ""), "repeated key"},
 		{"the edits two times", editStart(goodEdit, `,"edits":[]`), ""},
+		{"the edits two times, then null", editStart(goodEdit, `,"edits":null`), "repeated key"},
+		{"the edits in two cases", editStart(goodEdit, `,"Edits":null`), "exact names"},
+		{"the edits in upper case", strings.Replace(editStart(goodEdit, ""), `"edits"`, `"EDITS"`, 1), "exact names"},
+		{
+			"the edits in a long s",
+			strings.Replace(editStart(goodEdit, ""), `"edits"`, `"edit\u017f"`, 1),
+			"exact names",
+		},
+		{"null edits", editStart(`null`, ""), "edits"},
+		{"null edits of a plan", strings.Replace(goodBody, "{", `{"edits":null,`, 1), ""},
+		{
+			"a path in two cases",
+			editStart(`[{"path":"a","keys":{"b":1},"Path":"z","Keys":{"c":2}}]`, ""),
+			"exact names",
+		},
 		{"an unknown field of an edit", editStart(`[{"path":"a","keys":{"b":1},"ref":"main"}]`, ""), ""},
 		{"edits that are no list", editStart(`{"path":"a"}`, ""), ""},
 	}
@@ -219,5 +236,73 @@ func TestStartWithEditsNamesItsActionInARefusal(t *testing.T) {
 	if rec.Code != http.StatusForbidden || len(entries.entries) != 1 ||
 		entries.entries[0].Action != string(identity.ActionUnitWriteBack) {
 		t.Fatalf("status = %d, entries = %+v", rec.Code, entries.entries)
+	}
+}
+
+// TestEditRefusalsOfTheService checks the answer to each refusal that only a
+// write-back has, and the audit entry, which names the person.
+func TestEditRefusalsOfTheService(t *testing.T) {
+	t.Parallel()
+
+	const hidden = "text-of-the-host"
+
+	for _, tt := range []struct {
+		err    error
+		status int
+		text   string
+		reason string
+	}{
+		{runner.ErrPoolRequired, http.StatusConflict, `"feature":"write-back"`, "runner.pool-required"},
+		{
+			writebacksvc.ErrTooManyStarts, http.StatusTooManyRequests, "job.too-many-edits",
+			"too many edits for the Git host connection",
+		},
+		{forge.ErrAuth, http.StatusConflict, "job.git-host-refused", "the Git host refused the code location of the unit"},
+		{forge.ErrUnavailable, http.StatusServiceUnavailable, "job.git-host-unavailable", ""},
+	} {
+		starter := editStarter(t, job.SourceAPI)
+		starter.err = fmt.Errorf("%w: %s", tt.err, hidden)
+		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+		rec := post(t, newStartHandler(t, newAuthorizer(writesBack()...), newFakeJobs(), starter, entries), testToken,
+			editStart(goodEdit, ""))
+		if rec.Code != tt.status || !strings.Contains(rec.Body.String(), tt.text) ||
+			strings.Contains(rec.Body.String(), hidden) {
+			t.Errorf("%v: %d %s, want %d with %s", tt.err, rec.Code, rec.Body.String(), tt.status, tt.text)
+		}
+
+		if tt.reason == "" {
+			if len(entries.entries) != 0 {
+				t.Errorf("%v: entries = %+v, want none", tt.err, entries.entries)
+			}
+
+			continue
+		}
+
+		if len(entries.entries) != 1 || entries.entries[0].Subject != "ada" ||
+			!strings.HasPrefix(entries.entries[0].Reason, tt.reason+" on POST ") ||
+			entries.entries[0].Action != string(identity.ActionUnitWriteBack) {
+			t.Errorf("%v: entries = %+v, want the reason %q", tt.err, entries.entries, tt.reason)
+		}
+	}
+}
+
+// TestEditRefusalOfAnotherNamespace gives a refusal that names an object of a
+// different namespace. The entry names the unit and the action of the request.
+func TestEditRefusalOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	starter := editStarter(t, job.SourceAPI)
+	starter.err = &job.DeniedError{
+		Action: identity.ActionUnitRunDestroy, Object: unitOf(t, "other", testUnit), Err: identity.ErrDenied,
+	}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+	post(t, newStartHandler(t, newAuthorizer(writesBack()...), newFakeJobs(), starter, entries), testToken,
+		editStart(goodEdit, ""))
+
+	if len(entries.entries) != 1 || entries.entries[0].Object != "opentofu:acme/net" ||
+		entries.entries[0].Action != string(identity.ActionUnitWriteBack) {
+		t.Errorf("entries = %+v", entries.entries)
 	}
 }

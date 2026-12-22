@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -150,7 +151,8 @@ func (cfg *Config) incomplete() bool {
 
 // Service is the write-back executor.
 type Service struct {
-	cfg Config
+	cfg    Config
+	starts *budget
 }
 
 var _ job.Executor = (*Service)(nil)
@@ -173,7 +175,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Service{cfg: cfg}, nil
+	return &Service{cfg: cfg, starts: &budget{mu: sync.Mutex{}, used: map[string]usage{}}}, nil
 }
 
 // Kind implements job.Executor.
@@ -188,6 +190,11 @@ func (s *Service) Base(ctx context.Context, spec *job.Spec) (string, error) {
 	}
 
 	ns := spec.Unit.Namespace()
+
+	err := s.starts.take(ns.String()+"/"+spec.Location.Connection, s.cfg.Now())
+	if err != nil {
+		return "", err
+	}
 
 	host, err := s.cfg.OpenHost(ctx, s.entry(ns, spec, "", ""), ns, spec.Location.Connection)
 	if err != nil {

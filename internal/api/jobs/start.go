@@ -140,6 +140,8 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 
 	j, created, err := h.starter.StartOnce(ctx, actor, req)
 	if err != nil {
+		err = markWriteBack(err, &req)
+
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
@@ -288,7 +290,7 @@ func failClosedReason(err error) (string, bool) {
 		// The start fails closed, so the denial is in the audit log.
 		return reasonNoSourceFilter, true
 	default:
-		return "", false
+		return gitHostReason(err)
 	}
 }
 

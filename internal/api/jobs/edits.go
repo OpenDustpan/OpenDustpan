@@ -2,18 +2,21 @@ package jobs
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // plainTextNotice is in the answer to a start with edits.
@@ -27,6 +30,8 @@ const (
 )
 
 const (
+	tooManyEditsText = "The namespace started too many edits with this Git host connection. Wait one minute, then " +
+		"retry the start."
 	gitHostDownText    = "The Git host did not answer. Retry the start."
 	gitHostRefusedText = "The Git host refused the code location of the unit. Check the connection, the repository " +
 		"and the branch of codeLocation in the settings of the unit."
@@ -34,6 +39,9 @@ const (
 
 // errDeliveryField reports a start body that names the delivery.
 var errDeliveryField = errors.New("the request names delivery, which the unit settings give")
+
+// errWriteBackPool marks a write-back that needs a runner pool.
+var errWriteBackPool = errors.New("a write-back needs a runner pool for jobs")
 
 // editRequest is the change of one config file. A key with the value null is
 // deleted.
@@ -54,32 +62,42 @@ type editFileResponse struct {
 	Keys []string `json:"keys"`
 }
 
-// namesField reports whether the JSON object raw has the member name. It only
-// picks the text of a refused body.
+// namesField reports whether the JSON object raw has the member name, in upper or
+// lower case, as the decode of the body reads it.
 func namesField(raw []byte, name string) bool {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
 		return false
 	}
 
-	_, ok := fields[name]
+	for field := range fields {
+		if strings.EqualFold(field, name) {
+			return true
+		}
+	}
 
-	return ok
+	return false
 }
 
 // checkEditBody checks the fields of a body with edits. The settings of the unit
 // give the branch, the pool and the delivery, so a caller cannot send a push to a
 // different branch, repository or connection.
 func checkEditBody(raw []byte, b *startBody) error {
-	if b.Edits == nil {
+	// The decode of the body ignores the case of a name, and it merges a repeated
+	// field. So the text of the body decides whether it has edits.
+	if b.Edits == nil && !namesField(raw, "edits") {
 		return nil
 	}
 
 	// A repeated key could show one value to a reviewer of the request and
-	// write the other one.
+	// write the other one. This decode refuses it at each level, and a name that
+	// differs only in its case.
 	var again startBody
-	if err := textbody.Unmarshal(raw, &again, textbody.Object()); err != nil {
-		return fmt.Errorf("%w: send one JSON object with no repeated key", errBody)
+	if err := jsonv2.Unmarshal(raw, &again, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf(
+			"%w: send one JSON object with no repeated key and with the exact names of the fields",
+			errBody,
+		)
 	}
 
 	for _, f := range []struct {
@@ -162,6 +180,10 @@ func writeBackOf(j *job.Job) *writeBackResponse {
 // classifyGitHost maps an error of the Git host at the start of a write-back.
 // The texts are fixed: the error can hold text of the Git host.
 func classifyGitHost(err error) (problem.Problem, bool) {
+	if errors.Is(err, writebacksvc.ErrTooManyStarts) {
+		return problem.RefusedText(tooManyEditsText, http.StatusTooManyRequests, errcode.JobTooManyEdits), true
+	}
+
 	if errors.Is(err, forge.ErrUnavailable) {
 		return problem.RefusedText(gitHostDownText, http.StatusServiceUnavailable, errcode.JobGitHostUnavailable), true
 	}
@@ -176,4 +198,39 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 	}
 
 	return problem.New(0, "", ""), false
+}
+
+// gitHostReason returns the reason for the audit entry of a start that the Git
+// host connection or its budget refused, and false for any other error. The
+// entry of the Git host service names the server, so this entry names the person.
+func gitHostReason(err error) (string, bool) {
+	p, ok := classifyGitHost(err)
+
+	switch {
+	case !ok || p.Status == http.StatusServiceUnavailable:
+		return "", false
+	case p.Status == http.StatusTooManyRequests:
+		return "too many edits for the Git host connection", true
+	default:
+		return "the Git host refused the code location of the unit", true
+	}
+}
+
+// markWriteBack returns err with errWriteBackPool when the start of a write-back
+// needs a runner pool.
+func markWriteBack(err error, req *job.StartRequest) error {
+	if req.Executor == job.ExecutorWriteBack && errors.Is(err, runner.ErrPoolRequired) {
+		return fmt.Errorf("%w: %w", errWriteBackPool, err)
+	}
+
+	return err
+}
+
+// poolFeature returns the feature that needs the runner pool, for the answer.
+func poolFeature(err error) string {
+	if errors.Is(err, errWriteBackPool) {
+		return "write-back"
+	}
+
+	return "job-start"
 }

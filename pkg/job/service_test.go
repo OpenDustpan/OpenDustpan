@@ -2067,6 +2067,31 @@ func TestStartGateGuard(t *testing.T) {
 	}
 }
 
+// TestStartWithEditsAsksTheGateFirst proves that a gate refuses an edit before
+// the planner runs, because the planner calls the Git host.
+func TestStartWithEditsAsksTheGateFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
+
+	req := r.plan("")
+	req.Operation, req.Executor, req.Pool = job.OperationApply, job.ExecutorWriteBack, ""
+	req.Location = emptyLocation()
+	req.Edits = []job.FileEdit{{Path: "a.tfvars.json", Keys: map[string][]byte{"b": []byte("1")}}}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrGateEnforced) || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want ErrGateEnforced and no plan", err, r.planner.calls)
+	}
+
+	refused, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refused.Action != job.ActionUnitWriteBack {
+		t.Fatalf("refusal = %+v, want the action %s", refused, job.ActionUnitWriteBack)
+	}
+}
+
 // checkGateRefusal checks a start that a gate refused: the error, no job, the
 // names of the gates, and no detail of the guard.
 func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {

@@ -124,8 +124,8 @@ API can set them.
 
 The server does not decide the steps from the request. For an OpenTofu
 workspace, the plan steps are `tofu init -input=false` and
-`tofu plan -input=false -out=tfplan`. They change no resource. The server
-starts no job of a Pulumi stack in this version. A job starts with
+`tofu plan -input=false -out=tfplan`. They change no resource. For a Pulumi
+stack, the server starts only a job with `edits` in this version. A job starts with
 no profile, so a runner gives it no secrets of a profile.
 
 ### Edit config values
@@ -146,7 +146,8 @@ namespace must have a runner pool for jobs.
 `path` is relative to the directory of the code location. The file must be in
 `writeBack.files` of the [settings of the unit](unit-settings-api.md). `keys` has
 the key paths and the new values as JSON. The value `null` deletes the key. A
-request has 1 to 64 edits, and an edit has 1 to 256 keys. The operation is
+request has 1 to 64 edits, and an edit has 1 to 256 keys. Each file is in the
+request one time, so `writeBack.files` limits the number of edits too. The operation is
 `apply`. The body has at most 64 KiB, as for each start.
 
 The values go into git in plain text. Each reader of the repository can see
@@ -170,14 +171,17 @@ has the field `notice` with the text about secrets. The audit entry of the start
 has the delivery, the repository, the branch, the base commit, and the keys of
 each file. It has no value.
 
+A retry with the same `Idempotency-Key` gives the first job, also when the
+branch or the delivery of the unit changed since then.
+
 ### Retry a start
 
 Send the header `Idempotency-Key` with 1 to 255 printable ASCII characters.
 Two starts with the same key and the same body, from one caller, give one job.
 The second answer has the same status and the header `Idempotent-Replayed:
 true`. The server compares the whole request: the workspace, the operation,
-the pool name, the required labels, the location and the reason. The same key with
-another request fails
+the pool name, the required labels, the location, the edits and the reason. The
+same key with another request fails
 with 422 and the code `request.idempotency-key-reused`. A key belongs to its
 caller: the same string from another caller makes another job. A key names its
 job for 24 hours from the start of the job. After that, the same key starts a
@@ -210,7 +214,8 @@ The `errorCode` is a stable code for a program.
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
-| 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs` and `feature=job-start`. |
+| 429 | `job.too-many-edits` | A namespace can start 30 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
+| 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs`, and `feature=job-start` or, for a request with `edits`, `feature=write-back`. |
 | 409 | `job.git-host-refused` | The Git host refused the code location of a write-back, or the namespace does not have the connection. Check the connection, the repository and the branch in the settings of the unit. |
 | 409 | `job.frozen` | A change freeze refuses the start |
 | 409 | `namespace.fenced` | The primary installation of the namespace changed while the request ran: send the request again |

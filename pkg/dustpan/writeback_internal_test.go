@@ -167,7 +167,7 @@ func (w *abandonWorld) serve(t *testing.T, srv *Server) {
 }
 
 // request sends a request as the administrator and returns the body.
-func (w *abandonWorld) request(t *testing.T, method, path, body string, want int) []byte {
+func (w *abandonWorld) request(t *testing.T, method, path, body string, want int, headers ...string) []byte {
 	t.Helper()
 
 	req, err := http.NewRequestWithContext(t.Context(), method, w.url+path, strings.NewReader(body))
@@ -177,6 +177,10 @@ func (w *abandonWorld) request(t *testing.T, method, path, body string, want int
 
 	req.Header.Set("Authorization", "Bearer "+abandonToken)
 	req.Header.Set("Content-Type", "application/json")
+
+	for i := 1; i < len(headers); i += 2 {
+		req.Header.Set(headers[i-1], headers[i])
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

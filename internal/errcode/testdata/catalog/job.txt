@@ -12,4 +12,5 @@ job.plan-changed
 job.plan-stale
 job.self-approval
 job.source-filter-unavailable
+job.too-many-edits
 job.wrong-state

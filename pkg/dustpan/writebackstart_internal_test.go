@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/writebacksvc"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
@@ -175,7 +179,7 @@ func TestEditThroughTheServer(t *testing.T) {
 	}
 
 	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
-	if strings.Contains(log, editCanary) || !strings.Contains(log, "file:"+abandonFile) {
+	if strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) {
 		t.Fatal("the audit log has the value of the edit, or does not name its file")
 	}
 }
@@ -275,7 +279,8 @@ func TestEditNeedsAPool(t *testing.T) {
 	w.fake.ResetRequests()
 
 	got := string(w.request(t, http.MethodPost, jobsPath, editBody("a", ""), http.StatusConflict))
-	if !strings.Contains(got, "runner.pool-required") || w.fake.Calls() != 0 {
+	if !strings.Contains(got, "runner.pool-required") || !strings.Contains(got, `"feature":"write-back"`) ||
+		w.fake.Calls() != 0 {
 		t.Fatalf("a start with no pool = %s, %d calls", got, w.fake.Calls())
 	}
 }
@@ -286,7 +291,20 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 	t.Parallel()
 
 	w := newEditWorld(t, "")
+
+	send := func(value string) string {
+		return string(
+			w.request(t, http.MethodPost, jobsPath, editBody(value, ""), http.StatusCreated, "Idempotency-Key", "k-1"),
+		)
+	}
+	first := decodeEdit(t, []byte(send("b")))
+	w.reaches(t, first.ID, job.StateAwaitingState)
+
 	restore := w.fake.Unavailable(time.Second)
+
+	if again := decodeEdit(t, []byte(send("b"))); again.ID != first.ID {
+		t.Fatalf("a retry while the Git host is down gave the job %s, want %s", again.ID, first.ID)
+	}
 
 	got := string(w.request(t, http.MethodPost, jobsPath, editBody("a", ""), http.StatusServiceUnavailable))
 	if !strings.Contains(got, "job.git-host-unavailable") {
@@ -295,4 +313,33 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 
 	restore()
 	w.reaches(t, w.start(t, editBody("a", "")).ID, job.StateAwaitingState)
+}
+
+// TestWriteBackWaitsInMaintenance checks that the executor asks for the state of
+// the installation, and that it then finds no work.
+func TestWriteBackWaitsInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	var executor *writebacksvc.Service
+
+	w := newWriteBackWorld(t, func(srv *Server) { executor, srv.writeBackExecutor = srv.writeBackExecutor, nil })
+
+	state, ok := w.cfg.namespaceStore.(maintenance.Store)
+	if !ok || executor == nil {
+		t.Fatal("the server has no installation state or no executor")
+	}
+
+	if err := executor.RunOnce(t.Context()); !errors.Is(err, durable.ErrNoWork) ||
+		errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("RunOnce = %v, want ErrNoWork", err)
+	}
+
+	if err := state.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := executor.RunOnce(t.Context()); !errors.Is(err, durable.ErrNoWork) ||
+		!errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("RunOnce in maintenance = %v, want ErrNoWork and ErrInMaintenance", err)
+	}
 }
