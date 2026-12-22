@@ -2,8 +2,8 @@ package main
 
 import (
 	goversion "go/version"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"testing"
 )
@@ -45,9 +45,7 @@ func TestDockerfileGoVersion(t *testing.T) {
 func readRepoFile(t *testing.T, name string) []byte {
 	t.Helper()
 
-	path := filepath.Join(repoRoot(t), name)
-
-	data, err := os.ReadFile(path) //nolint:gosec // A fixed name of a repository file.
+	data, err := fs.ReadFile(os.DirFS(repoRoot(t)), name)
 	if err != nil {
 		t.Fatal(err)
 	}
