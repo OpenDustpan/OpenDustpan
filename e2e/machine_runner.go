@@ -283,10 +283,14 @@ func (m *MachineRunner) runLauncher(
 		return noExitCode, fmt.Errorf("start the claim: %w", err)
 	}
 
+	m.mu.Lock()
+	live := m.live
+	m.mu.Unlock()
+
 	ended := make(chan struct{})
 	defer close(ended)
 
-	go m.stopWithClaim(ctx, ended, w.Grace.Std())
+	go m.stopWithClaim(ctx, live, ended, w.Grace.Std())
 
 	out, err := phase.Wait(context.WithoutCancel(ctx))
 	if err != nil {
@@ -296,22 +300,16 @@ func (m *MachineRunner) runLauncher(
 	return out.ExitCode, nil
 }
 
-// stopWithClaim stops the launcher when ctx ends before the launcher does: the
+// stopWithClaim stops the launcher live when ctx ends before the launcher does: the
 // claim is lost or canceled, or the loop ends. The launcher gets an interrupt,
 // and SIGKILL after grace.
-func (m *MachineRunner) stopWithClaim(ctx context.Context, ended <-chan struct{}, grace time.Duration) {
+func (m *MachineRunner) stopWithClaim(
+	ctx context.Context, live *processHandle, ended <-chan struct{}, grace time.Duration,
+) {
 	select {
 	case <-ended:
 		return
 	case <-ctx.Done():
-	}
-
-	m.mu.Lock()
-	live := m.live
-	m.mu.Unlock()
-
-	if live == nil {
-		return
 	}
 
 	err := live.Interrupt(ctx)
@@ -413,18 +411,18 @@ func (*processSandboxOf[H]) Check(context.Context) error { return nil }
 
 // Start implements runner.Sandbox. The handoff token goes to the launcher on
 // the pipe of file descriptor 3.
-func (s *processSandboxOf[H]) Start(_ context.Context, spec runner.SandboxSpec, handoff io.Reader) (H, error) {
+func (s *processSandboxOf[H]) Start(ctx context.Context, spec runner.SandboxSpec, handoff io.Reader) (H, error) {
 	var none H
 
-	cmd := &exec.Cmd{
-		Path: s.m.cfg.Launcher, Args: append([]string{s.m.cfg.Launcher}, spec.Args[1:]...),
-		Env: append([]string{
-			"PATH=" + s.m.tools + string(os.PathListSeparator) + os.Getenv("PATH"),
-			"SSL_CERT_FILE=" + s.m.runner.env.CABundle(),
-		}, spec.Env...),
-		Dir: "", Stdin: nil, Stdout: s.m, Stderr: s.m, ExtraFiles: nil, SysProcAttr: nil, Process: nil,
-		ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
-	}
+	// The end of ctx does not kill the launcher: stopWithClaim interrupts it, so
+	// that the launcher stops its step and reports to the server.
+	//nolint:gosec // The test runs the launcher that it built.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), s.m.cfg.Launcher, spec.Args[1:]...)
+	cmd.Stdout, cmd.Stderr = s.m, s.m
+	cmd.Env = append([]string{
+		"PATH=" + s.m.tools + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"SSL_CERT_FILE=" + s.m.runner.env.CABundle(),
+	}, spec.Env...)
 
 	if err := startWithHandoff(cmd, handoff); err != nil {
 		return none, err
