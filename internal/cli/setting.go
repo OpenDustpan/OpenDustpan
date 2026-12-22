@@ -218,10 +218,42 @@ func ByFile(key string) *Setting {
 	return nil
 }
 
+// showDeclaredDefault puts the default of the declaration in the usage text of
+// the flag. The flag package puts the value of the variable there, and that
+// value can hold a password. A usage text goes to the log of a container.
+func showDeclaredDefault(fs *flag.FlagSet, s *Setting) {
+	f := fs.Lookup(s.Flag)
+	if f == nil {
+		return
+	}
+
+	f.DefValue = s.Default
+
+	if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+		f.DefValue = "false"
+	}
+}
+
+// PrintDefaults prints the flags of fs with their declared defaults.
+//
+// Defense in depth: each registration of a declaration does the same. This
+// function stays, and does not rely on the registration, so that a flag that
+// is registered in another way does not show the value of its variable.
+func PrintDefaults(fs *flag.FlagSet) {
+	for _, s := range Settings {
+		if s.Flag != "" {
+			showDeclaredDefault(fs, s)
+		}
+	}
+
+	fs.PrintDefaults()
+}
+
 // String registers the declaration as a string flag with its environment
 // default and help.
 func (s *Setting) String(fs *flag.FlagSet, target *string) {
 	fs.StringVar(target, s.Flag, Env(s.Env, s.Default), s.Help)
+	showDeclaredDefault(fs, s)
 }
 
 // List registers the declaration as a repeatable string flag: each
@@ -231,6 +263,7 @@ func (s *Setting) String(fs *flag.FlagSet, target *string) {
 func (s *Setting) List(fs *flag.FlagSet, target *[]string) {
 	*target = strings.Fields(Env(s.Env, s.Default))
 	fs.Var(&listValue{items: target, set: false}, s.Flag, s.Help)
+	showDeclaredDefault(fs, s)
 }
 
 // listValue is the flag.Value of a List flag.
@@ -277,6 +310,7 @@ func (v *listValue) setItems(items []string) {
 func (s *Setting) Bool(fs *flag.FlagSet, target *bool) error {
 	value, err := s.envBool(os.LookupEnv)
 	fs.BoolVar(target, s.Flag, value, s.Help)
+	showDeclaredDefault(fs, s)
 
 	return err
 }
@@ -286,6 +320,7 @@ func (s *Setting) Bool(fs *flag.FlagSet, target *bool) error {
 // it with the flag names.
 func (s *Setting) Int64(fs *flag.FlagSet, target *int64) {
 	fs.Int64Var(target, s.Flag, EnvInt(s.Env, s.Default), s.Help)
+	showDeclaredDefault(fs, s)
 }
 
 // Env answers the string variable key, or fallback when it is unset.
