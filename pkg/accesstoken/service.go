@@ -317,7 +317,7 @@ func (s *Service) CheckActive(ctx context.Context, id string) error {
 
 	// Defense in depth: the check at the use of the token refuses these owners
 	// too. This check stays so that an update that a token started before this
-	// rule, or before a restore, does not keep its lease.
+	// rule does not keep its lease.
 	reserved := reservedOwner{id: owner.ID, subject: owner.Subject, breakGlass: owner.BreakGlass}
 	if err := refuseReservedTokenOwner(reserved, t.ID); err != nil {
 		return err

@@ -48,7 +48,7 @@ func TestWriteErrorTokenAndPrincipalCodes(t *testing.T) {
 		{
 			"break-glass account gets no token", fmt.Errorf("create: %w", accesstoken.ErrBreakGlassToken),
 			http.StatusForbidden, errcode.BreakGlassNoToken, nil,
-			"a break-glass account gets no access token: use its console session",
+			"a break-glass account gets no access token: for a CLI, make a short-lived token of a service principal",
 		},
 		{
 			"housekeeping principal gets no token",

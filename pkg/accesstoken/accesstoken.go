@@ -61,7 +61,8 @@ var (
 	// session.
 	//
 	// Code rule: docs/reference/code-rules.md lists it.
-	ErrBreakGlassToken = errors.New("a break-glass account gets no access token: use its console session")
+	ErrBreakGlassToken = errors.New("a break-glass account gets no access token: " +
+		"for a CLI, make a short-lived token of a service principal")
 	// ErrUnknownKind reports a stored token of a kind that this version does
 	// not know. No code acts on such a token.
 	ErrUnknownKind = errors.New("unknown access token kind")
