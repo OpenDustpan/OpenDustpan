@@ -219,8 +219,9 @@ func (w *holderWait) stop() {
 // timeout, and a failed attempt leaves the queue. It then returns
 // errSwapLockHeld, and swapStaging ends tx and tries again in a new
 // transaction. lockSwap does not try again in tx: tx holds the advisory lock
-// of the scope @server, so each audited change of the installation on each
-// instance would wait until the long snapshot read ends.
+// of the scope @server. The start of an instance and each write that
+// maintenance mode allows, for example a revocation, take that lock too, and
+// would wait until the long snapshot read ends.
 func lockSwap(ctx context.Context, tx pgx.Tx, live string, wait *swapWait) error {
 	wait.begin(ctx)
 
