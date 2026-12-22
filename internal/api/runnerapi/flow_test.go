@@ -336,7 +336,8 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Refusals:  0,
+		HeldToken: 0,
 	})
 
 	if op := f.operation.Load(); op != nil {

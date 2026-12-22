@@ -33,12 +33,14 @@ var allowed = []edge{
 	{job.StateAwaitingApproval, job.EventExpire, job.StateExpired},
 
 	{job.StateDispatched, job.EventClaim, job.StateRunning},
+	{job.StateDispatched, job.EventHold, job.StateQueued},
 	{job.StateDispatched, job.EventCancel, job.StateCanceled},
 	{job.StateDispatched, job.EventExpire, job.StateExpired},
 	{job.StateDispatched, job.EventPhaseFailed, job.StateFailed},
 	{job.StateDispatched, job.EventBlocked, job.StateBlocked},
 
 	{job.StateRunning, job.EventClaim, job.StateRunning},
+	{job.StateRunning, job.EventHold, job.StateQueued},
 	{job.StateRunning, job.EventRelease, job.StateDispatched},
 	{job.StateRunning, job.EventPhaseDone, job.StateQueued},
 	{job.StateRunning, job.EventLastPhaseDone, job.StateSucceeded},

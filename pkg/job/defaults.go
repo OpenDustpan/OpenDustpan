@@ -71,7 +71,10 @@ func validQueuedPhase(j *Job) bool {
 
 	p := &j.Phases[j.Current]
 
-	return p.Kind.Changes() && p.Operation == "" && p.Claims == 0 && p.Executor == "" && matchesPhases(j)
+	// A phase that a freeze or a manual lock stopped at its claim waits here
+	// with that claim in its count.
+	return p.Kind.Changes() && p.Operation == "" && (p.Claims == 0 || j.CanRunHeldAgain()) &&
+		p.Executor == "" && matchesPhases(j)
 }
 
 func matchesPhases(j *Job) bool {

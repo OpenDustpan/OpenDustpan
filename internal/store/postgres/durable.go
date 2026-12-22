@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
@@ -612,8 +613,11 @@ func cancelDurable(ctx context.Context, q *db.Queries, id durable.ID) error {
 // restartDurable makes the succeeded operation id pending again in the
 // transaction of q, and returns its kind and whether it did. The count of its
 // claims and its token stay, so that no earlier claim is live again. It
-// changes nothing for an operation that is pending or runs.
-func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.Kind, bool, error) {
+// changes nothing for an operation that is pending or runs. It refuses an
+// operation in each state when its last claim is not last.
+func restartDurable(
+	ctx context.Context, q *db.Queries, id durable.ID, last int64,
+) (durable.Kind, bool, error) {
 	row, err := q.LockDurableOperation(ctx, string(id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, durable.ErrNotFound
@@ -621,6 +625,10 @@ func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.
 
 	if err != nil {
 		return "", false, fmt.Errorf("lock operation: %w", err)
+	}
+
+	if !jobstore.KnowsClaim(row.ClaimToken, last) {
+		return "", false, durable.ErrFinished
 	}
 
 	switch durable.State(row.State) {

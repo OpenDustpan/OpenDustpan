@@ -184,6 +184,7 @@ type phaseBody struct {
 	Operation    string           `json:"operation"`
 	Claims       int              `json:"claims"`
 	Refusals     int              `json:"refusals"`
+	HeldToken    int64            `json:"heldToken"`
 	Executor     string           `json:"executor"`
 	Steps        []stepRecordBody `json:"steps"`
 	StateVersion string           `json:"stateVersion"`
@@ -447,6 +448,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Operation:    p.Operation,
 		Claims:       p.Claims,
 		Refusals:     p.Refusals,
+		HeldToken:    p.HeldToken,
 		Executor:     p.Executor,
 		Steps:        nil,
 		StateVersion: p.StateVersion,
@@ -528,6 +530,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,
+		HeldToken:  b.HeldToken,
 	}
 
 	for i := range b.Steps {

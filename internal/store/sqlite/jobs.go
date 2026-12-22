@@ -611,8 +611,8 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 }
 
 // RestartOperation implements jobstore.Tx.
-func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID) error {
-	kind, restarted, err := restartDurable(ctx, t.q, id)
+func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID, last int64) error {
+	kind, restarted, err := restartDurable(ctx, t.q, id, last)
 	if restarted {
 		t.starts = append(t.starts, kind)
 	}
