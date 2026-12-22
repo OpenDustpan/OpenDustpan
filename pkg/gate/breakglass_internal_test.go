@@ -147,7 +147,7 @@ func TestPassedRecordKeepsTheInput(t *testing.T) {
 		inErr PolicyResult
 	)
 
-	inErr.Error = true
+	inErr.Error, inErr.Mode = true, ModeEnforce
 	skipped := inErr
 	skipped.Skipped = true
 

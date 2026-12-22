@@ -77,7 +77,7 @@ answer is `201`:
 }
 ```
 
-The pass is for one write, in 15 minutes, by the same person, of the same stack
+The pass is for one write or one lock, in 15 minutes, by the same person, of the same stack
 or workspace and with the same operation kind. The operation kind of `tofu plan`
 and `tofu apply` is `lock`, because the gates check the lock.
 
@@ -124,7 +124,8 @@ tofu apply
 
 The first request that a gate in error stops uses the pass. For `tofu apply`
 that request is the lock. The apply then writes its state under that lock, and
-the gates do not run again for it. If another run holds the lock, the pass can be
+the gates do not run again for it. So a pass that a lock used holds for each state
+write under that lock, until the unlock, also after the 15 minutes. If another run holds the lock, the pass can be
 used and the apply still fails. Then ask for a new pass. A second lock with the
 same pass gets the refusal again. `tofu plan` takes the lock too, so it
 also uses the pass. Delete `headers` after the write, and correct the gate.
@@ -165,5 +166,8 @@ does not use the pass. The access token of the CLI must hold the action too.
 
 ## Limits of this version
 
+- The pass is not bound to the content of the refused state. It also lets through
+  another state of the same stack or workspace. Each gate that is not in error
+  evaluates that state.
 - The routes of the inventory API that restore and purge a stack or workspace do
   not read the header.

@@ -39,6 +39,8 @@ type env struct {
 	issueErr error
 	policy   error
 	denied   []identity.Action
+	// grantErr is the answer of the grant store for a final gate.
+	grantErr error
 
 	checks []string
 	pass   gate.BreakGlassPass
@@ -79,6 +81,10 @@ func (e *env) Authorize(_ context.Context, _ identity.Principal, a identity.Acti
 
 	if slices.Contains(e.denied, a) {
 		return identity.ErrDenied
+	}
+
+	if a == identity.ActionInstallationBreakGateError {
+		return e.grantErr
 	}
 
 	return nil
@@ -540,6 +546,21 @@ func TestIssueForUnansweredGates(t *testing.T) {
 				t.Errorf("changes = %+v, want %s %q", e.entry.Changes, key, value)
 			}
 		}
+	}
+}
+
+// TestIssueForAFinalGateFailsClosed checks that an error of the grant store is
+// no grant: the issue gives no pass.
+func TestIssueForAFinalGateFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.rec.Units[0].Gates = append(e.rec.Units[0].Gates, errorGate(gate.InstallationScope(), "no-public", true))
+	e.grantErr = errDown
+
+	_, err := e.service(t).Issue(signedIn(t, time.Minute), request())
+	if !errors.Is(err, errDown) || e.issued != 0 {
+		t.Errorf("Issue = %v and %d passes, want the error of the store and none", err, e.issued)
 	}
 }
 
