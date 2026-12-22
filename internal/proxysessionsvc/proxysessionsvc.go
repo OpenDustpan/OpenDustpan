@@ -436,16 +436,17 @@ func (s *Service) Assignment(ctx context.Context, req *AssignmentRequest) (Assig
 		return Assignment{}, err
 	}
 
-	if placeErr := s.checkPlace(ctx, &req.SessionRequest, claim); placeErr != nil {
-		return Assignment{}, placeErr
-	}
-
 	settings, err := s.Settings(ctx, req.Pool)
 	if err != nil {
 		return Assignment{}, err
 	}
 
-	rendered, rules, err := s.render(ctx, claim, settings.AllowedRanges)
+	stored, err := s.placedRules(ctx, &req.SessionRequest, claim, settings.AllowedRanges)
+	if err != nil {
+		return Assignment{}, err
+	}
+
+	rendered, rules, err := s.render(ctx, claim, stored)
 	if err != nil {
 		s.refuse(ctx, &req.SessionRequest, claim.job.ID, ReasonRulesNotRenderable)
 
@@ -488,19 +489,20 @@ func (s *Service) Credential(ctx context.Context, req *SessionRequest) (Credenti
 		return Credential{}, err
 	}
 
-	if placeErr := s.checkPlace(ctx, req, claim); placeErr != nil {
-		return Credential{}, placeErr
+	settings, err := s.Settings(ctx, req.Pool)
+	if err != nil {
+		return Credential{}, err
+	}
+
+	rules, err := s.placedRules(ctx, req, claim, settings.AllowedRanges)
+	if err != nil {
+		return Credential{}, err
 	}
 
 	// Only a job proxy uses the credential, and a claim of a unit with no proxy
 	// rule has none. The answer is the one of a pool with no upstream proxy, so
 	// that such a claim runs. The audit entry holds the real reason.
-	hasRules, err := s.hasRules(ctx, req, claim)
-	if err != nil {
-		return Credential{}, err
-	}
-
-	if !hasRules {
+	if !rules.any() {
 		s.refuse(ctx, req, claim.job.ID, ReasonNoProxyRules)
 
 		return Credential{}, ErrNoUpstream
@@ -554,7 +556,14 @@ func (s *Service) CheckHandoff(ctx context.Context, req *SessionRequest) error {
 		return err
 	}
 
-	return s.checkPlace(ctx, req, claim)
+	settings, err := s.Settings(ctx, req.Pool)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.placedRules(ctx, req, claim, settings.AllowedRanges)
+
+	return err
 }
 
 // saveChecked is PutSettings with no entry for a refusal of the checks.
@@ -724,28 +733,56 @@ func (s *Service) claimOf(ctx context.Context, req *SessionRequest) (*sessionCla
 	return &sessionClaim{op: op, record: rec, job: j, unit: unit, operation: operation}, "", nil
 }
 
-// checkPlace refuses a claim of a unit with proxy rules whose runner has an isolation
-// kind that cannot keep them. Such a runner has no kernel boundary between a step and
-// the job proxy, so a step could go around the proxy or read its credential. The
-// isolation is the stored one of the runner, never a value of the request.
+// claimRules are the stored proxy rules of the unit of a claim, from one read.
+type claimRules struct {
+	// sets are the rule set of the namespace and the one of the unit.
+	sets []jobproxy.RuleSet
+	// scopes is the scope of each rule, by the ID of the rule.
+	scopes map[string]string
+}
+
+// any reports whether there is a rule, for any operation.
+func (r *claimRules) any() bool { return len(r.scopes) != 0 }
+
+// placedRules reads the proxy rules of the unit of claim, and refuses a claim with
+// rules whose runner has an isolation kind that cannot keep them. Such a runner has no
+// kernel boundary between a step and the job proxy, so a step could go around the
+// proxy or read its credential. The isolation is the stored one of the runner, never a
+// value of the request.
 //
-// Defense in depth: the coordinator refuses such a claim too. This check stays so that
-// a changed coordinator gets no session and no credential. It does not rely on the
-// coordinator.
-func (s *Service) checkPlace(ctx context.Context, req *SessionRequest, claim *sessionClaim) error {
+// A caller decides everything from the rules that this method returns. A second read
+// could find a rule that a person saved after the check of the isolation.
+//
+// Defense in depth: the coordinator refuses such a claim too. This check stays for a
+// coordinator that does not. It does not rely on the coordinator.
+func (s *Service) placedRules(
+	ctx context.Context, req *SessionRequest, claim *sessionClaim, ranges []string,
+) (*claimRules, error) {
+	rules, err := s.readRules(ctx, claim, ranges)
+	if err != nil {
+		if errors.Is(err, ErrRulesNotRenderable) || errors.Is(err, runner.ErrInvalid) {
+			s.refuse(ctx, req, claim.job.ID, ReasonRulesNotRenderable)
+		}
+
+		return nil, err
+	}
+
+	if !rules.any() {
+		return rules, nil
+	}
+
 	keeps, err := s.keepsRules(ctx, req.Session.Runner)
-	if err != nil || keeps {
-		return err
+	if err != nil {
+		return nil, err
 	}
 
-	hasRules, err := s.hasRules(ctx, req, claim)
-	if err != nil || !hasRules {
-		return err
+	if !keeps {
+		s.refuse(ctx, req, claim.job.ID, ReasonIsolation)
+
+		return nil, fmt.Errorf("%w: %s", runner.ErrIsolation, claim.unit)
 	}
 
-	s.refuse(ctx, req, claim.job.ID, ReasonIsolation)
-
-	return fmt.Errorf("%w: %s", runner.ErrIsolation, claim.unit)
+	return rules, nil
 }
 
 // keepsRules reports whether the isolation kind of the runner id can keep proxy
@@ -761,57 +798,16 @@ func (s *Service) keepsRules(ctx context.Context, id string) (bool, error) {
 	}, rn.Isolation), nil
 }
 
-// hasRules reports whether the namespace or the unit of claim has a proxy rule, for
-// any operation. It fails for a stored rule set that does not parse, with a denied
-// entry.
-func (s *Service) hasRules(ctx context.Context, req *SessionRequest, claim *sessionClaim) (bool, error) {
-	ns := claim.unit.Namespace()
-
-	settings, err := s.Settings(ctx, req.Pool)
-	if err != nil {
-		return false, err
-	}
-
-	allowed, err := egress.ParseAllowedRanges(settings.AllowedRanges)
-	if err != nil {
-		return false, fmt.Errorf("%w: the ranges of the pool: %w", runner.ErrInvalid, err)
-	}
-
-	for _, scope := range []rulestore.Scope{
-		{Namespace: ns, UnitID: ""}, {Namespace: ns, UnitID: claim.unit.UnitID()},
-	} {
-		set, found, err := s.ruleSet(ctx, scope, allowed)
-		if errors.Is(err, ErrRulesNotRenderable) {
-			s.refuse(ctx, req, claim.job.ID, ReasonRulesNotRenderable)
-		}
-
-		if err != nil {
-			return false, err
-		}
-
-		if found && len(set.Rules) > 0 {
-			return true, nil
-		}
-	}
-
-	return false, nil
-}
-
-// render joins the proxy rule sets of the namespace and of the unit of claim
-// and renders them with the variables of the claim. A template with no value
-// fails with ErrRulesNotRenderable.
-func (s *Service) render(
-	ctx context.Context, claim *sessionClaim, ranges []string,
-) (jobproxy.Rendered, []Rule, error) {
+// readRules reads the proxy rule sets of the namespace and of the unit of claim, each
+// one time.
+func (s *Service) readRules(ctx context.Context, claim *sessionClaim, ranges []string) (*claimRules, error) {
 	allowed, err := egress.ParseAllowedRanges(ranges)
 	if err != nil {
-		return jobproxy.Rendered{}, nil, fmt.Errorf("%w: the ranges of the pool: %w", runner.ErrInvalid, err)
+		return nil, fmt.Errorf("%w: the ranges of the pool: %w", runner.ErrInvalid, err)
 	}
 
 	ns := claim.unit.Namespace()
-	scopes := map[string]string{}
-
-	var sets []jobproxy.RuleSet
+	out := &claimRules{sets: nil, scopes: map[string]string{}}
 
 	for _, sc := range []struct {
 		label string
@@ -822,24 +818,32 @@ func (s *Service) render(
 	} {
 		set, found, readErr := s.ruleSet(ctx, sc.scope, allowed)
 		if readErr != nil {
-			return jobproxy.Rendered{}, nil, readErr
+			return nil, readErr
 		}
 
 		if !found {
 			continue
 		}
 
-		// The map is exact only for unique IDs. jobproxy.Join below refuses an
+		// The map is exact only for unique IDs. jobproxy.Join in render refuses an
 		// ID that two scopes use, so no answer is built from a map in which a
 		// later scope took the ID of an earlier one.
 		for i := range set.Rules {
-			scopes[set.Rules[i].ID] = sc.label
+			out.scopes[set.Rules[i].ID] = sc.label
 		}
 
-		sets = append(sets, set)
+		out.sets = append(out.sets, set)
 	}
 
-	joined, err := jobproxy.Join(sets...)
+	return out, nil
+}
+
+// render joins the proxy rule sets of stored and renders them with the variables of the
+// claim. A template with no value fails with ErrRulesNotRenderable.
+func (s *Service) render(
+	ctx context.Context, claim *sessionClaim, stored *claimRules,
+) (jobproxy.Rendered, []Rule, error) {
+	joined, err := jobproxy.Join(stored.sets...)
 	if err != nil {
 		return jobproxy.Rendered{}, nil, fmt.Errorf("%w: %s", ErrRulesNotRenderable, ReasonRulesNotRenderable)
 	}
@@ -860,7 +864,7 @@ func (s *Service) render(
 	out := make([]Rule, 0, len(rules))
 
 	for i := range rules {
-		out = append(out, Rule{Scope: scopes[rules[i].ID], RenderedRule: rules[i]})
+		out = append(out, Rule{Scope: stored.scopes[rules[i].ID], RenderedRule: rules[i]})
 	}
 
 	return rendered, out, nil

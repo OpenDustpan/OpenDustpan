@@ -740,10 +740,12 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
-A unit with proxy rules never runs on the isolation `process`. The server reads
-the stored isolation of the runner on each of the three paths. For such a unit it
-answers 403 with the code `isolation-refused` and writes a denied entry with the
-same reason. The proxy rules of the namespace count too.
+A runner with the isolation `process` cannot keep proxy rules. The server reads the
+stored isolation of the runner on the handoff path, on the session path and on the
+credential path. For a unit with proxy rules, each of them answers 403 with the code
+`isolation-refused` and writes a denied entry with the same reason. Such a runner gets
+no proxy handoff token, no session and no credential. The proxy rules of the namespace
+count too. The server does not check the isolation when a runner claims the job.
 
 Only a claim of a unit with proxy rules gets the upstream credential. For another
 claim, the credential path answers 404 with the code `no-upstream`, and the denied

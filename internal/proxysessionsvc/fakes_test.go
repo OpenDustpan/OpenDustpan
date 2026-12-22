@@ -116,15 +116,24 @@ func (m *memSettings) auditEntries() []audit.Entry {
 type memRules struct {
 	mu   sync.Mutex
 	sets map[rulestore.Scope][]byte
+	// onGet, when set, runs before the read number reads.
+	onGet func(reads int)
+	reads int
 }
 
 func newMemRules() *memRules {
-	return &memRules{mu: sync.Mutex{}, sets: map[rulestore.Scope][]byte{}}
+	return &memRules{mu: sync.Mutex{}, sets: map[rulestore.Scope][]byte{}, onGet: nil, reads: 0}
 }
 
 func (m *memRules) Get(_ context.Context, scope rulestore.Scope) (rulestore.Stored, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.reads++
+
+	if m.onGet != nil {
+		m.onGet(m.reads)
+	}
 
 	doc, ok := m.sets[scope]
 	if !ok {

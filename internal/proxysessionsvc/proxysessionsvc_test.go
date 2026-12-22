@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -569,6 +570,52 @@ func checkRefusal(t *testing.T, f fixture, err, want error, reason string) {
 	}
 }
 
+// TestPlaceOfARuleSavedDuringTheCall saves the first rule of the unit before each read
+// of the rule store, one after the other. A runner that cannot keep rules never gets a
+// rule or the credential, also when the rule appears after the first read.
+func TestPlaceOfARuleSavedDuringTheCall(t *testing.T) {
+	t.Parallel()
+
+	const lastRead = 6
+
+	for at := 1; at <= lastRead; at++ {
+		t.Run(strconv.Itoa(at), func(t *testing.T) {
+			t.Parallel()
+
+			newEmpty := func() fixture {
+				f := newFixture(t)
+				mustPut(t, f, putRequest(pool(poolA, nsAcme)))
+				f.rules.replace(nil)
+				f.runners.set(runner.IsolationProcess, nil)
+
+				f.rules.onGet = func(reads int) {
+					if reads == at {
+						f.rules.sets[rulestore.Scope{Namespace: nsAcme, UnitID: unitWeb}] = []byte(
+							rulesDoc("late", "api.example.com", "/v1/**"),
+						)
+					}
+				}
+
+				return f
+			}
+
+			f := newEmpty()
+
+			cred, err := f.svc.Credential(t.Context(), sessionRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+			if err == nil || cred.Password != "" {
+				t.Errorf("Credential = %v, want a refusal", err)
+			}
+
+			f = newEmpty()
+
+			got, err := f.svc.Assignment(t.Context(), assignmentRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+			if len(got.Rules) != 0 || err != nil && !errors.Is(err, runner.ErrIsolation) {
+				t.Errorf("Assignment = %d rules, %v; want no rule or ErrIsolation", len(got.Rules), err)
+			}
+		})
+	}
+}
+
 // TestPlaceFailsClosed checks that no method answers when the runner cannot be read, and
 // that a stored rule set that does not parse is not the same as no rule.
 func TestPlaceFailsClosed(t *testing.T) {
@@ -599,6 +646,8 @@ func TestPlaceFailsClosed(t *testing.T) {
 	if err := f.svc.CheckHandoff(t.Context(), req); !errors.Is(err, proxysessionsvc.ErrRulesNotRenderable) {
 		t.Errorf("CheckHandoff with a damaged rule set = %v, want ErrRulesNotRenderable", err)
 	}
+
+	checkRefusal(t, f, nil, nil, proxysessionsvc.ReasonRulesNotRenderable)
 
 	if got, err := f.svc.Credential(t.Context(), req); err == nil || got.Password != "" {
 		t.Errorf("Credential with a damaged rule set = %v, want a refusal", err)
