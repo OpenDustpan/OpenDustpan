@@ -87,7 +87,7 @@ Not in this change:
   that no executor holds ends it `canceled` at once, and cancels its operation in the same
   transaction. A cancel of a running job moves it to `canceling`". The forced restore uses
   this cancel and no other one.
-- **ADR 439** is on an open branch and not on main. Decision 1 (owner): "The state lock stays until
+- **ADR 439**: Decision 1 (owner): "The state lock stays until
   a person examines the infrastructure and releases the lock with an audited force-unlock."
   Decision 12 (owner): "The job token can still write state under its own lock and release that
   lock, until the process ends or the grace of decision 9 ends". Decision 16.3 (owner): "The release
@@ -108,7 +108,7 @@ Not in this change:
 - **ADR 72 decision 5** (the project owner decided the ADR): "Control tables stay outside the restore swap." The row of the restore
   is in such a table, so the wait stays visible after the swap.
 - **ADR 17** (the project owner made the decision; ADR 210, 222, 224, 266, 305 and 326 change or extend it): the skip is a field of the API, and the CLI uses it.
-- **ADR 439 decision 9** (owner) is on an open branch and not on main: "The runner pool sets the
+- **ADR 439 decision 9** (owner): "The runner pool sets the
   grace". The design follows the longest grace in use, so the two fit.
 
 No conflict with an owner-tagged decision.
