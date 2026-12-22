@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -172,16 +173,22 @@ func TestSelfServiceRequestsUpdatesGuardTheirRow(t *testing.T) {
 		}
 
 		// UpdateRequest writes at the version before the one of the row.
-		if ok, updateErr := w.UpdateRequest(t.Context(), &row); updateErr != nil || ok {
-			t.Errorf("UpdateRequest(stale version) = %v, %v, want false", ok, updateErr)
-		}
+		wantUpdated(
+			t,
+			"UpdateRequest(stale version)",
+			"false",
+			func() (bool, error) { return w.UpdateRequest(t.Context(), &row) },
+		)
 
 		row.Version++
 		row.Namespace = requesttest.Theirs.String()
 
-		if ok, updateErr := w.UpdateRequest(t.Context(), &row); updateErr != nil || ok {
-			t.Errorf("UpdateRequest(another namespace) = %v, %v, want false", ok, updateErr)
-		}
+		wantUpdated(
+			t,
+			"UpdateRequest(another namespace)",
+			"false",
+			func() (bool, error) { return w.UpdateRequest(t.Context(), &row) },
+		)
 
 		rev, _, readErr := w.Revision(t.Context(), row.ID, 1)
 		if readErr != nil {
@@ -190,15 +197,33 @@ func TestSelfServiceRequestsUpdatesGuardTheirRow(t *testing.T) {
 
 		rev.State = string(selfservice.StateFailed)
 
-		for _, want := range []bool{true, false} {
-			if ok, updateErr := w.UpdateRevision(t.Context(), &rev); updateErr != nil || ok != want {
-				t.Errorf("UpdateRevision() = %v, %v, want %v", ok, updateErr, want)
-			}
-		}
+		wantUpdated(
+			t,
+			"UpdateRevision(in flight)",
+			"true",
+			func() (bool, error) { return w.UpdateRevision(t.Context(), &rev) },
+		)
+
+		wantUpdated(
+			t,
+			"UpdateRevision(ended)",
+			"false",
+			func() (bool, error) { return w.UpdateRevision(t.Context(), &rev) },
+		)
 
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("update the rows: %v", err)
+	}
+}
+
+// wantUpdated runs update and checks whether it found its row: want is "true" or "false".
+func wantUpdated(t *testing.T, what, want string, update func() (bool, error)) {
+	t.Helper()
+
+	ok, err := update()
+	if err != nil || strconv.FormatBool(ok) != want {
+		t.Errorf("%s = %v, %v, want %s", what, ok, err, want)
 	}
 }
