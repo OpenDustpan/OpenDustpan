@@ -22663,7 +22663,7 @@ const listOpenJobsWithText = `-- name: ListOpenJobsWithText :many
 SELECT j.id, CAST(length(CAST(j.body AS BLOB)) AS INTEGER) AS body_bytes
 FROM jobs AS j
 WHERE j.namespace_id = ?1
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
   AND (instr(j.body, CAST(?2 AS TEXT)) > 0
     OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*')
 ORDER BY j.seq

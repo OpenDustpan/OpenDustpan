@@ -162,6 +162,11 @@ type Domain interface {
 	// The SQL adapters run a direct update of the unit_id column; the suite
 	// uses it to put a job row of one namespace on a unit of another.
 	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
+	// SetJobStates replaces the state of each stored job of the namespace ns
+	// with state and checks nothing. The SQL adapters run a direct update of
+	// the state column; the suite uses it to put jobs in each state of
+	// job.States with no path of events to that state.
+	SetJobStates(ctx context.Context, ns namespace.Name, state job.State) error
 	// SetJobOperation replaces the current operation of the stored row of
 	// the job id with op and checks nothing, as a restore or another version
 	// of the server can leave a row. The SQL adapters run a direct update of

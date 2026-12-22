@@ -424,6 +424,13 @@ func (d *jobDomain) SetJobUnitID(ctx context.Context, id job.ID, unitID string) 
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET unit_id = $1 WHERE id = $2`, unitID, string(id))
 }
 
+// SetJobStates implements jobtest.Domain. It writes the state with no check.
+func (d *jobDomain) SetJobStates(ctx context.Context, ns namespace.Name, state job.State) error {
+	return d.s.ExecForTest(ctx,
+		`UPDATE jobs SET state = $1 WHERE namespace_id = (SELECT id FROM namespaces WHERE name = $2)`,
+		string(state), ns.String())
+}
+
 // SetJobOperation implements jobtest.Domain. It writes the operation with no
 // check, as a restore or another version of the server leaves a row.
 func (d *jobDomain) SetJobOperation(ctx context.Context, id job.ID, op durable.ID) error {
