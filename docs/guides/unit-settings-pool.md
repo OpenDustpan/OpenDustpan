@@ -1,4 +1,4 @@
-# Set the runner pool and code location for a unit
+# Set the runner pool and code location for a workspace
 
 Save the pool and code location once. A planner can then request a manual plan without permission to change either setting. A settings change does not start a job.
 
@@ -6,7 +6,7 @@ Save the pool and code location once. A planner can then request a manual plan w
 
 Use a test namespace `acme` with these resources:
 
-- A new OpenTofu workspace `jobs-network` with no unit settings.
+- A new OpenTofu workspace `jobs-network` with no settings of its own.
 - Two [runner pools](runner-pools.md) for jobs, `ci` and `deploy`. Keep runners offline to inspect the job before execution.
 
 Use a POSIX shell and curl 7.82 or later. Set `SERVER` to the server address without a final slash. Set `POOL_ID` to the ID of `ci`, not its name.
@@ -15,7 +15,7 @@ Use separate tokens in `MAINTAINER` and `PLANNER` for the namespace roles `maint
 
 ## Save the settings as the maintainer
 
-List the units. Expect 200. Set `UNIT_ID` to the `unitID` of `jobs-network`.
+List the stacks and workspaces. Expect 200. Set `UNIT_ID` to the `unitID` of `jobs-network`.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$MAINTAINER" | curl -q -sS -H @- -w '\n%{http_code}\n' \
@@ -40,7 +40,7 @@ printf 'Authorization: Bearer %s\n' "$MAINTAINER" | curl -q -sS -H @- -w '\n%{ht
   "$SERVER/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/settings"
 ```
 
-Expect 200 and version 1. Repeat the settings read. In `effective`, check the values of `pool`, `repository`, `ref` and `directory`. Each must have origin `unit`.
+Expect 200 and version 1. Repeat the settings read. In `effective`, check the values of `pool`, `repository`, `ref` and `directory`. Each must have origin `unit`, which means the workspace itself.
 
 ## Request one manual plan as the planner
 
@@ -63,4 +63,4 @@ Expect 200. With runners offline, expect state `dispatched`. Check that `operati
 
 ## Overrides for one job
 
-An explicit job value takes precedence over the stored value for that job only. It does not edit the unit. A pool override uses the pool name and requires `namespace:manage-runners`. A `location` override requires `unit:define-steps`. With only the planner role, either override returns 403. Omit the override to use the stored value.
+An explicit job value takes precedence over the stored value for that job only. It does not edit the settings of the workspace. A pool override uses the pool name and requires `namespace:manage-runners`. A `location` override requires `unit:define-steps`. With only the planner role, either override returns 403. Omit the override to use the stored value.
