@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -81,6 +82,7 @@ func (t *profileTree) replaceLeaf(leaf mergeLeaf, current Profile) error {
 		}
 	}
 
+	t.forget(leaf)
 	t.invalidateBelow(leaf.key)
 	t.invalidateAbove(leaf.key)
 	t.set(leaf)
@@ -103,7 +105,44 @@ func (t *profileTree) removeLeaf(leaf mergeLeaf, current Profile) error {
 
 	t.invalidateBelow(leaf.key)
 
+	// The key goes away, whatever an expression at or under it computed. A value above
+	// the key stays, so an expression above it still counts.
+	maps.DeleteFunc(t.gone, func(key string, _ mergeLeaf) bool { return atOrUnder(leaf.key, key) })
+
 	return nil
+}
+
+// forget updates the marks of the values that leaf replaces. A plain leaf always
+// replaces them, so nothing tells what they were. A leaf with marks comes from a secret:
+// with a null in its place, the value above it is still there. So the key above it keeps
+// the marks of both.
+func (t *profileTree) forget(leaf mergeLeaf) {
+	plain := leaf.marks() == leafMarks{secret: false, never: false, reach: everyJob()}
+
+	maps.DeleteFunc(t.gone, func(key string, _ mergeLeaf) bool {
+		return atOrUnder(leaf.key, key) || plain && atOrUnder(key, leaf.key)
+	})
+
+	if plain {
+		return
+	}
+
+	for key, old := range t.gone {
+		if atOrUnder(key, leaf.key) {
+			t.gone[key] = old.with(leaf.marks())
+		}
+	}
+
+	for _, old := range t.leaves {
+		if old.key != leaf.key && atOrUnder(old.key, leaf.key) {
+			t.gone[old.key] = old.with(leaf.marks())
+		}
+	}
+}
+
+// atOrUnder reports whether key is parent or a key under it.
+func atOrUnder(parent, key string) bool {
+	return key == parent || strings.HasPrefix(key, parent+".")
 }
 
 // coversLeaf reports whether key names old itself or a leaf under it: equal,
@@ -158,13 +197,14 @@ func (r *openResolver) computeTemplates(
 			leaf.never || got.never
 		leaf.reach = leaf.reach.and(got.reach)
 
-		if leaf.value == nil {
-			merged.keepMarks(leaf)
-		}
-
 		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}, gone: nil}
 		if err := merged.merge(computed, p); err != nil {
 			return err
+		}
+
+		// After the merge, which forgets each earlier null of the key.
+		if leaf.value == nil {
+			merged.keepMarks(leaf)
 		}
 	}
 
@@ -398,15 +438,30 @@ func (t *profileTree) marksOf(ref []string) leafMarks {
 }
 
 // marks returns the marks of one leaf.
-func (l *mergeLeaf) marks() leafMarks {
+func (l mergeLeaf) marks() leafMarks {
 	return leafMarks{secret: l.secret, never: l.never, reach: l.reach}
 }
 
-// keepMarks adds leaf to the expressions that computed a null.
+// with returns l with the marks m too.
+func (l mergeLeaf) with(m leafMarks) mergeLeaf {
+	both := l.marks().and(m)
+	l.secret, l.never, l.reach = both.secret, both.never, both.reach
+
+	return l
+}
+
+// keepMarks adds leaf to the expressions that computed a null. With another result, the
+// expression replaces the values at, under and above its key. So the presence of such a
+// value tells something about the result, and the value gets the marks too.
 func (t *profileTree) keepMarks(leaf mergeLeaf) {
+	for i := range t.leaves {
+		if old := t.leaves[i]; coversLeaf(old.key, leaf.key) {
+			t.leaves[i] = old.with(leaf.marks())
+		}
+	}
+
 	if old, ok := t.gone[leaf.key]; ok {
-		both := old.marks().and(leaf.marks())
-		leaf.secret, leaf.never, leaf.reach = both.secret, both.never, both.reach
+		leaf = leaf.with(old.marks())
 	}
 
 	t.gone[leaf.key] = leaf
