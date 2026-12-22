@@ -1794,7 +1794,7 @@ func newProfileAPIs(
 		}
 	}
 
-	profiles, err := newProfileHandler(profileInputs{
+	inputs := profileInputs{
 		profiles: service, store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
 		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
@@ -1802,8 +1802,11 @@ func newProfileAPIs(
 		addressGate: routeAddressGate(cfg),
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutboxOf(cfg),
-	})
+		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: nil,
+	}
+	inputs.takeOutbox(cfg)
+
+	profiles, err := newProfileHandler(inputs)
 	if err != nil {
 		return profileAPIs{}, err
 	}

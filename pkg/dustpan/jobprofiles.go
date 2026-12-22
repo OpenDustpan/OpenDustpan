@@ -22,27 +22,10 @@ type jobProfilePort interface {
 	FixProfiles(ctx context.Context, unit identity.Object) ([]job.ProfilePin, error)
 }
 
-// noJobProfiles is the port of a server that keeps no profiles. No
-// one can attach a profile there, so no profile covers a unit.
-type noJobProfiles struct{}
-
-var _ jobProfilePort = noJobProfiles{}
-
-// HasProfiles implements jobProfilePort.
-func (noJobProfiles) HasProfiles(context.Context, identity.Object) (bool, error) { return false, nil }
-
-// OwnLocation implements jobProfilePort. It fails closed.
-func (noJobProfiles) OwnLocation(context.Context, identity.Object, job.Location) (bool, error) {
-	return false, nil
-}
-
-// FixProfiles implements jobProfilePort. It fails closed.
-func (noJobProfiles) FixProfiles(context.Context, identity.Object) ([]job.ProfilePin, error) {
-	return nil, fmt.Errorf("%w: profiles", ErrMissingOption)
-}
-
 // jobProfiles is the port over the attachments, the profile service
-// and the settings of the units.
+// and the settings of the units. The zero value is the port of a server that
+// keeps no profiles: no one can attach a profile there, so no profile covers a
+// unit.
 type jobProfiles struct {
 	attachments profile.Attachments
 	profiles    *profile.Service
@@ -54,19 +37,18 @@ type jobProfiles struct {
 var _ jobProfilePort = jobProfiles{attachments: nil, profiles: nil, settings: nil}
 
 // newJobProfiles returns the profile port of the job service.
-//
-//nolint:ireturn // The port is the contract of the result.
-func newJobProfiles(svc services, cfg *settings, planner job.Planner) (jobProfilePort, error) {
+func newJobProfiles(svc services, cfg *settings, planner job.Planner) (jobProfiles, error) {
+	out := jobProfiles{attachments: nil, profiles: nil, settings: nil}
 	if cfg.profiles.store == nil {
-		return noJobProfiles{}, nil
+		return out, nil
 	}
 
 	profiles, err := sharedProfileService(svc, cfg)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 
-	out := jobProfiles{attachments: cfg.profiles.attachments, profiles: profiles, settings: nil}
+	out.attachments, out.profiles = cfg.profiles.attachments, profiles
 	if p, ok := planner.(settingsPlanner); ok {
 		out.settings = &p
 	}
@@ -76,6 +58,10 @@ func newJobProfiles(svc services, cfg *settings, planner job.Planner) (jobProfil
 
 // HasProfiles implements jobProfilePort.
 func (p jobProfiles) HasProfiles(ctx context.Context, unit identity.Object) (bool, error) {
+	if p.attachments == nil {
+		return false, nil
+	}
+
 	found, err := p.attachments.AttachmentsFor(ctx, unit)
 	if err != nil {
 		return false, fmt.Errorf("profile attachments of %s: %w", unit, err)
@@ -105,6 +91,10 @@ func (p jobProfiles) OwnLocation(ctx context.Context, unit identity.Object, l jo
 
 // FixProfiles implements jobProfilePort.
 func (p jobProfiles) FixProfiles(ctx context.Context, unit identity.Object) ([]job.ProfilePin, error) {
+	if p.profiles == nil {
+		return nil, fmt.Errorf("%w: profiles", ErrMissingOption)
+	}
+
 	pins, err := p.profiles.FixForUnit(ctx, unit)
 	if err != nil {
 		return nil, fmt.Errorf("profiles of %s: %w", unit, err)
@@ -134,7 +124,8 @@ func sharedProfileService(svc services, cfg *settings) (*profile.Service, error)
 	in.store, in.openSessions, in.attachments = cfg.profiles.store, cfg.profiles.sessions, cfg.profiles.attachments
 	in.entries, in.namespaces, in.sealer, in.authorizer = cfg.namespaceStore, svc.namespaces, svc.secrets, cfg.authorizer
 	in.logger, in.now, in.retention = cfg.logger, cfg.now, cfg.softDeleteRetention
-	in.fresh, in.notifier = freshPolicyOf(cfg), profileOutboxOf(cfg)
+	in.fresh = freshPolicyOf(cfg)
+	in.takeOutbox(cfg)
 
 	service, err := newProfileService(in, profile.WithJobs(cfg.profiles.attachments, profileAuthority(records)))
 	if err != nil {
@@ -146,17 +137,12 @@ func sharedProfileService(svc services, cfg *settings) (*profile.Service, error)
 	return service, nil
 }
 
-// profileOutboxOf returns the outbox of the sink store, which receives the
-// notifications of profile changes, or nil for a sink store with no outbox.
-//
-//nolint:ireturn // The port is the contract of the result.
-func profileOutboxOf(cfg *settings) notify.Outbox {
-	outbox, ok := cfg.sinks.store.(notify.Outbox)
-	if !ok {
-		return nil
+// takeOutbox sets the outbox of the sink store, which receives the notifications
+// of profile changes. A sink store with no outbox leaves it nil.
+func (in *profileInputs) takeOutbox(cfg *settings) {
+	if outbox, ok := cfg.sinks.store.(notify.Outbox); ok {
+		in.notifier = outbox
 	}
-
-	return outbox
 }
 
 // profileAuthority returns the reader of the attachment authorities over the
