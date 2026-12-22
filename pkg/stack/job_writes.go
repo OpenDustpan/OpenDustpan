@@ -8,13 +8,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// ErrJobWrite reports a job that may not write the stack: a mutating update or a
-// change of tags. It wraps identity.ErrDenied.
+// ErrJobWrite reports a job that may not write the stack: a mutating update, a
+// cancel or a change of tags. It wraps identity.ErrDenied.
 var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrDenied)
 
 // JobWrites is the job model of a write to a stack. The services ask it before
-// the start of each mutating update and before each change of tags that names a
-// job.
+// the start of each mutating update, before each cancel and before each change
+// of tags that names a job.
 type JobWrites interface {
 	// CheckStateWrite returns nil when the job jobID holds the stack id and its
 	// current phase passed the apply decision. It returns an error that wraps
@@ -27,7 +27,7 @@ type JobWrites interface {
 type jobKey struct{}
 
 // WithJob returns a context that names the job whose job token made the
-// request. UpdateTags reads it, and so does each start of a mutating update,
+// request. UpdateTags and Cancel read it, and so does each start of a mutating update,
 // also the start inside Import and Restore. The authenticator sets the job only
 // for a verified job token.
 func WithJob(ctx context.Context, jobID string) context.Context {

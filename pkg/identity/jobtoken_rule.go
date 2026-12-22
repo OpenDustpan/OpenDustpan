@@ -44,10 +44,13 @@ const JobTokenPhaseText = "job token may not do this in the current phase of the
 // ActionUnitWrite is in the list for one use: a plan takes and releases the
 // lock or the update lease of the unit. The adapters and the services refuse
 // each state write of such a phase.
+//
+// ActionUnitClaimRegister is in the list because a job registers the apply claim
+// of its plan before the apply phase opens. The claim ends with the job.
 func JobTokenPlanActions() []Action {
 	return []Action{
 		ActionUnitRead, ActionUnitReadOutputs, ActionUnitReadSecrets, ActionUnitDecrypt,
-		ActionUnitWrite, ActionJobRead, ActionJobReadLogs, ActionJobReadPlans,
+		ActionUnitWrite, ActionUnitClaimRegister, ActionJobRead, ActionJobReadLogs, ActionJobReadPlans,
 	}
 }
 
@@ -57,7 +60,7 @@ func JobTokenPlanActions() []Action {
 // other action. So a job cannot approve or start a job, give access, change the
 // settings or the sharing of its unit, or use an override.
 func JobTokenApplyActions() []Action {
-	return append(JobTokenPlanActions(), ActionUnitEncrypt, ActionUnitClaimRegister)
+	return append(JobTokenPlanActions(), ActionUnitEncrypt)
 }
 
 // ErrJobTokenEnded reports a job token that the server does not know, or whose

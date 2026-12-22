@@ -133,13 +133,14 @@ func TestJobStartMeetsTheGuard(t *testing.T) {
 
 // TestJobWriteAuditsTheRefusalOfTheStackService lets the guard allow the job,
 // while the update service has no job port and refuses it. The start, the
-// import and the restore answer 403 with one denied entry. It fails when the
+// cancel, the import and the restore answer 403 with one denied entry. It fails when the
 // adapter stops naming the job to the service.
 func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, path, body string }{
 		{"start", "", "{}"},
+		{"cancel", "/cancel", ""},
 		{"import", "/import", `{"version":3,"deployment":{"resources":[]}}`},
 		{"restore", "/restore/1", ""},
 	} {
@@ -150,14 +151,14 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 			seedRestoreVersion(t, f)
 
 			path := tc.path
-			if path == "" {
+			if path == "" || path == "/cancel" {
 				u, err := f.updates.Create(t.Context(), f.ref,
 					stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
 				if err != nil {
 					t.Fatalf("create: %v", err)
 				}
 
-				path = "/update/" + u.ID.String()
+				path = "/update/" + u.ID.String() + tc.path
 			}
 
 			status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod"+path, tc.body))
@@ -178,6 +179,20 @@ func TestJobTagsMeetTheGuard(t *testing.T) {
 
 	status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", `{"a":"b"}`))
 	if status != http.StatusForbidden || deniedCount(f) != 1 || len(guard.checks()) != 1 {
+		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
+	}
+}
+
+// TestJobTagsAuditTheRefusalOfTheStackService lets the guard allow the job, while
+// the stack service has no job port and refuses the change of the tags. The
+// answer is 403 with one denied entry.
+func TestJobTagsAuditTheRefusalOfTheStackService(t *testing.T) {
+	t.Parallel()
+
+	f := jobFixture(t, newStateGuard(gate.ResultAllow, nil), nil)
+
+	status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", `{"a":"b"}`))
+	if status != http.StatusForbidden || deniedCount(f) != 1 {
 		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
 	}
 }

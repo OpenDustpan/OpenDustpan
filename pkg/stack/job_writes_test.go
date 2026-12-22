@@ -230,3 +230,63 @@ func TestJobChangesTagsOnlyWithThePortsAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestJobCancelsOnlyWithThePortsAnswer cancels the update of a person from a job
+// on a service with no adapter and no guard. It fails when the service stops
+// asking the port. A person cancels an update on a service with no port.
+func TestJobCancelsOnlyWithThePortsAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		job  string
+		jobs stack.JobWrites
+		want error
+	}{
+		{"a job that may write", jobWriter, stacktest.AnyJob{}, nil},
+		{"a job that the port does not know", jobWriter, stacktest.JobWrites{}, stack.ErrJobWrite},
+		{"no port", jobWriter, nil, stack.ErrJobWrite},
+		{"a port that cannot answer", jobWriter, brokenJobs{}, errJobStoreDown},
+		{"a person", "", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkJobCancel(t, tc.job, tc.jobs, tc.want)
+		})
+	}
+}
+
+// checkJobCancel starts the update of a person and cancels it from the job job. It
+// fails t unless the cancel gives refusal, and unless a refused cancel leaves the
+// update running.
+func checkJobCancel(t *testing.T, job string, jobs stack.JobWrites, refusal error) {
+	t.Helper()
+
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobs, f.store)
+
+	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	by := stack.StartedBy{TokenID: "", JobID: "", CLIVersion: ""}
+	if _, err = svc.StartBy(t.Context(), f.ref, u.ID, by, 0); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	_, err = svc.Cancel(stack.WithJob(t.Context(), job), f.ref, u.ID)
+	if !errors.Is(err, refusal) {
+		t.Fatalf("cancel = %v, want %v", err, refusal)
+	}
+
+	want := stack.StatusCanceled
+	if refusal != nil {
+		want = stack.StatusRunning
+	}
+
+	if after, readErr := svc.Get(t.Context(), f.ref, u.ID); readErr != nil || after.Status != want {
+		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, want)
+	}
+}

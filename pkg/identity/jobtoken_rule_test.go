@@ -303,14 +303,14 @@ func TestJobTokenRuleOtherUnitError(t *testing.T) {
 func planActionsWanted() []identity.Action {
 	return []identity.Action{
 		"unit:read", "unit:read-outputs", "unit:read-secrets", "unit:decrypt",
-		"unit:write", "job:read", "job:read-logs", "job:read-plans",
+		"unit:write", "unit:claim-register", "job:read", "job:read-logs", "job:read-plans",
 	}
 }
 
 // applyOnlyActionsWanted are the actions that a token gets only after the apply
 // decision.
 func applyOnlyActionsWanted() []identity.Action {
-	return []identity.Action{"unit:encrypt", "unit:claim-register"}
+	return []identity.Action{"unit:encrypt"}
 }
 
 // refusedActionsWanted are the actions that a job token never gets on its unit.

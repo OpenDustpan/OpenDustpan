@@ -153,7 +153,9 @@ checkpoint.
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
 lock that this job took. An `UNLOCK` of the lock of that person, or of another
-job of that person, is a force-unlock, and a job token cannot make one.
+job of that person, is a force-unlock. It needs `unit:write-forced`, which is
+not in the list of actions of a job token. So the server refuses it in each
+phase of a job, and writes a denied `unit:write-forced` entry to the audit log.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
@@ -176,9 +178,10 @@ took the lock releases it when the run ends. If that run stopped, a principal
 with `unit:write-forced` runs `tofu force-unlock`. Then the other token takes a
 new lock and writes under it.
 
-A lock that the server cannot tie to a token or a job, for example one that a
-session, the bootstrap token or the HTTP backend took, binds only the
-principal. Each state version of that principal under it meets the check, with
+The HTTP backend stores the ID of the job too when a job token takes the lock.
+A lock that the server cannot tie to a token or a job binds only the principal.
+Examples are a lock that a session or the bootstrap token took, and a lock that
+an access token took through the HTTP backend. Each state version of that principal under it meets the check, with
 the access limit of the token that writes.
 
 A lock that a tool holds when you save a new gate was taken under the old

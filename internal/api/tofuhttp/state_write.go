@@ -388,12 +388,9 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	if !h.rules().Permits(ctx, c.principal, identity.ActionUnitWriteForced, obj) {
-		h.writeError(
-			ctx,
-			w,
-			fmt.Errorf("%w: force-unlock needs %s", identity.ErrDenied, identity.ActionUnitWriteForced),
-		)
+	// The guard writes the denied entry of a caller that may not force-unlock.
+	if err = h.guard.Authorize(ctx, r, c.principal, identity.ActionUnitWriteForced, obj); err != nil {
+		h.writeError(ctx, w, fmt.Errorf("force-unlock needs %s: %w", identity.ActionUnitWriteForced, err))
 
 		return
 	}
@@ -439,6 +436,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
+		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
 		h.writeError(ctx, w, err)
 
 		return

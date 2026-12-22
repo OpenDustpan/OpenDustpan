@@ -1,6 +1,7 @@
 package tofuhttp_test
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -167,10 +169,16 @@ func TestJobUnlocksOnlyItsOwnLock(t *testing.T) {
 			}
 			guard := newFakeGuard(gate.ResultAllow, fmt.Errorf("%w: plan phase", identity.ErrDenied))
 
-			rec := do(newBindingHandler(t, units, guard, newTestAudit()), "UNLOCK", unitPath,
+			entries := newTestAudit()
+
+			rec := do(newBindingHandler(t, units, guard, entries), "UNLOCK", unitPath,
 				lockBody(lockOne, "alice"), bearer("bind-job-a"))
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+
+			if tc.status != http.StatusOK {
+				checkForcedDenials(t, entries, 1)
 			}
 
 			if held := units.ws.Lock.Locked(); held != (tc.status != http.StatusOK) {
@@ -178,4 +186,153 @@ func TestJobUnlocksOnlyItsOwnLock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// jobUnlocks is a workspace port that records the job that the context of each
+// unlock names. refuse makes each force-unlock fail as the service does for a job
+// that may not write state.
+type jobUnlocks struct {
+	*passingUnits
+
+	refuse bool
+}
+
+func (u *jobUnlocks) UnlockLock(
+	ctx context.Context, id workspace.ID, lockID, holder string,
+) (workspace.Workspace, error) {
+	u.jobs = append(u.jobs, workspace.JobFrom(ctx))
+
+	return u.passingUnits.UnlockLock(ctx, id, lockID, holder)
+}
+
+//nolint:revive // The signature of the workspace port that the handler reads.
+func (u *jobUnlocks) ForceUnlockLock(
+	ctx context.Context, id workspace.ID, expect workspace.Lock, by string, allow namespace.Overrides,
+	record func() error, e audit.Entry,
+) (workspace.Workspace, bool, error) {
+	u.jobs = append(u.jobs, workspace.JobFrom(ctx))
+
+	if u.refuse {
+		return workspace.Workspace{}, false, fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
+	}
+
+	return u.passingUnits.ForceUnlockLock(ctx, id, expect, by, allow, record, e)
+}
+
+// TestJobUnlockNamesTheJob sends an UNLOCK with a job token while the
+// authorizer and the guard allow it. The service checks the job that the
+// context names, so an unlock that names no job would skip that check. A
+// refusal of the service answers 403 and writes one denied entry.
+func TestJobUnlockNamesTheJob(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, lockJob  string
+		refuse         bool
+		status, denied int
+	}{
+		{"the lock of the job", "job-a", false, http.StatusOK, 0},
+		{"a force-unlock", "job-b", false, http.StatusOK, 0},
+		{"a force-unlock that the service refuses", "job-b", true, http.StatusForbidden, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: tc.lockJob,
+			}
+			entries := newTestAudit()
+
+			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+				Workspaces: &jobUnlocks{units, tc.refuse}, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil,
+				OnAuditFailure: nil, DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil),
+				Placer: testPlacer(),
+			})
+			if err != nil {
+				t.Fatalf("new handler: %v", err)
+			}
+
+			rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer("bind-job-a"))
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+
+			checkWriteNamesJob(t, units)
+			checkForcedDenials(t, entries, tc.denied)
+		})
+	}
+}
+
+// checkForcedDenials fails t unless the audit log holds want denied
+// unit:write-forced entries.
+func checkForcedDenials(t *testing.T, entries *testAudit, want int) {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	denied := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action == string(identity.ActionUnitWriteForced) && e.Outcome == audit.OutcomeDenied {
+			denied++
+		}
+	}
+
+	if denied != want {
+		t.Fatalf("audit entries %+v, want %d denied unit:write-forced", listing.Entries, want)
+	}
+}
+
+// phaseAuthz refuses the forced writes of a job token, as the rule of job
+// tokens does.
+type phaseAuthz struct{ userAuthz }
+
+func (a phaseAuthz) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if p.JobID != "" && action == identity.ActionUnitWriteForced {
+		return fmt.Errorf("%w: %w", identity.ErrJobTokenPhase,
+			&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj})
+	}
+
+	return a.userAuthz.Authorize(ctx, p, action, obj)
+}
+
+// TestARefusedForceUnlockIsAudited sends an UNLOCK of the lock of another job.
+// The rule of job tokens refuses it. The answer has the text of the phase, the
+// lock stays, and the audit log holds one denied entry.
+func TestARefusedForceUnlockIsAudited(t *testing.T) {
+	t.Parallel()
+
+	units := newFakeUnits(true)
+	units.ws.Lock = workspace.Lock{
+		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "job-b",
+	}
+	entries := newTestAudit()
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		Authenticator: bindingAuth{}, Authorizer: phaseAuthz{userAuthz{}}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
+		DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil), Placer: testPlacer(),
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer("bind-job-a"))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), identity.JobTokenPhaseText) {
+		t.Fatalf("answer = %d %s, want 403 with the text of the phase", rec.Code, rec.Body)
+	}
+
+	if !units.ws.Lock.Locked() {
+		t.Fatal("the refused UNLOCK released the lock")
+	}
+
+	checkForcedDenials(t, entries, 1)
 }
