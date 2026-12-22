@@ -38,7 +38,9 @@ The plugin `random` 4.16.7 alone has 71 MB. Without the link, each step would do
 
 ## Open questions
 
-none. Considered:
+none
+
+Considered:
 
 - The credential helper of the new CLI releases would keep the token in the memory of the launcher. It is marked experimental and the older releases do not have it. ADR 134 names the file.
 - A second pass by a model of another provider did not run. The pull request says so.
