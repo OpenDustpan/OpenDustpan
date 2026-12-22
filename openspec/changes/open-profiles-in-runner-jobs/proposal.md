@@ -24,6 +24,8 @@ The user path after this change:
    revision. The errors:
    - the ref of the job is not a protected branch: 409
      `job.secrets-withheld`. The fix: start the job from a protected branch.
+   - the job names a repository that the settings of the unit do not name: 409
+     `job.secrets-withheld`. The fix: start the job with no `location`.
    - the attachment authority lost an action: 409
      `profile.attachment-authority`. The error names the attachment and the
      action. The one command that helps: `POST
@@ -56,7 +58,9 @@ the CLI do not change.
 - `profile.Service.OpenForJob`: an open with the consumer `launcher`.
 - The credentials route answers the files, the variables and the OpenTofu values
   of the profiles. The launcher writes them and masks each secret.
-- A delete of a profile that an attachment names is refused.
+- A delete of a profile that an attachment or a running job names is refused.
+- A job of a unit with an attachment starts only from the repository of the settings
+  of the unit. No ADR asks for this rule. `design.md` gives the attack.
 
 Not in this change:
 
@@ -69,6 +73,13 @@ Not in this change:
   (ADR 405).
 - Attachments that the server makes for a blueprint, the daily authority check and
   its notification.
+- The filter `authority=invalid` of the list (ADR 203 decision 4). A job start and an
+  open name an invalid authority.
+- The access of a static secret (ADR 413, #4788). Main has no field for it. A plan
+  cannot get a write-only secret, because no secret can be write-only yet.
+- An apply and a destroy on a runner. Main starts plans and drift checks only
+  (`checkPlanRequest`). Service and launcher tests cover the access `write` and the
+  flags of `apply` and `destroy`. The e2e step covers a plan.
 
 ## ADR check
 
@@ -78,7 +89,7 @@ Not in this change:
   by default) and a position." "They merge as imports do: a later one wins." "At
   the start of a job, the server resolves the attachments of the unit to fixed
   revisions and stores them in the spec". The change does each.
-- ADR 203 decision 4 (not owner-tagged; changed by ADR 392 on the session cap):
+- ADR 203 decision 4 (not owner-tagged):
   "A job open ... opens only the profiles that the spec of the job fixed, at the
   revisions that the spec fixed." "The server checks the authority again at each
   open of a job". The change checks at the job start and at each tool step.
@@ -88,6 +99,11 @@ Not in this change:
 - ADR 405 decision 1 and ADR 409 decision 1 (owner): "An unprotected ref, or a
   start by hash or file set, opens no profile under `none`." The setting does
   not exist on main, so its default `none` applies to each job.
+- ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
+  change passes the access of the phase to the open. #4788 adds the field and the
+  refusal. Until then a document cannot say that a secret is write-only.
+- ADR 201 decisions 3, 4 and 12: the merge, the own tree and the marks. `design.md`
+  applies them to the attachments of a job.
 - ADR 300 decision 8: "A job with no profile may run." A unit with no attachment
   behaves as today.
 - ADR 201 decision 9: a secret in `exports.variables` is refused. ADR 209

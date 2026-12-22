@@ -24,6 +24,10 @@ The server SHALL refuse an attach or a re-authorize when the caller lacks `profi
 - **THEN** the server answers 403 and names the action
 - **AND** no attachment exists
 
+#### Scenario: Caller with no principal
+- **WHEN** a caller whose credential has no principal record attaches a profile
+- **THEN** the server answers 409 `profile.attachment-authority`
+
 ### Requirement: The merge order of attachments is explicit
 The server SHALL order the attachments of a unit as the namespace, then its collection, then the unit, each by position. Two attachments of one object MUST NOT share a position or a profile.
 
@@ -32,8 +36,16 @@ The server SHALL order the attachments of a unit as the namespace, then its coll
 - **THEN** the server answers 409 and names the attachment that holds the position
 
 ### Requirement: An attached profile stays
-The server SHALL refuse the delete of a profile that an attachment names.
+The server SHALL refuse the delete of a profile that an attachment names, or that a job which is not terminal reads.
 
 #### Scenario: Delete of an attached profile
 - **WHEN** a person deletes a profile that a unit attaches
 - **THEN** the server answers 409 `profile.in-use` and names the object
+
+#### Scenario: Delete of a profile that a job reads
+- **WHEN** a person deletes a detached profile while a job that fixed it runs
+- **THEN** the server answers 409 `profile.in-use` and names the job
+
+#### Scenario: Damaged row
+- **WHEN** a stored attachment of the unit fails a check of the server
+- **THEN** each read that includes the row fails, and no job of the unit starts

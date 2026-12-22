@@ -8,25 +8,27 @@
 ## 2. Attachments: service, API and docs
 
 - [ ] 2.1 The action `profile:attach` in the catalog of actions, and in the role that holds `namespace:admin`. Check: `go test ./pkg/access/ ./pkg/identity/`.
-- [ ] 2.2 Attach, re-authorize and detach check each action. Removal and denial entry test: `TestAttachAuthority`. Check: `go test -run TestAttach ./pkg/profile/profiletest/`.
+- [ ] 2.2 Attach, re-authorize and detach check each action. A caller with no principal record is refused. Removal and denial entry test: `TestAttachAuthority`. Check: `go test -run TestAttach ./pkg/profile/profiletest/`.
 - [ ] 2.3 The five routes, with the route test and `make clients-check`. Removal test: `TestAttachHostile`. Check: `go test -run 'TestAttach|TestRoutes' ./internal/api/profile/`.
 - [ ] 2.4 `docs/reference/profiles-api.md` lists the routes and the errors. Check: `make docs-lint`.
 - [ ] 2.5 An e2e step attaches, lists, re-authorizes and detaches. Check: `go test -tags e2e -run TestProfilesAPI ./e2e/`.
 
 ## 3. Job start
 
-- [ ] 3.1 The planner fixes each profile and each profile that it reads. A job on an unprotected ref with an attachment fails with `job.ErrSecretsWithheld`. Removal and denial entry test: `TestPlanProfiles`. Check: `go test -run TestPlanProfiles ./pkg/dustpan/`.
-- [ ] 3.2 The jobs API shows `profiles` with the name, the ID and the revision. Check: `go test ./internal/api/jobs/`.
-- [ ] 3.3 A profile that a job which has not ended reads cannot be deleted. Check: a `profiletest` case on both stores.
+- [ ] 3.1 `Service.FixForUnit` pins each attachment, each import and each `profiles[...]` read by ID, and refuses each row of the table "Refusals at job start". Hostile cases: a moved tag, an import made again, a retracted import, 65 revisions. Removal and denial entry test: `TestFixForUnit`. Check: `go test -run TestFixForUnit ./pkg/profile/profiletest/`.
+- [ ] 3.2 `StartOnce` calls `job.ProfileFixer` after `fixServerFacts` and `authorize`. It refuses an unprotected ref, a commit, another connection, another repository and pins of the planner. Removal and denial entry test: `TestStartProfiles`. Check: `go test -run TestStartProfiles ./pkg/job/`.
+- [ ] 3.3 The jobs API shows `profiles` with the name, the ID and the revision. `Spec.Profile`, `DefaultedProfile` and the field `profile` go. Check: `go test ./internal/api/jobs/ ./pkg/job/...`.
+- [ ] 3.4 `job_profiles` in both baselines and in the backup. A profile that a job which is not terminal reads cannot be deleted, and `InUseError.Jobs` names the job. Check: a `jobtest` and a `profiletest` case on both stores.
 
 ## 4. Open and delivery
 
-- [ ] 4.1 `Service.OpenForJob` reads the pins, checks the authority and writes the audit entry with the job, the phase and the unit. Removal and denial entry test: `TestOpenForJob`. Check: `go test -run TestOpenForJob ./pkg/profile/profiletest/`.
-- [ ] 4.2 The credentials route answers the files, the variables and the values for a step of the role `tool` only. Removal and denial entry test: `TestCredentialsProfileHostile`. Check: `go test -run TestCredentials ./internal/api/runnerapi/`.
-- [ ] 4.3 The launcher masks, writes and passes them, and `refuseStep` no longer refuses a profile. Removal test: `TestProfileDelivery`. Check: `go test ./pkg/launcher/...`.
+- [ ] 4.1 `Service.OpenForJob` reads the pins, checks the authority, the retraction and the refusal table again, and writes the audit entry with the job, the phase and the unit before it answers. Removal and denial entry test: `TestOpenForJob`, with a failing audit store. Check: `go test -run TestOpenForJob ./pkg/profile/profiletest/`.
+- [ ] 4.2 `profile.CheckRunVariable`, with one hostile row for each name and prefix of the rule. Check: `go test -run TestCheckRunVariable ./pkg/profile/`.
+- [ ] 4.3 The credentials route opens before it issues the token, and answers a step of the role `tool` only. Removal and denial entry test: `TestCredentialsProfileHostile`. Check: `go test -run TestCredentials ./internal/api/runnerapi/`.
+- [ ] 4.4 The launcher masks, writes and passes them, checks each variable again, and `refuseStep` no longer refuses a profile. `AssignmentVersion` rises, with its rows in `TestAssignmentVersionFields`. Removal test: `TestProfileDelivery`. Check: `go test ./pkg/launcher/... ./pkg/runner/...`.
 
 ## 5. The exit step
 
 - [ ] 5.1 The e2e step with the real runner and OpenTofu, on SQLite and PostgreSQL: a plan reads a variable, a file and a secret of its profile; the job log holds no secret; a new revision changes the next job and not the job that ran. Check: `go test -tags e2e -run TestProfileInRunnerJob ./e2e/`.
-- [ ] 5.2 `docs/guides/profiles-in-jobs.md`, with the warning that the code of the unit can read each value. Check: `make docs-lint`, and the usability walk from the page alone.
+- [ ] 5.2 `docs/guides/profiles-in-jobs.md`, with three warnings: the code of the unit and a holder of `unit:define-steps` can read each value; an attachment on a namespace refuses each plan of an unprotected branch in it; a drift check follows the same rules. Check: `make docs-lint`, and the usability walk from the page alone.
 - [ ] 5.3 `GLOSSARY.md`: "Profile attachment" and "Attachment authority", each with its _Avoid_ line. Check: `make docs-lint`.
