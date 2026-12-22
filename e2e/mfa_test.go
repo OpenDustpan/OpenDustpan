@@ -130,12 +130,26 @@ func turnMFAOn(t *testing.T, env *e2e.Env) {
 	}
 }
 
+// serverTime returns the time that the server gives in its answer.
+func serverTime(t *testing.T, env *e2e.Env) time.Time {
+	t.Helper()
+
+	read, _ := settingsRead(t.Context(), t, env, settingsRoute)
+
+	at, err := http.ParseTime(read.Header.Get("Date"))
+	if err != nil {
+		t.Fatalf("the Date of the answer: %v", err)
+	}
+
+	return at
+}
+
 // useSessionToken makes an access token in the session of p and uses it with
 // both CLIs.
 func useSessionToken(t *testing.T, p passkeySignInClient, subject string, tofu, pulumi e2e.Install) {
 	t.Helper()
 
-	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	expires := serverTime(t, p.env).Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	token := p.send(t, http.MethodPost, "/api/dustpan/v1/me/tokens",
 		`{"name":"laptop","expiresAt":"`+expires+`"}`, asBrowser(p.readSession(t, subject)))
 	token.want(t, "make a token with the session", http.StatusCreated, "")

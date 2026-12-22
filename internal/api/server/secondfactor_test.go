@@ -32,6 +32,7 @@ var errGateBroken = errors.New("the gate is broken")
 // fakeSecondFactor is a gate that answers err, or a session. It keeps the
 // cookie and the answer of each call.
 type fakeSecondFactor struct {
+	now     func() time.Time
 	mu      sync.Mutex
 	err     error
 	factor  mfasvc.SecondFactor
@@ -70,7 +71,7 @@ func (f *fakeSecondFactor) Finish(
 
 	in.Secret, in.Factor, in.Method = secret, f.factor, mfa.FirstPassword
 	in.Session.ID, in.Session.PrincipalID, in.Session.Provider = "ses-1", "prn-1", session.LocalProviderID
-	in.Session.CreatedAt, in.Session.LastSeenAt, in.Session.AuthTime = time.Now(), time.Now(), time.Now()
+	in.Session.CreatedAt, in.Session.LastSeenAt, in.Session.AuthTime = f.now(), f.now(), f.now()
 
 	return in, nil
 }
@@ -103,7 +104,7 @@ func newSecondFactorEnv(t *testing.T, err error) secondFactorEnv {
 	t.Helper()
 
 	gate := &fakeSecondFactor{
-		mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil,
+		mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
 	}
 	begins := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
@@ -116,6 +117,8 @@ func newSecondFactorEnv(t *testing.T, err error) secondFactorEnv {
 			in.PasskeyLimiter = in.PasswordLimiter
 			sealer = in.Sealer
 		})
+
+	gate.now = f.sessions.Now
 
 	return secondFactorEnv{accessFixture: f, gate: gate, begins: begins, sealer: sealer}
 }
@@ -370,7 +373,7 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 		case session.PendingCookie:
 			deleted = c.MaxAge < 0 && c.Value == ""
 		case session.AccessCookie:
-			claims, err := e.sealer.OpenAccess(t.Context(), c.Value, time.Now())
+			claims, err := e.sealer.OpenAccess(t.Context(), c.Value, e.sessions.Now())
 			if err != nil {
 				t.Fatalf("open the access cookie: %v", err)
 			}
