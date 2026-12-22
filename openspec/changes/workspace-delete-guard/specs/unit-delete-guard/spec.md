@@ -22,11 +22,19 @@ The server SHALL refuse `DELETE` of a workspace whose current state manages reso
 
 ### Requirement: A safe delete of a workspace refuses resources
 
-`workspace.Service.SafeDelete` SHALL change nothing and return an error for a workspace whose current state manages resources, or cannot be read, for each caller.
+`workspace.Service.SafeDelete` SHALL change nothing and return an error for a workspace whose current state manages resources, or cannot be read, for each caller. It SHALL refuse a workspace with followers in the transaction of the delete.
 
 #### Scenario: a workspace with resources
-- **WHEN** an admin deletes a workspace with one managed resource with no `-force`
-- **THEN** OpenTofu prints that the workspace is still managing resources, and the workspace stays
+- **WHEN** an admin calls the safe-delete route for a workspace with one managed resource
+- **THEN** the answer is `409` with a detail that names no unit, and the workspace stays
+
+#### Scenario: a state of an unknown shape
+- **WHEN** the current state has no `resources` member, an entry with no `instances`, or an unknown version
+- **THEN** the service refuses it as a state that it cannot read
+
+#### Scenario: a follower at the same time
+- **WHEN** a follower is added after the count and before the delete
+- **THEN** the delete is refused, and the workspace stays
 
 #### Scenario: an encrypted state
 - **WHEN** the current state is encrypted on the client
@@ -48,6 +56,10 @@ The server SHALL put the permission `can-force-delete` in each workspace documen
 - **WHEN** a caller with `unit:read` only reads the workspace
 - **THEN** `can-force-delete` is present and false
 
-#### Scenario: delete with no force
-- **WHEN** a person runs `tofu workspace delete` with no `-force`
-- **THEN** OpenTofu calls the safe-delete route, and never `DELETE`
+#### Scenario: the cloud backend
+- **WHEN** a person runs `tofu workspace delete` with no `-force` through the `cloud` block for an empty workspace
+- **THEN** the `cloud` backend calls the safe-delete route, and never `DELETE`
+
+#### Scenario: the remote backend
+- **WHEN** a person runs `tofu workspace delete` with no `-force` through `backend "remote"` for an empty workspace
+- **THEN** OpenTofu sends `DELETE`, and the workspace is deleted

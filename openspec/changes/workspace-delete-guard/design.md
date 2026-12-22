@@ -4,16 +4,17 @@ The guard exists for a stack. This change gives a workspace the same guard, with
 
 ## Decisions
 
-1. **Count from the state, one time.** The service reads the current state version and counts the managed resources that have an instance. A workspace with no state version has none. An encrypted state, a state that does not decode and a blob that is missing count as "not readable", and need the override as resources do. A failed read of the store is an error, and deletes nothing.
-2. **The count is tied to its state version.** `DeleteWorkspace` gets the ID of the state version that the service counted. The store compares it with the current state version in the transaction of the delete, and returns `ErrStateChanged` when they differ. So a run that writes resources between the count and the delete cannot lose them.
-3. **`Delete` becomes two methods.** `SafeDelete` never deletes a workspace with resources. `ForceDelete` deletes one only when the audit entry names `unit:delete-forced`. The method `Delete` goes away, so no caller can delete without a choice.
-4. **`DELETE` stays the forced delete.** With no resources it needs `unit:manage` only, also for a workspace with followers, as today.
-5. **Fixed texts.** The detail of each 409 is a constant. It holds no name, and only the text for a lock holds `locked`. No text holds `being processed`.
+1. **Count from the state, and fail closed.** The count has three results: none, some and not readable. A workspace with no state version has none. The result is "none" only for a state of version 4 whose `resources` is a list, whose entries each have a known `mode` and a list `instances`, and whose managed entries have no instance. A deposed instance counts. Each other shape is "not readable": an encrypted state, a missing `resources` or `instances`, an unknown mode or version, text that is not JSON, and a missing blob. "Not readable" needs the override, as resources do. A failed read of the store is an error, and deletes nothing.
+2. **One count for one delete.** `CheckState` makes a `CheckedState` with the workspace, its state version and the result. The handler uses it for the authorization, and gives the same value to `ForceDelete`. The store compares its state version with the current one in the transaction of the delete, and returns `ErrStateChanged` when they differ. So a run that writes resources between the count and the delete cannot lose them, and the caller gets 409 and not a wrong 403.
+3. **`Delete` becomes two methods.** `SafeDelete` never deletes a workspace with resources or with followers. `ForceDelete` deletes a workspace with resources only when the audit entry names `unit:delete-forced`. The method `Delete` goes away.
+4. **The store gets the delete mode.** `SafeDelete` uses the check for followers in the transaction of the delete, as the normal delete of a stack does. A check in the handler only would miss a follower that is added at the same time.
+5. **`DELETE` stays the forced delete.** With no resources it needs `unit:manage` only, also for a workspace with followers, as today.
+6. **Fixed details.** The detail of each 409 is a constant plus the workspace ID. It holds no name. Only the detail for a lock holds `locked`. No detail holds `being processed`.
 
 ## Structure
 
-- The type `CheckedState` has unexported fields. Only the count of the service makes one, and the store needs one for a delete. So a delete without a count does not compile.
-- The stack service has the same split into a guarded delete and a forced delete. The two tools share no type (ADR 12).
+- `CheckedState` has unexported fields, and only `CheckState` fills them. Go lets a caller write the zero value, so the service and the store refuse a zero value with `ErrInvalid`.
+- A conformance suite gets a `CheckedState` from the service that it builds on the store under test. The package exports no other constructor.
 
 ## Contract
 
@@ -25,37 +26,49 @@ var (
 	// ErrStateNotReadable: a safe delete of a workspace whose state the server cannot count.
 	ErrStateNotReadable = errors.New("the server cannot read the state of the workspace")
 	// ErrDeleteOverride: a forced delete that needs unit:delete-forced, with an entry that names another action.
-	ErrDeleteOverride = errors.New("the delete of a workspace that still manages resources needs the action unit:delete-forced")
+	ErrDeleteOverride = errors.New("the workspace still manages resources, or the server cannot read its state. " +
+		"The delete needs the action unit:delete-forced")
 	// ErrStateChanged: the current state version is not the one that was counted.
 	ErrStateChanged = errors.New("the state changed during the delete")
 )
 
-// NeedsDeleteOverride reports whether a forced delete of ref needs unit:delete-forced.
-func (s *Service) NeedsDeleteOverride(ctx context.Context, ref Ref) (bool, error)
+type CheckedState struct{ /* unexported */ }
+
+// NeedsOverride reports whether a forced delete needs unit:delete-forced. It is
+// true for the zero value.
+func (c CheckedState) NeedsOverride() bool
+
+// CheckState counts the managed resources of the current state of ref.
+func (s *Service) CheckState(ctx context.Context, ref Ref) (CheckedState, error)
 
 // SafeDelete soft-deletes ref. It returns ErrHasResources, ErrStateNotReadable,
-// ErrStateChanged, ErrLocked, ErrPendingState or ErrNotFound, and then changes nothing.
+// dependency.ErrHasDependents, ErrStateChanged, ErrLocked, ErrPendingState or
+// ErrNotFound, and then changes nothing.
 func (s *Service) SafeDelete(ctx context.Context, ref Ref, e audit.Entry) error
 
-// ForceDelete soft-deletes ref. It returns ErrDeleteOverride, ErrStateChanged,
-// ErrLocked, ErrPendingState or ErrNotFound, and then changes nothing.
-func (s *Service) ForceDelete(ctx context.Context, ref Ref, e audit.Entry) error
+// ForceDelete soft-deletes the workspace of checked. It returns ErrDeleteOverride,
+// ErrStateChanged, ErrLocked, ErrPendingState, ErrNotFound, or ErrInvalid for a
+// zero checked, and then changes nothing.
+func (s *Service) ForceDelete(ctx context.Context, ref Ref, checked CheckedState, e audit.Entry) error
 
-// Store: DeleteWorkspace gets the checked state. It returns ErrStateChanged when
-// the current state version of ref is not the one of checked.
-DeleteWorkspace(ctx context.Context, ref Ref, checked CheckedState, fence namespace.Fence, d inventory.Deletion) error
+// Store. mode says whether followers stop the delete.
+DeleteWorkspace(ctx context.Context, ref Ref, checked CheckedState, mode DeleteMode, fence namespace.Fence, d inventory.Deletion) error
 ```
 
-For the routes of #1211, task 2.3.2: the handler calls `SafeDelete` after its check for followers, and maps the errors:
+For the routes of #1211, task 2.3.2: the handler calls `SafeDelete` and maps the errors. `<id>` is the workspace ID, and `<console>` is the console page of the workspace.
 
 | Error | Status | Detail |
 | --- | --- | --- |
-| `ErrHasResources` | 409 | "The workspace still manages resources. Run tofu destroy first." |
-| `ErrStateNotReadable` | 409 | "The server cannot read the state of the workspace, so it cannot tell whether resources exist." |
+| `ErrHasResources` | 409 | "The workspace still manages resources. Run tofu destroy first. See GET /api/dustpan/v1/namespaces/{namespace}/units/<id>/dependents and <console>." |
+| `ErrStateNotReadable` | 409 | "The server cannot read the state of the workspace, so it cannot tell whether resources exist. Delete with -force. See <console>." |
+| `dependency.ErrHasDependents` | 409 | "Other stacks and workspaces depend on the workspace. See GET /api/dustpan/v1/namespaces/{namespace}/units/<id>/dependents and <console>." |
 | `ErrStateChanged` | 409 | "The state changed during the delete. Run the command again." |
-| `ErrLocked` | 409 | The text that main has. It holds the word `locked`. |
+| `ErrPendingState` | 409 | "A run writes a new state version. Run the command again when it ends." |
+| `ErrLocked`, also with `manuallock.ErrLocked` | 409 | "The workspace is locked. See <console>." |
 
-`DELETE /api/v2/organizations/{organization}/workspaces/{workspace}`: 204; 403 with the text of `ErrDeleteOverride` and "Run tofu destroy first, or ask an administrator for the action."; 409 for `ErrStateChanged` and for the errors that main has. Actions: `unit:manage`, and `unit:delete-forced` for a workspace with resources or an unreadable state, both on the workspace.
+`{namespace}` stays a placeholder in the text, because the detail holds no name.
+
+`DELETE` of a workspace: 204; 403 with the text of `ErrDeleteOverride` and "Run tofu destroy first, or ask an administrator for the action."; 409 for `ErrStateChanged` and for the errors that main has. Actions: `unit:manage`, and `unit:delete-forced` when `NeedsOverride` is true, both on the workspace.
 
 Workspace document: `permissions` gets `"can-force-delete": true` or `false`.
 
@@ -67,9 +80,11 @@ No schema changes.
 | --- | --- | --- | --- |
 | handler | Authorizes `unit:delete-forced` on the workspace | A maintainer; a caller with the action on another workspace; an authorizer that fails | No delete. A denied entry for a refusal |
 | service | `ForceDelete` reads the action of the entry | Entries with an empty action, `unit:manage`, other case, a space, a line break | `ErrDeleteOverride`, and the store gets no delete |
-| service | The count fails closed | An encrypted state, a missing blob, `resources` that is not a list, a state of the largest size | Counts as not readable |
+| service | The count fails closed | An encrypted state, a missing blob, a missing or wrong `resources` or `instances`, an unknown mode or version | Counts as not readable |
+| service and store | A zero `CheckedState` | `workspace.CheckedState{}` straight to each | `ErrInvalid`, and no delete |
 | store | The comparison in the transaction | A state version that lands after the count, on both stores | `ErrStateChanged`, and the workspace stays |
-| answer | Constant details | A workspace named `locked` and one with a name of HTML | No detail holds the name. Only the lock text holds `locked` |
+| store | The check for followers in the transaction | A follower that is added after the count, on both stores | `dependency.ErrHasDependents` for a safe delete |
+| answer | Constant details | A workspace whose name is `locked`, and one whose name is HTML | No detail holds the name. Only the detail for a lock holds `locked` |
 
 ## Failure modes
 
@@ -83,4 +98,5 @@ No schema changes.
 ## Risks
 
 - A delete reads the whole state, up to the largest state of the installation. The read uses the budget for large bodies (`--max-body-bytes-in-flight`), like the other full reads.
+- The delete of the workspace service and of its store has callers in the TFE handler, the store suites and the tests of `pkg/dustpan`. An embedder reaches the service through `Server.Workspaces()`. Each caller changes, and the release notes name the change.
 - A script that runs `tofu workspace delete -force` as a maintainer now gets 403 for a workspace with resources.
