@@ -450,6 +450,9 @@ func finishRow(
 // row whose operation ended failed or canceled. The error text is the last
 // error of the operation.
 func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var n int64
 
 	err := s.inMinimumTx(ctx, func(q *db.Queries) error {

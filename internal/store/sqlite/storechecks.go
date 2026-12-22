@@ -188,6 +188,9 @@ func finishStoreCheckFailure(ctx context.Context, q *db.Queries, id storecheck.I
 
 // FailEndedChecks implements storecheck.Records.
 func (s *Store) FailEndedChecks(ctx context.Context, endedAt time.Time) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var n int64
 
 	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
