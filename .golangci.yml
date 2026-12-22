@@ -875,7 +875,7 @@ linters:
         linters:
           - forbidigo
         text: never choose the action by the method
-      - path: (_test\.go$|^internal/api/(route|idempotent|refusal)/|^internal/api/runnerapi/(enforce|session)\.go$)
+      - path: (_test\.go$|^internal/api/(route/route|idempotent/idempotent|refusal/refusal|runnerapi/enforce|runnerapi/session)\.go$)
         linters:
           - forbidigo
         text: never choose the action by the method
