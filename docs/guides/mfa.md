@@ -118,7 +118,11 @@ signs the person in, but gives no fresh step.
 While built-in MFA and `freshAuthEnabled` are on, a new access token and the
 reveal of a secret need this fresh step. For a person with a second factor, a
 session that started with a password alone gets 403 with
-`mfa.fresh-step-required` and the path of a new sign-in.
+`mfa.fresh-step-required` and the path of a new sign-in. The step lasts for the
+window of the session policy. The browser holds its proof in a cookie of 5
+minutes. Only a request to `/api/server/` or `/api/dustpan/v1/` in the last
+minute of the cookie renews it. So a reveal can ask for a new sign-in before the
+window ends.
 
 ## Limits
 

@@ -40,6 +40,7 @@ func TestStepRule(t *testing.T) {
 		kind    session.FreshKind
 		owner   principal.Kind
 		verdict sessionauth.StepVerdict
+		age     time.Duration
 		noGate  bool
 		fails   bool
 	}{
@@ -49,6 +50,10 @@ func TestStepRule(t *testing.T) {
 		},
 		"second factor": {
 			policy: stepPolicy{on: true, err: nil}, kind: session.FreshMFA, verdict: sessionauth.StepPassed,
+		},
+		"an old second factor": {
+			policy: stepPolicy{on: true, err: nil}, kind: session.FreshMFA, age: time.Hour + time.Second,
+			verdict: sessionauth.StepStale,
 		},
 		"password with a factor": {
 			policy: stepPolicy{on: true, err: nil}, kind: session.FreshPassword, verdict: sessionauth.StepStale,
@@ -75,15 +80,20 @@ func TestStepRule(t *testing.T) {
 				owner.Kind = tc.owner
 			}
 
-			at := e.sessions.Now()
+			at := e.sessions.Now().Add(-tc.age)
 
-			verdict, err := e.handler.StepRule(t.Context(), sessionauth.SignIn{
+			answer, err := e.handler.StepRule(t.Context(), sessionauth.SignIn{
 				At: at, Provider: session.LocalProviderID, Owner: owner,
 				Fresh: sessionauth.FreshFact{MFAAt: at, At: at, Kind: tc.kind},
 			}, time.Hour)
 
 			if (err != nil) != tc.fails || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Fatalf("StepRule: err = %v, want %v (fails %t)", err, tc.want, tc.fails)
+			}
+
+			verdict := answer.Verdict
+			if verdict == sessionauth.StepStale && answer.Path != sessionauth.LocalSignInPath {
+				t.Errorf("path = %q, want the password sign-in", answer.Path)
 			}
 
 			if tc.fails && verdict == sessionauth.StepPassed || !tc.fails && verdict != tc.verdict {

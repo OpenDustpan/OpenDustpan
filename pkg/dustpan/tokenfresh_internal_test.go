@@ -93,8 +93,8 @@ func TestTokenFreshCheckAsksTheRule(t *testing.T) {
 		}
 
 		checker.SetStepRule(
-			func(context.Context, sessionauth.SignIn, time.Duration) (sessionauth.StepVerdict, error) {
-				return verdict, nil
+			func(context.Context, sessionauth.SignIn, time.Duration) (sessionauth.StepAnswer, error) {
+				return sessionauth.StepAnswer{Path: "", Verdict: verdict}, nil
 			})
 
 		check := tokenFreshCheck(

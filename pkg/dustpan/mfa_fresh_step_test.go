@@ -83,7 +83,7 @@ func (s mfaServer) seedReveal(t *testing.T) []stepRoute {
 		{name: "token", path: "/api/dustpan/v1/me/tokens", body: `{"name":"laptop"}`},
 		{
 			name: "TFE reveal", path: "/api/v2/state-versions/" + version + "/actions/reveal",
-			body: `{"data":{"type":"state-version-reveals","attributes":{"path":"outputs.password.value"}}}`,
+			body: `{"data":{"type":"state-version-reveals","attributes":{"path":"/outputs/password/value"}}}`,
 		},
 		{
 			name: "Pulumi reveal", path: "/api/stacks/acme/web/prod/state/latest/reveal",
@@ -134,6 +134,11 @@ func (s mfaServer) wantStep(t *testing.T, what string, signIn *httptest.Response
 		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
 			t.Errorf("%s: %s = %d, want the step to pass: %s", what, route.name, rec.Code, rec.Body)
 		}
+
+		// The TFE row reveals the value, so its absence in a refusal has a meaning.
+		if route.name == "TFE reveal" && !strings.Contains(rec.Body.String(), "made-up-value") {
+			t.Errorf("%s: %s = %d with no value: %s", what, route.name, rec.Code, rec.Body)
+		}
 	}
 }
 
@@ -178,7 +183,7 @@ func (s mfaServer) wantNoStep(t *testing.T, what string, signIn *httptest.Respon
 			t.Errorf("%s: %s = %d, want 403 %s: %s", what, route.name, rec.Code, freshStepCode, body)
 		}
 
-		if !strings.Contains(body, "/sign-in/") || strings.Contains(body, "made-up-value") {
+		if !strings.Contains(body, sessionauth.LocalSignInPath) || strings.Contains(body, "made-up-value") {
 			t.Errorf("%s: %s: no path of a new sign-in, or the secret value: %s", what, route.name, body)
 		}
 	}
@@ -196,8 +201,9 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	routes := s.seedReveal(t)
 	reveals := routes[1:]
 
-	// A window under the idle time of a session, so that the session outlives it.
-	policy := s.do(t, http.MethodPatch, "/api/server/session-policy", `{"freshAuthSeconds":300}`, administrator())
+	// A window under the life of the access cookie, so that the window decides and
+	// not the end of the cookie.
+	policy := s.do(t, http.MethodPatch, "/api/server/session-policy", `{"freshAuthSeconds":60}`, administrator())
 	wantAnswer(t, "window", policy, http.StatusOK, "")
 	s.set(t, `{"freshAuthEnabled":true}`)
 
@@ -222,6 +228,6 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	wantAnswer(t, "TOTP", factor, http.StatusNoContent, "")
 	s.wantStep(t, "a new second factor", factor, routes)
 
-	ahead.Store(int64(6 * time.Minute))
+	ahead.Store(int64(2 * time.Minute))
 	s.wantNoStep(t, "an old second factor", factor, routes)
 }
