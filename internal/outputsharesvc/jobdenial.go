@@ -193,6 +193,13 @@ func (c *Checker) appendEntry(ctx context.Context, e audit.Entry) error {
 	return nil
 }
 
+// jobRefusal is the check that refused a job read and, for a job of a trigger,
+// the class of the cause.
+type jobRefusal struct {
+	check string
+	cause triggerDenialError
+}
+
 // writeJobRefusal writes the denied entry of a job read that a check refuses
 // before the checker can name a producer: a job that is not live, a unit of
 // another namespace than the job, or a unit that does not exist. The caller
@@ -201,11 +208,13 @@ func (c *Checker) appendEntry(ctx context.Context, e audit.Entry) error {
 // The entry goes to the namespace of the request path when it exists: its
 // administrators own the outputs that the job tried to read. Else it goes to
 // the namespace of the job, and else to the installation. It names the job,
-// the token ID, the path namespace and unit ID, and the check.
+// the token ID, the path namespace and unit ID, and the check. For a job of a
+// trigger it also names the class cause. An empty cause adds nothing.
 func (c *Checker) writeJobRefusal(
 	ctx context.Context,
 	p identity.Principal,
-	pathNamespace, unitID, check string,
+	pathNamespace, unitID string,
+	refusal jobRefusal,
 ) {
 	if c.jobs == nil {
 		return
@@ -246,7 +255,10 @@ func (c *Checker) writeJobRefusal(
 		e.JobID = jobText
 	}
 	e.Reason = fmt.Sprintf("%s%s for job %s on unit %s of namespace %s",
-		denialReasonPrefix, check, jobText, idText, pathText)
+		denialReasonPrefix, refusal.check, jobText, idText, pathText)
+	if refusal.cause != "" {
+		e.Reason += ": " + string(refusal.cause)
+	}
 	candidates := []namespace.Name{jobNamespace}
 	if pathOK {
 		candidates = []namespace.Name{path, jobNamespace}
@@ -255,7 +267,11 @@ func (c *Checker) writeJobRefusal(
 
 	err := c.writeLimited(ctx, c.jobs.limiter, jobKey(p, jobNamespace), e)
 	if err != nil && !errors.Is(err, ErrJobReadLimited) {
-		c.logger.WarnContext(ctx, "audit entry of a refused job output read failed", slog.String("check", check))
+		c.logger.WarnContext(
+			ctx,
+			"audit entry of a refused job output read failed",
+			slog.String("check", refusal.check),
+		)
 	}
 }
 
@@ -305,7 +321,7 @@ func (c *Checker) RecordJobRefusal(ctx context.Context, p identity.Principal, pa
 		return
 	}
 
-	c.writeJobRefusal(ctx, p, pathNamespace, id, check)
+	c.writeJobRefusal(ctx, p, pathNamespace, id, jobRefusal{check: check, cause: ""})
 }
 
 // JobRefusal records the denied entry of a job read that a route refuses
@@ -320,5 +336,5 @@ func (r *Reader) JobRefusal(ctx context.Context, p identity.Principal, pathNames
 		return
 	}
 
-	c.writeJobRefusal(ctx, p, pathNamespace, unitID, check)
+	c.writeJobRefusal(ctx, p, pathNamespace, unitID, jobRefusal{check: check, cause: ""})
 }
