@@ -24,18 +24,21 @@ After this change:
 
 | Case | Answer | What helps |
 | --- | --- | --- |
-| An installation has more than 100 million blobs | The backup fails before the first copy. The text names the list, the number and the limit | Delete old history with the retention settings, then run `opendustpan backup` again |
+| An installation has more than 10 million blobs | The backup fails before the first copy. The text names the list and the limit | Delete old history with the retention settings, then run `opendustpan backup` again |
 | A part is missing, cut, changed or in the place of another part | `opendustpan backup check` and the restore stop with `backup.corrupt`. The live data does not change | Restore another backup |
 | The backup has format 3 | The restore stops, as now for each unknown format | Run `opendustpan backup` again on the source installation |
 
 ## What changes
 
 - The blobs, the damaged blobs and the registry files of a backup go into parts of 10,000 entries. The manifest names each part with its number of entries, its size and its SHA-256.
+- Each blob entry has the SHA-256 of the stored bytes. The backup, the check and the restore compare it.
+- One function reads and checks all parts of the three lists. The end step of a backup, the check and the stage step of a restore call it, so no bad part is found first in maintenance mode.
 - The writer decodes each part and the manifest with the function of the reader before it stores them.
 - Each other list of the manifest gets a limit that the writer and the reader share.
 - A restore and a check read the blob list one part at a time.
 - The manifest format goes from 3 to 4, one time. The place for an authentication is decided now, so #5708 needs no new format.
 - The API answers give numbers and no list. The CLI reads these numbers.
+- The audit entries of a restore name the SHA-256 of the manifest (issue #5854).
 
 ## The other lists of the manifest
 
@@ -54,29 +57,30 @@ This is the result of reading the writer and the reader on main.
 ## Out of scope
 
 - The authentication of a backup (#5708). The project owner decides it.
-- The memory for the references of all blobs in the writer and in the check of the staged data. It is about 130 bytes for each blob, by calculation.
-- The SHA-256 of the manifest in the audit entries of a restore. ADR 212 decision 5 asks for it, and main does not write it: `restoreAuditObject` in `pkg/backup/restore_steps.go` has the ID and the access mode only. This needs an issue of its own.
-- The console. Its repository needs a change, because the answer has no `manifest.blobs` any more.
+- The memory for the references of all blobs in the writer and in the check of the staged data. The limit of 10 million blobs is there for this reason. The design gives the number.
+- The objects that a failed or canceled backup leaves in the target (issue #5853).
+- The read of the manifest after the swap with no comparison (issue #5852). It has a pull request of its own, before this change.
+- The console. Its repository needs a change of its own. It reads only `manifest.blobs`, for the number and the sum of the bytes, and it shows an error without that list. It must accept the two forms before a server without the list goes out.
 
 ## ADR check
 
-ADR 460 records the decisions of the lead. The project owner did not accept it yet. No ADR below has the tag "(owner)" on a decision that this change touches.
+ADR 460 records the decisions of the lead. The project owner did not accept it yet. The project owner decided ADR 253 (its status line says so) and the format of ADR 42. So this change needs the yes of the project owner.
 
 - **ADR 30 decision 6.** "It holds a format number, the backup ID, [...] and the key, size and MD5 of each blob." and "The format is internal in this milestone." ADR 460 changes it: the manifest names the parts. Decision 5 stays: "The server writes the manifest last."
 - **ADR 30 decision 2.** "It then copies each blob that the SQL data names." No change.
 - **ADR 42 decision 4.** "The manifest format number goes to 2." "Restore refuses a manifest with format 1, before it changes anything". ADR 460 changes the number to 4. The refusal of another number stays.
-- **ADR 253 decision 2.** "The manifest format number rises from 2 to 3." "There is no conversion and no compatibility path." ADR 460 changes the number to 4. The kind stays a required member. ADR 389 changes decision 6 only.
+- **ADR 253 decision 2.** "The manifest format number rises from 2 to 3." "There is no conversion and no compatibility path." ADR 460 changes the number to 4. The kind stays a required member. The status line says "The project owner decided it." ADR 389 changes decision 6 only.
 - **ADR 253 decision 3.** "The manifest is not authenticated." No change now. #5708 can change it.
-- **ADR 212 decision 5.** Each audit entry of a restore names "the SHA-256 of the backup manifest". No conflict. The SHA-256 of the exact bytes covers the parts through their hashes.
+- **ADR 212 decision 5.** Each audit entry of a restore names "the SHA-256 of the backup manifest". Main does not write it (issue #5854). This change writes the SHA-256 of the exact bytes, which covers the parts through their hashes. ADR 460 changes one part: the start entry does not name it, because the server writes that entry before it reads the manifest.
 - **ADR 38 decision 3.** The checks before a restore include "every blob that the manifest names: present, with the size and checksum from the manifest". No change in the rule. The names come from the parts.
 - **ADR 72.** A shape that no tag shipped needs no upgrade path. Proof: `git tag` gives no line.
 - **ADR 281.** The database decides which write counts. A part is under the prefix of its attempt, so the clean-up of a stopped attempt deletes it with the other objects.
 
 ## Open questions
 
-none
+- **Does the project owner accept ADR 460?** The project owner decides. It changes the format number of ADR 42 and ADR 253, and it sets the limit of 10 million blobs. No code starts before the answer.
 
-Considered:
+Considered and closed:
 
 - **Is the authentication part of this change?** No. ADR 460 decision 5 gives its place only. The project owner answers #5708. Each answer there fits: a MAC, a signature or both cover the same bytes in the object of their own.
 - **Must a key ring or the key-encryption key be known now?** No. The object of the authentication names its key, and the manifest does not.

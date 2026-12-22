@@ -20,7 +20,7 @@ A backup SHALL write its blobs, its damaged blobs and its registry files as thre
 
 ### Requirement: Changed part refused before the swap
 
-The server SHALL compare the size and the SHA-256 of a part with the manifest before it uses an entry of the part, SHALL read at most one byte more than the size in the manifest, and SHALL refuse a list whose keys do not go up from entry to entry and from part to part.
+The server SHALL compare the size and the SHA-256 of a part with the manifest before it uses an entry of the part, SHALL read at most one byte more than the size in the manifest, and SHALL refuse a list whose keys do not go up from entry to entry and from part to part. One function SHALL check all parts of the three lists. The end step of a backup, the check of a backup and the stage step of a restore SHALL call it.
 
 #### Scenario: Missing, cut or changed part
 - **WHEN** a part of a backup is missing, has one byte fewer, or has one changed byte
@@ -34,9 +34,37 @@ The server SHALL compare the size and the SHA-256 of a part with the manifest be
 - **WHEN** two parts name the same blob key and the manifest holds the correct SHA-256 of both
 - **THEN** `backup check` and the restore report `backup.corrupt`
 
+#### Scenario: Bad part of the damaged blobs or of the registry files
+- **WHEN** a part of the damaged blobs or of the registry files has one changed byte
+- **THEN** a full restore and a check-only restore fail with `backup.corrupt` before maintenance mode
+
+#### Scenario: Key in two lists
+- **WHEN** a blob key is in the blob list and in the damaged list, and each SHA-256 in the manifest is correct
+- **THEN** `backup check` and the restore report `backup.corrupt`
+
+#### Scenario: Part changed after the swap
+- **WHEN** a part changes in the target after the swap of a restore
+- **THEN** the end step writes no blob, and the restore ends failed with a text that says that the database is restored and that blobs can be missing, and that names the command for the backup from before the restore
+
 #### Scenario: Part changed after the check step
 - **WHEN** a part changes in the target between the check step and the copy step of a restore
-- **THEN** the copy step stops and writes no live blob from that part
+- **THEN** the copy step stops, writes no live blob from that part, and the live rows do not change
+
+### Requirement: SHA-256 of each blob in a backup
+
+Each blob entry of a backup SHALL hold the SHA-256 of the stored bytes in the target, and the check of a backup and each copy of a restore SHALL compare it before a byte reaches a live key.
+
+#### Scenario: Other bytes with the same MD5
+- **WHEN** the target holds a blob with the size and the MD5 of its entry and with other bytes
+- **THEN** `backup check` reports `backup.corrupt`, and a restore writes no live blob from it
+
+### Requirement: Manifest named in the audit entries of a restore
+
+Each audit entry that the server writes for a restore after the stage step SHALL name the SHA-256 of the exact bytes of the manifest.
+
+#### Scenario: End of a restore
+- **WHEN** a restore succeeds, fails before the swap, or fails after the swap
+- **THEN** its end entry names the SHA-256 that `sha256sum` gives for `manifest.json`
 
 ### Requirement: A backup reads what it writes
 
@@ -52,7 +80,7 @@ The backup SHALL decode each part and the manifest with the function of the read
 
 ### Requirement: List above the limit refused before the copy
 
-When a list of a backup has more entries than its limit, the server SHALL fail the backup before it copies the first blob, with the code `backup.list-too-long` and a text that names the list, the number and the limit.
+When an installation has more entries for a list of a backup than the limit, the snapshot SHALL stop at the limit, and the server SHALL fail the backup before it copies the first blob, with the code `backup.list-too-long` and a text that names the list, the limit and the command that helps. The limit of each of the three lists SHALL be 10 million entries.
 
 #### Scenario: Too many blobs
 - **WHEN** the export names more blobs than the limit
@@ -64,7 +92,7 @@ When a list of a backup has more entries than its limit, the server SHALL fail t
 
 ### Requirement: Pinned manifest bytes
 
-A restore SHALL pin the SHA-256 of the exact bytes of `manifest.json`, SHALL refuse a manifest with a member that the server does not know, and SHALL refuse a manifest whose bytes changed after the pin.
+A restore SHALL pin the SHA-256 of the exact bytes of `manifest.json`, SHALL refuse a manifest whose bytes are not the bytes that the server writes for it, and SHALL refuse a manifest whose bytes changed after the pin.
 
 #### Scenario: White space changed after the pin
 - **WHEN** the manifest gets one more space after the stage step

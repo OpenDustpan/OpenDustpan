@@ -1,12 +1,13 @@
 # 460. The blob list of a backup is in parts, and a backup reads what it writes
 
-Status: accepted · 2026-12-22. Records decisions of the lead of 22 December 2026. The project owner did not accept them yet
+Status: proposed · 2026-12-22. The lead proposes it. The project owner did not accept it yet
 
 Changes:
 
 - Changes ADR 30 decision 6: the manifest names the parts of the blob list, and not each blob.
 - Changes ADR 42 decision 4: the manifest format number goes to 4.
 - Changes ADR 253 decision 2: the manifest format number goes from 3 to 4.
+- Changes ADR 212 decision 5: the start entry of a restore does not name the SHA-256 of the manifest.
 
 ## Context
 
@@ -28,51 +29,62 @@ backup format, so a change needs no code for an earlier one (ADR 72).
 
 ## Decision
 
-1. **Lists in parts (lead, 2026-12-22).** The blobs, the
-   damaged blobs and the registry files of a backup are three lists. Each list
-   is in parts of 10,000
-   entries, and the last part can have fewer. A part is one object in the
-   directory of the attempt. The manifest names each part with its number of
-   entries, its size and its SHA-256, in order. The manifest names no key of a
-   part object. The reader makes the key from the list and the position.
-2. **A changed part stops the restore before the swap (lead, 2026-12-22).** The reader reads one part into memory, compares its size and its
-   SHA-256 with the manifest, and only then decodes it. A missing part, two parts
-   in each other's place, a cut part or a changed part is `ErrCorrupt`. The keys
-   go up in the whole list, also from one part to the next, so no key is in the
-   list two times.
-3. **A backup reads what it writes (lead, 2026-12-22).** The
-   writer decodes each part and the manifest with the function of the reader
-   before it stores them. The writer has no limit of its own. A test limit
-   reaches the writer and the reader through one value. So a backup cannot store
-   a list that its reader refuses.
-4. **Each list has a limit (lead, 2026-12-22).** The numbers
-   are a proposal of this ADR:
+This ADR is a proposal. The text below is a decision only when the project
+owner accepts it.
+
+1. **Lists in parts.** The blobs, the damaged blobs and the registry files of a
+   backup are three lists. Each list is in parts of 10,000 entries, and the last
+   part can have fewer. A part is one object in the directory of the attempt.
+   The manifest names each part with its number of entries, its size and its
+   SHA-256, in order. The manifest names no key of a part object. The reader
+   makes the key from the list and the position.
+2. **Each blob entry has the SHA-256 of the stored bytes.** The entry on main
+   has the size and the MD5 only. Two contents can have one MD5, so these two
+   values do not name the bytes. The backup computes the SHA-256 when it copies
+   a blob. The check and the restore compare the size, the MD5 and the SHA-256.
+3. **A changed part stops the restore before the swap.** The reader reads one
+   part into memory, compares its size and its SHA-256 with the manifest, and
+   only then decodes it. A missing part, two parts in each other's place, a cut
+   part or a changed part is `ErrCorrupt`. One function reads and checks all
+   parts of the three lists, with the rules between the lists. The end step of a
+   backup, the check of a backup, and the stage step of a restore call it.
+4. **A backup reads what it writes.** The writer decodes each part and the
+   manifest with the function of the reader before it stores them. The writer
+   and the reader get their limits from one value. So a backup cannot store a
+   list that its reader refuses.
+5. **Each list has a limit.**
 
    | List | Limit |
    | --- | --- |
-   | Parts of each of the three lists | 10,000, so 100 million entries |
+   | Entries of each of the three lists | 10 million, in 1,000 parts |
    | Size of a part | 8 MiB |
    | Key IDs, and primary installations | 1,000 each, 256 bytes for each |
    | Blobs with no size and MD5 (`unverified`) | 10,000, as now. The reader refuses more too |
    | Table files and row counts | one for each table of the server |
    | Size of the manifest | 16 MiB |
 
-   A backup above a limit fails before it copies the first blob. The error names
-   the list, the number and the limit.
-5. **The place of an authentication (lead, 2026-12-22).** An
-   authentication of a backup covers the exact bytes of `manifest.json`. The
-   manifest holds the SHA-256 of each other part of the backup, so this is
-   sufficient. It is in an object of its own next to the manifest. So a later
-   authentication does not change the manifest or its format number, and a new
-   key can make a new authentication with no new backup. This ADR adds no
-   authentication. The project owner decides that in issue #5708.
-6. **The restore pins the exact bytes.** The digest that a restore pins is
-   the SHA-256 of the bytes of `manifest.json`. An
-   operator can compute the same value with `sha256sum`. The reader refuses a
-   member that it does not know.
-7. **The API does not send the list.** The answers with a manifest give the
-   number of blobs and their bytes, and the number and the bytes of the registry
-   files. They do not give the entries. The entries are in the target.
+   A backup above a limit fails before it copies the first blob. The snapshot
+   stops at the limit, before the list in memory grows above it. The error names
+   the list and the limit. The guide gives the limit of 10 million blobs.
+6. **The place of an authentication.** An authentication of a backup covers the
+   exact bytes of `manifest.json`. The manifest holds the SHA-256 of each table
+   file and of each part, and each blob entry in a part holds the SHA-256 of its
+   blob. So this covers all bytes of the backup. The authentication is in an
+   object of its own next to the manifest. So it does not change the manifest or
+   its format number, and a new key can make a new authentication with no new
+   backup. This ADR adds no authentication. The project owner decides that in
+   issue #5708.
+7. **One form of the bytes.** The reader encodes the decoded manifest again and
+   refuses bytes that differ. It does the same for each part. So a member that
+   it does not know, a member that is there two times and other white space are
+   refused. The digest that a restore pins is the SHA-256 of the exact bytes of
+   `manifest.json`. The end entry and the failure entry of a restore name
+   it, as ADR 212 decision 5 says. The start entry does not: the server writes it
+   when it accepts the request, before it reads the manifest. The restore ID
+   joins the entries.
+8. **The API does not send the lists.** The answers with a manifest give the
+   number and the bytes of the blobs and of the registry files, and the number of
+   the damaged blobs. The entries are in the target.
 
 ## Alternatives
 
@@ -87,8 +99,8 @@ backup format, so a change needs no code for an earlier one (ADR 72).
   must then leave the field out, so writer and reader need one common form of the
   JSON. An object of its own covers the bytes as they are.
 - **Compressed parts.** They are smaller. But the reader then needs a second
-  limit, for the size after the decompression. The parts have about 15 MB for
-  100,000 item keys. This ADR takes the simple form.
+  limit, for the size after the decompression. The parts have about 23 MB for
+  100,000 item keys, by calculation. This ADR takes the simple form.
 - **A limit of 10 on the damaged blobs.** A restore refuses more missing live
   blobs than that. But it reads the number and the first keys from the backup
   that it made before. With the limit, that backup fails, and the operator loses
@@ -96,17 +108,26 @@ backup format, so a change needs no code for an earlier one (ADR 72).
 
 ## Consequences
 
-- The number of blobs does not stop a backup below 100 million.
-- A backup of format 3 does not restore on a server with this change. No tag
-  shipped format 3. An operator who tests main makes a new backup.
+- An installation with more than 10 million blobs can make no backup. A higher
+  limit needs a writer that does not hold the references of all blobs.
 - The manifest and one part are in memory at a time. The writer and the check of
   the staged data still hold one list of the references of all blobs, as now.
-  This list is about 130 bytes for each blob, by calculation. Issue #5777 does
-  not remove it.
+  Measured with a small program for 1 million references with a key of 80 bytes:
+  134 MB as on main, and 164 MB with the SHA-256. The program had 432 MB of heap
+  from the system, because the list grows by copies. By calculation, 10 million
+  blobs need about 1.6 GB for one list, and more while it grows.
+- A backup of format 3 does not restore on a server with this change. No tag
+  shipped format 3. An operator who tests main makes a new backup.
 - A backup makes one more write to the target for each 10,000 blobs. Each of
   these writes reads the claim one time, as each write under `backups/` does.
 - The server reads the parts again in the stage, check, copy and end steps of a
   restore. It reads the objects of all blobs in some of these steps already, so
   this adds one read for each 10,000 blobs.
-- The console must not read `manifest.blobs`. The console repository needs a
-  change before a console with that field meets this server.
+- A part that changes after the check stops the copy. The blobs of the parts
+  before it can then be in the live store. Their bytes are the bytes that the
+  check accepted.
+- A failed or canceled backup leaves its parts in the target, as it leaves its
+  table files on main (issue #5853).
+- The console reads the number and the bytes of the blobs from `manifest.blobs`
+  and shows an error without that list. It must accept the two forms before a
+  server without the list goes out.

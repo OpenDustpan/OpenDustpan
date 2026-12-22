@@ -8,7 +8,16 @@ The fault on main is that the writer and the reader have two rules. This design 
 - `encodeManifest` does the same with `parseManifest`.
 - The writer stores only a value of the unexported type `checkedObject`. Only these two functions make one. So no code path stores a manifest or a part that the reader refuses.
 
-This does not find a list that is too long before the copy, because the parts exist only after it. So `refuseExport`, which runs before the first copy, also compares the numbers with the limits. This check gives the early refusal. The check above is the one that decides.
+This does not find a list that is too long before the copy, because the parts exist only after it. So the collector of the snapshot stops at the limit, before it adds the entry above it. The list in memory never grows above the limit. The service compares the number again before the first copy, and does not rely on the collector.
+
+The reader has one form for the bytes. `parseManifest` and `decodePart` encode the decoded value again and compare the bytes with the input. This is where the strict decode is: `Manifest` has its own `UnmarshalJSON`, which calls `json.Unmarshal`, so `DisallowUnknownFields` on a decoder outside it has no effect. The comparison refuses an unknown member, a member that is there two times, a member name in other case, and other white space. The check of the format number comes before it, so a manifest of another format keeps its own error.
+
+`checkLists(ctx, target, manifest)` reads each part of the three lists one time and checks all rules, also the rules between the lists. It returns the unexported type `checkedLists`, and only it makes one. The end step of a backup, `Check`, and the stage step of a restore call it. A check-only restore runs the stage step. The other steps get their pages from a `checkedLists` or from the pinned manifest, and compare the SHA-256 of each part again.
+
+`checkLists` checks these rules between the lists:
+
+- A key is in one of `blobs`, `damaged` and `unverified` only, as `damagedOnce` checks now.
+- Each registry file has its blob in `blobs`, with the same size and the same SHA-256.
 
 ## The objects of a backup
 
@@ -26,17 +35,26 @@ blobs/<blob key>                                          as now
 
 The write order is: table files, blobs, parts, manifest, check, `live.json`. An authentication (#5708) goes to `backups/<id>/<attempt>/manifest.auth.json` after the manifest and before `live.json`. This change writes no such object, and no reader looks for it.
 
-The names are under the prefix of the attempt. So the fence of the target writes covers them, and the clean-up of a stopped attempt deletes them, with no new code.
+The names are under the prefix of the attempt. So the fence of the target writes covers them. `cleanupOrphans` deletes the parts of an earlier attempt when a later attempt of the same backup succeeds, and `clearPartial` deletes them when the same attempt runs again. This needs no new code. It does not cover a backup that ends failed or canceled: its parts stay in the target, as its table files do on main (issue #5853).
+
+A target with object lock refuses a delete. Then `clearPartial` fails, and with it the write step. This is the same on main for the table files.
 
 ## How a reader uses a part
 
 1. The reader takes the entry at position n of the list in the manifest. It makes the key of the part from the attempt, the list and n. The manifest cannot name a key, so a changed manifest cannot point to another object.
 2. It reads at most the size of the entry and one more byte. The manifest check refused a size above 8 MiB before.
 3. It compares the size and the SHA-256. A difference is `ErrCorrupt`.
-4. It decodes the lines from the bytes in memory. It refuses an unknown member, an entry that is not valid, a number of entries other than the manifest says, and a key that is not after the key before it. The last key of a part goes into the check of the next part.
+4. It decodes the lines from the bytes in memory. It refuses an entry that is not valid, a number of entries other than the manifest says, bytes that differ from the encoded entries, and a key that is not after the key before it. The key of the blobs and of the damaged blobs is the blob key. The key of a registry file is the pair (namespace, SHA-256). The last key of a part goes into the check of the next part.
 5. It gives the entries to the caller.
 
 The check and the use are on the same bytes in memory, so a change of the target between them has no effect. Each step of a restore reads the parts again against the pinned manifest.
+
+A part can change after the check step. The step that reads it then stops:
+
+- **Before the swap.** The live rows do not change. The blobs of the parts before the bad part can be in the live store. Their bytes are the bytes that the check accepted, and no row names a blob that only the backup has.
+- **After the swap.** The end step checks each blob that the restored data names, and copies a missing one. A bad part ends the restore failed. The database is restored, and blobs of that part and of later parts can be missing. The error text says this and names the command for the backup from before the restore. The end step reads all parts one time before it writes the first blob, so a part that is bad at its start causes no write.
+
+On main, the end step does not compare the manifest with the pinned one (issue #5852). The fix of that issue is a condition for this change.
 
 ## The users of the list
 
@@ -44,7 +62,7 @@ The check and the use are on the same bytes in memory, so a change of the target
 | --- | --- |
 | `Check`, `verifyTargetBlobs`, `refuseKeys`, `copyBlobs`, `checkNamedBlobs` | One part at a time |
 | `damagedOnce`, `findingsOf` | A merge of the two sorted lists. `unverified` is a set of at most 10,000 keys |
-| `restoreWant`, `checkStagedBlobs` (SQLite), `checkStagedBlobRefs` (PostgreSQL) | One function, `backup.CompareBlobs`. It sorts the staged references and merges them with the parts. The two copies in the adapters go away |
+| `restoreWant`, `checkStagedBlobs` (SQLite), `checkStagedBlobRefs` (PostgreSQL) | One function, `backup.CompareBlobs`. The wanted list is `blobs` and `damaged` together, because the rows of a backup before a restore name both. `BlobPages` gives the merge of the two sorted lists. The function sorts the staged references and merges them with it. The two copies in the adapters go away |
 | The search for an item key (#5592) | It takes the records in pages of 10,000 and looks for the blobs of one page in the list. The first page is sufficient when one of its blobs is in the backup |
 | `restoreRegistryFiles` | One namespace at a time. The entries are sorted by namespace and SHA-256 |
 | `manifestDigest` | The SHA-256 of the exact bytes of `manifest.json` |
@@ -57,11 +75,24 @@ One table of constants in `pkg/backup/manifest_limits.go`. `maxBackupLimits` is 
 | Limit | Value | Why |
 | --- | --- | --- |
 | Entries in a part | 10,000 | |
-| Size of a part | 8 MiB | A blob key has at most 512 bytes, so 10,000 blob entries have about 6.1 MB at most |
-| Parts of a list | 10,000 | 10,000 part entries have about 1.4 MB |
+| Size of a part | 8 MiB | A blob key has at most 512 bytes, so 10,000 blob entries have about 6.9 MB at most |
+| Entries of a list | 10,000,000, so 1,000 parts | The writer holds one reference for each blob. See "Memory" |
 | Key IDs, primary installations | 1,000 each, 256 bytes each | #5592 has this for the key IDs |
 | `unverified` | 10,000 | `MaxUnverifiedKeys`. At most about 5.2 MB |
 | Manifest | 16 MiB | Above the sum of the lists above and the table files. A test makes the largest manifest that the other limits allow, and the reader accepts it |
+
+### Memory
+
+The encoded lists need one part in memory. The references of all blobs do not get smaller with this change.
+
+Measured on 2026-12-22 with a small Go program that appends 1,000,000 references with a key of 80 bytes. It is not a measurement of a backup:
+
+| Reference | Live heap for 1 million | By calculation for 10 million |
+| --- | --- | --- |
+| As on main | 134 MB | 1.3 GB |
+| With the SHA-256 | 164 MB | 1.6 GB |
+
+The program had 432 MB of heap from the system at the end, because a slice grows by copies. So the peak of a backup can be 2 to 3 times the live heap. Task 3.1 measures a backup of 450,000 blobs and writes the number into the guide.
 
 A restore on main accepts more than 10,000 unverified keys and writes an audit event, for manifests of an earlier version. No such version has a tag, and format 4 refuses its manifests. So the reader refuses more than 10,000, and `recordUnverifiedOverLimit` goes away.
 
@@ -71,10 +102,13 @@ A backup has no authentication. A person who writes to the target can make a par
 
 | Layer | Hostile input | Result |
 | --- | --- | --- |
-| Manifest | A size of a part of 0, of -1 and above 8 MiB. 0 entries, 10,001 entries. A part that is not the last one with fewer than 10,000 entries. 10,001 parts. A SHA-256 that is not 64 lowercase hex characters. A list that is missing or null. An unknown member. A sum of entries that does not match the count | `ErrCorrupt`, before any part is read |
+| Manifest | A size of a part of 0, of -1 and above 8 MiB. 0 entries, 10,001 entries. A part that is not the last one with fewer than 10,000 entries. 1,001 parts. A SHA-256 that is not 64 lowercase hex characters. A list that is missing or null. An unknown member. A sum of entries that does not match the count. A sum that goes above the largest int64. A member two times. White space that the writer does not write | `ErrCorrupt`, before any part is read |
 | Part bytes | A missing part, a cut part, one more byte, one changed byte, two parts in each other's place, a part of another backup, a target that sends bytes with no end | `ErrCorrupt`, and at most the size and one byte are read |
-| Part entries, with a hash that fits | A key two times, in one part and in two parts. Keys that are not in order. A key outside `namespaces/`. An unknown member. A negative size. An empty line. A line with two values | `ErrCorrupt` |
-| Restore | Each case above | The restore fails in the stage or check step. The live data does not change and maintenance mode does not start |
+| Part entries, with a hash that fits | A key two times, in one part and in two parts. Keys that are not in order. A key outside `namespaces/`. An unknown member. A negative size. An empty line. A line with two values. A `bytes` value of the list that is not the sum of the sizes, and sizes whose sum goes above the largest int64 |
+| Damaged part | The cases of the blob part. An unknown state. A reason that does not fit the state. A key that is also in `blobs` or in `unverified` | `ErrCorrupt` |
+| Registry part | The cases of the blob part. The same SHA-256 two times in one namespace. The namespaces not in order. A file with no blob in `blobs`, or with another size. A size above the limit of a file or of a namespace | `ErrCorrupt` |
+| Blob bytes | Bytes with the size and the MD5 of the entry and another SHA-256 | `ErrCorrupt`, and no write to the live store | `ErrCorrupt` |
+| Restore | Each case above, for each of the three lists | The restore fails in the stage step. The live data does not change and maintenance mode does not start |
 | Change after the check | A part that changes between the check step and the copy | The copy step stops, and writes no live blob from that part |
 
 ## Contract
@@ -85,9 +119,9 @@ The manifest has format 4. The members `blobs`, `damaged` and `registryFiles` ch
 {
   "format": 4,
   "blobs": {"count": 25000, "bytes": 731000000, "parts": [
-    {"entries": 10000, "size": 1540000, "sha256": "<64 lowercase hex>"},
-    {"entries": 10000, "size": 1540000, "sha256": "<64 lowercase hex>"},
-    {"entries": 5000, "size": 770000, "sha256": "<64 lowercase hex>"}]},
+    {"entries": 10000, "size": 2310000, "sha256": "<64 lowercase hex>"},
+    {"entries": 10000, "size": 2310000, "sha256": "<64 lowercase hex>"},
+    {"entries": 5000, "size": 1155000, "sha256": "<64 lowercase hex>"}]},
   "damaged": {"count": 0, "bytes": 0, "parts": []},
   "registryFiles": {"version": 1, "count": 0, "bytes": 0, "parts": []}
 }
@@ -95,7 +129,7 @@ The manifest has format 4. The members `blobs`, `damaged` and `registryFiles` ch
 
 The three members are required. `bytes` is the sum of the sizes of the named blobs or files. A line of a part is one JSON object and ends with one line feed:
 
-- `blobs`: `{"key", "size", "md5", "sealed"}`, as an entry on main.
+- `blobs`: `{"key", "size", "md5", "sha256", "sealed"}`. `sha256` is new: the SHA-256 of the stored bytes in the target, in lowercase hex. For a sealed blob, these are the sealed bytes, as for `size` and `md5`.
 - `damaged`: `{"key", "state", "reason", "md5", "size", "sealed"}`, as an entry on main.
 - `registry-files`: `{"namespace", "sha256", "size", "release", "version"}`. The namespace ID was the key of the section on main.
 
@@ -124,13 +158,15 @@ StagePortable(ctx context.Context, open PortableOpener, want StageWant, files []
 
 // CompareBlobs returns ErrCorrupt when staged and want do not name the same
 // keys with the same seal flag, and the same size and MD5 for a key that is
-// not sealed. It sorts staged in place.
+// not sealed. The rows hold no SHA-256, so it does not compare one. It sorts staged in place.
 func CompareBlobs(ctx context.Context, staged []BlobRef, want BlobPages) error
 ```
 
-New sentinel: `ErrListTooLong`. A `*ListTooLongError` matches it and has `List`, `Count` and `Limit`. The code of the failed backup is `backup.list-too-long`, with the arguments `list`, `count` and `limit`. The text is: "The backup has <count> entries in the list "<list>", more than the limit of <limit>. The backup copied no blob."
+New sentinel: `ErrListTooLong`. A `*ListTooLongError` matches it and has `List` and `Limit`. It has no number of entries, because the collector stops at the limit. The code of the failed backup is `backup.list-too-long`, with the arguments `list` and `limit`. The text is: "The installation has more than <limit> entries for the list "<list>" of a backup. The backup copied no blob. Delete old history with the retention settings, then run opendustpan backup again."
 
-The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GET /api/dustpan/v1/restores/{id}` becomes its own type. The paths, the actions and the status codes do not change.
+The object text of the audit entries of a restore gets ` manifest sha256:<64 lowercase hex>` in each entry that the server writes after the stage step: the end, the failure after the swap, and the failure before the swap. The entry of the accepted start does not have it, because the server did not read the manifest then. ADR 460 changes ADR 212 decision 5 for this.
+
+The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GET /api/dustpan/v1/restores/{id}` becomes its own type. The paths, the actions and the status codes do not change. The names in the table are fixed: the console uses them.
 
 | Member | Before | After |
 | --- | --- | --- |
@@ -155,4 +191,6 @@ Each one is safe alone on main.
 2. The part encoder, the part decoder and the limits, with their hostile cases. The server does not use them yet.
 3. The change of the format: the writer, the reader, the API, the CLI, the docs page and the e2e step, in one pull request. A server between two of these would write a backup that it cannot read.
 
-The console change is in its own repository. It goes in before or with pull request 3.
+The console change is in its own repository. The console must accept the two forms before pull request 3 merges: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`.
+
+The fix of issue #5852 merges before pull request 1.
