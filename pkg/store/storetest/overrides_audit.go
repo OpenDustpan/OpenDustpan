@@ -171,7 +171,11 @@ func testNamespaceSwitchRefusedEntry(t *testing.T, s WorkspaceStore) {
 	invalid := switchEntry(ns.Name)
 	invalid.Reason = "first\nsecond"
 
-	for _, e := range []audit.Entry{switchEntry("other"), invalid} {
+	refused := []audit.Entry{switchEntry("other"), invalid}
+
+	for i := range refused {
+		e := refused[i]
+
 		err := recorderOf(t, s).SetOverridesRecording(t.Context(), ns.Name, on, ns.Fence(), e)
 		if !errors.Is(err, audit.ErrInvalidEntry) {
 			t.Fatalf("set switches with entry %+v: err = %v, want ErrInvalidEntry", e, err)

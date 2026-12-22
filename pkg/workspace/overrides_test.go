@@ -69,12 +69,13 @@ func TestUnlockedDeclareNeedsTheSwitches(t *testing.T) {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err = f.svc.SetOverrides(
+	_, err = f.svc.SetOverrides(
 		ctx,
 		f.ws.ID,
 		namespace.Overrides{Unlocked: true, Forced: false},
 		switchEntry(),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 
@@ -174,12 +175,13 @@ func TestForceUnlockClientEncryptedWithForcedOverride(t *testing.T) {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err = f.svc.SetOverrides(
+	_, err = f.svc.SetOverrides(
 		ctx,
 		f.ws.ID,
 		namespace.Overrides{Forced: true, Unlocked: false},
 		switchEntry(),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 

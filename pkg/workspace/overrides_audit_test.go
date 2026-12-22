@@ -63,18 +63,26 @@ func TestSetOverridesRecordsTheChange(t *testing.T) {
 		t.Fatalf("entry = %+v, want the action and the time %s", e, *f.now)
 	}
 
-	want := audit.OverrideChanges(namespace.Overrides{Forced: false, Unlocked: false}, forcedOnly())
-	if len(e.Changes) != 3 || e.Changes[0].Key != "session-id" {
-		t.Fatalf("changes = %+v, want the change of the caller and both switches", e.Changes)
-	}
-
-	for i, c := range e.Changes[1:] {
-		if c.Key != want[i].Key || c.Old == nil || *c.Old != *want[i].Old || c.New != want[i].New {
-			t.Fatalf("change %d = %+v, want %+v", i, c, want[i])
-		}
-	}
+	checkUnitSwitchChanges(t, e.Changes)
 
 	if len(given.Changes) != 1 {
 		t.Fatalf("the service changed the entry of the caller: %+v", given.Changes)
+	}
+}
+
+// checkUnitSwitchChanges checks that changes holds the change that the caller
+// gave, and then both switches with the values before and after the write.
+func checkUnitSwitchChanges(t *testing.T, changes []audit.Change) {
+	t.Helper()
+
+	want := audit.OverrideChanges(namespace.Overrides{Forced: false, Unlocked: false}, forcedOnly())
+	if len(changes) != 3 || changes[0].Key != "session-id" {
+		t.Fatalf("changes = %+v, want the change of the caller and both switches", changes)
+	}
+
+	for i, c := range changes[1:] {
+		if c.Key != want[i].Key || c.Old == nil || *c.Old != *want[i].Old || c.New != want[i].New {
+			t.Fatalf("change %d = %+v, want %+v", i, c, want[i])
+		}
 	}
 }

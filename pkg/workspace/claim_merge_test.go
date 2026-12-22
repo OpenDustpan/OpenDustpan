@@ -1413,12 +1413,13 @@ func enableForcedWrite(fctx context.Context, t *testing.T, ff fixture) {
 	if err != nil {
 		t.Fatalf("force namespace switch: %v", err)
 	}
-	if _, err = ff.svc.SetOverrides(
+	_, err = ff.svc.SetOverrides(
 		fctx,
 		ff.ws.ID,
 		namespace.Overrides{Forced: true, Unlocked: false},
 		switchEntry(),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("force unit switch: %v", err)
 	}
 }
@@ -1892,12 +1893,13 @@ func checkFindClaimUnlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
-	if _, err = f.svc.SetOverrides(
+	_, err = f.svc.SetOverrides(
 		ctx,
 		f.ws.ID,
 		namespace.Overrides{Forced: false, Unlocked: true},
 		switchEntry(),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {

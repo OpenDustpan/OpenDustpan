@@ -255,12 +255,13 @@ func testLastReleaseInventory(t *testing.T, s WorkspaceStore) {
 					At: normalAt, LockID: "lock-alice", Holder: "alice", By: "alice", Kind: workspace.ReleaseNormal,
 				}
 
-				if err := s.SaveWorkspaceRecording(
+				err := s.SaveWorkspaceRecording(
 					t.Context(),
 					released,
 					ns.Fence(),
 					releaseEntry(ns.Name),
-				); err != nil {
+				)
+				if err != nil {
 					t.Fatalf("save released: %v", err)
 				}
 			},
@@ -284,12 +285,13 @@ func testLastReleaseInventory(t *testing.T, s WorkspaceStore) {
 				locked := lockTestWorkspace(t, s, ns, current, "alice")
 				released := forcedRelease(locked, forcedAt)
 
-				if err := s.SaveWorkspaceRecording(
+				err := s.SaveWorkspaceRecording(
 					t.Context(),
 					released,
 					ns.Fence(),
 					releaseEntry(ns.Name),
-				); err != nil {
+				)
+				if err != nil {
 					t.Fatalf("save released: %v", err)
 				}
 			},
