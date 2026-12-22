@@ -137,9 +137,10 @@ func TestABusyStagedConnection(t *testing.T) {
 const connectBound = 5 * time.Second
 
 // TestADeadlineEndsTheConnectOfAStagedConnection holds the exclusive lock of a
-// staged file, so the journal mode pragma of the connect waits. The deadline of
-// the caller ends the wait, not the busy timeout: a restore connects while it
-// holds the write lock of the store.
+// staged file. The journal mode pragma of the connect waits for it. The
+// connection of the access tables sets no journal mode, so its first read
+// waits. The deadline of the caller ends each wait, not the busy timeout: a
+// restore connects while it holds the write lock of the store.
 // Real time: it proves that a real deadline ends a wait of SQLite.
 func TestADeadlineEndsTheConnectOfAStagedConnection(t *testing.T) {
 	t.Parallel()
@@ -160,8 +161,11 @@ func TestADeadlineEndsTheConnectOfAStagedConnection(t *testing.T) {
 
 			start := time.Now()
 
-			if err := connectOnce(ctx, t, open, path); err == nil {
-				t.Error("connect to a locked file: err = nil, want an error")
+			// The wait ends as a busy file. A machine that is slow enough ends
+			// the context before the wait starts.
+			err := connectOnce(ctx, t, open, path)
+			if !errors.Is(err, namespace.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("connect to a locked file: err = %v, want ErrUnavailable", err)
 			}
 
 			if took := time.Since(start); took > connectBound {
