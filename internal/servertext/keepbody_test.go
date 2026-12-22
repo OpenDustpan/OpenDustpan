@@ -25,10 +25,13 @@ func keepRequest(t *testing.T) *http.Request {
 // and in a header.
 func fileAnswer(status int, body io.Reader) roundTrip {
 	return func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			Status: "text " + fakeToken, StatusCode: status, Request: req,
-			Header: http.Header{"X-Echo": {fakeToken}}, Body: io.NopCloser(body),
-		}, nil
+		var resp http.Response
+
+		resp.Status, resp.StatusCode, resp.Request = "text "+fakeToken, status, req
+		resp.Header = http.Header{"X-Echo": {fakeToken}}
+		resp.Body = io.NopCloser(body)
+
+		return &resp, nil
 	}
 }
 
@@ -40,8 +43,9 @@ func TestKeepFileBody_LargeFile(t *testing.T) {
 
 	const more = 1 << 20
 
-	next := fileAnswer(http.StatusOK, io.MultiReader(
-		strings.NewReader(fakeToken), io.LimitReader(endless{}, servertext.MaxAnswer+more)))
+	next := fileAnswer(http.StatusOK,
+		io.MultiReader(strings.NewReader(fakeToken), io.LimitReader(endless{}, servertext.MaxAnswer+more)),
+	)
 
 	resp, err := (&servertext.Transport{Next: next, Proxy: nil}).RoundTrip(keepRequest(t))
 	if err != nil {
@@ -49,7 +53,7 @@ func TestKeepFileBody_LargeFile(t *testing.T) {
 	}
 
 	start := make([]byte, len(fakeToken))
-	if _, err := io.ReadFull(resp.Body, start); err != nil || string(start) != fakeToken {
+	if _, err = io.ReadFull(resp.Body, start); err != nil || string(start) != fakeToken {
 		t.Errorf("the file starts with %q, %v", start, err)
 	}
 
@@ -113,9 +117,12 @@ func TestKeepFileBody_Errors(t *testing.T) {
 	t.Parallel()
 
 	next := roundTrip(func(*http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK, Body: brokenFile{fmt.Errorf("%w %q", errMalformed, "Bearer "+fakeToken)},
-		}, nil
+		var resp http.Response
+
+		resp.StatusCode = http.StatusOK
+		resp.Body = brokenFile{fmt.Errorf("%w %q", errMalformed, "Bearer "+fakeToken)}
+
+		return &resp, nil
 	})
 
 	resp, err := (&servertext.Transport{Next: next, Proxy: nil}).RoundTrip(keepRequest(t))
@@ -126,7 +133,7 @@ func TestKeepFileBody_Errors(t *testing.T) {
 	_, readErr := io.ReadAll(resp.Body)
 
 	for name, err := range map[string]error{"read": readErr, "close": resp.Body.Close()} {
-		if !errors.Is(err, errMalformed) || strings.Contains(err.Error(), fakeToken) {
+		if err == nil || !errors.Is(err, errMalformed) || strings.Contains(err.Error(), fakeToken) {
 			t.Errorf("%s: error = %v, want the cause and no credential", name, err)
 		}
 	}
