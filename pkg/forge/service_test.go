@@ -41,6 +41,49 @@ func TestOpenUsesTheAddressAndTheAppIDOfTheRegistration(t *testing.T) {
 	}
 }
 
+// TestOpenTellsAFailedReadFromARefusal checks that Open refuses in each case,
+// and that only a read that failed can pass on a retry.
+func TestOpenTellsAFailedReadFromARefusal(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		set   func(s *memStore)
+		want  error
+		retry bool
+	}{
+		"the map cannot be read": {
+			func(s *memStore) { s.failAssignment = true }, forge.ErrInstallationNotAssigned, true,
+		},
+		"the registration cannot be read": {
+			func(s *memStore) { s.getRegErr = errBoom }, forge.ErrNoRegistration, true,
+		},
+		"no assignment":   {func(s *memStore) { clear(s.assignments) }, forge.ErrInstallationNotAssigned, false},
+		"no registration": {func(s *memStore) { s.reg = nil }, forge.ErrNoRegistration, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			conn := ready(t, r)
+			before := len(r.opener.calls())
+			tt.set(r.store)
+
+			_, err := r.svc.Open(t.Context(), callerEntry(), "acme", conn.Record.ID)
+			if !errors.Is(err, forge.ErrAuth) || !errors.Is(err, tt.want) || errors.Is(err, errBoom) {
+				t.Fatalf("Open = %v, want ErrAuth and %v with no text of the store", err, tt.want)
+			}
+
+			if errors.Is(err, forge.ErrUnavailable) != tt.retry {
+				t.Fatalf("Open = %v, want ErrUnavailable = %v", err, tt.retry)
+			}
+
+			if len(r.opener.calls()) != before || len(r.refusals()) != 1 {
+				t.Fatalf("a refused Open opened the adapter, or refusals = %v", r.refusals())
+			}
+		})
+	}
+}
+
 func TestOpenRefusesAnInstallationThatTheMapDoesNotAssign(t *testing.T) {
 	t.Parallel()
 

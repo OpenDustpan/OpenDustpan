@@ -299,15 +299,20 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return followUp(ctx, tx, next.ID, k)
+		return followUp(ctx, tx, next, k)
 	}
 
 	return nil
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error {
-	req := durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil}
+// followUp starts the follow-up operation of kind k of the job j.
+func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	}
+
+	req := durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil}
 
 	if _, err := tx.StartOperation(ctx, &req); err != nil {
 		return fmt.Errorf("start %s: %w", k, err)
@@ -338,7 +343,7 @@ func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion
 		return err
 	}
 
-	if err := followUp(ctx, tx, next.ID, job.KindVerify); err != nil {
+	if err := followUp(ctx, tx, next, job.KindVerify); err != nil {
 		return err
 	}
 

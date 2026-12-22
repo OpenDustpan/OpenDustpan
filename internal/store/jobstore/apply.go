@@ -103,12 +103,13 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 		return job.Job{}, err
 	}
 
-	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
-		return job.Job{}, err
-	}
-
+	// The key of the cleanup holds this time, so it comes before afterChange.
 	if next.State != cur.State {
 		next.StateChangedAt = rules.now
+	}
+
+	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
+		return job.Job{}, err
 	}
 
 	if err := update(ctx, tx, &next, cur.Version); err != nil {
