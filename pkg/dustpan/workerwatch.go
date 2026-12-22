@@ -66,10 +66,13 @@ type workerWatch struct {
 	// in the Retry-After header.
 	drainPeriod time.Duration
 
-	// lastActive and lastBeat are times of the clock of this process in Unix
-	// nanoseconds. lastBeat is 0 before the first heartbeat.
-	lastActive atomic.Int64
-	lastBeat   atomic.Int64
+	// lastActive and nextBeat are times of the clock of this process in Unix
+	// nanoseconds. nextBeat is the time from which a heartbeat is due, and 0
+	// before the first heartbeat. beatFailures counts the failed heartbeats
+	// since the last good one.
+	lastActive   atomic.Int64
+	nextBeat     atomic.Int64
+	beatFailures atomic.Int64
 
 	mu       sync.Mutex
 	cached   server.WorkerReport
@@ -85,23 +88,24 @@ type workerWatch struct {
 // from the start of the process.
 func newWorkerWatch(cfg *settings) *workerWatch {
 	w := &workerWatch{
-		store:       cfg.durableStore,
-		specs:       func() []durable.ScheduleSpec { return nil },
-		lease:       cfg.operationLease,
-		pollEvery:   durable.DefaultPollEvery,
-		components:  cfg.components,
-		owner:       cfg.instanceID,
-		logger:      cfg.logger,
-		now:         cfg.now,
-		draining:    nil,
-		drainPeriod: cfg.drainPeriod,
-		lastActive:  atomic.Int64{},
-		lastBeat:    atomic.Int64{},
-		mu:          sync.Mutex{},
-		cached:      emptyReport(),
-		cachedAt:    time.Time{},
-		cachedOK:    false,
-		watchedFrom: time.Time{},
+		store:        cfg.durableStore,
+		specs:        func() []durable.ScheduleSpec { return nil },
+		lease:        cfg.operationLease,
+		pollEvery:    durable.DefaultPollEvery,
+		components:   cfg.components,
+		owner:        cfg.instanceID,
+		logger:       cfg.logger,
+		now:          cfg.now,
+		draining:     nil,
+		drainPeriod:  cfg.drainPeriod,
+		lastActive:   atomic.Int64{},
+		nextBeat:     atomic.Int64{},
+		beatFailures: atomic.Int64{},
+		mu:           sync.Mutex{},
+		cached:       emptyReport(),
+		cachedAt:     time.Time{},
+		cachedOK:     false,
+		watchedFrom:  time.Time{},
 	}
 
 	w.touch()
@@ -361,32 +365,44 @@ func (w *workerWatch) readSchedules(ctx context.Context, report *server.WorkerRe
 }
 
 // beatIfDue records a heartbeat in the store when none went out in the last
-// quarter of the lease period. A failed write is logged and tried again at
-// the next claim: a missing heartbeat never stops a claim.
+// quarter of the lease period. A failed write is logged and tried again after a
+// backoff with jitter of at most that quarter, so an outage of the database
+// does not get a heartbeat with each claim. A missing heartbeat never stops a
+// claim.
 func (w *workerWatch) beatIfDue(ctx context.Context) {
 	if w.store == nil {
 		return
 	}
 
-	nowNs := w.now().UnixNano()
-	last := w.lastBeat.Load()
+	period := w.leasePeriod() / heartbeatDivisor
+	now := w.now()
+	next := w.nextBeat.Load()
 
-	if last != 0 && nowNs-last < int64(w.leasePeriod()/heartbeatDivisor) {
-		return
-	}
-
-	if !w.lastBeat.CompareAndSwap(last, nowNs) {
+	if now.UnixNano() < next || !w.nextBeat.CompareAndSwap(next, now.Add(period).UnixNano()) {
 		return
 	}
 
 	if err := w.store.Beat(ctx, w.owner, w.leasePeriod()); err != nil {
-		w.lastBeat.Store(last)
+		if ctx.Err() != nil {
+			// The caller stopped, which says nothing about the database: the
+			// next claim beats.
+			w.nextBeat.Store(next)
 
-		if ctx.Err() == nil {
-			w.logger.WarnContext(ctx, "worker heartbeat failed", slog.String("error", err.Error()))
+			return
 		}
+
+		wait := durable.Backoff{Base: beatRetryBase, Max: period}.RandomDelay(int(w.beatFailures.Add(1)))
+		w.nextBeat.Store(now.Add(wait).UnixNano())
+		w.logger.WarnContext(ctx, "worker heartbeat failed", slog.String("error", err.Error()))
+
+		return
 	}
+
+	w.beatFailures.Store(0)
 }
+
+// beatRetryBase is the wait after the first failed heartbeat, before jitter.
+const beatRetryBase = time.Second
 
 // heartbeatDivisor makes the heartbeat period a quarter of the lease period,
 // so that a worker beats about 8 times before an api process counts it

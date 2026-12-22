@@ -367,7 +367,7 @@ func (s *Shipper) ShipOnce(ctx context.Context) error {
 }
 
 // loop runs rounds for sink until ctx is done. After a failed round it
-// waits twice as long as before, up to MaxShipBackoff. A round that ends at
+// waits twice as long as before, up to MaxShipBackoff, with jitter. A round that ends at
 // its round deadline or loses its lease ends cleanly with no failure. It
 // takes or renews
 // the lease of the sink before every round and ships only while it holds
@@ -384,12 +384,12 @@ func (s *Shipper) loop(ctx context.Context, sink ShipSink) {
 	}
 
 	renew := s.cfg.RenewInterval
-	state := &leasedState{wait: interval, lastShip: time.Now(), claim: zeroClaim()}
+	state := &leasedState{wait: newShipWait(interval), lastShip: time.Now(), claim: zeroClaim()}
 
 	defer s.release(ctx, sink.Name, &state.claim)
 
 	for {
-		if !waitNextRound(ctx, leaseSleep(state.wait, renew)) {
+		if !waitNextRound(ctx, state.wait.sleep(renew)) {
 			return
 		}
 
@@ -402,7 +402,7 @@ func (s *Shipper) loop(ctx context.Context, sink ShipSink) {
 // leasedState holds the backoff, the last ship time and the live claim of
 // one leased loop. The loop releases the claim when it stops.
 type leasedState struct {
-	wait     time.Duration
+	wait     *shipWait
 	lastShip time.Time
 	claim    durable.Claim
 }
@@ -416,15 +416,40 @@ func shipInterval(sink ShipSink) time.Duration {
 	return sink.Interval
 }
 
-// leaseSleep answers how long a leased loop waits before its next lease
-// take: the backoff or the renew interval, whichever is shorter.
-func leaseSleep(wait, renew time.Duration) time.Duration {
-	sleep := min(wait, renew)
-	if sleep <= 0 {
-		return renew
+// shipWait is the wait of a loop between two rounds of one sink: the interval
+// of the sink, or a backoff with jitter after a failed round, so the instances
+// do not all try again at the same time after an outage.
+type shipWait struct {
+	interval time.Duration
+	// backoff is the wait after a failure, before jitter. Zero means that the
+	// last round did not fail.
+	backoff time.Duration
+}
+
+func newShipWait(interval time.Duration) *shipWait {
+	return &shipWait{interval: interval, backoff: 0}
+}
+
+// fail makes the next wait twice as long as before, up to MaxShipBackoff.
+func (w *shipWait) fail() {
+	w.backoff = min(max(w.backoff, w.interval)*shipBackoffFactor, MaxShipBackoff)
+}
+
+// reset makes the next wait the interval again.
+func (w *shipWait) reset() { w.backoff = 0 }
+
+// sleep answers the next wait, at most limit. After a failure it is a random
+// time in the upper quarter of the backoff, so the first wait after a failure
+// is always longer than the interval.
+func (w *shipWait) sleep(limit time.Duration) time.Duration {
+	if w.backoff == 0 {
+		return min(w.interval, limit)
 	}
 
-	return sleep
+	// RandomDelay answers the upper half of its base.
+	half := min(w.backoff, limit) / 2 //nolint:mnd // The half of the wait that stays fixed.
+
+	return half + durable.Backoff{Base: half, Max: half}.RandomDelay(1)
 }
 
 // waitNextRound waits sleep before the next lease take and answers whether
@@ -450,7 +475,7 @@ func (s *Shipper) stepLeased(ctx context.Context, sink ShipSink, interval time.D
 	}
 
 	if !held {
-		state.wait = interval
+		state.wait.reset()
 
 		return true
 	}
@@ -461,7 +486,7 @@ func (s *Shipper) stepLeased(ctx context.Context, sink ShipSink, interval time.D
 		return true
 	}
 
-	return s.shipAndAccount(ctx, sink, interval, state)
+	return s.shipAndAccount(ctx, sink, state)
 }
 
 // handleLeaseError records a failed lease take in state and answers whether
@@ -473,7 +498,7 @@ func (s *Shipper) handleLeaseError(ctx context.Context, name string, err error, 
 
 	s.fail(ctx, name, err)
 
-	state.wait = min(state.wait*shipBackoffFactor, MaxShipBackoff)
+	state.wait.fail()
 
 	return true
 }
@@ -482,7 +507,7 @@ func (s *Shipper) handleLeaseError(ctx context.Context, name string, err error, 
 // that ends at its round deadline or loses its lease ends cleanly: it keeps
 // the wait of the loop and starts the next round with no failure. It
 // answers whether the loop goes on: false when ctx ends.
-func (s *Shipper) shipAndAccount(ctx context.Context, sink ShipSink, interval time.Duration, state *leasedState) bool {
+func (s *Shipper) shipAndAccount(ctx context.Context, sink ShipSink, state *leasedState) bool {
 	if err := s.round(ctx, sink, &state.claim); err != nil {
 		if ctx.Err() != nil {
 			return false
@@ -495,7 +520,7 @@ func (s *Shipper) shipAndAccount(ctx context.Context, sink ShipSink, interval ti
 			s.setLastError(sink.Name, "")
 			s.observeLag(ctx, sink.Name)
 
-			state.wait = interval
+			state.wait.reset()
 			state.lastShip = time.Now()
 
 			return true
@@ -505,7 +530,7 @@ func (s *Shipper) shipAndAccount(ctx context.Context, sink ShipSink, interval ti
 		s.setLastError(sink.Name, ErrorClass(err))
 		s.observeLag(ctx, sink.Name)
 
-		state.wait = min(state.wait*shipBackoffFactor, MaxShipBackoff)
+		state.wait.fail()
 		state.lastShip = time.Now()
 
 		return true
@@ -514,7 +539,7 @@ func (s *Shipper) shipAndAccount(ctx context.Context, sink ShipSink, interval ti
 	s.setLastError(sink.Name, "")
 	s.observeLag(ctx, sink.Name)
 
-	state.wait = interval
+	state.wait.reset()
 	state.lastShip = time.Now()
 
 	return true
@@ -522,12 +547,12 @@ func (s *Shipper) shipAndAccount(ctx context.Context, sink ShipSink, interval ti
 
 // loopWithoutLease runs rounds for sink until ctx is done without keeping a
 // lease. After a failed round it waits twice as long as before, up to
-// MaxShipBackoff.
+// MaxShipBackoff, with jitter.
 func (s *Shipper) loopWithoutLease(ctx context.Context, sink ShipSink, interval time.Duration) {
-	wait := interval
+	wait := newShipWait(interval)
 
 	for {
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(wait.sleep(max(interval, MaxShipBackoff)))
 
 		select {
 		case <-ctx.Done():
@@ -548,7 +573,7 @@ func (s *Shipper) loopWithoutLease(ctx context.Context, sink ShipSink, interval 
 			s.setLastError(sink.Name, ErrorClass(err))
 			s.observeLag(ctx, sink.Name)
 
-			wait = min(wait*shipBackoffFactor, MaxShipBackoff)
+			wait.fail()
 
 			continue
 		}
@@ -556,7 +581,7 @@ func (s *Shipper) loopWithoutLease(ctx context.Context, sink ShipSink, interval 
 		s.setLastError(sink.Name, "")
 		s.observeLag(ctx, sink.Name)
 
-		wait = interval
+		wait.reset()
 	}
 }
 

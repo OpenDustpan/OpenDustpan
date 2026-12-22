@@ -57,7 +57,7 @@ func newStoreCheckService(cfg *settings, maint *maintenance.Service) (*storechec
 		Admit:      admit,
 		Limits:     storecheck.Limits{MaxObjects: 0, MaxTotalBytes: 0, MaxObjectBytes: 0, Timeout: 0, Cooldown: 0},
 		Now:        cfg.now,
-		Owner:      durableOwner(cfg),
+		Owner:      cfg.instanceID,
 		Lease:      cfg.operationLease,
 		Logger:     cfg.logger,
 	})

@@ -1730,8 +1730,8 @@ func TestASinkTimeoutIsAFailure(t *testing.T) {
 		leases:    leases,
 		holder:    "ins-holder-a",
 		sink:      sink,
-		ttl:       4 * time.Second,
-		renew:     2500 * time.Millisecond,
+		ttl:       5 * time.Second,
+		renew:     3500 * time.Millisecond,
 		interval:  1500 * time.Millisecond,
 		logger:    debugLogger(&logs),
 		onFailure: failures.hook,
@@ -1779,9 +1779,10 @@ func TestASinkTimeoutIsAFailure(t *testing.T) {
 		t.Fatalf("cursor after a sink timeout: got %d, want 0", got)
 	}
 
-	// A failed round doubles its wait to 3 seconds, so the loop waits out
-	// the renew interval of 2.5 seconds. A clean round would keep the ship
-	// interval of 1.5 seconds and start the next round by now.
+	// A failed round doubles its wait to 3 seconds, and the jitter takes at
+	// most a quarter of it, so the loop waits 2.25 seconds or more. A clean
+	// round would keep the ship interval of 1.5 seconds and start the next
+	// round by now.
 	pause := time.NewTimer(2 * time.Second)
 	defer pause.Stop()
 

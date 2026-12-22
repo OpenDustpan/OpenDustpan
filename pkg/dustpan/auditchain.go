@@ -306,7 +306,7 @@ func newChainRunner(cfg *settings, chain *auditChain) (*durable.Runner, error) {
 
 	runner, err := durable.NewRunner(durable.RunnerConfig{
 		Store: ops,
-		Owner: auditChainOwner(cfg),
+		Owner: cfg.instanceID,
 		Kinds: []durable.KindSpec{
 			{
 				Kind:       auditChainKind,
@@ -371,16 +371,6 @@ func bindChainApproval(chain *auditChain, s namespace.Store) bool {
 	chain.approve = approval
 
 	return true
-}
-
-// auditChainOwner names this instance in the claims of the migration.
-// The owner is for status only.
-func auditChainOwner(cfg *settings) string {
-	if cfg.instanceID != "" {
-		return cfg.instanceID
-	}
-
-	return "audit-chain"
 }
 
 // newCheckpoints answers the signed checkpoints of cfg, or nil while they

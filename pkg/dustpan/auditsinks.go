@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"sync"
 
-	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/pkg/audit"
 )
@@ -23,11 +22,19 @@ func WithAuditSinks(sinks ...audit.ShipSink) Option {
 	return func(o *settings) { o.auditSinks = append(o.auditSinks, sinks...) }
 }
 
-// WithInstanceID sets the ID of this server process in the sink leases of
-// its audit shipper. Each start makes a new ID. Without this option the
-// server makes one at start, so each process still holds its own leases.
+// WithInstanceID sets the ID of this server process. It names the process in
+// the claims of its durable operations, in its worker heartbeat and in the sink
+// leases of its audit shipper. Each start must use a new random ID: with the ID
+// of an earlier start, the heartbeat of the new process hides the crash of the
+// earlier one, and an operation that crashes each process never reaches its
+// limit. Without this option, or with an empty ID, NewServer makes one random
+// ID for the server.
 func WithInstanceID(id string) Option {
-	return func(o *settings) { o.instanceID = id }
+	return func(o *settings) {
+		if id != "" {
+			o.instanceID = id
+		}
+	}
 }
 
 // newAuditShipper builds the shipper of the configured audit sinks, or nil
@@ -55,11 +62,6 @@ func newAuditShipper(cfg *settings, observed *metrics.ServerMetrics) (*audit.Shi
 			slog.Int("sinks", len(cfg.auditSinks)), slog.Int("series", metrics.MaxSinkSeries))
 	}
 
-	holder := cfg.instanceID
-	if holder == "" {
-		holder = instance.NewID()
-	}
-
 	shipper, err := audit.NewShipper(audit.ShipperConfig{
 		Feed:          feed,
 		Namespaces:    cfg.namespaceStore,
@@ -71,7 +73,7 @@ func newAuditShipper(cfg *settings, observed *metrics.ServerMetrics) (*audit.Shi
 		OnLagEntries:  observed.SetAuditSinkLagEntries,
 		Now:           nil,
 		Sinks:         cfg.auditSinks,
-		InstanceID:    holder,
+		InstanceID:    cfg.instanceID,
 		Leases:        leases,
 		LeaseTTL:      0,
 		RenewInterval: 0,
