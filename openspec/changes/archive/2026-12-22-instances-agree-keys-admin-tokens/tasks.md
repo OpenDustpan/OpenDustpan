@@ -20,3 +20,12 @@
 - [x] 4.1 Add the e2e step `TestBinaryAgreement` in `e2e/agreement_test.go`: the real binary refuses another key and another order, and it starts after the repair from the text of the error. Check: `E2E_SERVER=binary go test -tags e2e -run TestBinaryAgreement ./e2e/` passes.
 - [x] 4.2 Write the order of a change in `docs/guides/several-instances.md` and `docs/guides/audit-log.md`, and the limit in `docs/reference/configuration.md`. Check: `make docs-lint` passes.
 - [x] 4.3 Usability check: the operator repairs both refusals from the text of the error alone. Check: the e2e step reads the line from the error, and the pull request body records the walk.
+
+## 5. Findings of the security review
+
+- [x] 5.1 Compare all parts before the first write, in one port method `RecordStart`, as the last step of the start. Check: `RunAgreement` on both stores, `TestRefusedStartLeavesNoSigningKey` and `TestStartRefusedByAnotherStepLeavesNoRecord` in `pkg/dustpan/agreement_test.go`. Removal test of the order: the same tests.
+- [x] 5.2 Refuse a start with a lost salt or with another salt or cost. Check: `TestStartUsePlanRefuses` and `TestStartRefusesLostSalt`. Removal test: the same tests. Denial entry: `TestStartRefusesLostSalt` reads it.
+- [x] 5.3 Refuse to delete the key in use, and ask for a recent sign-in for both deletes. Check: `TestAgreementDeleteKeyInUse` and the rows of `freshAgreementRoutes`. Removal test: the same tests. Audit entry: `TestAgreementDeleteKeyInUse` reads it.
+- [x] 5.4 Name the table and the ID of a damaged row, and prove the repair of the guide on both databases. Check: `TestAgreementRepair` in each store package.
+- [x] 5.5 Write a warning for an earlier token and for a refusal with no audit store, and limit the keys of the error. Check: `TestCheckAgreementWarnsOfOlderToken`, `TestRefusedStartWithoutAuditStoreWarns` and `TestUnknownKeysErrorLimit`.
+- [x] 5.6 Prove the lock of PostgreSQL with a start that waits. Check: `TestAgreementLockOrdersSigningKeys` and `TestAgreementLockOrdersTokens`. Removal test: the same tests.

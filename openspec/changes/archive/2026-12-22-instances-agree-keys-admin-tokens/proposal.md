@@ -22,6 +22,7 @@ The path after this change:
 | Error | What the answer says | What helps |
 | --- | --- | --- |
 | The start does not know a recorded signing key. | The name of the setting and one line for each missing public key, in the form of the verify keys file. | Copy the line into the file that `--audit-verify-keys-file` names, and start again. |
+| The record is damaged, or its salt is lost. | The table, the ID of the row and the section of the guide. | The statements of "Repair the record". |
 | A token is recorded for another position. | The name of the setting, the position in the list, the recorded position and the ID of the row. Never the token. | Give the tokens in the recorded order, or `DELETE /api/dustpan/v1/bootstrap-tokens/{id}`. |
 
 ## Evidence
@@ -91,6 +92,6 @@ Considered and answered:
 - What does a token change at a position mean? A replacement. The old and the new token have the same subject.
 - Can an operator retire the first token and keep the second one? Yes: replace the first token with a new one and discard it. A shorter list moves the second token, and the start refuses it.
 - Is the stored verifier safe? See decision 4 of the design.
-- What happens at the first start after an upgrade? The record is empty. The start writes it.
+- When is the record empty? On a new database, for the keys until the first start with signed checkpoints, and after a person deleted the rows. The next start writes it. No upgrade gives an empty record before the first tag: a database of another baseline does not open (ADR 322 and 324). The tables are in the baseline that the first tag ships.
 
 An adversarial second pass by a model of another provider was not done, because none is available in this environment.
