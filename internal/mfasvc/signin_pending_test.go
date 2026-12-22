@@ -473,7 +473,8 @@ func TestLockHoldsForEachFactor(t *testing.T) {
 		g.wantRefused(t, "passkey", cookie, mfasvc.SecondFactorPasskey, "")
 
 		if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie); !errors.Is(
-			err, mfasvc.ErrSecondFactorFailed) {
+			err, mfasvc.ErrSecondFactorFailed,
+		) {
 			t.Errorf("passkey options under the lock: err = %v, want ErrSecondFactorFailed", err)
 		}
 	}
@@ -592,7 +593,7 @@ func (b brokenLocks) AddNameFailure(ctx context.Context, f authgate.NameFailure)
 		return authgate.NameLock{}, errFactorRead
 	}
 
-	return b.FactorLocks.AddNameFailure(ctx, f) //nolint:wrapcheck // the fake returns the error of the store
+	return b.FactorLocks.AddNameFailure(ctx, f)
 }
 
 func (b brokenLocks) NameLocks(ctx context.Context, scope, name string) ([]authgate.NameLock, error) {
@@ -600,7 +601,7 @@ func (b brokenLocks) NameLocks(ctx context.Context, scope, name string) ([]authg
 		return nil, errFactorRead
 	}
 
-	return b.FactorLocks.NameLocks(ctx, scope, name) //nolint:wrapcheck // the fake returns the error of the store
+	return b.FactorLocks.NameLocks(ctx, scope, name)
 }
 
 func (b brokenLocks) ClearNameFailures(context.Context, string, string, string) error {

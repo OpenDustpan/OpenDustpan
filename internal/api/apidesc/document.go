@@ -35,6 +35,7 @@ const (
 	accessScheme    = "accessCookie"
 	pendingScheme   = "pendingCookie"
 	apiKeyType      = "apiKey"
+	inCookie        = "cookie"
 	csrfScheme      = "csrfHeader"
 	idempotencyName = "IdempotencyKey"
 	keyCode         = "code"
@@ -225,18 +226,18 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 				keyDescription: "An access token.",
 			},
 			cookieScheme: object{
-				keyType: apiKeyType, "in": "cookie", keyName: SessionCookie,
+				keyType: apiKeyType, "in": inCookie, keyName: SessionCookie,
 				keyDescription: "The session of the console. A request that uses it also sends the csrfHeader scheme.",
 			},
 			accessScheme: object{
-				keyType: apiKeyType, "in": "cookie", keyName: AccessCookie,
+				keyType: apiKeyType, "in": inCookie, keyName: AccessCookie,
 				keyDescription: "The sealed access cookie of the session of the console. The server sets it at " +
 					"each sign-in, and it carries the time and the kind of the last fresh authentication. It " +
 					"authenticates nothing alone: the server reads it only after the session cookie authenticated " +
 					"the request.",
 			},
 			pendingScheme: object{
-				keyType: apiKeyType, "in": "cookie", keyName: PendingCookie,
+				keyType: apiKeyType, "in": inCookie, keyName: PendingCookie,
 				keyDescription: "The sealed cookie of a password that waits for its second factor. The server sets " +
 					"it with the answer 202 of a password sign-in. Only the operations signInWithSecondFactor and " +
 					"beginSecondFactorPasskey read it, and it gives access to nothing else.",
