@@ -239,6 +239,40 @@ func TestGateManagersFailClosed(t *testing.T) {
 	}
 }
 
+// TestBootstrapTokenHasNoRecentSignIn proves that a new installation, which has
+// only its bootstrap administrator, refuses a limit on the age of the sign-in:
+// the token of the bootstrap administrator never meets it.
+func TestBootstrapTokenHasNoRecentSignIn(t *testing.T) {
+	t.Parallel()
+
+	f := newManagerFixture(t)
+
+	put := func() error {
+		entry := adminEntry()
+		entry.Action, entry.Object = string(identity.ActionInstallationManageGates), "installation"
+
+		_, err := f.gates.PutAccessLimit(t.Context(), gate.AccessLimit{
+			Scope: gate.InstallationScope(), ID: "recent", Version: 0,
+			Policy: `forbid (principal, action, resource) unless { context.authAgeSeconds < 900 };`,
+		}, 0, admin(), entry)
+		if err != nil {
+			return err
+		}
+
+		return nil
+	}
+
+	if err := put(); !errors.Is(err, gate.ErrInvalid) {
+		t.Fatalf("save with only the bootstrap administrator = %v, want ErrInvalid", err)
+	}
+
+	f.siteAdministrator(t, "ada")
+
+	if err := put(); err != nil {
+		t.Fatalf("save with a person who can sign in = %v, want nil", err)
+	}
+}
+
 // TestAccessLimitSaveAsksTheStoredGrants proves that the save of the server
 // follows the stored grants and groups: a limit that excepts a group is refused
 // while no administrator is in the group, and stored when one is.

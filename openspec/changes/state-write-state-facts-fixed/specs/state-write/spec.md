@@ -101,6 +101,10 @@ When a caller saves an access limit of the installation or of a namespace, the s
 - **WHEN** a limit refuses every sign-in that is older than one second
 - **THEN** the save answers 422 `gate.invalid` and stores nothing
 
+#### Scenario: Limit on the age of the sign-in with only an access token
+- **WHEN** the bootstrap administrator saves a limit that needs a recent sign-in, and no person holds the manage action
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
 #### Scenario: Two saves at the same time
 - **WHEN** two callers save two limits that together leave no person, and neither save saw the other
 - **THEN** one save stores its limit and the other one answers 409 `gate.version-conflict`

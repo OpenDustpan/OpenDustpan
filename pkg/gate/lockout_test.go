@@ -103,6 +103,28 @@ func lockoutCases() []lockoutCase {
 			`forbid (principal, action, resource) unless { context.authAgeSeconds < 60 };`, both,
 		},
 		{
+			"each age but the first and the last one",
+			`forbid (principal, action, resource) unless { context.authAgeSeconds == 0 || context.authAgeSeconds == 300 };`,
+			both,
+		},
+		{
+			"each age but the first and the last one, as a range",
+			`forbid (principal, action, resource) when { context.authAgeSeconds > 0 && context.authAgeSeconds < 300 };`,
+			both,
+		},
+		{
+			"the last ages, with a product",
+			`forbid (principal, action, resource) when { context.authAgeSeconds * 1000 > 290000 };`, both,
+		},
+		{
+			"the first ages, with a product",
+			`forbid (principal, action, resource) when { context.authAgeSeconds * 1000 < 5000 };`, both,
+		},
+		{
+			"the middle of the first 5 minutes",
+			`forbid (principal, action, resource) when { context.authAgeSeconds == 150 };`, both,
+		},
+		{
 			"a new sign-in", `forbid (principal, action, resource) when { context.authAgeSeconds < 60 };`, both,
 		},
 		{
@@ -242,6 +264,13 @@ func manager(id string, groups ...string) gate.Subject {
 	}
 }
 
+// tokenOf returns person with an access token.
+func tokenOf(person gate.Subject) gate.Subject {
+	person.Credential = gate.CredentialAccessToken
+
+	return person
+}
+
 // fakeManagers gives subjects in order, and then err. It records what it was
 // asked for.
 type fakeManagers struct {
@@ -337,6 +366,16 @@ func TestPutAccessLimitKeepsAManager(t *testing.T) {
 			[]gate.Subject{in},
 			[]gate.AccessLimit{stored(acme, "other", exceptPlatform), stored(inst, "wide", exceptPlatform)},
 			false, 1, 2,
+		},
+		"an access token has no recent sign-in": {
+			inst, `forbid (principal, action, resource) unless { context.authAgeSeconds < 900 };`,
+			[]gate.Subject{tokenOf(in)},
+			nil, true, 1, 0,
+		},
+		"a session has a recent sign-in": {
+			inst, `forbid (principal, action, resource) unless { context.authAgeSeconds < 900 };`,
+			[]gate.Subject{tokenOf(in), in},
+			nil, false, 2, 0,
 		},
 		"in the place of the stored limit": {
 			acme, exceptPlatform,

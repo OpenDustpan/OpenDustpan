@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -133,9 +134,9 @@ func (s *ConfigService) checkManagers(
 	call := manageGatesCalls(l.Scope)[0]
 	call.Principal = caller
 
-	open, err := s.leavesAManager(ctx, limits, call)
+	asked, open, err := s.leavesAManager(ctx, limits, call)
 	if errors.Is(err, ErrNoLastingManager) {
-		return fmt.Errorf("%w: %w: give the role to a person first", ErrInvalid, err)
+		return fmt.Errorf("%w: %w: give the role to a person first", ErrInvalid, ErrNoLastingManager)
 	}
 
 	if err != nil {
@@ -144,9 +145,9 @@ func (s *ConfigService) checkManagers(
 
 	if !open {
 		return fmt.Errorf(
-			"%w: with the access limit, none of the first %d persons who hold %s could still use it, so nobody "+
-				"could delete the limit: except a group with unless that has such a person",
-			ErrInvalid, maxManagers, call.Action,
+			"%w: the server asked about %d persons who hold %s, at most %d, and with the access limit none of them "+
+				"could still use it to delete the limit: except a group with unless that has such a person",
+			ErrInvalid, asked, call.Action, maxManagers,
 		)
 	}
 
@@ -159,13 +160,15 @@ func (s *ConfigService) checkManagers(
 const maxManagers = 500
 
 // leavesAManager reports whether one of the managers can still do call under
-// limits. It is true when there is no manager: the limits then take the action
-// from nobody.
-func (s *ConfigService) leavesAManager(ctx context.Context, limits []AccessLimit, call AccessCall) (bool, error) {
+// limits, and about how many it asked. It is true when there is no manager: the
+// limits then take the action from nobody.
+func (s *ConfigService) leavesAManager(
+	ctx context.Context, limits []AccessLimit, call AccessCall,
+) (int, bool, error) {
 	// Defense in depth: NewConfigService does not check this port, and a
 	// service with no managers must refuse, not store.
 	if s.managers == nil {
-		return false, errNoManagerSource
+		return 0, false, errNoManagerSource
 	}
 
 	found, open := 0, false
@@ -179,10 +182,10 @@ func (s *ConfigService) leavesAManager(ctx context.Context, limits []AccessLimit
 		return !open && found < maxManagers, evalErr
 	})
 	if err != nil {
-		return false, fmt.Errorf("ask about each manager: %w", err)
+		return found, false, fmt.Errorf("ask about each manager: %w", err)
 	}
 
-	return open || found == 0, nil
+	return found, open || found == 0, nil
 }
 
 // limitsWith returns the limits that hold for the gates of the scope of l when
@@ -281,13 +284,50 @@ func probe(id string, groups []string) Subject {
 	}
 }
 
-// probeAges returns the ages of the sign-in, in seconds, at which a person must
-// pass: right after it, and 5 minutes later. The age of a real call is rarely 0,
-// so a limit that lets only a new sign-in pass must leave time for the delete.
-func probeAges() []int64 { return []int64{0, 300} }
+// freshSignInSeconds is the longest age of a sign-in at which a person must
+// pass. The age of a real call is rarely 0, so a limit that lets only a new
+// sign-in pass must leave time for the delete.
+const freshSignInSeconds = 300
 
-// anyPasses reports whether limits let one of persons do call at each of
-// probeAges.
+// wholeNumbers finds the numbers in the text of a policy.
+var wholeNumbers = regexp.MustCompile(`\d+`)
+
+// probeAges returns the ages of a sign-in, in seconds, at which a person must
+// pass limits: right after it, freshSignInSeconds later, and next to each number
+// of the policies between them. A comparison of the age with a number changes
+// its answer only there.
+func probeAges(limits []AccessLimit) []int64 {
+	ages := []int64{0, freshSignInSeconds}
+
+	for i := range limits {
+		for _, text := range wholeNumbers.FindAllString(limits[i].Policy, -1) {
+			n, err := strconv.ParseInt(text, 10, 64)
+			if err != nil || n > freshSignInSeconds {
+				continue
+			}
+
+			ages = append(ages, max(n-1, 0), n, min(n+1, freshSignInSeconds))
+		}
+	}
+
+	slices.Sort(ages)
+
+	return slices.Compact(ages)
+}
+
+// agesOf returns the ages to ask about for person. Only a session has a time of
+// the sign-in: each other credential has the age that authAge gives it, so a
+// limit on a recent sign-in refuses it.
+func agesOf(person *Subject, session []int64) []int64 {
+	if person.Credential != CredentialSession {
+		return []int64{unknownAuthAgeSeconds}
+	}
+
+	return session
+}
+
+// anyPasses reports whether limits let one of persons do call at each age of
+// agesOf.
 func (s *ConfigService) anyPasses(
 	ctx context.Context, limits []AccessLimit, call AccessCall, persons []Subject,
 ) (bool, error) {
@@ -296,13 +336,16 @@ func (s *ConfigService) anyPasses(
 		set.Policies = append(set.Policies, accessLimitPolicy(l))
 	}
 
-	ages := probeAges()
-	requests := make([]Request, 0, len(persons)*len(ages))
+	session := probeAges(limits)
+	requests := make([]Request, 0, len(persons)*len(session))
+	// owners holds the index of the person of each request.
+	owners := make([]int, 0, len(persons)*len(session))
 
 	for i := range persons {
 		person := &persons[i]
 
-		for _, age := range ages {
+		for _, age := range agesOf(person, session) {
+			owners = append(owners, i)
 			requests = append(requests, Request{
 				ID: strconv.Itoa(len(requests)), Principal: person.PolicyPrincipal(), Groups: person.GroupIDs,
 				Action: string(call.Action), Resource: call.Object, Facts: nil,
@@ -330,13 +373,12 @@ func (s *ConfigService) anyPasses(
 		)
 	}
 
-	refused := func(a Answer) bool { return len(a.Matched) != 0 || len(a.Diagnostics) != 0 }
-
-	for own := range slices.Chunk(answers, len(ages)) {
-		if !slices.ContainsFunc(own, refused) {
-			return true, nil
+	refused := make([]bool, len(persons))
+	for i := range answers {
+		if len(answers[i].Matched) != 0 || len(answers[i].Diagnostics) != 0 {
+			refused[owners[i]] = true
 		}
 	}
 
-	return false, nil
+	return slices.Contains(refused, false), nil
 }

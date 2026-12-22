@@ -83,8 +83,10 @@ the limit set. A `permit` in a limit set was refused at save.
       installation.
     - The second rule holds for the manage action of the scope of the limit,
       so `installation:manage-gates` for a limit of the installation. The
-      save evaluates the limit with the engine, for a sign-in of this second
-      and for one that is 5 minutes old. A person must pass both. The save
+      save evaluates the limit with the engine, for a sign-in of this second,
+      for one that is 5 minutes old, and for the ages between them that are next
+      to a number in the policies. A person must pass at each age. A caller with
+      an access token has no recent sign-in, as in a real call. The save
       refuses a limit that refuses every person that it tries: a limit with no
       exception, a limit that names only a kind or a credential, and a policy
       that gives an error. It tries a person in no group, in each group that

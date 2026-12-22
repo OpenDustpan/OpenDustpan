@@ -409,11 +409,15 @@ things:
   the last 5 minutes. `forbid (principal, action, resource);` does, and a limit
   on every session does too. The server tries a person in no group, in each
   group that the limit names, in all of them, and in all but one.
+  `context.authAgeSeconds < 900` lets a person in for the 5 minutes, and
+  `context.authAgeSeconds < 60` does not, so the server refuses it.
 - One person who holds the action through a grant can still use it, with this
   limit and the limits that are stored. A disabled person, a break-glass account
   and a temporary administrator do not count. When no person holds the action,
-  the server checks the caller, and refuses the limit of a temporary
-  administrator. The server asks about at most 500 persons.
+  the server checks the caller with its own credential, and refuses the limit of
+  a temporary administrator. An access token has no recent sign-in. So on a new
+  installation, give a person the role `site-administrator` before you save a
+  limit on `context.authAgeSeconds`. The server asks about at most 500 persons.
 
 To pass the check, name the actions that the limit forbids, or except a group
 that has an administrator:
