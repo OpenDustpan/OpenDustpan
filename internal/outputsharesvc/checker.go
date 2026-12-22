@@ -114,9 +114,13 @@ type probe struct {
 // over the limit returns ErrJobReadLimited. A failed job audit returns
 // ErrJobReadAudit. Other denials return a *outputshare.DeniedError.
 // An invalid request returns an error that wraps outputshare.ErrInvalid.
-//
-//nolint:gocritic // The port passes the request by value.
-func (c *Checker) CheckRead(ctx context.Context, req outputshare.ReadRequest) (outputshare.Decision, error) {
+func (c *Checker) CheckRead(ctx context.Context, asked *outputshare.ReadRequest) (outputshare.Decision, error) {
+	if asked == nil {
+		return outputshare.Decision{}, fmt.Errorf("%w: no read request", outputshare.ErrInvalid)
+	}
+
+	// The checks fill in the latest state, so they work on a copy.
+	req := *asked
 	if err := validateRead(&req); err != nil {
 		return outputshare.Decision{}, err
 	}

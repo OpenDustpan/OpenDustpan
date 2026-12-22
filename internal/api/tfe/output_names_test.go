@@ -123,7 +123,7 @@ func TestJobCannotProbeForAnOutputName(t *testing.T) {
 type secretDecisionChecker struct{ *outputsharesvc.Checker }
 
 func (secretDecisionChecker) CheckRead(
-	_ context.Context, _ outputshare.ReadRequest,
+	_ context.Context, _ *outputshare.ReadRequest,
 ) (outputshare.Decision, error) {
 	s, err := outputshare.OnlyNamed(nil, []string{"secret"})
 	if err != nil {

@@ -131,7 +131,7 @@ func (r *Reader) latest(
 	}
 
 	req.Latest = latest
-	if _, err := r.checker.CheckRead(ctx, req); err != nil {
+	if _, err := r.checker.CheckRead(ctx, &req); err != nil {
 		// A denial of the latest-state check, when this read saw a state,
 		// means that a new state came in between the two reads of it. It
 		// answers as a moved state and not as a denial.

@@ -111,7 +111,7 @@ func (h *Handler) checkOutputRead(
 		Single:  read.single,
 	}
 
-	decision, err := h.outputs.CheckRead(h.guard.WithOutputRead(ctx, r), req)
+	decision, err := h.outputs.CheckRead(h.guard.WithOutputRead(ctx, r), &req)
 	if err != nil {
 		return outputshare.Decision{}, fmt.Errorf("check the read of outputs: %w", err)
 	}

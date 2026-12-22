@@ -337,7 +337,7 @@ func TestCheckerDecisions(t *testing.T) {
 			rig.states.state = tt.state
 			rig.states.err = tt.stateErr
 
-			dec, err := rig.checker.CheckRead(t.Context(), tt.request)
+			dec, err := rig.checker.CheckRead(t.Context(), &tt.request)
 
 			wantPortCalls(t, rig)
 
@@ -451,7 +451,7 @@ func TestCheckerRefusesABadRequest(t *testing.T) {
 			req := personRequest(latestID, false)
 			tt.mutate(&req)
 
-			if _, err := rig.checker.CheckRead(t.Context(), req); !errors.Is(err, outputshare.ErrInvalid) {
+			if _, err := rig.checker.CheckRead(t.Context(), &req); !errors.Is(err, outputshare.ErrInvalid) {
 				t.Fatalf("CheckRead = %v, want ErrInvalid", err)
 			}
 
@@ -469,7 +469,7 @@ func TestCheckerAuditsADenialInTheProducerNamespace(t *testing.T) {
 	rig := newCheckerRig(t)
 	rig.authz.errs = map[identity.Action]error{identity.ActionUnitReadOutputs: identity.ErrDenied}
 
-	_, err := rig.checker.CheckRead(t.Context(), personRequest(latestID, false))
+	_, err := rig.checker.CheckRead(t.Context(), new(personRequest(latestID, false)))
 	wantDenial(t, err, outputshare.CheckGrant, identity.ErrDenied)
 
 	if len(rig.audit.entries) != 1 {
@@ -501,7 +501,7 @@ func TestCheckerKeepsTheAnswerWhenTheAuditFails(t *testing.T) {
 	rig.audit.err = errPort
 	rig.authz.errs = map[identity.Action]error{identity.ActionUnitReadOutputs: identity.ErrDenied}
 
-	_, err := rig.checker.CheckRead(t.Context(), personRequest(latestID, false))
+	_, err := rig.checker.CheckRead(t.Context(), new(personRequest(latestID, false)))
 	wantDenial(t, err, outputshare.CheckGrant, identity.ErrDenied)
 }
 
@@ -521,7 +521,7 @@ func TestCheckerWritesNoEntryForAMissingNamespace(t *testing.T) {
 
 	req.Producer = outputshare.Placement{Unit: unit, Collection: identity.Object{}}
 
-	_, err = rig.checker.CheckRead(t.Context(), req)
+	_, err = rig.checker.CheckRead(t.Context(), &req)
 	wantDenial(t, err, outputshare.CheckProducer, outputshare.ErrUnknownProducer)
 
 	if len(rig.audit.entries) != 0 {
@@ -538,7 +538,7 @@ func TestCheckerKeepsTheAnswerWhenTheNamespaceStoreFails(t *testing.T) {
 	rig.ns.err = errPort
 	rig.states.err = outputshare.ErrUnknownProducer
 
-	_, err := rig.checker.CheckRead(t.Context(), personRequest(latestID, false))
+	_, err := rig.checker.CheckRead(t.Context(), new(personRequest(latestID, false)))
 	wantDenial(t, err, outputshare.CheckProducer, outputshare.ErrUnknownProducer)
 }
 
@@ -550,7 +550,7 @@ func TestCheckerWritesNoEntryForACallerWithNoSubject(t *testing.T) {
 	req := personRequest(latestID, false)
 	req.Caller.Subject = ""
 
-	_, err := rig.checker.CheckRead(t.Context(), req)
+	_, err := rig.checker.CheckRead(t.Context(), &req)
 	wantDenial(t, err, outputshare.CheckCaller, identity.ErrDenied)
 
 	if len(rig.audit.entries) != 0 {
@@ -628,14 +628,14 @@ func TestCheckerReadsStoredRules(t *testing.T) {
 	t.Parallel()
 	f := newJobReadFixture(t)
 	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
-	dec, err := f.checker.CheckRead(t.Context(), f.request)
+	dec, err := f.checker.CheckRead(t.Context(), &f.request)
 	if err != nil || dec.Kind != outputshare.ReadByJob || !slices.Equal(dec.Rules, []outputshare.ID{"rule-1"}) ||
 		len(f.audit.entries) != 1 ||
 		f.audit.entries[0].Outcome != audit.OutcomeSuccess {
 		t.Fatalf("job read = %+v, %v, entries = %v", dec, err, f.audit.entries)
 	}
 	f.rules.missing = true
-	_, err = f.checker.CheckRead(t.Context(), f.request)
+	_, err = f.checker.CheckRead(t.Context(), &f.request)
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 	if len(f.audit.entries) != 2 || f.audit.entries[1].Outcome != audit.OutcomeDenied {
 		t.Fatalf("entries after rule removal = %v", f.audit.entries)
@@ -659,5 +659,15 @@ func TestNewChecker_NilPort(t *testing.T) {
 	})
 	if checker != nil || !errors.Is(err, outputsharesvc.ErrMissingDependency) {
 		t.Fatalf("NewChecker without states returned %v, %v", checker, err)
+	}
+}
+
+// TestCheckReadNeedsARequest proves that a read with no request is refused.
+func TestCheckReadNeedsARequest(t *testing.T) {
+	t.Parallel()
+
+	f := newJobReadFixture(t)
+	if dec, err := f.checker.CheckRead(t.Context(), nil); !errors.Is(err, outputshare.ErrInvalid) || dec.Shares("x") {
+		t.Fatalf("CheckRead(nil) = %+v, %v, want ErrInvalid", dec, err)
 	}
 }

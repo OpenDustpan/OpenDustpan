@@ -26,7 +26,7 @@ func TestDenialFloodIsLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 100 {
-		_, err = checker.CheckRead(t.Context(), personRequest(latestID, false))
+		_, err = checker.CheckRead(t.Context(), new(personRequest(latestID, false)))
 		wantDenial(t, err, outputshare.CheckClientEncrypted, outputshare.ErrClientEncrypted)
 	}
 	if len(rig.audit.entries) != 1 {
@@ -34,7 +34,7 @@ func TestDenialFloodIsLimited(t *testing.T) {
 	}
 
 	clock.Add(2 * time.Minute)
-	_, err = checker.CheckRead(t.Context(), personRequest(latestID, false))
+	_, err = checker.CheckRead(t.Context(), new(personRequest(latestID, false)))
 	wantDenial(t, err, outputshare.CheckClientEncrypted, outputshare.ErrClientEncrypted)
 	if len(rig.audit.entries) != 2 ||
 		!strings.Contains(rig.audit.entries[1].Reason, "; 99 further refusals since the last entry") {
@@ -57,14 +57,14 @@ func TestDenialFloodFlushesAQuietKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 12 {
-		_, err = checker.CheckRead(t.Context(), personRequest(latestID, false))
+		_, err = checker.CheckRead(t.Context(), new(personRequest(latestID, false)))
 		wantDenial(t, err, outputshare.CheckClientEncrypted, outputshare.ErrClientEncrypted)
 	}
 
 	clock.Add(2 * time.Minute)
 	other := personRequest(latestID, false)
 	other.Caller.Subject = "bob"
-	_, err = checker.CheckRead(t.Context(), other)
+	_, err = checker.CheckRead(t.Context(), &other)
 	wantDenial(t, err, outputshare.CheckClientEncrypted, outputshare.ErrClientEncrypted)
 
 	var flushed int

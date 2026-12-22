@@ -286,7 +286,7 @@ func TestJobReadNoRuleEntry(t *testing.T) {
 	f.request.Single = true
 	f.request.Loaded = []outputshare.OutputName{{Name: "password", Secret: true}}
 
-	_, err := f.checker.CheckRead(t.Context(), f.request)
+	_, err := f.checker.CheckRead(t.Context(), &f.request)
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 
 	if len(f.audit.entries) != 1 || f.audit.entries[0].Outcome != audit.OutcomeDenied ||
@@ -316,7 +316,7 @@ func TestJobReadNamedSecretEntry(t *testing.T) {
 			f.request.Single = tt.single
 			f.request.Loaded = []outputshare.OutputName{{Name: "password", Secret: true}}
 
-			_, err := f.checker.CheckRead(t.Context(), f.request)
+			_, err := f.checker.CheckRead(t.Context(), &f.request)
 			if !tt.denied {
 				if err != nil || f.audit.entries[0].Outcome != audit.OutcomeSuccess {
 					t.Fatalf("CheckRead = %v, entries = %+v, want an allowed read", err, f.audit.entries)
