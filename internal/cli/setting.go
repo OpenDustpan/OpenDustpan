@@ -218,20 +218,32 @@ func ByFile(key string) *Setting {
 	return nil
 }
 
-// PrintDefaults prints the flags of fs with their declared defaults.
+// PrintDefaults prints the flags of fs with the defaults that settings declare.
+// A command passes its own declarations: serve and dev declare the listen
+// address with different defaults.
 //
 // Defense in depth: no registration of a declaration gives the value of a
 // variable to the flag package. This function stays, and does not rely on the
 // registration, so that a flag that is registered in another way does not show
 // the value of its variable.
-func PrintDefaults(fs *flag.FlagSet) {
-	for _, s := range Settings {
+func PrintDefaults(fs *flag.FlagSet, settings []*Setting) {
+	for _, s := range settings {
 		if f := fs.Lookup(s.Flag); f != nil {
 			f.DefValue = s.Default
 		}
 	}
 
 	fs.PrintDefaults()
+}
+
+// PrintUsage prints the name of the command and then its flags with
+// PrintDefaults. A failed write has no caller to tell, so it ends the text.
+func PrintUsage(fs *flag.FlagSet, settings []*Setting) {
+	if _, err := fmt.Fprintf(fs.Output(), "Usage of %s:\n", fs.Name()); err != nil {
+		return
+	}
+
+	PrintDefaults(fs, settings)
 }
 
 // String registers the declaration as a string flag with its environment

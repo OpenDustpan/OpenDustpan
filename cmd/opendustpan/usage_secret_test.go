@@ -119,8 +119,13 @@ func TestEachCommandWithFlagsPrintsThem(t *testing.T) {
 func TestEachUsageFunctionHidesAValue(t *testing.T) {
 	t.Parallel()
 
-	for name, setUsage := range map[string]func(*flag.FlagSet, io.Writer){
-		"serve": setServeUsage, "dev": setDevUsage, "host": setHostUsage,
+	for name, tc := range map[string]struct {
+		setUsage func(*flag.FlagSet, io.Writer)
+		flag     string
+	}{
+		"serve": {setServeUsage, "database"},
+		"dev":   {setDevUsage, "listen"},
+		"host":  {func(fs *flag.FlagSet, _ io.Writer) { setHostUsage(fs) }, "database"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -129,13 +134,32 @@ func TestEachUsageFunctionHidesAValue(t *testing.T) {
 
 			fs := flag.NewFlagSet(name, flag.ContinueOnError)
 			fs.SetOutput(&out)
-			fs.String("database", usageCanary, "the database URL")
-			setUsage(fs, &out)
+			fs.String(tc.flag, usageCanary, "a setting")
+			tc.setUsage(fs, &out)
 			fs.Usage()
 
-			if got := out.String(); strings.Contains(got, usageCanary) || !strings.Contains(got, "  -database string") {
+			if got := out.String(); strings.Contains(got, usageCanary) ||
+				!strings.Contains(got, "  -"+tc.flag+" string") {
 				t.Errorf("usage text = %q, want the flag with no value", got)
 			}
 		})
+	}
+}
+
+// TestHelpOfServeAndDev proves that the two commands use their own usage
+// functions, and that dev shows its own default for the listen address.
+func TestHelpOfServeAndDev(t *testing.T) {
+	t.Parallel()
+
+	for command, want := range map[string][]string{
+		"serve": {"Variables that hold a secret", `(default ":8080")`},
+		"dev":   {"dev reads only these variables", `(default "127.0.0.1:8080")`},
+	} {
+		got := outputOf(t, []string{command, "-h"})
+		for _, text := range want {
+			if !strings.Contains(got, text) {
+				t.Errorf("%s -h does not show %q", command, text)
+			}
+		}
 	}
 }

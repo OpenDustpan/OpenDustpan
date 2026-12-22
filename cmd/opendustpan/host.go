@@ -258,7 +258,7 @@ func parseHostFlags(args []string, in hostIO, stderr io.Writer) (*hostFlags, []s
 
 	fs := flag.NewFlagSet("host create-temp-admin", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	setHostUsage(fs, stderr)
+	setHostUsage(fs)
 
 	if err := f.registerHost(fs, in.lookup); err != nil {
 		return nil, nil, fmt.Errorf("read settings: %w", err)
