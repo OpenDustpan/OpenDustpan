@@ -71,7 +71,7 @@ func TestSourceFetchSettings(t *testing.T) {
 	}
 
 	if !runner.Deferred(fmt.Errorf("a write: %w", maintenance.ErrInMaintenance)) ||
-		runner.Deferred(errors.New("a fault")) {
+		runner.Deferred(source.ErrFetchFailed) {
 		t.Error("the runner must wait in maintenance mode only")
 	}
 }
