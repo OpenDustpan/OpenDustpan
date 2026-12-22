@@ -4,7 +4,7 @@ Status: accepted · 2026-12-21. Records decisions of the project owner of 18, 19
 
 Changes:
 
-- Changes ADR 416 decision 3: a job with a signed result and incomplete logs keeps its result. The decision also gets the outcome of a changing command with no result, and the wait for the end of the pod.
+- Changes ADR 416 decision 3: a signed result stays when the logs or the evidence of termination are missing. The decision also gets the outcome of a changing command with no result, and the wait for the end of the pod.
 - Changes ADR 134 decision 9: one grace, a setting of the runner pool, replaces the values of 10 minutes and 10 seconds.
 - Changes ADR 131 decision 9: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
 - Changes ADR 101 decision 13: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
@@ -85,9 +85,7 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
 16. **A result after the lease (lead).** The server accepts the signed result
     until the deadline of decision 6, if the result belongs to the claim that
     started the step and no other runner took the claim. The state lock stays
-    held until the result arrives or a person releases it. Only the finish
-    accepts a session after its lease. Each other request of that session still
-    gets `claim-lost`. A force-unlock ends the acceptance of a late result.
+    held until the result arrives or a person releases it.
 17. **Who releases the lock (lead).** The release of the lock of an unknown
     outcome needs `unit:write-forced`, for OpenTofu and for Pulumi. The cancel
     of a Pulumi update that runs normally keeps `unit:write`.

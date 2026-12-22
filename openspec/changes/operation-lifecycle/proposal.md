@@ -74,11 +74,11 @@ the decision record for a refusal. Keep secret values out of the result.
   coordinator deletes its Job in the foreground." Changed by: ADR 139, ADR 305, ADR 416 changes decisions 2 and 5, ADR 439 extends decision 6. Current rule: this ADR, with ADR 139, 305, 416, 439.
 - ADR 134 decision 9 (owner): "After the grace period, 10 minutes for a step that changes resources and 10 seconds for any other step, it sends `SIGKILL` to the group." Changed by: ADR 199, ADR 330, ADR 414 extends decision 9, ADR 416, ADR 439 changes decision 9. Current rule: this ADR, with ADR 199, 330, 414, 416 and 439.
 - ADR 239 decision 1 (untagged): "A force-unlock needs `unit:write-forced` on the workspace unit, on the TFE-compatible API and on the http backend." Changed by: none. Current rule: this ADR.
-- ADR 100 decision 9 (untagged): "A takeover never repeats a change". Decision 7 lists the end states of a job, and decision 14 gives the rule of `job.reconcile`. Changed by: ADR 439 changes decisions 7, 9 and 14: the outcome is unknown and not failed. Current rule: this ADR, with ADR 439. The rule that a change is never repeated stays.
-- ADR 131 decision 9 (owner): "The grace period is 10 minutes for a step that changes resources and 10 seconds for other steps". Changed by: ADR 439 changes decision 9. Current rule: this ADR, with ADR 439.
-- ADR 101 decision 13 (untagged): "The grace period is 10 minutes for a step that changes resources, and 10 seconds for other steps." Changed by: ADR 439 changes decision 13. Current rule: this ADR, with ADR 439.
-- ADR 133 decision 11 (owner): "The session lives as long as the claim." Changed by: ADR 439 changes decision 11: one signed finish until the stored deadline. Current rule: this ADR, with ADR 439.
-- ADR 28 decision 6 and ADR 20 decision 2 (untagged): the cancel route needs `unit:write`. Changed by: ADR 439 changes both for an unknown outcome. Current rule: these ADRs, with ADR 439.
+- ADR 100 decision 9 (untagged): "A takeover never repeats a change". Decision 7 lists the end states of a job, and decision 14 gives the rule of `job.reconcile`. Changed by: ADR 439 changes decisions 7, 9 and 14: the outcome is unknown and not failed. Current rule: this ADR, with ADR 110, 125, 128, 130, 135, 139, 144, 145, 148, 190, 213, 258, 263, 286, 299, 304, 314, 353, 386, 428, 439. The rule that a change is never repeated stays.
+- ADR 131 decision 9 (owner): "The grace period is 10 minutes for a step that changes resources and 10 seconds for other steps". Changed by: ADR 439 changes decision 9. Current rule: this ADR, with ADR 139, 439.
+- ADR 101 decision 13 (untagged): "The grace period is 10 minutes for a step that changes resources, and 10 seconds for other steps." Changed by: ADR 439 changes decision 13. Current rule: this ADR, with ADR 110, 130, 131, 133, 134, 164, 300, 438, 439.
+- ADR 133 decision 11 (owner): "The session lives as long as the claim." Changed by: ADR 439 changes decision 11: one signed finish until the stored deadline. Current rule: this ADR, with ADR 204, 350, 386, 439.
+- ADR 28 decision 6 and ADR 20 decision 2 (untagged): the cancel route needs `unit:write`. Changed by: ADR 439 changes both for an unknown outcome. Current rule: ADR 28 with ADR 41, 151, 153, 210, 239 and 439, and ADR 20 with ADR 24, 28, 37, 43, 151, 213 and 439.
 
 ## Independent review
 
@@ -88,14 +88,23 @@ The table below gives the answer to each finding. The answers of
 
 ## Open questions
 
-none
+1. **A late result over an old state.** After the lease expires, the server
+   refuses a state write but accepts the signed result. An apply can change
+   the infrastructure, lose its last state write, and then report a result. The
+   lock is then free and the stored state is old. The server does not always
+   see the lost write, because the node can be cut off. Proposed answer: a
+   result after the lease is recorded, but it does not release the state lock. A
+   person releases it. That changes ADR 439 decisions 1 and 16. Decides: the
+   project owner.
+
+The table gives the questions that have an answer.
 
 | Question | Answer |
 | --- | --- |
 | 1. "End not confirmed" and an unknown outcome | One outcome, unknown. "End not confirmed" is a reason of it. It applies also when the pod is gone. A signed result that arrived keeps its outcome when the cleanup or the logs fail after it, and the job then shows that its logs are incomplete (ADR 439 decisions 1 to 3). |
 | 2. Node loss during the grace of a cancel | The same limit of 15 minutes and the same outcome (ADR 439 decision 6). |
 | 3. Who deletes the pod | The coordinator deletes the Job in the foreground with the UID of the Job as a precondition. It gets no permission to delete a pod (ADR 439 decision 11). The Job stores the grace of the pool at its start (lead), so a later change of the pool has no effect on a pod that runs. |
-| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A log or a state write that arrives after the lease expired is refused with a denied audit entry. The signed result is accepted until the stored deadline, if it belongs to the claim that started the step and no other runner took the claim (ADR 439 decision 16). |
+| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A log or a state write that arrives after the lease expired is refused with a denied audit entry. The signed result is accepted until the stored deadline, if it belongs to the claim that started the step and no other runner took the claim (ADR 439 decision 16). A force-unlock before the result ends that acceptance, because the lock of the claim does not exist then. |
 | 5. The pod UID and the limits of the helper | This change owns them (lead). The change that creates the pod for a claim records the UID of the Job and of the pod on the claim. The coordinator refuses a Job under the claim name with another owner, another UID, or other values of `parallelism`, `completions` and `backoffLimit`. The design rules 4 to 6 give the limits of the helper and the entry of a refusal outside a session. |
 | 6. The start of the wait | The wait starts when the lease of the claim expires. The server stores the deadline on the job (ADR 439 decision 6). |
 | 7. The authentication of the result | Main has the protocol: the session key of the operation signs the finish request, and the server binds the key to the operation and the claim token. The server accepts one finish. This change adds the recorded pod UID to that binding. |
@@ -105,6 +114,7 @@ none
 
 ## Out of scope
 
-The session that owns the cancel builds the refusal of new steps and new credentials at a cancel,
-and the limit of the job token after it (ADR 439 decision 12), under issue #4843. This change keeps
+The refusal of new steps and new credentials at a cancel, and the limit of the job
+token after it (ADR 439 decision 12). No change exists yet; issue #4843 tracks
+it. This change keeps
 the scenario "Cancellation refused" and the deletion of the Job.

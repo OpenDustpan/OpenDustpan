@@ -24,7 +24,7 @@ three cases for apply and destroy.
 Infrastructure trouble that leaves the pod running, for example a
 coordinator restart, a cluster API timeout or a server restart, does not
 change the outcome. The signed result ends the
-fence. Success still requires the evidence below. The session key of the
+fence. Rule 1 below says which evidence can refuse a success. The session key of the
 operation signs the finish request, as on main.
 
 ### Revocation
@@ -32,8 +32,8 @@ operation signs the finish request, as on main.
 Revoke the job token and step credentials immediately when the server
 confirms that the pod ended. At a cancel, refuse new steps and new credentials
 at once. The job token can still write state under its own lock and release that
-lock, until the process ends or the grace of the pool ends. Another change builds the part
-about the cancel. A transient
+lock, until the process ends or the grace of the pool ends. No change exists yet for the part
+about the cancel. Issue #4843 tracks it. A transient
 error when the server or coordinator contacts the cluster never triggers
 revocation. The refusal of a token whose lease expired is another rule and
 stays. A user cancel alone does not prove that the pod ended
@@ -83,10 +83,8 @@ force-unlock ends the acceptance of a late result, and a late result releases
 only the lock of its own claim. The state lock stays held until the result
 arrives or a person releases it, also after the deadline.
 
-If the server refused a state write of the claim after the lease, a late result
-does not release the lock. The change can be complete while the stored state is
-old. The outcome stays unknown, and the page shows the reason "a state write was
-refused".
+The open question in the proposal is not decided: a late result can release the
+lock over an old state when the last state write of the apply was lost.
 
 The job of an unknown outcome ended, so it does not hold the unit. The state lock
 stops the next run.

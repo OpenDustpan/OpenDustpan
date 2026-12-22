@@ -79,6 +79,11 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 - **WHEN** the signed result arrived and the logs did not close
 - **THEN** the system must keep the recorded outcome and show that the logs are incomplete
 
+#### Scenario: No evidence after the result
+
+- **WHEN** the signed result arrived and no evidence of termination arrives
+- **THEN** the system must keep the recorded outcome, show that the evidence is missing and not release the environment
+
 #### Scenario: Release without the action
 
 - **WHEN** a caller without `unit:write-forced` releases the lock of an unknown outcome
@@ -88,11 +93,6 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 
 - **WHEN** the lease expired and the signed result of the claim that started the step arrives before the stored deadline
 - **THEN** the system must accept the result only if no other runner took the claim and no person released the lock, and must refuse each other result with an audit entry with the outcome denied
-
-#### Scenario: Refused state write before a late result
-
-- **WHEN** the system refused a state write of the claim after the lease and then the signed result arrives before the stored deadline
-- **THEN** the system must keep the outcome unknown, keep the state lock and write an audit entry with the outcome denied
 
 #### Scenario: Plan on a lost node
 

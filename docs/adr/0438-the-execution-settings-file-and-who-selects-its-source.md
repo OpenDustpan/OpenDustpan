@@ -7,6 +7,7 @@ Changes:
 - Changes ADR 417 decision 3: the pinned branch of the execution settings can be a branch with no protection. Decision 3 below gives the setting.
 - Extends ADR 417 decision 2: the file, its fields and the action for each selector.
 - Changes ADR 411 decision 2: a preview can read the execution settings, and never a rule, from the branch under review.
+- Changes ADR 101 decision 8: the commands can also come from the settings file or from a profile that the unit selects.
 - Extends ADR 418 decision 5: the named action that sets the preview mode is `unit:manage`.
 
 ## Context
