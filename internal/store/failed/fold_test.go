@@ -191,6 +191,28 @@ func TestIgnored(t *testing.T) {
 	}
 }
 
+// TestWriteBack delivers a commit whose update fails in CI. The server ends the
+// job as succeeded after it, and this end must not hide the failure.
+func TestWriteBack(t *testing.T) {
+	t.Parallel()
+	j := terminal(t)
+	j.Spec.Executor = job.ExecutorWriteBack
+	s, u := update()
+	u.JobID = ""
+	want := failed.Result{Change: failed.Change{ID: "update-a", Job: false}, EndMS: 10, Failed: true}
+	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
+		j.Spec.Operation = op
+		j.State = transition(t, job.StateAwaitingState, job.EventStateObserved)
+		checkOrders(t, want, failed.FromUpdate(&s, &u), failed.FromJob(&j))
+		j.State = transition(t, job.StateRunning, job.EventPhaseFailed)
+		checkOrders(t, want, failed.FromUpdate(&s, &u), failed.FromJob(&j))
+		var none failed.Result
+		check(t, none, failed.FromJob(&j))
+	}
+	j.Spec.Executor = job.ExecutorRunner
+	check(t, failed.Result{Change: failed.Change{ID: "job-a", Job: true}, EndMS: 30, Failed: true}, failed.FromJob(&j))
+}
+
 func TestInvalidTarget(t *testing.T) {
 	t.Parallel()
 	var empty failed.Result

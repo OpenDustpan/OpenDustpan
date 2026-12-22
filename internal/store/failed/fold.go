@@ -43,9 +43,11 @@ type End struct {
 }
 
 // FromJob uses the final state, including failures after a cancel request
-// or a lost claim. Later edits to the job do not move the end.
+// or a lost claim. Later edits to the job do not move the end. A write-back job
+// is not a change: it delivers a commit, and the server ends it as succeeded
+// when any state version arrives, also the version of a failed update.
 func FromJob(j *job.Job) End {
-	if j.Spec.Purpose == job.PurposeDriftCheck ||
+	if j.Spec.Executor == job.ExecutorWriteBack || j.Spec.Purpose == job.PurposeDriftCheck ||
 		(j.Spec.Operation != job.OperationApply && j.Spec.Operation != job.OperationDestroy) ||
 		(j.State != job.StateFailed && j.State != job.StateSucceeded) {
 		var ignored End
