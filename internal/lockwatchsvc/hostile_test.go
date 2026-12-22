@@ -120,6 +120,12 @@ func TestRowsOfAnotherNamespaceGiveNoNotification(t *testing.T) {
 			manual(manuallock.Kind("everything"), "dev", old)),
 		"a manual lock with an object that does not parse": manualLocked(dev, "stk-9", "web/prod",
 			manual(manuallock.KindCollection, "dev/\r\nbad", old)),
+		"a manual lock of another unit than the row": manualLocked(dev, "stk-9", "web/prod",
+			manual(manuallock.KindUnit, "pulumi:dev/web/other", old)),
+		"a manual lock of a unit that names a collection": manualLocked(dev, "stk-9", "web/prod",
+			manual(manuallock.KindUnit, "dev/web", old)),
+		"a manual lock of a unit in a row with no ID": manualLocked(dev, "", "web/prod",
+			manual(manuallock.KindUnit, "pulumi:dev/web/prod", old)),
 		"a tool lock of a unit whose name does not parse": toolLocked(dev, "wsp-9", "bad\nname", old),
 	}
 
