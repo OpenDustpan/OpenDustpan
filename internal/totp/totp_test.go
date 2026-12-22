@@ -49,6 +49,15 @@ func TestCodeMatchesRFC6238(t *testing.T) {
 	}
 }
 
+// TestCodeOfNegativeStepIsEmpty checks that a time before 1970 gives no code.
+func TestCodeOfNegativeStepIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	if got := totp.Code([]byte("12345678901234567890"), -1); got != "" {
+		t.Errorf("code at step -1 = %q, want none", got)
+	}
+}
+
 func factorOf(t *testing.T, c *totp.Codes, secret []byte) *stepup.TOTP {
 	t.Helper()
 

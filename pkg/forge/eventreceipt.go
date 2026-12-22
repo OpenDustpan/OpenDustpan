@@ -5,16 +5,21 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
-// EventReceipt is a verified delivery of a forge event: the hint. A later
-// consumer reads it, and reads the object through the API before it changes a
-// record.
+// EventReceipt is a verified delivery of a forge event. It makes the next
+// delivery of the same event a duplicate. Start is the operation that acts on
+// the event.
 type EventReceipt struct {
 	ReceivedAt time.Time
 	// Audit is written in the same transaction as the receipt when it is not
 	// nil.
-	Audit          *audit.Entry
+	Audit *audit.Entry
+	// Start is the durable operation that acts on the event. The store starts
+	// it in the same transaction as the receipt when it is not nil, so no
+	// stop of the server loses the effect of a stored event.
+	Start          *durable.StartRequest
 	Kind           Kind
 	DeliveryID     string
 	BodyDigest     string // hex SHA-256 of the body
@@ -31,5 +36,10 @@ type ReceiptStore interface {
 	// r.DeliveryID or r.BodyDigest is already stored for r.Kind. It returns
 	// ErrInvalid for a receipt that fails its checks and ErrReceiptsFull at
 	// the bound.
+	//
+	// It starts r.Start in the transaction of the receipt: a receipt that is
+	// not stored starts nothing. It returns ErrEventHandled when the start key
+	// names an operation already, in any state, and durable.ErrKeyConflict when
+	// that operation has another kind. Each error stores no receipt.
 	RecordEventReceipt(ctx context.Context, r EventReceipt) (bool, error)
 }

@@ -148,11 +148,17 @@ func StepOf(at time.Time) int64 {
 	return at.Unix() / int64(Step/time.Second)
 }
 
-// Code returns the code of secret at step (RFC 4226, section 5.3).
+// Code returns the code of secret at step (RFC 4226, section 5.3). A step below
+// 0, which is a time before 1970, has no code: it returns "", which no input
+// matches, because Match takes 6 digits only.
 func Code(secret []byte, step int64) string {
+	if step < 0 {
+		return ""
+	}
+
 	var msg [8]byte
 
-	binary.BigEndian.PutUint64(msg[:], uint64(step)) //nolint:gosec // RFC 6238 encodes the step as 8 bytes.
+	binary.BigEndian.PutUint64(msg[:], uint64(step))
 
 	mac := hmac.New(sha1.New, secret)
 	mac.Write(msg[:])
