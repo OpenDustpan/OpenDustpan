@@ -4461,6 +4461,9 @@ SELECT id FROM workspaces WHERE id = ? AND namespace = ? AND deleted_at_ms IS NU
 
 -- name: RecordWorkspaceClaimSerial :execrows
 -- Records the client serial of the upload that commits under an accepted claim.
+-- Defense in depth: the read of the live claim refuses a claim that is not
+-- accepted. The state clause does not rely on that read. It stays so that no
+-- caller can change a claim that ended.
 UPDATE workspace_claims SET last_client_serial = sqlc.arg(client_serial)
 WHERE id = sqlc.arg(id) AND state = 'accepted';
 

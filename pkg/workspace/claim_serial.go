@@ -109,6 +109,10 @@ func (s *Service) declareClaim(ctx context.Context, w Workspace, req declareRequ
 	job := originFrom(ctx).Job
 	holds := w.heldBy(req.holder) == nil
 
+	// Defense in depth: the upload path checks for a claim store too. The check of
+	// s.claims does not rely on it. It stays so that a declare on a service with
+	// no claim store never reads the missing store. A claim of the local wrapper
+	// has no job, so a request with no job must not select it.
 	if s.claims == nil || job == "" || req.in.Force || !holds {
 		return none, false, nil
 	}
@@ -154,6 +158,25 @@ func (s *Service) claimBaseSerial(
 	}
 
 	return &base.Serial, nil
+}
+
+// checkDeclaredSerial checks that the document of the upload of sv has the
+// serial that the client declared for sv. The checks of the client serial use
+// the declared serial, so without this check a job could declare a high serial
+// for an old document. OpenTofu declares the serial of the document that it
+// uploads, also for a forced push, so a forced upload has no exception. A
+// document with no readable serial is refused.
+func checkDeclaredSerial(sv StateVersion, doc map[string]any) error {
+	serial, err := stateSerial(doc)
+	if err != nil {
+		return fmt.Errorf("%w: the document has no valid serial, declared %d", ErrSerialMismatch, sv.Serial)
+	}
+
+	if serial != sv.Serial {
+		return fmt.Errorf("%w: document %d, declared %d", ErrSerialMismatch, serial, sv.Serial)
+	}
+
+	return nil
 }
 
 // checkUploadSerial checks the client serial of the pending version sv against

@@ -129,6 +129,10 @@ func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClai
 	if err != nil {
 		return fmt.Errorf("record client serial of claim: %w", err)
 	}
+	// Defense in depth: the read of the live claim runs in this transaction and
+	// gives no row for a claim that ended. This check does not rely on that read
+	// or on the lock. It stays so that a commit never goes on with a client
+	// serial that no claim recorded.
 	if n != 1 {
 		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, live.ID)
 	}

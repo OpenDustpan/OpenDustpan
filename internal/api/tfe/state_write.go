@@ -244,10 +244,11 @@ func (h *Handler) createStateVersion(
 	// lock again.
 	pending, err := h.workspaces.BeginStateInCollection(lockCallerContext(ctx, p), id, p.Subject, in, auth)
 	if err != nil {
-		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
-		h.recordServiceNoCollection(r, p, obj, err)
-		h.recordLostLock(r, p, obj, heldLockID, err)
-		h.recordLockBindingRefusal(r, p, obj, err)
+		if !h.recordCreateRefusal(r, p, obj, heldLockID, err) {
+			h.writeInternal(ctx, w)
+
+			return
+		}
 
 		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
 
@@ -255,6 +256,47 @@ func (h *Handler) createStateVersion(
 	}
 
 	h.writeStateVersionCreate(ctx, w, r, pending)
+}
+
+// recordCreateRefusal writes the denied audit entries of a declare that the
+// service refused with err. It returns false when an entry that the answer
+// needs is lost.
+func (h *Handler) recordCreateRefusal(
+	r *http.Request, p identity.Principal, obj identity.Object, heldLockID string, err error,
+) bool {
+	h.rules().RecordOverrideRefusal(r.Context(), r, p, obj, err)
+	h.recordServiceNoCollection(r, p, obj, err)
+	h.recordLostLock(r, p, obj, heldLockID, err)
+	h.recordLockBindingRefusal(r, p, obj, err)
+
+	return h.recordClaimSerialRefusal(r, p, obj, err)
+}
+
+// recordClaimSerialRefusal writes the denied audit entry of a declare whose
+// client serial does not follow the apply claim of the job, or whose claim has
+// no base to compare with. It returns false when the entry is lost: the caller
+// then answers 500, as writeUploadError does. The limiter key names the create,
+// so a refused upload in the same window does not hide a refused create. Any
+// other error writes no entry here.
+func (h *Handler) recordClaimSerialRefusal(
+	r *http.Request, p identity.Principal, obj identity.Object, err error,
+) bool {
+	var code, reason string
+
+	switch {
+	case staleClientSerial(err):
+		code, reason = errcode.StateVersionStaleSerial, err.Error()
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		code, reason = errcode.StateVersionBaseSuperseded, errcode.StateVersionBaseSuperseded
+	default:
+		return true
+	}
+
+	return h.guard.RecordVersion(
+		r.Context(), r, p,
+		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: code + ".create", ByClient: false}, Version: ""},
+	)
 }
 
 // recordLostLock writes the denied audit entry of a declare that skipped the
@@ -559,6 +601,11 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
+	case errors.Is(cause, workspace.ErrSerialMismatch):
+		// The job declared another serial than the one of its document. The
+		// limiter key has its own code, so an upload outside the claim in the
+		// same window does not hide this refusal.
+		code, reason = errcode.StateVersionInvalid+".serial", cause.Error()
 	case staleClientSerial(cause):
 		// A replay or an older upload of the job under its claim.
 		code, reason = errcode.StateVersionStaleSerial, cause.Error()

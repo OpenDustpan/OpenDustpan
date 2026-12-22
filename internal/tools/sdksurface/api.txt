@@ -9054,6 +9054,7 @@ var pkg/workspace.ErrPlacementUnsupported error
 var pkg/workspace.ErrReadDeadline error
 var pkg/workspace.ErrResourceNotFound error
 var pkg/workspace.ErrSealedContent error
+var pkg/workspace.ErrSerialMismatch error
 var pkg/workspace.ErrStaleSerial error
 var pkg/workspace.ErrStateBitUnknown error
 var pkg/workspace.ErrStateBound error

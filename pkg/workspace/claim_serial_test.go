@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // errClaimsDown stands in for a claim store that cannot list the claims.
@@ -290,6 +293,16 @@ func TestClaimSerial_NoLiveClaimKeepsTheRule(t *testing.T) {
 			name: "a claim of another workspace", job: "job-b", end: false,
 			list: mapClaims(func(c *workspace.Claim) { c.WorkspaceID = "ws-other" }),
 		},
+		{
+			// The base of the claim is serial 1. A write with no job that took
+			// the claim would compare the serial with it.
+			name: "no job, live wrapper claim", job: "", end: false,
+			list: mapClaims(func(c *workspace.Claim) {
+				if c.JobID == "job-b" {
+					c.JobID, c.LeaseEndsAt = "", c.StartedAt.Add(24*time.Hour)
+				}
+			}),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -422,6 +435,168 @@ func pendingOf(t *testing.T, f fixture) int {
 	}
 
 	return n
+}
+
+// TestClaimSerial_NoClaimStore proves that a service with no claim store
+// declares the version of a job with the rule for a write with no claim.
+func TestClaimSerial_NoClaimStore(t *testing.T) {
+	t.Parallel()
+
+	f, base := newSerialFixture(t, nil)
+
+	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
+		BlobGuard:          blobguardtest.None{},
+		OnDeleteWait:       nil,
+		ManualLocks:        nil,
+		Workspaces:         f.store,
+		States:             f.store,
+		Blobs:              f.blobs,
+		Namespaces:         f.namespaces,
+		OutOfScope:         workspacetest.NewRefusals(),
+		Sealer:             f.secrets,
+		Logger:             nil,
+		Now:                func() time.Time { return *f.now },
+		MaxStateBytes:      0,
+		MaxPendingVersions: 0,
+		Retention:          0,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	f.svc = svc
+
+	if _, err = declareAs(t, f, "job-a", base.Serial, serialContent(1, "a1", "b0")); !errors.Is(
+		err, workspace.ErrStaleSerial,
+	) {
+		t.Fatalf("serial of the current state: %v, want ErrStaleSerial", err)
+	}
+
+	mustDeclareAs(t, f, "job-a", 2, serialContent(2, "a1", "b0"))
+}
+
+// TestClaimSerial_BaseGoneAtTheCommit proves that a commit that the store
+// refuses because the base is gone deletes the merged blob. The base goes after
+// the merge read it.
+func TestClaimSerial_BaseGoneAtTheCommit(t *testing.T) {
+	t.Parallel()
+
+	f, base := newSerialFixture(t, nil)
+	mustPublish(t, f, "job-a", serialContent(2, "a1", "b0"), publishSerials{client: 2, server: 2})
+
+	content := serialContent(2, "a0", "b1")
+	pending := mustDeclareAs(t, f, "job-b", 2, content)
+	before := len(listStateBlobs(t, f.blobs, f.ws.ID))
+	reached := false
+	f.store.beforeFinalize = func(workspace.StateVersion) {
+		f.store.mu.Lock()
+		defer f.store.mu.Unlock()
+
+		reached = true
+		delete(f.store.versions, base.ID)
+	}
+
+	_, err := uploadPending(t, f, pending, content)
+	if !errors.Is(err, workspace.ErrBaseSuperseded) || !reached {
+		t.Fatalf("upload = %v, reached the commit = %t; want ErrBaseSuperseded at the commit", err, reached)
+	}
+
+	if after := len(listStateBlobs(t, f.blobs, f.ws.ID)); after != before {
+		t.Fatalf("state blobs after the refusal = %d, want %d", after, before)
+	}
+}
+
+// TestClaimSerial_DocumentDiffersFromTheDeclare sends documents whose serial
+// is not the declared one under a claim, plain and forced. Each upload is
+// refused, stores nothing and does not move the last client serial.
+func TestClaimSerial_DocumentDiffersFromTheDeclare(t *testing.T) {
+	t.Parallel()
+
+	good := serialContent(7, "a1", "b0")
+
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "a lower serial", content: serialContent(5, "a1", "b0")},
+		{name: "a higher serial", content: serialContent(8, "a1", "b0")},
+		{name: "no serial", content: strings.Replace(good, `"serial":7,`, "", 1)},
+		{name: "a null serial", content: strings.Replace(good, `"serial":7`, `"serial":null`, 1)},
+		{name: "a string serial", content: strings.Replace(good, `"serial":7`, `"serial":"7"`, 1)},
+		{name: "a fraction", content: strings.Replace(good, `"serial":7`, `"serial":7.5`, 1)},
+		{
+			name:    "a serial above 64 bits",
+			content: strings.Replace(good, `"serial":7`, `"serial":18446744073709551623`, 1),
+		},
+	} {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, forced %t", tc.name, force), func(t *testing.T) {
+				t.Parallel()
+
+				in := newState("l1", 7, tc.content)
+				in.Force = force
+				checkDocumentSerialRefused(t, in, tc.content)
+			})
+		}
+	}
+}
+
+// checkDocumentSerialRefused declares in for job-a and uploads content, whose
+// serial is not the declared one. The upload is refused and changes nothing,
+// and the claim still takes the serial after its base.
+func checkDocumentSerialRefused(t *testing.T, in workspace.NewState, content string) {
+	t.Helper()
+
+	f, base := newSerialFixture(t, nil)
+	enableForcedWrite(t.Context(), t, f)
+
+	pending, err := f.svc.BeginState(workspace.WithJob(t.Context(), "job-a"), f.ws.ID, "alice",
+		in, authority(forcedOnly(), noRecord))
+	if err != nil {
+		t.Fatalf("declare: %v", err)
+	}
+
+	before := len(listStateBlobs(t, f.blobs, f.ws.ID))
+
+	_, err = uploadPending(t, f, pending, content)
+	if !errors.Is(err, workspace.ErrSerialMismatch) || !errors.Is(err, workspace.ErrInvalidState) {
+		t.Fatalf("upload: %v, want ErrSerialMismatch and ErrInvalidState", err)
+	}
+
+	requireUnchanged(t, f, base, pending.Version.ID)
+
+	if after := len(listStateBlobs(t, f.blobs, f.ws.ID)); after != before {
+		t.Fatalf("state blobs after the refusal = %d, want %d", after, before)
+	}
+
+	mustPublish(t, f, "job-a", serialContent(2, "a1", "b0"), publishSerials{client: 2, server: 2})
+}
+
+// TestClaimSerial_UnreadableSerialIsNotZero proves that a document with no
+// serial does not match a declared serial of 0, which only a forced declare can
+// have under a claim.
+func TestClaimSerial_UnreadableSerialIsNotZero(t *testing.T) {
+	t.Parallel()
+
+	f, base := newSerialFixture(t, nil)
+	enableForcedWrite(t.Context(), t, f)
+
+	content := strings.Replace(serialContent(0, "a1", "b0"), `"serial":0,`, "", 1)
+	in := newState("l1", 0, content)
+	in.Force = true
+
+	pending, err := f.svc.BeginState(workspace.WithJob(t.Context(), "job-a"), f.ws.ID, "alice",
+		in, authority(forcedOnly(), noRecord))
+	if err != nil {
+		t.Fatalf("forced declare: %v", err)
+	}
+
+	if _, err = uploadPending(t, f, pending, content); !errors.Is(err, workspace.ErrSerialMismatch) {
+		t.Fatalf("upload with no serial, declared 0: %v, want ErrSerialMismatch", err)
+	}
+
+	requireUnchanged(t, f, base, pending.Version.ID)
 }
 
 // TestClaimSerial_KeepsTheLineageCheck proves that a live claim does not skip

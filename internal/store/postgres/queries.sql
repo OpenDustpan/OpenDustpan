@@ -4868,9 +4868,12 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 -- now_ms. Any other claim gives no row. client_serial is the serial that the
 -- client declared: the version is still pending. last_client_serial is -1
 -- before the first upload of the claim, and base_serial is -1 when the base is
--- not a finalized version of the workspace. The claim row stays locked until
--- the end of the transaction, so an end of the claim waits for it, and the
--- same transaction records the client serial.
+-- not a finalized version of the workspace.
+-- Defense in depth: each write of a claim runs under the FOR UPDATE lock of
+-- the namespace row, which already makes the writers wait for each other. The
+-- lock of the claim row does not rely on that lock. It stays so that a writer
+-- that does not take the namespace lock still waits for this transaction,
+-- which records the client serial.
 SELECT c.id, c.base, c.job_id, v.holder, v.serial AS client_serial, v.force, c.last_client_serial,
        CAST(COALESCE(b.serial, -1) AS BIGINT) AS base_serial
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
@@ -4963,6 +4966,9 @@ FOR UPDATE;
 
 -- name: RecordWorkspaceClaimSerial :execrows
 -- Records the client serial of the upload that commits under an accepted claim.
+-- Defense in depth: the read of the live claim refuses a claim that is not
+-- accepted. The state clause does not rely on that read. It stays so that no
+-- caller can change a claim that ended.
 UPDATE workspace_claims SET last_client_serial = sqlc.arg(client_serial)
 WHERE id = sqlc.arg(id) AND state = 'accepted';
 

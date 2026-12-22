@@ -62,7 +62,7 @@ The server SHALL serve the accepted claim base to the authenticated job on its w
 
 ### Requirement: Client serial under an apply claim
 
-When the job of a state version holds a live accepted apply claim on the workspace, the server SHALL compare the client serial with the last client serial of the same claim, and SHALL NOT compare it with the current serial. The last client serial SHALL be the serial that the client declared for the last committed upload under the claim. For the first upload of the claim, the server SHALL compare the client serial with the serial of the base of the claim. A client serial that is not higher SHALL fail with 422 `state-version.stale-serial`. The server SHALL check the serial at the create and again in the transaction that commits the merge, and SHALL record it in that transaction. The lineage check SHALL stay. A force upload SHALL skip the serial check. A write with no live claim SHALL keep the comparison with the current serial.
+When the job of a state version holds a live accepted apply claim on the workspace, the server SHALL compare the client serial with the last client serial of the same claim, and SHALL NOT compare it with the current serial. The last client serial SHALL be the serial that the client declared for the last committed upload under the claim. For the first upload of the claim, the server SHALL compare the client serial with the serial of the base of the claim. A client serial that is not higher SHALL fail with 422 `state-version.stale-serial`. The server SHALL check the serial at the create and again in the transaction that commits the merge, and SHALL record it in that transaction. The lineage check SHALL stay. A force upload SHALL skip the serial check. The server SHALL record each create or upload that it refuses for its client serial or for a missing base as a denial of `unit:write` in the audit log, and SHALL answer 500 when it cannot record it. Repeated refusals of one holder on one route in one limiter window MAY share one entry and a count. A write with no live claim SHALL keep the comparison with the current serial.
 
 #### Scenario: Two overlapping applies with the same client serial
 - **WHEN** two jobs with disjoint claims apply from the base of serial 4, and both create and upload a state version with serial 5
@@ -70,11 +70,11 @@ When the job of a state version holds a live accepted apply claim on the workspa
 
 #### Scenario: Replay under the claim
 - **WHEN** a job creates a state version whose client serial is equal to or lower than the last client serial of its claim
-- **THEN** the server answers 422 `state-version.stale-serial` and creates no state version
+- **THEN** the server answers 422 `state-version.stale-serial`, writes one audit entry of the denial and creates no state version
 
 #### Scenario: First upload at the base serial
 - **WHEN** the first upload of a claim has a client serial that is equal to or lower than the serial of the base
-- **THEN** the server answers 422 `state-version.stale-serial` and creates no state version
+- **THEN** the server answers 422 `state-version.stale-serial`, writes one audit entry of the denial and creates no state version
 
 #### Scenario: Create with no upload
 - **WHEN** a job creates a state version, sends no upload for it, and creates another one with the same client serial
@@ -94,8 +94,20 @@ When the job of a state version holds a live accepted apply claim on the workspa
 
 #### Scenario: Missing base
 - **WHEN** the first upload of a claim names a base that is not a finalized version of the workspace
-- **THEN** the server answers 409 `state-version.base-superseded` and changes no state
+- **THEN** the server answers 409 `state-version.base-superseded` at the create, writes one audit entry of the denial and changes no state
 
 #### Scenario: Claim store fails
 - **WHEN** the server cannot read the claims of the workspace at the create
 - **THEN** the create fails and the server creates no state version
+
+### Requirement: Declared serial of an upload under a claim
+
+When the server merges an upload under an apply claim, the serial in the uploaded document SHALL be equal to the serial that the client declared at the create. A different serial, or a document with no valid serial, SHALL fail with 422 `state-version.invalid`. A force upload SHALL have no exception. An upload with no live claim SHALL keep its rule.
+
+#### Scenario: Old document with a higher declared serial
+- **WHEN** a job declares serial 7 under its claim and uploads a document with serial 5
+- **THEN** the server answers 422 `state-version.invalid`, the message names both serials, the server writes one audit entry of the denial, and changes no state
+
+#### Scenario: Document with no serial
+- **WHEN** a job uploads a document with no valid serial under its claim
+- **THEN** the server answers 422 `state-version.invalid` and changes no state

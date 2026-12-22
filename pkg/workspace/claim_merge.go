@@ -33,6 +33,13 @@ var ErrInstanceConflict = errors.New("upload changes an instance changed after t
 // workspace lock. Code rule: docs/reference/code-rules.md lists it.
 var ErrWholeUnitLocked = errors.New("workspace holds the whole-unit lock")
 
+// ErrSerialMismatch reports that the document of an upload under a claim has
+// another serial than the one that the client declared for it. It matches
+// ErrInvalidState.
+var ErrSerialMismatch = fmt.Errorf(
+	"%w: the serial of the state document differs from the declared serial", ErrInvalidState,
+)
+
 // errBadState reports malformed state. It matches ErrInvalidState.
 var errBadState = fmt.Errorf("%w: invalid state JSON", ErrInvalidState)
 
@@ -1198,6 +1205,9 @@ func (s *Service) refusedCommit(ctx context.Context, in *finalizeMergedInput, er
 	if lost {
 		wrapped = fmt.Errorf("%w: another merge committed after %s: %w", ErrInstanceConflict, in.current.ID, wrapped)
 	}
+	// Defense in depth: the merge reads the base before it stores the blob, and
+	// refuses a missing one. ErrBaseSuperseded stays here so that a base that is
+	// gone at the commit leaves no blob. It does not rely on that read.
 	refused := lost || staleClient || errors.Is(err, ErrClaimEnded) || errors.Is(err, ErrBaseSuperseded)
 	if !refused && !rejected(wrapped) {
 		return wrapped
@@ -1260,6 +1270,9 @@ func (s *Service) mergeClaimUpload(
 	data, uploadDoc, readErr := s.readMergeUpload(ctx, sv, content)
 	if readErr != nil {
 		return StateVersion{}, readErr
+	}
+	if declaredErr := checkDeclaredSerial(sv, uploadDoc); declaredErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", sv.ID, declaredErr)
 	}
 	cur, curErr := s.mergeCurrent(ctx, sv)
 	if curErr != nil {

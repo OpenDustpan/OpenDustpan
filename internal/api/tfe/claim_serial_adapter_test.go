@@ -1,11 +1,15 @@
 package tfe_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -38,7 +42,7 @@ func TestClaimMergeAdapter_OverlappingAppliesSameSerial(t *testing.T) {
 
 // TestClaimMergeAdapter_StaleClientSerial sends a client serial that a claim
 // used before to each of the two routes: the create answers 422, and so does
-// the upload of a version that was created before the first commit. The upload
+// the upload of a version that was created before the first commit. Each
 // refusal writes one denial of the holder. Neither changes the state.
 func TestClaimMergeAdapter_StaleClientSerial(t *testing.T) {
 	t.Parallel()
@@ -66,10 +70,125 @@ func TestClaimMergeAdapter_StaleClientSerial(t *testing.T) {
 
 	wantStale("upload", e.put(t, second.Attributes.UploadURL, e.body("a")))
 	checkCaseDenials(t, deniedSince(e.entries, before), "tester")
+
+	before = len(deniedEntriesWithReason(e.entries, ""))
+
 	wantStale("create", e.createAs(t, "token-job-a", e.body("a")))
+	checkCaseDenials(t, deniedSince(e.entries, before), "tester")
 
 	stored, err := e.store.GetStateVersion(t.Context(), workspace.StateVersionID(second.ID))
 	if err != nil || stored.Status != workspace.StatusPending {
 		t.Fatalf("refused version = %s, %v; want pending", stored.Status, err)
+	}
+}
+
+// TestClaimMergeAdapter_DocumentSerialDiffers uploads a document of serial 4
+// for a version that a job declared with serial 5 under its claim. The answer
+// is 422 and names both serials, one denial of the holder is written, and
+// nothing changes.
+func TestClaimMergeAdapter_DocumentSerialDiffers(t *testing.T) {
+	t.Parallel()
+
+	e := newClaimMergeEnv(t)
+	content := strings.Replace(e.body("a"), `"serial":5`, `"serial":4`, 1)
+	created := e.create(t, "token-job-a", content)
+	current := e.current(t)
+	before := len(deniedEntriesWithReason(e.entries, ""))
+
+	rec := e.put(t, created.Attributes.UploadURL, content)
+	for _, want := range []string{"state-version.invalid", "document 4, declared 5"} {
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("upload = %d %s, want 422 with %q", rec.Code, rec.Body, want)
+		}
+	}
+
+	checkCaseDenials(t, deniedSince(e.entries, before), "tester")
+
+	if got := e.current(t); got != current {
+		t.Fatalf("the refused upload changed the current version to %s", got)
+	}
+}
+
+// TestCreateStateClaimSerialDenials proves that a create that the service
+// refuses for its client serial, or for a missing base of the claim, writes one
+// denied unit:write entry, and answers 500 when that entry is lost. A stale
+// serial with no claim writes no entry.
+func TestCreateStateClaimSerialDenials(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		refuse error
+		reason string
+		status int
+		lost   int
+	}{
+		{
+			name: "stale client serial", status: http.StatusUnprocessableEntity, lost: http.StatusInternalServerError,
+			refuse: &workspace.StaleClientSerialError{ClaimID: "clm-1", Serial: 5, Last: 5, FromBase: false},
+			reason: "clm-1",
+		},
+		{
+			name: "missing base", status: http.StatusConflict, lost: http.StatusInternalServerError,
+			refuse: fmt.Errorf("%w: claim clm-1", workspace.ErrBaseSuperseded), reason: "state-version.base-superseded",
+		},
+		{
+			name: "stale serial with no claim", status: http.StatusUnprocessableEntity,
+			lost: http.StatusUnprocessableEntity, refuse: workspace.ErrStaleSerial, reason: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			create := func(store *memAuditStore) int {
+				handler := newRefusingHandler(t, refusals{begin: tc.refuse, upload: nil}, store)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, createStateRequest(
+					t, "/api/v2/workspaces/ws-test123/state-versions", sealedCreateBody(stateWithOutputs("{}")),
+				))
+
+				return rec.Code
+			}
+
+			store := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+			if got := create(store); got != tc.status {
+				t.Fatalf("create = %d, want %d", got, tc.status)
+			}
+
+			checkCreateDenial(t, store, tc.reason)
+
+			if got := create(&memAuditStore{entries: nil, err: errAuditBoom, mu: sync.Mutex{}}); got != tc.lost {
+				t.Fatalf("create with a lost entry = %d, want %d", got, tc.lost)
+			}
+		})
+	}
+}
+
+// checkCreateDenial checks that store has one denied unit:write entry whose
+// reason holds reason, or no entry when reason is empty.
+func checkCreateDenial(t *testing.T, store *memAuditStore, reason string) {
+	t.Helper()
+
+	listing, err := store.List(t.Context(), "acme", audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	if reason == "" {
+		if len(listing.Entries) != 0 {
+			t.Fatalf("entries = %+v, want none", listing.Entries)
+		}
+
+		return
+	}
+
+	if len(listing.Entries) != 1 {
+		t.Fatalf("entries = %+v, want one denial", listing.Entries)
+	}
+
+	got := listing.Entries[0]
+	if got.Outcome != audit.OutcomeDenied || got.Action != string(identity.ActionUnitWrite) ||
+		got.Subject == "" || !strings.Contains(got.Reason, reason) {
+		t.Fatalf("entry = %+v, want a unit:write denial that holds %q", got, reason)
 	}
 }

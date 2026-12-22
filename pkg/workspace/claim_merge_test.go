@@ -48,6 +48,8 @@ func mergeUpload(ctx context.Context, t *testing.T, f fixture, in mergeInput) (w
 	} else if !errors.Is(err, workspace.ErrNoState) {
 		return workspace.StateVersion{}, err
 	}
+	// OpenTofu declares the serial of the document that it uploads.
+	in.content = strings.Replace(in.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, in.serial), 1)
 	pending, err := f.svc.BeginState(
 		workspace.WithJob(ctx, in.job),
 		f.ws.ID,

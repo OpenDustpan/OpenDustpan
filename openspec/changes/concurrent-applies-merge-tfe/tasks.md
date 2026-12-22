@@ -24,7 +24,7 @@
 
 - [x] 2.9 Keep the upload request budget. Join the version and namespace for the capability check in both SQL stores. Reuse the version read under the upload stripe lock on the plain path and check expiry again after the claim lookup. Check with TestRoundTripsOfRequests in CI.
 
-- [x] 2.10 SECURITY. Compare the client serial of an upload under a live apply claim with the last client serial of that claim, or with the serial of its base for the first upload. Store the last client serial on the claim row in both SQL stores. Check it at the declare, before the merge and in the commit transaction, and record it in the same transaction. Keep the lineage check, and keep the rule for a write with no live claim. Record the refusal of an upload in the audit log. Check: `go test ./pkg/workspace/ -run TestClaimSerial -count=1`, `go test ./internal/api/tfe/ -run TestClaimMergeAdapter -count=1`, and `TestClaimFinalizeConformance` in both SQL stores pass.
+- [x] 2.10 SECURITY. Compare the client serial of an upload under a live apply claim with the last client serial of that claim, or with the serial of its base for the first upload. Store the last client serial on the claim row in both SQL stores. Check it at the declare, before the merge and in the commit transaction, and record it in the same transaction. Keep the lineage check, and keep the rule for a write with no live claim. Refuse a document whose serial differs from the declared one. Record the refusal of a create and of an upload in the audit log. Check: `go test ./pkg/workspace/ -run TestClaimSerial -count=1`, `go test ./internal/api/tfe/ -run TestClaimMergeAdapter -count=1`, and `TestClaimFinalizeConformance` in both SQL stores pass.
 
 ## 3. User path
 

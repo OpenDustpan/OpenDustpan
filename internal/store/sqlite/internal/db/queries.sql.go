@@ -28004,6 +28004,9 @@ type RecordWorkspaceClaimSerialParams struct {
 }
 
 // Records the client serial of the upload that commits under an accepted claim.
+// Defense in depth: the read of the live claim refuses a claim that is not
+// accepted. The state clause does not rely on that read. It stays so that no
+// caller can change a claim that ended.
 func (q *Queries) RecordWorkspaceClaimSerial(ctx context.Context, arg RecordWorkspaceClaimSerialParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordWorkspaceClaimSerial, arg.ClientSerial, arg.ID)
 	if err != nil {

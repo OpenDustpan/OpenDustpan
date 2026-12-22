@@ -29,7 +29,8 @@ const (
 	StateVersionLineageMismatch = "state-version.lineage-mismatch"
 	// StateVersionRevealPathTooLong means that the value path of the reveal is longer than maxBytes bytes.
 	StateVersionRevealPathTooLong = "state-version.reveal-path-too-long"
-	// StateVersionStaleSerial means that the serial of the state is not newer than the serial of the current state.
+	// StateVersionStaleSerial means that the serial of the state is not newer than the serial of the current state or,
+	// under an apply claim, than the last serial of the claim or the serial of its base.
 	StateVersionStaleSerial = "state-version.stale-serial"
 	// StateVersionTooComplex means that the server refuses the state for a masked read: too deep, too large,
 	// or a sensitive mark that it cannot find with one rule.
@@ -96,9 +97,10 @@ func stateVersionSpecs() []Spec {
 			Args:    nil,
 		},
 		{
-			Code:    StateVersionStaleSerial,
-			Meaning: "the serial of the state is not newer than the serial of the current state",
-			Args:    nil,
+			Code: StateVersionStaleSerial,
+			Meaning: "the serial of the state is not newer than the serial of the current state or, " +
+				"under an apply claim, than the last serial of the claim or the serial of its base",
+			Args: nil,
 		},
 		{
 			Code:    StateVersionUploadDenied,

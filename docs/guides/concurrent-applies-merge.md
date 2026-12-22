@@ -35,9 +35,14 @@ content and upload URL does not add another version.
 - For 422 `state-version.invalid`, the upload is not valid state, or it
   changes an instance outside the claim of the job. The message names the
   instance. Run `tofu plan` again and apply only the planned instances.
+  The message can also name two serials: the serial in the state document must
+  be equal to the serial in the request that created the state version.
+  OpenTofu sends equal serials. If you use another client, send the serial of
+  the document.
 
 The audit log records the holder of a verified upload that the server
-refuses, also for an instance outside the claim. If the capability check
+refuses, also for an instance outside the claim. It also records a create
+that the server refuses for its serial under a claim. If the capability check
 fails, the installation audit log records `state-upload-capability`. It does
 not record the URL. If the server cannot write the audit entry of a refusal,
-the upload answers 500 and the server stores no state version.
+the create or the upload answers 500 and the server stores no state version.

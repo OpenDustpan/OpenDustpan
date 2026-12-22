@@ -25,17 +25,31 @@ import (
 func newDenialHandler(t *testing.T, refusal error, store audit.Store) *tfe.Handler {
 	t.Helper()
 
+	return newRefusingHandler(t, refusals{begin: workspace.ErrNotLocked, upload: refusal}, store)
+}
+
+// refusals holds the errors that a stub service answers with.
+type refusals struct {
+	begin  error
+	upload error
+}
+
+// newRefusingHandler returns a handler whose service refuses each create and
+// each upload with the errors of refuse, with the audit store given.
+func newRefusingHandler(t *testing.T, refuse refusals, store audit.Store) *tfe.Handler {
+	t.Helper()
+
 	service := writeWorkspaces{
 		stubWorkspaces: stubWorkspaces{},
 		begin: func(
 			_ context.Context, _ workspace.ID, _ string, _ workspace.NewState,
 		) (workspace.PendingState, error) {
-			return workspace.PendingState{}, workspace.ErrNotLocked
+			return workspace.PendingState{}, refuse.begin
 		},
 		upload: func(
 			_ context.Context, _ workspace.StateVersionID, _ token.Token, _ io.Reader,
 		) (workspace.StateVersion, error) {
-			return workspace.StateVersion{}, refusal
+			return workspace.StateVersion{}, refuse.upload
 		},
 		discard: func(_ context.Context, _ workspace.StateVersionID, _ token.Token, _ io.Reader) error {
 			return nil
