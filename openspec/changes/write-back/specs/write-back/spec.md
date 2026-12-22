@@ -84,6 +84,14 @@ When an edit names a Pulumi config key whose value is `secure` in the file, or g
 - **WHEN** the deliver phase reads a file in which the edited key is `secure`
 - **THEN** the job is failed with a reason that names the key and no value, and the forge has no new commit
 
+#### Scenario: Secret under a different name of the key
+- **WHEN** the file has a config key with no namespace, or a merge key at any level
+- **THEN** the server refuses the start, because the Pulumi CLI can read that key as the edited key
+
+#### Scenario: Warning about plain text
+- **WHEN** the server starts a write-back job
+- **THEN** the answer says that the value goes into git in plain text
+
 ### Requirement: No branch of a failed job stays
 
 When the deliver phase fails or is canceled after the commit to the branch `dustpan/<job ID>`, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch.
@@ -94,11 +102,47 @@ When the deliver phase fails or is canceled after the commit to the branch `dust
 
 ### Requirement: Commit trailer text
 
-When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line when the principal has an email address.
+When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line when the server knows an address of the principal.
 
 #### Scenario: Trailer key exact
 - **WHEN** the deliver phase writes the commit
 - **THEN** the last paragraph of the commit message has one line Dustpan-Job: <job ID> and one line Co-authored-by for the starting principal
+
+### Requirement: Address of the person
+
+When the message names the starting principal, the server SHALL use the no-reply address of the linked GitHub account, or else an email address that the sign-in verified, and no other address. With no such address, the message SHALL give the display name and no Co-authored-by line.
+
+#### Scenario: Linked account hides the private address
+- **WHEN** the starting principal has a linked GitHub account and a verified email address
+- **THEN** the Co-authored-by line has the address `<ID>+<login>@users.noreply.github.com` and the message does not hold the email address
+
+#### Scenario: Address that is not verified
+- **WHEN** the only address of the starting principal is not verified
+- **THEN** the message gives the display name, has no Co-authored-by line and does not hold the address
+
+#### Scenario: Hostile display name
+- **WHEN** the display name of the starting principal has a line break, `<` or `>`
+- **THEN** the commit message has no Co-authored-by line and no line that the name added
+
+### Requirement: The approver sees the edit
+
+When a principal reads the edits of one job, the server SHALL return each file and key with the old value at the base commit and the new value, only to a principal who may approve or start that job, and SHALL write an audit entry for the read with no value. The server SHALL give the values in no list, log or audit entry. The edits of a job SHALL NOT change after the start, so an approval covers the edits that the approver read.
+
+#### Scenario: Approver reads the edits before a direct push
+- **WHEN** a write-back job with `direct-push` waits for an approval and a principal who may approve it reads its edits
+- **THEN** the answer has the old and the new value of each key, and the audit log has one entry for the read with no value
+
+#### Scenario: Reader of the job gets no value
+- **WHEN** a principal who may read the job, and may not approve or start it, reads its edits
+- **THEN** the server answers 403 with no value and writes a denied audit entry
+
+#### Scenario: Edits do not change after the start
+- **WHEN** a job with edits waits for an approval and each change of the job store is applied
+- **THEN** the edits of the job stay the same, and the commit after the approval has the values that the approver read
+
+#### Scenario: Secret in the old value
+- **WHEN** the old value of an edited key is `secure` at the time of the read
+- **THEN** the answer does not hold the old value
 
 ### Requirement: Apply only
 
