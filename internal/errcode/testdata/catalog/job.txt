@@ -10,7 +10,11 @@ job.no-requirement
 job.not-awaiting-approval
 job.not-found
 job.plan-changed
+job.plan-not-available
+job.plan-redacted
 job.plan-stale
+job.plan-too-large
+job.plan-unreadable
 job.self-approval
 job.source-filter-unavailable
 job.too-many-edits

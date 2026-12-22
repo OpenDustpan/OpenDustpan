@@ -54,13 +54,13 @@ func newLabelsHandler(t *testing.T, jobs job.Store, runners runner.MemberLister)
 	pools := poolReader{pools: map[string]runner.Pool{"pool-1": labelsPool()}, err: nil}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate:    nil,
-		Edits:          nil,
-		Principals:     nil,
-		Namespaces:     namespaces,
-		Jobs:           jobs,
-		Units:          nil,
-		Artifacts:      nil,
+		Edits:       nil,
+		AddressGate: nil,
+		Principals:  nil,
+		Namespaces:  namespaces,
+		Jobs:        jobs,
+		Units:       nil,
+		Artifacts:   nil, PlanReaders: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},

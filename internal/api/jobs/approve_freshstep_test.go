@@ -62,7 +62,7 @@ func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configu
 		AddressGate: nil,
 		Edits:       nil,
 		Principals:  requesterIDs{},
-		Namespaces:  namespaces, Jobs: newFakeJobs(j), Units: nil, Artifacts: nil, Starter: r.svc,
+		Namespaces:  namespaces, Jobs: newFakeJobs(j), Units: nil, Artifacts: nil, PlanReaders: nil, Starter: r.svc,
 		Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: kindAuthenticator{kind: kind}, Authorizer: r.authz,
 		Audit: r.entries, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,

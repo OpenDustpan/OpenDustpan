@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -337,7 +338,14 @@ func newStartHandler(
 		t,
 		authz,
 		handlerDeps{
-			jobs: jobs, units: nil, starter: starter, entries: entries, artifacts: nil, logs: nil, cursors: nil,
+			jobs:        jobs,
+			units:       nil,
+			starter:     starter,
+			entries:     entries,
+			artifacts:   nil,
+			planReaders: nil,
+			logs:        nil,
+			cursors:     nil,
 		},
 		nil,
 	)
@@ -345,13 +353,14 @@ func newStartHandler(
 
 // handlerDeps are the stores and services behind a test handler.
 type handlerDeps struct {
-	jobs      job.Store
-	units     coreinventory.Reader
-	starter   job.Starter
-	entries   audit.Store
-	artifacts job.ArtifactReader
-	logs      *jobsapi.LogOptions
-	cursors   secret.Wrapper
+	jobs        job.Store
+	units       coreinventory.Reader
+	starter     job.Starter
+	entries     audit.Store
+	artifacts   job.ArtifactReader
+	planReaders []plansummary.PlanReader
+	logs        *jobsapi.LogOptions
+	cursors     secret.Wrapper
 }
 
 // newWorkerHandler is newStartHandler with the worker check of the start.
@@ -399,6 +408,7 @@ func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jo
 		Jobs:           deps.jobs,
 		Units:          deps.units,
 		Artifacts:      deps.artifacts,
+		PlanReaders:    deps.planReaders,
 		Logs:           deps.logs,
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
@@ -968,6 +978,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Jobs:           nil,
 		Units:          nil,
 		Artifacts:      nil,
+		PlanReaders:    nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
