@@ -180,6 +180,7 @@ func newAccessSpy(t *testing.T) *accessSpy {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.person.Source = principal.SourceLocal
 	s.ns.ID, s.ns.Name, s.ns.FailoverVersion, s.ns.PrimaryInstallation = "ns-acme", "acme", 1, "test-region"
 	s.unit = uploadObject(t, "opentofu", "acme")
 	s.ws.ID, s.ws.NamespaceID = "ws-one", s.ns.ID
@@ -222,19 +223,47 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 	return target, ok, rec
 }
 
+func (s *accessSpy) setActor(subject string, kind principal.Kind, owner namespace.Name) {
+	s.person.Subject, s.person.Kind, s.person.Namespace = subject, kind, owner
+	s.caller.Subject, s.caller.Kind = subject, identity.Kind(kind)
+}
+
 func TestUploadAccess(t *testing.T) {
 	t.Parallel()
-	s := newAccessSpy(t)
-	target, ok, rec := s.run()
-	want := changeorders.UploadTarget{
-		Actor:     changeorder.Actor{PrincipalID: "prn-alice", Subject: "alice", Kind: identity.KindPerson, Agent: ""},
-		Namespace: s.ns,
-		Unit:      s.unit,
-	}
-	if !ok || !reflect.DeepEqual(target, want) || s.trace != "TPDGNSURWAL" || len(s.entries) != 0 ||
-		rec.Body.Len() != 0 ||
-		len(rec.Header()) != 0 {
-		t.Fatalf("target %+v, calls %s, answer %s", target, s.trace, rec.Body)
+	for _, tc := range []struct {
+		subject string
+		kind    principal.Kind
+		owner   namespace.Name
+	}{
+		{"alice", principal.KindPerson, ""},
+		{"local:lus-one", principal.KindPerson, ""},
+		{principal.DemoSubject, principal.KindPerson, ""},
+		{principal.DevAdminSubject, principal.KindPerson, ""},
+		{"service", principal.KindService, ""},
+		{"owned", principal.KindService, "acme"},
+		{"workload", principal.KindWorkload, ""},
+	} {
+		t.Run(tc.subject, func(t *testing.T) {
+			t.Parallel()
+			s := newAccessSpy(t)
+			s.setActor(tc.subject, tc.kind, tc.owner)
+			target, ok, rec := s.run()
+			want := changeorders.UploadTarget{
+				Actor: changeorder.Actor{
+					PrincipalID: "prn-alice",
+					Subject:     s.caller.Subject,
+					Kind:        s.caller.Kind,
+					Agent:       "",
+				},
+				Namespace: s.ns,
+				Unit:      s.unit,
+			}
+			if !ok || !reflect.DeepEqual(target, want) || s.trace != "TPDGNSURWAL" || len(s.entries) != 0 ||
+				rec.Body.Len() != 0 ||
+				len(rec.Header()) != 0 {
+				t.Fatalf("target %+v, calls %s, answer %s", target, s.trace, rec.Body)
+			}
+		})
 	}
 	rig := newRig(t)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, uploadPath, sealedBody{})
@@ -358,7 +387,9 @@ func uploadCases() []uploadCase {
 			"service subject",
 			"T",
 			forbidden,
-			func(s *accessSpy) { s.caller.Subject = identity.NamespaceServiceSubject("acme") },
+			func(s *accessSpy) {
+				s.setActor(identity.NamespaceServiceSubject("acme"), principal.KindService, "acme")
+			},
 		},
 		{"empty subject", "T", unauth, func(s *accessSpy) { s.caller.Subject = "" }},
 		{"address", "TPD", forbidden, func(s *accessSpy) { s.deny = "D" }},
@@ -388,7 +419,58 @@ func uploadCases() []uploadCase {
 			func(s *accessSpy) { s.caller.Kind = ""; s.person.Kind = principal.KindAgent },
 		},
 		{"stale kind", "TP", forbidden, func(s *accessSpy) { s.person.Kind = principal.KindService }},
-		{"actor owner", "TP", forbidden, func(s *accessSpy) { s.person.Namespace = "other" }},
+		{"owned person", "TP", forbidden, func(s *accessSpy) { s.person.Namespace = "acme" }},
+		{
+			"owned workload",
+			"TP",
+			forbidden,
+			func(s *accessSpy) { s.setActor("workload", principal.KindWorkload, "acme") },
+		},
+		{"actor owner", "TP", forbidden, func(s *accessSpy) { s.setActor("owned", principal.KindService, "other") }},
+		{
+			"reserved agent",
+			"T",
+			forbidden,
+			func(s *accessSpy) { s.setActor(principal.AgentSubject, principal.KindPerson, "") },
+		},
+		{
+			"malformed subject",
+			"T",
+			forbidden,
+			func(s *accessSpy) { s.setActor("bad subject", principal.KindPerson, "") },
+		},
+		{"unknown dev", "T", forbidden, func(s *accessSpy) { s.setActor("dev:other", principal.KindPerson, "") }},
+		{
+			"malformed local",
+			"T",
+			forbidden,
+			func(s *accessSpy) { s.setActor("local:bad id", principal.KindPerson, "") },
+		},
+		{"empty local", "T", forbidden, func(s *accessSpy) { s.setActor("local:", principal.KindPerson, "") }},
+		{"folded local", "T", forbidden, func(s *accessSpy) { s.setActor("LOCAL:lus-one", principal.KindPerson, "") }},
+		{
+			"local service",
+			"T",
+			forbidden,
+			func(s *accessSpy) { s.setActor("local:lus-one", principal.KindService, "") },
+		},
+		{"stored demo service", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(principal.DemoSubject, principal.KindService, "")
+			s.caller.Kind = ""
+		}},
+		{"external local", "TP", forbidden, func(s *accessSpy) {
+			s.setActor("local:lus-one", principal.KindPerson, "")
+			s.person.Source = principal.SourceOIDC
+		}},
+		{"bootstrap", "T", forbidden, func(s *accessSpy) { s.setActor("admin-1", principal.KindPerson, "") }},
+		{
+			"housekeeping subject",
+			"T",
+			forbidden,
+			func(s *accessSpy) { s.setActor("housekeeping:one", principal.KindService, "") },
+		},
+		{"housekeeping ID", "TP", forbidden, func(s *accessSpy) { s.person.ID = "prn-housekeeping-one" }},
+		{"builtin source", "TP", forbidden, func(s *accessSpy) { s.person.Source = principal.SourceBuiltin }},
 		{"namespace read", "TPDG", hidden, func(s *accessSpy) { s.deny = "G" }},
 		{"missing namespace", "TPDGN", hidden, func(s *accessSpy) { s.deny = "N" }},
 		{"namespace ID", "TPDGN", hidden, func(s *accessSpy) { s.ns.ID = "bad" }},

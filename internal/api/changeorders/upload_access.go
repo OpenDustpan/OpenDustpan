@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -140,8 +141,7 @@ func (a UploadAccess) checkUploader(
 		return uploadError(err, principal.ErrNotFound, uploadForbidden())
 	}
 	actor := changeorder.Actor{PrincipalID: rec.ID, Subject: rec.Subject, Kind: identity.Kind(rec.Kind), Agent: ""}
-	if !principal.ValidID(rec.ID) || !actor.Kind.Known() || rec.Subject != p.Subject || !rec.DisabledAt.IsZero() ||
-		(rec.Namespace != "" && rec.Namespace != name) ||
+	if !eligibleRecord(rec, name) || !actor.Kind.Known() || rec.Subject != p.Subject ||
 		(p.Kind != "" && p.Kind != actor.Kind) ||
 		actor.CheckAgent(changeorder.MethodCreate) != nil {
 		return uploadForbidden()
@@ -152,9 +152,37 @@ func (a UploadAccess) checkUploader(
 }
 
 func ineligible(p identity.Principal) bool {
-	return identity.IsNamespaceServiceSubject(p.Subject) || p.JobID != "" ||
+	return !uploadSubject(p) || p.JobID != "" ||
 		(p.Credential != "" && p.Credential != identity.CredentialAccessToken) ||
 		p.Kind == identity.KindAgent || (p.Kind != "" && !p.Kind.Known())
+}
+
+// Match the subject form for a local person. ValidateSubject reserves
+// this prefix even when the subject has the correct form.
+var uploadLocalSubject = regexp.MustCompile("^" + principal.LocalSubjectPrefix + "[A-Za-z0-9._@+:/-]{1,249}$")
+
+// A restored record can claim a different kind for a reserved subject.
+// Only the local and dev sign-ins can give a person a reserved subject.
+func uploadSubject(p identity.Principal) bool {
+	if principal.IsLocalSubject(p.Subject) || principal.IsDevSubject(p.Subject) {
+		return (p.Kind == "" || p.Kind == identity.KindPerson) &&
+			(p.Subject == principal.DemoSubject || p.Subject == principal.DevAdminSubject ||
+				uploadLocalSubject.MatchString(p.Subject))
+	}
+	return principal.ValidateSubject(p.Subject) == nil
+}
+
+func eligibleRecord(rec principal.Principal, name namespace.Name) bool {
+	if !principal.ValidID(rec.ID) || !rec.DisabledAt.IsZero() ||
+		principal.RefuseHousekeepingCredential(rec.ID, rec.Subject, rec.Source) != nil {
+		return false
+	}
+	if principal.IsLocalSubject(rec.Subject) || principal.IsDevSubject(rec.Subject) {
+		if rec.Kind != principal.KindPerson || rec.Source != principal.SourceLocal {
+			return false
+		}
+	}
+	return rec.Namespace == "" || (rec.Kind == principal.KindService && rec.Namespace == name)
 }
 
 func (a UploadAccess) checkUploadNamespace(
