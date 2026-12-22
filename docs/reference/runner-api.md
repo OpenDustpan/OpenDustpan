@@ -589,7 +589,8 @@ and the claim must be of a job phase and not of a sweep. The server makes the
 token for the starter of the job, so the starter must still exist, must not be
 disabled, and must still hold the action that starts the job on its unit. For a
 job with a profile, the answer also has `files`, `variables`, `values` (the values
-for OpenTofu) and `secrets` (each text that a log must hide). The server opens the
+for OpenTofu), `secrets` (each text that a log must hide) and `profiles` (the
+revisions that the server opened). The server opens the
 profiles before it makes the token, for a step of the role `tool` only, and checks
 the attachments, their authority, the code location, the branch and the gates
 again. A refusal gets `profile-refused`, and the step gets no token. The

@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -24,10 +25,11 @@ const profileText = "value-of-the-profile"
 var errProfileStore = errors.New("database gone")
 
 // profileJobs is a job reader that adds one profile to the job, and changes the
-// role of its steps when role is set.
+// role and the arguments of its steps when role and args are set.
 type profileJobs struct {
 	inner runnerapi.JobReader
 	role  job.StepRole
+	args  []string
 }
 
 func (f profileJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
@@ -36,11 +38,23 @@ func (f profileJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		return job.Job{}, err
 	}
 
-	j.Spec.Profiles = make([]job.ProfilePin, 1)
+	pin, err := job.NewProfilePin(job.ProfilePinParams{
+		Attachment: "pat-1", Authority: "prn-1", Object: identity.NamespaceObject(j.Spec.Unit.Namespace()),
+		Root: job.ProfileRevision{ID: "prf-1", Name: "app", Revision: 3}, Reads: nil,
+	})
+	if err != nil {
+		return job.Job{}, err
+	}
 
-	if f.role != "" {
-		for i := range j.Spec.Steps {
+	j.Spec.Profiles = []job.ProfilePin{pin}
+
+	for i := range j.Spec.Steps {
+		if f.role != "" {
 			j.Spec.Steps[i].Role = f.role
+		}
+
+		if f.args != nil {
+			j.Spec.Steps[i].Args = f.args
 		}
 	}
 
@@ -84,7 +98,7 @@ func newProfileEnv(t *testing.T, open *fakeProfiles, role job.StepRole) *tokenEn
 	t.Helper()
 
 	s := newTokenEnv(t, 0, 0, func(cfg *runnerapi.Config) {
-		cfg.Jobs = profileJobs{inner: cfg.Jobs, role: role}
+		cfg.Jobs = profileJobs{inner: cfg.Jobs, role: role, args: nil}
 
 		if open != nil {
 			cfg.Profiles = open
@@ -131,6 +145,10 @@ func TestSessionCredentialsProfile(t *testing.T) {
 
 	decode(t, body, &got)
 
+	if fmt.Sprint(got.Profiles) != "[{app 3}]" {
+		t.Errorf("profiles = %v, want the revision of the job", got.Profiles)
+	}
+
 	if len(got.Files) != 1 || got.Files[0].Name != "kubeconfig" || got.Files[0].PathVariable != "KUBECONFIG" ||
 		string(got.Files[0].Content) != profileText {
 		t.Errorf("files = %+v", got.Files)
@@ -152,6 +170,35 @@ func TestSessionCredentialsProfile(t *testing.T) {
 
 	if strings.Contains(s.logs.String(), profileText) {
 		t.Error("the log holds a value of the profile")
+	}
+}
+
+// TestSessionNamesTheProfiles proves that the assignment names the profiles of the
+// job and marks the steps that take their values.
+func TestSessionNamesTheProfiles(t *testing.T) {
+	t.Parallel()
+
+	s := newTokenEnv(t, 0, 0, func(cfg *runnerapi.Config) {
+		cfg.Jobs = profileJobs{inner: cfg.Jobs, role: "", args: []string{"tofu", "plan"}}
+	})
+
+	status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+	if status != http.StatusOK {
+		t.Fatalf("session exchange = %d %s, want 200", status, body)
+	}
+
+	var got protocol.SessionResponse
+
+	decode(t, body, &got)
+
+	if fmt.Sprint(got.Assignment.Profiles) != "[{app 3}]" {
+		t.Errorf("profiles = %v, want the revision of the job", got.Assignment.Profiles)
+	}
+
+	for _, step := range got.Assignment.Steps {
+		if want := step.Role == string(job.RoleTool); step.TakesValues != want {
+			t.Errorf("step %s of the role %s takes values = %t, want %t", step.Name, step.Role, step.TakesValues, want)
+		}
 	}
 }
 

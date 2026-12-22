@@ -36,7 +36,13 @@ func profileCredentials() protocol.CredentialsResponse {
 		Variables: []protocol.CredentialVariable{{Name: "REGION", Value: "eu-1"}},
 		Values:    json.RawMessage(`{"password":"` + profileSecret + `","size":3}`),
 		Secrets:   [][]byte{[]byte(profileSecret)},
+		Profiles:  jobProfiles(),
 	}
+}
+
+// jobProfiles returns the profiles of the job in these tests.
+func jobProfiles() []protocol.AssignmentProfile {
+	return []protocol.AssignmentProfile{{Name: "app\r\nfake line", Revision: 3}}
 }
 
 // runTofu runs one tool step with the arguments args of the program tofu, and
@@ -55,7 +61,7 @@ func runTofu(t *testing.T, creds protocol.CredentialsResponse, takes bool, env m
 	s.Role, s.TakesValues, s.Env = string(job.RoleTool), takes, env
 
 	f := newFake(s)
-	f.assignment.Profiles = []protocol.AssignmentProfile{{Name: "app\r\nfake line", Revision: 3}}
+	f.assignment.Profiles = jobProfiles()
 	f.credentials = func(string) *session.Response { return answer(200, &creds) }
 
 	rc := config(t, f)
@@ -156,6 +162,20 @@ func TestProfileDeliveryRefused(t *testing.T) {
 				c.Secrets = append(c.Secrets, make([]byte, launcher.MaxMaskLen+1))
 			},
 			nil, "plan", "mask secret 1",
+		},
+		"values that are null": {
+			func(c *protocol.CredentialsResponse) { c.Values = json.RawMessage(`null`) },
+			nil, "plan", "not one JSON object",
+		},
+		"no profile": {
+			func(c *protocol.CredentialsResponse) {
+				*c = protocol.CredentialsResponse{Token: c.Token, ExpiresAt: c.ExpiresAt}
+			},
+			nil, "plan", "the server did not open the profiles of the job",
+		},
+		"another revision": {
+			func(c *protocol.CredentialsResponse) { c.Profiles[0].Revision = 2 },
+			nil, "plan", "the server did not open the profiles of the job",
 		},
 		"the mark on another command": {func(*protocol.CredentialsResponse) {}, nil, "init", "no command of OpenTofu"},
 	} {

@@ -146,6 +146,13 @@ The server SHALL answer `exports.files`, `exports.variables` and, for OpenTofu, 
 - **WHEN** a step of the role `hook` asks for its credentials
 - **THEN** the server refuses the request and the step gets no value of a profile
 
+### Requirement: No tool runs without its profile
+The launcher MUST fail a tool step before its program starts when the server does not name each profile revision of the assignment as opened.
+
+#### Scenario: Answer with no profile
+- **WHEN** the assignment names a profile, and the answer to the credentials request names none
+- **THEN** the step fails before its program starts
+
 ### Requirement: No log holds a secret of a profile
 The launcher SHALL mask each secret that feeds a file or a value of the profile before it writes a file or starts the tool. The server MUST refuse an open whose secrets the masker cannot hold or hide.
 
@@ -156,6 +163,14 @@ The launcher SHALL mask each secret that feeds a file or a value of the profile 
 #### Scenario: Secret inside a file
 - **WHEN** a file of the profile holds a secret between other text, and the tool prints one line of the file
 - **THEN** the job log shows `[masked]` in place of the secret
+
+#### Scenario: Hook step prints a file of the tool
+- **WHEN** a tool step leaves a secret of the profile in a file, and a later hook step of the phase prints the file
+- **THEN** the log of the hook step shows `[masked]` in place of the secret
+
+#### Scenario: Restart between the tool step and the hook step
+- **WHEN** the launcher restarts after a tool step with a profile, and a hook step is next
+- **THEN** the hook step fails before its program starts, and its reason names the restart
 
 #### Scenario: Text that an expression makes from a secret
 - **WHEN** an export holds the upper case of a secret inside other text, a list or a map, and the tool prints it

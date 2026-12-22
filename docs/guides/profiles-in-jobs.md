@@ -126,9 +126,14 @@ The audit log has an entry for each open, with the job, the phase and the step.
   The server compares the path of a repository, not its ID. After you rename a repository,
   change the settings at once: somebody could make a repository with the old path.
 - **The log hides exact secrets.** It hides the text of a secret, each of its lines, and
-  its base64 and JSON forms. It does not hide a part of a line or a text that your code
-  makes from the secret, for example a hash. It also does not hide a changed secret inside a
-  list or a map that a profile expression makes. Do not print them.
+  its base64 and JSON forms. It hides the same for a text that a profile expression makes
+  from a secret. It does not hide a part of a line or a text that your code makes from the
+  secret, for example a hash. Do not print them.
+- **A log cannot hide a text of 1 to 3 bytes.** The server refuses an export with such a
+  secret, or with such a text that an expression makes from a secret.
+- **The logs of later steps hide the secrets too**, for example when a hook prints the plan.
+  A step before the first tool step of a phase does not hide them. After a restart of the
+  launcher, a hook step after a tool step fails.
 - **A drift check follows the same rules** as a plan.
 
 ## Errors
@@ -141,6 +146,8 @@ The audit log has an entry for each open, with the job, the phase and the step.
 | 403 `job.gate-enforced` | A gate at `profile.open` covers the workspace. A job cannot pass this gate in this release |
 | `profile-refused` in the reason of a failed step | A rule changed after the start, for example a retracted revision or a lost grant. Fix it and start a new job |
 | `the profile and the step <step> set the variable <name>` | Remove the variable from the step or from the profile |
+| `the server did not open the profiles of the job` | The server and the runner do not have the same release. Update both and start a new job |
+| `the launcher restarted after a step with a profile` | Start a new job |
 | The job stays `queued` | The runner is older than the server. Update the runner |
 
 ## Stop the use of a profile

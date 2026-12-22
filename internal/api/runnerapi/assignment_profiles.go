@@ -39,10 +39,31 @@ func markValueSteps(a *protocol.Assignment) {
 	}
 }
 
-// namesPlan reports whether args is an apply with an argument that is no flag, so
-// that OpenTofu reads it as a saved plan. A saved plan holds its values, and
-// OpenTofu refuses other ones. The value of a flag after a space counts as such an
-// argument too.
+// flagsWithValue are the flags of an apply whose value can be the next argument.
+func flagsWithValue() []string {
+	return []string{
+		"var", "var-file", "target", "target-file", "exclude", "exclude-file", "replace", "state", "state-out",
+		"backup", "parallelism", "lock-timeout", "json-into", "deprecation",
+	}
+}
+
+// namesPlan reports whether args is an apply with an argument that is no flag and
+// no value of one, so that OpenTofu reads it as a saved plan. A saved plan holds
+// its values, and OpenTofu refuses other ones.
 func namesPlan(args []string) bool {
-	return args[1] == "apply" && slices.ContainsFunc(args[2:], func(a string) bool { return !strings.HasPrefix(a, "-") })
+	if args[1] != "apply" {
+		return false
+	}
+
+	for i := 2; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") {
+			return true
+		}
+
+		if slices.Contains(flagsWithValue(), strings.TrimPrefix(strings.TrimPrefix(args[i], "-"), "-")) {
+			i++
+		}
+	}
+
+	return false
 }

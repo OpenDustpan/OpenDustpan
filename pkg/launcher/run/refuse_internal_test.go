@@ -42,7 +42,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
 			r := &phaseRun{
-				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", claim: "",
+				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", profileMasks: nil, masksLost: false, claim: "",
 				store: nil, audit: nil, processIdent: nil, members: nil, kill: nil, now: guardClock, claimKey: nil,
 				sys: nil, sweep: processGroupSweeperValue(), sweepInitErr: nil, sweepFailure: "", helperBound: 0,
 				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
@@ -184,6 +184,8 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		log:             slog.New(slog.DiscardHandler),
 		sess:            nil,
 		profile:         "",
+		profileMasks:    nil,
+		masksLost:       false,
 		claim:           "claim-1",
 		store:           nil,
 		audit:           audit,

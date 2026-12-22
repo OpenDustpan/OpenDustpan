@@ -145,6 +145,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		log:             logger(cfg),
 		sess:            nil,
 		profile:         "",
+		profileMasks:    nil,
+		masksLost:       false,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           cfg.Audit,
@@ -322,6 +324,13 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
+	// profileMasks are the secrets of the profiles that a tool step of this phase
+	// got. The tool can leave them in a file, so the log of each later step hides
+	// them too.
+	profileMasks [][]byte
+	// masksLost reports a tool step with profiles that ran before a restart of the
+	// launcher. The launcher does not store its secrets.
+	masksLost bool
 	// claim is the key of the claim that the session runs.
 	claim string
 	// store keeps the durable local state of the steps.

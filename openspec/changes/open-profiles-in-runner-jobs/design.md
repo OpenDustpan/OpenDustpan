@@ -450,7 +450,12 @@ Runner protocol, `CredentialsResponse`:
 Variables []CredentialVariable `json:"variables,omitempty"` // name, value; never a secret
 Values    json.RawMessage      `json:"values,omitempty"`    // exports.opentofu as one JSON object
 Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that feeds Files or Values
+Profiles  []AssignmentProfile  `json:"profiles,omitempty"`  // the revisions that the server opened
 ```
+
+- **Proof of the open.** The launcher compares `Profiles` with those of the
+  assignment, and fails the step when they differ. Without this check, a server that
+  opens no profile gives an empty answer, and OpenTofu plans with its defaults.
 
 - **Order on the server.** The open and its audit entry come before the job token is
   issued. A refused open answers no token and no value.
@@ -476,6 +481,9 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   result of such an expression, except a literal of the expression and a text at its
   reads. When a delivered value holds a marked text, the text gets the same forms as a
   secret. A boolean and a null get none.
+- **Later steps.** A tool can leave a value in a file, for example in a plan. So the
+  launcher keeps the masks for each later step of the phase. It does not store them.
+  After a restart of the launcher, a hook step after a tool step with a profile fails.
 - **Mask limits.** The masker holds 256 values of at most 64 KiB. They also hold the
   tokens of the job and each whole file. So the server sends at most 184 forms with
   at most 1 MiB in total, and 72 places stay for the launcher: 64 files and 8 tokens.

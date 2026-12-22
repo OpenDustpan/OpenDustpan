@@ -66,6 +66,10 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	st, err := r.store.Load(step.Name)
 	switch {
 	case err == nil:
+		if step.Role == string(job.RoleTool) && len(r.sess.Assignment.Profiles) > 0 {
+			r.masksLost = true
+		}
+
 		return r.resumeStep(ctx, step, st)
 	case errors.Is(err, os.ErrNotExist):
 		return r.freshStep(ctx, step)
@@ -176,6 +180,12 @@ func (r *phaseRun) freshStepWith(
 	// secrets the masker cannot hold never starts.
 	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
+	}
+
+	for _, secret := range r.profileMasks {
+		if err := masker.Add(secret); err != nil {
+			return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the profile"}
+		}
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
@@ -845,6 +855,16 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 		// LF: remove both before the name goes into the reason and the log.
 		name := strings.NewReplacer("\r", "", "\n", "").Replace(r.profile)
 		reason := fmt.Sprintf("this launcher release cannot deliver the credentials of profile %q", name)
+		r.note(log, reason)
+
+		return stepResult{exitCode: -1, reason: reason}, true
+	}
+
+	// A tool step gets the secrets again, and its log hides them. Another step after a
+	// restart has no secrets to hide, and a tool can have left them in a file.
+	if step.Role != string(job.RoleTool) && r.masksLost && len(r.profileMasks) == 0 {
+		reason := "the launcher restarted after a step with a profile, so it cannot hide the secrets of the profile " +
+			"in the log of this step"
 		r.note(log, reason)
 
 		return stepResult{exitCode: -1, reason: reason}, true

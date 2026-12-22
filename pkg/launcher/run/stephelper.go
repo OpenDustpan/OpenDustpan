@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -85,6 +86,13 @@ func (r *phaseRun) openToolHelper(
 	if err != nil {
 		return nil, err
 	}
+
+	if !slices.Equal(creds.Profiles, r.sess.Assignment.Profiles) {
+		return nil, fmt.Errorf("%w: the server did not open the profiles of the job", ErrProfileValues)
+	}
+
+	// The masks stay for the later steps before a file exists.
+	r.keepProfileMasks(&creds)
 
 	lines, err := prepareToolFiles(&creds, r.identity, sDir, log)
 	if err != nil {

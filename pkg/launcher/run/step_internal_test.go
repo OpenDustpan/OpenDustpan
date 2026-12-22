@@ -331,6 +331,8 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		log:             slog.New(slog.DiscardHandler),
 		sess:            sess,
 		profile:         "",
+		profileMasks:    nil,
+		masksLost:       false,
 		claim:           a.Job + "/" + a.Phase,
 		store:           store,
 		audit:           audit,

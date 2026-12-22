@@ -25,6 +25,30 @@ const maxProfileVariables = 256
 // maxProfileVariableBytes is the longest value of one variable.
 const maxProfileVariableBytes = 32 << 10
 
+// keepProfileMasks keeps the secrets of the profiles for the logs of the later steps
+// of the phase.
+func (r *phaseRun) keepProfileMasks(creds *protocol.CredentialsResponse) {
+	keep := func(secret []byte) {
+		if !slices.ContainsFunc(r.profileMasks, func(have []byte) bool { return bytes.Equal(have, secret) }) {
+			r.profileMasks = append(r.profileMasks, bytes.Clone(secret))
+		}
+	}
+
+	for i := range creds.Files {
+		keep(creds.Files[i].Content)
+	}
+
+	for _, secret := range creds.Secrets {
+		keep(secret)
+	}
+}
+
+// movesToolFiles reports whether the variable name makes a tool read its files from
+// another directory. addToolFiles refuses the same names in a step.
+func movesToolFiles(name string) bool {
+	return strings.EqualFold(name, envDataHome) || strings.EqualFold(name, envPulumiOtherFile)
+}
+
 // addProfile gives the step the variables and the values of its profiles. It adds
 // the variables to vars, and the flag of the values file to cmd. The masks hold each
 // secret already.
@@ -79,6 +103,12 @@ func addProfileVariables(step *protocol.Step, in []protocol.CredentialVariable, 
 	for _, v := range in {
 		if err := profile.CheckRunVariable(v.Name); err != nil {
 			return fmt.Errorf("%w: %w", ErrProfileValues, err)
+		}
+
+		// Defense in depth: CheckRunVariable refuses the names too. This check stays
+		// so that a shorter list there cannot move the credentials of the tool.
+		if movesToolFiles(v.Name) {
+			return fmt.Errorf("%w: a profile cannot set %s", ErrProfileValues, v.Name)
 		}
 
 		if len(v.Value) > maxProfileVariableBytes || strings.ContainsRune(v.Value, 0) {

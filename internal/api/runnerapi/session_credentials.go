@@ -77,6 +77,8 @@ type issuedToken struct {
 	git     *protocol.GitCredential
 	// profiles are the values of the profiles of the job.
 	profiles profile.JobValues
+	// opened names the revisions that gave the values.
+	opened []protocol.AssignmentProfile
 }
 
 // issueInput is what the issue of the token of one step reads.
@@ -148,7 +150,7 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 
 	out := protocol.CredentialsResponse{
 		Token: got.secret.Reveal(), ExpiresAt: got.expires.UTC(), Files: nil, Git: got.git,
-		Variables: nil, Values: nil, Secrets: nil,
+		Variables: nil, Values: nil, Secrets: nil, Profiles: got.opened,
 	}
 	addProfiles(&out, &got.profiles)
 	h.writeJSON(ctx, w, http.StatusOK, out)
@@ -250,7 +252,7 @@ func (h *Handler) issueWithGit(r *http.Request, in *issueInput) (issuedToken, *c
 		return none, failure
 	}
 
-	got.git, got.profiles = git, profiles
+	got.git, got.profiles, got.opened = git, profiles, assignmentProfiles(in.job.Spec.Profiles)
 
 	return got, nil
 }
@@ -391,7 +393,7 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		ExpiresAt: stepDeadline, Fence: in.phase.claim.Fence, Entry: e,
 	})
 	if err == nil {
-		return issuedToken{secret: secret, expires: expires, git: nil, profiles: none.profiles}, nil
+		return issuedToken{secret: secret, expires: expires, git: nil, profiles: none.profiles, opened: nil}, nil
 	}
 
 	switch {

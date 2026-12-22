@@ -537,6 +537,10 @@ type CredentialsResponse struct {
 	// Secrets are the texts of the profiles that the log must hide. The launcher
 	// adds each to its masker before it writes a file.
 	Secrets [][]byte `json:"secrets,omitempty"`
+	// Profiles are the revisions that the server opened for this answer. The
+	// launcher refuses an answer that does not name those of the assignment, so a
+	// step never runs without the values of its profiles.
+	Profiles []AssignmentProfile `json:"profiles,omitempty"`
 }
 
 // CredentialVariable is one environment variable of a profile.
