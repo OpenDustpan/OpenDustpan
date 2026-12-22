@@ -96,18 +96,33 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 
 #### Scenario: Lock after a late result
 
-- **WHEN** the system accepts a result after the lease of the claim expired
-- **THEN** the system must record the result, keep the state lock held until a person releases it with an audited force-unlock, and show the job, the time of the result and each refused state write
+- **WHEN** the system accepts a result of an apply or a destroy after the lease of the claim expired
+- **THEN** the job must end with the outcome that the result reports, the state lock must stay held until a person with `unit:write-forced` releases it with an audited force-unlock, the system must send the alert and show both banners, and the job must show the time of the result and each refused state write
 
 #### Scenario: Result after the force-unlock
 
 - **WHEN** a signed result arrives after a person released the lock
-- **THEN** the system must change nothing and write an audit entry on the job with the outcome that the result reported
+- **THEN** the system must change nothing and write one audit entry on the job, with the outcome denied and the outcome that the result reported
 
 #### Scenario: Job document of an unknown outcome
 
 - **WHEN** a person reads a job with an unknown outcome
 - **THEN** the document must have the state `failed`, the outcome in its own field, and a field that says if the state lock is still held
+
+#### Scenario: Canceled job
+
+- **WHEN** a person reads a job that a person canceled while it ran
+- **THEN** the document must name who canceled the job and give the reason of the cancel
+
+#### Scenario: Code in the job document
+
+- **WHEN** the server gives a code for the end of a job
+- **THEN** the document must have the code in its own field, and `reason` must have only the text of a person
+
+#### Scenario: Job that a restore rolled back
+
+- **WHEN** a person reads a job that a restore rolled back
+- **THEN** the document must have the mark of the restore, also when the operation of the job still exists
 
 #### Scenario: Plan on a lost node
 

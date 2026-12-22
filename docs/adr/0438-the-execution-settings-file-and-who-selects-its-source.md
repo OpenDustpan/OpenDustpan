@@ -1,6 +1,6 @@
 # 438. The execution settings file and who selects its source
 
-Status: accepted · 2026-12-21. Records decisions of the project owner of 19 and 21 December 2026 on [issue 4843](https://github.com/OpenDustpan/OpenDustpan/issues/4843).
+Status: accepted · 2026-12-21. Records decisions of the project owner of 19 and 21 December 2026 on the questions of [issue 4843](https://github.com/OpenDustpan/OpenDustpan/issues/4843). The lead passed on the answers of 21 December 2026 that are not on the issue.
 
 Changes:
 

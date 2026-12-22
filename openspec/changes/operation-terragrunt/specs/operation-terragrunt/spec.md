@@ -49,7 +49,7 @@ The system SHALL report the tool failure, retain committed state and prevent aut
 #### Scenario: Unit that depends on the failed unit
 
 - **WHEN** a unit fails and another unit depends on it, directly or through other units
-- **THEN** the dependent unit must not apply, and the report must name the failed unit
+- **THEN** the dependent unit must not apply
 
 #### Scenario: Unit without that dependency
 

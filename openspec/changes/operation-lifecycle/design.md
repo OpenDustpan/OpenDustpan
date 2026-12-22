@@ -80,7 +80,8 @@ no other runner took the claim. Only the finish path accepts the expired
 session. Each other path still answers `claim-lost`. Decide the result, the
 takeover and the force-unlock in one transaction, so only one of them wins.
 
-A result after the lease never releases the state lock. The apply can have lost its
+A result of an apply or a destroy after the lease never releases the state lock. The
+job ends with the outcome that the result reports. The apply can have lost its
 last state write, and the server does not always see that loss, because the
 node can be cut off. So the server records the result and keeps the lock until a
 person releases it with the audited force-unlock. The job gets the same alert
@@ -89,25 +90,11 @@ refused state write with its time. The server reads these writes from its own
 audit entries, never from a report of the launcher.
 
 A result after the force-unlock changes nothing. The server writes an audit entry
-on the job, "result arrived after the force-unlock", with the outcome that the
-result reported, because the person who released the lock may need it.
+on the job, "result arrived after the force-unlock", with the outcome denied and the
+outcome that the result reported. This holds also after the stored deadline. The person who released the lock may need this outcome.
 
 Open point for the build: the server has no safe place for a state that it
 refused, so it does not keep that state as evidence.
-
-### The job document
-
-- The value of `state` stays `failed`. A separate field holds the outcome,
-  because a console that does not know a value of `state` shows no job.
-- A field says if the state lock is still held for this outcome, so that the
-  banner can end when a person released it.
-- The document names who canceled the job, and it keeps the reason of a cancel
-  also when the job was running.
-- A code has its own field. It is not text in `reason`, because a person can type the
-  same word there.
-- A job that a restore rolled back has a mark, also when its operation
-  still exists. The restore writes the mark. The change that builds the restore
-  gives its name.
 
 The job of an unknown outcome ended, so it does not hold the unit. The state lock
 stops the next run.
@@ -117,6 +104,21 @@ present and missing in the jobs API and on the job page. Send a distinct
 high-severity event through the webhook, chat and email sinks that carry
 `job.failed`. Keep banners on the unit and job pages until a person checks
 the infrastructure and performs an audited force-unlock.
+
+### The job document
+
+- For an unknown outcome, the value of `state` stays `failed`. A separate field holds the outcome,
+  because a console that does not know a value of `state` shows no job.
+- A field says if the state lock is still held for an unknown outcome or for a result
+  after the lease, so that the
+  banner can end when a person released it.
+- The document names who canceled the job, and it keeps the reason of a cancel
+  also when the job was running.
+- A code has its own field. It is not text in `reason`, because a person can type the
+  same word there.
+- A job that a restore rolled back has a mark, also when its operation
+  still exists. The restore writes the mark. The change that builds the restore
+  gives its name.
 
 ## Design rules
 

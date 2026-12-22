@@ -1,6 +1,6 @@
 # 439. The end of an operation that gives no result
 
-Status: accepted · 2026-12-21. Records decisions of the project owner of 18, 19, 21 and 22 December 2026 on [issue 4843](https://github.com/OpenDustpan/OpenDustpan/issues/4843). It also records answers of the lead of 21 December 2026.
+Status: accepted · 2026-12-21. Records decisions of the project owner of 18, 19, 21 and 22 December 2026 on the questions of [issue 4843](https://github.com/OpenDustpan/OpenDustpan/issues/4843). It also records answers of the lead of 21 and 22 December 2026. The lead passed on the decisions of the owner that are not on the issue: decisions 11, 12, 16.2 and 16.3.
 
 Changes:
 
@@ -12,8 +12,8 @@ Changes:
 - Changes ADR 100 decision 7: a job of a changing command with no result ends with the outcome unknown.
 - Changes ADR 100 decision 9: after a recorded changing start with no result, the outcome is unknown and not failed.
 - Changes ADR 100 decision 14: `job.reconcile` gives the outcome unknown in the same case.
-- Changes ADR 28 decision 6: the release of an unknown outcome through the cancel route needs `unit:write-forced`.
-- Changes ADR 20 decision 2: a person with the right to update the stack may not release an unknown outcome.
+- Changes ADR 28 decision 6: the release of an unknown outcome, or of a result after the lease, through the cancel route needs `unit:write-forced`.
+- Changes ADR 20 decision 2: an unknown outcome or a result after the lease needs more than the right to update the stack.
 - Extends ADR 136 decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
 ## Context
@@ -26,14 +26,14 @@ made the change.
 ## Decision
 
 An item with the tag "(owner)" is a decision of the project owner. An item with
-the tag "(lead)" is an answer of the lead of 21 December 2026.
+the tag "(lead)" is an answer of the lead of 21 or 22 December 2026.
 
 1. **The fence (owner, 21 December 2026).** The fence of an apply or a destroy
    starts at its recorded start. It ends when the signed result arrives. A
    failure inside the fence gives an unknown outcome. The state lock stays until
    a person examines the infrastructure and releases the lock with an audited
-   force-unlock. The server never starts the command again. A signed result that
-   arrives after the lease of the claim does not release the lock (decision 16).
+   force-unlock. The server never starts the command again. Decision 16
+   gives the rule for a signed result that arrives after the lease of the claim.
 2. **One outcome (lead).** The job has one outcome for this case: unknown. "End
    not confirmed" is a reason of it and not a second outcome. The outcome is
    the same when the pod does not exist now.
@@ -83,20 +83,22 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
 15. **The alert (owner, 19 December 2026).** The server sends a separate event
     with a high severity through the notification sinks. The page of the unit and
     the page of the job show a banner until the audited force-unlock.
-16. **A result after the lease.**
+16. **A result of an apply or a destroy after the lease.**
     1. (lead) The server accepts the signed result until the deadline of decision
        6, if the result belongs to the claim that started the step and no other
        runner took the claim.
     2. (owner, 22 December 2026) The server records this result, but the state
        lock stays held until a person examines the infrastructure and releases
-       it. The apply can have lost its last state write after the lease expired.
-    3. (owner, 22 December 2026) The release is the audited force-unlock of
-       decision 17, and the job gets the alert and the banners of decision 15.
+       it.
+    3. (owner, 22 December 2026) The release is the audited force-unlock with
+       `unit:write-forced`, and the job gets the alert and the banners of decision 15.
     4. (lead) The job shows why the lock is held: the job, the time of the result,
        and each state write that the server refused, with its time.
     5. (lead) A result that arrives after the force-unlock changes nothing. The
        server writes an audit entry on the job, "result arrived after the
        force-unlock", with the outcome that the result reported.
+
+    The reason: the apply can lose its last state write after the lease expired.
 17. **Who releases the lock (lead).** The release of the lock of an unknown
     outcome or of a result after the lease needs `unit:write-forced`, for OpenTofu
     and for Pulumi. The cancel
