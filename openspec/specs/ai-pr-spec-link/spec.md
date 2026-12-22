@@ -7,7 +7,7 @@ CI checks that an AI-authored pull request names a change with no open questions
 
 ### Requirement: An AI-authored pull request links a spec-ready change
 
-CI SHALL fail an AI-authored pull request whose body names no spec-ready OpenSpec change and lacks a valid maintenance exemption, and SHALL NOT check a person's pull request. A pull request is AI-authored when a commit has an author email from the list of agent emails (`noreply@anthropic.com`, `codex@openai.com`), or when its body has a line that starts with `Tool:` or `AI tool:`.
+CI SHALL fail an AI-authored pull request whose body names no spec-ready OpenSpec change and lacks a valid maintenance exemption, and SHALL NOT check a person's pull request. A pull request is AI-authored when a commit has an author email from the list of agent emails (`noreply@anthropic.com`, `codex@openai.com`), or when its body has a line that starts with `Tool:` or `AI tool:`. The line can be a list item, for example `- Tool: <name>`. A list item with no value or with the value `None` is not a signal.
 
 #### Scenario: Agent pull request with a spec-ready link
 - **WHEN** a pull request with a commit by `noreply@anthropic.com` names `openspec/changes/<id>` and that proposal says "Open questions: none"
@@ -16,6 +16,14 @@ CI SHALL fail an AI-authored pull request whose body names no spec-ready OpenSpe
 #### Scenario: Codex pull request with no link
 - **WHEN** a pull request with a commit by `codex@openai.com` and no `Tool:` line names no change and gives no maintenance evidence
 - **THEN** the check fails and prints the line that names the fix
+
+#### Scenario: Tool line as a list item
+- **WHEN** a pull request has the line `- Tool: OpenAI Codex`, has no commit by an agent email, names no change and gives no maintenance evidence
+- **THEN** the check fails and prints the line that names the fix
+
+#### Scenario: Template of a person
+- **WHEN** a pull request has the line `- Tool:` or `- Tool: None` and no other AI signal
+- **THEN** the check passes with no link
 
 #### Scenario: Agent pull request with no link
 - **WHEN** an AI-authored pull request names no change and gives no maintenance evidence
