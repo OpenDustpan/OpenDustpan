@@ -967,7 +967,8 @@ func TestNewHandlerNeedsRegistryNamespaces(t *testing.T) {
 	t.Parallel()
 
 	err := newRegistryHandlerError(t, newURLKeys(t), nil)
-	if !errors.Is(err, tfe.ErrMissingDependency) || !strings.Contains(err.Error(), "namespaces of the registry") {
+	if err == nil || !errors.Is(err, tfe.ErrMissingDependency) ||
+		!strings.Contains(err.Error(), "namespaces of the registry") {
 		t.Fatalf("NewHandler with no registry namespaces = %v, want ErrMissingDependency", err)
 	}
 }

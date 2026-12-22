@@ -87,7 +87,7 @@ func TestRegistryProtocol_NeedsIssuerStore(t *testing.T) {
 		dustpan.WithBlobStore(blobs),
 		dustpan.WithAuthorizer(identity.AdminOnly{}),
 	)
-	if !errors.Is(err, dustpan.ErrMissingOption) || !strings.Contains(err.Error(), "issuer store") {
+	if err == nil || !errors.Is(err, dustpan.ErrMissingOption) || !strings.Contains(err.Error(), "issuer store") {
 		t.Fatalf("registry protocol with no issuer store = %v, want ErrMissingOption", err)
 	}
 }

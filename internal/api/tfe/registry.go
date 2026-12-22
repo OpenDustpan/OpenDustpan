@@ -348,8 +348,8 @@ func (h *Handler) registryNotFound(ctx context.Context, w http.ResponseWriter) {
 // unverifiedObject returns the object of the audit entry of a check that runs
 // before sign-in and reads no store, such as the host check and the check of a
 // signed file URL: the namespace that the path names, or the server for an ID and
-// for a value that is not a name. An ID is never taken
-// as a name, because a namespace can have it as its name.
+// for a value that is not a name. An ID is never taken as a name, because a
+// namespace can have it as its name.
 func unverifiedObject(r *http.Request) identity.Object {
 	ns, err := namespace.ParseName(r.PathValue("namespace"))
 	if err != nil || addressID(r) != "" {

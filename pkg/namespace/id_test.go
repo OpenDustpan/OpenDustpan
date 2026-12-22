@@ -129,7 +129,7 @@ func TestNewNameRefusesIDForm(t *testing.T) {
 
 	const taken = "ns-abcdefghij234567klmn"
 
-	if _, err := namespace.ParseNewName(taken); !errors.Is(err, namespace.ErrInvalidName) ||
+	if _, err := namespace.ParseNewName(taken); err == nil || !errors.Is(err, namespace.ErrInvalidName) ||
 		!strings.Contains(err.Error(), "has the form of a namespace ID") {
 		t.Errorf("ParseNewName(%q) = %v, want ErrInvalidName that gives the rule", taken, err)
 	}
