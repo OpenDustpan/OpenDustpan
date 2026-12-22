@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -1145,6 +1146,21 @@ func TestRedeemNeedsAFactorThatCounts(t *testing.T) {
 
 	noFactor := bare.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
 	faWant(t, "a sign-in with no second factor", noFactor, http.StatusForbidden, "mfa.fresh-step-required")
+
+	// A session of a provider that is gone can give no step of any kind.
+	apiserver.SetSecondFactorForTest(f.handler.Handler, new(fakeSecondFactor))
+
+	base := accessFixture{
+		store: f.store, path: f.path, sessions: f.sessions, handler: f.handler, passwords: f.limiter, tokens: nil,
+	}
+	cookie, csrf, _ := base.sessionWith(t, "alice", "gone", faNow(), sessionauth.SignInPassword)
+	gone := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), faCaller{
+		headers: map[string]string{
+			"Cookie": cookie.String(), "Sec-Fetch-Site": "same-origin", apiserver.CSRFHeader: csrf,
+		},
+		token: "", session: "", age: 0, noCSRF: false,
+	})
+	faWant(t, "a session of an unknown provider", gone, http.StatusForbidden, "mfa.fresh-step-required")
 
 	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: errNoAnswer})
 

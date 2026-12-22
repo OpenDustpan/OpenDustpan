@@ -71,3 +71,17 @@ func TestCreateFailureReasonNamesOnlyAMissingHold(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteFailureReasonOfAnUncheckedStep checks that a fresh step check that
+// could not run is a refusal with a fixed reason: the cause stays out of the
+// entry.
+func TestWriteFailureReasonOfAnUncheckedStep(t *testing.T) {
+	t.Parallel()
+
+	err := fmt.Errorf("make: %w: %w", trustrulesvc.ErrFreshUnchecked, errStoreDown)
+
+	reason, ok := writeFailureReason(err, "prn-1")
+	if !ok || reason != "the check of the fresh step could not run" {
+		t.Fatalf("reason = %q, %t; want the fixed reason", reason, ok)
+	}
+}

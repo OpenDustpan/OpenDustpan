@@ -617,6 +617,10 @@ func (s *Service) stateUnavailable(ctx context.Context, e audit.Entry, person st
 	e.Action, e.Outcome, e.Object = mfasvc.ActionSecondFactorRefused, audit.OutcomeDenied, principal.Ref(person)
 	e.Changes = []audit.Change{change("cause", "the state of the person cannot be read")}
 
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalWriteTimeout)
+	defer cancel()
+
 	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
 		if s.cfg.OnAuditFailure != nil {
 			s.cfg.OnAuditFailure()
