@@ -241,7 +241,15 @@ grant.
 The issuer is not part of the subject. So the server records the issuer
 of each provider ID at its first start. A later start that gives a
 recorded provider ID another issuer stops before it serves, and the
-error names the provider ID and both issuers. The server compares the
+error names the provider ID and both issuers. In maintenance mode, the
+server records nothing. A provider with no recorded issuer then stays
+off, and the server starts. A sign-in through it answers 503, and the
+list of the sign-in providers shows `"enabled": false` with
+`"offReason": "issuer-not-recorded"`. The server records the issuer and
+turns the provider on within 10 seconds after the mode ends. If another
+instance recorded another issuer first, the provider stays off with the
+reason `issuer-changed`: correct the issuer and restart the server. The
+server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
 
