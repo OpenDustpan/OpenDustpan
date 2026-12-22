@@ -86,7 +86,7 @@ func drainActivePlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string) {
 		return activeDrainHeartbeat(env)
 	})
 	modules.release()
-	realRunWait(t, env, first, "succeeded")
+	realRunWait(t, env, first)
 	checkDrainPlan(t, env, first, "succeeded", host.ID())
 
 	// Stop cancels the loop. First observe that the loop itself chose to exit.
@@ -109,7 +109,7 @@ func drainActivePlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string) {
 
 	cfg.Join.Name = "host-2"
 	other := env.StartMachineRunner(t.Context(), t, cfg)
-	realRunWait(t, env, next, "succeeded")
+	realRunWait(t, env, next)
 	checkDrainPlan(t, env, next, "succeeded", other.ID())
 }
 
