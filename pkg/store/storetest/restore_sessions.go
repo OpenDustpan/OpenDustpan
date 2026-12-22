@@ -3,6 +3,7 @@ package storetest
 import (
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,6 +65,33 @@ func testKeepRestoreEndsSessions(t *testing.T, newStore RestoreFactory) {
 	wantSessionEnd(t, ports.sessions, sessionEndedAfter, session.ReasonSignOut, signOut)
 	wantSessionEnd(t, ports.sessions, sessionEndedBefore, session.ReasonSignOut, signOut)
 	wantSessionEndEntry(t, s)
+}
+
+// testRestoreEndsNoSession proves that a restore with no console session and no
+// sign-in request to end writes no audit entry about ended sessions, both when
+// it replaces the access tables and when it keeps them.
+func testRestoreEndsNoSession(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ports := keepAccessStores(t, s)
+	sink, sum, files := exportPortable(t, ports.stager)
+
+	stageKeepBackup(t, ports.stager, sink, sum, files)
+
+	if err := s.ApplyStaging(t.Context()); err != nil {
+		t.Fatalf("apply replacing the access tables: %v", err)
+	}
+
+	wantSessionEndEntries(t, s)
+
+	stageKeepBackup(t, ports.stager, sink, sum, files)
+
+	if _, err := ports.keeper.ApplyStagingKeepingAccess(t.Context()); err != nil {
+		t.Fatalf("apply keeping the access tables: %v", err)
+	}
+
+	wantSessionEndEntries(t, s)
 }
 
 // stageBackupWithSessions makes a backup of s with three sessions, signs one
@@ -151,7 +179,13 @@ func wantSessionGone(t *testing.T, sessions session.Store, id string) {
 func wantSessionEndEntry(t *testing.T, s RestoreStore) {
 	t.Helper()
 
-	const want = "restore ended 2 console sessions and 2 pending sign-ins"
+	wantSessionEndEntries(t, s, "restore ended 2 console sessions and 2 pending sign-ins")
+}
+
+// wantSessionEndEntries proves that the audit entries about ended sessions
+// have the objects want, and that no other one exists.
+func wantSessionEndEntries(t *testing.T, s RestoreStore, want ...string) {
+	t.Helper()
 
 	log, ok := any(s).(audit.Store)
 	if !ok {
@@ -167,7 +201,7 @@ func wantSessionEndEntry(t *testing.T, s RestoreStore) {
 		}
 	}
 
-	if len(objects) != 1 || objects[0] != want {
-		t.Errorf("audit entries of the ended sessions = %q, want one entry %q", objects, want)
+	if !slices.Equal(objects, want) {
+		t.Errorf("audit entries of the ended sessions = %q, want %q", objects, want)
 	}
 }

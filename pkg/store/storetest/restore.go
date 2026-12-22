@@ -139,6 +139,7 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{name: "a backup holds no open session and a restore leaves none", test: testRestoreEmptiesOpenSessions},
 		{name: "a restore that replaces the access tables ends every session", test: testReplaceRestoreEndsSessions},
 		{name: "a restore that keeps the access tables ends every session", test: testKeepRestoreEndsSessions},
+		{name: "a restore that ends no session writes no entry of ended sessions", test: testRestoreEndsNoSession},
 		{name: "round trip over every table keeps every row", test: testRestoreRoundTrip},
 		{name: "a restore without restore-access keeps the access tables", test: testRestoreKeepsAccessTables},
 		{
