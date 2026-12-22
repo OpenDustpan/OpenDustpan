@@ -529,6 +529,8 @@ from the text of the document:
   cycle.
 - A chain of reads of more than 16 levels below the saved profile answers 422
   with the error code `profile.limit`, and the message names the chain.
+  The checks for a cycle and for the depth follow the newest revision of each
+  profile that a named profile reads.
 - A document names at most 64 revisions, and the saved one counts. Each
   revision counts once, also when the document names it with a number and with
   a tag. A save above the limit answers 422 with the error code
