@@ -84,8 +84,8 @@ type PinnedBlock struct {
 // checker refuses with ErrInvalid each other mix of Attachment, Job and Caller.
 //
 // The checker reads the facts of the audit entry from the stored job, because Caller is zero: the
-// subject and its kind are those of the starter, as for each read by a job on main, and JobID is
-// Job. The change "authority" names the principal whose grants decided. An unknown job has the
+// subject is the starter, as for each read by a job on main, and JobID is Job. PrincipalKind is
+// empty, because the job does not hold the kind of its starter. The change "authority" names the principal whose grants decided. An unknown job has the
 // fixed subject "unknown-job". The key of the denial limit is Job, so one job never uses the
 // budget of another job.
 
