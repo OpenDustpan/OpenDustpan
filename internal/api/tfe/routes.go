@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -642,7 +643,11 @@ func (h *Handler) enforcePublic(route Route) http.HandlerFunc {
 // action, answers 403: it already knows that the object exists.
 func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx, release := jobclaim.Capture(r.Context(), route.Actions)
+		if release != nil {
+			defer release()
+			r = r.WithContext(ctx)
+		}
 
 		p, caller, err := h.authenticateRoute(r, route.Scope)
 		if err != nil {
