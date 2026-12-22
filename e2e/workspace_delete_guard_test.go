@@ -141,7 +141,7 @@ func runWorkspaceDeleteGuard(t *testing.T, cli e2e.Install, store e2e.Store) {
 	g.must(t, g.maintainer, "init", "-input=false", "-no-color")
 
 	g.make(t, "full", guardedResource)
-	g.refused(t, g.maintainer, "full")
+	g.refused(t, g.maintainer, "-force", "full")
 	g.deleted(t, g.admin, "unit:delete-forced", "-force", "full")
 
 	g.make(t, "empty", "")
@@ -150,6 +150,7 @@ func runWorkspaceDeleteGuard(t *testing.T, cli e2e.Install, store e2e.Store) {
 	g.make(t, "sealed", guardedEncryption+"\noutput \"x\" {\n  value = 1\n}\n")
 	// The log gets one denied entry of a person and an action in one minute, so
 	// another maintainer makes this refusal.
+	// OpenTofu sees no resources and asks for the delete with no -force.
 	g.refused(t, g.second, "sealed")
 	g.deleted(t, g.admin, "unit:delete-forced", "-force", "sealed")
 }
@@ -206,19 +207,21 @@ func (g *guardRun) make(t *testing.T, name, extra string) {
 	g.must(t, g.maintainer, "workspace", "select", "-no-color", "stay")
 }
 
-// refused checks that the forced delete of p fails with the text of
-// the server, that the workspace stays, and that the log holds a denied entry.
-func (g *guardRun) refused(t *testing.T, p *refusalPerson, name string) {
+// refused checks that the delete of p fails with the text of the server, that the
+// workspace stays, and that the log holds a denied entry. The last argument is the
+// name of the workspace.
+func (g *guardRun) refused(t *testing.T, p *refusalPerson, args ...string) {
 	t.Helper()
 
+	name := args[len(args)-1]
 	before := g.entries(t, p, "denied", "unit:delete-forced")
-	res := g.run(t, p, "workspace", "delete", "-no-color", "-force", name)
+	res := g.run(t, p, append([]string{"workspace", "delete", "-no-color"}, args...)...)
 
 	// OpenTofu breaks long lines.
 	text := strings.Join(strings.Fields(strings.ReplaceAll(res.Stdout+res.Stderr, "│", " ")), " ")
 	for _, want := range []string{"unit:delete-forced", "Run tofu destroy first, or ask an administrator"} {
 		if res.ExitCode == 0 || !strings.Contains(text, want) {
-			t.Fatalf("the forced delete of %s exits %d, want a refusal with %q:\n%s%s",
+			t.Fatalf("the delete of %s exits %d, want a refusal with %q:\n%s%s",
 				name, res.ExitCode, want, res.Stdout, res.Stderr)
 		}
 	}

@@ -64,7 +64,8 @@ ask an administrator for the action.
 The server counts the resources of the current state for each delete. It keeps no
 count. When it cannot read the state, it needs `unit:delete-forced` too. This is
 the case for a state that OpenTofu encrypts on the client, also when that state
-holds no resources.
+holds no resources. Through `backend "remote"`, such a delete gets the 403 also
+with no `-force`.
 
 A delete that the server accepts writes its audit entry with the action
 `unit:delete-forced`. The delete of a workspace with no resources needs
