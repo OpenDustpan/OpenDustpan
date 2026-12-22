@@ -29,7 +29,12 @@ Package `pkg/identity`:
 
 - `const MaxStaticTokens = 32`. `NewStaticTokens` returns `ErrTooManyTokens` for a longer list.
 - `func (*StaticTokens) Verifiers(derive func(digest string) (string, error)) ([]string, error)`: calls `derive` with the SHA-256 of each token in hexadecimal digits, in list order, and returns the results.
+- `func StaticTokenSubject(position int) string`: the subject of a position.
 - `func (Chain) Verifiers(derive func(digest string) (string, error)) ([]string, error)`: the verifiers of the first authenticator of the chain that has them, else nil.
+
+Package `pkg/audit`:
+
+- `func (*Signer) PublicKeys() []ed25519.PublicKey`: its own key and the verify keys, in the order of the key IDs.
 
 Package `pkg/localuser/argon2id`:
 
@@ -41,6 +46,7 @@ Package `pkg/installation`:
 - `type SigningKeyUse struct { PublicKey string; Accepts []string; Instance string }`.
 - `type RecordedToken struct { RecordedAt time.Time; ID, RecordedBy string; Position int }`.
 - `type StoredToken struct { RecordedToken; Verifier string }`.
+- `func (SigningKeyUse) Check([]SigningKey) (add bool, err error)` and `func (TokenUse) Plan([]StoredToken, time.Time) (TokenPlan, error)`: the checks that both stores call.
 - `type TokenUse struct { Verifiers []string; Instance string }`. The index 0 is position 1.
 - `type TokenHashing struct { Salt []byte; MemoryKiB, Iterations uint32; Parallelism uint8 }`.
 - `const MaxTokensPerPosition = 8`.
@@ -49,9 +55,9 @@ Package `pkg/installation`:
   - `ListSigningKeys(ctx context.Context) ([]SigningKey, error)`: `ErrUnavailable`.
   - `DeleteSigningKey(ctx context.Context, id string, e audit.Entry) error`: `ErrSigningKeyNotFound`, `ErrInvalidAgreement`, `ErrUnavailable`.
   - `KeepTokenHashing(ctx context.Context, candidate TokenHashing) (TokenHashing, error)`: stores the candidate when no row exists, and returns the stored row. `ErrInvalidAgreement`, `ErrUnavailable`.
-  - `RecordTokens(ctx context.Context, use TokenUse, e audit.Entry) (TokenPlan, error)`: `*MovedTokenError` (wraps `ErrTokenMoved`), `ErrInvalidAgreement`, `ErrUnavailable`.
-  - `ListTokens(ctx context.Context) ([]RecordedToken, error)`: `ErrUnavailable`.
-  - `DeleteToken(ctx context.Context, id string, e audit.Entry) error`: `ErrTokenRecordNotFound`, `ErrInvalidAgreement`, `ErrUnavailable`.
+  - `RecordBootstrapTokens(ctx context.Context, use TokenUse, e audit.Entry) (TokenPlan, error)`: `*MovedTokenError` (wraps `ErrTokenMoved`), `ErrInvalidAgreement`, `ErrUnavailable`.
+  - `ListBootstrapTokens(ctx context.Context) ([]RecordedToken, error)`: `ErrUnavailable`.
+  - `DeleteBootstrapToken(ctx context.Context, id string, e audit.Entry) error`: `ErrTokenRecordNotFound`, `ErrInvalidAgreement`, `ErrUnavailable`.
 - `type TokenPlan struct { Add []StoredToken; Drop []RecordedToken }`.
 
 Each method that writes also returns the error of the binary minimum. `RecordedAt` is the time of the entry `e`.
@@ -77,5 +83,5 @@ Stored schema, the same in both dialects (`BIGINT` and `bytea` on PostgreSQL, `I
 
 Errors of the start:
 
-- `--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): this server does not know <n> audit signing keys of the installation: add these lines to the file and start again:` and then one public key on each line.
+- `--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): a recorded audit signing key is not known: <key ID>: add each public key at the end of this text as a line of that file, and start again: <public key>`. More than one public key has a space between them. The binary writes an error as one line, so the keys come last.
 - `DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE: the token at position <n> is recorded for position <m> (<id>), so it would have two subjects: use the recorded order, or delete the record with DELETE /api/dustpan/v1/bootstrap-tokens/<id>, and start again`.

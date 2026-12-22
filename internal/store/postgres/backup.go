@@ -550,8 +550,30 @@ func pgControlTables() []pgCopyTable {
 
 	return slices.Concat(
 		core, pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
-		pgNameLockControlTables(), pgMFAControlTables(),
+		pgNameLockControlTables(), pgMFAControlTables(), pgAgreementControlTables(),
 	)
+}
+
+// pgAgreementControlTables holds the COPY columns of the record that each
+// start compares its signing key and its admin tokens with.
+func pgAgreementControlTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   backup.TableAuditSigningKeys,
+			columns: []string{"key_id", "public_key", "recorded_at_ms", "recorded_by"},
+			orderBy: []string{"key_id"},
+		},
+		{
+			table:   backup.TableBootstrapTokens,
+			columns: []string{"id", "position", "verifier", "recorded_at_ms", "recorded_by"},
+			orderBy: []string{"id"},
+		},
+		{
+			table:   backup.TableBootstrapTokenHashing,
+			columns: []string{"id", "salt", "memory_kib", "iterations", "parallelism"},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgNameLockControlTables holds the COPY columns of the counts of the

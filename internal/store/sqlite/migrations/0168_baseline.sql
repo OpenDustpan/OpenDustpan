@@ -1509,6 +1509,29 @@ CREATE TABLE "maintenance_revocations" (
     at_ms      INTEGER NOT NULL
 );
 
+CREATE TABLE audit_signing_keys (
+    key_id         TEXT    NOT NULL PRIMARY KEY CHECK (length(key_id) = 16),
+    public_key     TEXT    NOT NULL UNIQUE CHECK (length(public_key) = 44),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
+CREATE TABLE bootstrap_token_hashing (
+    id          INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    salt        BLOB    NOT NULL CHECK (length(salt) BETWEEN 16 AND 64),
+    memory_kib  INTEGER NOT NULL CHECK (memory_kib BETWEEN 1 AND 4294967295),
+    iterations  INTEGER NOT NULL CHECK (iterations BETWEEN 1 AND 4294967295),
+    parallelism INTEGER NOT NULL CHECK (parallelism BETWEEN 1 AND 255)
+) STRICT;
+
+CREATE TABLE bootstrap_tokens (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 64),
+    position       INTEGER NOT NULL CHECK (position BETWEEN 1 AND 32),
+    verifier       TEXT    NOT NULL UNIQUE CHECK (length(verifier) BETWEEN 1 AND 256),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
 CREATE TABLE instance_versions (
     id             TEXT    PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
     binary_version TEXT    NOT NULL CHECK (length(binary_version) BETWEEN 1 AND 64),

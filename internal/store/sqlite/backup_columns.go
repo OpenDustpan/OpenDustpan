@@ -660,8 +660,13 @@ func sqliteControlTables() []sqliteBackupTable {
 	}
 
 	return slices.Concat(
-		core, sqliteRevocationControlTables(), sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
-		sqliteNameLockControlTables(), sqliteMFAControlTables(),
+		core,
+		sqliteRevocationControlTables(),
+		sqliteAgreementControlTables(),
+		sqliteBlobDeleteLeaseControlTables(),
+		sqliteRunnerControlTables(),
+		sqliteNameLockControlTables(),
+		sqliteMFAControlTables(),
 	)
 }
 
@@ -713,6 +718,25 @@ func sqliteRevocationControlTables() []sqliteBackupTable {
 				"id", backupColTarget, backupColState, "requested_by", backupColStartedAtMs, backupColEndedAtMs,
 				backupColError, "report",
 			},
+		},
+	}
+}
+
+// sqliteAgreementControlTables lists the columns of the record that each start
+// compares its signing key and its admin tokens with.
+func sqliteAgreementControlTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table:   backup.TableAuditSigningKeys,
+			columns: []string{"key_id", "public_key", "recorded_at_ms", "recorded_by"},
+		},
+		{
+			table:   backup.TableBootstrapTokens,
+			columns: []string{"id", "position", "verifier", "recorded_at_ms", "recorded_by"},
+		},
+		{
+			table:   backup.TableBootstrapTokenHashing,
+			columns: []string{"id", "salt", "memory_kib", "iterations", "parallelism"},
 		},
 	}
 }
