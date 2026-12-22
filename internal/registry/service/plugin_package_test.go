@@ -76,8 +76,9 @@ func newPackageEnvTemp(t *testing.T, temp service.TempAdminReader) packageEnv {
 		t.Fatal(err)
 	}
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: nil, temp: temp, holders: nil},
-		map[string]registry.State{"1.0.0": registry.Published})
+	return newPackageEnvOf(t, packageParts{
+		signer: signer, authz: testAuthz{deny: nil}, grants: nil, temp: temp, holders: nil,
+	}, map[string]registry.State{"1.0.0": registry.Published})
 }
 
 // newPackageEnvOf returns a service with parts over the releases states.
@@ -331,8 +332,9 @@ func newPackageEnvGrants(t *testing.T, grants *fakeGrantNames) packageEnv {
 		namer = grants
 	}
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: namer, temp: nil, holders: nil},
-		map[string]registry.State{"1.0.0": registry.Published})
+	return newPackageEnvOf(t, packageParts{
+		signer: signer, authz: testAuthz{deny: nil}, grants: namer, temp: nil, holders: nil,
+	}, map[string]registry.State{"1.0.0": registry.Published})
 }
 
 func TestResolvePluginPackage_NoSigner(t *testing.T) {

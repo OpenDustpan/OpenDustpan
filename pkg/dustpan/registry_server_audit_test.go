@@ -77,7 +77,8 @@ func TestRegistryProtocol_NeedsSessionKeys(t *testing.T) {
 // noPrincipalStore is a namespace store that keeps the audit entries of both
 // scopes and no principals.
 type noPrincipalStore struct {
-	namespaceAuditStore
+	namespace.Store
+	namespaceAudit
 	audit.ServerStore
 }
 
@@ -91,9 +92,7 @@ func TestRegistryService_NoPrincipalsNoSigner(t *testing.T) {
 
 	st, blobs, _ := requireServerPorts(t)
 
-	without := noPrincipalStore{
-		namespaceAuditStore: namespaceAuditStore{Store: st, namespaceAudit: st}, ServerStore: st,
-	}
+	without := noPrincipalStore{Store: st, namespaceAudit: st, ServerStore: st}
 	if _, ok := any(without).(principal.Store); ok {
 		t.Fatal("the store of the test keeps principals")
 	}
