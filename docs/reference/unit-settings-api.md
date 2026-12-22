@@ -69,7 +69,7 @@ person with these actions sends a `PUT` that names the new connection in
 `codeLocation.connection`. A `PUT` with an empty `codeLocation.connection` does
 not approve a new default connection, so a client that sends the same settings
 again cannot approve it by accident. The first repository of a unit is the
-exception: a client with these actions that removes the settings and then writes
+exception: a client with these actions that deletes the settings and then writes
 them again approves the default connection of that moment. To prevent this, name
 the connection in the settings of each unit that has a profile.
 
