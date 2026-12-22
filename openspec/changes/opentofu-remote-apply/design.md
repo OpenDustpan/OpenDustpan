@@ -104,9 +104,10 @@ adds the second phase and the request to apply.
     has no request, the status of the apply is `pending` and the log URL answers
     422, as in decision 13, with "This run
     waits for a request to apply. Run tofu apply FILE without -auto-approve."
-    The run does not change. RFC 30 says that such a run applies by the rule for
-    `-auto-approve`. The server gets no signal for that, so this differs, and the
-    lead confirms it.
+    The run does not change. This differs from
+    RFC 30, which says that such a run applies by the rule for `-auto-approve`
+    (lead, 2026-12-22, forced by OpenTofu 1.12.7). When a later CLI sends
+    `actions/apply` here, the usual path applies the run.
 
 ### The map of a run
 
