@@ -260,7 +260,7 @@ func newProviderEnvLockout(
 			}
 
 			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
-				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
+				Store: configs, Secrets: secrets, Now: clock.Now, Static: static,
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
 				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),

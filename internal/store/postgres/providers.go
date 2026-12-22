@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -98,6 +99,34 @@ func installationKeyOf(row db.InstallationSecretKey) secret.WrappedKey {
 	}
 }
 
+// txBinder is the session.ProviderStore of one transaction, so a provider and
+// the binding of its ID commit together.
+type txBinder struct{ q *db.Queries }
+
+// BindProvider implements session.ProviderStore.
+func (b txBinder) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
+	err := b.q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
+		ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
+	})
+	if err != nil {
+		return "", fmt.Errorf("insert sign-in provider: %w", err)
+	}
+
+	recorded, err := b.q.GetOIDCProviderIssuer(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("select sign-in provider: %w", err)
+	}
+
+	return recorded, nil
+}
+
+// bindProvider binds the ID of p to what identifies its people, in the
+// transaction of q. It returns session.ErrIssuerChanged when the ID has another
+// binding.
+func bindProvider(ctx context.Context, q *db.Queries, p *session.ProviderConfig) error {
+	return session.BindProviders(ctx, txBinder{q: q}, []session.Provider{p.Binding()}, p.UpdatedAt)
+}
+
 // CreateProviderConfig implements session.ProviderConfigStore.
 func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
 	row, err := providerRowOf(p)
@@ -107,6 +136,10 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 
 	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
 		if err := validServerEntry(e); err != nil {
+			return err
+		}
+
+		if err := bindProvider(ctx, tx.q, &p); err != nil {
 			return err
 		}
 
@@ -219,6 +252,10 @@ func (s *Store) UpdateProviderConfig(
 
 		if n == 0 {
 			return missingOrChanged(ctx, tx.q, p.ID)
+		}
+
+		if bindErr := bindProvider(ctx, tx.q, &p); bindErr != nil {
+			return bindErr
 		}
 
 		if !p.Enabled {

@@ -21,6 +21,8 @@ import (
 // memProviderConfigs is a ProviderConfigStore in memory. inUse lists the
 // provider IDs that have principals.
 type memProviderConfigs struct {
+	// binder keeps the issuer of each provider ID.
+	binder    *memoryProviders
 	providers map[string]session.ProviderConfig
 	entries   []audit.Entry
 	inUse     []string
@@ -32,11 +34,12 @@ type memProviderConfigs struct {
 
 func newMemProviderConfigs() *memProviderConfigs {
 	return &memProviderConfigs{
+		binder:    &memoryProviders{err: nil, issuers: map[string]string{}},
 		providers: map[string]session.ProviderConfig{}, entries: nil, inUse: nil, disables: 0, paths: nil,
 	}
 }
 
-func (m *memProviderConfigs) CreateProviderConfig(_ context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (m *memProviderConfigs) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -45,10 +48,19 @@ func (m *memProviderConfigs) CreateProviderConfig(_ context.Context, p session.P
 		return session.ErrProviderExists
 	}
 
+	if err := m.bind(ctx, p); err != nil {
+		return err
+	}
+
 	m.providers[p.ID] = p
 	m.entries = append(m.entries, e)
 
 	return nil
+}
+
+// bind binds the ID of p, as the transaction of a real store does.
+func (m *memProviderConfigs) bind(ctx context.Context, p session.ProviderConfig) error {
+	return session.BindProviders(ctx, m.binder, []session.Provider{p.Binding()}, p.UpdatedAt)
 }
 
 func (m *memProviderConfigs) GetProviderConfig(_ context.Context, id string) (session.ProviderConfig, error) {
@@ -72,7 +84,7 @@ func (m *memProviderConfigs) ListProviderConfigs(_ context.Context) ([]session.P
 }
 
 func (m *memProviderConfigs) UpdateProviderConfig(
-	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
 ) error {
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[p.ID]
@@ -82,6 +94,10 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 		return session.ErrProviderNotFound
 	case old.Version != p.Version-1:
 		return session.ErrProviderChanged
+	}
+
+	if err := m.bind(ctx, p); err != nil {
+		return err
 	}
 
 	p.CreatedAt = old.CreatedAt
@@ -170,18 +186,17 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 	t.Helper()
 
 	store := newMemProviderConfigs()
-	binder := &memoryProviders{err: nil, issuers: map[string]string{}}
 	at := time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: binder, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
+		Store: store, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
 		Guard: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	return adminFixture{admin: admin, store: store, binder: binder}
+	return adminFixture{admin: admin, store: store, binder: store.binder}
 }
 
 // sessionCallerEntry is the entry of a caller with a console session.
@@ -465,10 +480,9 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 	t.Parallel()
 
 	store := newMemProviderConfigs()
-	binder := &memoryProviders{err: nil, issuers: map[string]string{}}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: binder, Secrets: failSealer{}, Now: time.Now, Static: nil,
+		Store: store, Secrets: failSealer{}, Now: time.Now, Static: nil,
 		Guard: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
@@ -479,7 +493,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 		t.Fatalf("create with no key-encryption key = %v, want the seal error", err)
 	}
 
-	if issuer, ok := binder.issuers["corp"]; ok {
+	if issuer, ok := store.binder.issuers["corp"]; ok {
 		t.Fatalf("a failed create bound the issuer %q to corp, want no binding", issuer)
 	}
 
@@ -615,7 +629,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	path := signinpath.New(true, nil)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
+		Store: store, Secrets: xorSealer{},
 		Now: time.Now, Static: nil, Guard: path, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
@@ -779,7 +793,7 @@ func newAlertFixture(t *testing.T) alertFixture {
 	store := &auditFailingConfigs{memProviderConfigs: newMemProviderConfigs(), fail: false}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
+		Store: store, Secrets: xorSealer{},
 		Now: time.Now, Static: nil, Guard: nil, Logger: slog.New(slog.NewJSONHandler(buf, nil)),
 	})
 	if err != nil {
@@ -888,7 +902,7 @@ func TestNewProviderAdminNeedsALogger(t *testing.T) {
 	t.Parallel()
 
 	_, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: newMemProviderConfigs(), Binder: &memoryProviders{err: nil, issuers: map[string]string{}},
+		Store:   newMemProviderConfigs(),
 		Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil, Logger: nil,
 	})
 	if !errors.Is(err, session.ErrMissingDependency) {

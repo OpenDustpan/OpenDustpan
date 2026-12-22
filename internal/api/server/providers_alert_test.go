@@ -75,6 +75,14 @@ func TestProviderChangeAuditFailure(t *testing.T) {
 		t.Fatalf("read after the failed create = %d %s, want 404", rec.Code, rec.Body.String())
 	}
 
+	// A failed create with another user-info URL must not bind the ID to that
+	// URL, or the corrected create below could never succeed.
+	other := strings.Replace(e.hubBody(), e.hub.UserinfoEndpoint(), "https://other.example/user", 1)
+
+	if rec := e.adminDo(t, http.MethodPost, path, other); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("create of another URL with a failed audit write = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
 	broken.Store(false)
 
 	if rec := e.adminDo(t, http.MethodPost, path, e.hubBody()); rec.Code != http.StatusCreated {
