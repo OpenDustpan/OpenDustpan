@@ -1,6 +1,7 @@
 package profile_test
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -49,6 +50,54 @@ func TestSealKeepsEachValue(t *testing.T) {
 				next = mustDoc(t, strings.Replace(string(text), "$sealed: ", "$secret: ", 1))
 			}
 		})
+	}
+}
+
+// TestSecretWithACommentOnItsLine sends secrets that YAML cuts at a "#". The rest would
+// stay in the stored text.
+func TestSecretWithACommentOnItsLine(t *testing.T) {
+	t.Parallel()
+
+	for body, ok := range map[string]bool{
+		"$secret: pass #word9":               false,
+		"$secret: #word9":                    false,
+		"$secret: #word9\n      pass":        false,
+		"$secret: pass\n      more #word9":   false,
+		"$secret: pass#word9":                true,
+		"$secret: \"pass #word9\"":           true,
+		"$secret: 'pass' # beside a secret":  true,
+		"$secret: | # a key\n      pass":     true,
+		"# over a secret\n    $secret: pass": true,
+		"{ $secret: pass } # beside a map":   true,
+		"$value: pass # beside a value":      true,
+	} {
+		_, err := profile.ParseDocument([]byte("schemaVersion: 1\nvalues:\n  a:\n    " + body + "\n"))
+		if ok != (err == nil) || !ok && !errors.Is(err, profile.ErrInvalid) {
+			t.Errorf("%q: error %v, want accepted %t", body, err, ok)
+		}
+
+		if err != nil && strings.Contains(err.Error(), "word9") {
+			t.Errorf("%q: the error quotes the secret: %v", body, err)
+		}
+	}
+}
+
+// TestEmptyDescription seals a document with an empty $description, which the server
+// can write as null.
+func TestEmptyDescription(t *testing.T) {
+	t.Parallel()
+
+	doc := mustDoc(t, "schemaVersion: 1\nvalues:\n  s: { $secret: x }\n  b:\n    $description:\n    $value: 1\n")
+
+	text, err := doc.Seal(fakeSeal)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	for _, d := range []*profile.Document{doc, mustDoc(t, string(text))} {
+		if got := d.Entries()[1].Description; got != "" {
+			t.Errorf("description %q, want none in\n%s", got, d.Text())
+		}
 	}
 }
 

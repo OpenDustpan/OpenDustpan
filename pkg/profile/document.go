@@ -579,7 +579,7 @@ func checkWritten(text []byte, want digest) error {
 	head, err := decodeHead(text)
 	if err != nil || newDigests(false).of(head.Content[0]) != want {
 		return fmt.Errorf("%w: the server cannot write this document again with the same values: "+
-			"write each text of more than one line in double quotes", ErrInvalid)
+			"write each text of more than one line, and each empty key, in double quotes", ErrInvalid)
 	}
 
 	return nil
