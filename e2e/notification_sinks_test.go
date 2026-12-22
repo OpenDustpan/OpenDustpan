@@ -175,11 +175,57 @@ func sinksScenario(t *testing.T, env *e2e.Env) {
 
 	t.Run("subscriptions", func(t *testing.T) { subscriptionSteps(t, env, hook) })
 
+	sinkKeyRotationSteps(t, env, hook, chat)
+
 	sinkStep(t, env, sinkCase("delete the webhook", http.MethodDelete, sinksBase+"/"+hook.ID, http.StatusNoContent))
 	sinkStep(t, env, sinkCase("the deleted webhook is gone", http.MethodGet, sinksBase+"/"+hook.ID,
 		http.StatusNotFound))
 	sinkStep(t, env, sinkCase("delete the chat sink", http.MethodDelete, sinksBase+"/"+chat.ID,
 		http.StatusNoContent))
+}
+
+// sinkKeyRotationSteps adds a second signing key to the webhook and deletes the
+// first one. It needs no receiver, so it runs against the server binary too.
+func sinkKeyRotationSteps(t *testing.T, env *e2e.Env, hook, chat sinkDoc) {
+	t.Helper()
+
+	var before, added sinkKeysDoc
+
+	path := sinksBase + "/" + hook.ID
+
+	sinkStep(t, env, sinkCase("read the signing key IDs", http.MethodGet, path, http.StatusOK).
+		checking(func(body string) error { return json.Unmarshal([]byte(body), &before) }))
+
+	if len(before.SigningKeys) != 1 {
+		t.Fatalf("the webhook lists %d signing keys, want 1", len(before.SigningKeys))
+	}
+
+	oldKey := before.SigningKeys[0].ID
+
+	sinkStep(t, env, sinkCase("a chat sink has no signing keys", http.MethodPost,
+		sinksBase+"/"+chat.ID+"/signing-keys", http.StatusUnprocessableEntity))
+	sinkStep(t, env, sinkCase("add a signing key", http.MethodPost, path+"/signing-keys", http.StatusCreated).
+		checking(func(body string) error { return json.Unmarshal([]byte(body), &added) }))
+
+	if added.SigningKey == "" {
+		t.Fatal("the answer to the new signing key holds no key")
+	}
+
+	sinkStep(t, env, sinkCase("delete the first signing key", http.MethodDelete, path+"/signing-keys/"+oldKey,
+		http.StatusNoContent))
+	sinkStep(t, env, sinkCase("the webhook keeps only the new signing key", http.MethodGet, path, http.StatusOK).
+		checking(func(body string) error {
+			var after sinkKeysDoc
+			if err := json.Unmarshal([]byte(body), &after); err != nil {
+				return fmt.Errorf("decode sink: %w", err)
+			}
+
+			if len(after.SigningKeys) != 1 || after.SigningKeys[0].ID == oldKey {
+				return fmt.Errorf("%w: want one key that is not %s in %s", errSinkAnswer, oldKey, body)
+			}
+
+			return sinkNeverContains(added.SigningKey, sinkKeyField)(body)
+		}))
 }
 
 // rememberSink decodes a sink answer into into, and the signing key into
