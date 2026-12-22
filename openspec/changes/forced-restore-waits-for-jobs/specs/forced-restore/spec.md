@@ -116,25 +116,9 @@ A restore with `force` SHALL NOT wait for a job after the deadline, whatever the
 - **WHEN** the stored deadline is in the year 9999
 - **THEN** the restore treats the wait as ended and goes on
 
-### Requirement: No new change starts during the wait
+### Requirement: No new change dispatches during the wait
 
-A restore with `force` that is not check-only SHALL store its wait before its first list of the jobs, also when no job is active. While a restore with a stored wait is `checking` or `applying`, the server SHALL NOT dispatch a phase that changes resources, state or the code in git, and SHALL NOT dispatch any phase of an OpenTofu job. The job SHALL stay `queued` with the wait reason `restore`. The server SHALL refuse the start of an update that changes a stack and a new lock of a workspace, and SHALL name the restore as the reason. An update or a run that already started SHALL be able to save its state and to end.
-
-#### Scenario: Update during the wait
-- **WHEN** a person runs `pulumi up` during the wait
-- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and starts no update
-
-#### Scenario: Run during the wait
-- **WHEN** a person runs `tofu apply` during the wait
-- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and takes no lock
-
-#### Scenario: Update that already runs
-- **WHEN** an update started before the wait saves a checkpoint and ends during the wait
-- **THEN** the server accepts both
-
-#### Scenario: Many starts
-- **WHEN** users start updates again and again during the wait
-- **THEN** the restore enters maintenance mode at the latest at the deadline
+A restore with `force` that is not check-only SHALL store its wait before its first list of the jobs, also when no job is active. While that restore is `checking` or `applying`, the server SHALL NOT dispatch a phase that changes resources, state or the code in git, and SHALL NOT dispatch any phase of an OpenTofu job. The job SHALL stay `queued` with the wait reason `restore`.
 
 #### Scenario: Start during the wait
 - **WHEN** a person starts an apply phase during the wait
@@ -152,10 +136,6 @@ A restore with `force` that is not check-only SHALL store its wait before its fi
 - **WHEN** a drift schedule starts a plan job of a workspace during the wait
 - **THEN** the job is `queued` with the wait reason `restore`, the schedule counts no failed check, and the plan dispatches after the restore
 
-#### Scenario: Plan of a person with OpenTofu
-- **WHEN** a person runs `tofu plan` during the wait
-- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and takes no lock
-
 #### Scenario: No active job
 - **WHEN** a forced restore finds no job, and users start updates again and again
 - **THEN** the server refuses the starts, and the restore enters maintenance mode with its first attempt
@@ -167,6 +147,30 @@ A restore with `force` that is not check-only SHALL store its wait before its fi
 #### Scenario: The restore ends before the swap
 - **WHEN** the restore fails or is canceled before the swap
 - **THEN** the reconcile schedule dispatches the queued job after the row of the restore ended
+
+### Requirement: No new update and no new lock during the wait
+
+While a restore with a stored wait is `checking` or `applying`, the server SHALL refuse the start of an update that changes a stack and a new lock of a workspace, and SHALL name the restore as the reason. An update or a run that already started SHALL be able to save its state and to end.
+
+#### Scenario: Update during the wait
+- **WHEN** a person runs `pulumi up` during the wait
+- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and starts no update
+
+#### Scenario: Run during the wait
+- **WHEN** a person runs `tofu apply` during the wait
+- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and takes no lock
+
+#### Scenario: Plan of a person with OpenTofu
+- **WHEN** a person runs `tofu plan` during the wait
+- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and takes no lock
+
+#### Scenario: Update that already runs
+- **WHEN** an update started before the wait saves a checkpoint and ends during the wait
+- **THEN** the server accepts both
+
+#### Scenario: Many starts
+- **WHEN** users start updates again and again during the wait
+- **THEN** the restore enters maintenance mode at the latest at the deadline
 
 ### Requirement: The wait is visible
 
