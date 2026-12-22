@@ -54,7 +54,7 @@
 
 - [ ] 6.1 E2e first: `tofu plan` and `tofu apply` with the `remote` backend, with the workspace setting `auto-apply` off and on.
 - [ ] 6.2 `terraform-version` is the version that the pool of the unit reports. Check: a pool with no online runner gives the last reported version, and the docs name the refusal of the CLI for another version.
-- [ ] 6.3 `agent-pool-id` is the ID of the pool of the unit settings, read-only. Check: a write of the attribute answers 422.
+- [ ] 6.3 SECURITY. A new pool of the workspace, set with `agent-pool-id`, never moves a job that waits for its apply: the apply phase runs on the pool of the job. Task 5.1d of `cli-driven-remote-execution` builds the write. Test: `TestApplyKeepsItsPool` sets another pool after the plan and then confirms the apply, and a runner of the new pool cannot claim it. Removal test: read the pool from the unit settings at the claim, and it fails. Denial entry test: the refused claim writes the entry that each refused claim writes.
 
 ## 7. Definition of done
 
