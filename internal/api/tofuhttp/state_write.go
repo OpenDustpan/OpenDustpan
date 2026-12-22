@@ -106,7 +106,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	_, err = h.ws.WriteState(ctx, ws.ID, in, auth, body)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-		h.recordLockBindingRefusal(r, c, obj, err)
+		h.recordWriteRefusal(r, c, obj, err)
 		h.writeStateRefusal(ctx, w, c, err)
 
 		return
@@ -121,7 +121,9 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // lock that the caller holds met the gates at that lock, a forced write too,
 // so its body streams and it expects no version. Each other write met no gate
 // at a lock, so the gates run here, before the transaction. The read of the
-// body for the gates charges lease, as the stream of the write does.
+// body for the gates charges lease, as the stream of the write does. A write
+// of a job under its lock still meets the job model: a plan phase may hold the
+// lock and may not write state.
 func (h *Handler) writeBody(
 	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, lease *bodygate.Lease,
 ) (io.Reader, *workspace.StateVersionID, bool) {
@@ -135,7 +137,7 @@ func (h *Handler) writeBody(
 	}
 
 	if holdsNamedLock(ws, r.URL.Query().Get("ID"), c.principal.Subject) {
-		return r.Body, nil, true
+		return r.Body, nil, h.guardJobWrite(ctx, w, c, obj)
 	}
 
 	unlocked := stateCheck{
@@ -299,13 +301,49 @@ func (h *Handler) refuseLockOfOtherToken(
 	return true
 }
 
+// recordWriteRefusal writes the denied unit:write entry of a write that the
+// workspace service refused because of the binding of the lock or a live claim.
+func (h *Handler) recordWriteRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.recordClaimRefusal(r, c, obj, err)
+}
+
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
-// the workspace service refused because another token or job took the lock.
-// Each other error writes nothing here.
+// the workspace service refused because another token or job took the lock, or
+// because the job of the write may not write state. Each other error writes
+// nothing here.
 func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity.Object, err error) {
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
 		h.recordLockBindingDenied(r.Context(), r, c, obj)
 	}
+
+	if errors.Is(err, workspace.ErrJobWrite) {
+		h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "the job may not write the state of the workspace",
+			ReasonWithin: nil, Window: 0,
+		})
+	}
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a write that a live
+// claim of a runner job refuses, or whose base is superseded. Each other error
+// writes nothing here. The entry names no claim: the answer does.
+func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	var reason string
+
+	switch {
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		reason = "an apply holds the workspace"
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		reason = "another version became current after the base of the claim"
+	default:
+		return
+	}
+
+	h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordLockBindingDenied writes the denied unit:write entry of a state write

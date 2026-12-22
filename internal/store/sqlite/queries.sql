@@ -931,7 +931,7 @@ LEFT JOIN (
     -- of its unit, and the adapter refuses a job group of another namespace.
     -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg('namespace'))
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -991,7 +991,7 @@ LEFT JOIN (
       AND op.claim_expires_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000
           + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER)
     WHERE j.unit_id = sqlc.arg('unit_id')
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -1165,8 +1165,10 @@ WHERE sv.id = ? AND sv.workspace_id = ? AND w.namespace = ?;
 
 -- name: ListStateVersionHistory :many
 -- A page of stable identifiers, with no state bytes or output values.
-SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms,
+       COALESCE(c.strict_case, '') AS strict_case
 FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+LEFT JOIN workspace_claims AS c ON c.id = v.claim_id AND c.workspace_id = v.workspace_id
 WHERE w.namespace = @namespace AND v.workspace_id = @workspace_id
   AND v.status = 'finalized' AND v.finalized_at_ms <= @at_ms
 ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100;
@@ -4386,6 +4388,14 @@ DELETE FROM workspace_claims WHERE workspace_id = ?;
 -- Ends one accepted claim. A claim that is not accepted stays as it is.
 UPDATE workspace_claims SET state = 'ended', ended_at_ms = ? WHERE id = ? AND state = 'accepted';
 
+-- name: GetLiveStrictClaimOfWorkspace :one
+-- The first live claim of the workspace that takes turns. No row means that no
+-- such claim holds the workspace.
+SELECT id, job_id, strict_case FROM workspace_claims
+WHERE workspace_id = sqlc.arg(workspace_id) AND strict_case <> '' AND state = 'accepted'
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > sqlc.arg(now_ms))
+ORDER BY seq LIMIT 1;
+
 -- name: GetLiveClaimOfStateVersion :one
 -- The ID of the claim when it is live for the state version: it is on the
 -- workspace of the version, its job is the origin job of the version and is
@@ -4396,19 +4406,24 @@ FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.worksp
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms));
 
+-- name: GetWorkspaceCurrentVersionID :one
+-- The ID of the current state version of a workspace, or empty for none. The
+-- claim transaction reads it under the claim lock.
+SELECT current_state_version_id FROM workspaces WHERE id = ?;
+
 -- name: InsertWorkspaceClaim :exec
 -- The sequence number is the next one of the workspace. The caller holds the
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address
+    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
     sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
-    sqlc.arg(overlap_address)
+    sqlc.arg(overlap_address), sqlc.arg(strict_case), sqlc.arg(refusal_case), sqlc.arg(plan_id)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -4468,7 +4483,7 @@ SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_clai
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
 FROM workspace_claims WHERE workspace_id = ? ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -4483,7 +4498,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,
@@ -5390,13 +5405,13 @@ WHERE id = sqlc.arg(id) AND version = sqlc.arg(prev_version);
 SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND j.unit_id = sqlc.arg(unit_id)
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired');
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked');
 
 -- name: CountOpenJobsOfNamespace :one
 SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = sqlc.arg(namespace)
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired');
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked');
 
 -- name: GetJobHolderOfUnit :one
 -- A job other than the given one that holds the unit for a change.
@@ -5427,7 +5442,7 @@ FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 LEFT JOIN durable_operations AS d ON d.id = j.current_operation
 WHERE j.state IN ('dispatched', 'running', 'canceling')
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
   AND (d.id IS NULL OR d.state IN ('succeeded', 'failed', 'canceled'))
 ORDER BY j.seq
 LIMIT sqlc.arg(max_rows);

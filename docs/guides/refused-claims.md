@@ -23,20 +23,29 @@ The examples use the host `dustpan.example.com` and these variables:
 ## What the refusal is
 
 Two runner jobs apply to one workspace. The first job holds an accepted claim
-on the addresses that it changes. The second job registers a claim that names
-one of the same addresses. The server does these steps:
+on the addresses that it changes. The server refuses the second job for one of
+two reasons:
+
+- The two claims name one of the same addresses.
+- One of the two claims is a strict claim. The plan of its job reads a data
+  source, or the server cannot read the plan. A strict claim takes turns with
+  every other claim of the workspace, also when no address is the same.
+
+The server does these steps:
 
 1. It stores the second claim with the state `refused`, in the same step as
    the refusal. The claim holds the ID of the accepted claim that blocks it, in
    the field `blockerID`. It holds the first address that both claims name, in
-   the field `overlapAddress`.
+   the field `overlapAddress`. For a strict claim it holds the case instead, in
+   the field `refusalCase`.
 2. It answers the register call with 409 and the code `claim-overlap`.
 3. It moves the second job to the state `blocked`. The reason of the job names
-   the blocking claim and the address.
+   the blocking claim and the address, or the blocking claim and the case.
 
 A refused claim has no lease. It does not block a later claim. The server
 writes two audit entries for a refusal. The first is the entry of the refused
-claim: it holds both claim IDs, the job ID and the overlapping address. The
+claim: it holds both claim IDs, the job ID and the overlapping address or the
+case. The
 second is the entry of the job transition to `blocked`: its reason holds a
 short form of the address, cut at 64 characters. A claim with an address of more
 than 256 characters, or with a control or format character, is not a refusal:
@@ -53,9 +62,25 @@ The register call answers 409. The body holds the code and a message:
 }
 ```
 
-The body names the blocking claim and the address only in the message text.
-The fields `blockerID` and `overlapAddress` are on the refused claim. Read them
-with the steps in the next section.
+For a strict claim, the message names the case and no address:
+
+```json
+{
+  "code": "claim-overlap",
+  "message": "claim takes turns with an accepted claim: blocked by clm-a1b2c3d4e5f6g7h8i9j0, case data-source"
+}
+```
+
+The case has one of these values:
+
+| Case | What it means |
+| --- | --- |
+| `data-source` | The plan of one of the two jobs reads a data source. |
+| `data-source-unproven` | The server cannot read the plan of one of the two jobs, so it cannot prove that the plan reads no data source. |
+
+The body names the blocking claim, the address and the case only in the message
+text. The fields `blockerID`, `overlapAddress` and `refusalCase` are on the
+refused claim. Read them with the steps in the next section.
 
 The runner ends that job as blocked, calls no provider for it, and keeps
 polling for the next job. A retry of the
@@ -79,6 +104,12 @@ The answer holds the job document. The field `state` is `blocked`. The field
 claim clm-a1b2c3d4e5f6g7h8i9j0 overlaps aws_instance.a
 ```
 
+For a strict claim it has this form:
+
+```text
+takes turns with claim clm-a1b2c3d4e5f6g7h8i9j0, case data-source
+```
+
 Read the claim list of the workspace to see the refused claim itself:
 
 ```sh
@@ -88,7 +119,7 @@ curl -s -H "Authorization: token $TOKEN" \
 ```
 
 The refused claim has the state `refused`, the field `jobID` of the blocked
-job, and the fields `blockerID` and `overlapAddress`. The list also shows the
+job, the field `blockerID`, and the field `overlapAddress` or `refusalCase`. The list also shows the
 accepted claim with the ID that `blockerID` names. Its state is `accepted`
 while it runs, and `ended` after it ends.
 
@@ -108,7 +139,7 @@ steps above, then continue with the next section.
 
 ## What to do
 
-1. Read the blocking claim ID and the address from the job reason or from the
+1. Read the blocking claim ID, and the address or the case, from the job reason or from the
    claim list.
 2. Wait until the blocking claim ends. A claim of a runner job ends when its job
    ends, or within 30 seconds after the claim of its runner on the job ends

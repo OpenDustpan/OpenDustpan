@@ -302,7 +302,10 @@ type VersionRecord struct {
 	BaseVersionID   string `json:"base"`
 	ClaimID         string `json:"claim"`
 	JobID           string `json:"job"`
-	FinalizedAtMs   int64  `json:"finalizedAtMs"`
+	// StrictCase is the case for which the claim of the version took turns with
+	// every other claim, or empty.
+	StrictCase    string `json:"strictCase"`
+	FinalizedAtMs int64  `json:"finalizedAtMs"`
 }
 
 // VersionReader returns up to 100 finalized versions through at, newest first.

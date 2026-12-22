@@ -1174,6 +1174,10 @@ type requestFlow struct {
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
 //
+// The transaction that makes an uploaded state version current reads the live
+// strict claim of the workspace, to refuse the write of another caller. So "lock,
+// upload and unlock" holds 1 round trip for that read.
+//
 // Each start of a mutating update also reads the manual locks that cover the
 // stack in the transaction of the start, so that a lock that commits after the
 // check of the service is still seen. So "pulumi update cycle", "pulumi stack
@@ -1249,7 +1253,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -2039,13 +2043,16 @@ const attemptClaimTrips = 23
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
 // backups/.
+//
+// The fixed part takes swapLockSavepointTrips off: an attempt of the swap for
+// its lock is the whole transaction, with no savepoint around the lock.
 func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
-			unitStateTrips + swapFirstPassTrips + swapTryCountTrips +
+			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2421,6 +2428,11 @@ const breakGlassPasswordTrips = 1
 // under the lock makes as many statements as the copy of those tables made
 // before, so it adds none. The count does not grow with the units.
 const swapFirstPassTrips = 4
+
+// swapLockSavepointTrips is the number of round trips of a savepoint around the
+// lock of the swap: its begin and its release. The first form of the model
+// counts them, and the swap does not make them any more.
+const swapLockSavepointTrips = 2
 
 // swapTryCountTrips is the number of round trips of the count of one try of
 // the swap step on the restore row, in its own transaction: begin, the

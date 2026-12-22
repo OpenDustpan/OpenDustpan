@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -33,7 +34,7 @@ func renewRow() db.RenewWorkspaceClaimRow {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a"]`, Principal: "ada", JobID: "",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
 		LeaseEndsAtMs: 1_700_000_090_000, RenewedAtMs: 1_700_000_000_000,
-		BlockerID: "", OverlapAddress: "",
+		BlockerID: "", OverlapAddress: "", StrictCase: "", RefusalCase: "", PlanID: "",
 	}
 }
 
@@ -54,7 +55,9 @@ func TestRenewClaimRowRefusesForeignRows(t *testing.T) {
 
 	for name, mutate := range map[string]func(r *db.RenewWorkspaceClaimRow){
 		"another principal": func(r *db.RenewWorkspaceClaimRow) { r.Principal = "bob" },
-		"claim of a job":    func(r *db.RenewWorkspaceClaimRow) { r.JobID, r.LeaseEndsAtMs, r.RenewedAtMs = "job-1", 0, 0 },
+		"claim of a job": func(r *db.RenewWorkspaceClaimRow) {
+			r.JobID, r.PlanID, r.LeaseEndsAtMs, r.RenewedAtMs = "job-1", "pln-1", 0, 0
+		},
 		"another workspace": func(r *db.RenewWorkspaceClaimRow) { r.WorkspaceID = "ws-2" },
 		"another claim":     func(r *db.RenewWorkspaceClaimRow) { r.ID = "clm-2" },
 	} {
@@ -79,7 +82,14 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s,
+		Versions:   s,
+		Deleted:    s,
+		Manual:     nil,
+		Plans:      claimplantest.Managed,
+		Store:      s,
+		Now:        nil,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -136,21 +146,75 @@ func TestClaimTableRefusesALeaseThatDisagreesWithItsJob(t *testing.T) {
 
 	const insert = `INSERT INTO workspace_claims
 (id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
- lease_ends_at_ms, renewed_at_ms)
-VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', ?, '', 'accepted', 1, 0, ?, 0)`
+ lease_ends_at_ms, renewed_at_ms, plan_id, strict_case)
+VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', ?, '', 'accepted', 1, 0, ?, 0, ?, ?)`
 
 	for i, c := range []struct {
-		name  string
-		job   string
-		lease int64
-		ok    bool
+		name   string
+		job    string
+		plan   string
+		strict string
+		lease  int64
+		ok     bool
 	}{
-		{"claim of a job with a lease", "job-1", 90, false},
-		{"claim with no job and no lease", "", 0, false},
-		{"claim of a job", "job-1", 0, true},
-		{"claim with no job and a lease", "", 90, true},
+		{"claim of a job with a lease", "job-1", "pln-1", "", 90, false},
+		{"claim with no job and no lease", "", "", "", 0, false},
+		{"claim of a job", "job-1", "pln-1", "", 0, true},
+		{"claim with no job and a lease", "", "", "", 90, true},
+		{"claim of a job with no plan and no case", "job-2", "", "", 0, false},
+		{"unproven claim of a job", "job-3", "", "data-source-unproven", 0, true},
+		{"unproven claim that names a plan", "job-4", "pln-1", "data-source-unproven", 0, true},
+		{"data source claim with no plan", "job-5", "", "data-source", 0, false},
+		{"claim with an unknown case", "job-6", "pln-1", "other", 0, false},
+		{"claim with no job and a plan", "", "pln-1", "", 90, false},
+		{"claim with no job and a case", "", "", "data-source-unproven", 90, false},
 	} {
-		_, err := s.conn.ExecContext(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.lease)
+		_, err := s.conn.ExecContext(
+			t.Context(),
+			insert,
+			"clm-"+c.name,
+			ws.String(),
+			i+1,
+			c.job,
+			c.lease,
+			c.plan,
+			c.strict,
+		)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}
+
+// TestClaimTableRefusesADamagedRefusal sends refusals whose blocker, address and
+// case do not agree straight to the database. A good row of each kind goes in.
+func TestClaimTableRefusesADamagedRefusal(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	const insert = `INSERT INTO workspace_claims
+(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
+ lease_ends_at_ms, renewed_at_ms, plan_id, blocker_id, overlap_address, refusal_case)
+VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', 'job-1', '', ?, 1, 0, 0, 0, 'pln-1', ?, ?, ?)`
+
+	for i, c := range []struct {
+		name, state, blocker, address, refusal string
+		ok                                     bool
+	}{
+		{"accepted claim", "accepted", "", "", "", true},
+		{"refused for an address", "refused", "clm-0", "a", "", true},
+		{"refused for a case", "refused", "clm-0", "", "data-source", true},
+		{"refused for nothing", "refused", "clm-0", "", "", false},
+		{"refused for an address and a case", "refused", "clm-0", "a", "data-source", false},
+		{"refused with no blocker", "refused", "", "", "data-source", false},
+		{"refused for an unknown case", "refused", "clm-0", "", "other", false},
+		{"accepted with a case", "accepted", "", "", "data-source", false},
+	} {
+		_, err := s.conn.ExecContext(
+			t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.state, c.blocker, c.address, c.refusal,
+		)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)
 		}

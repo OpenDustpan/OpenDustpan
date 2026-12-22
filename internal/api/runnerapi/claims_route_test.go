@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,6 +202,9 @@ type claimDoc struct {
 	State       string   `json:"state"`
 	Blocker     string   `json:"blockerID"`
 	Overlap     string   `json:"overlapAddress"`
+	StrictCase  string   `json:"strictCase"`
+	RefusalCase string   `json:"refusalCase"`
+	PlanID      string   `json:"planID"`
 	StartedAt   string   `json:"startedAt"`
 	EndedAt     string   `json:"endedAt"`
 	LeaseEndsAt string   `json:"leaseEndsAt"`
@@ -235,6 +239,8 @@ type claimWorld struct {
 	registry *workspace.ClaimRegistry
 	// store keeps the claims and their audit entries.
 	store *workspace.MemoryClaimStore
+	// plans is the plan reader of the registry.
+	plans *worldPlans
 }
 
 // liveTokenMatch returns a live job token match for job jobID on unit.
@@ -359,12 +365,16 @@ func newClaimWorldWith(
 	clock.Store(now.UnixMilli())
 
 	store := workspace.NewMemoryClaimStore(spaces)
+	store.SetCurrentVersions(func(context.Context, workspace.ID) workspace.StateVersionID { return base })
+
+	plans := &worldPlans{mu: sync.Mutex{}, data: map[string]bool{}, gone: map[string]bool{}, down: map[string]bool{}}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: spaces,
 		Versions:   versions,
 		Deleted:    deleted,
 		Manual:     nil,
+		Plans:      plans,
 		Store:      store,
 		Now:        func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease:      0,
@@ -404,7 +414,7 @@ func newClaimWorldWith(
 
 	return &claimWorld{
 		env: e, wsID: string(wsID), base: string(base), unit: unit, secret: secrets, tokens: tokens,
-		deleted: deleted, spaces: spaces, clock: clock, registry: registry, store: store,
+		deleted: deleted, spaces: spaces, clock: clock, registry: registry, store: store, plans: plans,
 	}
 }
 

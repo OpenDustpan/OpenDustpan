@@ -79,6 +79,18 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 			test: testClaimFinalizeKeepsChecks,
 		},
 		{
+			name: "a finalize with no claim during a strict claim is ErrWholeUnitLocked and writes nothing",
+			test: testClaimFinalizeDuringStrict,
+		},
+		{
+			name: "a finalize with no claim of the job of the strict claim commits",
+			test: testClaimFinalizeOwnStrict,
+		},
+		{
+			name: "a restore during a strict claim is ErrWholeUnitLocked and writes nothing",
+			test: testRestoreDuringStrict,
+		},
+		{
 			name: "a finalize of an unsealed version is ErrSealedContent and writes nothing",
 			test: testClaimFinalizeUnsealed,
 		},
@@ -123,7 +135,13 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
 	pending := createPendingVersion(t, s, ns, in)
 
-	insertJobClaim(t, s, ns.Fence(), w.ID, jobClaim{id: "clm-a", job: "job-a", lease: time.Time{}})
+	insertJobClaim(
+		t,
+		s,
+		ns.Fence(),
+		w.ID,
+		jobClaim{id: "clm-a", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
+	)
 
 	return claimFinalizeWorld{
 		ns: ns, ws: locked, other: other,
@@ -134,9 +152,10 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 // jobClaim names a claim, the job that holds it and its lease end. A zero
 // lease means that the claim has no lease.
 type jobClaim struct {
-	lease time.Time
-	id    string
-	job   string
+	lease  time.Time
+	id     string
+	job    string
+	strict workspace.StrictCase
 }
 
 // insertJobClaim stores the accepted claim jc on the workspace ws.
@@ -145,9 +164,15 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 
 	ctx := t.Context()
 	id, job := jc.id, jc.job
+	planID := ""
+	if job != "" {
+		planID = "pln-1"
+	}
+
 	claim := workspace.Claim{
 		ID: id, WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "alice",
 		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
+		StrictCase: jc.strict, RefusalCase: workspace.StrictNone, PlanID: planID,
 		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{},
 	}
 
@@ -229,8 +254,20 @@ func testClaimFinalizeNotTheClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-b", job: "job-b", lease: time.Time{}})
-	insertJobClaim(t, s, fence, w.other.ID, jobClaim{id: "clm-a-other", job: "job-a", lease: time.Time{}})
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.ws.ID,
+		jobClaim{id: "clm-b", job: "job-b", lease: time.Time{}, strict: workspace.StrictNone},
+	)
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.other.ID,
+		jobClaim{id: "clm-a-other", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
+	)
 
 	for _, id := range []string{"clm-b", "clm-a-other", "clm-missing", ""} {
 		err := finalizeForClaim(t, s, fence, w.version, claimAt(id))
@@ -279,6 +316,101 @@ func testClaimFinalizeKeepsChecks(t *testing.T, s ClaimFinalizeStore) {
 	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
 }
 
+// testClaimFinalizeDuringStrict proves that a finalize with no claim writes
+// nothing while a strict claim is live on the workspace, and names the claim. A
+// strict claim of another workspace and an ended one stop nothing.
+func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	insertJobClaim(t, s, fence, w.other.ID, jobClaim{
+		id: "clm-other", job: "job-o", lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+
+	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
+		t.Fatalf("record the attempt: %v", err)
+	}
+
+	for name, finalize := range map[string]func() error{
+		"plain":     func() error { return s.FinalizeStateVersion(ctx, w.version, fence) },
+		"expecting": func() error { return s.FinalizeStateVersionExpecting(ctx, w.version, fence, "") },
+	} {
+		err := finalize()
+
+		held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+		if !ok || !errors.Is(err, workspace.ErrWholeUnitLocked) || held.Claim != "clm-s" || held.Job != "job-s" ||
+			held.Case != workspace.StrictDataSource {
+			t.Fatalf("%s finalize during a strict claim: err = %v, want the claim clm-s", name, err)
+		}
+
+		assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	}
+
+	if _, err := s.EndClaimsByJob(ctx, fence, "job-s", workspace.ClaimEndedByJob, now()); err != nil {
+		t.Fatalf("end the claim: %v", err)
+	}
+
+	if err := s.FinalizeStateVersion(ctx, w.version, fence); err != nil {
+		t.Fatalf("finalize after the end of the strict claim: %v", err)
+	}
+}
+
+// testClaimFinalizeOwnStrict proves that the job of the live strict claim commits
+// its own version with no claim.
+func testClaimFinalizeOwnStrict(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-own", job: w.version.Origin.Job, lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+
+	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
+		t.Fatalf("record the attempt: %v", err)
+	}
+
+	if err := s.FinalizeStateVersion(ctx, w.version, fence); err != nil {
+		t.Fatalf("finalize of the job of the strict claim: %v", err)
+	}
+}
+
+// testRestoreDuringStrict proves that the finalize of a restore writes nothing
+// while a strict claim is live on the workspace: no version becomes current and
+// no audit entry says that a restore happened.
+func testRestoreDuringStrict(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	f := newRestoreFixture(t, s)
+	fence := f.ns.Fence()
+
+	insertJobClaim(t, s, fence, f.restored.Workspace, jobClaim{
+		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+
+	err := s.FinalizeRestore(ctx, f.restored, fence, nil, restoreEntryFor(f.ns.Name, f.restored))
+	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](err); !ok || held.Claim != "clm-s" {
+		t.Fatalf("restore during a strict claim: err = %v, want the claim clm-s", err)
+	}
+
+	if cur, curErr := s.CurrentStateVersion(ctx, f.restored.Workspace); curErr != nil || cur.ID != f.source.ID {
+		t.Fatalf("current = %s, %v, want the source %s", cur.ID, curErr, f.source.ID)
+	}
+
+	if got := restoreEntries(t, s, f.ns.Name); len(got) != 0 {
+		t.Fatalf("restore entries = %+v, want none", got)
+	}
+}
+
 // testClaimFinalizeLease proves the lease clause of the claim lookup against a
 // hostile row: a claim of a job that has a lease end. A lease that ended before
 // ClaimFinalize.Now, and a lease that ends at Now, are not live: each is
@@ -295,9 +427,27 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 	fence := w.ns.Fence()
 	at := claimAt(w.claimID).Now
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-past", job: "job-a", lease: time.Time{}})
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-now", job: "job-a", lease: time.Time{}})
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-later", job: "job-a", lease: time.Time{}})
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.ws.ID,
+		jobClaim{id: "clm-lease-past", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
+	)
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.ws.ID,
+		jobClaim{id: "clm-lease-now", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
+	)
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.ws.ID,
+		jobClaim{id: "clm-lease-later", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
+	)
 
 	for id, end := range map[string]time.Time{
 		"clm-lease-past":  at.Add(-time.Minute),
@@ -332,7 +482,13 @@ func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-wrapper", job: "", lease: claimAt("").Now.Add(time.Hour)})
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.ws.ID,
+		jobClaim{id: "clm-wrapper", job: "", lease: claimAt("").Now.Add(time.Hour), strict: workspace.StrictNone},
+	)
 
 	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v3", 1))
 	noJob := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(time.Hour), "v3")

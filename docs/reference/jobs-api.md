@@ -38,6 +38,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
+| `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
 
 The server serves the `POST` route only when it has the stores of runners, the
 inventory and the gates. Without them, the server serves the `GET` routes only. The
@@ -364,6 +365,76 @@ of a chunk that failed its check.
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+
+## Read what a job will change
+
+`GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of
+a job. The answer has the same form for a plan of Pulumi and for a plan of
+OpenTofu. It shows the plan of the newest plan phase, and never an older one.
+
+The query takes `pageSize`, from 1 to 200 changes with 50 as the default, and
+`pageToken`. A page with large values can have fewer changes, so read pages until
+`nextPageToken` is missing. A page token works for one plan only. When the job has a new plan,
+the server refuses the token of the old plan.
+
+| Field | Contents |
+|---|---|
+| `planBinding` | The plan ID, the hashes of its parts and the state version. Send it back as the `planBinding` of an approval, so that the approval binds to the plan that you read |
+| `tool` | `Pulumi` or `OpenTofu` |
+| `revealed` | `false`: the values are masked |
+| `createdAt`, `expiresAt` | The time of the plan and the end of its retention period |
+| `counts` | The number of changes of each kind in the whole plan |
+| `needsAttention` | The number of changes that need attention in the whole plan |
+| `unknownValues` | The number of values that the tool knows only after the apply |
+| `notListed` | The number of `outputs` that change and of resources with `drift`. The plan holds them, and `changes` does not list them. A count that the plan does not tell is missing. A Pulumi plan tells neither |
+| `changes` | The changes of this page |
+| `nextPageToken` | The token of the next page. The last page has none |
+
+A change has the `address`, the `type` and the `kind` of the resource. The kind is
+`create`, `update`, `replace`, `delete`, `read`, `forget`, `move`, `import` or
+`unknown`. For the kind `unknown`, `toolAction` holds the action in the words of
+the tool. The kind has two causes, and such a change always needs attention:
+
+- The server does not know the action.
+- The tool says that nothing changes (`no-op` or `same`), but a value of the
+  resource differs or is unknown. A provider of Pulumi can decide again when it
+  knows the value.
+
+`replaceOrder`, `movedFrom` and `importing` give more facts about a change. When a
+change has `deposed`, it is about an old copy of the resource that a failed
+replacement left behind, and not about the live resource. `deposed` holds the key
+that the tool gives the copy.
+
+`values` lists the values that change, each with its `path` and with the sides
+`before` and `after`. The path is a JSON pointer in the resource. For Pulumi, the
+path of an input starts with `/inputs`, and an option has a path such as
+`/protect`. The `state` of a side is one of these:
+
+| State | Meaning |
+|---|---|
+| `value` | `value` holds the value |
+| `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
+| `unknown` | The tool knows the value only after the apply |
+| `absent` | This side has no value |
+| `omitted` | The value is too large to show. `size` is its size in bytes |
+
+`unknownValues` of a change counts its unknown values, and `valuesOmitted` counts
+the values that the list leaves out because it is full.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `request.invalid-query` | The `pageSize` value is not valid |
+| 400 | `request.page-token-invalid` | The page token is not valid, or it belongs to another plan. Start again without it |
+| 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
+| 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
+| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
+| 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
+| 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing |
+| 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now. The code also covers 4 open requests of the principal, or 32 of the server |
+
+Each answer has `Cache-Control: no-store`.
 
 ## What the server does with a job on its own
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -61,4 +62,31 @@ func phaseOperationLive(op *db.DurableOperation, key string, now int64) bool {
 		op.State == string(durable.StateRunning) &&
 		op.ClaimOwner.Valid && op.ClaimOwner.String != "" &&
 		op.ClaimExpiresAtMs.Valid && op.ClaimExpiresAtMs.Int64 > now
+}
+
+// newestPlanOfJob returns the ID of the newest plan of the job jobID, read in
+// the transaction of q. It is empty for a job with no newest plan and for a job
+// that the namespace ns does not hold.
+func newestPlanOfJob(ctx context.Context, q *db.Queries, ns namespace.Name, jobID string) (string, error) {
+	row, err := q.GetJob(ctx, jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("read the job of a claim: %w", err)
+	}
+
+	if row.Namespace != ns.String() {
+		return "", nil
+	}
+
+	stored := jobRow(row)
+
+	j, err := jobstore.Decode(&stored)
+	if err != nil {
+		return "", fmt.Errorf("decode the job of a claim: %w", err)
+	}
+
+	return j.NewestPlanID(), nil
 }
