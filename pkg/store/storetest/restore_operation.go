@@ -594,23 +594,36 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 	cases := []failEndedCase{
 		{
 			name: "canceled before maintenance mode", end: cancelAndRelease, enter: enterNone, leave: true,
-			text: backup.RestoreCanceledText, state: maintenance.StateNormal,
+			steps: nil, text: backup.RestoreCanceledText, state: maintenance.StateNormal,
 		},
 		{
 			name: "canceled in its maintenance mode", end: cancelAndRelease, enter: enterRestore, leave: true,
-			text: backup.RestoreCanceledText, state: maintenance.StateNormal,
+			steps: nil, text: backup.RestoreCanceledText, state: maintenance.StateNormal,
 		},
 		{
 			name: "canceled in its maintenance mode with the hold", end: cancelAndRelease, enter: enterRestore,
-			leave: false, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
+			leave: false, steps: nil, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
 		},
 		{
 			name: "canceled in the maintenance mode of an operator", end: cancelAndRelease, enter: enterOperator,
-			leave: true, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
+			leave: true, steps: nil, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
 		},
 		{
 			name: "failed with no end write", end: failFinal, enter: enterRestore, leave: true,
-			text: backup.RestoreStoppedText, state: maintenance.StateNormal,
+			steps: nil, text: backup.RestoreStoppedText, state: maintenance.StateNormal,
+		},
+		{
+			name: "failed after the swap with no end write", end: failFinal, enter: enterRestore, leave: true,
+			steps: []string{backup.RestoreStepSwap}, text: "", state: maintenance.StateNormal,
+		},
+		{
+			name: "failed after the audit entries of a failure with no end write", end: failFinal, enter: enterRestore,
+			leave: true, steps: []string{backup.RestoreStepSwap, backup.RestoreStepAfterApply}, text: "",
+			state: maintenance.StateNormal,
+		},
+		{
+			name: "canceled after the swap", end: cancelAndRelease, enter: enterRestore, leave: true,
+			steps: []string{backup.RestoreStepSwap}, text: "", state: maintenance.StateNormal,
 		},
 	}
 
@@ -624,12 +637,14 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 
 // failEndedCase is one case of testRestoreOpFailEnded: how the operation
 // ends, who entered maintenance mode, whether the hold lets the fail leave
-// it, and the error text and the state after the fail.
+// it, the steps that it recorded, and the error text and the state after the
+// fail. An empty text is the one of a database that is restored.
 type failEndedCase struct {
 	name  string
 	end   func(t *testing.T, s durable.Store, held durable.Operation)
 	enter enterBy
 	leave bool
+	steps []string
 	text  string
 	state maintenance.State
 }
@@ -656,6 +671,12 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 
 	enterAs(t, s, held, id, tc.enter)
 
+	for _, step := range tc.steps {
+		if err := durableOps.RecordStep(t.Context(), held.Claim.Step(step), nil); err != nil {
+			t.Fatalf("record the step %s: %v", step, err)
+		}
+	}
+
 	tc.end(t, durableOps, held)
 
 	ended := now()
@@ -666,6 +687,14 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	}
 
 	row := mustGetRestore(t, s, id)
+	if tc.text == "" {
+		if !strings.Contains(row.Error, ": "+backup.AfterSwapText+": ") {
+			t.Fatalf("error text = %q, want it to say %q", row.Error, backup.AfterSwapText)
+		}
+
+		tc.text = row.Error
+	}
+
 	if row.State != backup.RestoreFailed || row.Error != tc.text || !row.EndedAt.Equal(ended) {
 		t.Fatalf("restore after the fail = %+v, want failed with %q", row, tc.text)
 	}

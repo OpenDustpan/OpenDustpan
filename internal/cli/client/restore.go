@@ -604,9 +604,13 @@ func waitRestoreMissing(ctx context.Context, timer *time.Timer, params restoreRe
 func restoreFailureLine(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
 	text := restoreFailureText(doc)
 
-	if state, next, ok := strings.Cut(text, backup.AfterSwapText); ok {
-		if step, args, found := strings.Cut(next, backup.AfterSwapCommand); found {
-			return state + backup.AfterSwapText + step + "run opendustpan restore --server " + server + " --backup " + args
+	for _, known := range []string{backup.AfterSwapText, backup.UnknownSwapText} {
+		if !strings.Contains(text, known) {
+			continue
+		}
+
+		if step, args, found := strings.Cut(text, backup.AfterSwapCommand); found {
+			return step + "run opendustpan restore --server " + server + " --backup " + args
 		}
 	}
 

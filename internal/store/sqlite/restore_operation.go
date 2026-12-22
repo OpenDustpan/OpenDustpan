@@ -860,22 +860,6 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	return failed, nil
 }
 
-// endedRestoreText returns the error text of a restore whose operation is in
-// state, and false while the operation has not ended canceled or failed.
-func endedRestoreText(id backup.RestoreID, state string) (string, bool, error) {
-	switch durable.State(state) {
-	case durable.StateCanceled:
-		return backup.RestoreCanceledText, true, nil
-	case durable.StateFailed:
-		return backup.RestoreStoppedText, true, nil
-	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("durable operation of restore %s has the unknown state %q: %w", id, state,
-			errUnknownDurableState)
-	}
-}
-
 // failEndedRestore marks the running restore id failed when its operation
 // ended canceled or failed, in one transaction. It reports whether it did.
 func (s *Store) failEndedRestore(
@@ -920,9 +904,18 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	text, ended, err := endedRestoreText(id, op.State)
-	if err != nil || !ended {
-		return none, false, err
+	loaded, err := loadDurable(ctx, q, op)
+	if err != nil {
+		return none, false, fmt.Errorf("read the operation of restore %s: %w", id, err)
+	}
+
+	text, ended, err := backup.EndedRestoreText(loaded)
+	if err != nil {
+		return none, false, fmt.Errorf("end restore %s: %w", id, err)
+	}
+
+	if !ended {
+		return none, false, nil
 	}
 
 	row, err := runningRestore(ctx, q, id)

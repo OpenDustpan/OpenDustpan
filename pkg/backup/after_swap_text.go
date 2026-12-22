@@ -2,6 +2,9 @@ package backup
 
 import (
 	"errors"
+	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 const (
@@ -30,10 +33,82 @@ func AfterSwapErrorText(restored, before ID, cause error) string {
 			AfterSwapCommand + restored.String() + " again"
 	}
 
+	if changedTargetError(cause) {
+		return state + "make sure that nobody else can write to the backup target, then " + restoreBefore(before)
+	}
+
 	if permanentRestoreError(cause) {
-		return state + "make sure that nobody else can write to the backup target, then " +
-			AfterSwapCommand + before.String() + " to restore the data from before this restore"
+		return state + "find the cause in the server log, then " + restoreBefore(before)
 	}
 
 	return state + "find the cause in the server log, then " + AfterSwapCommand + restored.String() + " again"
+}
+
+// restoreBefore is the command that brings back the data from before a restore.
+func restoreBefore(before ID) string {
+	return AfterSwapCommand + before.String() + " to restore the data from before this restore"
+}
+
+// changedTargetError reports whether cause can come from a backup target that
+// somebody changed: the manifest or an object of the backup is not the one that
+// the restore checked before.
+func changedTargetError(cause error) bool {
+	return errors.Is(cause, ErrCorrupt) || errors.Is(cause, ErrManifestKindInvalid) || errors.Is(cause, ErrProtectedKey)
+}
+
+// UnknownSwapText is the part of the error text of a restore whose swap gave
+// an error, when the server could not read whether the swap committed.
+const UnknownSwapText = "the server could not read whether the database is restored"
+
+// unknownSwapErrorText returns the error text of a restore that cause ended
+// while the state of its swap is not known. The command is right in both
+// states: the backup from before the restore has the data of before it.
+func unknownSwapErrorText(before ID, cause error) string {
+	return stableRestoreText(cause) + ": " + UnknownSwapText + ": find the cause in the server log, then " +
+		restoreBefore(before)
+}
+
+// The first part of the error text of a restore that swapped and whose
+// operation ended with no end write.
+const (
+	stoppedAfterSwapText  = "restore stopped with no end"
+	canceledAfterSwapText = "restore canceled"
+)
+
+// EndedRestoreText returns the error text of the row of a restore whose
+// operation op ended canceled or failed with no end write, and false while op
+// has not ended so. The swap record of op chooses the text: after the swap, the
+// text says that the database is restored and names the backup from before the
+// restore. It returns ErrCorrupt for a state that this version does not know.
+//
+// A record of the after-apply step does not change the text: a failure records
+// that step too, with its audit entries. So the text says that blobs can be
+// missing also when the check of the blobs passed.
+func EndedRestoreText(op durable.Operation) (string, bool, error) {
+	var before, after string
+
+	switch op.State {
+	case durable.StateCanceled:
+		before, after = RestoreCanceledText, canceledAfterSwapText
+	case durable.StateFailed:
+		before, after = RestoreStoppedText, stoppedAfterSwapText
+	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
+		return "", false, nil
+	default:
+		return "", false, fmt.Errorf("operation %s of a restore has the unknown state %q: %w", op.ID, op.State, ErrCorrupt)
+	}
+
+	if _, swapped := op.Step(RestoreStepSwap); !swapped {
+		return before, true, nil
+	}
+
+	after += ": " + AfterSwapText + ": find the cause in the server log"
+
+	// An input that does not decode names no backup. The row still says what
+	// happened to the database.
+	if in, err := readRestoreInput(op); err == nil {
+		after += ", then " + restoreBefore(in.PreBackupID)
+	}
+
+	return after, true, nil
 }

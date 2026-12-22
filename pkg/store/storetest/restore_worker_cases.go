@@ -85,6 +85,7 @@ func restoreWorkerCases() []restoreCase {
 	cases = append(cases, restoreDamagedCases()...)
 	cases = append(cases, restoreMFARefusalCases()...)
 	cases = append(cases, restorePinCases()...)
+	cases = append(cases, restoreLostEndCases()...)
 
 	return append(cases, []restoreCase{
 		{name: "a holder stopped in the swap transaction cannot swap after a takeover", test: testWorkerSwapKill},

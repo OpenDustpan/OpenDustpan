@@ -532,8 +532,8 @@ type RestoreOperations interface {
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
 
 	// FailEndedRestores marks failed each checking or applying row whose
-	// operation ended canceled or failed, with the error text
-	// RestoreCanceledText or RestoreStoppedText and the end time endedAt.
+	// operation ended canceled or failed, with the error text of
+	// EndedRestoreText and the end time endedAt.
 	// When leave is true and the maintenance flag of the row is set, it moves
 	// the installation to normal operation, if the state is maintenance, and
 	// clears the flag, in the transaction of that row. It keeps a row whose
@@ -543,7 +543,7 @@ type RestoreOperations interface {
 	FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]RestoreRecord, error)
 }
 
-// The error texts that FailEndedRestores stores.
+// The error texts that FailEndedRestores stores for a restore with no swap record.
 const (
 	// RestoreCanceledText is the error text of a restore whose operation a
 	// cancel stopped.

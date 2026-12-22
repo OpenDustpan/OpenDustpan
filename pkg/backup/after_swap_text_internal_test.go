@@ -29,7 +29,7 @@ func TestEveryFailureAfterTheSwapNamesTheState(t *testing.T) {
 		return durable.StepRecord{Name: name, Result: json.RawMessage(`{}`), DoneAt: time.Time{}}
 	}
 
-	var before, swapped, checked durable.Operation
+	var swapped, checked durable.Operation
 
 	swapped.Steps = []durable.StepRecord{step(RestoreStepSwap)}
 	checked.Steps = []durable.StepRecord{step(RestoreStepSwap), step(RestoreStepAfterApply)}
@@ -37,16 +37,27 @@ func TestEveryFailureAfterTheSwapNamesTheState(t *testing.T) {
 	for _, cause := range append([]error{errTargetBusy}, storedRestoreSentinels...) {
 		wrapped := fmt.Errorf("detail of the driver: %w", cause)
 
-		text := failedRestoreText(swapped, in, wrapped)
+		text := failedRestoreText(swapped, in, swapDone, wrapped)
 		if !strings.HasPrefix(text, stableRestoreText(cause)+": "+AfterSwapText+": ") ||
 			strings.Count(text, AfterSwapCommand) != 1 || strings.Contains(text, "driver") {
 			t.Errorf("text of %v after the swap = %q, want the cause, the state and one command", cause, text)
 		}
 
-		for name, op := range map[string]durable.Operation{"before the swap": before, "after the check": checked} {
-			if got := failedRestoreText(op, in, wrapped); got != stableRestoreText(cause) {
-				t.Errorf("text of %v %s = %q, want %q", cause, name, got, stableRestoreText(cause))
-			}
+		if got := failedRestoreText(durable.Operation{}, in, swapNotDone, wrapped); got != stableRestoreText(cause) {
+			t.Errorf("text of %v before the swap = %q, want %q", cause, got, stableRestoreText(cause))
+		}
+
+		if got := failedRestoreText(checked, in, swapDone, wrapped); got != stableRestoreText(cause) {
+			t.Errorf("text of %v after the check = %q, want %q", cause, got, stableRestoreText(cause))
+		}
+
+		// The zero value of the state is not known.
+		var unknown swapState
+
+		got := failedRestoreText(durable.Operation{}, in, unknown, wrapped)
+		if !strings.HasPrefix(got, stableRestoreText(cause)+": "+UnknownSwapText+": ") ||
+			!strings.Contains(got, AfterSwapCommand+"bkp-before ") || strings.Contains(got, AfterSwapText) {
+			t.Errorf("text of %v with an unknown swap = %q, want that the state is not known", cause, got)
 		}
 	}
 }
@@ -76,6 +87,10 @@ func TestAfterSwapErrorTextChoosesTheCommand(t *testing.T) {
 		"missing object": {
 			cause: &MissingObjectError{Key: "blobs/" + live},
 			start: `backup is incomplete: object "blobs/` + live + `" is missing: backup data is corrupt: `, next: before,
+		},
+		"not about the target": {
+			cause: ErrDevStripIncomplete, start: stableRestoreText(ErrDevStripIncomplete) + ": ",
+			next: "find the cause in the server log, then " + AfterSwapCommand + "bkp-before ",
 		},
 		"live blob": {
 			cause: fmt.Errorf("%w: %w", &LiveBlobDiffersError{Key: live, Backup: "bkp-aaa"}, ErrCorrupt),
@@ -110,8 +125,85 @@ func TestChangedObjectTextRefusesAHostileKey(t *testing.T) {
 		}
 	}
 
-	long := strings.Repeat("a", 400)
-	if got := stableRestoreText(&LiveBlobDiffersError{Key: long, Backup: "bkp-aaa"}); strings.Contains(got, long) {
-		t.Errorf("text = %q, want the key cut", got)
+}
+
+// TestChangedObjectTextCutsTheKey proves that the row text holds at most the
+// first 256 bytes of a key, and a key of 256 bytes in full.
+//
+// Removal test: remove truncateKey from changedObjectText or from
+// LiveBlobDiffersError.
+func TestChangedObjectTextCutsTheKey(t *testing.T) {
+	t.Parallel()
+
+	fits, long := strings.Repeat("a", 256), strings.Repeat("a", 257)
+
+	for _, make := range []func(key string) error{
+		func(key string) error { return &LiveBlobDiffersError{Key: key, Backup: "bkp-aaa"} },
+		func(key string) error { return &objectDiffersError{detail: errTargetBusy, key: blob.Key(key)} },
+	} {
+		if got := stableRestoreText(make(fits)); !strings.Contains(got, `"`+fits+`"`) {
+			t.Errorf("text = %q, want the key of 256 bytes in full", got)
+		}
+
+		if got := stableRestoreText(make(long)); strings.Contains(got, long) || !strings.Contains(got, `"`+fits+`..."`) {
+			t.Errorf("text = %q, want the first 256 bytes of the key", got)
+		}
+	}
+}
+
+// TestEndedRestoreText proves the text of a restore that ended with no end
+// write, for each state of its operation and each record of the swap.
+//
+// Removal test: remove the check of the swap record.
+func TestEndedRestoreText(t *testing.T) {
+	t.Parallel()
+
+	id := MintRestoreID()
+
+	input, err := json.Marshal(restoreInput{ID: id, BackupID: "bkp-aaa", PreBackupID: "bkp-before"})
+	if err != nil {
+		t.Fatalf("encode the input: %v", err)
+	}
+
+	steps := func(names ...string) []durable.StepRecord {
+		var out []durable.StepRecord
+		for _, name := range names {
+			out = append(out, durable.StepRecord{Name: name, Result: nil, DoneAt: time.Time{}})
+		}
+
+		return out
+	}
+
+	const next = ": " + AfterSwapText + ": find the cause in the server log"
+
+	command := ", then " + AfterSwapCommand + "bkp-before to restore the data from before this restore"
+
+	for name, tc := range map[string]struct {
+		state durable.State
+		steps []durable.StepRecord
+		input []byte
+		text  string
+	}{
+		"canceled before": {durable.StateCanceled, steps(RestoreStepCopyBlobs), input, RestoreCanceledText},
+		"stopped before":  {durable.StateFailed, steps(RestoreStepCopyBlobs), input, RestoreStoppedText},
+		"canceled after":  {durable.StateCanceled, steps(RestoreStepSwap), input, "restore canceled" + next + command},
+		"stopped after":   {durable.StateFailed, steps(RestoreStepSwap), input, "restore stopped with no end" + next + command},
+		"finish not saved": {
+			durable.StateFailed, steps(RestoreStepSwap, RestoreStepAfterApply), input,
+			"restore stopped with no end" + next + command,
+		},
+		"no input": {durable.StateFailed, steps(RestoreStepSwap), []byte("{"), "restore stopped with no end" + next},
+		"runs":     {durable.StateRunning, steps(RestoreStepSwap), input, ""},
+	} {
+		op := durable.Operation{Key: RestoreOperationKey(id), State: tc.state, Steps: tc.steps, Input: tc.input}
+
+		got, ended, err := EndedRestoreText(op)
+		if err != nil || got != tc.text || ended != (tc.text != "") {
+			t.Errorf("%s: EndedRestoreText = %q, %v, %v, want %q", name, got, ended, err, tc.text)
+		}
+	}
+
+	if _, ended, err := EndedRestoreText(durable.Operation{State: "x"}); ended || !errors.Is(err, ErrCorrupt) {
+		t.Errorf("EndedRestoreText of an unknown state = %v, %v, want ErrCorrupt", ended, err)
 	}
 }

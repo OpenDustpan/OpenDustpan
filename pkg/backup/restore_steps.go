@@ -254,7 +254,10 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		held = true
 	}
 
-	text := failedRestoreText(sc.Operation, in, cause)
+	op, swap := s.readSwap(ctx, sc.Operation, in)
+	sc.Operation = op
+
+	text := failedRestoreText(sc.Operation, in, swap, cause)
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil, LeaveMaintenance: !held,
 	}
@@ -263,8 +266,7 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		end.DevReport = refusedReport(sc.Operation, cause, code)
 	}
 
-	_, swapped := sc.Operation.Step(RestoreStepSwap)
-	if swapped {
+	if swap == swapDone {
 		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
 			return stop
 		}
@@ -278,8 +280,8 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
-		if !swapped && finishErr == nil {
-			s.appendEvents(ctx, in, restoreEndFailed, refusalReason(cause))
+		if swap != swapDone && finishErr == nil {
+			s.appendEvents(ctx, in, failedAuditObject(in, swap), refusalReason(cause))
 		}
 
 		s.logRestore(ctx, restoreOutcome{
@@ -295,15 +297,81 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	}
 }
 
+// swapState says what is known about the swap of a restore that fails. The
+// zero value is swapUnknown, so a caller that forgets to set it does not say
+// that the live data stayed as it was.
+type swapState int
+
+const (
+	// swapUnknown is a swap that can have committed: it gave an error, and the
+	// read of the operation after it failed too.
+	swapUnknown swapState = iota
+	// swapNotDone is a restore that did not change the live data.
+	swapNotDone
+	// swapDone is a restore whose data is live.
+	swapDone
+)
+
+// readSwap returns op with the steps that the store holds now, and what is
+// known about the swap. A swap can commit and still give an error, when the
+// answer of the database is lost. Then op has no swap record and the store has
+// one. So a restore that could have swapped reads its operation again before
+// it says that the live data did not change.
+//
+// Only the step that runs now can have a record that op does not hold: the
+// claim read the other ones. So a restore whose copy step has no record never
+// started the swap, and it needs no read.
+func (s *RestoreService) readSwap(
+	ctx context.Context, op durable.Operation, in restoreInput,
+) (durable.Operation, swapState) {
+	if _, swapped := op.Step(RestoreStepSwap); swapped {
+		return op, swapDone
+	}
+
+	if _, copied := op.Step(RestoreStepCopyBlobs); !copied || in.CheckOnly {
+		return op, swapNotDone
+	}
+
+	stored, err := s.operations.Get(ctx, op.ID)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "the swap of a failed restore could not be read",
+			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
+
+		return op, swapUnknown
+	}
+
+	op.Steps = stored.Steps
+
+	if _, swapped := op.Step(RestoreStepSwap); swapped {
+		return op, swapDone
+	}
+
+	return op, swapNotDone
+}
+
+// failedAuditObject names a restore that failed and has no swap record, for its
+// audit entry.
+func failedAuditObject(in restoreInput, swap swapState) string {
+	if swap == swapNotDone {
+		return endBeforeSwapAuditObject(in, restoreEndFailed)
+	}
+
+	return "restore " + in.ID.String() + " of backup " + in.BackupID.String() +
+		" failed at the swap: " + UnknownSwapText + "."
+}
+
 // failedRestoreText returns the error text of the restore in of op that cause
 // ended. The record of the steps chooses the text, not the error: every
 // failure between the swap and the end of the check of the blobs says that the
 // database is restored.
-func failedRestoreText(op durable.Operation, in restoreInput, cause error) string {
-	_, swapped := op.Step(RestoreStepSwap)
+func failedRestoreText(op durable.Operation, in restoreInput, swap swapState, cause error) string {
+	if swap == swapUnknown {
+		return unknownSwapErrorText(in.PreBackupID, cause)
+	}
+
 	_, checked := op.Step(RestoreStepAfterApply)
 
-	if swapped && !checked {
+	if swap == swapDone && !checked {
 		return AfterSwapErrorText(in.BackupID, in.PreBackupID, cause)
 	}
 
@@ -390,13 +458,13 @@ const (
 // appendEvents writes the audit entries of the audit events of restore in
 // into the audit log of the installation, for a restore that ended before
 // its swap: the audit log is still the one from before the restore. Then it
-// writes the entry of the end, with the outcome failure, which says how the
-// restore ended and that the live data did not change. A lost
+// writes the entry of the end with object, which says how the restore ended and
+// what is known about the live data, and with the outcome failure. A lost
 // entry does not change the end: the log line keeps the record.
 //
 // reason is the reason of the end entry. It is empty, except for a restore
 // that a rule refused: the entry then says denied and names the rule.
-func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end, reason string) {
+func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, object, reason string) {
 	store, ok := s.live.(serverAuditAppender)
 	if !ok {
 		return
@@ -415,7 +483,7 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 		}
 	}
 
-	last := s.restoreAuditEntry(in, endBeforeSwapAuditObject(in, end))
+	last := s.restoreAuditEntry(in, object)
 	last.Outcome = audit.OutcomeFailure
 
 	if reason != "" {

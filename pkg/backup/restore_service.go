@@ -813,7 +813,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 			end = restoreEndCanceled
 		}
 
-		s.appendEvents(ctx, in, end, "")
+		s.appendEvents(ctx, in, endBeforeSwapAuditObject(in, end), "")
 
 		return
 	}
