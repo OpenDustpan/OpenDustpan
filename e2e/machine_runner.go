@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,8 +104,7 @@ func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg Machine
 		stop: stop, done: make(chan error, 1),
 		mu: sync.Mutex{}, gone: false, claims: 0, live: nil, output: bytes.Buffer{},
 	}
-	m.coord = runnerproxysvc.NewCoordinator(&processSandbox{m: m}, m.runner.Opener(),
-		netip.MustParseAddr("127.0.0.1"), nil)
+	m.coord = runnerproxysvc.NewCoordinator(&processSandbox{m: m}, m.runner.Opener(), tb.TempDir(), nil)
 
 	loop, err := client.New(client.Config{
 		Server: e.URL, Transport: machineTransport{m: m}, RunnerID: m.runner.id, Key: m.runner.priv,
