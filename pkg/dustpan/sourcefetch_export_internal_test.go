@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"errors"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -29,7 +30,12 @@ func GitHostService(opts ...Option) (*forge.Service, error) {
 		return nil, err
 	}
 
-	return newGitHostService(cfg, ns, metrics.NewServerMetrics("test", time.Now()))
+	svc, err := newGitHostService(cfg, ns, metrics.NewServerMetrics("test", time.Now()))
+	if err == nil && svc == nil {
+		return nil, errors.New("the options have no store of the Git host service")
+	}
+
+	return svc, err
 }
 
 // SourceBlobs returns the pack blobs of a server with opts. An access outside its
