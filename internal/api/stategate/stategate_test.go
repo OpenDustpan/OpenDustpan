@@ -329,9 +329,21 @@ func TestAdmitRefusesEachGuardError(t *testing.T) {
 	}
 }
 
+// unrecorded returns the error of the gate service when the gates refused with
+// refused and the store then failed to write the decision record with lost.
+func unrecorded(refused, lost error) error {
+	return &gate.RefusalError{
+		Err: fmt.Errorf("%w: write the decision record: %w", gate.ErrUnavailable, &gate.UnrecordedRefusalError{
+			Refusal: &gate.RefusalError{Err: refused, Record: "", Messages: nil, Job: nil}, Err: lost,
+		}),
+		Record: "", Messages: nil, Job: nil,
+	}
+}
+
 // TestAdmitAnswersAStoreFaultAsUnavailable checks that a store that cannot
 // take the decision record is not a refusal that the client must keep. A lost
-// store gives an audit entry with a reason that names the outage.
+// store gives an audit entry with a reason that names the outage. When the gates
+// refused the write and only the record is lost, the entry names the refusal.
 func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 	t.Parallel()
 
@@ -348,6 +360,23 @@ func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 				Err: fmt.Errorf("%w: %w", gate.ErrUnavailable, namespace.ErrUnavailable), Record: "", Messages: nil,
 				Job: nil,
 			}, stategate.StoreLostReason,
+		},
+		{
+			"a denial with a lost record", unrecorded(gate.ErrDenied, namespace.ErrUnavailable),
+			"state.write refused with gate.denied" + stategate.UnrecordedText,
+		},
+		{
+			"a gate in error with a lost record", unrecorded(gate.ErrRuleFailed, namespace.ErrUnavailable),
+			"state.write refused with gate.rule-failed" + stategate.UnrecordedText,
+		},
+		{
+			"a denial below the minimum", unrecorded(gate.ErrDenied, schema.ErrBinaryBelowMinimum),
+			"state.write refused with gate.denied" + stategate.UnrecordedText,
+		},
+		{
+			"gates that could not decide, with a lost record",
+			unrecorded(fmt.Errorf("%w: %w", gate.ErrUnavailable, namespace.ErrUnavailable), namespace.ErrUnavailable),
+			stategate.StoreLostReason,
 		},
 	}
 

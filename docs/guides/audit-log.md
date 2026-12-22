@@ -364,7 +364,8 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 
 The check of the action can fail with an error that is not a refusal. The request then gets that error, and the server writes an entry too.
-If the database did not answer, the `reason` is `the store did not answer on` and the route. No rule refused the principal then. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
+If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
+A gate can refuse a state write and the database can then fail to store the decision record. The client gets 503, because it may send the write again. The `reason` still names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
