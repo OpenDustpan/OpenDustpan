@@ -385,8 +385,11 @@ func TestOpenLimits(t *testing.T) {
 			mids = append(mids, mid)
 		}
 
-		createOpenProfile(t, fx, "root",
-			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n")
+		// The save refuses 65 revisions, so the test writes the imports of the
+		// root to the store.
+		createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  x: 1\n")
+		storeOpenRevision(t, fx, "root",
+			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n", mids...)
 
 		_, err := openRoot(t, fx)
 		if !errors.Is(err, profile.ErrLimit) {

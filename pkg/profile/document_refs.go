@@ -3,7 +3,6 @@ package profile
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -51,6 +50,16 @@ func (r reference) String() string {
 	return string(r.Name) + "@" + r.At
 }
 
+// at returns the revision that r names. No tag and the tag latest name the same
+// one.
+func (r reference) at() At {
+	if n := r.Number(); n != 0 || r.At == "" || r.At == string(TagLatest) {
+		return At{Number: n, Tag: ""}
+	}
+
+	return At{Number: 0, Tag: TagName(r.At)}
+}
+
 var (
 	// profileReadRe finds a name that reads another profile in an expression.
 	// The character before it must not continue a path or a string, so
@@ -64,7 +73,7 @@ var (
 // references collects the reads of d and refuses each read that does not
 // name a profile with a literal.
 func (d *Document) references() ([]reference, error) {
-	c := refCollector{out: nil}
+	c := refCollector{out: nil, seen: map[reference]bool{}}
 
 	if err := c.addImports(mapGet(d.root, topImports)); err != nil {
 		return nil, err
@@ -96,11 +105,13 @@ func (d *Document) references() ([]reference, error) {
 
 // refCollector holds the reads that references found, each once.
 type refCollector struct {
-	out []reference
+	out  []reference
+	seen map[reference]bool
 }
 
 func (c *refCollector) add(r reference) {
-	if !slices.Contains(c.out, r) {
+	if !c.seen[r] {
+		c.seen[r] = true
 		c.out = append(c.out, r)
 	}
 }
