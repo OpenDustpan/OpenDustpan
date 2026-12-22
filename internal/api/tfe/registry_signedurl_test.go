@@ -30,7 +30,7 @@ func withKeys(t *testing.T, f registryFixture) registryFixture {
 	t.Helper()
 
 	return buildRegistryFixtureKeys(t, registryParts{
-		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil, keys: f.keys,
+		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil, keys: f.keys,
 	})
 }
 
@@ -66,10 +66,20 @@ func TestCrossInstanceURLVerifies(t *testing.T) {
 	replica := h.NewReplica(t, h.Clock, 0)
 
 	signer := buildRegistryFixtureKeys(t, registryParts{
-		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil, keys: h.Ring.PurposeKeys(),
+		host:     registryHost,
+		authn:    tokenAuthenticator{},
+		noGrants: false,
+		authz:    allowAll(),
+		svc:      nil,
+		keys:     h.Ring.PurposeKeys(),
 	})
 	other := buildRegistryFixtureKeys(t, registryParts{
-		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil, keys: replica.PurposeKeys(),
+		host:     registryHost,
+		authn:    tokenAuthenticator{},
+		noGrants: false,
+		authz:    allowAll(),
+		svc:      nil,
+		keys:     replica.PurposeKeys(),
 	})
 
 	u := fileURLOf(t, signer)
@@ -113,7 +123,7 @@ func TestRegistrySignedURLKeyRefusals(t *testing.T) {
 		t.Parallel()
 
 		foreign := buildRegistryFixtureKeys(t, registryParts{
-			host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil,
+			host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil,
 			keys: sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(),
 		})
 		local := newRegistryFixture(t, registryHost, allowAll())
@@ -126,7 +136,12 @@ func TestRegistrySignedURLKeyRefusals(t *testing.T) {
 
 		h := sessionkeytest.NewRingHarness(t)
 		f := buildRegistryFixtureKeys(t, registryParts{
-			host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil, keys: h.Ring.PurposeKeys(),
+			host:     registryHost,
+			authn:    tokenAuthenticator{},
+			noGrants: false,
+			authz:    allowAll(),
+			svc:      nil,
+			keys:     h.Ring.PurposeKeys(),
 		})
 		u := fileURLOf(t, f)
 
@@ -148,8 +163,7 @@ func TestRegistrySignedURLKeyRefusals(t *testing.T) {
 
 // requireSignatureRefused fetches target from f and wants 403 with the code
 // registry.signature-invalid, no file bytes, and one denied audit entry that
-// holds no part of the query. A path of a namespace that does not exist has
-// its entry in the installation log, which the fixture does not keep.
+// holds no part of the query.
 func requireSignatureRefused(t *testing.T, f registryFixture, target string) {
 	t.Helper()
 
@@ -162,25 +176,18 @@ func requireSignatureRefused(t *testing.T, f registryFixture, target string) {
 	}
 
 	entries := auditEntries(f)[before:]
-	if strings.Contains(target, "/beta/") {
-		if len(entries) != 0 {
-			t.Fatalf("audit = %+v, want no entry in the log of acme", entries)
-		}
-
-		return
-	}
-
 	requireOneSignedURLDenial(t, entries, target)
 }
 
 // requireOneSignedURLDenial wants one denied entry of the signed URL check
-// in entries, with no part of the signature of target.
+// in entries, with no part of the signature of target. No credential names the
+// caller, so the entry is in the installation scope.
 func requireOneSignedURLDenial(t *testing.T, entries []audit.Entry, target string) {
 	t.Helper()
 
 	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
-		entries[0].Subject != "registry-signed-url" {
-		t.Fatalf("audit = %+v, want one denied entry of the signed URL check", entries)
+		entries[0].Subject != "registry-signed-url" || entries[0].Namespace != audit.ServerScope {
+		t.Fatalf("audit = %+v, want one denied entry of the signed URL check in the installation scope", entries)
 	}
 
 	u, err := url.Parse(target)
@@ -261,7 +268,7 @@ func TestRegistrySignedURLRingStale(t *testing.T) {
 
 	good := fileURLOf(t, newRegistryFixture(t, registryHost, allowAll())).RequestURI()
 	stale := buildRegistryFixtureKeys(t, registryParts{
-		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil,
+		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil,
 		keys: staleURLKeys{URLKeys: newURLKeys(t)},
 	})
 
@@ -302,11 +309,11 @@ func TestRegistrySignedURLRefusesAnotherPurpose(t *testing.T) {
 
 	keys := newURLKeys(t)
 	signer := buildRegistryFixtureKeys(t, registryParts{
-		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil,
+		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil,
 		keys: otherPurposeKeys{URLKeys: keys},
 	})
 	verifier := buildRegistryFixtureKeys(t, registryParts{
-		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil, keys: keys,
+		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil, keys: keys,
 	})
 
 	requireSignatureRefused(t, verifier, fileURLOf(t, signer).RequestURI())

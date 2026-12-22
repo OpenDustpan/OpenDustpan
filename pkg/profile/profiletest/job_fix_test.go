@@ -241,10 +241,17 @@ func TestFixForUnitRefuses(t *testing.T) {
 			[]string{"values: {a: '${ values.b }', b: '${ values.a }'}\n"},
 			profile.ErrReference, "reads itself",
 		},
-		{"context", []string{"values: {a: '${ context.access }'}\n"}, profile.ErrReference, "context"},
+		{"context", []string{"values: {a: '${ context.access }'}\n"}, profile.ErrReference, "does not compute"},
 		{"context next to a secret", []string{
 			"values:\n" + secretDB + "  a: '${ values.db.password + context.access }'\n",
-		}, profile.ErrReference, "context"},
+		}, profile.ErrReference, "does not compute"},
+		{"secret behind a comment", []string{
+			"values:\n" + secretDB + "exports: {variables: {PW: '${ values/* x */.db.password }'}}\n",
+		}, profile.ErrSecretVariable, "exports.variables.PW"},
+		{"secret behind a comment with a quote", []string{
+			"values:\n" + secretDB + "exports: {variables: {PW: '${/* \" */ values.db.password /* \" */}'}}\n",
+		}, profile.ErrSecretVariable, "exports.variables.PW"},
+		{"value that grows with each step", []string{growingValues()}, profile.ErrLimit, "at most"},
 		{"provider block", []string{"providers: {x: {use: login/aws}}\n"}, profile.ErrProvider, `"x"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -265,6 +272,20 @@ func TestFixForUnitRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// growingValues returns values where each one holds the one before it two times,
+// so the last one has 2^40 parts.
+func growingValues() string {
+	var sb strings.Builder
+
+	sb.WriteString("values:\n  v0: x\n")
+
+	for i := range 40 {
+		fmt.Fprintf(&sb, "  v%d: '${ [values.v%d, values.v%d] }'\n", i+1, i, i)
+	}
+
+	return sb.String()
 }
 
 // TestFixForUnitPasses holds what looks like a refused row and must start.

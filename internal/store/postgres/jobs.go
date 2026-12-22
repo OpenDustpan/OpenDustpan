@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -653,6 +654,11 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 	}
 
 	return endClaim(ctx, t.q, end.Claim, rule)
+}
+
+// AppendNotice implements jobstore.Tx.
+func (t *jobTx) AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error {
+	return appendJobNotice(ctx, t.q, ns, n)
 }
 
 // AppendAudit implements jobstore.Tx.

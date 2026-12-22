@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -40,6 +39,8 @@ type jobEval struct {
 	secrets func(ctx context.Context, rev *jobRevision) (map[string]string, error)
 	done    map[revisionKey]*jobTrees
 	path    []fixedProfile
+	// budget is the size that the computed values may still take.
+	budget int
 }
 
 // compute merges the roots in order. Each root was computed in its own tree
@@ -337,22 +338,18 @@ func (o *ownValues) value(ctx context.Context, leaf *jobLeaf, source any) (any, 
 	}
 }
 
-// otherName finds a name that an open cannot give to an expression yet.
-var otherName = regexp.MustCompile(`(^|[^\p{L}\p{Nd}_$."'])(profiles|imports|providers|rotators|context)\b`)
-
 // expression computes one expression against the own tree. It gives "" for an
 // expression that reads an unknown value, and marks leaf as unknown.
 func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string) (any, error) {
-	text := blankQuoted(inner)
-
-	if m := otherName.FindStringSubmatch(text); m != nil {
-		return nil, fmt.Errorf("%w: profile %q has an expression that reads %s, which a job cannot read yet",
-			ErrReference, o.rev.at.Name, m[2])
+	reads, err := o.eval.svc.evaluator.Reads(inner)
+	if err != nil {
+		// The error of the engine may quote the expression, so it stays out.
+		return nil, o.noCompute()
 	}
 
 	unknown := false
 
-	for _, ref := range refsInText("${" + text + "}") {
+	for _, ref := range reads {
 		got, err := o.read(ctx, ref)
 		if err != nil {
 			return nil, err
@@ -373,13 +370,31 @@ func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string)
 		o.env = o.tree.env()
 	}
 
-	out, err := o.eval.svc.evaluator.Eval(ctx, inner, o.env)
+	// The expression sees only the paths whose marks count above. So a read that
+	// Reads does not name finds no value, and no value can lose its mark.
+	out, err := o.eval.svc.evaluator.Eval(ctx, inner, valuesAt(o.env, reads))
 	if err != nil {
 		// The error of the engine may quote a value, so it stays out.
-		return nil, fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, o.rev.at.Name)
+		return nil, o.noCompute()
 	}
 
-	return out.Value, nil
+	return out.Value, o.eval.spend(out.Value)
+}
+
+func (o *ownValues) noCompute() error {
+	return fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, o.rev.at.Name)
+}
+
+// spend takes the size of a computed value from the budget of the job, and
+// returns ErrLimit when the budget ends. An expression can copy a value many
+// times, so a small document could else make a value of any size.
+func (e *jobEval) spend(value any) error {
+	e.budget = spendValue(value, e.budget)
+	if e.budget < 0 {
+		return fmt.Errorf("%w: the computed values of a job have at most %d bytes", ErrLimit, MaxResultBytes)
+	}
+
+	return nil
 }
 
 // read finishes each own value that ref covers, and finds ref in the own tree.

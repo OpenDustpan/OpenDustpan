@@ -695,6 +695,11 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 		return job.Job{}, false, err
 	}
 
+	t := transition{from: "", next: &stored, at: now, by: actorOf(e)}
+	if err := appendNotice(ctx, tx, t); err != nil {
+		return job.Job{}, false, err
+	}
+
 	return stored, true, tx.AppendAudit(ctx, e)
 }
 
@@ -1028,7 +1033,8 @@ func insert(ctx context.Context, tx Tx, j *job.Job) error {
 }
 
 // update replaces the row of version prev with j. It never sets or changes
-// the idempotency key of the row.
+// the idempotency key of the row. A write that changes the state of the job
+// calls updateAndNotify, so that the change has its notification.
 func update(ctx context.Context, tx CloseTx, j *job.Job, prev int64) error {
 	r, err := rowOf(j)
 	if err != nil {

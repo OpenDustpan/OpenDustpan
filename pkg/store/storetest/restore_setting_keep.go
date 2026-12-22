@@ -441,7 +441,7 @@ func setRestoreAccessSetting(t *testing.T, store setting.Store, value string) {
 
 	_, err = svc.Patch(
 		t.Context(), setting.InstallationScope(), patch,
-		setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: true},
+		setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: setting.FreshStepPassed},
 	)
 	if err != nil {
 		t.Fatalf("set the restore access setting to %q: %v", value, err)
@@ -489,7 +489,7 @@ func setRawRestoreAccessSetting(t *testing.T, store setting.Store, value string)
 			Patch:    setting.Patch{{Key: backup.SettingRestoreAccessTables, Value: value, Delete: false}},
 			Entry:    entry,
 			IfMatch:  current.Revision,
-			Fresh:    true,
+			Fresh:    setting.FreshStepPassed,
 			AtMs:     1,
 			Guards:   nil,
 		},
