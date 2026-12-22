@@ -54,6 +54,7 @@ func Run(t *testing.T, newStore Factory) {
 	}{
 		{name: "session round trip", test: testRoundTrip},
 		{name: "a session carries the session generation of its principal", test: testGenerationRules},
+		{name: "a session keeps the reason of its sign-in", test: testSignInReason},
 		{name: "a session that fails validation is ErrInvalid", test: testInvalidSession},
 		{name: "a session needs a person that exists and is enabled", test: testPrincipalRules},
 		{name: "duplicate ID or digest is ErrAlreadyExists", test: testDuplicate},
@@ -164,10 +165,10 @@ func newSession(id, principalID string, created time.Time) session.Session {
 		ID:          id,
 		PrincipalID: principalID,
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "Mozilla/5.0 (sessiontest)",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "Mozilla/5.0 (sessiontest)",
+		Generation: 1,
 	}
 }
 
@@ -238,7 +239,7 @@ func equalSession(t *testing.T, got, want session.Session) {
 	same := got.CreatedAt.Equal(want.CreatedAt) && got.LastSeenAt.Equal(want.LastSeenAt) &&
 		got.AuthTime.Equal(want.AuthTime) && got.EndedAt.Equal(want.EndedAt) &&
 		got.ID == want.ID && got.PrincipalID == want.PrincipalID && got.Provider == want.Provider &&
-		got.EndReason == want.EndReason && got.SourceIP == want.SourceIP && got.UserAgent == want.UserAgent
+		got.EndReason == want.EndReason && got.SignInReason == want.SignInReason && got.SourceIP == want.SourceIP && got.UserAgent == want.UserAgent
 	if !same {
 		t.Fatalf("session = %+v, want %+v", got, want)
 	}
@@ -283,6 +284,47 @@ func testRoundTrip(t *testing.T, s Store) {
 	}
 }
 
+// testSignInReason checks that both reads of a session answer the reason of its
+// sign-in as it was stored, with SQL text and non-ASCII characters in it, also
+// at the longest length, and that the sign-out keeps it.
+func testSignInReason(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	mustPerson(t, s, "prn-1")
+
+	for i, reason := range []string{
+		"identity provider is down", "'); DROP TABLE sessions; --", strings.Repeat("\u00e9", 500), "",
+	} {
+		ss := newSession("ses-reason-"+strconv.Itoa(i), "prn-1", at(5))
+		ss.SignInReason = reason
+		mustSession(t, s, ss, digest(i))
+
+		got, err := s.GetSession(ctx, ss.ID)
+		if err != nil {
+			t.Fatalf("get session %q: %v", ss.ID, err)
+		}
+
+		equalSession(t, got, ss)
+
+		m, err := s.GetSessionByDigest(ctx, digest(i))
+		if err != nil {
+			t.Fatalf("get by digest: %v", err)
+		}
+
+		equalSession(t, m.Session, ss)
+
+		if err = s.EndSession(ctx, ss.ID, session.ReasonSignOut, entry(ss.ID, at(6))); err != nil {
+			t.Fatalf("end session: %v", err)
+		}
+
+		if got, err = s.GetSession(ctx, ss.ID); err != nil || got.SignInReason != reason {
+			t.Fatalf("reason after the end = %q, %v, want %q", got.SignInReason, err, reason)
+		}
+	}
+}
+
 func testInvalidSession(t *testing.T, s Store) {
 	t.Helper()
 
@@ -297,6 +339,11 @@ func testInvalidSession(t *testing.T, s Store) {
 		"an end time":                          func(ss *session.Session) { ss.EndedAt = ss.CreatedAt },
 		"a user agent that is too long":        func(ss *session.Session) { ss.UserAgent = strings.Repeat("a", 513) },
 		"a source IP that is not UTF-8":        func(ss *session.Session) { ss.SourceIP = "\xff" },
+		"a reason of 501 characters":           func(ss *session.Session) { ss.SignInReason = strings.Repeat("a", 501) },
+		"a reason with CR LF":                  func(ss *session.Session) { ss.SignInReason = "a\r\nb" },
+		"a reason with DEL":                    func(ss *session.Session) { ss.SignInReason = "a\x7fb" },
+		"a reason with a line separator":       func(ss *session.Session) { ss.SignInReason = "a\u2028b" },
+		"a reason that is not UTF-8":           func(ss *session.Session) { ss.SignInReason = "\xff" },
 	}
 
 	for name, change := range cases {

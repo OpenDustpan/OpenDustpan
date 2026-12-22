@@ -47,6 +47,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Problem is the answer to an error: a status, a code of the catalog with
@@ -399,6 +400,21 @@ func StoreUnavailable() Problem {
 	return p
 }
 
+// RequestUnrecordedMessage is the text of the answer to a request of a
+// break-glass session whose audit entry the server could not write.
+const RequestUnrecordedMessage = "The server could not write the audit entry of this request of the " +
+	"break-glass session, so it did no work. Send the request again."
+
+// RequestUnrecorded returns the answer to a request of a break-glass session
+// whose audit entry the server could not write: 503 with the wait
+// StoreRetryAfter.
+func RequestUnrecorded() Problem {
+	p := answer(http.StatusServiceUnavailable, errcode.BreakGlassRequestUnrecorded, RequestUnrecordedMessage)
+	p.RetryAfter = StoreRetryAfter
+
+	return p
+}
+
 // SetStoreRetryAfter sets the Retry-After header of the answer to a database
 // that does not answer.
 func SetStoreRetryAfter(w http.ResponseWriter) {
@@ -468,6 +484,8 @@ func Auth(err error) (Problem, bool) {
 // credential returns the answer to a refusal of the credential of a request.
 func credential(err error) (Problem, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return RequestUnrecorded(), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return answer(http.StatusTooManyRequests, errcode.AuthRateLimited,
 			"too many failed sign-ins from this address: try again later"), true

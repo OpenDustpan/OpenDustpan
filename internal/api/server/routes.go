@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -23,6 +24,11 @@ const (
 	// ScopeAuthorized needs a signed-in principal and the Authorizer to allow
 	// every declared action on the resolved object before the handler runs.
 	ScopeAuthorized
+	// ScopeSignOut is ScopeAuthorized for the route that ends the session of
+	// the caller. Only that route may use it: a break-glass session passes with
+	// no audit entry of the request, because the end of the session writes its
+	// own entry.
+	ScopeSignOut
 )
 
 // ObjectResolver returns the authorization object for a request: the
@@ -311,7 +317,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 	switch route.Scope {
 	case ScopePublic:
 		return h.enforcePublic(route)
-	case ScopeAuthorized:
+	case ScopeAuthorized, ScopeSignOut:
 		return h.enforceAuthorized(route)
 	}
 
@@ -354,7 +360,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, caller, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r, route.Scope)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
@@ -368,6 +374,16 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		}
 
 		r = r.WithContext(ctx)
+
+		// Defense in depth: the authorizer checks the allowlist again on each
+		// action of the route. This check runs before the resolver and asks no
+		// policy, so the answer to a refused address does not tell whether the
+		// object exists.
+		if err = h.checkAddress(ctx, r, p); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 
 		obj, err := route.Resolve(w, r)
 		if err != nil {
@@ -394,6 +410,14 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, p, obj)
 	}
+}
+
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path of r, with the check that the other APIs share.
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
+
+	return g.CheckAddress(ctx, r, p)
 }
 
 // authorizeRefusal returns the error that answers a refused action, with the

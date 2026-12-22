@@ -184,6 +184,7 @@ func newRestoreFixtureWorkers(
 	aud := newTestAudit()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -671,6 +672,7 @@ func TestRestoreUnknownIDAuthBeforeExistence(t *testing.T) {
 	}
 
 	denied, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -929,6 +931,7 @@ func TestRestoreWithoutTargetAnswers503(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1103,7 +1106,10 @@ func restoreSettingServiceOf(t *testing.T, value string) *setting.Service {
 	patch := setting.Patch{{Key: backup.SettingRestoreAccessTables, Value: value, Delete: false}}
 
 	_, err = svc.Patch(
-		t.Context(), setting.InstallationScope(), patch, setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: true},
+		t.Context(),
+		setting.InstallationScope(),
+		patch,
+		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: setting.FreshStepPassed},
 	)
 	if err != nil {
 		t.Fatalf("set the restore access setting: %v", err)
@@ -1182,6 +1188,7 @@ func checkAccessModeAuditEntry(t *testing.T, deny map[identity.Action]bool, sett
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1337,6 +1344,7 @@ func checkRestoreAuditSurvivesSwap(t *testing.T, deny map[identity.Action]bool, 
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

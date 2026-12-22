@@ -1779,6 +1779,18 @@ WHERE namespace = ? AND sequence < ?
 ORDER BY sequence DESC
 LIMIT ?;
 
+-- name: ListAuditEntriesOfObjectBefore :many
+-- One page of the entries of one object of a namespace below a sequence,
+-- newest first. It reads the index audit_entries_ns_object, so a page reads no
+-- entry of another object.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND object_id = ? AND sequence < ?
+ORDER BY sequence DESC
+LIMIT ?;
+
 -- name: ListAuditChainPage :many
 -- One bounded page of the chain of a namespace oldest first, for the chain
 -- check. The check reads the chain with this query in pages of
@@ -2009,6 +2021,18 @@ ON CONFLICT DO NOTHING;
 SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, g.closed_to_identity_provider,
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
 FROM principal_groups g WHERE g.id = ? AND g.deleted_at_ms IS NULL;
+
+-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = ? AND deleted_at_ms IS NULL;
+
+-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id IN (sqlc.slice('ids')) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL;
+
+-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = ?, trusted_at_ms = ?, updated_at_ms = ?
+WHERE id = ? AND deleted_at_ms IS NULL;
 
 -- name: GroupIDByNameKey :one
 SELECT id FROM principal_groups WHERE name_key = sqlc.arg('name_key') AND deleted_at_ms IS NULL;
@@ -3107,9 +3131,9 @@ ORDER BY id;
 -- generation of 0 takes the stored generation in this statement. Another
 -- generation must be the stored one, so a sign-in that read its generation
 -- before a password write or a reset inserts nothing.
-INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
+INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, sign_in_reason, source_ip, user_agent, generation)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('digest'), sqlc.arg('provider'), sqlc.arg('created_at_ms'),
-  sqlc.arg('created_at_ms'), sqlc.arg('auth_time_ms'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
+  sqlc.arg('created_at_ms'), sqlc.arg('auth_time_ms'), sqlc.arg('sign_in_reason'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
   COALESCE(g.generation, 1)
 FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
@@ -3140,7 +3164,7 @@ UPDATE principals SET last_sign_in_at_ms = MAX(COALESCE(last_sign_in_at_ms, 0), 
 WHERE id = sqlc.arg('id');
 
 -- name: GetSession :one
-SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
+SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, sign_in_reason, source_ip, user_agent,
   generation
 FROM sessions WHERE id = ?;
 
@@ -3150,7 +3174,7 @@ FROM sessions WHERE id = ?;
 -- policy and the account part of the token policy come from the same read,
 -- so a policy change applies to the next lookup on every instance.
 SELECT s.id, s.principal_id, s.digest, s.provider, s.created_at_ms, s.last_seen_at_ms, s.auth_time_ms, s.ended_at_ms,
-  s.end_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
+  s.end_reason, s.sign_in_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -3477,6 +3501,9 @@ SELECT ciphertext
 FROM agent_secret_items
 WHERE ref = ?;
 
+-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = ?);
+
 -- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES (?, ?);
@@ -3489,6 +3516,13 @@ VALUES (?, ?, ?, ?);
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
 VALUES (?, ?, ?, 'pending')
 ON CONFLICT (probe_id) DO NOTHING;
+
+-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES (?, ?, ?, 'probe', ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
@@ -6378,6 +6412,31 @@ FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id),
          (unit_tool || ':' || namespace || '/' || unit_id)
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListDeclaredFollowersOfSource :many
+-- List the dependents that CountDeclaredFollowers counts. The delete runs it
+-- under its locks. The subquery lets the planner search the triggers of one
+-- namespace instead of a scan of all of them.
+WITH ranked AS (
+    SELECT n.name AS namespace, t.*,
+        row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = sqlc.arg(namespace))
+      AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY unit_tool, unit_id
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListEnabledFollowTriggers :many

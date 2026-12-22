@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1214.
@@ -33,7 +33,7 @@ Evidence for the claims above:
 
 - Enforce at most 20 triggers per unit and at most 50 followers per source at trigger.Store.Put, read at each save
 - Refuse a follows cycle at save with serialized per-namespace writes and name the loop path in order
-- Stop trigger chains deeper than 10 at run time with a depth counter in the job origin, one audit entry, and one log line
+- Refuse at run time a stored chain of follows triggers that is a cycle or deeper than 10, with one audit entry and one log line
 - Ship the docs page for trigger limits and the depth guard
 
 Out of scope:
@@ -97,6 +97,7 @@ Questions considered and answered:
 - How are cycles refused? ADR 267 decisions 7, 10 and 17: refuse at save, serialize writes of a namespace, name the loop in order.
 - Which status does a cycle refusal have? 409 with `trigger.cycle`. ADR 267 names no status. Main answers 409 (`internal/api/triggers/serve.go`), the golden tests and `e2e/trigger_caps_test.go` require it, and `docs/guides/run-triggers.md` documents it. A cap refusal keeps 422 with `trigger.invalid`. The earlier text of this change said 422 for a cycle; main settles it.
 - When can the depth guard run? Only when a follows trigger starts a plan with no person. Main refuses each such start with `trigger.run-as-denied` until jobs and output reads act as the run-as principal of the trigger (ADR 369 decision 7, ADR 370; the `job-service-unit-settings-pool` and `run-triggers` changes build that). The depth tasks wait for that work. The save-time limits ship without them.
+- Does a job carry a depth? No (decision of the project lead, 2026-12-21). A trigger starts plans only, so a count in the job never goes above 1. The guard reads the stored rows, as ADR 267 decision 17 says.
 - Where does depth 10 come from? The pack roadmap scope fixes it. ADR 267 decision 17 names only the guard.
 - Does this change need an observer port for state writes? No. The PM decision says publishUnitState is the one write path, and this change adds no observer.
 

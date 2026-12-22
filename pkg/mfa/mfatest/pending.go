@@ -408,10 +408,10 @@ func sessionOf(n int, id string) session.Session {
 		ID:          "ses-" + strconv.Itoa(n),
 		PrincipalID: id,
 		Provider:    "local",
-		EndReason:   "",
-		SourceIP:    "192.0.2.1",
-		UserAgent:   "mfatest",
-		Generation:  0,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.1",
+		UserAgent:  "mfatest",
+		Generation: 0,
 	}
 }
 

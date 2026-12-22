@@ -71,7 +71,8 @@ func minimalConfig(t *testing.T, c consolesignin.Condition) *apiserver.Config {
 	}
 
 	return &apiserver.Config{
-		Agent: nil, FirstAdministrator: nil, ProxyRules: nil, Cursors: testCursors(t), Reach: noReach(),
+		AddressGate: nil,
+		Agent:       nil, FirstAdministrator: nil, ProxyRules: nil, Cursors: testCursors(t), Reach: noReach(),
 		LocalUsers: nil, Preferences: nil, GitHostLinks: nil, Settings: nil, GitHost: nil, Idempotency: nil,
 		Workers: nil, InstallationKind: "",
 		BreakGlassPasses: nil,

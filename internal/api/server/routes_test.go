@@ -372,6 +372,7 @@ func newServiceBackedHandlerAt(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:      nil,
 		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
@@ -1182,6 +1183,13 @@ func checkRouteScope(t *testing.T, route apiserver.Route, public map[string]bool
 		checkPublicRoute(t, route, public)
 	case apiserver.ScopeAuthorized:
 		checkAuthorizedRoute(t, route, public)
+	case apiserver.ScopeSignOut:
+		// A break-glass session passes this scope with no entry of the request.
+		if pattern != "POST /api/server/sign-out" {
+			t.Fatalf("route %q has the scope of the sign-out", pattern)
+		}
+
+		checkAuthorizedRoute(t, route, public)
 	default:
 		t.Fatalf("route %q declares no scope", pattern)
 	}
@@ -1462,6 +1470,8 @@ func freshAuthRoutes() []string {
 		"POST /api/server/groups/{id}/members",
 		"DELETE /api/server/groups/{id}/members/{principal}",
 		"DELETE /api/server/groups/{id}",
+		"PUT /api/server/groups/{id}/trust",
+		"DELETE /api/server/groups/{id}/trust",
 		"POST /api/dustpan/v1/audit/chain",
 		"POST /api/dustpan/v1/local-users/reset",
 		"POST /api/dustpan/v1/me/password",
@@ -1827,6 +1837,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 	}
 
 	full := &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2023,6 +2034,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2081,6 +2093,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	without, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

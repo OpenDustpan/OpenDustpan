@@ -357,10 +357,20 @@ func TestStateChangeNeedsExactlyOneUnit(t *testing.T) {
 	}
 
 	_, err = e.svc.Evaluate(t.Context(), gate.Change{
-		Point: gate.PointStateWrite, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
-		Subject: subject, Source: gate.SourceCLI, Author: "alice", Operation: gate.OperationRollback,
-		Units: []identity.Object{w.Unit, swUnit(t, "db")}, Holders: nil, PlanLock: false, BreakGlass: "",
-		Fence: e.fence, State: w.State,
+		Point:      gate.PointStateWrite,
+		Namespace:  "acme",
+		Ref:        gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Subject:    subject,
+		Source:     gate.SourceFacts{Kind: gate.SourceCLI, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author:     "alice",
+		Operation:  gate.OperationRollback,
+		Units:      []identity.Object{w.Unit, swUnit(t, "db")},
+		Holders:    nil,
+		PlanLock:   false,
+		BreakGlass: "",
+		Fence:      e.fence,
+		State:      w.State,
+		PathSets:   nil,
 	})
 	if !errors.Is(err, gate.ErrInvalid) {
 		t.Fatalf("Evaluate() = %v, want ErrInvalid", err)

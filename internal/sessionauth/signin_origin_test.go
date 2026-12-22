@@ -60,7 +60,7 @@ func TestSignInFromBodyRefusesAnotherSite(t *testing.T) {
 
 	var none session.Match
 
-	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	c := newChecker(t, &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestSignInFromBodyReadsTheFirstMediaType(t *testing.T) {
 
 	var none session.Match
 
-	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	c := newChecker(t, &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0})
 
 	for _, tc := range []struct {
 		name  string
@@ -140,7 +140,7 @@ func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
 
 	var none session.Match
 
-	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	c := newChecker(t, &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

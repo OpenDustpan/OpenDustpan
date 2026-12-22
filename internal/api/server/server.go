@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -61,7 +62,11 @@ const bearerScheme = "Bearer "
 type Config struct {
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
-	Logger        *slog.Logger
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate apiroute.AddressChecker
+	Logger      *slog.Logger
 	// Namespaces creates namespaces whose primary installation is the installation of the server.
 	Namespaces *namespace.Service
 	// Backups runs installation backups against the configured target. Nil
@@ -269,9 +274,11 @@ type JournalReporter interface {
 
 // Handler serves the installation API under /api/server/.
 type Handler struct {
-	authn       identity.Authenticator
-	authz       identity.Authorizer
-	guard       *denials.Recorder
+	authn identity.Authenticator
+	authz identity.Authorizer
+	guard *denials.Recorder
+	// addresses checks the client address before a resolver reads the target.
+	addresses   apiroute.AddressChecker
 	logger      *slog.Logger
 	namespaces  *namespace.Service
 	backups     *backup.Service
@@ -387,6 +394,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		authn:            cfg.Authenticator,
 		authz:            cfg.Authorizer,
 		guard:            guard,
+		addresses:        cfg.AddressGate,
 		logger:           cfg.Logger,
 		namespaces:       cfg.Namespaces,
 		backups:          cfg.Backups,
@@ -597,11 +605,12 @@ func (c *notFoundWriter) Write(p []byte) (int, error) {
 // authenticate resolves the caller of r: the "Authorization: Bearer
 // <token>" header, or, for a request with no Authorization header, the
 // console session cookie. A request with both uses the header and ignores
-// the cookie. The session is nil for a caller with a token.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// the cookie. The session is nil for a caller with a token. scope is the
+// scope of the route.
+func (h *Handler) authenticate(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		return h.authenticateSession(r)
+		return h.authenticateSession(r, scope)
 	}
 
 	raw, ok := strings.CutPrefix(header, bearerScheme)

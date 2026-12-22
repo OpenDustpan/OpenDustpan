@@ -132,7 +132,7 @@ func (s ldapServer) setPlain(t *testing.T, value string) {
 			PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
 			Origin: nil,
 		},
-		IfMatch: stored.Revision, Fresh: true,
+		IfMatch: stored.Revision, Fresh: setting.FreshStepPassed,
 	})
 	if err != nil {
 		t.Fatalf("set %s to %s: %v", plainconn.SettingAllowPlainConnections, value, err)

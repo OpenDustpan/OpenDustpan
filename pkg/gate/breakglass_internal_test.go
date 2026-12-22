@@ -44,7 +44,7 @@ func TestApplyBreakGlassOnlyPassesRuleFailed(t *testing.T) {
 		spy := &spyBreakGlassStore{uses: 0}
 		var (
 			svc Service
-			run stateWriteRun
+			run gateRun
 			rec Record
 		)
 
@@ -94,13 +94,16 @@ func TestDecideOnlyErrors(t *testing.T) {
 		}
 
 		var (
-			run stateWriteRun
+			run gateRun
 			rec Record
 		)
 
-		run.engineErr = errEngineDown
+		var stop error
+		if tc.engineDown {
+			stop = errEngineDown
+		}
 
-		run.decide(&rec, &total, tc.engineDown)
+		run.decide(&rec, &total, stop)
 
 		if run.onlyErrors != tc.want {
 			t.Errorf("%s: onlyErrors = %v, want %v", name, run.onlyErrors, tc.want)
@@ -117,7 +120,7 @@ func TestApplyBreakGlassNoRefusalUsesNoPass(t *testing.T) {
 	spy := &spyBreakGlassStore{uses: 0}
 	var (
 		svc Service
-		run stateWriteRun
+		run gateRun
 		rec Record
 	)
 
@@ -204,7 +207,7 @@ func TestUnknownGateInErrorReadsAsFinal(t *testing.T) {
 	t.Parallel()
 
 	var (
-		run    stateWriteRun
+		run    gateRun
 		rec    Record
 		result PolicyResult
 		unit   UnitResult

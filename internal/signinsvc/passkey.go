@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -97,33 +98,24 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: nil})
 	}
 
-	if s.cfg.States == nil {
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
-		})
-	}
-
-	state, err := s.cfg.States.PrincipalState(ctx, req.PrincipalID)
-
-	switch {
-	case errors.Is(err, session.ErrPrincipalNotFound):
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
-		})
-	case err != nil:
-		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
-	}
-
-	if reason := passkeyTargetRefusal(&state.Owner, req.PrincipalID); reason != "" {
-		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
+	state, err := s.passkeyState(ctx, ref, req.PrincipalID)
+	if err != nil {
+		return none, err
 	}
 
 	e := entryOf(&req.Entry, state.Owner.Subject, "")
 	e.Changes = startChanges(a)
 
 	start := &session.Start{
-		AuthTime: a.AuthTime, PrincipalID: req.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: state.Generation, Stored: false, Alert: nil,
+		AuthTime:    a.AuthTime,
+		PrincipalID: req.PrincipalID,
+		Provider:    session.LocalProviderID,
+		SourceIP:    e.SourceIP,
+		UserAgent:   e.UserAgent,
+		Generation:  state.Generation,
+		Stored:      false,
+		Reason:      "",
+		Alert:       nil,
 	}
 
 	if state.Owner.BreakGlass {
@@ -145,7 +137,51 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	res, err := s.started(ctx, ref, "", &out)
 	res.BreakGlass = err == nil && state.Owner.BreakGlass
 
+	s.logBreakGlass(ctx, &res, start.Reason)
+
 	return res, err
+}
+
+// passkeyState returns the state of the person id of a passkey, and the error
+// of the refusal for a person that a passkey cannot sign in.
+func (s *Service) passkeyState(ctx context.Context, ref *Request, id string) (session.PrincipalState, error) {
+	var none session.PrincipalState
+
+	if s.cfg.States == nil {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
+	state, err := s.cfg.States.PrincipalState(ctx, id)
+
+	switch {
+	case errors.Is(err, session.ErrPrincipalNotFound):
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
+		})
+	case err != nil:
+		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
+	}
+
+	if reason := passkeyTargetRefusal(&state.Owner, id); reason != "" {
+		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
+	}
+
+	return state, nil
+}
+
+// logBreakGlass writes one WARN line for res, the sign-in of a break-glass
+// account with reason, and nothing for another sign-in. The line comes after the
+// commit. The audit entry is the record of the use, so a lost line changes
+// nothing.
+func (s *Service) logBreakGlass(ctx context.Context, res *Result, reason string) {
+	if !res.BreakGlass {
+		return
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "break-glass sign-in", slog.String("principal", res.Session.PrincipalID),
+		slog.String("session", res.Session.ID), slog.String("reason", reason))
 }
 
 // breakGlassStart checks the reason of a break-glass sign-in and puts the
@@ -172,6 +208,7 @@ func (s *Service) breakGlassStart(
 
 	at := s.cfg.Sessions.Now()
 	e.Reason = reason
+	start.Reason = reason
 	e.Changes = append(e.Changes, change("breakGlass", "true"))
 
 	start.Alert = &notify.Notification{
