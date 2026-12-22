@@ -22,9 +22,9 @@ import (
 func TestSecretsDirRefusesHostilePath(t *testing.T) {
 	t.Parallel()
 
-	needMemory(t, "/dev/shm")
+	needMemory(t)
 
-	parent, err := (launcher.TmpfsVolume{}).Prepare("/dev/shm")
+	parent, err := (launcher.TmpfsVolume{}).Prepare(memoryVolume)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,9 +126,10 @@ func checkSecretsRefusal(t *testing.T, code int, output string) {
 	const reason = "the place is not safe to run in: " +
 		"the directory of the launcher does not have the mode 0700 and the user of the launcher"
 
-	if code != int(launcher.ExitSandbox) || strings.Count(output, "\n") != 1 ||
-		!strings.Contains(output, `msg="prepare the secrets directory"`) ||
+	// A launcher that holds capabilities first logs that it starts again without them.
+	if code != int(launcher.ExitSandbox) || strings.Count(output, `msg="prepare the secrets directory"`) != 1 ||
 		!strings.Contains(output, `error="`+reason+`"`) {
-		t.Errorf("exit %d, want ExitSandbox and one refusal of the private directory mode", code)
+		t.Errorf("exit %d %s, want exit %d and one refusal of the directory mode",
+			code, output, launcher.ExitSandbox)
 	}
 }
