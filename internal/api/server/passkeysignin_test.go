@@ -145,7 +145,9 @@ func (e *passkeySignInEnv) register(t *testing.T, id string) *webauthntest.Crede
 		t.Fatalf("register: %v", err)
 	}
 
-	if _, _, err := e.svc.FinishRegistration(t.Context(), actor, person, "key", response); err != nil {
+	if _, _, err := e.svc.FinishRegistration(t.Context(), actor, person, mfasvc.NewPasskey{
+		Name: "key", EnrollmentCode: "", Response: response,
+	}); err != nil {
 		t.Fatalf("finish the registration of %s: %v", id, err)
 	}
 

@@ -180,6 +180,11 @@ func anonymous() mfasvc.Actor {
 	}
 }
 
+// newKey returns the end of a ceremony with no enrollment code.
+func newKey(name string, response []byte) mfasvc.NewPasskey {
+	return mfasvc.NewPasskey{Name: name, EnrollmentCode: "", Response: response}
+}
+
 // personOf returns the WebAuthn person of id.
 func personOf(id string) mfa.Person {
 	return mfa.Person{ID: id, Name: strings.TrimPrefix(id, "prn-"), DisplayName: id}
@@ -212,7 +217,7 @@ func (f *fixture) register(t *testing.T, id, name string) (*webauthntest.Credent
 		t.Fatalf("register: %v", err)
 	}
 
-	key, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(id), name, response)
+	key, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(id), newKey(name, response))
 	if err != nil {
 		t.Fatalf("finish registration: %v", err)
 	}
@@ -467,11 +472,11 @@ func TestReplayedRegistration(t *testing.T) {
 	a := actor(alice, "ses-alice")
 	response := f.begin(t)
 
-	if _, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), "first", response); err != nil {
+	if _, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey("first", response)); err != nil {
 		t.Fatalf("first finish: %v", err)
 	}
 
-	_, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), "second", response)
+	_, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey("second", response))
 	f.wantRefusal(t, "replayed registration", err, mfa.ErrNotFound, mfasvc.ActionAddRefused)
 
 	keys, err := f.svc.Passkeys(t.Context(), a)
@@ -573,10 +578,10 @@ func ownRegistrationFinish(t *testing.T, f *fixture, _, _ *webauthntest.Credenti
 
 	response := f.begin(t)
 
-	_, _, err := f.svc.FinishRegistration(t.Context(), actor(alice, "ses-other"), personOf(alice), "key", response)
+	_, _, err := f.svc.FinishRegistration(t.Context(), actor(alice, "ses-other"), personOf(alice), newKey("key", response))
 	f.wantRefusal(t, "finish in another session", err, mfa.ErrWrongPerson, mfasvc.ActionAddRefused)
 
-	_, _, err = f.svc.FinishRegistration(t.Context(), actor(alice, "ses-alice"), personOf(alice), "key", response)
+	_, _, err = f.svc.FinishRegistration(t.Context(), actor(alice, "ses-alice"), personOf(alice), newKey("key", response))
 	f.wantRefusal(t, "finish after the refusal", err, mfa.ErrNotFound, mfasvc.ActionAddRefused)
 }
 
@@ -663,7 +668,7 @@ func TestBoundaryRefusesBadInput(t *testing.T) {
 	a := actor(alice, "ses-alice")
 
 	for _, name := range []string{"", "my key", "key\r\nforged: yes", strings.Repeat("k", 101), "-key", "ключ"} {
-		_, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), name, []byte("{}"))
+		_, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey(name, []byte("{}")))
 		f.wantRefusal(t, "name "+strconv.Quote(name), err, mfa.ErrInvalid, mfasvc.ActionAddRefused)
 	}
 
@@ -858,7 +863,7 @@ func TestPasskeyChangesNeedTheGeneration(t *testing.T) {
 		}
 
 		if _, _, err = f.svc.FinishRegistration(
-			t.Context(), a, personOf(alice), "second", response,
+			t.Context(), a, personOf(alice), newKey("second", response),
 		); !errors.Is(err, session.ErrGenerationChanged) {
 			t.Errorf("add with %s: err = %v, want ErrGenerationChanged", name, err)
 		}

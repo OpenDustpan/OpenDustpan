@@ -100,7 +100,7 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 			return none, codesErr
 		}
 
-		if totpErr := wireTOTPEnrollment(cfg, deps.signIn, gate, serverAudit); totpErr != nil {
+		if totpErr := wireTOTPEnrollment(cfg, deps.signIn, gate, serverAudit, passkeys.service); totpErr != nil {
 			return none, totpErr
 		}
 

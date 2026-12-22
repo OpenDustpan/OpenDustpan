@@ -97,8 +97,11 @@ func newSecondFactorGate(
 // wireTOTPEnrollment gives the console sign-in the service that adds a TOTP
 // factor. A server that keeps no factor or no enrollment code gets no service,
 // and the handler then mounts no route of the factor.
+//
+// It also lets the first passkey of a person take an enrollment code.
 func wireTOTPEnrollment(
 	cfg *settings, signIn *serverapi.SignIn, gate secondFactorWiring, entries audit.ServerStore,
+	passkeys *mfasvc.Service,
 ) error {
 	store, ok := cfg.namespaceStore.(secondFactorStore)
 	codes, issues := signIn.EnrollmentCodes.(*mfasvc.EnrollmentCodes)
@@ -116,6 +119,17 @@ func wireTOTPEnrollment(
 	}
 
 	signIn.TOTPEnrollment = svc
+
+	if passkeys == nil {
+		return nil
+	}
+
+	first, err := mfasvc.NewFirstEnrollment(store, store, codes)
+	if err != nil {
+		return fmt.Errorf("first factor: %w", err)
+	}
+
+	passkeys.AllowFirstEnrollment(first)
 
 	return nil
 }

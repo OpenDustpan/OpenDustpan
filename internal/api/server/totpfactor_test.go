@@ -62,6 +62,18 @@ func newTOTPFactorFixture(t *testing.T) accessFixture {
 		}
 
 		in.TOTPEnrollment = svc
+
+		first, err := mfasvc.NewFirstEnrollment(st, st, codes)
+		if err != nil {
+			t.Fatalf("first enrollment: %v", err)
+		}
+
+		passkeys, ok := in.Passkeys.(*mfasvc.Service)
+		if !ok {
+			t.Fatalf("passkeys = %T, want the service", in.Passkeys)
+		}
+
+		passkeys.AllowFirstEnrollment(first)
 	})
 }
 
@@ -267,4 +279,54 @@ func TestTOTPFactorRemove(t *testing.T) {
 	if _, err := f.store.TOTP(t.Context(), aliceID); err == nil {
 		t.Error("the factor is still active")
 	}
+}
+
+// TestFirstPasskeyWithEnrollmentCode covers a person with no factor and no
+// fresh step over HTTP. The code adds the first passkey, the browser stays
+// signed in, and a second passkey needs a fresh step, also with a new code.
+func TestFirstPasskeyWithEnrollmentCode(t *testing.T) {
+	t.Parallel()
+
+	f := newTOTPFactorFixture(t)
+	own := f.passkeyClientOf(t, "alice", f.oldSignIn())
+
+	// The first request of the admin makes its principal.
+	createRouteLocalUser(t, f)
+
+	admin := f.freshPasskeyClient(t, "admin")
+	issue := func() string {
+		rec := admin.do(http.MethodPost, enrollmentCodesTarget(aliceID), []byte(issueReason))
+		expectPasskeyStatus(t, rec, http.StatusCreated)
+
+		return decodeEnrollmentCode(t, rec.Body.Bytes()).Code
+	}
+
+	finish := func(c passkeyClient, code string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]any{
+			"name": "laptop", "enrollmentCode": code, "response": json.RawMessage(c.register(c.begin())),
+		})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+
+		return c.do(http.MethodPost, finishTarget, body)
+	}
+
+	refused := expectPasskeyStatus(t, finish(own, "wrong"), http.StatusForbidden)
+	if refused.ErrorCode != "mfa.second-factor-failed" {
+		t.Errorf("wrong code = %q, want mfa.second-factor-failed", refused.ErrorCode)
+	}
+
+	added := finish(own, issue())
+	expectPasskeyStatus(t, added, http.StatusCreated)
+
+	next := own.follow(added)
+	if got := next.list(); len(got) != 1 {
+		t.Fatalf("passkeys = %+v, want one", got)
+	}
+
+	wantFreshRefusal(t, "a second passkey", next.do(http.MethodPost, beginTarget, nil))
+
+	body := []byte(`{"name":"second","enrollmentCode":"` + issue() + `","response":{}}`)
+	wantFreshRefusal(t, "the finish of a second passkey", next.do(http.MethodPost, finishTarget, body))
 }

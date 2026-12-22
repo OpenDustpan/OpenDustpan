@@ -116,6 +116,9 @@ type Service struct {
 	// watch counts the failed assertions for break-glass accounts. Nil
 	// counts nothing.
 	watch *breakGlassWatch
+	// first lets a person with no factor add the first passkey with an
+	// enrollment code. Nil means that each registration needs a fresh step.
+	first *FirstEnrollment
 }
 
 // New returns a Service. It returns ErrMissingDependency for a required
@@ -144,7 +147,7 @@ func New(cfg Config) (*Service, error) {
 		guards: guards{
 			audit: cfg.Audit, now: now, log: log, authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow,
 		},
-		store: cfg.Store, rp: cfg.RP, watch: nil,
+		store: cfg.Store, rp: cfg.RP, watch: nil, first: nil,
 	}, nil
 }
 
@@ -188,7 +191,9 @@ type Binding struct {
 
 // BeginRegistration starts a register ceremony of the caller, who adds a
 // passkey to its own account in its session, and returns the JSON of the
-// creation options. p is the person of the caller.
+// creation options. p is the person of the caller. The caller needs a fresh
+// step, or has no second factor yet: the end of the ceremony then needs the
+// enrollment code.
 func (s *Service) BeginRegistration(ctx context.Context, a Actor, p mfa.Person) ([]byte, error) {
 	object := principal.Ref(p.ID)
 
@@ -197,10 +202,8 @@ func (s *Service) BeginRegistration(ctx context.Context, a Actor, p mfa.Person) 
 			mfa.ErrWrongPerson)
 	}
 
-	// Defense in depth: the handler checks the fresh step too; this check
-	// stays so that a caller with no fresh step gets no ceremony at all.
-	if !a.Fresh {
-		return nil, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no fresh step", mfa.ErrFreshStep)
+	if err := s.checkProof(ctx, &a, on(ActionAddRefused, object)); err != nil {
+		return nil, err
 	}
 
 	keys, err := s.store.Passkeys(ctx, p.ID)
@@ -239,38 +242,32 @@ func registerOfCaller(c mfa.Challenge, a Actor, p mfa.Person) bool {
 		c.PersonID == a.PrincipalID && c.SessionID == a.SessionID && p.ID == a.PrincipalID
 }
 
+// NewPasskey is the end of a register ceremony: the name of the passkey and the
+// response of the authenticator. EnrollmentCode is the proof of a person with no
+// factor and no fresh step. The service ignores it after a fresh step.
+type NewPasskey struct {
+	Name           string
+	EnrollmentCode string
+	Response       []byte
+}
+
 // FinishRegistration ends the register ceremony of the response, checks
-// it, and stores the passkey for the caller under the given name. p is the
+// it, and stores the passkey for the caller under the name of in. p is the
 // person of the caller. The add ends every session of the person, and
 // FinishRegistration returns the new session generation for the new cookies of
 // the caller.
 func (s *Service) FinishRegistration(
-	ctx context.Context, a Actor, p mfa.Person, name string, response []byte,
+	ctx context.Context, a Actor, p mfa.Person, in NewPasskey,
 ) (mfa.Passkey, uint64, error) {
 	var none mfa.Passkey
 
 	object := principal.Ref(p.ID)
 
-	// Defense in depth: the handler checks the fresh step too, and the begin
-	// call checks it as well; this check stays so that a finish call from a
-	// caller with no fresh step never reaches the store.
-	if !a.Fresh {
-		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no fresh step", mfa.ErrFreshStep)
+	if err := s.checkFinish(ctx, &a, on(ActionAddRefused, object), in.Name); err != nil {
+		return none, 0, err
 	}
 
-	// Defense in depth: the HTTP adapter passes the generation of the session
-	// that it authenticated, never 0. This check stays so that a caller with no
-	// generation never makes an unconditional change.
-	if a.Generation == 0 {
-		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no session generation",
-			session.ErrGenerationChanged)
-	}
-
-	if err := mfa.ValidatePasskeyName(name); err != nil {
-		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "name not valid", err)
-	}
-
-	h, c, err := s.take(ctx, response)
+	h, c, err := s.take(ctx, in.Response)
 	if err != nil {
 		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no open register ceremony", err)
 	}
@@ -288,7 +285,7 @@ func (s *Service) FinishRegistration(
 			mfa.ErrWrongPerson)
 	}
 
-	reg, err := s.rp.VerifyCreation(p, h.Challenge, response)
+	reg, err := s.rp.VerifyCreation(p, h.Challenge, in.Response)
 	if err != nil {
 		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "response failed a check", err)
 	}
@@ -300,13 +297,17 @@ func (s *Service) FinishRegistration(
 		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no user verification", mfa.ErrVerification)
 	}
 
+	if err = s.useCode(ctx, &a, on(ActionAddRefused, object), in.EnrollmentCode); err != nil {
+		return none, 0, err
+	}
+
 	key := mfa.Passkey{
 		CreatedAt:      s.now(),
 		LastUsedAt:     time.Time{},
 		SuspendedAt:    time.Time{},
 		ID:             ident.NewID(mfa.PasskeyIDPrefix),
 		PersonID:       p.ID,
-		Name:           name,
+		Name:           in.Name,
 		CredentialID:   reg.CredentialID,
 		PublicKey:      reg.PublicKey,
 		Transports:     reg.Transports,
@@ -317,7 +318,7 @@ func (s *Service) FinishRegistration(
 
 	e := s.entry(a.Entry, ActionPasskeyAdded, Object(key.ID), audit.KindChange, audit.OutcomeSuccess)
 	e.Changes = []audit.Change{
-		{Key: "name", Old: nil, New: name, Layer: "", TakesEffect: ""},
+		{Key: "name", Old: nil, New: in.Name, Layer: "", TakesEffect: ""},
 		{Key: "person", Old: nil, New: p.ID, Layer: "", TakesEffect: ""},
 		{Key: "backupEligible", Old: nil, New: strconv.FormatBool(key.BackupEligible), Layer: "", TakesEffect: ""},
 	}
@@ -328,6 +329,29 @@ func (s *Service) FinishRegistration(
 	}
 
 	return key, generation, nil
+}
+
+// checkFinish runs the checks of the end of a register ceremony that need no
+// store write.
+func (s *Service) checkFinish(ctx context.Context, a *Actor, refused target, name string) error {
+	// Defense in depth: the begin call checks the proof too. This check stays so
+	// that a finish call from a caller with no proof never reaches the store.
+	if err := s.checkProof(ctx, a, refused); err != nil {
+		return err
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if a.Generation == 0 {
+		return s.refuse(ctx, a.Entry, refused, "no session generation", session.ErrGenerationChanged)
+	}
+
+	if err := mfa.ValidatePasskeyName(name); err != nil {
+		return s.refuse(ctx, a.Entry, refused, "name not valid", err)
+	}
+
+	return nil
 }
 
 // BeginAssertion starts an assertion ceremony of the kind k and returns the

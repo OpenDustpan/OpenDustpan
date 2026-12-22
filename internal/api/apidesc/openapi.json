@@ -4132,6 +4132,9 @@
       },
       "FinishPasskeyRegistrationRequest": {
         "properties": {
+          "enrollmentCode": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },

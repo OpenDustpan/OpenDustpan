@@ -78,6 +78,7 @@ header `Retry-After` in whole seconds.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | The name of the passkey: 1 to 100 characters of `a-z`, `A-Z`, `0-9`, `-`, `_` and `.`, not starting with `-` or `.` |
+| `enrollmentCode` | string | Only for the first factor of a person: the code that an administrator issued. See [The first factor](#the-first-factor) |
 | `response` | object | The credential that the browser made from the creation options, as `JSON.stringify` writes it |
 
 The body has at most 69,632 bytes (68 KiB). The response inside has at most
@@ -102,6 +103,18 @@ gets a new session cookie, and each other browser signs in again. The new
 session has no fresh step, so the next change of a factor needs one. When
 another change ended the sign-in during the request, the server adds nothing and
 answers 403 with `mfa.fresh-step-required`.
+
+## The first factor
+
+A person who has a passkey or a TOTP factor needs a fresh step to add a passkey.
+A person with no factor may have no fresh step to give. This person can send an
+enrollment code in place of it: see the
+[Enrollment codes API](enrollment-codes-api.md).
+
+The begin then needs no fresh step and no code. The finish needs the
+code. The server takes the code only after the response passed each check, so a
+ceremony that fails costs no code. A wrong code answers 403 with
+`mfa.second-factor-failed` and counts in the lock of the factors.
 
 ## List the passkeys
 

@@ -565,12 +565,15 @@ func (p *fakePasskeys) BeginRegistration(_ context.Context, a mfasvc.Actor, pers
 	return []byte(`{"publicKey":{}}`), p.record(a, person)
 }
 
+// MayAddFirst answers no: each registration of the fake needs a fresh step.
+func (p *fakePasskeys) MayAddFirst(context.Context, string) (bool, error) { return false, nil }
+
 func (p *fakePasskeys) FinishRegistration(
-	_ context.Context, a mfasvc.Actor, person mfa.Person, name string, _ []byte,
+	_ context.Context, a mfasvc.Actor, person mfa.Person, in mfasvc.NewPasskey,
 ) (mfa.Passkey, uint64, error) {
 	var key mfa.Passkey
 
-	key.ID, key.PersonID, key.Name = "pky-fake", person.ID, name
+	key.ID, key.PersonID, key.Name = "pky-fake", person.ID, in.Name
 
 	return key, 0, p.record(a, person)
 }

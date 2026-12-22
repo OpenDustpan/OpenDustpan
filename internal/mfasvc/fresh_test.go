@@ -87,7 +87,7 @@ func testFinishNeedsFreshActor(t *testing.T) {
 	a := actor(alice, "ses-alice")
 	a.Fresh = false
 
-	_, _, err = f.svc.FinishRegistration(t.Context(), a, personOf(alice), "laptop", response)
+	_, _, err = f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey("laptop", response))
 	if err == nil {
 		t.Fatal("FinishRegistration with no fresh step: err = nil, want a refusal")
 	}
