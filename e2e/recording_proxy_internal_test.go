@@ -7,16 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const (
 	proxyFirstPart = "first part,"
 	proxyLastPart  = "last part"
-	// proxyEarlyCall is the time that a proxy without the buffer gets to call
-	// the backend too early. A correct proxy passes for each value.
-	proxyEarlyCall = 300 * time.Millisecond
+	// proxyLargeBody is larger than the socket buffers between the client and
+	// the backend together.
+	proxyLargeBody = 64 << 20
 )
 
 // TestBufferedHandlerKeepsTheBodyAfterTheAnswer proves that the next handler
@@ -73,46 +73,58 @@ func TestBufferedHandlerLeavesABodyThatWaits(t *testing.T) {
 }
 
 // TestRecordingProxyReadsTheBodyBeforeItCallsTheBackend proves that the
-// recording proxy uses the buffer: the backend gets no request before the
-// client sent the last part of the body, and then gets the whole body.
+// recording proxy uses the buffer: the client sent the end of the body before
+// the backend gets the request. A proxy without the buffer must call the
+// backend first, because the body does not fit in the socket buffers.
 func TestRecordingProxyReadsTheBodyBeforeItCallsTheBackend(t *testing.T) {
 	t.Parallel()
 
-	called := make(chan struct{})
-	got := make(chan string, 1)
-	backend := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		close(called)
+	var sent atomic.Bool
 
-		body, err := io.ReadAll(r.Body)
+	// The last reader runs only when the client sent all bytes before it.
+	body := io.MultiReader(io.LimitReader(zeroReader{}, proxyLargeBody), endReader{ended: &sent})
+	got := make(chan int64, 1)
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if !sent.Load() {
+			t.Error("the proxy called the backend before the end of the request body")
+		}
+
+		n, err := io.Copy(io.Discard, r.Body)
 		if err != nil {
 			t.Errorf("read the body in the backend: %v", err)
 		}
 
-		got <- string(body)
+		got <- n
 	}))
 	t.Cleanup(backend.Close)
 
-	proxy := startRecordingProxy(t, new(Recorder), backend.URL, nil)
-	body, send := io.Pipe()
+	sendToProxy(t, startRecordingProxy(t, new(Recorder), backend.URL, nil), body)
 
-	go func() {
-		sendPart(send, proxyFirstPart)
-
-		select {
-		case <-called:
-			t.Error("the proxy called the backend before the end of the request body")
-		case <-time.After(proxyEarlyCall):
-		}
-
-		sendPart(send, proxyLastPart)
-		send.CloseWithError(io.EOF)
-	}()
-
-	sendToProxy(t, proxy, body)
-
-	if all := <-got; all != proxyFirstPart+proxyLastPart {
-		t.Errorf("the backend read the body %q, want %q", all, proxyFirstPart+proxyLastPart)
+	if n := <-got; n != proxyLargeBody {
+		t.Errorf("the backend read %d bytes, want %d", n, proxyLargeBody)
 	}
+}
+
+// endReader holds no bytes and records that a client reached it.
+type endReader struct {
+	ended *atomic.Bool
+}
+
+// Read implements io.Reader.
+func (e endReader) Read([]byte) (int, error) {
+	e.ended.Store(true)
+
+	return 0, io.EOF
+}
+
+// zeroReader gives zero bytes without end.
+type zeroReader struct{}
+
+// Read implements io.Reader.
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+
+	return len(p), nil
 }
 
 // sendToProxy sends body with PATCH and wants the status 200.
@@ -135,13 +147,5 @@ func sendToProxy(t *testing.T, server *httptest.Server, body io.Reader) {
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-}
-
-// sendPart writes one part of a request body. A failed write also fails the
-// request, which reports it.
-func sendPart(w *io.PipeWriter, part string) {
-	if _, err := io.WriteString(w, part); err != nil {
-		w.CloseWithError(err)
 	}
 }
