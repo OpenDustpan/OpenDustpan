@@ -66,9 +66,13 @@ const (
 	namePulumiHome = "pulumi-home"
 )
 
-// fileOpenTofuConfig is the only file that a write makes in the directory of
-// the step itself: the OpenTofu CLI configuration.
-const fileOpenTofuConfig = "tofu.tfrc"
+// The only files that a write makes in the directory of the step itself.
+const (
+	// fileOpenTofuConfig is the OpenTofu CLI configuration.
+	fileOpenTofuConfig = "tofu.tfrc"
+	// fileProfileValues holds the values of the profiles for OpenTofu.
+	fileProfileValues = "profile.tfvars.json"
+)
 
 // filePulumiCredentials is the only file that a write makes in the Pulumi home
 // directory of a step.
@@ -285,8 +289,8 @@ func parseWrite(args []string) (op, error) {
 
 	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
 		!writeTarget(args[2], args[3]) {
-		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, . and %s, or %s and %s",
-			ErrArgs, fileOpenTofuConfig, namePulumiHome, filePulumiCredentials)
+		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, . and %s or %s, or %s and %s",
+			ErrArgs, fileOpenTofuConfig, fileProfileValues, namePulumiHome, filePulumiCredentials)
 	}
 
 	o := newOp(opWrite, args[1], args[2])
@@ -297,14 +301,15 @@ func parseWrite(args []string) (op, error) {
 
 // writeTarget reports whether a write accepts the file name in the directory
 // dir of a step: a file name of the allowlist in profile, and only the
-// OpenTofu configuration in the directory of the step itself, and only the
+// OpenTofu configuration and the values of the profiles in the directory of the
+// step itself, and only the
 // credentials file in the Pulumi home directory.
 func writeTarget(dir, name string) bool {
 	switch dir {
 	case nameProfile:
 		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
 	case nameStepDir:
-		return name == fileOpenTofuConfig
+		return name == fileOpenTofuConfig || name == fileProfileValues
 	case namePulumiHome:
 		return name == filePulumiCredentials
 	default:

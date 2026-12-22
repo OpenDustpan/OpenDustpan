@@ -152,7 +152,9 @@ func TestProfileDeliveryRefused(t *testing.T) {
 			}, nil, "plan", "more than 65536 bytes",
 		},
 		"a secret that no mask holds": {
-			func(c *protocol.CredentialsResponse) { c.Secrets = append(c.Secrets, make([]byte, launcher.MaxMaskLen+1)) },
+			func(c *protocol.CredentialsResponse) {
+				c.Secrets = append(c.Secrets, make([]byte, launcher.MaxMaskLen+1))
+			},
 			nil, "plan", "mask secret 1",
 		},
 		"the mark on another command": {func(*protocol.CredentialsResponse) {}, nil, "init", "no command of OpenTofu"},
