@@ -92,7 +92,7 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
 	case errors.Is(err, job.ErrAuthStale):
-		return staleProblem(err), true
+		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, staleMessage(err)), true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):
@@ -111,15 +111,14 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// staleProblem returns the answer for err, which wraps job.ErrAuthStale. A
+// staleMessage returns the message for err, which wraps job.ErrAuthStale. A
 // refusal of a machine names the requirement: a machine cannot give a step.
-func staleProblem(err error) problem.Problem {
+func staleMessage(err error) string {
 	if errors.Is(err, job.ErrMachineWindow) {
-		return problem.RefusedText(problem.Detail(err, job.ErrMachineWindow), http.StatusForbidden,
-			errcode.MFAFreshStepRequired)
+		return problem.Detail(err, job.ErrMachineWindow)
 	}
 
-	return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, freshMessage(err))
+	return freshMessage(err)
 }
 
 // freshMessage returns the message for err, which wraps job.ErrAuthStale. A
