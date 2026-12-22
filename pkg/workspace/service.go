@@ -3474,6 +3474,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
+	// A declare changes no current state, so it does not look for a strict claim.
+	// The upload and the finalize of the version do.
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, jobErr)
 	}
