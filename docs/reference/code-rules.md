@@ -351,7 +351,7 @@ top-level field or provider also needs the lock. A local run without the
 wrapper cannot upload while a runner applies a change. A strict claim is the
 exception for data resources and top-level fields: no other claim is live, so
 its job uploads the whole state. While a strict claim is live, every state
-write that is not under that claim needs the lock. The server answers
+write of another caller needs the lock. The server answers
 423 `state-version.whole-unit-locked`, stores no new state version and
 records `unit:write` with outcome `denied` in the audit log.
 

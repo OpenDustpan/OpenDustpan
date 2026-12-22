@@ -361,7 +361,7 @@ func sortedInstances(inst instanceObjects) []any {
 func hasDataResource(doc map[string]any) bool {
 	entries, _ := tofuStateResources(doc)
 	for _, e := range entries {
-		if tofuField(e.obj, "mode") == "data" {
+		if tofuField(e.obj, modeFieldName) == dataModeName {
 			return true
 		}
 	}
@@ -1199,7 +1199,7 @@ func (s *Service) finalizeMergedVersion(
 	// The touch runs in its own fenced transaction after the commit. A failed
 	// touch leaves the commit: the per-instance check of each later merge does
 	// not rely on the touch.
-	if touchErr := s.registry.noteCommitted(ctx, in.fence, &sv, touch); touchErr != nil {
+	if touchErr := s.registry.recordTouch(ctx, in.fence, &sv, touch); touchErr != nil {
 		s.logger.ErrorContext(
 			ctx,
 			"record touched addresses of committed state version",
@@ -1242,7 +1242,7 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
-		if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace); heldErr != nil {
+		if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job); heldErr != nil {
 			return StateVersion{}, heldErr
 		}
 		// Reuse the version read under this stripe lock. Recheck expiry after
@@ -1308,7 +1308,7 @@ func (s *Service) computeMerge(
 ) (map[string]any, map[string]struct{}, error) {
 	strict := resolution.claim.StrictCase != StrictNone
 	if strict {
-		if err := checkStrictCurrent(&resolution.claim, &resolution.base, &cur); err != nil {
+		if err := checkStrictCurrent(&resolution.claim, &cur); err != nil {
 			return nil, nil, err
 		}
 	}

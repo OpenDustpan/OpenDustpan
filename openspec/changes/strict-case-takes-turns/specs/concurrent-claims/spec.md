@@ -94,7 +94,11 @@ When a strict claim makes a state version, the server SHALL record the strict ca
 
 ### Requirement: Direct write refused
 
-While a strict claim is accepted, the server SHALL answer 423 to a state write that is not under that claim.
+While a strict claim is accepted, the server SHALL answer 423 to a state write of a caller that is not the job of that claim. The server SHALL accept a direct write of the job of the claim only when the current state version is the base of the claim or a version of that job.
+
+#### Scenario: Direct write of the job of the claim
+- **WHEN** the job of the strict claim writes its state through the HTTP backend
+- **THEN** the server stores the state, and answers 409 when another version became current after the base
 
 #### Scenario: Direct write
 - **WHEN** a direct write arrives while a strict claim is accepted

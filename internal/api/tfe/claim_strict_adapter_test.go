@@ -1,7 +1,6 @@
 package tfe_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,20 +8,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
-
-// dataPlans answers for each job with a plan that reads a data source.
-type dataPlans struct{ claimplantest.Managed }
-
-func (p dataPlans) ReadClaimPlan(
-	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
-) (string, bool, error) {
-	plan, _, err := p.Managed.ReadClaimPlan(ctx, ns, ws, jobID)
-
-	return plan, true, err
-}
 
 // strictDataBody returns the state of an apply of job-a that reads a data
 // source.
@@ -60,7 +47,7 @@ func TestDirectWriteDuringStrictClaim(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newClaimEnv(t, dataPlans{}, "a")
+			e := newClaimEnv(t, claimplantest.DataSource, "a")
 			before, denials := e.current(t), len(deniedEntriesWithReason(e.entries, ""))
 			content := tc.content(e)
 
@@ -69,10 +56,8 @@ func TestDirectWriteDuringStrictClaim(t *testing.T) {
 				t.Fatalf("answer = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
 			}
 
-			if got := strings.Contains(
-				rec.Body.String(),
-				"of job job-a holds the workspace, case data-source",
-			); got != tc.names {
+			got := strings.Contains(rec.Body.String(), "of job job-a holds the workspace, case data-source")
+			if got != tc.names {
 				t.Fatalf("answer %s names the claim: %t, want %t", rec.Body, got, tc.names)
 			}
 
@@ -91,7 +76,7 @@ func TestDirectWriteDuringStrictClaim(t *testing.T) {
 func TestStrictHistoryNamesCase(t *testing.T) {
 	t.Parallel()
 
-	e := newClaimEnv(t, dataPlans{}, "a")
+	e := newClaimEnv(t, claimplantest.DataSource, "a")
 	content := strictDataBody(e)
 
 	created := e.create(t, "token-job-a", content)
@@ -103,7 +88,9 @@ func TestStrictHistoryNamesCase(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer token-a")
 
 	rec := httptest.NewRecorder()
-	if e.handler.ServeHTTP(rec, req); !strings.Contains(rec.Body.String(), `"aws_ami"`) {
+	e.handler.ServeHTTP(rec, req)
+
+	if !strings.Contains(rec.Body.String(), `"aws_ami"`) {
 		t.Fatalf("download = %d, want the data resource", rec.Code)
 	}
 

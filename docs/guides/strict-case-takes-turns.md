@@ -48,9 +48,21 @@ and sets the serial. It refuses these uploads and stores no state version:
 | Another version became current after the base. | 409 `state-version.base-superseded` |
 | The claim ended. | 409 `claim.ended` |
 
-While the strict claim is live, the server answers 423 to every other state
-write: an upload with no claim, a write through the HTTP backend, and a restore.
-The message names the claim, its job and its case. Wait until the job ends.
+While the strict claim is live, the server answers 423 to every state write of
+another caller: an upload with no claim, a write through the HTTP backend, and a
+restore. The message names the claim, its job and its case. Wait until the job
+ends.
+
+The job of the claim can also write its state through the HTTP backend. The
+server then stores the state as the job sent it, and does not compare it with the
+addresses of the claim. The history shows that version with no claim and no case.
+If another version became current after the base, the server answers 409.
+
+A refused upload comes after the apply made its changes. One possible cause is a
+managed resource outside the claim that changed outside OpenTofu: the plan can
+hold its new values, and then the upload holds them too. Start a new job on the workspace. Its
+plan reads the real resources again. A resource that the refused apply created is
+not in the state: import it, or delete it.
 
 Do not force-unlock the workspace while the job applies. A force-unlock can write
 a state version that replaces the base. The server then refuses the upload of

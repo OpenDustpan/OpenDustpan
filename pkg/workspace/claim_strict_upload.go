@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"time"
 )
 
 // WholeUnitHeldError reports a write to a workspace whose whole unit a live
@@ -35,14 +38,20 @@ func (e *WholeUnitHeldError) Error() string {
 func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 
 // refuseDuringStrictClaim refuses a write of the workspace that does not commit
-// under its claim, while a strict claim is live. The upload of a strict claim
-// commits its whole document, so such a write would be lost or would replace
-// the state under a running apply.
+// under its claim, while a strict claim is live. jobID is the job of the write,
+// or empty. The upload of a strict claim commits its whole document, so the write
+// of another caller would be lost or would replace the state under a running
+// apply.
+//
+// The job of the claim itself can write its whole state, through the HTTP backend
+// or without the workspace lock: no other claim is live, and its apply changed
+// real resources that the state must hold. The current version must then be the
+// base of the claim or a version of the job.
 //
 // Defense in depth: the finalize of the store checks the same rule in its
 // transaction. This check does not rely on it; it stays so that a write is
 // refused before its body is read, also with a store that skips the check.
-func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID) error {
+func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID string) error {
 	if s.claims == nil {
 		return nil
 	}
@@ -52,30 +61,47 @@ func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID) error {
 		return fmt.Errorf("list claims of %s: %w", ws, err)
 	}
 
-	now := s.clock()
+	held := liveStrictClaim(claims, ws, s.clock())
+	if held == nil {
+		return nil
+	}
 
+	if jobID == "" || held.JobID != jobID {
+		return &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
+	}
+
+	cur, err := s.states.CurrentStateVersion(ctx, ws)
+	if err != nil {
+		return fmt.Errorf("current state of %s: %w", ws, err)
+	}
+
+	return checkStrictCurrent(held, &cur)
+}
+
+// liveStrictClaim returns the strict claim that holds the workspace ws at now, or
+// nil. A refused claim, an ended claim and a claim of another workspace hold
+// nothing.
+func liveStrictClaim(claims []Claim, ws ID, now time.Time) *Claim {
 	for i := range claims {
 		c := &claims[i]
-		if c.StrictCase == StrictNone || c.WorkspaceID != ws || c.State != ClaimAccepted || claimEnded(c, now) {
-			continue
+		if c.StrictCase != StrictNone && c.WorkspaceID == ws && c.State == ClaimAccepted && !claimEnded(c, now) {
+			return c
 		}
-
-		return &WholeUnitHeldError{Claim: c.ID, Job: c.JobID, Case: c.StrictCase}
 	}
 
 	return nil
 }
 
-// checkStrictCurrent refuses the upload of a strict claim when another write
-// changed the state after the base of the claim. The current version must be
-// the base, or a version that the job of the claim made: one apply can upload
+// checkStrictCurrent refuses the write of the job of a strict claim when another
+// write changed the state after the base of the claim. The current version must
+// be the base, or a version that the job of the claim made: one apply can upload
 // its state more than once.
-func checkStrictCurrent(claim *Claim, base, cur *StateVersion) error {
+func checkStrictCurrent(claim *Claim, cur *StateVersion) error {
 	if cur.Workspace != claim.WorkspaceID {
 		return fmt.Errorf("%w: current version of another workspace", ErrBaseSuperseded)
 	}
 
-	if cur.ID == base.ID || (claim.JobID != "" && cur.Origin.Job == claim.JobID) {
+	if cur.ID == claim.Base || (claim.JobID != "" && cur.Origin.Job == claim.JobID) {
 		return nil
 	}
 
@@ -113,9 +139,7 @@ func strictDocument(cm claimMerge, docs mergeDocs, upload map[string]any) (map[s
 	}
 
 	merged := up.data
-	for b, obj := range base.managed {
-		merged[b] = obj
-	}
+	maps.Copy(merged, base.managed)
 
 	v := mergeViews{
 		base: base.managed, cur: base.managed, upload: up.managed,
@@ -163,10 +187,8 @@ func checkStrictDocs(cm claimMerge, docs mergeDocs, upload map[string]any) error
 		return fmt.Errorf("%w: the upload has another lineage", ErrWholeUnitLocked)
 	}
 
-	for _, doc := range []map[string]any{docs.base, docs.cur, upload} {
-		if hasEncryptedEnvelope(doc) {
-			return fmt.Errorf("%w: the client encrypted the state", ErrWholeUnitLocked)
-		}
+	if slices.ContainsFunc([]map[string]any{docs.base, docs.cur, upload}, hasEncryptedEnvelope) {
+		return fmt.Errorf("%w: the client encrypted the state", ErrWholeUnitLocked)
 	}
 
 	return nil
@@ -196,7 +218,7 @@ func splitResources(doc map[string]any) (resourceSplit, error) {
 		switch tofuField(e.obj, modeFieldName) {
 		case "managed":
 			set = out.managed
-		case "data":
+		case dataModeName:
 			set = out.data
 		default:
 			return out, fmt.Errorf("%w: a resource has an unknown mode", errBadState)

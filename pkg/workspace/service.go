@@ -1951,7 +1951,7 @@ func (s *Service) restoreChecked(
 		return retried, retryErr
 	}
 
-	if heldErr := s.refuseDuringStrictClaim(ctx, id); heldErr != nil {
+	if heldErr := s.refuseDuringStrictClaim(ctx, id, ""); heldErr != nil {
 		return StateVersion{}, fmt.Errorf("restore %s: %w", id, heldErr)
 	}
 

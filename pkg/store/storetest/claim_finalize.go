@@ -83,6 +83,10 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 			test: testClaimFinalizeDuringStrict,
 		},
 		{
+			name: "a finalize with no claim of the job of the strict claim commits",
+			test: testClaimFinalizeOwnStrict,
+		},
+		{
 			name: "a restore during a strict claim is ErrWholeUnitLocked and writes nothing",
 			test: testRestoreDuringStrict,
 		},
@@ -357,6 +361,28 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 	}
 }
 
+// testClaimFinalizeOwnStrict proves that the job of the live strict claim commits
+// its own version with no claim.
+func testClaimFinalizeOwnStrict(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-own", job: w.version.Origin.Job, lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+
+	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
+		t.Fatalf("record the attempt: %v", err)
+	}
+
+	if err := s.FinalizeStateVersion(ctx, w.version, fence); err != nil {
+		t.Fatalf("finalize of the job of the strict claim: %v", err)
+	}
+}
+
 // testRestoreDuringStrict proves that the finalize of a restore writes nothing
 // while a strict claim is live on the workspace: no version becomes current and
 // no audit entry says that a restore happened.
@@ -456,7 +482,13 @@ func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-wrapper", job: "", lease: claimAt("").Now.Add(time.Hour)})
+	insertJobClaim(
+		t,
+		s,
+		fence,
+		w.ws.ID,
+		jobClaim{id: "clm-wrapper", job: "", lease: claimAt("").Now.Add(time.Hour), strict: workspace.StrictNone},
+	)
 
 	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v3", 1))
 	noJob := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(time.Hour), "v3")

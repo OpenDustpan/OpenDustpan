@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -60,7 +62,9 @@ func strictFixture(t *testing.T, base string) (fixture, workspace.StateVersion) 
 		t.Fatalf("unlock: %v", err)
 	}
 
-	registerClaimWith(t, f, planAnswer("pln-1", true, nil), "job-a", stored.ID, "null_resource.a")
+	if err := tryRegister(t, f, planAnswer("pln-1", true, nil), "job-a", stored.ID); err != nil {
+		t.Fatalf("register the strict claim: %v", err)
+	}
 
 	if _, err := f.svc.Lock(t.Context(), f.ws.ID, "alice", "apply"); err != nil {
 		t.Fatalf("lock again: %v", err)
@@ -81,14 +85,11 @@ func currentOf(t *testing.T, f fixture) workspace.StateVersion {
 	return cur
 }
 
-// uploadAs declares content as a version of the job and uploads it.
-func uploadAs(t *testing.T, f fixture, job, content string) (workspace.StateVersion, workspace.StateVersionID, error) {
+// uploadStrict declares content as a version of job-a and uploads it.
+func uploadStrict(t *testing.T, f fixture, content string) (workspace.StateVersion, workspace.StateVersionID, error) {
 	t.Helper()
 
-	ctx := t.Context()
-	if job != "" {
-		ctx = workspace.WithJob(ctx, job)
-	}
+	ctx := workspace.WithJob(t.Context(), "job-a")
 
 	pending, err := f.svc.BeginState(ctx, f.ws.ID, "alice",
 		newState("l1", currentOf(t, f).Serial+1, content), authority(forcedOnly(), nil))
@@ -144,7 +145,7 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 
 	f, base := strictFixture(t, strictBase())
 
-	first, _, err := uploadAs(t, f, "job-a", strictUpload())
+	first, _, err := uploadStrict(t, f, strictUpload())
 	if err != nil {
 		t.Fatalf("upload: %v", err)
 	}
@@ -161,9 +162,7 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 	wantState(t, f, first, strictUpload())
 
 	touches := claimTouches(t, f, f.ws.ID)
-	if n := len(
-		touches,
-	); n != 1 || !touches[0].All || touches[0].Version != first.ID ||
+	if len(touches) != 1 || !touches[0].All || touches[0].Version != first.ID ||
 		len(touches[0].Addresses) != 0 {
 		t.Fatalf("touches = %+v, want one touch of every address by %s", touches, first.ID)
 	}
@@ -171,7 +170,7 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 	// The second upload deletes the claimed instance and adds a data resource.
 	last := strictState("l1", `{}`, strictB0, strings.Replace(strictD0, `"name":"d"`, `"name":"e"`, 1))
 
-	second, _, err := uploadAs(t, f, "job-a", last)
+	second, _, err := uploadStrict(t, f, last)
 	if err != nil {
 		t.Fatalf("second upload: %v", err)
 	}
@@ -195,7 +194,7 @@ func TestStrictUploadKeepsUnclaimedInstances(t *testing.T) {
 	f, _ := strictFixture(t, strictBase())
 	data := strings.Replace(strictD0, "d0", "d1", 1)
 
-	sv, _, err := uploadAs(t, f, "job-a", strictState("l1", strictOutputs,
+	sv, _, err := uploadStrict(t, f, strictState("l1", strictOutputs,
 		strictA0, strings.Replace(strictB0, `"status":"tainted",`, "", 1), data))
 	if err != nil {
 		t.Fatalf("upload: %v", err)
@@ -252,7 +251,7 @@ func TestStrictUploadHostile(t *testing.T) {
 
 			f, base := strictFixture(t, strictBase())
 
-			_, pending, err := uploadAs(t, f, "job-a", tc.content)
+			_, pending, err := uploadStrict(t, f, tc.content)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("upload = %v, want %v", err, tc.want)
 			}
@@ -301,7 +300,7 @@ func TestStrictUploadRefusesAnotherCurrent(t *testing.T) {
 		"another current version": {func(t *testing.T, f fixture, _ workspace.StateVersion) {
 			t.Helper()
 
-			later, _, err := uploadAs(t, f, "job-a", strictUpload())
+			later, _, err := uploadStrict(t, f, strictUpload())
 			if err != nil {
 				t.Fatalf("upload: %v", err)
 			}
@@ -333,7 +332,7 @@ func TestStrictUploadRefusesAnotherCurrent(t *testing.T) {
 			tc.change(t, f, base)
 			before := currentOf(t, f)
 
-			_, pending, err := uploadAs(t, f, "job-a", strictUpload())
+			_, pending, err := uploadStrict(t, f, strictUpload())
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("upload = %v, want %v", err, tc.want)
 			}
@@ -383,12 +382,84 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 				t.Fatalf("current = %s, want %s", cur.ID, base.ID)
 			}
 
+			// A refused strict claim holds nothing after the live one ended.
+			refuseStrictClaim(t, f, "job-b", base.ID)
 			endClaimOfJob(t.Context(), t, f, "job-a")
 
 			if err := write(t.Context(), f, base.ID); err != nil {
 				t.Fatalf("write after the end of the claim: %v", err)
 			}
 		})
+	}
+}
+
+// refuseStrictClaim registers a strict claim of job that the live claim refuses.
+func refuseStrictClaim(t *testing.T, f fixture, job string, base workspace.StateVersionID) {
+	t.Helper()
+
+	// A register needs a workspace that nobody holds.
+	if _, err := f.svc.Unlock(t.Context(), f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+
+	err := tryRegister(t, f, planAnswer("pln-2", true, nil), job, base)
+	if overlap, ok := errors.AsType[*workspace.OverlapError](
+		err,
+	); !ok ||
+		overlap.Refused.StrictCase == workspace.StrictNone {
+		t.Fatalf("register of %s = %v, want a stored refusal of a strict claim", job, err)
+	}
+
+	if _, err := f.svc.Lock(t.Context(), f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+}
+
+// TestStrictUploadKeepsEachObject proves that the upload of a strict claim stores
+// each object of an instance: the new object of a claimed instance next to the
+// deposed one, whose destroy failed, and both objects of an instance outside the
+// claim. A lost object is a real resource that no state holds.
+func TestStrictUploadKeepsEachObject(t *testing.T) {
+	t.Parallel()
+
+	b := instanceObject("b0", "") + "," + instanceObject("b-old", "0000000b")
+	document := func(a string) string {
+		return strings.Replace(deposedState(a, b), `"serial":1`, `"serial":7`, 1)
+	}
+
+	f, _ := strictFixture(t, document(instanceObject("a0", "")))
+
+	sv, _, err := uploadStrict(t, f, document(instanceObject("a1", "")+","+instanceObject("a0", "0000000a")))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	want := []string{"a//a1", "a/0000000a/a0", "b//b0", "b/0000000b/b-old"}
+	if got := objectIDs(t, readBody(t, f, sv)); !slices.Equal(got, want) {
+		t.Fatalf("objects = %v, want %v", got, want)
+	}
+}
+
+// TestStrictJobWritesItsOwnState proves that the job of the live strict claim
+// stores its state through a streamed write, as the HTTP backend makes it. The
+// second write of one apply passes too.
+func TestStrictJobWritesItsOwnState(t *testing.T) {
+	t.Parallel()
+
+	f, base := strictFixture(t, strictBase())
+	ctx := workspace.WithJob(t.Context(), "job-a")
+
+	if err := streamState(ctx, f, strictUpload()); err != nil {
+		t.Fatalf("write of the job of the claim: %v", err)
+	}
+
+	first := currentOf(t, f)
+	if first.ID == base.ID || !strings.Contains(readBody(t, f, first), `"a1"`) {
+		t.Fatalf("current = %s, want the state of job-a", first.ID)
+	}
+
+	if err := streamState(ctx, f, strings.Replace(strictUpload(), "a1", "a2", 1)); err != nil {
+		t.Fatalf("second write of the job of the claim: %v", err)
 	}
 }
 
@@ -417,9 +488,16 @@ func streamState(ctx context.Context, f fixture, content string) error {
 		return err
 	}
 
+	cur, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		return err
+	}
+
+	content = strings.Replace(content, `"serial":7`, `"serial":`+strconv.FormatInt(cur.Serial+1, 10), 1)
+
 	_, err = f.svc.WriteState(ctx, f.ws.ID,
 		workspace.StreamInput{Holder: "alice", LockID: w.Lock.ID, MD5: "", ExpectCurrent: nil},
-		streamAuthority(forcedOnly(), nil), strings.NewReader(strings.Replace(content, `"serial":7`, `"serial":8`, 1)))
+		streamAuthority(forcedOnly(), nil), strings.NewReader(content))
 
 	return err
 }

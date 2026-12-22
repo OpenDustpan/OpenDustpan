@@ -3,6 +3,7 @@ package tofuhttp
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -36,5 +37,16 @@ func TestClassifyStrictClaim(t *testing.T) {
 				t.Fatalf("classifyAccess = %d %q %t, want 423 %q", status, text, ok, tc.want)
 			}
 		})
+	}
+}
+
+// TestClassifySupersededBase proves that the job of a strict claim gets 409 when
+// another version became current after its base.
+func TestClassifySupersededBase(t *testing.T) {
+	t.Parallel()
+
+	status, text, ok := classifyAccess(fmt.Errorf("write state: %w", workspace.ErrBaseSuperseded))
+	if !ok || status != http.StatusConflict || !strings.Contains(text, "plan again in a new job") {
+		t.Fatalf("classifyAccess = %d %q %t, want 409 and the step that helps", status, text, ok)
 	}
 }

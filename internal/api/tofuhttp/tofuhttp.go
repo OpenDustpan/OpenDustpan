@@ -447,6 +447,9 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusLocked, "workspace is locked", true
 	case errors.Is(err, workspace.ErrWholeUnitLocked):
 		return http.StatusLocked, wholeUnitLockedText(err), true
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		return http.StatusConflict, "another state version became current after the base of the claim: " +
+			"plan again in a new job", true
 	case errors.Is(err, workspace.ErrAlreadyExists):
 		return http.StatusConflict, "workspace already exists", true
 	default:
