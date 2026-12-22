@@ -60,6 +60,7 @@ func TestClaimThroughMiddleware(t *testing.T) {
 		})
 		checkPrivate(ctx, t, p, secret, store.match.Token)
 		checkConsumer(ctx, t, p, &store)
+		checkConsumerUnit(ctx, t, p, &store)
 		now = store.match.Claim.LeaseEndsAt
 		if jobclaim.Recheck(ctx, p, &j) {
 			t.Fatal("expired lease accepted")
@@ -142,6 +143,33 @@ func checkConsumer(ctx context.Context, t *testing.T, p identity.Principal, stor
 	}
 	if !store.got.IsZero() {
 		t.Fatal("invalid consumer reached store")
+	}
+}
+
+func checkConsumerUnit(ctx context.Context, t *testing.T, p identity.Principal, store *fakeStore) {
+	t.Helper()
+	j := consumerJob(&store.match)
+	unit := j.Spec.Unit
+	other, err := identity.UnitObject("opentofu", unit.Namespace(), unit.UnitName())
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Spec.Unit = other.WithUnitID(unit.UnitID())
+	store.got = jobtoken.Digest{}
+	if jobclaim.Recheck(ctx, p, &j) {
+		t.Error("accepted a different tool for the same unit ID")
+	}
+	if !store.got.IsZero() {
+		t.Error("different tool reached the token store")
+	}
+
+	renamed, err := identity.UnitObject(unit.Tool(), unit.Namespace(), "web/renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Spec.Unit = renamed.WithUnitID(unit.UnitID())
+	if !jobclaim.Recheck(ctx, p, &j) {
+		t.Error("denied a renamed unit with the same tool and ID")
 	}
 }
 

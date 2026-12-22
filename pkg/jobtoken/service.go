@@ -361,11 +361,13 @@ func (s *Service) recheck(
 }
 
 // matchesConsumer rejects a substituted job before reading protected data.
+// Issuance selects the unit by tool and stable ID. A rename keeps both (ADR 19).
 // The store independently checks the current job when looking up the token.
 func matchesConsumer(token Token, subject string, j *job.Job) bool {
 	return j != nil && j.ID == token.JobID && JobStateLive(j.State) &&
 		j.StartedByID == token.StarterID && j.StartedBy == subject &&
-		j.Spec.Unit.Namespace() == token.Namespace && j.Spec.Unit.UnitID() == token.Unit.UnitID() &&
+		j.Spec.Unit.Namespace() == token.Namespace && j.Spec.Unit.Tool() == token.Unit.Tool() &&
+		j.Spec.Unit.UnitID() == token.Unit.UnitID() &&
 		currentOperation(j) == token.ClaimOperation
 }
 
