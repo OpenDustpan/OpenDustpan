@@ -549,9 +549,7 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 		IdleConnTimeout:        hostIdleTimeout,
 		ResponseHeaderTimeout:  lim.ResponseHeaderTimeout,
 		MaxResponseHeaderBytes: maxResponseHeaderBytes,
-		// Many requests share an HTTP/2 connection, and their bytes keep it open
-		// when the host is gone. A ping with no answer ends it.
-		HTTP2: &http.HTTP2Config{SendPingTimeout: lim.IdleTimeout / pingsPerIdle, PingTimeout: pingTimeout},
+		HTTP2:                  hostPings(lim.IdleTimeout),
 	}
 
 	if plain {
@@ -584,6 +582,16 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 	p.transports[key] = tr
 
 	return tr, nil
+}
+
+// hostPings returns the HTTP/2 configuration for a host. Many requests share a
+// connection, and their bytes keep it open when the host is gone. A ping with no
+// answer ends it.
+func hostPings(idle time.Duration) *http.HTTP2Config {
+	c := new(http.HTTP2Config)
+	c.SendPingTimeout, c.PingTimeout = idle/pingsPerIdle, pingTimeout
+
+	return c
 }
 
 // dialHost connects to the host of a proxy rule, with the outbound guard and
