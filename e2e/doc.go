@@ -125,7 +125,8 @@
 //	                           the real runner. They need Linux with user namespaces
 //	                           for normal users (default: the cases are skipped, and the
 //	                           summary says so)
-//	DUSTPAN_TEST_RUNNER_REQUIRED  1 makes a missing DUSTPAN_TEST_RUNNER_BIN a failure
+//	DUSTPAN_TEST_RUNNER_REQUIRED  each value that is not empty makes a missing
+//	                           DUSTPAN_TEST_RUNNER_BIN a failure
 //	E2E_INSTANCES        number of server binaries of one installation, 1 to 9 (default 1);
 //	                     more than 1 needs PostgreSQL and runs the server binary
 //	E2E_HA_BACKUP_MB     megabytes of checkpoint data that the backup step of

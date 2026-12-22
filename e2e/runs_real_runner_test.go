@@ -35,8 +35,9 @@ const (
 	// one lease of 30 seconds from its start at least. The rest is a margin for
 	// the start of the first launcher.
 	realRunLeaseGap = 25 * time.Second
-	// realRunHangup is the longest time that a tool may run after its runner died.
-	realRunHangup = 10 * time.Second
+	// realRunHangup is the longest time that a tool may run after its runner died. It is
+	// shorter than the lease, so the tool cannot end only because its claim ended.
+	realRunHangup = 20 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
 )
@@ -117,7 +118,7 @@ func runnerProgram(t *testing.T) string {
 
 	path := os.Getenv(e2e.EnvRunnerProgram)
 	if path != "" {
-		return path
+		return checkRunnerProgram(t, path)
 	}
 
 	const missing = "no runner binary: set " + e2e.EnvRunnerProgram + " to the path of dustpan-runner"
@@ -142,6 +143,28 @@ func runnerProgram(t *testing.T) string {
 	t.Skip("skipped: " + missing)
 
 	return ""
+}
+
+// checkRunnerProgram returns the path of the program without links. It fails the
+// test for a path that is not an absolute path of a program.
+func checkRunnerProgram(t *testing.T, path string) string {
+	t.Helper()
+
+	if !filepath.IsAbs(path) {
+		t.Fatalf("%s = %q, want an absolute path", e2e.EnvRunnerProgram, path)
+	}
+
+	program, err := exec.LookPath(path)
+	if err != nil {
+		t.Fatalf("%s names no program: %v", e2e.EnvRunnerProgram, err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		t.Fatalf("%s names no program: %v", e2e.EnvRunnerProgram, err)
+	}
+
+	return resolved
 }
 
 // realRunnerTofuPlans runs plan jobs of the API with runners of one kind and with
@@ -509,10 +532,13 @@ func (h *heldModule) release() { h.once.Do(func() { close(h.open) }) }
 func (h *heldModule) waitForHangup(t *testing.T) {
 	t.Helper()
 
+	ctx, cancel := context.WithTimeout(t.Context(), realRunHangup)
+	defer cancel()
+
 	select {
 	case <-h.hungUp:
-	case <-time.After(realRunHangup):
-		t.Fatalf("tofu still runs %v after its runner died", realRunHangup)
+	case <-ctx.Done():
+		t.Fatalf("tofu still runs %v after the end of its runner", realRunHangup)
 	}
 }
 

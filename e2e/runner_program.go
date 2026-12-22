@@ -29,7 +29,8 @@ const (
 	// EnvRunnerProgram names the variable with the absolute path of the program.
 	EnvRunnerProgram = "DUSTPAN_TEST_RUNNER_BIN"
 	// EnvRunnerRequired names the variable that makes a missing program a failure.
-	// The CI job of these cases sets it to 1, so that it cannot pass with no case.
+	// A CI job that must run these cases sets it, so that the job cannot pass with no
+	// case. Each value that is not empty counts.
 	EnvRunnerRequired = "DUSTPAN_TEST_RUNNER_REQUIRED"
 )
 
@@ -38,9 +39,17 @@ const (
 	runnerProgramName = "dustpan-runner"
 	// runnerUser is the user nobody. The program refuses to run as root.
 	runnerUser = 65534
-	// runnerEndWait is the longest wait for the end of the output of the program.
-	runnerEndWait = 10 * time.Second
+	// runnerOutputWait is the longest wait for the end of the output after the end of the
+	// program. A process that the program leaves behind can hold the output open.
+	runnerOutputWait = 5 * time.Second
+	// runnerJoinLimit and runnerStopLimit are the longest times of a join and of the
+	// end after SIGTERM. A program that hangs must fail its test and not the package.
+	runnerJoinLimit = 3 * time.Minute
+	runnerStopLimit = 3 * time.Minute
 )
+
+// errProgramHangs reports a program that got SIGKILL because it did not end in time.
+var errProgramHangs = errors.New("the runner program did not end in time")
 
 // RunnerProgramConfig is the configuration of a RunnerProgram.
 type RunnerProgramConfig struct {
@@ -58,11 +67,9 @@ type RunnerProgramConfig struct {
 // joins with its command join and takes jobs with its command run. When the test
 // runs as root, the program runs as the user nobody.
 type RunnerProgram struct {
-	tb   testing.TB
-	id   string
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error
+	tb  testing.TB
+	id  string
+	run *programRun
 
 	mu     sync.Mutex
 	output bytes.Buffer
@@ -85,7 +92,7 @@ func (e *Env) StartRunnerProgram(ctx context.Context, tb testing.TB, cfg RunnerP
 	})
 
 	m := &RunnerProgram{
-		tb: tb, id: "", cmd: nil, done: make(chan struct{}), err: nil, mu: sync.Mutex{}, output: bytes.Buffer{},
+		tb: tb, id: "", run: nil, mu: sync.Mutex{}, output: bytes.Buffer{},
 	}
 
 	tb.Cleanup(func() {
@@ -100,22 +107,17 @@ func (e *Env) StartRunnerProgram(ctx context.Context, tb testing.TB, cfg RunnerP
 		"--ca-file", filepath.Join(dir, "server.pem"), "--state-dir", stateDir)
 	join.Stdin = strings.NewReader(e.joinToken(ctx, tb, cfg.Join) + "\n")
 
-	err = errors.Join(copyFor(e.CABundle(), filepath.Join(dir, "server.pem"), plainMode), join.Run())
+	err = errors.Join(copyFor(e.CABundle(), filepath.Join(dir, "server.pem"), plainMode), m.join(join))
 	if err != nil {
 		tb.Fatalf("join the runner program: %v\n%s", err, m.Output())
 	}
 
 	m.id = e.runnerNamed(ctx, tb, cfg.Join)
 
-	m.cmd = m.command(dir, "run", "--state-dir", stateDir, "--image", cfg.Image.Ref)
-	if err := m.cmd.Start(); err != nil {
+	m.run, err = m.start(m.command(dir, "run", "--state-dir", stateDir, "--image", cfg.Image.Ref))
+	if err != nil {
 		tb.Fatalf("start the runner program: %v", err)
 	}
-
-	go func() {
-		m.err = m.cmd.Wait()
-		close(m.done)
-	}()
 
 	tb.Cleanup(m.Kill)
 
@@ -254,25 +256,87 @@ func (m *RunnerProgram) Output() string {
 }
 
 // Stop sends SIGTERM to the program, waits for its end and returns its error. The
-// program ends its job first.
+// program ends its job first. A program that does not end in time gets SIGKILL.
 func (m *RunnerProgram) Stop() error {
-	if err := m.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return fmt.Errorf("stop the runner program: %w", err)
+	if err := m.run.signal(syscall.SIGTERM); err != nil {
+		return err
 	}
 
-	<-m.done
-
-	return m.err
+	return m.run.wait(runnerStopLimit)
 }
 
 // Kill sends SIGKILL to the program only, and waits for its end. The program must
 // leave no process of its job behind.
 func (m *RunnerProgram) Kill() {
-	if err := m.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := m.run.signal(syscall.SIGKILL); err != nil {
 		m.tb.Errorf("kill the runner program: %v", err)
 	}
 
-	<-m.done
+	<-m.run.done
+}
+
+// programRun is one process of the program.
+type programRun struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	// err is the error of the process. It is ready when done is closed.
+	err error
+}
+
+// signal sends sig to the process. The end of the process before is not an error.
+func (r *programRun) signal(sig syscall.Signal) error {
+	if err := r.cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return fmt.Errorf("send the signal %v to the runner program: %w", sig, err)
+	}
+
+	return nil
+}
+
+// wait waits for the end of the process and returns its error. After limit, it sends
+// SIGKILL and returns errProgramHangs.
+func (r *programRun) wait(limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+
+	select {
+	case <-r.done:
+		return r.err
+	case <-ctx.Done():
+	}
+
+	err := r.signal(syscall.SIGKILL)
+	<-r.done
+
+	return errors.Join(fmt.Errorf("%w: %v", errProgramHangs, limit), err)
+}
+
+// start starts cmd. The messages of the program get a line for its end.
+func (m *RunnerProgram) start(cmd *exec.Cmd) (*programRun, error) {
+	r := &programRun{cmd: cmd, done: make(chan struct{}), err: nil}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", cmd.Args[1], err)
+	}
+
+	go func() {
+		defer close(r.done)
+
+		r.err = cmd.Wait()
+		if _, err := fmt.Fprintf(m, "the command %s ended: %v\n", cmd.Args[1], cmd.ProcessState); err != nil {
+			r.err = errors.Join(r.err, err)
+		}
+	}()
+
+	return r, nil
+}
+
+// join runs the command cmd to its end.
+func (m *RunnerProgram) join(cmd *exec.Cmd) error {
+	r, err := m.start(cmd)
+	if err != nil {
+		return err
+	}
+
+	return r.wait(runnerJoinLimit)
 }
 
 // command returns a command of the program. It gets no variable of the test, and it
@@ -286,7 +350,7 @@ func (m *RunnerProgram) command(dir string, args ...string) *exec.Cmd {
 		"PATH=/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir, "SSL_CERT_FILE=" + filepath.Join(dir, "registry.pem"),
 	}
 	cmd.Stdout, cmd.Stderr = m, m
-	cmd.WaitDelay = runnerEndWait
+	cmd.WaitDelay = runnerOutputWait
 
 	if os.Geteuid() == 0 {
 		attr := new(syscall.SysProcAttr)
