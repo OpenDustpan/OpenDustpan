@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -145,41 +146,41 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // Guard is the rule of the settings that each update, disable and delete
 // applies in its transaction, for example that a sign-in path remains; nil
 // makes the store apply its strictest rule. Logger gets the alert of each
-// change of a stored provider.
+// change of a stored provider. Egress holds the address rules that a create and
+// a change apply to the server URL of a CAS provider and to the key URL of a
+// trusted header, the same rules as the requests to them. The zero value lets only a public address pass.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
-	Binder  ProviderStore
 	Secrets SecretSealer
 	Now     func() time.Time
 	Guard   setting.Guard
 	Logger  *slog.Logger
 	Static  []string
+	Egress  egress.Rules
 }
 
-// ProviderAdmin manages the sign-in providers that the API keeps. It binds
-// each provider ID to its issuer before it stores the provider, as a start
-// of the server does for a provider of the configuration. It stores the
+// ProviderAdmin manages the sign-in providers that the API keeps. The store
+// binds each provider ID to its issuer with the provider, as a start of the
+// server does for a provider of the configuration. ProviderAdmin stores the
 // issuer as given, because the sign-in client compares it with the issuer
 // of the discovery document, and compares issuers in the form of
 // NormalizeIssuer.
 type ProviderAdmin struct {
 	store   ProviderConfigStore
-	binder  ProviderStore
 	secrets SecretSealer
 	now     func() time.Time
 	static  []string
 	guard   setting.Guard
 	logger  *slog.Logger
+	egress  egress.Rules
 }
 
-// NewProviderAdmin returns a ProviderAdmin. Store, Binder, Secrets and Logger
+// NewProviderAdmin returns a ProviderAdmin. Store, Secrets and Logger
 // are required.
 func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 	switch {
 	case cfg.Store == nil:
 		return nil, fmt.Errorf("%w: sign-in provider store", ErrMissingDependency)
-	case cfg.Binder == nil:
-		return nil, fmt.Errorf("%w: sign-in provider binding", ErrMissingDependency)
 	case cfg.Secrets == nil:
 		return nil, fmt.Errorf("%w: installation secrets", ErrMissingDependency)
 	case cfg.Logger == nil:
@@ -193,8 +194,8 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 	}
 
 	return &ProviderAdmin{
-		store: cfg.Store, binder: cfg.Binder, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard, logger: cfg.Logger,
+		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
+		guard: cfg.Guard, logger: cfg.Logger, egress: cfg.Egress,
 	}, nil
 }
 
@@ -265,14 +266,13 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		p = p.withHeaderDefaults()
 	}
 
-	// Validate and seal before the binding, so a refused provider binds no
-	// issuer to the ID. The placeholder secret passes the length check. A
-	// mode with no client has no secret, so nothing is sealed for it.
+	// The placeholder secret passes the length check. A mode with no client has no
+	// secret, so nothing is sealed for it.
 	if mode.hasClient() {
 		p.SealedSecret = []byte{0}
 	}
 
-	if err := p.Validate(); err != nil {
+	if err := a.validate(p); err != nil {
 		return ProviderConfig{}, err
 	}
 
@@ -285,18 +285,46 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		p.SealedSecret = sealed
 	}
 
-	if err := a.bind(ctx, p.Binding(), at); err != nil {
-		return ProviderConfig{}, err
-	}
-
 	changes := createdChanges(p)
 	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes)); err != nil {
-		return ProviderConfig{}, fmt.Errorf("create sign-in provider: %w", err)
+		return ProviderConfig{}, writeError("create", err)
 	}
 
 	a.alert(ctx, p.ID, alertCreate, changes)
 
 	return p, nil
+}
+
+// validate returns ErrInvalidProvider when p is not valid, or when the egress
+// rules of a refuse the URL that the server calls for p, for example a private or
+// a loopback address. No sign-in through such a provider can work.
+//
+// Defense in depth: the client of the method checks the URL and the address again
+// at each request. This check does not see the address of a host name and does not
+// replace them. It stays so that the API never stores a URL that the server must
+// not call.
+func (a *ProviderAdmin) validate(p ProviderConfig) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+
+	name, raw := "CAS server URL", p.CASServerURL
+
+	switch p.Mode {
+	case ModeCAS:
+	case ModeHeader:
+		name, raw = "key URL", p.HeaderKeyURL
+	case ModeOIDC, ModeOAuth, ModeSAML, ModeLDAP:
+		return nil
+	default:
+		return nil
+	}
+
+	if err := a.egress.CheckURL(raw, egress.HTTPSOnly); err != nil {
+		return fmt.Errorf("%w: the %s: %w", ErrInvalidProvider, name, err)
+	}
+
+	return nil
 }
 
 // checkClientSecret refuses an empty client secret for a mode with a client,
@@ -344,7 +372,7 @@ func (a *ProviderAdmin) Update(
 	// no field. A stored row that the current rules refuse, from an older
 	// version or a restored backup, must still be possible to disable.
 	// Any other change validates the whole merged row.
-	disable, err := checkMerged(old, p, c)
+	disable, err := a.checkMerged(old, p, c)
 	if err != nil {
 		return ProviderConfig{}, err
 	}
@@ -361,12 +389,12 @@ func (a *ProviderAdmin) Update(
 // checkMerged reports whether c only disables the provider, and validates the
 // merged row p when it does not. A change that only disables the provider
 // sets no field, so it checks no field.
-func checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
+func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
 	if disablesOnly(old, p, c) {
 		return true, nil
 	}
 
-	return false, p.Validate()
+	return false, a.validate(p)
 }
 
 // disablesOnly reports whether the change from old to p, made by c, sets the
@@ -435,20 +463,13 @@ type writeInput struct {
 	disable bool
 }
 
-// write seals the new client secret of c, binds the issuer of p, and writes p
-// with an audit entry.
+// write seals the new client secret of c and writes p with an audit entry. The
+// store binds the issuer of p in the same transaction.
 func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput) (ProviderConfig, error) {
 	old, p, c, at, disable, id := in.old, in.p, in.c, in.at, in.disable, in.p.ID
 
 	if err := a.sealChange(ctx, &p, c); err != nil {
 		return ProviderConfig{}, err
-	}
-
-	// Bind after the seal, so a refused change binds no new issuer.
-	if p.Binding().binding() != old.Binding().binding() {
-		if err := a.bind(ctx, p.Binding(), at); err != nil {
-			return ProviderConfig{}, err
-		}
 	}
 
 	changes := changedChanges(old, p)
@@ -469,7 +490,7 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	}
 
 	if storeErr != nil {
-		return ProviderConfig{}, fmt.Errorf("update sign-in provider: %w", storeErr)
+		return ProviderConfig{}, writeError("update", storeErr)
 	}
 
 	a.alert(ctx, id, alertChange, changes)
@@ -518,10 +539,14 @@ func (a *ProviderAdmin) sealChange(ctx context.Context, p *ProviderConfig, c Pro
 	return nil
 }
 
-// bind records what identifies the people of the provider p, and returns
-// an error that matches ErrIssuerChanged when the ID has another binding.
-func (a *ProviderAdmin) bind(ctx context.Context, p Provider, at time.Time) error {
-	return BindProviders(ctx, a.binder, []Provider{p}, at)
+// writeError returns the error of a store write. The refusal of another issuer
+// is one sentence for the administrator, so it keeps its text.
+func writeError(verb string, err error) error {
+	if errors.Is(err, ErrIssuerChanged) {
+		return err
+	}
+
+	return fmt.Errorf("%s sign-in provider: %w", verb, err)
 }
 
 // staticError is the refusal of a change of a provider of the

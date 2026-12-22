@@ -1,8 +1,6 @@
 package server
 
 import (
-	"cmp"
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -92,15 +90,4 @@ func signInError(reason string) error {
 	}
 
 	return errSignInFailed
-}
-
-// startProvider returns the provider of the start or the callback r. An unknown
-// or disabled provider gives errUnknownProvider.
-func (h *Handler) startProvider(ctx context.Context, r *http.Request) (SignInProvider, error) {
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		return provider, cmp.Or(err, errUnknownProvider)
-	}
-
-	return provider, nil
 }

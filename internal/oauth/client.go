@@ -452,9 +452,17 @@ type Identity struct {
 // token against the pending request p. Before it calls Finish, the caller
 // checks the state of the callback with CheckState and deletes the stored
 // p, so that a pending request works once. Finish answers
-// ErrProvider when the token endpoint refuses the code, and ErrIDToken
-// when the ID token is missing or fails a check.
+// ErrState when p has no PKCE verifier, ErrProvider when the token endpoint
+// refuses the code, and ErrIDToken when the ID token is missing or fails a check.
 func (c *Client) Finish(ctx context.Context, code string, p Pending) (Identity, error) {
+	// Defense in depth: the start of a sign-in refuses a request with no
+	// verifier too. This check stays because a request to a CAS server has
+	// none, and a new provider with the ID of a deleted CAS provider would
+	// then exchange a code without PKCE. It does not rely on that refusal.
+	if p.Verifier == "" {
+		return Identity{}, fmt.Errorf("%w: the request has no PKCE verifier", ErrState)
+	}
+
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
 
 	token, err := c.oauth2.Exchange(ctx, code, oauth2.VerifierOption(p.Verifier))

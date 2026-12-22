@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -263,8 +264,9 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
 		Logger: slog.New(slog.DiscardHandler),
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)

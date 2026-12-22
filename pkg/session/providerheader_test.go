@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -188,6 +189,49 @@ func TestValidateHeaderProviders(t *testing.T) {
 		if strings.Contains(err.Error(), "p@") || strings.Contains(err.Error(), "x=1") {
 			t.Errorf("%s: error %q holds a part of a URL", tc.name, err)
 		}
+	}
+}
+
+// TestProviderAdminRefusesAKeyURLAddress proves that a create and a change refuse
+// a key URL of a trusted header that the egress rules refuse, and store and bind
+// nothing.
+func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
+	t.Parallel()
+
+	for _, refusedURL := range refusedServerURLs() {
+		t.Run(refusedURL, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAdminFixture(t)
+			valid := validHeaderProvider()
+
+			in := corpInput()
+			in.ID, in.Mode, in.Issuer, in.ClientID, in.ClientSecret = "iap", session.ModeHeader, "", "", ""
+			in.Scopes, in.HeaderPreset, in.HeaderName = nil, valid.HeaderPreset, valid.HeaderName
+			in.HeaderIssuer, in.HeaderAudience = valid.HeaderIssuer, valid.HeaderAudience
+			in.HeaderKeyURL, in.HeaderTrustedProxies = refusedURL, valid.HeaderTrustedProxies
+
+			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
+				t.Fatalf("create = %v, want ErrInvalidProvider of the egress rules", err)
+			}
+
+			if len(f.store.providers) != 0 || len(f.binder.issuers) != 0 {
+				t.Fatalf("the refused create left %v and %v", f.store.providers, f.binder.issuers)
+			}
+
+			in.HeaderKeyURL = valid.HeaderKeyURL
+
+			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			if err != nil {
+				t.Fatalf("create with a public name: %v", err)
+			}
+
+			change := session.ProviderChange{Version: p.Version, HeaderKeyURL: &refusedURL} //nolint:exhaustruct // Nil keeps.
+			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change); !errors.Is(err, egress.ErrRefused) {
+				t.Fatalf("change = %v, want a refusal of the egress rules", err)
+			}
+		})
 	}
 }
 

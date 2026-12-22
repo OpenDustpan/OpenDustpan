@@ -265,6 +265,9 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"a host name":              headerBody(keyURL, `["proxy.example"]`),
 		"an address with a zone":   headerBody(keyURL, `["fe80::1%eth0"]`),
 		"an address with a port":   headerBody(keyURL, `["10.0.0.5:443"]`),
+		"a private key URL":        headerBody("https://10.0.0.5/jwks.json", `["10.0.0.5"]`),
+		"a metadata key URL":       headerBody("https://169.254.169.254/jwks.json", `["10.0.0.5"]`),
+		"a localhost key URL":      headerBody("https://localhost/jwks.json", `["10.0.0.5"]`),
 		"a long entry":             headerBody(keyURL, `["`+strings.Repeat("1", 65)+`"]`),
 		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x","clientSecret":"y",` +
 			`"header":{"trustedProxies":["10.0.0.5"]}}`,
@@ -298,6 +301,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"empty header object": {`{"version":1,"header":{}}`, http.StatusBadRequest},
 		"the mode plain":      {`{"version":1,"header":{"mode":"plain"}}`, http.StatusBadRequest},
 		"another mode":        {`{"version":1,"mode":"cas"}`, http.StatusBadRequest},
+		"a private key URL":   {`{"version":1,"header":{"keyURL":"https://10.0.0.5/k"}}`, http.StatusBadRequest},
 		"another issuer":      {`{"version":1,"header":{"issuer":"https://evil.example"}}`, http.StatusConflict},
 		"another key URL":     {`{"version":1,"header":{"keyURL":"https://evil.example/k"}}`, http.StatusConflict},
 	} {

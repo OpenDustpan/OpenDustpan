@@ -11,7 +11,9 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/castest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // casSubjectAttr is the subject attribute of the CAS provider of the tests.
@@ -222,6 +224,9 @@ func TestCASProviderRequests(t *testing.T) {
 		"empty attribute": `{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":""}}`,
 		"no server URL":   `{"id":"campus","mode":"cas","cas":{"subjectAttribute":"employeeNumber"}}`,
 		"http server URL": `{"id":"campus","mode":"cas","cas":{"serverURL":"http://127.0.0.1/cas","subjectAttribute":"employeeNumber"}}`,
+		"private server":  `{"id":"campus","mode":"cas","cas":{"serverURL":"https://10.0.0.5/cas","subjectAttribute":"a"}}`,
+		"metadata server": `{"id":"campus","mode":"cas","cas":{"serverURL":"https://169.254.169.254/cas","subjectAttribute":"a"}}`,
+		"localhost":       `{"id":"campus","mode":"cas","cas":{"serverURL":"https://localhost/cas","subjectAttribute":"a"}}`,
 		"unknown field":   `{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a","user":"b"}}`,
 		"client secret":   `{"id":"campus","mode":"cas","clientSecret":"x","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
 		"client ID":       `{"id":"campus","mode":"cas","clientID":"x","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
@@ -253,6 +258,7 @@ func TestCASProviderRequests(t *testing.T) {
 		"empty cas object":       {`{"version":1,"cas":{}}`, http.StatusBadRequest},
 		"client secret":          {`{"version":1,"clientSecret":"x"}`, http.StatusBadRequest},
 		"another mode":           {`{"version":1,"mode":"oidc"}`, http.StatusBadRequest},
+		"private server":         {`{"version":1,"cas":{"serverURL":"https://10.0.0.5/cas"}}`, http.StatusBadRequest},
 		"another attribute":      {`{"version":1,"cas":{"subjectAttribute":"mail"}}`, http.StatusConflict},
 		"another CAS server URL": {`{"version":1,"cas":{"serverURL":"https://evil.example/cas"}}`, http.StatusConflict},
 	} {
@@ -264,5 +270,53 @@ func TestCASProviderRequests(t *testing.T) {
 	if rec := e.adminDo(t, http.MethodGet, path+"/campus", ""); !strings.Contains(rec.Body.String(), settings) ||
 		!strings.Contains(rec.Body.String(), `"version":1`) {
 		t.Fatalf("read after the refused changes = %s, want the first settings", rec.Body.String())
+	}
+}
+
+// TestSignInProviderThatCannotStart proves that the start and the callback of a
+// stored provider whose method the server cannot make answer 502, and that the
+// refusal has one audit entry with the provider and the reason.
+func TestSignInProviderThatCannotStart(t *testing.T) {
+	t.Parallel()
+
+	for name, path := range map[string]string{
+		"start": "/api/server/sign-in/campus", "callback": "/api/server/sign-in/campus/callback?state=x&ticket=ST-1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The environment has no CAS server, so the build of the method fails.
+			e := newProviderEnv(t)
+
+			rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers",
+				`{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"employeeNumber"}}`)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
+			}
+
+			rec = e.get(t, path)
+			if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "identity provider is not available") {
+				t.Fatalf("%s = %d %s, want 502", name, rec.Code, rec.Body.String())
+			}
+
+			if strings.Contains(rec.Body.String(), "no CAS server") {
+				t.Fatalf("the answer %s holds the cause", rec.Body.String())
+			}
+
+			found := 0
+
+			entries := e.serverEntries(t)
+			for i := range entries {
+				en := &entries[i]
+				if en.Outcome == audit.OutcomeDenied && en.Action == session.ActionSignIn &&
+					en.Subject == "sign-in:campus" && strings.Contains(en.Reason, "sign-in provider cannot start") {
+					found++
+				}
+			}
+
+			if found != 1 {
+				t.Fatalf("the audit log holds %d entries of the refusal, want 1", found)
+			}
+		})
 	}
 }
