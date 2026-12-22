@@ -548,6 +548,21 @@ func (v mergeViews) resourcesOf(b string) baseResource {
 	return baseResource{base: bObj, upload: uObj, cur: cObj, uOK: uOK, cOK: cOK}
 }
 
+// addClaimedChanges adds to changes each claimed instance whose objects differ
+// in any member, for example in the taint, the private data or the
+// dependencies. The claim names the instance, so the upload holds its newest
+// form. An instance outside the claim that differs only in such a member keeps
+// its stored form: it is no change of the job.
+func (v mergeViews) addClaimedChanges(r baseResource, changes map[string]struct{}) {
+	stored := instanceMap(r.base)
+	for addr, objects := range instanceMap(r.upload) {
+		_, claimed := v.allowed[addr]
+		if claimed && !reflect.DeepEqual(stored[addr], objects) {
+			changes[addr] = struct{}{}
+		}
+	}
+}
+
 func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
 	if err := checkOneObjectPerKey(r.upload); err != nil {
 		return nil, err
@@ -561,6 +576,7 @@ func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
 			return nil, fmt.Errorf("%w: %s", ErrOutsideClaim, addr)
 		}
 	}
+	v.addClaimedChanges(r, instChanges)
 	for addr := range instChanges {
 		v.changed[addr] = struct{}{}
 	}
