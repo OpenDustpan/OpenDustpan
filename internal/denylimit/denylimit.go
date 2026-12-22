@@ -74,11 +74,28 @@ type Key struct {
 	Action    string
 	Kind      string
 	Scope     string
+	// job is the job of the job token that made the call. Only ForJob sets it.
+	// The refusals of two jobs of one person, and those of the person, then have
+	// separate entries, and each entry names its job.
+	job string
 	// room says which room of the table the key uses. Only AllowClient sets it,
 	// so a key that a caller makes is never equal to the key of a client or to
 	// the aggregate key of a network, whatever its text.
 	room slotKind
 }
+
+// ForJob returns the key k for a call of the job jobID. An empty jobID gives the
+// key of a call of no job. The bound of a principal counts the keys of its jobs
+// too, so the jobs of one person cannot use the room of others.
+func (k Key) ForJob(jobID string) Key {
+	k.job = jobID
+
+	return k
+}
+
+// Job returns the job that ForJob set. It is empty for a call of no job and for
+// each aggregate key.
+func (k Key) Job() string { return k.job }
 
 // Pending is a count of denials that no entry carries yet, found after the
 // window of its key ended.
@@ -154,7 +171,9 @@ const (
 )
 
 // noKey returns the Key with no field set.
-func noKey() Key { return Key{Principal: "", Action: "", Kind: "", Scope: "", room: slotNormal} }
+func noKey() Key {
+	return Key{Principal: "", Action: "", Kind: "", Scope: "", job: "", room: slotNormal}
+}
 
 // networkKindPrefix starts the Kind of the aggregate key of a network, so that
 // it never equals the key of a principal.
@@ -363,6 +382,7 @@ func (l *Limiter) AllowClient(key Key, network string, window time.Duration) Dec
 		Action:    key.Action,
 		Kind:      networkKindPrefix + key.Kind,
 		Scope:     key.Scope,
+		job:       "",
 		room:      slotNet,
 	}
 
@@ -419,7 +439,10 @@ func (l *Limiter) Release(key Key, d Decision) {
 // aggregateKey returns the key that holds the denials of a principal beyond its
 // bound of keys.
 func aggregateKey(principal string) Key {
-	return Key{Principal: principal, Action: AggregateMark, Kind: AggregateMark, Scope: AggregateMark, room: slotNormal}
+	return Key{
+		Principal: principal, Action: AggregateMark, Kind: AggregateMark, Scope: AggregateMark,
+		job: "", room: slotNormal,
+	}
 }
 
 // isAggregate reports whether key is the aggregate key of its principal.
@@ -435,14 +458,16 @@ func (l *Limiter) Hold(pending []Pending) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	for _, p := range pending {
+	for i := range pending {
+		p := &pending[i]
+
 		switch {
 		case p.Suppressed <= 0:
 			continue
 		case p.Overflow, len(l.held) >= l.maxKeys:
 			l.heldOverflow += p.Suppressed
 		default:
-			l.held = append(l.held, p)
+			l.held = append(l.held, *p)
 		}
 	}
 }

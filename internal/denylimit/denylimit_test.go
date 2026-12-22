@@ -450,3 +450,33 @@ func TestReleaseOfTheOverflowAndTheAggregate(t *testing.T) {
 		t.Fatalf("the overflow after a release = %+v, want a write that carries 1", d)
 	}
 }
+
+// TestJobsShareTheBoundOfTheirPrincipal proves that the jobs of one person have
+// their own keys, and that they use the room of this person only.
+func TestJobsShareTheBoundOfTheirPrincipal(t *testing.T) {
+	t.Parallel()
+
+	const bound = 4
+
+	l := denylimit.New(denylimit.Config{
+		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: bound,
+		Now: func() time.Time { return time.Unix(1_700_000_000, 0) },
+	})
+
+	written := 0
+
+	for i := range 3 * bound {
+		if l.Allow(key("bo").ForJob(fmt.Sprintf("job-%d", i))).Write {
+			written++
+		}
+	}
+
+	// One entry for each key inside the bound, and one for the aggregate.
+	if written != bound+1 {
+		t.Errorf("entries of the jobs of one person = %d, want %d", written, bound+1)
+	}
+
+	if !l.Allow(key("ada")).Write {
+		t.Error("the jobs of one person used the room of another person")
+	}
+}

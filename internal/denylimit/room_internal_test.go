@@ -26,9 +26,9 @@ func fixedLimiter() *Limiter {
 func TestACallRefusesASlotOfAnotherKind(t *testing.T) {
 	t.Parallel()
 
-	client := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", room: slotSingle}
-	normal := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", room: slotNormal}
-	network := Key{Principal: "net", Action: "a", Kind: networkKindPrefix + "k", Scope: "s", room: slotNet}
+	client := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", job: "", room: slotSingle}
+	normal := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", job: "", room: slotNormal}
+	network := Key{Principal: "net", Action: "a", Kind: networkKindPrefix + "k", Scope: "s", job: "", room: slotNet}
 	at := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
@@ -44,7 +44,7 @@ func TestACallRefusesASlotOfAnotherKind(t *testing.T) {
 		{"AllowClient finds a network slot of a principal", network, slotNormal, func(l *Limiter) Decision {
 			l.singles = l.maxSingle
 
-			return l.AllowClient(Key{Principal: "c", Action: "a", Kind: "k", Scope: "s", room: slotNormal}, "net", 0)
+			return l.AllowClient(Key{Principal: "c", Action: "a", Kind: "k", Scope: "s", job: "", room: slotNormal}, "net", 0)
 		}},
 	} {
 		l := fixedLimiter()
@@ -76,7 +76,7 @@ func TestReleaseOfASweptClientKeyDoesNotCountInTheAggregateOfAPrincipal(t *testi
 	const text = "198.51.100.7"
 
 	key := func(action string) Key {
-		return Key{Principal: text, Action: action, Kind: "k", Scope: "s", room: slotNormal}
+		return Key{Principal: text, Action: action, Kind: "k", Scope: "s", job: "", room: slotNormal}
 	}
 
 	client := l.AllowClient(key("client"), "net", 0)
@@ -118,7 +118,7 @@ func TestSlotOfRefusesASlotOfAnotherKind(t *testing.T) {
 	t.Parallel()
 
 	l := fixedLimiter()
-	client := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", room: slotSingle}
+	client := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", job: "", room: slotSingle}
 	l.keys[client] = &slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
 
 	if s := l.slotOf(client, newDecision(nil)); s != nil {

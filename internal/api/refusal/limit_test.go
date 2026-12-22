@@ -310,6 +310,50 @@ func TestFailedAppendKeepsTheRefusalUnderFlood(t *testing.T) {
 
 // deny sends one refused request through rec and fails the test if the answer
 // is not a refusal.
+// TestEachJobHasItsOwnDeniedEntry refuses the same request of a person, of two
+// jobs that this person started and of the first job again. Each of the three
+// callers has an entry that names its job. The count of the held refusal names
+// the job too.
+func TestEachJobHasItsOwnDeniedEntry(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Unix(1_700_000_000, 0)
+	limiter := denylimit.New(denylimit.Config{
+		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0,
+		Now: func() time.Time { return clock },
+	})
+
+	store, failures := newFakeStore(nil), 0
+	rec := newRecorder(t, store, limiter, &failures)
+	obj := identity.NamespaceObject("team")
+
+	for _, job := range []string{"", "job-1", "job-2", "job-1"} {
+		p := person("bo@example.com")
+		if job != "" {
+			p.JobID, p.Credential = job, identity.CredentialJobToken
+		}
+
+		deny(t, rec, request(t, "/api/inventory/unit-lock"), p, obj)
+	}
+
+	clock = clock.Add(2 * time.Minute)
+
+	rec.Flush(t.Context())
+
+	jobs := make([]string, 0, len(store.entries))
+	for i := range store.entries {
+		jobs = append(jobs, store.entries[i].JobID)
+	}
+
+	if want := []string{"", "job-1", "job-2", "job-1"}; !slices.Equal(jobs, want) {
+		t.Fatalf("jobs of the entries = %q, want %q", jobs, want)
+	}
+
+	if last := store.entries[3]; !strings.HasPrefix(last.Reason, "1 further refusals") {
+		t.Errorf("reason of the last entry = %q, want the count of the held refusal", last.Reason)
+	}
+}
+
 func deny(
 	t *testing.T, rec *refusal.Recorder, req *http.Request, p identity.Principal, obj identity.Object,
 ) {
