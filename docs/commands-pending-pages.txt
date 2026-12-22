@@ -67,6 +67,7 @@ docs/guides/state-write-gates.md
 docs/guides/step-process-cleanup.md
 docs/guides/superseded-checkpoint-grace.md
 docs/guides/terragrunt.md
+docs/guides/unit-settings-pool.md
 docs/guides/unit-states.md
 docs/guides/unmanaged-sweep-store.md
 docs/reference/api-description.md
