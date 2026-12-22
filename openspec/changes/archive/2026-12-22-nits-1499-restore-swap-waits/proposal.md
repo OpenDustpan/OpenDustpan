@@ -70,11 +70,16 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 none
 
-Out of scope, and open in item 2 of #1511: may the server refuse a new backup while a restore is in its apply step? The lead decides it there. Main allows a new backup during a restore today.
+Out of scope: item 2 of #1511, which asks to refuse a new backup during a restore. Main allows a new backup during a restore today. The decision for it changes that (lead, 2026-12-22):
+
+- From the start of the swap until the checks of the restored data pass or the restore ends, the server refuses a new backup. A scheduled backup records why it did not run, and runs once after the end.
+- After a restore whose checks did not pass, the server allows a new backup and marks it.
+
+This change does not build it. The issue #1511 stays open for that work.
 
 Questions considered and answered:
 
-- Does the swap need a total maximum wait? No. The restore waited for the export before #1499 too. The warning makes the wait visible. Restore cancel ends a stuck apply. The question about the backup stays open in item 2 of #1511.
+- Does the swap need a total maximum wait? No. The restore waited for the export before #1499 too. The warning makes the wait visible. Restore cancel ends a stuck apply. Item 2 of #1511 limits new backups, in a later change.
 - Does mapping StateAt conflicts through readConflict follow the 503 rule? Yes. ADR 280 decision 4 and ADR 298 decision 2 require 503 with Retry-After for store conflicts.
 - Does one-statement QueryUnits change the page contract? No. The page shape stays the same. A unit with no labels has an empty map. The labels have no order.
 
