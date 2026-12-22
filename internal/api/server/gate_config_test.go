@@ -132,9 +132,28 @@ func newGateEnvLocks(
 ) gateEnv {
 	t.Helper()
 
-	e := newSignInEnvWith(t, signInEnvOptions{
+	return newGateEnvOptions(t, gateEnvOptions(authz, noEngine, wrap, wrapLocks))
+}
+
+// newGateEnvKeys builds a gateEnv as newGateEnv does. The server keeps the
+// answers of keyed requests only with keys.
+func newGateEnvKeys(t *testing.T, authz identity.Authorizer, keys bool) gateEnv {
+	t.Helper()
+
+	opts := gateEnvOptions(authz, false, nil, nil)
+	opts.idempotency = keys
+
+	return newGateEnvOptions(t, opts)
+}
+
+// gateEnvOptions returns the options of the server of a gateEnv.
+func gateEnvOptions(
+	authz identity.Authorizer, noEngine bool, wrap func(apiserver.GateConfig) apiserver.GateConfig,
+	wrapLocks func(apiserver.UnitLocks) apiserver.UnitLocks,
+) signInEnvOptions {
+	return signInEnvOptions{
 		autoCreate:        true,
-		idempotency:       false,
+		idempotency:       true,
 		failTempAdminRead: false,
 		wrapGates:         wrap,
 		wrapUnitLocks:     wrapLocks,
@@ -147,7 +166,13 @@ func newGateEnvLocks(
 		passwords:         nil,
 		namespaces:        []namespace.Name{"acme", "beta"},
 		failPolicyRead:    nil,
-	})
+	}
+}
+
+func newGateEnvOptions(t *testing.T, opts signInEnvOptions) gateEnv {
+	t.Helper()
+
+	e := newSignInEnvWith(t, opts)
 	sess := e.freshSignIn(t)
 
 	createGateUnits(t, e.store)

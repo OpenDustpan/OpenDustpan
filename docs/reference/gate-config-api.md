@@ -331,6 +331,28 @@ same value in quotes. A new object has version 1.
   Without it, the answer is 428 with `request.precondition-required`, and the
   object does not change. A `PUT` with `If-Match: "0"` also makes a new object.
 
+## Idempotency-Key
+
+A set and a delete of an ownership rule take the optional header
+`Idempotency-Key`. A client that sends a call again after a time-out sends the
+same key and the same request. The key has 1 to 255 printable ASCII characters.
+The server keeps the answer of a key for 24 hours. The other routes on this page
+ignore the header.
+
+- The first request runs. The server stores its answer in the same transaction
+  as the change and its audit entry.
+- A second request with the same key and the same request changes nothing. It
+  gets the first answer, with the header `Idempotent-Replayed: true`. It asks for
+  no new sign-in, because it changes nothing.
+- The server checks the action of the caller again before it sends a stored
+  answer. A caller who lost the action gets 403.
+- The body, the query and the `If-Match` header are part of the request. The same
+  key with another one of them gets 422 with `request.idempotency-key-reused`.
+- A key belongs to one caller, one method and one path.
+- A refused call stores no answer, so the key stays free. The exception is a
+  call that gets 428: the server stores that answer. Send a new key with the
+  `If-Match` header.
+
 ## The gate document
 
 A request body is one JSON object of at most 64 KiB. A field that is not in the
@@ -680,6 +702,9 @@ Each answer holds the field `errorCode`.
 | 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send no `id` and no `scope`. See [the gate document](#the-gate-document), [the access limit document](#the-access-limit-document), [the path set document](#the-path-set-document) or [the ownership rule document](#the-ownership-rule-document) |
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
+| 400 | `request.invalid-query` | A query parameter of the list of ownership rules is not valid | Send the request again without `pageToken`, with a `pageSize` from 1 to 256 |
+| 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key | Send one key of 1 to 255 printable ASCII characters |
+| 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records | Send the request without the header |
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token. For an ownership rule, see [the changes that an access token can make](#changes-that-an-access-token-can-make). | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
@@ -687,6 +712,9 @@ Each answer holds the field `errorCode`.
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
+| 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended | Send the same request again later |
+| 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key` before this request ended. The server stores nothing. | Send the same request again later |
+| 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request | Send a new key for a new request |
 | 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
 | 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set, or the `paths` of an ownership rule, are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |

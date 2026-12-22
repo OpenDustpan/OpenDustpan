@@ -204,6 +204,14 @@ When a caller sends a mutating ownership-rule request with an Idempotency-Key, t
 - **WHEN** The caller retries a put with the same Idempotency-Key and the same body.
 - **THEN** The server answers the stored answer and writes once.
 
+#### Scenario: Replay after the caller lost the action
+- **WHEN** The caller loses the manage action, then retries a put or a delete with the same Idempotency-Key and the same body.
+- **THEN** The server answers 403 and does not send the stored answer.
+
+#### Scenario: Refused write keeps the key free
+- **WHEN** The server refuses a delete with 404, and the caller sends the same request again after the rule exists.
+- **THEN** The server runs the delete.
+
 #### Scenario: Same key with new body refused
 - **WHEN** The caller sends the same Idempotency-Key with a different body.
 - **THEN** The server answers 422 and the stored rule is unchanged.

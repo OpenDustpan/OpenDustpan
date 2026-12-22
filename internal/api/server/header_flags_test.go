@@ -147,7 +147,8 @@ func approvalScenarios() map[string]headertest.Scenario {
 			return headertest.Probe{
 				ETag: tags[etagOf],
 				Send: func(headers map[string]string) headertest.Answer {
-					rec := serveGate(t, h, gateCall{method, target, body, headers["If-Match"]})
+					rec := serveGate(t, keyedGate{h: h, key: headers["Idempotency-Key"]},
+						gateCall{method, target, body, headers["If-Match"]})
 
 					return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 				},
@@ -332,7 +333,8 @@ func gateObjectScenario(seed, doc, method, target, body string) headertest.Scena
 		return headertest.Probe{
 			ETag: put.Header().Get("ETag"),
 			Send: func(headers map[string]string) headertest.Answer {
-				rec := serveGate(t, h, gateCall{method, target, body, headers["If-Match"]})
+				rec := serveGate(t, keyedGate{h: h, key: headers["Idempotency-Key"]},
+					gateCall{method, target, body, headers["If-Match"]})
 
 				return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 			},

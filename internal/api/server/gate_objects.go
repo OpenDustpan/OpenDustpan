@@ -80,6 +80,8 @@ type gateObjectResource struct {
 	reasonQuery bool
 	// matchRequired is true when a replace and a delete need If-Match.
 	matchRequired bool
+	// keyed is true when a set and a delete take the Idempotency-Key header.
+	keyed bool
 	// single is true for an object that a scope holds once, with no ID in its
 	// path and no list route: the approval default.
 	single bool
@@ -117,16 +119,9 @@ func gateObjectScopes() []gateObjectScope {
 func gateObjectResources() []gateObjectResource {
 	return []gateObjectResource{
 		{
-			segment:       "gates",
-			plural:        "Gates",
-			singular:      "Gate",
-			tag:           tagGates,
-			listBody:      gateListSchema,
-			listQuery:     nil,
-			itemBody:      gateSchema,
-			reasonQuery:   true,
-			matchRequired: false,
-			single:        false,
+			segment: "gates", plural: "Gates", singular: "Gate", tag: tagGates,
+			listBody: gateListSchema, listQuery: nil, itemBody: gateSchema,
+			reasonQuery: true, matchRequired: false, keyed: false, single: false,
 		},
 		{
 			segment:       "access-limits",
@@ -138,6 +133,7 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      accessLimitSchema,
 			reasonQuery:   false,
 			matchRequired: false,
+			keyed:         false,
 			single:        false,
 		},
 		{
@@ -150,6 +146,7 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      approvalRuleSchema,
 			reasonQuery:   false,
 			matchRequired: false,
+			keyed:         false,
 			single:        false,
 		},
 		{
@@ -162,6 +159,7 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      approvalDefaultSchema,
 			reasonQuery:   false,
 			matchRequired: false,
+			keyed:         false,
 			single:        true,
 		},
 		{
@@ -174,14 +172,25 @@ func gateObjectResources() []gateObjectResource {
 			itemBody:      pathSetSchema,
 			reasonQuery:   true,
 			matchRequired: true,
+			keyed:         false,
 			single:        false,
 		},
 		{
 			segment: "ownership-rules", plural: "OwnershipRules", singular: "OwnershipRule", tag: tagOwnershipRules,
 			listBody: ownershipRuleListSchema, listQuery: ownershipPageParams(), itemBody: ownershipRuleSchema,
-			reasonQuery: false, matchRequired: true, single: false,
+			reasonQuery: false, matchRequired: true, keyed: true, single: false,
 		},
 	}
+}
+
+// write returns the label l of a set or a delete, with the Idempotency-Key
+// header when the resource takes it.
+func (res *gateObjectResource) write(l apidesc.Label) apidesc.Label {
+	if res.keyed {
+		return l.WithKey()
+	}
+
+	return l
 }
 
 // holds reports whether the scope level has the routes of the resource.
@@ -310,7 +319,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 				match = apidesc.Label.WithIfMatchRequired
 			}
 
-			remove := match(apidesc.Name("delete"+name, res.tag)).On(sc.kind).
+			remove := res.write(match(apidesc.Name("delete"+name, res.tag))).On(sc.kind).
 				WithBodies(apidesc.NoBody, apidesc.NoBody)
 			if res.reasonQuery {
 				remove = remove.WithQuery(reason)
@@ -318,7 +327,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 
 			// A PUT takes no If-Match when it makes a new object, so the
 			// header is never required on it.
-			set := apidesc.Name("set"+name, res.tag).WithIfMatch().WithETag().On(sc.kind).
+			set := res.write(apidesc.Name("set"+name, res.tag)).WithIfMatch().WithETag().On(sc.kind).
 				WithBodies(res.itemBody, res.itemBody)
 			get := apidesc.Name("get"+name, res.tag).WithETag().On(sc.kind).WithBodies(apidesc.NoBody, res.itemBody)
 

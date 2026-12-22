@@ -14,7 +14,7 @@ import (
 func newHarness(*testing.T) gatetest.Harness {
 	s := newMemStore()
 
-	return gatetest.Harness{Store: s, Domain: s}
+	return gatetest.Harness{Store: s, Domain: s, Records: s.db.records}
 }
 
 func TestObjectsConformance(t *testing.T) {
@@ -201,7 +201,7 @@ func TestEveryStoreCaseRuns(t *testing.T) {
 func newDevHarness(*testing.T) gatetest.Harness {
 	s := newMemStoreOfKind(true)
 
-	return gatetest.Harness{Store: s, Domain: s}
+	return gatetest.Harness{Store: s, Domain: s, Records: s.db.records}
 }
 
 func TestApprovers(t *testing.T) {

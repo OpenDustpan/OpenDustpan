@@ -123,14 +123,31 @@ func runOwnershipRuleRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 func ownershipTokenCall(ctx context.Context, t *testing.T, env *e2e.Env, level string, s pathSetStep) {
 	t.Helper()
 
+	ownershipKeyedCall(ctx, t, env, ownershipLabel{level: level, key: ""}, s)
+}
+
+// ownershipLabel names the scope level of a step and its Idempotency-Key. An
+// empty key sends no header.
+type ownershipLabel struct {
+	level, key string
+}
+
+// ownershipKeyedCall sends s with an access token and the key of l.
+func ownershipKeyedCall(ctx context.Context, t *testing.T, env *e2e.Env, l ownershipLabel, s pathSetStep) {
+	t.Helper()
+
 	headers := map[string]string{"Content-Type": "application/json"}
+	if l.key != "" {
+		headers["Idempotency-Key"] = l.key
+	}
+
 	if s.ifMatch != "" {
 		headers["If-Match"] = s.ifMatch
 	}
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: ownershipAgent,
-		Name:      fmt.Sprintf("%s: %s %s with a token answers %d %s", level, s.method, s.path, s.want, s.text),
+		Name:      fmt.Sprintf("%s: %s %s with a token answers %d %s", l.level, s.method, s.path, s.want, s.text),
 		Method:    s.method, Path: s.path, Body: s.body, Want: s.want, Scheme: "",
 		Check: func(body string) error {
 			if !strings.Contains(body, s.text) {
@@ -157,7 +174,21 @@ func ownershipLifecycle(ctx context.Context, t *testing.T, env *e2e.Env, level, 
 	for _, s := range []pathSetStep{
 		{http.MethodGet, list, "", "", http.StatusOK, `"ownershipRules":[]`},
 		{http.MethodPut, item, ownersAutoDoc, "", refused, freshStep},
-		{http.MethodPut, item, ownersEvaluateDoc, "", http.StatusOK, `"mode":"evaluate"`},
+	} {
+		ownershipTokenCall(ctx, t, env, level, s)
+	}
+
+	// The repeat of the create answers the stored answer. Without the key, it is
+	// a replace with no version.
+	for _, s := range []pathSetStep{
+		{http.MethodPut, item, ownersEvaluateDoc, "", http.StatusOK, `"version":1`},
+		{http.MethodPut, item, ownersEvaluateDoc, "", http.StatusOK, `"version":1`},
+		{http.MethodPut, item, ownersNeverDoc, "", http.StatusUnprocessableEntity, "request.idempotency-key-reused"},
+	} {
+		ownershipKeyedCall(ctx, t, env, ownershipLabel{level: level, key: "e2e-create"}, s)
+	}
+
+	for _, s := range []pathSetStep{
 		{http.MethodPut, item, ownersNeverDoc, "", http.StatusPreconditionRequired, "request.precondition-required"},
 		{http.MethodPut, item, ownersNeverDoc, `"9"`, http.StatusConflict, "gate.version-conflict"},
 		{http.MethodPut, item, ownersNeverDoc, `"1"`, http.StatusOK, `"version":2`},

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -219,17 +220,48 @@ func (h *Handler) readOwnershipRule(
 func (h *Handler) writeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	ctx := r.Context()
+	// The answer is made in the transaction of the write, so the setting is read
+	// before it.
+	enforced := h.freshRequired(r.Context())
 
-	stored, err := h.putOwnershipRule(w, r, p, obj)
-	if err != nil {
-		h.refuseOwnership(w, r, obj, err)
+	h.keyed(w, r, p, keyedCall{
+		build: func(result any) (idempotency.Answer, error) {
+			stored, ok := result.(gate.OwnershipRule)
+			if !ok {
+				return idempotency.Answer{}, errOwnershipResult
+			}
 
-		return
-	}
+			return ownershipAnswer(stored, enforced)
+		},
+		serve: func(w http.ResponseWriter, r *http.Request) {
+			stored, err := h.putOwnershipRule(w, r, p, obj)
+			if err != nil {
+				h.refuseOwnership(w, r, obj, err)
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, ownershipRuleOf(stored, h.freshRequired(ctx)))
+				return
+			}
+
+			answer, err := ownershipAnswer(stored, enforced)
+			if err != nil {
+				h.writeError(r.Context(), w, err)
+
+				return
+			}
+
+			writeAnswer(w, answer)
+		},
+		required: false,
+	})
+}
+
+// errOwnershipResult reports a store that passed no ownership rule for the
+// answer of a set.
+var errOwnershipResult = errors.New("the store passed no ownership rule for the answer")
+
+// ownershipAnswer makes the answer of a set. The stored answer of a keyed
+// request and the sent answer both come from it.
+func ownershipAnswer(stored gate.OwnershipRule, enforced bool) (idempotency.Answer, error) {
+	return jsonAnswer(http.StatusOK, stored.Version, ownershipRuleOf(stored, enforced), "")
 }
 
 // putOwnershipRule reads, checks and stores the rule of the request r.
@@ -325,13 +357,19 @@ func stepOfRequest(rule gate.OwnershipRule, prev int64) bool {
 func (h *Handler) removeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	if err := h.deleteOwnershipRule(r, p, obj); err != nil {
-		h.refuseOwnership(w, r, obj, err)
+	h.keyed(w, r, p, keyedCall{
+		build: noContentAnswer,
+		serve: func(w http.ResponseWriter, r *http.Request) {
+			if err := h.deleteOwnershipRule(r, p, obj); err != nil {
+				h.refuseOwnership(w, r, obj, err)
 
-		return
-	}
+				return
+			}
 
-	w.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(http.StatusNoContent)
+		},
+		required: false,
+	})
 }
 
 // deleteOwnershipRule deletes the rule of the request r.
