@@ -14,7 +14,7 @@ func displayWith(value string) []byte {
 	return []byte(displayStart + `"extra":` + value + "}")
 }
 
-func TestUploadMode(t *testing.T) {
+func TestEqualUploadDisplays(t *testing.T) {
 	t.Parallel()
 
 	if !tofuplan.EqualUploadDisplays(realPlan, realPlan) {
@@ -29,12 +29,12 @@ func TestUploadMode(t *testing.T) {
 		{"9007199254740993", "90071992547409930e-1"},
 	} {
 		if !tofuplan.EqualUploadDisplays(displayWith(pair[0]), displayWith(pair[1])) {
-			t.Error("equivalent JSON values differ")
+			t.Errorf("%s and %s are the same value and differ", pair[0], pair[1])
 		}
 	}
 }
 
-func TestUploadModeMismatch(t *testing.T) {
+func TestEqualUploadDisplaysMismatch(t *testing.T) {
 	t.Parallel()
 
 	for _, field := range []string{"timestamp", "configuration", "prior_state", "output_changes", "resource_changes"} {
@@ -57,12 +57,12 @@ func TestUploadModeMismatch(t *testing.T) {
 		{`{"mode":"normal","actions":[]}`, `{"mode":"destroy","actions":[]}`},
 	} {
 		if tofuplan.EqualUploadDisplays(displayWith(pair[0]), displayWith(pair[1])) {
-			t.Error("different JSON values compare equal")
+			t.Errorf("%s and %s differ and compare equal", pair[0], pair[1])
 		}
 	}
 }
 
-func TestUploadModeDenied(t *testing.T) {
+func TestEqualUploadDisplaysRefused(t *testing.T) {
 	t.Parallel()
 
 	for name, raw := range map[string][]byte{
@@ -75,17 +75,54 @@ func TestUploadModeDenied(t *testing.T) {
 		"nested duplicate":   displayWith(`[{"a":1,"\u0061":1}]`),
 		"truncated":          displayWith("["),
 		"trailing":           []byte(string(realPlan) + "{}"),
+		"trailing letter":    []byte(string(realPlan) + "x"),
+		"trailing bracket":   []byte(string(realPlan) + "}"),
+		"trailing zero byte": []byte(string(realPlan) + "\x00"),
+		"null values":        []byte(`{"format_version":"1.2","terraform_version":"1.12.12","planned_values":null}`),
 		"invalid UTF-8":      displayWith("\"\xff\""),
 		"lone surrogate":     displayWith(`"\ud800"`),
 		"exponent":           displayWith("1e2147483648"),
 		"number":             displayWith(strings.Repeat("1", 1025)),
 		"depth":              displayWith(strings.Repeat("[", 64) + strings.Repeat("]", 64)),
-		"tokens":             displayWith("[" + strings.Repeat("0,", 100_000) + "0]"),
+		"tokens":             displayWith("[" + strings.Repeat("0,", 500_000) + "0]"),
 		"bytes":              displayWith(`"` + strings.Repeat("a", 8<<20) + `"`),
 	} {
 		if tofuplan.EqualUploadDisplays(raw, raw) || tofuplan.EqualUploadDisplays(raw, realPlan) ||
 			tofuplan.EqualUploadDisplays(realPlan, raw) {
 			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+// TestEqualUploadDisplaysAtLimits accepts the greatest value of each limit, and
+// refuses one more.
+func TestEqualUploadDisplaysAtLimits(t *testing.T) {
+	t.Parallel()
+
+	// Two delimiters of the document, four names, two versions, two delimiters
+	// of the planned values and two of the array.
+	const otherTokens = 12
+
+	list := func(n int) []byte { return displayWith("[" + strings.Repeat("0,", n-1) + "0]") }
+	nested := func(n int) []byte { return displayWith(strings.Repeat("[", n) + strings.Repeat("]", n)) }
+	text := func(n int) []byte {
+		return displayWith(`"` + strings.Repeat("a", n-len(displayWith(`""`))) + `"`)
+	}
+
+	for name, tc := range map[string]struct{ at, over []byte }{
+		"bytes":    {text(8 << 20), text(8<<20 + 1)},
+		"tokens":   {list(500_000 - otherTokens), list(500_000 - otherTokens + 1)},
+		"depth":    {nested(63), nested(64)},
+		"number":   {displayWith(strings.Repeat("1", 1024)), displayWith(strings.Repeat("1", 1025))},
+		"exponent": {displayWith("1e2147483647"), displayWith("1e2147483648")},
+		"negative": {displayWith("1e-2147483648"), displayWith("1e-2147483649")},
+	} {
+		if !tofuplan.EqualUploadDisplays(tc.at, tc.at) {
+			t.Errorf("%s: refused the greatest value", name)
+		}
+
+		if tofuplan.EqualUploadDisplays(tc.over, tc.over) {
+			t.Errorf("%s: accepted one more", name)
 		}
 	}
 }

@@ -12,9 +12,12 @@ import (
 
 // These are comparison budgets per document, independent of the transport
 // limit. Count object names and delimiters too, even for empty containers.
+// The tokens limit the memory: many small values cost far more than their text.
+// A real display has about 8 bytes for each token, so an ordinary one of about
+// 4 MiB passes.
 const (
 	maxDisplayBytes  = 8 << 20
-	maxDisplayTokens = 100_000
+	maxDisplayTokens = 500_000
 	maxDisplayDepth  = 64
 	maxNumberBytes   = 1024
 	exponentBits     = 32
@@ -22,7 +25,10 @@ const (
 
 // EqualUploadDisplays compares the complete uploaded and independently
 // rendered JSON documents. It neither authenticates the render nor proves
-// saved plan mode. Even a match must never authorize an upload.
+// saved plan mode. Even a match must never authorize an upload. False means that
+// the displays differ, or that one of them is not valid, has another version of
+// the tool or of the format, or is over a limit. So false is no proof of a forged
+// display.
 func EqualUploadDisplays(uploaded, rendered []byte) bool {
 	want := readDisplay(rendered)
 	if want == nil {
