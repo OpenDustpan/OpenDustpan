@@ -228,7 +228,7 @@ func TestCheckChangeArchivedShowsCLIError(t *testing.T) {
 		}
 	})
 
-	fake := "#!/usr/bin/env bash\nprintf 'Cannot find module\\n::error::\\033[31mfake\\n'\nexit 7\n"
+	fake := "#!/usr/bin/env bash\nprintf 'Cannot find module\\n::error::\\033[31mfake\\r\\n##[error]x\\n'\nprintf 'z%.0s' {1..5000}\nexit 7\n"
 	if err = root.WriteFile("npx", []byte(fake), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -238,9 +238,13 @@ func TestCheckChangeArchivedShowsCLIError(t *testing.T) {
 		t.Errorf("exit = %d, want 2", code)
 	}
 
-	for _, want := range []string{"failed with exit code 7", "npx output: Cannot find module\n", "npx output: ::error::[31mfake\n"} {
+	for _, want := range []string{"failed with exit code 7", "npx output: Cannot find module\n", "npx output: ::error::[31mfake\n", "npx output: ## [error]x\n"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
 		}
+	}
+
+	if n := strings.Count(stderr, "z"); n == 0 || n > 4000 {
+		t.Errorf("the output has %d characters of the long line, want 1 to 4000", n)
 	}
 }

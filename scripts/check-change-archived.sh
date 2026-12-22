@@ -47,11 +47,13 @@ listing=$(cd "$root" && OPENSPEC_TELEMETRY=0 DO_NOT_TRACK=1 OPENSPEC_NO_UPDATE_C
   DISABLE_TELEMETRY=1 npx --yes @fission-ai/openspec@1.15.0 list --json) || status=$?
 if [ "$status" -ne 0 ]; then
   echo "error: \"npx @fission-ai/openspec@1.15.0 list --json\" failed with exit code $status, so the check cannot read the task counts." >&2
-  # The CLI writes its error as JSON on standard output. The prefix keeps a line
-  # of that text from being read as a command of the CI log.
+  # The CLI writes its error as JSON on standard output. That text can come from
+  # a pull request. The prefix and the split of "##[" keep it from being read as
+  # a command of the CI log.
   if [ -n "$listing" ]; then
     while IFS= read -r line; do
-      printf 'npx output: %s\n' "${line//[^[:print:]]/}" >&2
+      line="${line//[^[:print:]]/}"
+      printf 'npx output: %s\n' "${line//'##['/'## ['}" >&2
     done <<<"${listing:0:4000}"
   fi
   exit 2
