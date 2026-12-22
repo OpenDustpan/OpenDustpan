@@ -680,3 +680,59 @@ func TestLocationNeedsBothActions(t *testing.T) {
 		})
 	}
 }
+
+// TestLocationSeenConnection proves which writes of the owner with no connection in
+// the body approve the location.
+func TestLocationSeenConnection(t *testing.T) {
+	t.Parallel()
+
+	approved := func(t *testing.T, r *locationRig, conn, repo string) {
+		t.Helper()
+
+		if got := r.stored(t).Approved; got != unitsettings.LocationOf(conn, repo) {
+			t.Errorf("approved = %+v, want %q %q", got, conn, repo)
+		}
+	}
+
+	t.Run("the approved connection", func(t *testing.T) {
+		t.Parallel()
+
+		r := newLocationRig(t)
+		r.mustPut(t, locationOwner, "", "acme/infra", "")
+		r.attach(t, "app", r.unit)
+		r.mustPut(t, locationOwner, "", "acme/other", "")
+		approved(t, r, firstConnection, "acme/other")
+
+		r.mustPut(t, locationOwner, "", "", "")
+		approved(t, r, "", "")
+	})
+
+	t.Run("no profile", func(t *testing.T) {
+		t.Parallel()
+
+		r := newLocationRig(t)
+		r.mustPut(t, locationMember, "", "acme/infra", "")
+		r.forge.byDefault = secondConnection
+		r.mustPut(t, locationMember, "", "acme/infra", "")
+		approved(t, r, secondConnection, "acme/infra")
+	})
+
+	t.Run("no approval and no connection", func(t *testing.T) {
+		t.Parallel()
+
+		r := newLocationRig(t)
+		r.attach(t, "app", r.unit)
+		r.forge.byDefault = ""
+
+		s := *unitRecord("", plannerLocation("", "acme/infra", "main", ""))
+		s.Unit = r.unit
+
+		if _, err := r.env.store.UnitSettings().Put(t.Context(), &s, 0, r.env.ns.Fence(),
+			nsChange(r.env.ns.CreatedAt, r.env.ns.Name, "settings")); err != nil {
+			t.Fatal(err)
+		}
+
+		r.mustPut(t, locationOwner, "", "acme/infra", "web")
+		approved(t, r, "", "")
+	})
+}
