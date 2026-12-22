@@ -10,7 +10,7 @@ Main has a notification model in `pkg/notify`: an outbox, deliveries with leases
 4. **Personal tokens only.** The service lists tokens with `Kind == KindPersonal`. Other kinds are parked.
 5. **No secret in the notification.** The attributes hold the token ID, the name, the expiry time (RFC 3339) and the level. The notification never holds the secret, the digest or a prefix.
 6. **Fit before append.** The service calls `Notification.Fit` before `Append`, so a long token name never fails the job.
-7. **The owner must be enabled.** The service skips a token whose owner is disabled or deleted, and counts it. The dispatcher also reads the contacts again before each attempt, so a person who lost access gets nothing (the port returns no contact for a disabled principal).
+7. **The owner must be enabled.** The service skips a token whose owner is disabled or deleted, and counts it. A later sender must check the token and the owner again before it sends, because a token can change after the write.
 
 ## Contract
 
@@ -42,7 +42,7 @@ The service has unexported fields and a constructor that checks that each port i
 
 ## Risks
 
-- A person with no verified email gets no warning. The delivery record says "no contact".
+- The server sends no email and makes no delivery record until #4153 is done. The guide says so.
 - A large installation lists many tokens each hour. The list pages by (created time, ID) with a page size, and the filter keeps only the tokens that expire within 14 days.
 
 ## Layers (defense in depth)
@@ -66,12 +66,8 @@ sequenceDiagram
 participant J as Hourly job
 participant T as Token service
 participant O as Outbox
-participant D as Dispatcher
-participant E as Email sender
 J->>T: list personal tokens that expire within 14 days
 J->>O: Append(token.expiry-warning, Recipient owner, dedupe key)
-O-->>D: notification
-D->>E: delivery to the verified address
 ```
 
 ## Quality attributes
@@ -87,7 +83,6 @@ flowchart LR
 subgraph Server
 J[Job] --> S[Service] --> O[Outbox]
 end
-O --> D[Dispatcher] --> M[SMTP relay]
 ```
 
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
@@ -95,7 +90,7 @@ O --> D[Dispatcher] --> M[SMTP relay]
 | Service to outbox | I | The notification leaks a secret | encode or contain | Fixed attribute list, `Fit` | Name with hostile text |
 | Service to outbox | S | A warning goes to the wrong person | authorize at point of use | The recipient is the owner of the token row | Token of person A gives a recipient A only |
 | Service to outbox | D | A repeat floods the outbox | limit | The dedupe key | Run the job many times |
-| Job | R | A sent warning leaves no record | fail closed | The delivery record of `pkg/notify` | Covered by the dispatcher change |
+| Job | R | A recorded warning leaves no record | fail closed | The outbox row. A denied run writes an audit entry | A run with no grant writes one denied entry and no row |
 
 ## Failure modes
 
@@ -103,4 +98,4 @@ O --> D[Dispatcher] --> M[SMTP relay]
 | --- | --- | --- | --- |
 | list tokens | Store error | The next tick | No notification |
 | append | Store or fence error | The next tick | Nothing partial: one transaction |
-| delivery | SMTP error | By `pkg/notify` | Delivery record |
+| authorize | The grant of the housekeeping principal is gone | The next tick | No notification, one denied audit entry |

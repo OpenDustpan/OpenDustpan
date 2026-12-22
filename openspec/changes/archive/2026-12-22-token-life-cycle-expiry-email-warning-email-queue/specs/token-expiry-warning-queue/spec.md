@@ -18,7 +18,7 @@ The server SHALL append one notification of the type `token.expiry-warning` for 
 
 #### Scenario: rotation
 - **WHEN** a rotation moves the expiry of the token
-- **THEN** the next warning has a new dedupe key
+- **THEN** the next warning has a new dedupe key, and the old token gets no more warnings
 
 ### Requirement: no-warning-for-ended-or-other-tokens
 
@@ -39,3 +39,11 @@ The notification SHALL hold only the token ID, the token name, the expiry time a
 #### Scenario: hostile name
 - **WHEN** the token name holds CR, LF and 1000 characters
 - **THEN** the stored text is cut to the bounds and holds no line break
+
+### Requirement: warning-job-needs-its-grant
+
+The server SHALL run the job as the principal `housekeeping:token-sweep`, and SHALL check `server:manage-token-policy` on the installation before the scan and before each write. If the check denies, then the server SHALL read no more tokens, write no more warnings and write one audit entry with the outcome denied.
+
+#### Scenario: revoked grant
+- **WHEN** the housekeeping principal has no grant with the action and the job runs
+- **THEN** no notification is stored, and one audit entry with the action `token:expiry-warning` and the outcome denied is stored
