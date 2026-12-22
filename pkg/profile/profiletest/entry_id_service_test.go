@@ -189,3 +189,22 @@ func TestCallerCannotChooseAnID(t *testing.T) {
 		t.Errorf("a refused save made revision %d, %v", p.Latest, getErr)
 	}
 }
+
+// TestIDsKeepTheComments writes IDs into a document with comments at each place that
+// the server writes to.
+func TestIDsKeepTheComments(t *testing.T) {
+	t.Parallel()
+
+	const doc = "# head\n\nschemaVersion: 1\nproviders:\n  p:\n    use: login/x # beside\n\n    # under use\n\n" +
+		"  q:\n    # over use\n    use: login/y\nvalues:\n  a:\n    # over a\n    $value: 1\n    # under a\n\n  b: 2\n\n# foot\n"
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", doc)
+
+	stored := documentOf(t, fx, "root", 1)
+	for _, comment := range []string{"head", "beside", "under use", "over use", "over a", "under a", "foot"} {
+		if strings.Count(stored, "# "+comment+"\n") != 1 {
+			t.Errorf("the comment %q is not one time in\n%s", comment, stored)
+		}
+	}
+}
