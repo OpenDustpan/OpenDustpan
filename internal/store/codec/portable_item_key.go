@@ -99,19 +99,22 @@ func PeekPortableItemKey(
 	return itemKeyFromPortable(key, ns)
 }
 
-// firstRowOf is firstPortableRow for the file of table in files.
+// firstRowOf is firstPortableRow for the file of table in files. The list
+// comes from the backup: a list with no such file, also an empty one, is
+// backup.ErrCorrupt.
 func firstRowOf(
 	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, table string,
 	match func(row portableRow) bool,
 ) (portableRow, bool, error) {
-	i := slices.IndexFunc(files, func(f backup.PortableFile) bool { return f.Table == table })
-	if i < 0 {
-		var none portableRow
-
-		return none, false, fmt.Errorf("the SQL part holds no %s file: %w", table, backup.ErrCorrupt)
+	for _, file := range files {
+		if file.Table == table {
+			return firstPortableRow(ctx, open, file, table, match)
+		}
 	}
 
-	return firstPortableRow(ctx, open, files[i], table, match)
+	var none portableRow
+
+	return none, false, fmt.Errorf("the SQL part holds no %s file: %w", table, backup.ErrCorrupt)
 }
 
 // itemKeyFromPortable converts one decoded row of item_keys, and the row of

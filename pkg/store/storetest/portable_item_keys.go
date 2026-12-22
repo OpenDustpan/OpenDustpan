@@ -101,6 +101,19 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 		}
 	}
 
+	for name, list := range map[string][]backup.PortableFile{
+		"no list":            nil,
+		"an empty list":      {},
+		"no item_keys file":  withoutTable(files, "item_keys"),
+		"no namespaces file": withoutTable(files, "namespaces"),
+	} {
+		if _, _, err := dst.PeekPortableItemKey(t.Context(), sink.read, list, "kek-live"); !errors.Is(
+			err, backup.ErrCorrupt,
+		) {
+			t.Errorf("peek item key in a backup with %s: err = %v, want ErrCorrupt", name, err)
+		}
+	}
+
 	table := backup.PortablePath("item_keys")
 	row := map[string]any{
 		"id": "ik-hostile", "namespace_id": ns.ID.String(), "scope_id": "stk-1", "kind": "plan", "item": "pln-1",
@@ -117,6 +130,11 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 	) || errors.Is(err, backup.ErrNoDataKey) {
 		t.Errorf("peek a hostile item key row: err = %v, want ErrCorrupt", err)
 	}
+}
+
+// withoutTable returns files with no file of table.
+func withoutTable(files []backup.PortableFile, table string) []backup.PortableFile {
+	return slices.DeleteFunc(slices.Clone(files), func(f backup.PortableFile) bool { return f.Table == table })
 }
 
 // storeItemKeyRecord stores the record of one item key of wrapperID, with no
