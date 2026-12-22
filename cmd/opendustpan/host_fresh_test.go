@@ -30,7 +30,7 @@ func writeFreshAuthSetting(ctx context.Context, t *testing.T, b *dustpan.Builtin
 
 	_, err = svc.Patch(ctx, setting.InstallationScope(),
 		setting.Patch{{Key: setting.SettingFreshAuthEnabled, Value: "true", Delete: false}},
-		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: false})
+		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: setting.FreshStepMissing})
 	if err != nil {
 		t.Fatalf("set %s: %v", setting.SettingFreshAuthEnabled, err)
 	}

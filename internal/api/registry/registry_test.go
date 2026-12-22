@@ -93,6 +93,14 @@ func (testAuthn) AuthenticateToken(_ context.Context, token string) (identity.Pr
 	}, nil
 }
 
+// testGrants says that each subject except keyholder holds a grant in the
+// namespace acme.
+type testGrants struct{}
+
+func (testGrants) HoldsGrantIn(_ context.Context, p identity.Principal, ns namespace.Name) (bool, error) {
+	return p.Subject != "keyholder" && ns == "acme", nil
+}
+
 // testAuthz allows the actions of the subject, minus the denied ones.
 type testAuthz struct{ deny map[identity.Action]bool }
 
@@ -304,6 +312,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 	keys := &failingKeys{KeyStore: store.RegistryKeys(), fail: atomic.Bool{}}
 
 	svc, err := service.New(service.Config{
+		Grants:                testGrants{},
 		Store:                 registryStore,
 		Keys:                  keys,
 		Verifier:              verifier,
@@ -324,7 +333,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		// One principal holds every slot in the spool tests of this package.
 		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
 		PluginURLs:                  signer,
-		Grants:                      fixtureGrants{},
+		GrantNames:                  fixtureGrants{},
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
@@ -339,6 +348,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
+		Grants:      testGrants{},
 		AddressGate: nil,
 		Service:     svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
 		Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: idem,
@@ -1386,6 +1396,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiregistry.NewHandler(apiregistry.Config{
+		Grants:      nil,
 		AddressGate: nil,
 		Service:     nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: nil, Logger: nil,

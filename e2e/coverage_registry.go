@@ -91,6 +91,7 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		MaxPluginSpoolsPerPrincipal: 0,
 		PluginURLs:                  nil,
 		Grants:                      nil,
+		GrantNames:                  nil,
 	})
 	if err != nil {
 		tb.Fatalf("registry service: %v", err)
@@ -107,6 +108,7 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Idempotency:    nil,
+		Grants:         nil,
 		Logger:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {

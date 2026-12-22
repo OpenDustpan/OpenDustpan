@@ -71,6 +71,7 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 	}
 
 	svc, err := service.New(service.Config{
+		Grants: nil, GrantNames: nil,
 		Store: store.Registry(), Keys: store.RegistryKeys(), Verifier: pgpverify.Verifier{Now: nil},
 		Inspector: pgpverify.Verifier{Now: nil}, Blobs: blobs, Namespaces: store,
 		Authorizer: testAuthz{deny: denied}, Audit: store,
@@ -85,13 +86,13 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 		MaxPluginSpools:             0,
 		MaxPluginSpoolsPerPrincipal: 0,
 		PluginURLs:                  nil,
-		Grants:                      nil,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
+		Grants:      nil,
 		AddressGate: nil,
 		Service:     svc, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: denied},
 		Audit: store, Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,

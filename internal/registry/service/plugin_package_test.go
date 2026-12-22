@@ -86,7 +86,7 @@ func newPackageEnvOf(t *testing.T, parts packageParts, states map[string]registr
 
 	cfg.PluginURLs = parts.signer
 	cfg.Authorizer = parts.authz
-	cfg.Grants = parts.grants
+	cfg.GrantNames = parts.grants
 
 	svc, err := service.New(cfg)
 	if err != nil {
@@ -196,8 +196,8 @@ func requireIssueChanges(t *testing.T, changes []audit.Change, u pluginurl.URL) 
 	}
 }
 
-// fakeGrants names ids, or fails with err. It records the last question.
-type fakeGrants struct {
+// fakeGrantNames names ids, or fails with err. It records the last question.
+type fakeGrantNames struct {
 	ids []string
 	err error
 
@@ -205,11 +205,11 @@ type fakeGrants struct {
 	object identity.Object
 }
 
-func grantsNamed(ids ...string) *fakeGrants {
-	return &fakeGrants{ids: ids, err: nil, action: "", object: identity.ServerObject()}
+func grantsNamed(ids ...string) *fakeGrantNames {
+	return &fakeGrantNames{ids: ids, err: nil, action: "", object: identity.ServerObject()}
 }
 
-func (g *fakeGrants) GrantIDsFor(
+func (g *fakeGrantNames) GrantIDsFor(
 	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
 ) ([]string, error) {
 	g.action, g.object = action, obj
@@ -237,7 +237,7 @@ func TestResolvePluginPackage_GrantsAudited(t *testing.T) {
 	req := service.PluginPackageRequest{Namespace: "acme", Name: "payments", Version: "1.0.0"}
 
 	for name, tc := range map[string]struct {
-		grants *fakeGrants
+		grants *fakeGrantNames
 		admin  bool
 		want   string
 	}{
@@ -290,11 +290,9 @@ func TestResolvePluginPackage_GrantsUnreadable(t *testing.T) {
 	}
 }
 
-var errGrantsDown = errors.New("grants store down")
-
 // newPackageEnvGrants returns a service with a signer and the grant port
 // grants, which may be nil, over one published version.
-func newPackageEnvGrants(t *testing.T, grants *fakeGrants) packageEnv {
+func newPackageEnvGrants(t *testing.T, grants *fakeGrantNames) packageEnv {
 	t.Helper()
 
 	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
