@@ -1,4 +1,4 @@
-Issue: #2525. Part of the milestone 5 exit test, step 13 (output sharing in both directions).
+Issue: #4123. Part of the milestone 5 exit test, step 13 (output sharing in both directions).
 
 ## Why
 
@@ -136,7 +136,7 @@ rule shares).
    owner of the port, `add-profile-provider-port-its`.
 2. **The source of the job ID.** ADR 273 decision 5 names the claim of the job token, and no such
    token exists at the open. Proposal: the claim of the job session, which the credentials route
-   checks. RFC 148 has the question and the options. Decides: the project owner.
+   checks. RFC 148 (#5658) has the question and the options. Decides: the project owner.
 
 Considered and answered:
 
