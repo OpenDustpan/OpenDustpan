@@ -80,7 +80,7 @@ func TestRestoreSwapLosesALockConflictOnTheDurableTables(t *testing.T) {
 
 	ops := s.DurableOperationsPort()
 
-	if _, ok := mustGetOperation(t, ops, staged.Swap.Operation).Step(backup.RestoreStepSwap); ok {
+	if _, ok := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation).Step(backup.RestoreStepSwap); ok {
 		t.Fatal("the failed swap recorded its step")
 	}
 
@@ -88,7 +88,7 @@ func TestRestoreSwapLosesALockConflictOnTheDurableTables(t *testing.T) {
 		t.Fatalf("swap after the conflict = %v, want nil", err)
 	}
 
-	if _, ok := mustGetOperation(t, ops, staged.Swap.Operation).Step(backup.RestoreStepSwap); !ok {
+	if _, ok := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation).Step(backup.RestoreStepSwap); !ok {
 		t.Fatal("the swap after the conflict did not record its step")
 	}
 }

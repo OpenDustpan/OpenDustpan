@@ -86,10 +86,10 @@ func checkHolderWarning(t *testing.T, logger *slog.Logger, logs SwapLogForTest) 
 	}
 }
 
-func checkNoSwapStep(t *testing.T, s *Store, staged storetest.StagedArea) {
+func checkNoSwapStep(ctx context.Context, t *testing.T, s *Store, staged storetest.StagedArea) {
 	t.Helper()
 
-	op := mustGetOperation(t, s.DurableOperationsPort(), staged.Swap.Operation)
+	op := mustGetOperation(ctx, t, s.DurableOperationsPort(), staged.Swap.Operation)
 	if _, ok := op.Step(backup.RestoreStepSwap); ok {
 		t.Fatal("unexpected swap step")
 	}
@@ -104,7 +104,7 @@ func TestSwapWaitRefusals(t *testing.T) {
 
 	logs := make(SwapLogForTest, 4)
 	s, staged := StageWaitingSwapForTest(t, slog.New(logs))
-	before := swapAuditCount(t, s)
+	before := swapAuditCount(t.Context(), t, s)
 	catalog := s.reads.inner
 
 	stale := staged.Swap
@@ -133,21 +133,21 @@ func TestSwapWaitRefusals(t *testing.T) {
 		if !errors.Is(err, tc.want) || kept.ExpiredUpdateLeases != 0 {
 			t.Fatalf("%s: wrong error or result", tc.name)
 		}
-		checkNoSwapStep(t, s, staged)
+		checkNoSwapStep(t.Context(), t, s, staged)
 		if got := readFailoverVersion(t.Context(), s); got.err != nil || got.version != 1 {
 			t.Fatalf("%s: live namespace changed or unavailable", tc.name)
 		}
-		if len(logs) != 0 || swapAuditCount(t, s) != before {
+		if len(logs) != 0 || swapAuditCount(t.Context(), t, s) != before {
 			t.Fatalf("%s: unexpected log or audit write", tc.name)
 		}
 	}
 }
 
-func swapAuditCount(t *testing.T, s *Store) int {
+func swapAuditCount(ctx context.Context, t *testing.T, s *Store) int {
 	t.Helper()
 
 	var count int
-	if err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM audit_entries").Scan(&count); err != nil {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM audit_entries").Scan(&count); err != nil {
 		t.Fatalf("count audit entries: %v", err)
 	}
 	return count
@@ -193,7 +193,7 @@ func TestSwapWaitCancellation(t *testing.T) {
 	t.Parallel()
 
 	s, staged := StageWaitingSwapForTest(t, slog.New(slog.DiscardHandler))
-	before := swapAuditCount(t, s)
+	before := swapAuditCount(t.Context(), t, s)
 	ctx := t.Context()
 	HoldSwapForTest(ctx, t, s, func(wait func()) {
 		apply, cancel := context.WithCancel(ctx)
@@ -220,8 +220,8 @@ func TestSwapWaitCancellation(t *testing.T) {
 			t.Fatal("swap still waiting after cancellation")
 		}
 	})
-	checkNoSwapStep(t, s, staged)
-	if swapAuditCount(t, s) != before {
+	checkNoSwapStep(t.Context(), t, s, staged)
+	if swapAuditCount(t.Context(), t, s) != before {
 		t.Fatal("canceled swap wrote audit data")
 	}
 }

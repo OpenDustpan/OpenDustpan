@@ -12,6 +12,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
+// errOtherFailure is a failure of a swap attempt that is not a held lock.
+var errOtherFailure = errors.New("other failure")
+
 // TestSwapWaitLetsServerAuditWritesRun proves that a restore swap that waits
 // for a long snapshot read does not stop the writes of the audit scope of the
 // installation. Each start of an instance and each audited change of the
@@ -22,8 +25,8 @@ func TestSwapWaitLetsServerAuditWritesRun(t *testing.T) {
 	t.Parallel()
 
 	s, staged := StageWaitingSwapForTest(t, slog.New(slog.DiscardHandler))
-	before := swapAuditCount(t, s)
 	ctx := t.Context()
+	before := swapAuditCount(ctx, t, s)
 	done := make(chan error, 1)
 
 	const writes = 5
@@ -48,18 +51,18 @@ func TestSwapWaitLetsServerAuditWritesRun(t *testing.T) {
 			}
 		}
 
-		if got := swapAuditCount(t, s); got != before+writes {
+		if got := swapAuditCount(ctx, t, s); got != before+writes {
 			t.Errorf("audit entries while the swap waits = %d, want %d", got, before+writes)
 		}
 
-		checkNoSwapStep(t, s, staged)
+		checkNoSwapStep(ctx, t, s, staged)
 	})
 
 	if err := <-done; err != nil {
 		t.Fatalf("swap after the long read: %v", err)
 	}
 
-	op := mustGetOperation(t, s.DurableOperationsPort(), staged.Swap.Operation)
+	op := mustGetOperation(ctx, t, s.DurableOperationsPort(), staged.Swap.Operation)
 	if _, ok := op.Step(backup.RestoreStepSwap); !ok {
 		t.Fatal("the swap recorded no step after the long read")
 	}
@@ -69,8 +72,6 @@ func TestSwapWaitLetsServerAuditWritesRun(t *testing.T) {
 // swap reports when the context ends before and after it got the lock.
 func TestRetrySwapLock(t *testing.T) {
 	t.Parallel()
-
-	other := errors.New("other failure")
 
 	for _, tc := range []struct {
 		name string
@@ -82,8 +83,8 @@ func TestRetrySwapLock(t *testing.T) {
 		attempts int
 	}{
 		{"lock at the third attempt", []error{errSwapLockHeld, errSwapLockHeld, nil}, true, time.Hour, nil, 3},
-		{"other failure", []error{other}, false, time.Hour, other, 1},
-		{"other failure after a wait", []error{errSwapLockHeld, other}, true, time.Hour, other, 2},
+		{"other failure", []error{errOtherFailure}, false, time.Hour, errOtherFailure, 1},
+		{"other failure after a wait", []error{errSwapLockHeld, errOtherFailure}, true, time.Hour, errOtherFailure, 2},
 		{"end of the context", []error{errSwapLockHeld}, false, 10 * time.Millisecond, context.DeadlineExceeded, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,7 +117,6 @@ func TestRetrySwapLock(t *testing.T) {
 func TestRetrySwapLockKeepsTheErrorOfTheSwap(t *testing.T) {
 	t.Parallel()
 
-	other := errors.New("other failure")
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := &swapWait{logger: nil, holder: nil, locked: false}
 	attempts := 0
@@ -131,9 +131,9 @@ func TestRetrySwapLockKeepsTheErrorOfTheSwap(t *testing.T) {
 
 		cancel()
 
-		return other
+		return errOtherFailure
 	})
-	if !errors.Is(err, other) || errors.Is(err, context.Canceled) {
-		t.Fatalf("error of a swap that got the lock = %v, want %v only", err, other)
+	if !errors.Is(err, errOtherFailure) || errors.Is(err, context.Canceled) {
+		t.Fatalf("error of a swap that got the lock = %v, want %v only", err, errOtherFailure)
 	}
 }
