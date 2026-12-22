@@ -124,7 +124,7 @@ func parseRunnerPoolsFlags(args []string, stderr io.Writer) (runnerPoolsFlags, s
 	}
 
 	format := strings.TrimSpace(f.output)
-	if format != "" && format != "json" {
+	if format != "" && format != outputJSON {
 		return f, "", argumentError(runnerPoolsCommand, "--output json", usage)
 	}
 
@@ -192,7 +192,7 @@ func RunnerPoolsList(ctx context.Context, args []string, stdout, stderr io.Write
 		return err
 	}
 
-	if strings.TrimSpace(f.output) == "json" {
+	if strings.TrimSpace(f.output) == outputJSON {
 		return writeLine(stdout, runnerPoolsCommand, "%s\n", strings.TrimSpace(string(raw)))
 	}
 

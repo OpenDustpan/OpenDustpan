@@ -10,25 +10,32 @@ package cli
 // plan. The exit code is 0 on success and 1 on any refusal.
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	stdjson "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode/utf16"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	namespacedomain "opendustpan.org/opendustpan/pkg/namespace"
 )
 
 const (
 	// jobPlanCommand is the command path, as the errors name it.
 	jobPlanCommand = "job plan"
+	// outputJSON is the value of --output for JSON.
+	outputJSON = "json"
 	// jobPlanUsage is the flags and the operand of the command.
 	jobPlanUsage = "--namespace <namespace> [--output json] <job-id>"
 	// maxJobIDLength is the length of the longest job ID that the command
@@ -36,9 +43,12 @@ const (
 	maxJobIDLength = 64
 	// jobPlanPageSize is the number of changes that the command asks for at one
 	// time.
-	jobPlanPageSize = 50
+	jobPlanPageSize = 200
 	// jobPlanMaxAnswer is the largest page that the command reads, in bytes.
 	jobPlanMaxAnswer = 16 << 20
+	// jobPlanMaxTotal is the most bytes of all pages together. A stored plan
+	// has at most 64 MiB, and an escape of JSON can make a text longer.
+	jobPlanMaxTotal = 256 << 20
 )
 
 // errPlanAnswer reports an answer that does not hold the whole plan.
@@ -48,6 +58,8 @@ var errPlanAnswer = errors.New("the server answer does not hold the whole plan")
 type jobPlanPage struct {
 	Binding        jobPlanBinding  `json:"planBinding"`
 	Tool           string          `json:"tool"`
+	Revealed       bool            `json:"revealed"`
+	CreatedAt      time.Time       `json:"createdAt"`
 	Counts         jobPlanCounts   `json:"counts"`
 	NeedsAttention int             `json:"needsAttention"`
 	UnknownValues  int             `json:"unknownValues"`
@@ -84,6 +96,7 @@ type jobPlanOmitted struct {
 
 type jobPlanChange struct {
 	Address        string         `json:"address"`
+	Type           string         `json:"type"`
 	Deposed        string         `json:"deposed"`
 	Kind           string         `json:"kind"`
 	ReplaceOrder   string         `json:"replaceOrder"`
@@ -92,6 +105,7 @@ type jobPlanChange struct {
 	ToolAction     string         `json:"toolAction"`
 	NeedsAttention bool           `json:"needsAttention"`
 	Values         []jobPlanValue `json:"values"`
+	UnknownValues  int            `json:"unknownValues"`
 	ValuesOmitted  int            `json:"valuesOmitted"`
 }
 
@@ -102,10 +116,10 @@ type jobPlanValue struct {
 }
 
 type jobPlanSide struct {
-	State  string          `json:"state"`
-	Value  json.RawMessage `json:"value"`
-	Reason string          `json:"reason"`
-	Size   int             `json:"size"`
+	State  string         `json:"state"`
+	Value  jsontext.Value `json:"value"`
+	Reason string         `json:"reason"`
+	Size   int            `json:"size"`
 }
 
 // JobPlanCommand answers the job plan row of the command table with run.
@@ -159,7 +173,7 @@ func parseJobPlan(args []string, stderr io.Writer) (jobPlanTarget, error) {
 		return none, argumentError(jobPlanCommand, "a valid --namespace", jobPlanUsage)
 	}
 
-	if output != "" && output != "json" {
+	if output != "" && output != outputJSON {
 		return none, argumentError(jobPlanCommand, "--output json", jobPlanUsage)
 	}
 
@@ -175,7 +189,7 @@ func parseJobPlan(args []string, stderr io.Writer) (jobPlanTarget, error) {
 
 	return jobPlanTarget{
 		conn:      inventoryConn{server: base, caFile: server.caFile, allowTLS12: server.allowTLS12, token: token},
-		namespace: name.String(), job: fs.Arg(0), json: output == "json",
+		namespace: name.String(), job: fs.Arg(0), json: output == outputJSON,
 	}, nil
 }
 
@@ -208,36 +222,39 @@ func JobPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 type jobPlan struct {
 	jobPlanPage
 
-	// first and changes hold the answer of the server for --output json.
-	first   map[string]json.RawMessage
-	changes []json.RawMessage
+	// fields and changes hold the answer of the server for --output json.
+	fields  map[string]jsontext.Value
+	changes []jsontext.Value
+	// size is the length of the pages, in bytes.
+	size int
 }
 
 // readJobPlan reads each page of the summary.
 func readJobPlan(ctx context.Context, target jobPlanTarget) (*jobPlan, error) {
-	var (
-		plan  *jobPlan
-		token string
-	)
+	plan, err := readJobPlanPage(ctx, target, "")
+	if err != nil {
+		return nil, err
+	}
 
-	for {
-		page, err := readJobPlanPage(ctx, target, token)
-		if err != nil {
-			return nil, err
+	for token := plan.NextPageToken; token != ""; {
+		page, pageErr := readJobPlanPage(ctx, target, token)
+		if pageErr != nil {
+			return nil, pageErr
 		}
 
-		if plan == nil {
-			plan = page
-		} else if err = plan.add(page); err != nil {
-			return nil, err
+		if addErr := plan.add(page); addErr != nil {
+			return nil, addErr
 		}
 
 		token = page.NextPageToken
-
-		if token == "" {
-			return plan, plan.checkWhole()
-		}
 	}
+
+	err = plan.checkWhole()
+	if err != nil {
+		return nil, err
+	}
+
+	return plan, nil
 }
 
 // readJobPlanPage reads one page of the summary.
@@ -247,7 +264,7 @@ func readJobPlanPage(ctx context.Context, target jobPlanTarget, token string) (*
 		query.Set("pageToken", token)
 	}
 
-	var raw json.RawMessage
+	var raw stdjson.RawMessage
 
 	err := inventoryDo(ctx, target.conn, inventoryCall{
 		command: jobPlanCommand, method: http.MethodGet,
@@ -259,15 +276,30 @@ func readJobPlanPage(ctx context.Context, target jobPlanTarget, token string) (*
 		return nil, err
 	}
 
+	return decodeJobPlanPage(raw)
+}
+
+// decodeJobPlanPage decodes one page and checks it alone. The names of fields
+// match exactly and a repeated name is an error, so that the text and the JSON
+// output always show the same plan.
+func decodeJobPlanPage(raw []byte) (*jobPlan, error) {
 	var out jobPlan
 
-	err = errors.Join(json.Unmarshal(raw, &out.jobPlanPage), json.Unmarshal(raw, &out.first))
+	out.size = len(raw)
+
+	err := errors.Join(json.Unmarshal(raw, &out.jobPlanPage), json.Unmarshal(raw, &out.fields))
 	if err == nil {
-		err = json.Unmarshal(out.first["changes"], &out.changes)
+		err = json.Unmarshal(out.fields["changes"], &out.changes)
 	}
 
-	if err != nil || out.Binding.Plan == "" || len(out.changes) != len(out.Changes) {
+	if err != nil || out.Binding.Plan == "" || out.Revealed || len(out.Changes) > jobPlanPageSize {
 		return nil, planAnswerError()
+	}
+
+	for i := range out.Changes {
+		if !out.Changes[i].valid() {
+			return nil, planAnswerError()
+		}
 	}
 
 	return &out, nil
@@ -281,9 +313,12 @@ func planAnswerError() error {
 // add adds the changes of the next page.
 //
 // Defense in depth: the server refuses the page token of another plan. The
-// check of the binding stays so that the command never joins two plans.
+// comparison of the pages stays so that the command never joins two plans.
 func (p *jobPlan) add(next *jobPlan) error {
-	if next.Binding != p.Binding || len(next.Changes) == 0 || len(p.Changes)+len(next.Changes) > p.Counts.total() {
+	p.size += next.size
+
+	if !p.samePlan(next) || len(next.Changes) == 0 || p.size > jobPlanMaxTotal ||
+		len(p.Changes)+len(next.Changes) > plansummary.MaxSummaryChanges {
 		return planAnswerError()
 	}
 
@@ -293,18 +328,111 @@ func (p *jobPlan) add(next *jobPlan) error {
 	return nil
 }
 
+// samePlan reports whether each field that is about the whole plan is the same
+// on both pages.
+func (p *jobPlan) samePlan(next *jobPlan) bool {
+	page := func(fields map[string]jsontext.Value) map[string]jsontext.Value {
+		out := maps.Clone(fields)
+		delete(out, "changes")
+		delete(out, "nextPageToken")
+
+		return out
+	}
+
+	return maps.EqualFunc(page(p.fields), page(next.fields), func(a, b jsontext.Value) bool {
+		return bytes.Equal(a, b)
+	})
+}
+
 // checkWhole compares the changes with the counts of the plan, so that the
 // command never hides that a change is missing.
 func (p *jobPlan) checkWhole() error {
-	if len(p.Changes) != p.Counts.total() {
+	var (
+		counts    jobPlanCounts
+		attention int
+		calm      bool
+	)
+
+	for i := range p.Changes {
+		c := &p.Changes[i]
+		if !counts.add(c.Kind) {
+			return planAnswerError()
+		}
+
+		if c.NeedsAttention {
+			attention++
+		}
+
+		// A change that needs attention comes before each other change.
+		if calm && c.NeedsAttention {
+			return planAnswerError()
+		}
+
+		calm = calm || !c.NeedsAttention
+	}
+
+	if counts != p.Counts || attention != p.NeedsAttention || p.UnknownValues < 0 {
 		return planAnswerError()
 	}
 
 	return nil
 }
 
-func (c *jobPlanCounts) total() int {
-	return c.Create + c.Update + c.Replace + c.Delete + c.Read + c.Forget + c.Move + c.Import + c.Unknown
+// add counts one change. It reports false for a kind that this command does not
+// know.
+func (c *jobPlanCounts) add(kind string) bool {
+	switch plansummary.ChangeKind(kind) {
+	case plansummary.ChangeCreate:
+		c.Create++
+	case plansummary.ChangeUpdate:
+		c.Update++
+	case plansummary.ChangeReplace:
+		c.Replace++
+	case plansummary.ChangeDelete:
+		c.Delete++
+	case plansummary.ChangeRead:
+		c.Read++
+	case plansummary.ChangeForget:
+		c.Forget++
+	case plansummary.ChangeMove:
+		c.Move++
+	case plansummary.ChangeImport:
+		c.Import++
+	case plansummary.ChangeUnknown:
+		c.Unknown++
+	default:
+		return false
+	}
+
+	return true
+}
+
+// valid reports whether c is a change that the command can show.
+//
+// Defense in depth: the server marks each change that needs attention. The
+// second look at the kind stays so that a delete never prints with no mark.
+func (c *jobPlanChange) valid() bool {
+	var change plansummary.ResourceChange
+
+	change.Kind, change.MovedFrom, change.Importing = plansummary.ChangeKind(c.Kind), c.MovedFrom, c.Importing
+
+	if c.Address == "" || c.Kind == "" || c.UnknownValues < 0 || c.ValuesOmitted < 0 ||
+		(change.NeedsAttention() && !c.NeedsAttention) {
+		return false
+	}
+
+	for i := range c.Values {
+		if !c.Values[i].Before.valid() || !c.Values[i].After.valid() {
+			return false
+		}
+	}
+
+	return true
+}
+
+// valid reports whether s has a state, and a value only with the state value.
+func (s *jobPlanSide) valid() bool {
+	return s.State != "" && (s.State == "value") == (len(s.Value) > 0)
 }
 
 // document returns the summary as one JSON object with all changes. A hidden
@@ -315,183 +443,13 @@ func (p *jobPlan) document() (string, error) {
 		return "", planAnswerError()
 	}
 
-	p.first["changes"] = changes
-	delete(p.first, "nextPageToken")
+	p.fields["changes"] = changes
+	delete(p.fields, "nextPageToken")
 
-	raw, err := json.Marshal(p.first)
+	raw, err := json.Marshal(p.fields, json.Deterministic(true))
 	if err != nil {
 		return "", planAnswerError()
 	}
 
-	return visible(string(raw)) + "\n", nil
-}
-
-// text returns the summary for a person.
-func (p *jobPlan) text(job string) string {
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "Plan %s of job %s (%s)\n", visible(p.Binding.Plan), job, visible(p.Tool))
-	fmt.Fprintf(&b, "SHA-256 of the readable plan: %s\n", visible(p.Binding.DisplaySHA256))
-	fmt.Fprintf(&b, "Changes: %s\n", p.Counts.text())
-	fmt.Fprintf(&b, "Changes that need attention: %d\n", p.NeedsAttention)
-	fmt.Fprintf(&b, "Values that are unknown until the apply: %d\n", p.UnknownValues)
-
-	if n := p.notStored(); n > 0 {
-		fmt.Fprintf(&b, "Values that the plan does not hold, and that can also be unknown: %d\n", n)
-	}
-
-	fmt.Fprintf(&b, "Outputs that change (not listed): %s\n", countText(p.NotListed.Outputs))
-	fmt.Fprintf(&b, "Resources with drift (not listed): %s\n", countText(p.NotListed.Drift))
-
-	for i := range p.Changes {
-		p.Changes[i].write(&b)
-	}
-
-	return b.String()
-}
-
-// notStored counts the listed values that the tool left out of the plan.
-func (p *jobPlan) notStored() int {
-	count := 0
-
-	for i := range p.Changes {
-		for j := range p.Changes[i].Values {
-			if p.Changes[i].Values[j].After.Reason == "not-stored" {
-				count++
-			}
-		}
-	}
-
-	return count
-}
-
-// countText returns the text of a count that the plan may not tell.
-func countText(count *int) string {
-	if count == nil {
-		return "the plan does not tell"
-	}
-
-	return strconv.Itoa(*count)
-}
-
-// text returns the kinds that the plan has, each with its count.
-func (c *jobPlanCounts) text() string {
-	parts := make([]string, 0, 1)
-
-	for _, kind := range []struct {
-		name  string
-		count int
-	}{
-		{"delete", c.Delete},
-		{"replace", c.Replace},
-		{"forget", c.Forget},
-		{"move", c.Move},
-		{"import", c.Import},
-		{"unknown", c.Unknown},
-		{"create", c.Create},
-		{"update", c.Update},
-		{"read", c.Read},
-	} {
-		if kind.count > 0 {
-			parts = append(parts, strconv.Itoa(kind.count)+" "+kind.name)
-		}
-	}
-
-	if len(parts) == 0 {
-		return "none"
-	}
-
-	return strings.Join(parts, ", ")
-}
-
-// write adds the lines of one change. A change that needs attention starts with
-// an exclamation mark.
-func (c *jobPlanChange) write(b *strings.Builder) {
-	mark := " "
-	if c.NeedsAttention {
-		mark = "!"
-	}
-
-	fmt.Fprintf(b, "\n%s %s %s%s\n", mark, visible(c.Kind), visible(c.Address), c.facts())
-
-	for i := range c.Values {
-		v := &c.Values[i]
-		path := visible(v.Path)
-
-		if path == "" {
-			path = "(the whole resource)"
-		}
-
-		fmt.Fprintf(b, "    %s: %s -> %s\n", path, v.Before.text(), v.After.text())
-	}
-
-	if c.ValuesOmitted > 0 {
-		fmt.Fprintf(b, "    %d more values are not listed\n", c.ValuesOmitted)
-	}
-}
-
-// facts returns the other facts of a change, in parentheses.
-func (c *jobPlanChange) facts() string {
-	var facts []string
-
-	for _, fact := range []struct{ name, value string }{
-		{"", c.ReplaceOrder},
-		{"moved from ", c.MovedFrom},
-		{"old copy ", c.Deposed},
-		{"the tool says ", c.ToolAction},
-	} {
-		if fact.value != "" {
-			facts = append(facts, fact.name+visible(fact.value))
-		}
-	}
-
-	if c.Importing {
-		facts = append(facts, "also imports")
-	}
-
-	if len(facts) == 0 {
-		return ""
-	}
-
-	return " (" + strings.Join(facts, ", ") + ")"
-}
-
-// text returns one side of a value. A state that the command does not know
-// shows as its name, and never as a value.
-func (s *jobPlanSide) text() string {
-	switch s.State {
-	case "value":
-		return visible(string(s.Value))
-	case "masked":
-		return "(masked: " + visible(s.Reason) + ")"
-	case "unknown":
-		return "(unknown until the apply)"
-	case "absent":
-		return "(none)"
-	case "omitted":
-		return fmt.Sprintf("(too large to show: %d bytes)", s.Size)
-	default:
-		return "(" + visible(s.State) + ")"
-	}
-}
-
-// visible returns s with each hidden character as an escape of JSON. A plan
-// holds text from outside, and a hidden character could change what the
-// terminal shows.
-func visible(s string) string {
-	var b strings.Builder
-
-	for _, r := range s {
-		switch {
-		case !ident.IsHiddenRune(r):
-			b.WriteRune(r)
-		case r > 0xffff:
-			high, low := utf16.EncodeRune(r)
-			fmt.Fprintf(&b, `\u%04x\u%04x`, high, low)
-		default:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		}
-	}
-
-	return b.String()
+	return asciiJSON(string(raw)) + "\n", nil
 }

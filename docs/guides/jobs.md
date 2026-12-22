@@ -108,22 +108,33 @@ The command prints the changes that need attention first, each with the mark `!`
 
 ```text
 Plan pln-0123456789abcdefghij of job job-0123456789abcdefghij (OpenTofu)
+Created: 2026-12-21T10:00:00Z
+State version: sv-0123456789abcdefghij
 SHA-256 of the readable plan: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+SHA-256 of the plan to apply: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752
+
+! replace aws_instance.web (delete-first)
+    /id: "i-0123" -> (unknown until the apply)
+    values of this change that are unknown until the apply: 1
+
+  update aws_db_instance.main
+    /password: (masked: sensitive) -> (masked: sensitive)
+
+End of plan pln-0123456789abcdefghij
 Changes: 1 replace, 1 update
 Changes that need attention: 1
 Values that are unknown until the apply: 1
 Outputs that change (not listed): 0
 Resources with drift (not listed): 0
-
-! replace aws_instance.web (delete-first)
-    /id: "i-0123" -> (unknown until the apply)
-
-  update aws_db_instance.main
-    /password: (masked: sensitive) -> (masked: sensitive)
 ```
 
+Compare the changes with the counts on the last lines. The text of a plan comes
+from the runner, so the command prints it as ASCII. An address or a path with an
+unusual character is in quotes, and other letters show as escapes. The command
+cuts a value after 200 characters.
+
 With `--output json`, the command prints the answer of the API with all of its
-changes. The API gives the same summary in pages:
+changes and with whole values. Send its `planBinding` with the approval. The API gives the same summary in pages:
 
 ```sh
 curl -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
