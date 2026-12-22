@@ -325,7 +325,7 @@ func (r *rotation) loop(t *testing.T) (*client.Loop, context.Context, context.Ca
 	l, err := client.New(client.Config{
 		Server: testServer, Transport: r.srv, RunnerID: testRunner, Key: keys.current, NextKey: keys.next, Keys: r.disk,
 		Release: "0.0.1", Concurrency: 0, Lease: runner.DefaultLease, Wait: time.Second,
-		Ticker: func(time.Duration) (<-chan time.Time, func()) {
+		BeforePoll: nil, Ticker: func(time.Duration) (<-chan time.Time, func()) {
 			tick := time.NewTicker(time.Millisecond)
 
 			return tick.C, tick.Stop

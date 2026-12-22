@@ -257,6 +257,13 @@ type Config struct {
 	// Wait is the longest wait of one poll, at most protocol.MaxPollWait.
 	// Zero takes protocol.MaxPollWait.
 	Wait time.Duration
+	// BeforePoll runs before each poll, before the loop signs it: for example a
+	// check that the host can start its sandbox. The loop does not poll while it
+	// runs, and does not poll after an error: it writes a log record, waits with the
+	// backoff of a failed poll and calls it again. The heartbeats and the running
+	// claims go on. Its context ends when the loop drains or stops, and it must then
+	// return. The loop sets no other time limit. Nil runs nothing.
+	BeforePoll func(ctx context.Context) error
 	// Ticker makes a ticker with the period d. It returns the channel and
 	// the function that stops it. Nil takes time.Ticker.
 	Ticker func(d time.Duration) (<-chan time.Time, func())
@@ -287,6 +294,9 @@ type Loop struct {
 	mu       sync.Mutex
 	claims   map[string]*claim
 	draining bool
+	// endBeforePoll ends the context of the call of Config.BeforePoll that runs
+	// now. It is nil when none runs.
+	endBeforePoll context.CancelFunc
 	// refusal is the error that Run returns after the running claims end: the
 	// answer to a heartbeat that the loop does not accept. It is nil for a drain.
 	refusal error
@@ -348,6 +358,7 @@ func New(cfg Config) (*Loop, error) {
 		cfg: cfg, log: log, keys: newKeyRing(cfg.Key, cfg.NextKey), storeFree: make(chan struct{}, 1),
 		slots: make(chan struct{}, cfg.Concurrency),
 		mu:    sync.Mutex{}, claims: map[string]*claim{}, draining: false, refusal: nil, held: 0,
+		endBeforePoll: nil,
 	}, nil
 }
 
@@ -504,12 +515,10 @@ func refusesRunner(err error) bool {
 // Drain makes the loop take no more work. Run then returns nil after the running
 // claims end. An open poll ends first, after Config.Wait and pollGrace at most:
 // the server can have given it a claim, and the loop runs that claim. A wait of
-// the loop after a failed poll also ends first, after maxWait at most.
+// the loop after a failed poll also ends first, after maxWait at most. The context
+// of a running Config.BeforePoll ends at once.
 func (l *Loop) Drain() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.draining = true
+	l.endAfterWork(nil)
 }
 
 // finishWork waits for the running claims. The end of ctx stops them.
@@ -574,29 +583,91 @@ func (l *Loop) pollLoop(
 			return refusal
 		}
 
-		w, found, err := l.poll(ctx)
-		if err == nil && found {
-			failures = 0
+		w, found, end := l.tryPoll(ctx, &failures)
+		if end != nil {
+			return end
+		}
 
-			l.startWork(ctx, stop, work, w, handle)
+		if !found {
+			<-l.slots
 
 			continue
 		}
 
-		<-l.slots
+		l.startWork(ctx, stop, work, w, handle)
+	}
+}
 
-		if err != nil {
-			if end := l.pollFailed(ctx, err, &failures); end != nil {
-				return end
-			}
+// tryPoll runs Config.BeforePoll and then one poll, and reports whether the poll
+// found work. After a failure it waits. It returns the error that ends the loop.
+func (l *Loop) tryPoll(ctx context.Context, failures *int) (protocol.Work, bool, error) {
+	var none protocol.Work
 
-			continue
-		}
+	if ready, end := l.beforePoll(ctx, failures); !ready {
+		return none, false, end
+	}
 
-		failures = 0
+	w, found, err := l.poll(ctx)
+	if err != nil {
+		return none, false, l.pollFailed(ctx, err, failures)
+	}
 
+	*failures = 0
+
+	if !found {
 		l.log.InfoContext(ctx, "the poll found no work: the loop polls again")
 	}
+
+	return w, found, nil
+}
+
+// beforePoll runs Config.BeforePoll and reports whether the loop can poll now. After
+// an error it waits with the backoff of a failed poll. It returns the error that
+// ends the loop.
+func (l *Loop) beforePoll(ctx context.Context, failures *int) (bool, error) {
+	if l.cfg.BeforePoll == nil {
+		return true, nil
+	}
+
+	hookCtx, end := context.WithCancel(ctx)
+	defer end()
+
+	l.mu.Lock()
+	draining := l.draining
+	l.endBeforePoll = end
+	l.mu.Unlock()
+
+	// A drain between the check of the loop and here has no context to end.
+	if draining {
+		return false, nil
+	}
+
+	err := l.cfg.BeforePoll(hookCtx)
+
+	l.mu.Lock()
+	draining = l.draining
+	l.endBeforePoll = nil
+	l.mu.Unlock()
+
+	switch {
+	case ctx.Err() != nil:
+		return false, l.ended(ctx)
+	case draining:
+		// The next turn of the loop ends it, also when BeforePoll returned nil.
+		return false, nil
+	case err == nil:
+		return true, nil
+	}
+
+	d := l.backoff(*failures)
+	*failures++
+
+	l.log.WarnContext(ctx, "the check before the poll failed: the loop waits and checks again",
+		errorAttr("error", err), slog.Duration("wait", d))
+
+	l.wait(ctx, d)
+
+	return false, l.ended(ctx)
 }
 
 // pollFailed waits after a poll that failed with err and returns nil, or
@@ -1496,8 +1567,8 @@ func (l *Loop) heartbeatFailed(
 	return false
 }
 
-// endAfterWork makes the loop take no more work, as Drain does. Run then returns
-// err after the running claims end.
+// endAfterWork makes the loop take no more work. Run then returns err after the
+// running claims end, or nil for a drain.
 func (l *Loop) endAfterWork(err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1505,6 +1576,10 @@ func (l *Loop) endAfterWork(err error) {
 	l.draining = true
 	if l.refusal == nil {
 		l.refusal = err
+	}
+
+	if l.endBeforePoll != nil {
+		l.endBeforePoll()
 	}
 }
 

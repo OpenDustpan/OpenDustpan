@@ -89,10 +89,10 @@ func scriptLoop(t *testing.T, next ed25519.PrivateKey, keys KeyStore, statuses .
 		Lease:       runner.DefaultLease,
 		Concurrency: 0,
 		Wait:        time.Second,
-		Ticker:      nil,
-		Now:         func() time.Time { return time.Unix(1_800_000_000, 0) },
-		Random:      nil,
-		Logger:      slog.New(slog.DiscardHandler),
+		BeforePoll:  nil, Ticker: nil,
+		Now:    func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Random: nil,
+		Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
