@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,7 +15,10 @@ import (
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -122,17 +126,22 @@ func newRegistryService(
 	return svc, nil
 }
 
-// grantHoldersOf returns the port that tells whether a caller holds a grant that
-// applies to a namespace, or nil for a server that keeps no grants. A nil
-// *access.Service must not become a non-nil interface.
-//
-//nolint:ireturn // The port is the interface.
-func grantHoldersOf(svc services) refusal.GrantHolders {
-	if svc.access == nil {
-		return nil
+// grantHolders tells whether a caller holds a grant that applies to a
+// namespace. A server that keeps no grants gives no holder for any caller.
+type grantHolders struct{ access *access.Service }
+
+// HoldsGrantIn implements refusal.GrantHolders.
+func (g grantHolders) HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error) {
+	if g.access == nil {
+		return false, nil
 	}
 
-	return svc.access.Authorizer()
+	held, err := g.access.Authorizer().HoldsGrantIn(ctx, p, ns)
+	if err != nil {
+		return false, fmt.Errorf("read the grants of the caller: %w", err)
+	}
+
+	return held, nil
 }
 
 // newRegistryHandler builds the registry API, or returns nil when no registry
@@ -140,7 +149,7 @@ func grantHoldersOf(svc services) refusal.GrantHolders {
 func newRegistryHandler(
 	svc services, cfg *settings, ring *sessionkeysvc.Ring, onFailure func(),
 ) (http.Handler, error) {
-	grants := grantHoldersOf(svc)
+	grants := grantHolders{access: svc.access}
 
 	regSvc, err := newRegistryService(cfg, grants, ring, onFailure)
 	if err != nil || regSvc == nil {

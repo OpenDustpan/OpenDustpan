@@ -316,7 +316,6 @@ func (r *Recorder) RecordVersion(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, keyInfo VersionKey,
 ) bool {
 	hint := keyInfo.Hint
-	obj := d.Object
 
 	// A guest has no subject. The adapters authenticate a caller before they
 	// check its routes, so a guest reaches here only through a bug, and it
@@ -330,20 +329,7 @@ func (r *Recorder) RecordVersion(
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 
-	// An object with no namespace (the installation, a person) lands in the
-	// installation scope.
-	scope := obj.Namespace()
-	if obj.IsServer() || scope == "" {
-		scope = audit.ServerScope
-	}
-
-	target := r.resolve(ctx, scope)
-
-	if r.scoped && !target.unknown && scope != audit.ServerScope && !r.holdsGrant(ctx, p, hint, scope) {
-		scope = audit.ServerScope
-		target = r.resolve(ctx, scope)
-	}
-
+	scope, target := r.scopeOf(ctx, p, d.Object, hint)
 	key := r.limiterKey(req, p, d, hint, target)
 
 	var decision denylimit.Decision
@@ -384,27 +370,6 @@ func (r *Recorder) RecordVersion(
 		return false
 	}
 	return true
-}
-
-// holdsGrant reports whether p holds a grant that applies to ns. It fails
-// closed: a caller that no credential verified, a Recorder with no holders and a
-// failed read give false. The log has the cause of a failed read.
-func (r *Recorder) holdsGrant(
-	ctx context.Context, p identity.Principal, hint KeyHint, ns namespace.Name,
-) bool {
-	if hint.ByClient || r.holders == nil {
-		return false
-	}
-
-	held, err := r.holders.HoldsGrantIn(ctx, p, ns)
-	if err != nil {
-		faultlog.LogFault(ctx, r.logger, "read of the grants failed for a refused request",
-			faultlog.Cause(err), "refusal.grants")
-
-		return false
-	}
-
-	return held
 }
 
 // ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
@@ -480,6 +445,47 @@ func clientNetwork(addr string) string {
 // ctx is done.
 func (r *Recorder) Flush(ctx context.Context) {
 	r.writeAll(ctx, r.limiter.Drain())
+}
+
+// scopeOf returns the log of a refusal on obj, and its target. An object with
+// no namespace (the installation, a person) lands in the installation log. With
+// WithGrantScope, so does a refusal in a namespace where p holds no grant.
+func (r *Recorder) scopeOf(
+	ctx context.Context, p identity.Principal, obj identity.Object, hint KeyHint,
+) (namespace.Name, target) {
+	scope := obj.Namespace()
+	if obj.IsServer() || scope == "" {
+		scope = audit.ServerScope
+	}
+
+	found := r.resolve(ctx, scope)
+
+	if r.scoped && !found.unknown && scope != audit.ServerScope && !r.holdsGrant(ctx, p, hint, scope) {
+		return audit.ServerScope, r.resolve(ctx, audit.ServerScope)
+	}
+
+	return scope, found
+}
+
+// holdsGrant reports whether p holds a grant that applies to ns. It fails
+// closed: a caller that no credential verified, a Recorder with no holders and a
+// failed read give false. The log has the cause of a failed read.
+func (r *Recorder) holdsGrant(
+	ctx context.Context, p identity.Principal, hint KeyHint, ns namespace.Name,
+) bool {
+	if hint.ByClient || r.holders == nil {
+		return false
+	}
+
+	held, err := r.holders.HoldsGrantIn(ctx, p, ns)
+	if err != nil {
+		faultlog.LogFault(ctx, r.logger, "read of the grants failed for a refused request",
+			faultlog.Cause(err), "refusal.grants")
+
+		return false
+	}
+
+	return held
 }
 
 // limiterKey returns the key of the limiter for one refusal.

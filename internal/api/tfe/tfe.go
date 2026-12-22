@@ -451,9 +451,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:         nil,
 	}
 
-	if reg != nil {
-		reg.guard = h.guard.WithGrantScope(cfg.Registry.Grants)
-	}
+	reg.setGuard(h.guard, cfg.Registry)
 
 	// A handler with no SetFreshPolicy call requires the fresh step.
 	h.SetFreshPolicy(nil)

@@ -45,7 +45,9 @@ func TestGrantScopeSelectsTheLog(t *testing.T) {
 		{"a failed read of the grants", fakeHolders{err: errGrantsDown}, "holder", team, false, audit.ServerScope},
 		{"a caller that no credential verified", fakeHolders{err: nil}, "holder", team, true, audit.ServerScope},
 		{
-			"an unknown namespace", fakeHolders{err: nil}, "holder", identity.NamespaceObject("gone"), false,
+			"an unknown namespace",
+			fakeHolders{err: nil},
+			"holder", identity.NamespaceObject("gone"), false,
 			audit.ServerScope,
 		},
 		{"the installation", fakeHolders{err: nil}, "holder", identity.ServerObject(), false, audit.ServerScope},

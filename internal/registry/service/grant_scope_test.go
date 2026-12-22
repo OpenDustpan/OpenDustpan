@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -143,9 +144,8 @@ func TestFlushScopeFollowsTheGrant(t *testing.T) {
 			svc, aud := scopedService(t, fakeGrants{err: nil}, &clock)
 
 			for range 3 {
-				if _, err := svc.ResolvePluginArchive(t.Context(), callerOf(subject), dlRequest(acme)); !errors.Is(
-					err, registry.ErrNotFound,
-				) {
+				_, err := svc.ResolvePluginArchive(t.Context(), callerOf(subject), dlRequest(acme))
+				if !errors.Is(err, registry.ErrNotFound) {
 					t.Fatalf("read by %s = %v, want ErrNotFound", subject, err)
 				}
 			}
@@ -155,13 +155,12 @@ func TestFlushScopeFollowsTheGrant(t *testing.T) {
 			// The refusal of another request ends the window.
 			refuseRequest(t, svc)
 
-			var counts []audit.Entry
-
-			for _, e := range append(namespaceEntries(aud), aud.serverEntries()...) {
-				if e.Reason == flushReason {
-					counts = append(counts, e)
-				}
-			}
+			counts := slices.DeleteFunc(
+				append(namespaceEntries(aud), aud.serverEntries()...),
+				func(e audit.Entry) bool {
+					return e.Reason != flushReason
+				},
+			)
 
 			if len(counts) != 1 || counts[0].Namespace != want || counts[0].Subject != subject {
 				t.Fatalf("count entries = %+v, want one of %s in %q", counts, subject, want)

@@ -737,3 +737,12 @@ func (h *Handler) registryFile(w http.ResponseWriter, r *http.Request, _ identit
 		h.logger.WarnContext(ctx, "write registry file failed")
 	}
 }
+
+// setGuard sets the guard of the registry routes: the guard of the handler,
+// with the log of each refusal chosen by the grants of the caller. A handler
+// with no registry has no state and needs no guard.
+func (s *registryState) setGuard(guard *refusal.Recorder, cfg *RegistryConfig) {
+	if s != nil && cfg != nil {
+		s.guard = guard.WithGrantScope(cfg.Grants)
+	}
+}
