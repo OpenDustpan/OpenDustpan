@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -51,6 +50,8 @@ var (
 	// errPulumiPath reports a Pulumi CLI that PATH finds in the current
 	// directory or at a relative path.
 	errPulumiPath = errors.New("PATH finds it in the current directory or at a relative path")
+	// errEnvToken reports a variable for the Pulumi CLI that holds a token.
+	errEnvToken = errors.New("holds an access token of this command: change the variable")
 	// errArchiveDir reports an archive directory that is not the new one of
 	// this user.
 	errArchiveDir = errors.New("the archive directory is not a directory that only this user can open")
@@ -77,15 +78,16 @@ func (e *PulumiExitError) ExitCode() int { return e.code }
 // the local Pulumi CLI.
 func RegistryPluginInstallCommand() Command {
 	return pluginInstallCommand(pluginInstallHost{
-		maxBytes: maxPluginDownloadBytes, timeout: pluginDownloadTimeout, goos: runtime.GOOS,
+		maxBytes: maxPluginDownloadBytes, timeout: pluginDownloadTimeout, stop: pulumiStopTimeout, goos: runtime.GOOS,
 	})
 }
 
-// pluginInstallHost holds the bounds of the download and the operating system
+// pluginInstallHost holds the bounds of the download and of the stop, and the operating system
 // that runs the command.
 type pluginInstallHost struct {
 	maxBytes int64
 	timeout  time.Duration
+	stop     time.Duration
 	goos     string
 }
 
@@ -203,7 +205,7 @@ func (f *pluginInstallFlags) run(
 
 	env, err := pulumiEnv()
 	if err != nil {
-		return err
+		return fmt.Errorf("make the environment of the Pulumi CLI: %w: %s", err, f.again())
 	}
 
 	dir, err := newArchiveDir()
@@ -249,7 +251,12 @@ func (f *pluginInstallFlags) run(
 		return err
 	}
 
-	return f.install(ctx, pulumiRun{program: pulumi, archive: arg, file: file, env: env}, stdout, stderr)
+	return f.install(
+		ctx,
+		pulumiRun{program: pulumi, archive: arg, file: file, env: env, stop: host.stop},
+		stdout,
+		stderr,
+	)
 }
 
 // pulumiPath returns the full path of the Pulumi CLI that name selects.
@@ -354,15 +361,22 @@ func openArchiveDir(path string, uid int) (*archiveDir, error) {
 }
 
 // remove deletes the archive name, if it still has a name, and the directory.
-// The archive goes through root. The last call deletes only an empty
-// directory.
+// The archive goes through root.
 func (d *archiveDir) remove(name string) error {
 	err := d.root.Remove(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = nil
 	}
 
-	if err := errors.Join(err, d.root.Close(), os.Remove(d.path)); err != nil {
+	err = errors.Join(err, d.root.Close())
+
+	// Rmdir deletes an empty directory only, not a file or a link that replaced
+	// it.
+	if rmErr := syscall.Rmdir(d.path); rmErr != nil {
+		err = errors.Join(err, &fs.PathError{Op: "rmdir", Path: d.path, Err: rmErr})
+	}
+
+	if err != nil {
 		return fmt.Errorf("delete the downloaded archive: %w", err)
 	}
 
@@ -503,22 +517,23 @@ type pulumiRun struct {
 	program, archive string
 	file             *os.File
 	env              []string
+	// stop is the time between the interrupt and the kill.
+	stop time.Duration
 }
 
 // install runs the Pulumi CLI with an argument list, never a shell.
 func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout, stderr io.Writer) error {
 	args := []string{"plugin", "install", "resource", f.plugin.Name, f.version, "--file", run.archive}
-	cmd := exec.CommandContext(
-		ctx,
-		run.program,
-		args...,
-	) //nolint:gosec // G204: the program is the one that --pulumi names or that PATH finds outside the current directory, and the command prints its path. The name and the version pass allowlists, and the command makes the archive path. No shell runs.
+	//nolint:gosec // G204: the program is the one that --pulumi names or that PATH finds outside the current directory, and the command prints its path. The name and the version pass allowlists, and the command makes the archive path. No shell runs.
+	cmd := exec.CommandContext(ctx, run.program, args...)
 	cmd.Env = run.env
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{run.file}
-	// An interrupt lets the Pulumi CLI delete a part of a plugin.
+	// The Pulumi CLI ends at once on an interrupt and can leave a part of the
+	// plugin, which the next install repairs. The kill is for a program that
+	// ignores the interrupt. It does not reach the children of the program.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = pulumiStopTimeout
+	cmd.WaitDelay = run.stop
 
 	err := cmd.Run()
 
@@ -537,8 +552,12 @@ func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout,
 // pulumiEnv returns the environment of the Pulumi CLI: only the variables of
 // this list that have a value. It holds no variable of the opendustpan command
 // and not PULUMI_ACCESS_TOKEN, because the install of a local file needs no
-// token. It holds no proxy variable either: the install needs no network, and
+// token. It holds no proxy variable either: the install sends no request, and
 // the address of a proxy can hold a password.
+//
+// It returns an error for a variable that holds a token. It does not leave the
+// variable out: with no PULUMI_HOME, the Pulumi CLI installs the plugin in
+// another directory and reports success.
 func pulumiEnv() ([]string, error) {
 	tokens := strings.Split(os.Getenv("DUSTPAN_ADMIN_TOKEN"), ",")
 	tokens = append(tokens, strings.Split(os.Getenv("DUSTPAN_DEV_ADMIN_TOKEN"), ",")...)
@@ -552,37 +571,40 @@ func pulumiEnv() ([]string, error) {
 		tokens = append(tokens, more...)
 	}
 
-	return withoutTokens([]string{
+	var vars []string
+
+	for _, v := range []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.Getenv("HOME"),
 		"TMPDIR=" + os.Getenv("TMPDIR"),
 		"PULUMI_HOME=" + os.Getenv("PULUMI_HOME"),
-		"SSL_CERT_FILE=" + os.Getenv("SSL_CERT_FILE"),
-		"SSL_CERT_DIR=" + os.Getenv("SSL_CERT_DIR"),
 		"PULUMI_SKIP_UPDATE_CHECK=true",
-	}, tokens), nil
-}
-
-// withoutTokens returns vars without each empty variable and without each one
-// whose value holds one of tokens.
-//
-// Defense in depth: the list of pulumiEnv names no variable for a token. This
-// check stays because a person can put a token in any of them. It finds the token as it is, not an encoded form.
-func withoutTokens(vars, tokens []string) []string {
-	out := make([]string, 0, len(vars))
-
-	for _, v := range vars {
-		_, value, _ := strings.Cut(v, "=")
-
-		holds := slices.ContainsFunc(tokens, func(token string) bool {
-			token = strings.TrimSpace(token)
-
-			return token != "" && strings.Contains(value, token)
-		})
-		if value != "" && !holds {
-			out = append(out, v)
+	} {
+		if !strings.HasSuffix(v, "=") {
+			vars = append(vars, v)
 		}
 	}
 
-	return out
+	return vars, checkNoToken(vars, tokens)
+}
+
+// checkNoToken returns an error that names the first variable of vars whose
+// value holds one of tokens. The error never holds the value.
+//
+// Defense in depth: the list of pulumiEnv names no variable for a token. This
+// check stays because a person can put a token in any of them. It finds the
+// token as it is, not an encoded form.
+func checkNoToken(vars, tokens []string) error {
+	for _, v := range vars {
+		name, value, _ := strings.Cut(v, "=")
+
+		for _, token := range tokens {
+			token = strings.TrimSpace(token)
+			if token != "" && strings.Contains(value, token) {
+				return fmt.Errorf("%s %w", name, errEnvToken)
+			}
+		}
+	}
+
+	return nil
 }
