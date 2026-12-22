@@ -25,6 +25,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Workers:        nil,
 		Jobs:           struct{ job.Store }{nil},
 		Units:          nil,
+		Edits:          struct{ jobsapi.EditViewer }{nil},
 		Artifacts:      struct{ job.ArtifactReader }{nil},
 		Logs:           nil,
 		Cursors:        nil,
@@ -95,6 +96,12 @@ func jobAllowEntries() []AllowEntry {
 		{
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}",
 			CoveringTest: test, Reason: why,
+		},
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/edits",
+			CoveringTest: test,
+			Reason: "Console and client route: no CLI calls it. The steps of TestJobsAPI call it through the API " +
+				"for a job that has no edits.",
 		},
 		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel",
