@@ -442,11 +442,18 @@ type stackCase struct {
 	started stack.Started
 }
 
-// newStackCase creates a stack and starts an update on it.
+// newStackCase creates the stack dev and starts an update on it.
 func (r *blobDeleteRig) newStackCase(t *testing.T) *stackCase {
 	t.Helper()
 
-	st := mustCreateStack(t, r.store, r.ns, "dev")
+	return r.newNamedStackCase(t, "dev")
+}
+
+// newNamedStackCase creates the stack name and starts an update on it.
+func (r *blobDeleteRig) newNamedStackCase(t *testing.T, name string) *stackCase {
+	t.Helper()
+
+	st := mustCreateStack(t, r.store, r.ns, name)
 	u, err := r.updates.Create(t.Context(), st.Ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
@@ -662,7 +669,14 @@ type purgedStack struct {
 func (r *blobDeleteRig) seedPurgeable(t *testing.T) (*stackCase, []blob.Key) {
 	t.Helper()
 
-	c := r.newStackCase(t)
+	return r.seedNamedPurgeable(t, "dev")
+}
+
+// seedNamedPurgeable is seedPurgeable for the stack name.
+func (r *blobDeleteRig) seedNamedPurgeable(t *testing.T, name string) (*stackCase, []blob.Key) {
+	t.Helper()
+
+	c := r.newNamedStackCase(t, name)
 	r.save(t, c, 1)
 
 	r.complete(t, c)

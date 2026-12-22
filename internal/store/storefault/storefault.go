@@ -1147,9 +1147,9 @@ func (s *Store) CountBlobPurges(ctx context.Context) (inventory.BlobPurgeBacklog
 
 // TryLockSweep takes the sweep lock of the inner store without a wait, unless
 // a fault fires first. A fault answers its error and takes no lock.
-func (s *Store) TryLockSweep(ctx context.Context) (func(), error) {
+func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, func(), error) {
 	if err := s.before(ctx, "TryLockSweep"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	return s.inner.TryLockSweep(ctx)

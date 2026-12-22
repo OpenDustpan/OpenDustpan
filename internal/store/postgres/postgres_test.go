@@ -1149,6 +1149,23 @@ func TestBlobDeleteDuringBackup(t *testing.T) {
 	})
 }
 
+// TestTwoSweepsAtOnce runs two retention sweeps at the same time, as after a
+// failover that lost the sweep lock.
+func TestTwoSweepsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL suite", envURL)
+	}
+
+	storetest.RunTwoSweeps(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		return openBackup(t, base)
+	})
+}
+
 func TestSupersededSweepConformance(t *testing.T) {
 	t.Parallel()
 

@@ -20,7 +20,7 @@ func testSweepLock(t *testing.T, store Store) {
 		t.Fatalf("store %T does not implement inventory.SweepLocker", store)
 	}
 
-	release, err := s.TryLockSweep(t.Context())
+	check, release, err := s.TryLockSweep(t.Context())
 	if err != nil {
 		t.Fatalf("first TryLockSweep: %v", err)
 	}
@@ -28,13 +28,17 @@ func testSweepLock(t *testing.T, store Store) {
 	release = SweepReleaseOnce(release)
 	t.Cleanup(release)
 
-	if _, heldErr := s.TryLockSweep(t.Context()); !errors.Is(heldErr, inventory.ErrSweepRunning) {
+	if checkErr := check(t.Context()); checkErr != nil {
+		t.Fatalf("check of a held sweep lock: %v", checkErr)
+	}
+
+	if _, _, heldErr := s.TryLockSweep(t.Context()); !errors.Is(heldErr, inventory.ErrSweepRunning) {
 		t.Fatalf("TryLockSweep while held: err = %v, want ErrSweepRunning", heldErr)
 	}
 
 	release()
 
-	release, err = s.TryLockSweep(t.Context())
+	_, release, err = s.TryLockSweep(t.Context())
 	if err != nil {
 		t.Fatalf("TryLockSweep after the release: %v", err)
 	}
@@ -46,7 +50,7 @@ func testSweepLock(t *testing.T, store Store) {
 
 	testSweepLockRace(t, s)
 
-	release, err = s.TryLockSweep(t.Context())
+	_, release, err = s.TryLockSweep(t.Context())
 	if err != nil {
 		t.Fatalf("TryLockSweep after all releases: %v", err)
 	}
@@ -74,7 +78,7 @@ func testSweepLockRace(t *testing.T, s inventory.SweepLocker) {
 
 	for range sweeps {
 		wg.Go(func() {
-			rel, lockErr := s.TryLockSweep(t.Context())
+			_, rel, lockErr := s.TryLockSweep(t.Context())
 			if lockErr != nil {
 				if errors.Is(lockErr, inventory.ErrSweepRunning) {
 					refused.Add(1)

@@ -24,13 +24,13 @@ const sweepUnlockTimeout = 10 * time.Second
 // PostgreSQL session. The lock lives on one connection that the store keeps
 // until the release, so every server process on the same database sees it. If
 // the connection or the server process dies, PostgreSQL gives up the lock.
-func (s *Store) TryLockSweep(ctx context.Context) (func(), error) {
+func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, func(), error) {
 	// The lock connection comes from the long-path helper: it holds no
 	// session value, so its statements run under the start-up values of the
 	// pool, and its release resets it all the same.
 	conn, err := s.longConn(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("acquire sweep lock connection: %w", err)
+		return nil, nil, fmt.Errorf("acquire sweep lock connection: %w", err)
 	}
 
 	q := db.New(conn)
@@ -39,16 +39,27 @@ func (s *Store) TryLockSweep(ctx context.Context) (func(), error) {
 	if err != nil {
 		conn.Release()
 
-		return nil, fmt.Errorf("take sweep lock: %w", err)
+		return nil, nil, fmt.Errorf("take sweep lock: %w", err)
 	}
 
 	if !held {
 		conn.Release()
 
-		return nil, inventory.ErrSweepRunning
+		return nil, nil, inventory.ErrSweepRunning
 	}
 
-	return func() {
+	// The lock lives as long as its session. A lock connection that answers
+	// still holds the lock. A connection that died lost it, and another sweep
+	// can hold it now.
+	check := func(ctx context.Context) error {
+		if _, checkErr := db.New(conn).CheckSweepLockConnection(ctx); checkErr != nil {
+			return fmt.Errorf("check sweep lock connection: %w", translate(checkErr))
+		}
+
+		return nil
+	}
+
+	return check, func() {
 		// The sweep context can be done here, so the unlock uses its own bound.
 		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sweepUnlockTimeout)
 		defer cancel()

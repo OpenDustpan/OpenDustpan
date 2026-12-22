@@ -145,18 +145,18 @@ func testSharedSweepLock(t *testing.T, storeA, storeB Store) {
 		t.Fatalf("stores %T and %T do not implement inventory.SweepLocker", storeA, storeB)
 	}
 
-	release, err := a.TryLockSweep(t.Context())
+	_, release, err := a.TryLockSweep(t.Context())
 	if err != nil {
 		t.Fatalf("TryLockSweep on the first handle: %v", err)
 	}
 
-	if _, heldErr := b.TryLockSweep(t.Context()); !errors.Is(heldErr, inventory.ErrSweepRunning) {
+	if _, _, heldErr := b.TryLockSweep(t.Context()); !errors.Is(heldErr, inventory.ErrSweepRunning) {
 		t.Fatalf("TryLockSweep on the other handle while held: err = %v, want ErrSweepRunning", heldErr)
 	}
 
 	release()
 
-	release, err = b.TryLockSweep(t.Context())
+	_, release, err = b.TryLockSweep(t.Context())
 	if err != nil {
 		t.Fatalf("TryLockSweep on the other handle after the release: %v", err)
 	}

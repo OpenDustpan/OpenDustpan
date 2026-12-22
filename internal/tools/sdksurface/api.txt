@@ -295,6 +295,7 @@ const pkg/backup.TableAuditChainCheck untyped string = "audit_chain_check"
 const pkg/backup.TableAuditChainMark untyped string = "audit_chain_mark"
 const pkg/backup.TableBackups untyped string = "backups"
 const pkg/backup.TableBlobDeleteLeases untyped string = "blob_delete_leases"
+const pkg/backup.TableDurableExpiries untyped string = "durable_expiries"
 const pkg/backup.TableDurableHeartbeats untyped string = "durable_heartbeats"
 const pkg/backup.TableDurableOperations untyped string = "durable_operations"
 const pkg/backup.TableDurableSchedules untyped string = "durable_schedules"
@@ -3638,6 +3639,7 @@ func (pkg/drift.Transition).BecameDrifted() bool
 func (pkg/drift.Transition).Changed() bool
 func (pkg/drift.Transition).Cleared() bool
 func (pkg/durable.Backoff).Delay(attempt int, rnd func() float64) time.Duration
+func (pkg/durable.Backoff).RandomDelay(attempt int) time.Duration
 func (pkg/durable.Claim).Step(name string) pkg/durable.StepFence
 func (pkg/durable.ClaimRequest).Allows(kind pkg/durable.Kind, version int) bool
 func (pkg/durable.ClaimRequest).Holds(required map[string]string) bool
@@ -4431,6 +4433,7 @@ func pkg/durable.TickKey(name string, dueAt time.Time) string
 func pkg/durable/durabletest.NewMem() *pkg/durable/durabletest.Mem
 func pkg/durable/durabletest.NewMemAt(now func() time.Time) *pkg/durable/durabletest.Mem
 func pkg/durable/durabletest.Run(t *testing.T, newHarness pkg/durable/durabletest.Factory)
+func pkg/durable/durabletest.RunExpiryInGap(t *testing.T, newHarness pkg/durable/durabletest.Factory)
 func pkg/durable/durabletest.RunHeartbeats(t *testing.T, newHarness pkg/durable/durabletest.HeartbeatFactory)
 func pkg/durable/durabletest.RunSchedules(t *testing.T, newHarness pkg/durable/durabletest.ScheduleFactory)
 func pkg/dustpan.AllComponents() pkg/dustpan.Components
@@ -5617,6 +5620,7 @@ func pkg/store/storetest.RunStoredBlobBackupRegistryMissing(t *testing.T, newRig
 func pkg/store/storetest.RunStoredBlobBackupUnverified(t *testing.T, newRig pkg/store/storetest.StoredBlobBackupFactory)
 func pkg/store/storetest.RunSupersededSweep(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory)
 func pkg/store/storetest.RunSweepPrincipal(t *testing.T, newStore pkg/store/storetest.SweepPrincipalFactory)
+func pkg/store/storetest.RunTwoSweeps(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory)
 func pkg/store/storetest.RunUnitQuery(t *testing.T, newStore pkg/store/storetest.UnitQueryFactory, writeLabel func(t *testing.T, s pkg/store/storetest.UnitQueryStore, ns pkg/namespace.Name, unitID string, key string, value string))
 func pkg/store/storetest.RunUpdateHistory(t *testing.T, newStore pkg/store/storetest.HistoryFactory)
 func pkg/store/storetest.RunUpdates(t *testing.T, newStore pkg/store/storetest.UpdatesFactory)
@@ -6138,7 +6142,7 @@ type pkg/durable.StepContext struct{Operation pkg/durable.Operation; Fence pkg/d
 type pkg/durable.StepFence struct{Operation pkg/durable.ID; Token int64; Step string}
 type pkg/durable.StepFunc func(ctx context.Context, sc pkg/durable.StepContext) ([]byte, error)
 type pkg/durable.StepRecord struct{Name string; Result []byte; DoneAt time.Time}
-type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
+type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecheckExpiries(ctx context.Context, c pkg/durable.Claim) (int, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
 type pkg/durable.Tick struct{Operation pkg/durable.Operation; Schedule pkg/durable.Schedule}
 type pkg/durable/durabletest.Domain interface{BumpFences(ctx context.Context) error; CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); StartWith(ctx context.Context, req pkg/durable.StartRequest, value string, hooks pkg/durable/durabletest.Hooks) (pkg/durable.Operation, error); Values(ctx context.Context) ([]string, error); WriteStep(ctx context.Context, f pkg/durable.StepFence, ns pkg/namespace.Fence, value string, hooks pkg/durable/durabletest.Hooks) error}
 type pkg/durable/durabletest.Factory func(t *testing.T) pkg/durable/durabletest.Harness
@@ -6548,7 +6552,7 @@ type pkg/inventory.Names struct{AtTime string; Current string}
 type pkg/inventory.Reader interface{GetUnit(ctx context.Context, unitID string) (pkg/inventory.Entry, error); ListUnits(ctx context.Context, ns pkg/namespace.Name) ([]pkg/inventory.Entry, error); pkg/inventory.UnitQuerier}
 type pkg/inventory.State string
 type pkg/inventory.StateSince struct{Since time.Time; State pkg/inventory.State}
-type pkg/inventory.SweepLocker interface{TryLockSweep(ctx context.Context) (release func(), err error)}
+type pkg/inventory.SweepLocker interface{TryLockSweep(ctx context.Context) (check func(ctx context.Context) error, release func(), err error)}
 type pkg/inventory.SweepResult struct{Purged []pkg/inventory.DeletedEntry; Failed int; Skipped int; FinishedBlobPurges int; PendingBlobPurges int; WaitingBlobPurges int; WaitingFor string}
 type pkg/inventory.SweepTool interface{DeletePurgedBlobs(ctx context.Context, ns pkg/namespace.ID, unitID string) error; PurgeExpired(ctx context.Context, ns pkg/namespace.Name, unitID string, dueBy time.Time, e pkg/audit.Entry) error}
 type pkg/inventory.Sweeper struct{}

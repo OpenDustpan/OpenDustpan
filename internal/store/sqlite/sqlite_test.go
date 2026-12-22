@@ -1045,6 +1045,23 @@ func TestBackupConformance(t *testing.T) {
 	})
 }
 
+// TestTwoSweepsAtOnce runs two retention sweeps at the same time, as after a
+// failover that lost the sweep lock.
+func TestTwoSweepsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunTwoSweeps(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		st, ok := openBackup(t).(storetest.BlobDeleteStore)
+		if !ok {
+			t.Fatal("the backup store is not a storetest.BlobDeleteStore")
+		}
+
+		return st
+	})
+}
+
 func TestBlobDeleteDuringBackup(t *testing.T) {
 	t.Parallel()
 
