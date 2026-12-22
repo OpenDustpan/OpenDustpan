@@ -154,6 +154,9 @@ const (
 	// expires soon, when no other site administrator exists. It goes to the
 	// administrators of the installation.
 	LastSiteAdministratorExpiring Type = "site-administrator.last-expiring"
+	// ServiceTokenExpiryWarning reports, in the scope of a namespace, that an
+	// access token of a service principal of the namespace expires soon.
+	ServiceTokenExpiryWarning Type = "service-token.expiry-warning"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -174,6 +177,7 @@ func Types() []Type {
 		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
 		LastSiteAdministratorExpiring,
+		ServiceTokenExpiryWarning,
 		SinkTest,
 	}
 }
