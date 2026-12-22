@@ -169,7 +169,15 @@ func TestHeaderSignInRefusals(t *testing.T) {
 		}
 
 		e.stale.Store(true)
-		checkGenericRefusal(t, e.open(t, proxyConn, "", token(e.proxy.Token(t, "0001"))))
+
+		// The answer is the one for an unknown provider, also when the provider
+		// was on at the lookup.
+		rec = e.open(t, proxyConn, "", token(e.proxy.Token(t, "0001")))
+		if rec.Code != http.StatusNotFound || cookieOf(rec, apiserver.SessionCookie) != nil {
+			t.Fatalf("sign-in through a provider that went off = %d %s, want 404 with no session",
+				rec.Code, rec.Body.String())
+		}
+
 		e.checkOneRefusal(t, "iap", "sign-in provider is off")
 	})
 
