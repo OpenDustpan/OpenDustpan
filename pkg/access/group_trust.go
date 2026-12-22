@@ -9,9 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-var _ principal.GroupTrustReach = (*Service)(nil)
-
-// GroupTrustCheck implements principal.GroupTrustReach. A trusted group takes
+// GroupTrustCheck implements principal.GroupReach. A trusted group takes
 // members from the identity provider, so the caller gives the identity
 // provider the right to hand out the whole reach of the group: the grants of
 // the group and the reach of each service principal that they let a member act
@@ -27,7 +25,7 @@ func (s *Service) GroupTrustCheck(
 	})
 }
 
-// GroupOpenCheck implements principal.GroupTrustReach. The closed switch stops
+// GroupOpenCheck implements principal.GroupReach. The closed switch stops
 // the identity provider in each group, also in a trusted group and while full
 // sync is on. A caller that opens the group gives the identity provider the
 // right to hand out the reach of the group.

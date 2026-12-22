@@ -105,27 +105,10 @@ type GroupTrustStore interface {
 	SetGroupTrust(ctx context.Context, groupID string, t GroupTrust, e audit.Entry, check MemberCheck) error
 }
 
-// GroupTrustReach gives the check of a trust change. access.Service meets it.
-type GroupTrustReach interface {
-	// GroupTrustCheck returns the check that a change of the trust of the
-	// group groupID, by caller, runs in its write transaction: caller still
-	// holds server:manage-sign-in on the installation, and the reach of
-	// caller covers the reach of the group. The check refuses with an error
-	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
-	// cannot read what it needs.
-	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
-	// GroupOpenCheck returns the check that a change by caller that opens the
-	// closed group groupID to the identity provider runs in its write
-	// transaction: the reach of caller covers the reach of the group, and for
-	// a protected group caller also holds server:manage-sign-in on the
-	// installation. The check refuses as the check of GroupTrustCheck does.
-	GroupOpenCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
-}
-
 // groupTrustGuards are the ports of a trust change. WithGroupTrust is the only
 // place that sets them.
 type groupTrustGuards struct {
-	reach GroupTrustReach
+	reach GroupReach
 	fresh freshstep.Guard
 }
 
@@ -133,7 +116,7 @@ type groupTrustGuards struct {
 // reach checks the caller in the write transaction, and fresh asks for a fresh
 // authentication. A Service without both refuses each trust change with
 // ErrNoGroupTrust.
-func (s *Service) WithGroupTrust(reach GroupTrustReach, fresh freshstep.Guard) *Service {
+func (s *Service) WithGroupTrust(reach GroupReach, fresh freshstep.Guard) *Service {
 	out := *s
 	out.trust = groupTrustGuards{reach: reach, fresh: fresh}
 

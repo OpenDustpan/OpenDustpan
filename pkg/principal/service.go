@@ -28,7 +28,8 @@ type Tokens interface {
 // grants of the group, and a grant on a service principal with a delegation
 // action lets its holder act as that principal, with every grant that it
 // has now or gets later, so the reach of each such principal must fit
-// inside the reach of the caller. access.Service meets it.
+// inside the reach of the caller. It also checks a change of the trust of a
+// group against the reach of the group. access.Service meets it.
 type GroupReach interface {
 	// CheckGroupReach returns an error that wraps identity.ErrDenied when
 	// the reach of caller does not hold every action that the current
@@ -39,6 +40,19 @@ type GroupReach interface {
 	// groupID, by caller, runs in its write: the check of CheckGroupReach,
 	// with the reads of the transaction.
 	GroupReachCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupTrustCheck returns the check that a change of the trust of the
+	// group groupID, by caller, runs in its write transaction: caller still
+	// holds server:manage-sign-in on the installation, and the reach of
+	// caller covers the reach of the group. The check refuses with an error
+	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
+	// cannot read what it needs.
+	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupOpenCheck returns the check that a change by caller that opens the
+	// closed group groupID to the identity provider runs in its write
+	// transaction: the reach of caller covers the reach of the group, and for
+	// a protected group caller also holds server:manage-sign-in on the
+	// installation. The check refuses as the check of GroupTrustCheck does.
+	GroupOpenCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
@@ -567,7 +581,7 @@ type GroupUpdate struct {
 // returns the stored group. A change of the switch ClosedToIdentityProvider
 // records the new value in the reason of the entry. A change of the name or
 // the description keeps its entry. A change that opens a closed group needs a
-// fresh authentication and the check of GroupTrustReach.GroupOpenCheck.
+// fresh authentication and the check of GroupReach.GroupOpenCheck.
 //
 // A rename moves the members of the group from its old name to its new
 // name, so an access limit that names either name can lift for them: the
