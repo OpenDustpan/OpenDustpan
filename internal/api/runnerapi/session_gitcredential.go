@@ -200,7 +200,7 @@ func (h *Handler) mintGitToken(
 		return nil, &gitRefusal{reason: reasonGitNotScoped}, nil
 	}
 
-	host, ok := gitHostOf(f, repo)
+	addr, ok := gitAddressOf(f, repo)
 	if !ok {
 		return nil, &gitRefusal{reason: reasonGitAddressInvalid}, nil
 	}
@@ -228,7 +228,11 @@ func (h *Handler) mintGitToken(
 	}
 
 	cred := &protocol.GitCredential{
-		Host: host, Username: tok.Username, Token: string(tok.Value), ExpiresAt: tok.ExpiresAt.UTC(),
+		Host:       addr.host,
+		Repository: addr.path,
+		Username:   tok.Username,
+		Token:      string(tok.Value),
+		ExpiresAt:  tok.ExpiresAt.UTC(),
 	}
 
 	// Fail closed: a credential with no entry is not given.
@@ -307,25 +311,49 @@ func visibleASCII(s string) bool {
 	})
 }
 
-// gitHostOf returns the host of the git address of repo on f, with its port
-// when the address has one. It reports false for an address that is not an
-// https address with a host and no user.
-func gitHostOf(f forge.Forge, repo string) (string, bool) {
+// gitAddress is the host and the repository path of a git address.
+type gitAddress struct {
+	host, path string
+}
+
+// gitAddressOf returns the host of the git address of repo on f, with its port
+// when the address has one, and the path of the repository on that host, with
+// no ".git" at its end. It reports false for an address that is not an https
+// address with a host and no user, query or fragment, and for a path that does
+// not end with repo.
+func gitAddressOf(f forge.Forge, repo string) (gitAddress, bool) {
+	var none gitAddress
+
 	raw, err := f.GitURL(repo)
 	if err != nil {
-		return "", false
+		return none, false
 	}
 
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != schemeHTTPS || u.User != nil {
-		return "", false
+	if err != nil || u.Scheme != schemeHTTPS || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return none, false
 	}
 
 	if !validGitHost(u.Host) || u.Hostname() == "" {
-		return "", false
+		return none, false
 	}
 
-	return u.Host, true
+	// The escaped path keeps a percent sign, which a repository path does not
+	// have.
+	path := strings.TrimSuffix(strings.TrimPrefix(u.EscapedPath(), "/"), ".git")
+	if !validGitRepository(path) {
+		return none, false
+	}
+
+	// Defense in depth: the adapter of the forge builds the address from repo.
+	// This check stays so that an adapter that answers the address of another
+	// repository cannot make the launcher accept that repository. It does not
+	// rely on the scope of the token.
+	if path != repo && !strings.HasSuffix(path, "/"+repo) {
+		return none, false
+	}
+
+	return gitAddress{host: u.Host, path: path}, true
 }
 
 // validGitHost reports whether h is a host name or an IP address, with an

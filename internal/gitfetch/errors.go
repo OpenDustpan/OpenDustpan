@@ -21,7 +21,7 @@ import (
 )
 
 // ActionFetch is the action of the audit entry of a refused fetch.
-const ActionFetch = "source:fetch"
+const ActionFetch = source.ActionFetch
 
 // The classes of a refusal, in the reason of its audit entry.
 const (

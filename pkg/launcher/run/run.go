@@ -163,6 +163,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		stepRootDir:     nil,
 		stepDirPath:     "",
 		helperDenials:   nil,
+		gitRefusals:     nil,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,
 		processIdent:    readProcessIdentity,
@@ -387,6 +388,9 @@ type phaseRun struct {
 	// just ended. The steps of a phase run one after the other, so one field
 	// holds them.
 	helperDenials []protocol.HelperDenial
+	// gitRefusals are the git requests that the helper socket of that step
+	// refused for their repository.
+	gitRefusals []protocol.GitRefusal
 	// procFS is /proc for the check of a started process. A test replaces it.
 	procFS fs.FS
 	// sandboxErr is the first failure that ends the launcher with

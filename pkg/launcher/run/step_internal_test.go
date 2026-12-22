@@ -314,11 +314,11 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	t.Cleanup(func() { closeRoot(stepRoot) })
 
 	return &phaseRun{
-		cfg:             cfg,
-		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
-		stepRoot:        "",
-		stepDirPath:     "",
-		helperDenials:   nil,
+		cfg:           cfg,
+		identity:      stepIdentity{user: nil, self: testOwner(t), exe: childExe},
+		stepRoot:      "",
+		stepDirPath:   "",
+		helperDenials: nil, gitRefusals: nil,
 		stepRootDir:     stepRoot,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,

@@ -361,6 +361,35 @@ func TestGitConfig(t *testing.T) {
 	}
 }
 
+// TestForgeGitConfig proves the git configuration of the mode forge: only the
+// helper of the launcher, and the path of a request for the one host. A host
+// that could add a line or a section gives no configuration.
+//
+// Removal test: remove the check of the host, and each hostile host gives a
+// configuration.
+func TestForgeGitConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, host := range []string{"github.com", "git.example.test:8443", "[2001:db8::1]:443"} {
+		got, err := launcher.ForgeGitConfig(host)
+		want := "[credential]\n\thelper =\n\thelper = dustpan\n[credential \"https://" + host + "\"]\n\tuseHttpPath = true\n"
+
+		if err != nil || string(got) != want {
+			t.Errorf("ForgeGitConfig(%q) = %q, %v, want %q", host, got, err, want)
+		}
+	}
+
+	for _, host := range []string{
+		"", "a\"]\n[core]\n\tsshCommand = evil", "a\nb", "a\rb", "a\x00b", `a\b`, `a"b`, "a b", "a/b", "ada@a", "a*",
+		"g\u0456t.example.test",
+	} {
+		got, err := launcher.ForgeGitConfig(host)
+		if !errors.Is(err, launcher.ErrUnsafeGitHost) || got != nil {
+			t.Errorf("ForgeGitConfig(%q) = %q, %v, want no configuration and ErrUnsafeGitHost", host, got, err)
+		}
+	}
+}
+
 // TestGitConfigRefusesUnsafeCharacters sends each hostile helper straight to
 // GitConfig, as if the validation of the pool had not run: a control
 // character, and a character that git reads as syntax in a value.

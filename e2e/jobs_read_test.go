@@ -106,7 +106,7 @@ func (r *launched) streamsWhileTheStepRuns(ctx context.Context, t *testing.T, st
 			CleanupMode:   protocol.CleanupProcessGroup,
 			SweepFailure:  protocol.SweepFailureNone,
 			RunAs:         nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	})
 	wantNoContent(t, "finish the phase", func() (int, []byte) {

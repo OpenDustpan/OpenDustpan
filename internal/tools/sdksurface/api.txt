@@ -1276,7 +1276,7 @@ const pkg/launcher.MaxCredentialFileBytes untyped int = 65536
 const pkg/launcher.MaxCredentialFiles untyped int = 64
 const pkg/launcher.MaxHandoff untyped int = 512
 const pkg/launcher.MaxHelperConns untyped int = 16
-const pkg/launcher.MaxHelperRequest untyped int = 1024
+const pkg/launcher.MaxHelperRequest untyped int = 2048
 const pkg/launcher.MaxMaskLen untyped int = 65536
 const pkg/launcher.MaxMaskValues untyped int = 256
 const pkg/launcher.MaxSecretsDirBytes int = 55
@@ -1337,6 +1337,7 @@ const pkg/launcher/helper.KindOpenTofu untyped string = "opentofu"
 const pkg/launcher/helper.MaxAnswer untyped int = 16384
 const pkg/launcher/helper.MaxHost untyped int = 261
 const pkg/launcher/helper.MaxInput untyped int = 65536
+const pkg/launcher/helper.MaxRepository untyped int = 1024
 const pkg/launcher/helper.Timeout time.Duration = 30000000000
 const pkg/launcher/procwalk.HelperModePID1 untyped string = "pid1"
 const pkg/launcher/procwalk.HelperModeSubreaper untyped string = "subreaper"
@@ -2134,6 +2135,10 @@ const pkg/runner/protocol.ErrorUnprocessable untyped string = "unprocessable"
 const pkg/runner/protocol.ErrorVersionAhead untyped string = "version-ahead"
 const pkg/runner/protocol.ErrorVersionUnsupported untyped string = "version-unsupported"
 const pkg/runner/protocol.ErrorWrongSessionKind untyped string = "wrong-session-kind"
+const pkg/runner/protocol.GitRefusedMore pkg/runner/protocol.GitRefusedReason = "git-more-refusals"
+const pkg/runner/protocol.GitRefusedNoPath pkg/runner/protocol.GitRefusedReason = "git-no-path"
+const pkg/runner/protocol.GitRefusedPath pkg/runner/protocol.GitRefusedReason = "git-path-invalid"
+const pkg/runner/protocol.GitRefusedRepository pkg/runner/protocol.GitRefusedReason = "git-other-repository"
 const pkg/runner/protocol.HeaderCommit untyped string = "Dustpan-Commit"
 const pkg/runner/protocol.HeaderContentSHA256 untyped string = "Dustpan-Content-SHA256"
 const pkg/runner/protocol.HeaderPackSHA256 untyped string = "Dustpan-Pack-SHA256"
@@ -2154,6 +2159,8 @@ const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDe
 const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
 const pkg/runner/protocol.HelperDeniedStep pkg/runner/protocol.HelperDeniedReason = "step"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
+const pkg/runner/protocol.MaxGitRefusalCount untyped int = 2147483647
+const pkg/runner/protocol.MaxGitRefusals untyped int = 16
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
 const pkg/runner/protocol.MaxLogBytesPerStep untyped int = 268435456
@@ -4912,6 +4919,7 @@ func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
 func pkg/launcher.CopyBinary(src string, dest string) error
 func pkg/launcher.DeliveryFor(t pkg/launcher.Tool) (pkg/launcher.Delivery, error)
 func pkg/launcher.DispositionFor(c pkg/launcher.ExitCode) pkg/launcher.Disposition
+func pkg/launcher.ForgeGitConfig(host string) ([]byte, error)
 func pkg/launcher.GitConfig(helper string) ([]byte, error)
 func pkg/launcher.HelpRequested(argv []string) bool
 func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
@@ -4929,9 +4937,12 @@ func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
 func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
+func pkg/launcher/helper.RepositoryOf(path string) (string, bool)
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
+func pkg/launcher/helper.SameRepository(a string, b string) bool
 func pkg/launcher/helper.UnixDialer(ctx context.Context, path string) (net.Conn, error)
 func pkg/launcher/helper.ValidHost(h string) bool
+func pkg/launcher/helper.ValidRepository(repo string) (#rv1 bool)
 func pkg/launcher/procwalk.CheckHelperArgs(args []string) (string, error)
 func pkg/launcher/procwalk.HelperMain(args []string, stderr io.Writer, in *pkg/launcher/procwalk.HelperIO) int
 func pkg/launcher/procwalk.New(sys pkg/launcher/procwalk.Sys) *pkg/launcher/procwalk.Walker
@@ -5358,6 +5369,7 @@ func pkg/runner/client.CryptoRandom(r io.Reader, log *log/slog.Logger) func(n in
 func pkg/runner/client.New(cfg pkg/runner/client.Config) (*pkg/runner/client.Loop, error)
 func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, handle pkg/runner/client.Handler) error
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
+func pkg/runner/protocol.GitRefusedReasons() []pkg/runner/protocol.GitRefusedReason
 func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
@@ -6796,13 +6808,13 @@ type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
 type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
-type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
+type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string, repositoryPath string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
 type pkg/launcher.VolumeKind string
-type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
+type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""; Refused pkg/runner/protocol.GitRefusedReason "json:\"refused,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
-type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""}
+type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""; Path string "json:\"path,omitempty\""; PathInvalid bool "json:\"pathInvalid,omitempty\""}
 type pkg/launcher/procwalk.HelperIO struct{Environ []string; Sys pkg/launcher/procwalk.HelperSystem}
 type pkg/launcher/procwalk.HelperSystem struct{SetNoNewPrivs func() error; SetNotDumpable func() error; Getpid func() int; Getppid func() int; Getsid func() (int, error); KillAll func() error; ReadFile func(name string) ([]byte, error); ReadDir func(name string) ([]string, error); PidfdOpen func(pid int) (pkg/launcher/procwalk.Pidfd, error)}
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
@@ -7450,7 +7462,9 @@ type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,o
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
-type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
+type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Repository string "json:\"repository\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
+type pkg/runner/protocol.GitRefusal struct{Reason pkg/runner/protocol.GitRefusedReason "json:\"reason\""; Repository string "json:\"repository,omitempty\""; Count int64 "json:\"count\""}
+type pkg/runner/protocol.GitRefusedReason string
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.Heartbeat struct{Claims []string "json:\"claims\""; Free int "json:\"free\""}
 type pkg/runner/protocol.HeartbeatResponse struct{Cancel []string "json:\"cancel,omitempty\""; Lost []string "json:\"lost,omitempty\""; RotateKey bool "json:\"rotateKey,omitempty\""; Draining bool "json:\"draining,omitempty\""}
@@ -7474,7 +7488,7 @@ type pkg/runner/protocol.SessionRequest struct{HandoffToken string "json:\"hando
 type pkg/runner/protocol.SessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; AssignmentVersion int "json:\"assignmentVersion\""; Assignment pkg/runner/protocol.Assignment "json:\"assignment\""}
 type pkg/runner/protocol.Source struct{Commit string "json:\"commit\""; ObjectFormat string "json:\"objectFormat\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Directory string "json:\"directory\""; Submodules []pkg/runner/protocol.Submodule "json:\"submodules,omitempty\""; LargeFiles []pkg/runner/protocol.LargeFile "json:\"largeFiles,omitempty\""}
 type pkg/runner/protocol.Step struct{Name string "json:\"name\""; Role string "json:\"role\""; Args []string "json:\"args\""; Env map[string]string "json:\"env,omitempty\""; Dir string "json:\"dir,omitempty\""; Timeout pkg/runner/protocol.Duration "json:\"timeout\""; AllowFailure bool "json:\"allowFailure,omitempty\""; ChangesResources bool "json:\"changesResources,omitempty\""; Outputs []pkg/runner/protocol.Output "json:\"outputs,omitempty\""}
-type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; StartedAt time.Time "json:\"startedAt\""; FinishedAt time.Time "json:\"finishedAt\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""; RunAs encoding/json.RawMessage "json:\"runAs,omitempty\""; HelperDenials []pkg/runner/protocol.HelperDenial "json:\"helperDenials,omitempty\""}
+type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; StartedAt time.Time "json:\"startedAt\""; FinishedAt time.Time "json:\"finishedAt\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""; RunAs encoding/json.RawMessage "json:\"runAs,omitempty\""; HelperDenials []pkg/runner/protocol.HelperDenial "json:\"helperDenials,omitempty\""; GitRefusals []pkg/runner/protocol.GitRefusal "json:\"gitRefusals,omitempty\""}
 type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit string "json:\"commit\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""}
 type pkg/runner/protocol.SweepFailure string
 type pkg/runner/protocol.UpstreamCredentialResponse struct{Username string "json:\"username\""; Password string "json:\"password\""}
@@ -8502,9 +8516,11 @@ var pkg/launcher.ErrPodRefused error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
 var pkg/launcher.ErrSharedRefused error
+var pkg/launcher.ErrUnsafeGitHost error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
 var pkg/launcher/helper.ErrNoLauncher error
+var pkg/launcher/helper.ErrRefused error
 var pkg/launcher/helper.ErrUsage error
 var pkg/launcher/procwalk.ErrBadPID error
 var pkg/launcher/procwalk.ErrGone error

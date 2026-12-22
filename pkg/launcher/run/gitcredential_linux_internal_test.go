@@ -28,6 +28,10 @@ import (
 const (
 	gitTestHost = "git.example.test"
 	gitTestUser = "x-access-token"
+	// gitTestRepo is the repository of the git credential of these tests, and
+	// gitTestPath the path that git sends for it.
+	gitTestRepo = "acme/infra"
+	gitTestPath = gitTestRepo + ".git"
 	// gitTestValue is the git token of these tests. It is not a credential
 	// of any Git host.
 	gitTestValue  = "git-test-token-0123456789"
@@ -39,20 +43,29 @@ func gitClock() time.Time { return time.Date(2026, time.December, 18, 12, 0, 0, 
 
 // noGit returns the git credential of a helper that holds none.
 func noGit() gitCredential {
-	return gitCredential{host: "", username: "", token: "", expires: time.Time{}}
+	return gitCredential{host: "", repository: "", username: "", token: "", expires: time.Time{}}
 }
 
 // testGit returns a git credential for host that expires one hour after
 // gitClock.
 func testGit(host string) gitCredential {
-	return gitCredential{host: host, username: gitTestUser, token: gitTestValue, expires: gitClock().Add(time.Hour)}
+	return gitCredential{
+		host: host, repository: gitTestRepo, username: gitTestUser, token: gitTestValue,
+		expires: gitClock().Add(time.Hour),
+	}
 }
 
-// gitRequest returns the request line of kind for host.
+// gitRequest returns the request line of kind for host. A git request has the
+// path of the repository of the credential.
 func gitRequest(t *testing.T, kind, host string) []byte {
 	t.Helper()
 
-	line, err := json.Marshal(map[string]string{"kind": kind, "host": host})
+	fields := map[string]string{"kind": kind, "host": host}
+	if kind == "git" {
+		fields["path"] = gitTestPath
+	}
+
+	line, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatalf("encode the request: %v", err)
 	}
@@ -110,14 +123,20 @@ func TestHelperServerGitAnswer(t *testing.T) {
 		{"no credential", noGit(), gitClock(), gitTestHost, emptyAnswer},
 		{
 			"a credential with no token",
-			gitCredential{host: gitTestHost, username: gitTestUser, token: "", expires: gitClock().Add(time.Hour)},
+			gitCredential{
+				host: gitTestHost, repository: gitTestRepo, username: gitTestUser, token: "",
+				expires: gitClock().Add(time.Hour),
+			},
 			gitClock(), gitTestHost, emptyAnswer,
 		},
 		{"at the expiry", testGit(gitTestHost), gitClock().Add(time.Hour), gitTestHost, emptyAnswer},
 		{"after the expiry", testGit(gitTestHost), gitClock().Add(2 * time.Hour), gitTestHost, emptyAnswer},
 		{
 			"a credential with no expiry",
-			gitCredential{host: gitTestHost, username: gitTestUser, token: gitTestValue, expires: time.Time{}},
+			gitCredential{
+				host: gitTestHost, repository: gitTestRepo, username: gitTestUser, token: gitTestValue,
+				expires: time.Time{},
+			},
 			gitClock(), gitTestHost, emptyAnswer,
 		},
 	}
@@ -315,7 +334,11 @@ func (m *recordMasker) holds(value string) bool {
 // serverGit returns the git credential that the server of these tests gives.
 func serverGit() *protocol.GitCredential {
 	return &protocol.GitCredential{
-		Host: gitTestHost, Username: gitTestUser, Token: gitTestValue, ExpiresAt: gitClock().Add(time.Hour),
+		Host:       gitTestHost,
+		Repository: gitTestRepo,
+		Username:   gitTestUser,
+		Token:      gitTestValue,
+		ExpiresAt:  gitClock().Add(time.Hour),
 	}
 }
 
@@ -449,6 +472,12 @@ func TestStepGitCredentialInvalid(t *testing.T) {
 		{"a host with a line break", func(c *protocol.GitCredential) { c.Host = gitTestHost + "\nhost=evil.test" }},
 		{"a host that is not ASCII", func(c *protocol.GitCredential) { c.Host = "g\u0456t.example.test" }},
 		{"a host that is too long", func(c *protocol.GitCredential) { c.Host = strings.Repeat("a", 262) }},
+		{"no repository", func(c *protocol.GitCredential) { c.Repository = "" }},
+		{"a repository with no owner", func(c *protocol.GitCredential) { c.Repository = "infra" }},
+		{"a repository with a parent part", func(c *protocol.GitCredential) { c.Repository = "acme/../infra" }},
+		{"a repository with a slash at the start", func(c *protocol.GitCredential) { c.Repository = "/acme/infra" }},
+		{"a repository with a line break", func(c *protocol.GitCredential) { c.Repository = "acme/infra\nx" }},
+		{"a repository that is a wildcard", func(c *protocol.GitCredential) { c.Repository = "acme/*" }},
 		{"no user name", func(c *protocol.GitCredential) { c.Username = "" }},
 		{"a user name with LF", func(c *protocol.GitCredential) { c.Username = "u\npassword=x" }},
 		{"a user name with CR", func(c *protocol.GitCredential) { c.Username = "u\rx" }},

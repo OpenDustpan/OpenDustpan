@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 var (
@@ -31,6 +32,9 @@ var (
 	// ErrNoLauncher reports a helper that cannot reach the launcher of the
 	// step: the launcher answers only during a step of the role tool.
 	ErrNoLauncher = errors.New("the launcher of the step does not answer")
+	// ErrRefused reports a git request that the launcher refused for its
+	// repository.
+	ErrRefused = errors.New("the launcher refused the git request")
 )
 
 // Kinds of a Request.
@@ -43,20 +47,32 @@ const (
 type Request struct {
 	Kind string `json:"kind"`
 	Host string `json:"host"`
+	// Path is the path of a git request, as git sent it. It is empty when git
+	// sent none. An OpenTofu request has no path.
+	Path string `json:"path,omitempty"`
+	// PathInvalid is true for a git request whose path RepositoryOf refused.
+	// Path is then empty: the helper does not send such a path.
+	PathInvalid bool `json:"pathInvalid,omitempty"`
 }
 
 // Answer is the one line of JSON that the launcher answers. An empty token
 // means no credential for the host. Username is the user name that git sends
 // with the token; an empty user name takes the default of the git helper.
+// Refused is the reason of a git request that the launcher refused for its
+// repository. Such an answer has no token.
 type Answer struct {
-	Token    string `json:"token,omitempty"`
-	Username string `json:"username,omitempty"`
+	Token    string                    `json:"token,omitempty"`
+	Username string                    `json:"username,omitempty"`
+	Refused  protocol.GitRefusedReason `json:"refused,omitempty"`
 }
 
 // Limits of a helper call.
 const (
 	// MaxHost is the longest host, with its port.
 	MaxHost = 261
+	// MaxRepository is the longest repository of a git request, as an owner
+	// and a name. The server has the same limit.
+	MaxRepository = 1 << 10
 	// MaxInput is the most bytes that the git helper reads from git.
 	MaxInput = 64 << 10
 	// MaxAnswer is the most bytes of an answer of the launcher.
@@ -136,7 +152,7 @@ func openTofu(ctx context.Context, c *Call) error {
 		return fmt.Errorf("%w: the host is not a host name", ErrUsage)
 	}
 
-	ans, err := ask(ctx, c, Request{Kind: KindOpenTofu, Host: host})
+	ans, err := ask(ctx, c, Request{Kind: KindOpenTofu, Host: host, Path: "", PathInvalid: false})
 	if err != nil {
 		return err
 	}
@@ -191,12 +207,113 @@ func git(ctx context.Context, c *Call) error {
 		return fmt.Errorf("%w: the host is not a host name", ErrUsage)
 	}
 
-	ans, err := ask(ctx, c, Request{Kind: KindGit, Host: host})
-	if err != nil || ans.Token == "" {
+	ans, err := ask(ctx, c, gitRequest(host, attrs["path"]))
+	if err != nil {
 		return err
 	}
 
+	if ans.Refused != "" {
+		// Fail closed: a refusal gives no credential, also when the answer
+		// holds a token.
+		return refusedError(ans.Refused, host)
+	}
+
+	if ans.Token == "" {
+		return nil
+	}
+
 	return writeGitAnswer(c.Stdout, ans)
+}
+
+// gitRequest returns the request for host and path. A path that is not a
+// repository path stays in the helper: the request says only that it is not
+// valid, so that the launcher refuses and records it, also for a path that is
+// longer than a request line.
+func gitRequest(host, path string) Request {
+	if _, ok := RepositoryOf(path); path != "" && !ok {
+		return Request{Kind: KindGit, Host: host, Path: "", PathInvalid: true}
+	}
+
+	return Request{Kind: KindGit, Host: host, Path: path, PathInvalid: false}
+}
+
+// refusedError returns the error of a refused git request for host. Its text
+// is fixed for each reason: it holds no path and no text of the answer.
+func refusedError(reason protocol.GitRefusedReason, host string) error {
+	switch reason {
+	case protocol.GitRefusedNoPath:
+		return fmt.Errorf(
+			"%w: git sent no repository path. Run git config --global credential.https://%s.useHttpPath true",
+			ErrRefused,
+			host,
+		)
+	case protocol.GitRefusedPath:
+		return fmt.Errorf("%w: the path is not a repository path. Use an address such as https://%s/owner/name.git",
+			ErrRefused, host)
+	case protocol.GitRefusedRepository:
+		return fmt.Errorf("%w: the git credential reads only the repository of the job. "+
+			"To read another repository, set the git credential mode of the runner pool to custom", ErrRefused)
+	case protocol.GitRefusedMore:
+		// The launcher uses this reason only in the end of a step.
+		return ErrRefused
+	default:
+		return fmt.Errorf("%w: this helper does not know the reason", ErrRefused)
+	}
+}
+
+// Parts of the path of a git request after the repository.
+const (
+	gitSuffix = ".git"
+	lfsSuffix = gitSuffix + "/info/lfs"
+	// minRepositoryParts is an owner and a name.
+	minRepositoryParts = 2
+)
+
+// RepositoryOf returns the repository that the path of a git request names,
+// and false for a path that is not valid. The path is the repository, with an
+// optional ".git" or ".git/info/lfs" (the address that Git LFS uses) and one
+// optional slash at the end. The suffixes are lowercase. RepositoryOf changes
+// no other character, and it refuses a path that needs a change: a percent
+// sign, an empty part, "." or "..", or a slash at the start.
+func RepositoryOf(path string) (string, bool) {
+	rest := strings.TrimSuffix(path, "/")
+
+	repo, isLFS := strings.CutSuffix(rest, lfsSuffix)
+	if !isLFS {
+		repo = strings.TrimSuffix(rest, gitSuffix)
+	}
+
+	if !ValidRepository(repo) {
+		return "", false
+	}
+
+	return repo, true
+}
+
+// ValidRepository reports whether repo is a repository path, for example
+// "acme/infra" or "group/subgroup/infra": two or more parts of ASCII letters,
+// digits, '.', '_' and '-', with '/' between them, and no part "." or "..".
+func ValidRepository(repo string) bool {
+	if len(repo) > MaxRepository || strings.Count(repo, "/")+1 < minRepositoryParts {
+		return false
+	}
+
+	for part := range strings.SplitSeq(repo, "/") {
+		if part == "." || part == ".." || !repositoryPart.MatchString(part) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// SameRepository reports whether a and b are the same valid repository. It
+// ignores the case of ASCII letters, because the Git hosts do.
+func SameRepository(a, b string) bool {
+	// Defense in depth: the callers check both values too. This check stays so
+	// that two empty or malformed values are never the same repository, and so
+	// that the comparison sees only ASCII.
+	return ValidRepository(a) && ValidRepository(b) && strings.EqualFold(a, b)
 }
 
 // writeGitAnswer writes the user name and the token of ans in the form that
@@ -334,6 +451,8 @@ func validIPv6(host string) bool {
 }
 
 var (
+	repositoryPart = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
 	hostLabel    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 	numericLabel = regexp.MustCompile(`^(\d+|0[xX][0-9a-fA-F]*)$`)
 )

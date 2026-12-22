@@ -206,6 +206,12 @@ func RunHelperDenialsCheck(ds []protocol.HelperDenial) error {
 	return checkHelperDenials(ds)
 }
 
+// RunGitRefusalsCheck calls the check of the refused git requests of a step end
+// and returns its error.
+func RunGitRefusalsCheck(refusals []protocol.GitRefusal) error {
+	return checkGitRefusals(refusals)
+}
+
 // GitCredentialOfSweep calls the git credential of a step on h for the phase
 // of a sweep whose pool has the git credential mode forge, with the job j as
 // the job of the phase. It reports whether h gave a credential, and returns
