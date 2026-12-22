@@ -4,11 +4,14 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -128,6 +131,87 @@ func TestCanceledJobGetsNoProxy(t *testing.T) {
 				t.Errorf("entry = %+v, want the reason canceled", denied[0])
 			}
 		})
+	}
+}
+
+// TestCanceledJobStartsNoStep proves that a session starts no step after the cancel,
+// and that it still ends the step that runs.
+func TestCanceledJobStartsNoStep(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			l := s.launch()
+			l.expect(t, "step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), http.StatusNoContent, "")
+
+			s.cancelWork()
+
+			l.expect(t, "a new step", l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil),
+				http.StatusConflict, protocol.ErrorCanceled)
+			l.expect(t, "the end of the running step",
+				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+					HelperDenials: nil,
+				}), http.StatusNoContent, "")
+		})
+	}
+}
+
+// cancelFlag answers each job as canceling after its first Store of true.
+type cancelFlag struct{ atomic.Bool }
+
+// Canceling implements identity.JobCancels.
+func (c *cancelFlag) Canceling(context.Context, string) (bool, error) { return c.Load(), nil }
+
+// deniedClaims returns the denied entries of action.
+func deniedClaims(log *testAudit, action identity.Action) []audit.Entry {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+
+	return slices.DeleteFunc(slices.Clone(log.entries), func(e audit.Entry) bool {
+		return e.Outcome != audit.OutcomeDenied || e.Action != string(action)
+	})
+}
+
+// TestCanceledJobRegistersNoClaim proves that the token of a canceled job registers no
+// claim and lists none, also with an authorizer that allows everything.
+func TestCanceledJobRegistersNoClaim(t *testing.T) {
+	t.Parallel()
+
+	var canceled cancelFlag
+
+	log := newTestAudit()
+	w := newClaimWorldAudited(t, identity.CancelingJobRule{Next: allowAllAuthorizer{}, Jobs: &canceled}, log)
+	w.registerClaim(t, "job-1", "null_resource.a")
+
+	before := w.claimCount(t)
+
+	canceled.Store(true)
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-1"),
+		registerBody(w, "job-1", "null_resource.b"))
+	if status != http.StatusNotFound {
+		t.Errorf("register after the cancel = %d %s, want 404", status, raw)
+	}
+
+	if status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil); status != http.StatusNotFound {
+		t.Errorf("list after the cancel = %d %s, want 404", status, raw)
+	}
+
+	for _, action := range []identity.Action{identity.ActionUnitClaimRegister, identity.ActionUnitRead} {
+		if got := deniedClaims(log, action); len(got) != 1 || got[0].Namespace != "acme" || got[0].JobID != "job-1" {
+			t.Errorf("denied entries of %s = %+v, want one of job-1 in acme", action, got)
+		}
+	}
+
+	canceled.Store(false)
+
+	if after := w.claimCount(t); after != before {
+		t.Errorf("claims = %d, want %d", after, before)
 	}
 }
 

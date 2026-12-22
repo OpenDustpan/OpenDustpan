@@ -1033,6 +1033,14 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	// Defense in depth: the store refuses a new step of a canceling job. This check
+	// reads the cancel of the operation, and it does not rely on the state of the job.
+	if sp.op.CancelRequested {
+		h.writeError(ctx, w, fmt.Errorf("%w: no new step starts", job.ErrCanceled))
+
+		return
+	}
+
 	if err = h.recorder.BeginStep(ctx, sp.claim, name); err != nil {
 		h.writeError(ctx, w, err)
 
