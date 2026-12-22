@@ -366,12 +366,13 @@ of a chunk that failed its check.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `after` value is not valid |
+| 400 | `request.invalid-query` | The `after` value, or the `phase` or the `pageSize` of the proxy records, is not valid |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-logs` |
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 410 | `job.log-gone` | The retention period of the proxy records ended |
 
 ## What the server does with a job on its own
 

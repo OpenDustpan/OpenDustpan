@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -110,7 +111,8 @@ func readRecords(t *testing.T, h testHandler, query string) (int, recordsAnswer)
 }
 
 // twoLogs holds the records of two claims. The end of the first request comes
-// after the start of the third, and the second claim uses the ID 1 again.
+// after the start of the third, which has no end. The second claim uses the ID 3
+// again.
 func twoLogs(t *testing.T) *fakeLogs {
 	t.Helper()
 
@@ -122,7 +124,7 @@ func twoLogs(t *testing.T) *fakeLogs {
 		recordPart(3, start, "c.example.com"), recordPart(1, end, "a.example.com"),
 	), bad: "", err: nil})
 	logs.put("jlv-p2", fakeLog{data: proxyLines(t,
-		recordPart(1, start, "d.example.com"), recordPart(1, end, "d.example.com"),
+		recordPart(3, start, "d.example.com"), recordPart(3, end, "d.example.com"),
 	), bad: "", err: nil})
 
 	return logs
@@ -145,6 +147,8 @@ func TestProxyRecordsPages(t *testing.T) {
 		{"&pageSize=1", "1 a true 200 7 ended", 1, true},
 		{"&pageSize=1&after=1", "2 b false 0 0 ended", 2, true},
 		{"&pageSize=2&after=1", "2 b false 0 0 ended, 3 c true 0 0 open", 3, true},
+		// The end of the same ID in the next claim is not the end of this request.
+		{"&pageSize=1&after=2", "3 c true 0 0 open", 3, true},
 		{"&pageSize=1&after=3", "4 d true 200 7 ended", 4, false},
 		{"&after=4", "", 4, false},
 		{"&after=9", "", 9, false},
@@ -278,6 +282,7 @@ func TestProxyRecordsBadLogs(t *testing.T) {
 		"gone":             {fakeLog{data: "", bad: "", err: secret.ErrShredded}, http.StatusGone, errcode.JobLogGone},
 		"a failed check":   {fakeLog{data: good, bad: good, err: secret.ErrDecrypt}, http.StatusInternalServerError, ""},
 		"a changed line":   {fakeLog{data: good + "{\"id\":2}\n", bad: "", err: nil}, http.StatusInternalServerError, ""},
+		"no line end":      {fakeLog{data: good + good[:len(good)-1], bad: "", err: nil}, http.StatusInternalServerError, ""},
 		"half a line":      {fakeLog{data: good + good[:20], bad: "", err: nil}, http.StatusInternalServerError, ""},
 		"a very long line": {fakeLog{data: strings.Repeat("a", 1<<20), bad: "", err: nil}, http.StatusInternalServerError, ""},
 	} {
@@ -286,7 +291,8 @@ func TestProxyRecordsBadLogs(t *testing.T) {
 
 		h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1")), logs)
 
-		status, got := readRecords(t, h, "?phase=plan")
+		// A page that is full must not hide the fault of the next line.
+		status, got := readRecords(t, h, "?phase=plan&pageSize=1")
 		if status != tt.status || (tt.code != "" && got.ErrorCode != tt.code) || len(got.Records) != 0 {
 			t.Errorf("%s = %d %+v, want %d %s and no record", name, status, got, tt.status, tt.code)
 		}
@@ -305,5 +311,36 @@ func TestProxyRecordsRouteIsDeclared(t *testing.T) {
 			slices.Equal(rt.Actions, []identity.Action{identity.ActionJobReadLogs})
 	}) {
 		t.Error("the handler declares no route of the proxy records with job:read and job:read-logs")
+	}
+}
+
+// TestProxyRecordsShareTheStreamLimit checks that a read of the records counts for
+// the limit of open log streams, and that it gives its place back.
+//
+// Guard under test: acquire and release in getProxyRecords.
+func TestProxyRecordsShareTheStreamLimit(t *testing.T) {
+	t.Parallel()
+
+	h := runningLogHandler(
+		t,
+		logOptions(func(o *jobsapi.LogOptions) { o.PerPrincipal = 1 }),
+		newAuthorizer(logHolds()...),
+	)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	for range 3 {
+		if status, _ := readRecords(t, h, "?phase=plan"); status != http.StatusOK {
+			t.Fatalf("a read with no open stream = %d, want 200", status)
+		}
+	}
+
+	if first := openServerStream(t, srv); first.status != http.StatusOK {
+		t.Fatalf("stream = %d, want 200", first.status)
+	}
+
+	if status, got := readRecords(t, h, "?phase=plan"); status != http.StatusTooManyRequests ||
+		got.ErrorCode != errcode.JobLimit {
+		t.Errorf("a read with an open stream = %d %s, want 429 %s", status, got.ErrorCode, errcode.JobLimit)
 	}
 }
