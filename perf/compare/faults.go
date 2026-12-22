@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// ErrIncomplete means that the fault tests stopped or failed outside a test,
-// for example on a build error, a time limit or a check after the last test.
+// ErrIncomplete means that a suite stopped before its end, or that the fault
+// tests failed outside a test, for example on a build error or a time limit.
 // It is an infrastructure failure and not a regression.
 var ErrIncomplete = errors.New("the test run is not complete")
 

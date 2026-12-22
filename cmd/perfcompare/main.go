@@ -13,7 +13,8 @@
 //
 // The exit status is 0 when no measurement is over its budget, and 1 when at
 // least one is, after the issue calls. It is 2 for each other failure: an input
-// that is not valid, a run with no measurement, or a failed gh call.
+// that is not valid, a run with no measurement, or a failed gh call. The error
+// of a failed gh call names the number of breaches.
 package main
 
 import (
@@ -24,9 +25,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,6 +49,7 @@ var (
 	errCheckFlags = errors.New("check needs -run-id and at least one measurements file")
 	errRunID      = errors.New("the run id must hold only letters, digits, dots, hyphens and underscores")
 	errOverBudget = errors.New("over budget")
+	errFullPage   = errors.New("the issue list is full, so an issue may be missing")
 )
 
 // runIDRE is the allowlist for a run id. The id goes into issues and into a
@@ -114,9 +118,9 @@ func extract(adapter func(io.Reader) ([]compare.Measurement, error), in io.Reade
 func parseFile[T any](path string, parse func(io.Reader) (T, error)) (T, error) {
 	var zero T
 
-	data, err := os.ReadFile(path) //nolint:gosec // The operator names the file on the command line.
+	data, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
 	if err != nil {
-		return zero, fmt.Errorf("read input: %w", err)
+		return zero, fmt.Errorf("read input %s: %w", path, err)
 	}
 
 	parsed, err := parse(bytes.NewReader(data))
@@ -128,18 +132,18 @@ func parseFile[T any](path string, parse func(io.Reader) (T, error)) (T, error) 
 }
 
 func check(ctx context.Context, args []string, out, errOut io.Writer) error {
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	fs.SetOutput(errOut)
+	flags := flag.NewFlagSet("check", flag.ContinueOnError)
+	flags.SetOutput(errOut)
 
-	budgetsPath := fs.String("budgets", "perf/budgets.json", "read the budgets from `path`")
-	runID := fs.String("run-id", "", "the `id` of the workflow run")
-	withIssues := fs.Bool("issues", false, "open, update and close issues through gh")
+	budgetsPath := flags.String("budgets", "perf/budgets.json", "read the budgets from `path`")
+	runID := flags.String("run-id", "", "the `id` of the workflow run")
+	withIssues := flags.Bool("issues", false, "open, update and close issues through gh")
 
-	if err := fs.Parse(args); err != nil {
+	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
-	if *runID == "" || fs.NArg() == 0 {
+	if *runID == "" || flags.NArg() == 0 {
 		return errCheckFlags
 	}
 
@@ -147,7 +151,7 @@ func check(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errRunID
 	}
 
-	res, total, err := evaluate(*budgetsPath, fs.Args())
+	res, total, err := evaluate(*budgetsPath, flags.Args())
 	if err != nil {
 		return err
 	}
@@ -158,7 +162,8 @@ func check(ctx context.Context, args []string, out, errOut io.Writer) error {
 
 	if *withIssues {
 		if err := compare.Sync(ctx, ghIssues{}, res, *runID); err != nil {
-			return fmt.Errorf("sync issues: %w", err)
+			return fmt.Errorf("%d of %d measurements are over budget, and the issues are not complete: %w",
+				len(res.Breaches), total, err)
 		}
 	}
 
@@ -242,10 +247,15 @@ func gh(ctx context.Context, stdin, verb string, args ...string) ([]byte, error)
 	return out, nil
 }
 
-// Find runs the text search of the tracker. It also returns near matches.
+// pageLimit is the largest number of issues that Find reads.
+const pageLimit = 100
+
+// Find runs the text search of the tracker over the issues that the workflow
+// token opened. It also returns near matches. A full page is an error: the
+// issue may be on the next one, and a second issue for it would be wrong.
 func (ghIssues) Find(ctx context.Context, title string) ([]compare.Issue, error) {
-	out, err := gh(ctx, "", "list", "--state", "open", "--search", `"`+title+`" in:title`,
-		"--json", "number,title", "--limit", "100")
+	out, err := gh(ctx, "", "list", "--state", "open", "--app", "github-actions",
+		"--search", `"`+title+`" in:title`, "--json", "number,title,author", "--limit", strconv.Itoa(pageLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +263,10 @@ func (ghIssues) Find(ctx context.Context, title string) ([]compare.Issue, error)
 	var issues []compare.Issue
 	if err := json.Unmarshal(out, &issues); err != nil {
 		return nil, fmt.Errorf("decode gh issue list: %w", err)
+	}
+
+	if len(issues) >= pageLimit {
+		return nil, errFullPage
 	}
 
 	return issues, nil

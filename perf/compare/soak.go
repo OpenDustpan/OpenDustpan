@@ -47,21 +47,57 @@ func ExtractSoak(r io.Reader) ([]Measurement, error) {
 		return nil, fmt.Errorf("the soak run ended no CLI run: %w", ErrNoMeasurement)
 	}
 
+	ms, err := slopes(assessed)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(ms, soakFigure("soak.error-rate", unitRatio, assessed.ErrorRate)), checkEnd(samples)
+}
+
+// checkEnd refuses a run whose last samples ended no CLI run. The server or the
+// workers stopped, and the slopes of an idle server look good.
+func checkEnd(samples []soak.Sample) error {
+	runs := 0
+	for _, sample := range samples[len(samples)-soak.MinSamples:] {
+		runs += sample.Runs
+	}
+
+	if runs == 0 {
+		return fmt.Errorf("the last %d soak samples ended no CLI run: %w", soak.MinSamples, ErrIncomplete)
+	}
+
+	return nil
+}
+
+// slopes answers the slope of each series. The server always exports its
+// goroutines and its heap. The file descriptors are readable on Linux only, so
+// only that series may have no data.
+func slopes(assessed soak.Assessment) ([]Measurement, error) {
 	var ms []Measurement
 
-	for _, series := range []struct{ metric, name, unit string }{
-		{soak.MetricGoroutines, "soak.goroutines.slope", unitPerMinute},
-		{soak.MetricHeapBytes, "soak.heap.slope", unitBytesPerMinute},
-		{soak.MetricFDs, "soak.fds.slope", unitPerMinute},
-	} {
-		for _, verdict := range assessed.Metrics {
-			if verdict.Name == series.metric && !verdict.Skipped {
-				ms = append(ms, soakFigure(series.name, series.unit, verdict.SlopePerMinute))
-			}
+	for _, verdict := range assessed.Metrics {
+		var name, unit string
+
+		switch verdict.Name {
+		case soak.MetricGoroutines:
+			name, unit = "soak.goroutines.slope", unitPerMinute
+		case soak.MetricHeapBytes:
+			name, unit = "soak.heap.slope", unitBytesPerMinute
+		case soak.MetricFDs:
+			name, unit = "soak.fds.slope", unitPerMinute
+		default:
+			continue
+		}
+
+		if !verdict.Skipped {
+			ms = append(ms, soakFigure(name, unit, verdict.SlopePerMinute))
+		} else if verdict.Name != soak.MetricFDs {
+			return nil, fmt.Errorf("soak csv: %s has no data: %w", verdict.Name, ErrMissingField)
 		}
 	}
 
-	return append(ms, soakFigure("soak.error-rate", unitRatio, assessed.ErrorRate)), nil
+	return ms, nil
 }
 
 func soakFigure(name, unit string, v float64) Measurement {
@@ -111,7 +147,21 @@ func readSamples(r io.Reader) ([]soak.Sample, error) {
 		}
 	}
 
-	return samples, nil
+	return samples, checkOrder(samples)
+}
+
+// checkOrder refuses samples whose time does not increase: a slope over them is
+// 0 or wrong. The last sample may have the time of the one before it, because
+// the run can end just after a sample and the CSV rounds to 0.1 seconds.
+func checkOrder(samples []soak.Sample) error {
+	for i := 1; i < len(samples); i++ {
+		before, now := samples[i-1].ElapsedSeconds, samples[i].ElapsedSeconds
+		if now < before || now == before && i < len(samples)-1 {
+			return fmt.Errorf("sample %d: elapsed_s does not increase: %w", i+1, ErrBadCSV)
+		}
+	}
+
+	return nil
 }
 
 // rowParser reads the fields of one row from left to right and keeps the first

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // maxInput is the size limit of each input file.
@@ -41,8 +42,8 @@ var (
 	// ErrMissingField means that a report, a budget or a measurement lacks a
 	// field that it must have.
 	ErrMissingField = errors.New("field is missing")
-	// ErrDuplicate means that a measurement name appears twice.
-	ErrDuplicate = errors.New("measurement appears twice")
+	// ErrDuplicate means that a name or a JSON key appears twice.
+	ErrDuplicate = errors.New("name appears twice")
 	// ErrTrailingData means that a JSON input holds data after its value.
 	ErrTrailingData = errors.New("data after the JSON value")
 	// ErrTooLarge means that an input is over the size limit.
@@ -188,11 +189,16 @@ func ParseBudgets(r io.Reader) (Budgets, error) {
 }
 
 // ParseMeasurements reads the list of measurements of one suite. It rejects
-// what ParseBudgets rejects, but a slope may be negative.
+// what ParseBudgets rejects, but a slope may be negative. An empty list is an
+// error, so that the figures of another suite cannot hide it.
 func ParseMeasurements(r io.Reader) ([]Measurement, error) {
 	var ms []Measurement
 	if err := decodeStrict(r, &ms); err != nil {
 		return nil, fmt.Errorf("read measurements: %w", err)
+	}
+
+	if len(ms) == 0 {
+		return nil, fmt.Errorf("read measurements: %w", ErrNoMeasurement)
 	}
 
 	for _, m := range ms {
@@ -221,7 +227,64 @@ func decodeStrict(r io.Reader, v any) error {
 		return ErrTrailingData
 	}
 
+	return uniqueKeys(json.NewDecoder(bytes.NewReader(data)))
+}
+
+// uniqueKeys refuses an object that holds a key twice. The JSON decoder takes
+// the last value without an error, and it ignores the case of a field name. The
+// caller decoded the value before, so its nesting is within the decoder limit.
+func uniqueKeys(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+
+	open, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+
+	seen := map[string]bool{}
+
+	for dec.More() {
+		if open == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return fmt.Errorf("decode: %w", err)
+			}
+
+			name := foldCase(fmt.Sprint(key))
+			if seen[name] {
+				return fmt.Errorf("key %q: %w", key, ErrDuplicate)
+			}
+
+			seen[name] = true
+		}
+
+		if err := uniqueKeys(dec); err != nil {
+			return err
+		}
+	}
+
+	// The end of the object or the list.
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+
 	return nil
+}
+
+// foldCase answers the same text for two names that strings.EqualFold holds
+// equal, as the JSON decoder compares field names.
+func foldCase(name string) string {
+	return strings.Map(func(r rune) rune {
+		smallest := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			smallest = min(smallest, next)
+		}
+
+		return smallest
+	}, name)
 }
 
 func checkBudgets(budgets Budgets) error {
@@ -399,8 +462,9 @@ func (r *Result) judge(m Measurement, name string, measured float64, limit *floa
 }
 
 // Table renders one run as Markdown: the breaches with the command that shows
-// the run, then each measured figure. A person copies the first budgets from
-// the second table or from the measurements file.
+// the run, the budgets that the run did not measure, and each measured figure. A
+// person copies the first budgets from the last table or from the measurements
+// file.
 func Table(res Result, runID string) string {
 	var b strings.Builder
 
@@ -414,6 +478,14 @@ func Table(res Result, runID string) string {
 		}
 
 		fmt.Fprintf(&b, "\nShow the run: `gh run view %s`\n", cell(runID))
+	}
+
+	if len(res.Stale) > 0 {
+		b.WriteString("\nBudgets with no measurement:\n\n")
+
+		for _, name := range res.Stale {
+			b.WriteString("- " + name + "\n")
+		}
 	}
 
 	b.WriteString("\nMeasured values:\n\n" + tableHead)
@@ -460,17 +532,28 @@ func cell(s string) string {
 	}, s)
 }
 
+// IssueAuthor is the login of the app that opens the regression issues, in the
+// form that gh gives for an app. A user name has no slash, so no user has it.
+const IssueAuthor = "app/github-actions"
+
 // Issue is one open issue of the tracker.
 type Issue struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
+	Author Author `json:"author"`
+}
+
+// Author is the account that opened an issue.
+type Author struct {
+	Login string `json:"login"`
 }
 
 // Issues is the port to the issue tracker. Each method returns an error when
 // the tracker call fails.
 type Issues interface {
 	// Find returns the open issues that may have this title. It may return
-	// others too: the text search of a tracker is only a filter.
+	// others too: the text search of a tracker is only a filter. It returns an
+	// error when the tracker may have more issues than the answer.
 	Find(ctx context.Context, title string) ([]Issue, error)
 	// Open creates an issue.
 	Open(ctx context.Context, title, body string) error
@@ -482,13 +565,20 @@ type Issues interface {
 
 // Sync keeps one issue for each measurement that is over its budget. A new
 // breach opens an issue, a repeat breach adds a comment and a recovery closes
-// the issue. A record-only measurement and a stale budget touch no issue. The
-// first failed call ends Sync with an error (fail closed).
+// the issue. A record-only measurement and a stale budget touch no issue. A
+// failed call does not stop the report of the other breaches, but after a
+// failed call Sync closes no issue (fail closed).
 func Sync(ctx context.Context, issues Issues, res Result, runID string) error {
+	var failed []error
+
 	for _, name := range slices.Sorted(maps.Keys(res.Breaches)) {
 		if err := report(ctx, issues, name, issueBody(name, res.Breaches[name], runID)); err != nil {
-			return err
+			failed = append(failed, err)
 		}
+	}
+
+	if len(failed) > 0 {
+		return errors.Join(failed...)
 	}
 
 	for _, name := range res.Within {
@@ -536,8 +626,13 @@ func report(ctx context.Context, issues Issues, name, body string) error {
 	return nil
 }
 
-// findExact returns the first open issue whose title is exactly title. A title
-// that differs in case, spaces or extra text is another issue.
+// findExact returns the first open issue that the nightly job opened with
+// exactly this title. A title that differs in case, spaces or extra text is
+// another issue, and so is an issue of a person or of another app.
+//
+// Defense in depth: the search of the tracker asks for the author too. This
+// check does not rely on it, so an answer with other issues cannot make the job
+// comment on or close them.
 func findExact(ctx context.Context, issues Issues, title string) (int, bool, error) {
 	candidates, err := issues.Find(ctx, title)
 	if err != nil {
@@ -545,7 +640,7 @@ func findExact(ctx context.Context, issues Issues, title string) (int, bool, err
 	}
 
 	for _, issue := range candidates {
-		if issue.Title == title {
+		if issue.Title == title && issue.Author.Login == IssueAuthor {
 			return issue.Number, true, nil
 		}
 	}

@@ -3,6 +3,7 @@ package compare_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -50,7 +51,7 @@ func wantList(t *testing.T, what string, got []string, want ...string) {
 func fixture(t *testing.T, name string) string {
 	t.Helper()
 
-	data, err := os.ReadFile("testdata/" + name) //nolint:gosec // Each caller passes a fixed fixture name.
+	data, err := fs.ReadFile(os.DirFS("testdata"), name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +227,11 @@ type fakeIssues struct {
 	next   int
 }
 
+// nightlyJob is the author of the issues that the workflow token opens.
+func nightlyJob() compare.Author {
+	return compare.Author{Login: compare.IssueAuthor}
+}
+
 func newFakeIssues(titles ...string) *fakeIssues {
 	f := &fakeIssues{open: nil, calls: nil, bodies: nil, failOn: "", next: 1}
 	for _, title := range titles {
@@ -268,7 +274,7 @@ func (f *fakeIssues) Close(_ context.Context, number int, body string) error {
 }
 
 func (f *fakeIssues) add(title string) {
-	f.open = append(f.open, compare.Issue{Number: f.next, Title: title})
+	f.open = append(f.open, compare.Issue{Number: f.next, Title: title, Author: nightlyJob()})
 	f.next++
 }
 
@@ -331,12 +337,13 @@ func TestSyncRecordOnlyAndStaleTouchNothing(t *testing.T) {
 func TestSyncIssueCallFailureFailsClosed(t *testing.T) {
 	t.Parallel()
 
+	// Sync still reports the other breaches, but it closes no issue.
 	budgets := compare.Budgets{"a.x": b(10, 10, 10), "a.y": b(10, 10, 10), "a.z": b(10, 10, 10)}
 	res := evaluate(t, budgets, m("a.x", 99, 99, 99), m("a.y", 99, 99, 99), m("a.z", 1, 1, 1))
 
 	for failOn, done := range map[string][]string{
-		"find [nightly-perf] a.x": nil,
-		"open [nightly-perf] a.x": nil,
+		"find [nightly-perf] a.x": {"comment 1"},
+		"open [nightly-perf] a.x": {"comment 1"},
 		"comment 1":               {"open [nightly-perf] a.x"},
 		"find [nightly-perf] a.z": {"open [nightly-perf] a.x", "comment 1"},
 		"close 2":                 {"open [nightly-perf] a.x", "comment 1"},
@@ -364,6 +371,11 @@ func TestReportTable(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("table lacks %q:\n%s", want, out)
 		}
+	}
+
+	stale := evaluate(t, compare.Budgets{"a.x": b(9, 9, 9), "a.y": b(9, 9, 9)}, m("a.y", 1, 2, 3))
+	if got := compare.Table(stale, "4242"); !strings.Contains(got, "\nBudgets with no measurement:\n\n- a.x\n") {
+		t.Errorf("table with a stale budget:\n%s", got)
 	}
 
 	clean := compare.Table(evaluate(t, compare.Budgets{}, m("a.y", 1, 2, 3)), "4242")
@@ -432,22 +444,21 @@ func TestExtractLoad(t *testing.T) {
 	}
 }
 
-func TestExtractLoadOptionalParts(t *testing.T) {
+// The nightly run always has two instances and the journal, so a report without
+// them has lost a part.
+func TestExtractLoadLostPart(t *testing.T) {
 	t.Parallel()
 
 	report := fixture(t, "load.json")
 
-	for _, tc := range []struct{ flag, off, prefix string }{
-		{`"secondPresent": true`, `"secondPresent": false`, "load.database.second"},
-		{`"supported": true`, `"supported": false`, "load.journal."},
-	} {
-		ms, err := compare.ExtractLoad(strings.NewReader(strings.Replace(report, tc.flag, tc.off, 1)))
-		if err != nil {
-			t.Errorf("%s: %v", tc.off, err)
+	for _, flag := range []string{"secondPresent", "supported"} {
+		lost := strings.Replace(report, `"`+flag+`": true`, `"`+flag+`": false`, 1)
+		if lost == report {
+			t.Fatalf("the fixture has no flag %s", flag)
 		}
 
-		if slices.ContainsFunc(ms, func(m compare.Measurement) bool { return strings.HasPrefix(m.Name, tc.prefix) }) {
-			t.Errorf("%s: the report still gives %s", tc.off, tc.prefix)
+		if _, err := compare.ExtractLoad(strings.NewReader(lost)); !errors.Is(err, compare.ErrMissingField) {
+			t.Errorf("%s is false: err = %v, want ErrMissingField", flag, err)
 		}
 	}
 }
@@ -577,6 +588,53 @@ func TestExtractSoakFixture(t *testing.T) {
 	}
 }
 
+func TestExtractSoakLostPart(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		change func(i int, sample *soak.Sample)
+		want   error
+	}{
+		{"no goroutines", func(_ int, s *soak.Sample) { s.Goroutines = -1 }, compare.ErrMissingField},
+		{"no heap", func(_ int, s *soak.Sample) { s.HeapBytes = -1 }, compare.ErrMissingField},
+		{"no CLI run at the end", func(i int, s *soak.Sample) {
+			if i >= 5 {
+				s.Runs, s.Failures = 0, 0
+			}
+		}, compare.ErrIncomplete},
+		{"one CLI run at the end", func(i int, s *soak.Sample) {
+			if i >= 6 {
+				s.Runs, s.Failures = 0, 0
+			}
+		}, nil},
+		{"the same time twice", func(i int, s *soak.Sample) {
+			if i == 4 {
+				s.ElapsedSeconds -= 10
+			}
+		}, compare.ErrBadCSV},
+		{"the time goes back at the end", func(i int, s *soak.Sample) {
+			if i == 8 {
+				s.ElapsedSeconds -= 11
+			}
+		}, compare.ErrBadCSV},
+		{"the run ends just after a sample", func(i int, s *soak.Sample) {
+			if i == 8 {
+				s.ElapsedSeconds -= 10
+			}
+		}, nil},
+	} {
+		samples := soakSamples(9)
+		for i := range samples {
+			tc.change(i, &samples[i])
+		}
+
+		if err := soakErr(soakCSV(t, samples)); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
 // The fixture is a run of the four fault tests through a real Toxiproxy server.
 // go test gives 0 seconds for a test whose work is in a parallel subtest.
 func TestExtractFaultsFixture(t *testing.T) {
@@ -677,6 +735,11 @@ func TestHostileAdapter(t *testing.T) {
 		row   = "10.0,1.0,1.0,1.0,,1,0,0.0000\n"
 	)
 
+	const (
+		none = ".0,1.0,1.0,1.0,,0,0,0.0000\n"
+		idle = soakHeader + "10" + none + "20" + none + "30" + none + "40" + none
+	)
+
 	elapsed := func(v string) string { return strings.Replace(event, "ELAPSED", v, 1) }
 	test := func(name string) string { return strings.Replace(named, "NAME", name, 1) }
 
@@ -704,7 +767,7 @@ func TestHostileAdapter(t *testing.T) {
 		{"soak: short row", soakErr, soakHeader + "10.0,1.0\n", compare.ErrBadCSV},
 		{"soak: other columns", soakErr, "fds," + strings.Replace(soakHeader, "fds,", "", 1) + row, compare.ErrBadCSV},
 		{"soak: no header", soakErr, "", compare.ErrBadCSV},
-		{"soak: no CLI run", soakErr, soakHeader + strings.Repeat("10.0,1.0,1.0,1.0,,0,0,0.0000\n", 4), compare.ErrNoMeasurement},
+		{"soak: no CLI run", soakErr, idle, compare.ErrNoMeasurement},
 		{"faults: negative time", faultsErr, elapsed("-1"), compare.ErrInvalidFigure},
 		{"faults: no time", faultsErr, elapsed("null"), compare.ErrMissingField},
 		{"faults: infinite time", faultsErr, elapsed("1e999"), errAny},
@@ -840,6 +903,29 @@ func TestHostileFiles(t *testing.T) {
 		check("measurements: "+tail+" after the value", err, compare.ErrTrailingData)
 	}
 
+	for _, in := range []string{`[]`, `null`} {
+		_, err := compare.ParseMeasurements(strings.NewReader(in))
+		check("measurements: "+in, err, compare.ErrNoMeasurement)
+	}
+
+	const limit = `{"max":1,"unit":"ms","scope":"load"}`
+
+	for _, in := range []string{
+		`{"a":` + limit + `,"a":` + limit + `}`,
+		`{"load.a":` + limit + `,"b":` + limit + `,"LOAD.A":` + limit + `}`,
+		`{"a":{"max":1,"max":9,"unit":"ms","scope":"load"}}`,
+		`{"a":{"max":1,"MAX":9,"unit":"ms","scope":"load"}}`,
+		`{"a":{"max":1,"unit":"ms","scope":"load","\u017fcope":"load"}}`,
+	} {
+		_, err := compare.ParseBudgets(strings.NewReader(in))
+		check("budgets: "+in, err, compare.ErrDuplicate)
+	}
+
+	_, twiceErr := compare.ParseMeasurements(
+		strings.NewReader(`[{"name":"a","max":1,"Max":2,"unit":"ms","scope":"load"}]`),
+	)
+	check("measurements: a key twice", twiceErr, compare.ErrDuplicate)
+
 	_, largeErr := compare.ParseBudgets(strings.NewReader(`{}` + strings.Repeat(" ", 16<<20)))
 	check("budgets: too large", largeErr, compare.ErrTooLarge)
 }
@@ -926,6 +1012,37 @@ func TestHostileIssues(t *testing.T) {
 	for _, text := range append(issues.bodies, compare.Table(breach, hostileRun)) {
 		if !strings.Contains(text, "7rm-rxallb") || strings.ContainsAny(text, "@;<") {
 			t.Errorf("the run id is not contained:\n%s", text)
+		}
+	}
+}
+
+// TestHostileIssuesAuthor gives an issue with the exact title that the nightly
+// job did not open. The fake returns it, as if the filter of gh failed.
+func TestHostileIssuesAuthor(t *testing.T) {
+	t.Parallel()
+
+	budgets := compare.Budgets{"a.x": b(10, 10, 10)}
+	breach := evaluate(t, budgets, m("a.x", 99, 99, 99))
+	within := evaluate(t, budgets, m("a.x", 1, 1, 1))
+
+	for _, author := range []compare.Author{
+		{Login: "stranger"},
+		{Login: "github-actions"},
+		{Login: "App/GitHub-Actions"},
+		{Login: "app/other"},
+		{Login: ""},
+	} {
+		for want, res := range map[string]compare.Result{"open [nightly-perf] a.x": breach, "": within} {
+			issues := newFakeIssues("[nightly-perf] a.x")
+			issues.open[0].Author = author
+
+			if err := compare.Sync(t.Context(), issues, res, "r"); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := strings.Join(issues.calls, ", "); got != want {
+				t.Errorf("calls with an issue of %+v = %q, want %q", author, got, want)
+			}
 		}
 	}
 }

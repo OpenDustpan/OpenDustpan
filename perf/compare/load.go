@@ -120,15 +120,12 @@ func (b *loadBuilder) kib(field string, v *int) int {
 	return k
 }
 
-// flag reads a required flag.
-func (b *loadBuilder) flag(field string, v *bool) bool {
-	if v == nil {
-		b.fail(field, ErrMissingField)
-
-		return false
+// present checks a flag that must be true. The nightly run always measures the
+// part that the flag stands for, so false means that the part is missing.
+func (b *loadBuilder) present(field string, v *bool) {
+	if v == nil || !*v {
+		b.fail(field+" is not true", ErrMissingField)
 	}
-
-	return *v
 }
 
 func (b *loadBuilder) check(field string, v *float64) {
@@ -175,10 +172,8 @@ func ExtractLoad(r io.Reader) ([]Measurement, error) {
 	b.median("load.namespace-update.start", "namespaceUpdates.p50Ms", rep.NamespaceUpdates.P50Ms)
 	b.median("load.database.first", "database.firstP50Ms", rep.Database.FirstP50Ms)
 
-	if b.flag("database.secondPresent", rep.Database.SecondPresent) {
-		b.median("load.database.second", "database.secondP50Ms", rep.Database.SecondP50Ms)
-	}
-
+	b.present("database.secondPresent", rep.Database.SecondPresent)
+	b.median("load.database.second", "database.secondP50Ms", rep.Database.SecondP50Ms)
 	b.median("load.list.workspace-page", "lists.workspaceListP50Ms", rep.Lists.WorkspaceListP50Ms)
 	b.single("load.list.workspace-walk", "lists.workspaceListFullMs", unitMs, rep.Lists.WorkspaceListFullMs)
 	b.single("load.list.inventory", "lists.inventoryMs", unitMs, rep.Lists.InventoryMs)
@@ -221,12 +216,9 @@ func (b *loadBuilder) bodies(rep loadReport) {
 	}
 }
 
-// journal adds the journaled updates. A server that does not support the
-// journal gets no batches, so such a report has none of these measurements.
+// journal adds the journaled updates.
 func (b *loadBuilder) journal(journal loadJournal) {
-	if !b.flag("journal.supported", journal.Supported) {
-		return
-	}
+	b.present("journal.supported", journal.Supported)
 
 	if len(journal.Runs) == 0 {
 		b.fail("journal.runs", ErrMissingField)
