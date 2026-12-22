@@ -227,7 +227,8 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
     missing header. It then runs
     `exec.Command(pulumi, "plugin", "install", "resource", name, version, "--file", path)`
     with an argument list, never a shell, and with a fixed list of variables, which
-    the docs page names. The list holds no variable for a token, and a variable
+    the docs page names. The list holds no proxy variable, because the install
+    needs no network, and no variable for a token, and a variable
     of the list whose value holds a token of the command is left out. On Linux
     it deletes the name of the archive first and gives the open file as
     `/dev/fd/3`: Pulumi CLI 3.200.0, 3.250.0, 3.262.0 and 3.282.0 read it. On

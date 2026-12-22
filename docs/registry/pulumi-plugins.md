@@ -343,12 +343,14 @@ The Pulumi CLI gets only these variables, when they have a value:
 | Variable | Use |
 | --- | --- |
 | `PATH`, `HOME`, `TMPDIR` | The programs, the home directory and the temporary directory. |
-| `PULUMI_HOME` | The directory of the plugins. Without it, the Pulumi CLI uses `.pulumi` in the home directory of your user account. |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `https_proxy`, `http_proxy`, `no_proxy` | The proxy. The command never prints the address, which can hold a password. |
+| `PULUMI_HOME` | The Pulumi CLI installs the plugin in `plugins` in this directory. Without the variable, it installs the plugin in `.pulumi/plugins` in the home directory of your user account, also when `HOME` names another directory. |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | The root certificates. |
 | `PULUMI_SKIP_UPDATE_CHECK` | The command sets it to `true`. |
 
-It does not get `PULUMI_ACCESS_TOKEN` or a variable of OpenDustpan. A variable
+It does not get the proxy variables such as `HTTPS_PROXY`, because the install of
+a file needs no network and the address of a proxy can hold a password. The
+download of the command itself uses them. It does not get `PULUMI_ACCESS_TOKEN`
+or a variable of OpenDustpan. A variable
 of the table whose value holds an access token of the command is left out too.
 This check does not find an encoded token, for example one with `%` codes.
 

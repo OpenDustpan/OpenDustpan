@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -61,6 +63,7 @@ func TestPulumiPluginFileInstall(t *testing.T) {
 
 			installWithCommand(t, env, cli, blocks[0][1])
 			installWithCurl(t, env, cli, blocks[1][1])
+			installWithNoNetwork(t, env, cli)
 		})
 	}
 }
@@ -109,6 +112,51 @@ func installWithCommand(t *testing.T, env *e2e.Env, cli e2e.Install, block strin
 	}
 }
 
+// installWithNoNetwork proves that the Pulumi CLI needs no network for the
+// install of a file. The command gives it no proxy variable, so a script
+// between them sets a proxy that refuses and counts each request. An install
+// from the public registry is the control: it must reach the proxy.
+func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
+	t.Helper()
+
+	var requests atomic.Int64
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+
+	script := filepath.Join(t.TempDir(), "pulumi")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexport HTTPS_PROXY='"+proxy.URL+"' HTTP_PROXY='"+proxy.URL+
+		"'\nexec '"+filepath.Join(cli.Dir, "pulumi")+"' \"$@\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	home, vars := fileInstallEnv(t, cli)
+
+	res := env.RunBinaryWithEnv(t.Context(), t, append(vars, "DUSTPAN_ADMIN_TOKEN="+env.TokenA()),
+		"registry", "plugin", "install", "--server", env.URL, "--ca-file", env.CABundle(), "--pulumi", script,
+		e2e.Namespace+"/"+pluginName, "1.0.0")
+	if res.ExitCode != 0 || requests.Load() != 0 {
+		t.Fatalf("the install with no network exits %d with %d requests: %s", res.ExitCode, requests.Load(), res.Stderr)
+	}
+
+	wantFileInstalled(t, home)
+
+	control := exec.CommandContext(t.Context(), script, "plugin", "install", "resource", "random", "4.16.0")
+	control.Dir = t.TempDir()
+	control.Env = vars
+
+	if out, err := control.CombinedOutput(); err == nil || requests.Load() == 0 {
+		t.Fatalf("the public install sent %d requests to the proxy, %v: %s", requests.Load(), err, out)
+	}
+}
+
 // installWithCurl runs the curl commands of the docs page with bash.
 func installWithCurl(t *testing.T, env *e2e.Env, cli e2e.Install, block string) {
 	t.Helper()
@@ -127,7 +175,8 @@ func installWithCurl(t *testing.T, env *e2e.Env, cli e2e.Install, block string) 
 	wantFileInstalled(t, home)
 }
 
-// wantFileInstalled fails t unless home holds the plugin.
+// wantFileInstalled fails t unless home, the value of PULUMI_HOME, holds the
+// plugin.
 func wantFileInstalled(t *testing.T, home string) {
 	t.Helper()
 

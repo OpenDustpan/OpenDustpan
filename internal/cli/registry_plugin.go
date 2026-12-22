@@ -537,7 +537,8 @@ func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout,
 // pulumiEnv returns the environment of the Pulumi CLI: only the variables of
 // this list that have a value. It holds no variable of the opendustpan command
 // and not PULUMI_ACCESS_TOKEN, because the install of a local file needs no
-// token.
+// token. It holds no proxy variable either: the install needs no network, and
+// the address of a proxy can hold a password.
 func pulumiEnv() ([]string, error) {
 	tokens := strings.Split(os.Getenv("DUSTPAN_ADMIN_TOKEN"), ",")
 	tokens = append(tokens, strings.Split(os.Getenv("DUSTPAN_DEV_ADMIN_TOKEN"), ",")...)
@@ -556,12 +557,6 @@ func pulumiEnv() ([]string, error) {
 		"HOME=" + os.Getenv("HOME"),
 		"TMPDIR=" + os.Getenv("TMPDIR"),
 		"PULUMI_HOME=" + os.Getenv("PULUMI_HOME"),
-		"HTTPS_PROXY=" + os.Getenv("HTTPS_PROXY"),
-		"HTTP_PROXY=" + os.Getenv("HTTP_PROXY"),
-		"NO_PROXY=" + os.Getenv("NO_PROXY"),
-		"https_proxy=" + os.Getenv("https_proxy"),
-		"http_proxy=" + os.Getenv("http_proxy"),
-		"no_proxy=" + os.Getenv("no_proxy"),
 		"SSL_CERT_FILE=" + os.Getenv("SSL_CERT_FILE"),
 		"SSL_CERT_DIR=" + os.Getenv("SSL_CERT_DIR"),
 		"PULUMI_SKIP_UPDATE_CHECK=true",
@@ -572,8 +567,7 @@ func pulumiEnv() ([]string, error) {
 // whose value holds one of tokens.
 //
 // Defense in depth: the list of pulumiEnv names no variable for a token. This
-// check stays because a person can put a token in any of them, for example in
-// the address of a proxy. It finds the token as it is, not an encoded form.
+// check stays because a person can put a token in any of them. It finds the token as it is, not an encoded form.
 func withoutTokens(vars, tokens []string) []string {
 	out := make([]string, 0, len(vars))
 

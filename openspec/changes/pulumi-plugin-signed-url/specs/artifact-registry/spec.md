@@ -182,7 +182,7 @@ When a client requests `GET /api/dustpan/v1/plugin-downloads/{token}/{file}`, th
 
 #### Scenario: Pulumi CLI gets a fixed list of variables
 - **WHEN** the command starts the Pulumi CLI
-- **THEN** its environment holds only variables of the list on the docs page, and none of them has a value that holds an access token of the command.
+- **THEN** its environment holds only variables of the list on the docs page, no proxy variable is among them, and none of them has a value that holds an access token of the command.
 
 #### Scenario: Cancel deletes the archive
 - **WHEN** a developer interrupts the command while the Pulumi CLI runs

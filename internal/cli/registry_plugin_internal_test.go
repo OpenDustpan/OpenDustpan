@@ -323,19 +323,15 @@ func TestRegistryPluginInstall_SizeBound(t *testing.T) {
 // no variable outside the list, and no variable of the list that holds a token
 // of the command.
 func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
-	proxyWith := func(password string) string {
-		return fakecred.URL("http", "claim", password, "127.0.0.1:3128", "")
-	}
-
 	for name, tc := range map[string]struct {
-		variable, dev, file, proxy, want string
+		variable, dev, file, dir, want string
 	}{
-		"the token in a proxy address":        {"test-token", "", "", proxyWith("test-token"), "PULUMI_HOME\n"},
-		"the second token":                    {"test-token,second-token", "", "", "second-token", "PULUMI_HOME\n"},
-		"the token of dev":                    {"test-token", "dev-token", "", proxyWith("dev-token"), "PULUMI_HOME\n"},
-		"the token of the file":               {"", "", "test-token\nfile-token\n", "file-token", "PULUMI_HOME\n"},
-		"the token of the unused file":        {"test-token", "", "file-token\n", "file-token", "PULUMI_HOME\n"},
-		"another password in a proxy address": {"test-token", "", "", proxyWith("other"), "PULUMI_HOME\nHTTPS_PROXY\n"},
+		"the token in a path":          {"test-token", "", "", "/a/test-token/b", ""},
+		"the second token":             {"test-token,second-token", "", "", "second-token", ""},
+		"the token of dev":             {"test-token", "dev-token", "", "/a/dev-token", ""},
+		"the token of the file":        {"", "", "test-token\nfile-token\n", "file-token", ""},
+		"the token of the unused file": {"test-token", "", "file-token\n", "file-token", ""},
+		"no token":                     {"test-token", "", "", "/a/other", "PULUMI_HOME\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := ""
@@ -352,8 +348,8 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 			t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", path)
 			t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", "not-a-key")
 			t.Setenv("PULUMI_ACCESS_TOKEN", "a-pulumi-token")
-			t.Setenv("PULUMI_HOME", t.TempDir())
-			t.Setenv("HTTPS_PROXY", tc.proxy)
+			t.Setenv("PULUMI_HOME", tc.dir)
+			t.Setenv("HTTPS_PROXY", fakecred.URL("http", "claim", "other", "127.0.0.1:3128", ""))
 
 			var r installRun
 
@@ -374,10 +370,6 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 			if names := r.read(t, "names"); names != tc.want {
 				t.Errorf("the Pulumi CLI got the variables %q, want %q", names, tc.want)
 			}
-
-			if strings.Contains(r.stderr.String()+r.stdout.String(), tc.proxy) {
-				t.Error("the output holds the address of the proxy")
-			}
 		})
 	}
 }
@@ -386,14 +378,16 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 // the docs page and no other one.
 func TestPulumiEnv_FixedList(t *testing.T) {
 	want := []string{
-		"PATH", "HOME", "TMPDIR", "PULUMI_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
-		"https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "PULUMI_SKIP_UPDATE_CHECK",
+		"PATH", "HOME", "TMPDIR", "PULUMI_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "PULUMI_SKIP_UPDATE_CHECK",
 	}
 	for _, name := range want {
 		t.Setenv(name, "a value")
 	}
 
-	for _, name := range []string{"DUSTPAN_SERVER", "PULUMI_ACCESS_TOKEN", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD"} {
+	for _, name := range []string{
+		"DUSTPAN_SERVER", "PULUMI_ACCESS_TOKEN", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD",
+		"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+	} {
 		t.Setenv(name, "a value")
 	}
 
@@ -419,7 +413,7 @@ func TestPulumiEnv_FixedList(t *testing.T) {
 	}
 
 	for _, name := range want {
-		if !strings.Contains(string(page), "`"+name+"`") {
+		if !strings.Contains(string(page), "| `"+name+"`") && !strings.Contains(string(page), ", `"+name+"`") {
 			t.Errorf("the docs page does not name %s", name)
 		}
 	}
