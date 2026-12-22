@@ -394,8 +394,8 @@ func newRunnerHandler(
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
 		Claims: claims, JobBlocker: blocker, Forges: forges,
 	}
-	if err := setSourceReader(&config, cfg, svc); err != nil {
-		return nil, err
+	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
+		return nil, sourceErr
 	}
 
 	handler, err := runnerapi.NewHandler(config)
