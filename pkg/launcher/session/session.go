@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"strconv"
 	"strings"
@@ -74,38 +73,47 @@ type Transport interface {
 	Do(ctx context.Context, req *Request) (*Response, error)
 }
 
-// Error is the error body of an answer, with its status. The text of the error
-// and each format verb leave the text of the server out, because a server or a
-// proxy can send the request back, with the handoff token in it.
+// Error is the refusal of an answer: its status and its error body. The body
+// holds text of the server, and a server or a proxy can send the request back
+// in it, with the handoff token. So the body is in a function: no format verb
+// and no log of an Error can print it.
 type Error struct {
 	Status int
-	// Body holds text of the server. A caller must not put it into a log, an
-	// error, a reason or a report.
-	Body protocol.Error
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration
+	body       func() protocol.Error
+}
+
+// newError returns the Error of the answer resp with body.
+func newError(resp *Response, body protocol.Error) *Error {
+	return &Error{
+		Status: resp.Status, RetryAfter: resp.RetryAfter, body: func() protocol.Error { return body },
+	}
+}
+
+// Body returns the error body of the answer. A caller must not put its text
+// into a log, an error, a reason or a report.
+func (e *Error) Body() protocol.Error {
+	if e.body == nil {
+		return protocol.Error{Code: "", Message: "", Supported: ""}
+	}
+
+	return e.body()
 }
 
 // Error returns the status of the answer, and its code when the protocol
 // defines the code. It never returns other text of the server.
-func (e Error) Error() string {
+func (e *Error) Error() string {
 	text := "the server answered with the status " + strconv.Itoa(e.Status)
+	code := e.Body().Code
 
 	switch {
-	case e.Body.Code == "":
+	case code == "":
 		return text
-	case knownCode(e.Body.Code):
-		return text + " and the code " + e.Body.Code
+	case knownCode(code):
+		return text + " and the code " + code
 	default:
 		return text + " and an unknown code"
-	}
-}
-
-// Format writes the text of Error for each verb, so that a verb that prints
-// the fields does not show Body.
-func (e Error) Format(f fmt.State, _ rune) {
-	if _, err := io.WriteString(f, e.Error()); err != nil {
-		return
 	}
 }
 
@@ -128,8 +136,8 @@ func knownCode(code string) bool {
 }
 
 // Is matches the sentinel of the code of e.
-func (e Error) Is(target error) bool {
-	switch e.Body.Code {
+func (e *Error) Is(target error) bool {
+	switch e.Body().Code {
 	case protocol.ErrorClaimLost:
 		return target == ErrClaimLost
 	case protocol.ErrorVersionUnsupported:
@@ -357,7 +365,7 @@ func check(resp *Response, want int) error {
 
 	var body protocol.Error
 	if resp.Status >= statusError && json.Unmarshal(resp.Body, &body) == nil && body.Code != "" {
-		return &Error{Status: resp.Status, Body: body, RetryAfter: resp.RetryAfter}
+		return newError(resp, body)
 	}
 
 	// A proxy or a load balancer in front of the server answers 429 and
@@ -368,12 +376,9 @@ func check(resp *Response, want int) error {
 		code = protocol.ErrorUnavailable
 	}
 
-	return &Error{
-		Status: resp.Status, Body: protocol.Error{
-			Code: code, Message: "the answer has the status " + strconv.Itoa(resp.Status), Supported: "",
-		},
-		RetryAfter: resp.RetryAfter,
-	}
+	return newError(resp, protocol.Error{
+		Code: code, Message: "the answer has the status " + strconv.Itoa(resp.Status), Supported: "",
+	})
 }
 
 // Post sends a signed POST of the session with a JSON body (nil sends

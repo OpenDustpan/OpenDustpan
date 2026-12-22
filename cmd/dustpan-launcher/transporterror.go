@@ -88,7 +88,7 @@ type callTrace struct {
 	handshake error
 	// connecting is set from the CONNECT to the answer of the proxy.
 	connecting bool
-	// connected is set when the call has a connection to the server.
+	// connected is set when the last try has a connection to the server.
 	connected bool
 }
 
@@ -97,6 +97,13 @@ func watch(ctx context.Context) (context.Context, *callTrace) {
 	c := new(callTrace)
 	hooks := new(httptrace.ClientTrace)
 	hooks.TLSHandshakeDone = func(_ tls.ConnectionState, err error) { c.set(func() { c.handshake = err }) }
+	// net/http can try again after a reused connection ended. Each try starts
+	// here, so the facts of the last try do not describe the new one. The reset
+	// is not in noteConnect: a dial can send its CONNECT after its call already
+	// got another connection.
+	hooks.GetConn = func(string) {
+		c.set(func() { c.handshake, c.connecting, c.connected = nil, false, false })
+	}
 	hooks.GotConn = func(httptrace.GotConnInfo) { c.set(func() { c.connected = true }) }
 
 	return httptrace.WithClientTrace(context.WithValue(ctx, callTraceKey{}, c), hooks), c
@@ -173,7 +180,7 @@ func nameProxy(text string, err error) string {
 	case ok && op.Op == "proxyconnect":
 		return "connect to the proxy: " + text
 	case ok && op.Op == "socks connect" && text == textOther:
-		return "connect through the SOCKS proxy: the SOCKS proxy refused the connection or the credential"
+		return "connect through the SOCKS proxy: the SOCKS handshake failed"
 	case ok && op.Op == "socks connect":
 		return "connect through the SOCKS proxy: " + text
 	default:

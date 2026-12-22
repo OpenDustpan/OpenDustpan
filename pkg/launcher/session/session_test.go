@@ -372,7 +372,8 @@ func TestErrorsMapToSentinels(t *testing.T) {
 }
 
 // TestErrorHidesTheServerText checks the error of a hostile answer: each form
-// of its output has the status, and the code only when the protocol defines it.
+// of its output leaves the text of the server out, and its text has the status, and
+// the code only when the protocol defines it.
 func TestErrorHidesTheServerText(t *testing.T) {
 	t.Parallel()
 
@@ -400,34 +401,34 @@ func TestErrorHidesTheServerText(t *testing.T) {
 			_, err := session.Open(t.Context(), client(newFake(t, answer)), handoff)
 
 			serr, ok := errors.AsType[*session.Error](err)
-			if !ok || serr.Body.Code != tc.code || tc.code != "" && serr.Body.Message != hostile {
+			if !ok || serr.Error() != tc.want || serr.Body().Code != tc.code ||
+				tc.code != "" && serr.Body().Message != hostile {
 				t.Fatalf("Open = %v, want an error with its body", err)
 			}
 
-			checkOutput(t, serr, tc.want)
-			checkOutput(t, *serr, tc.want)
+			checkOutput(t, serr)
+			checkOutput(t, *serr)
 		})
 	}
 }
 
-// checkOutput fails when a format verb or a log of v gives other text than
-// want.
-func checkOutput(t *testing.T, v any, want string) {
+// checkOutput fails when a format verb or a log of v holds text of the hostile
+// answer. The hexadecimal verbs would give that text in another form, so the
+// length of the output counts too.
+func checkOutput(t *testing.T, v any) {
 	t.Helper()
-
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
-		if got := fmt.Sprintf(verb, v); got != want {
-			t.Errorf("%s of %T = %.200q, want %q", verb, v, got, want)
-		}
-	}
 
 	var b bytes.Buffer
 
 	slog.New(slog.NewTextHandler(&b, nil)).Error("x", slog.Any("error", v))
 	slog.New(slog.NewJSONHandler(&b, nil)).Error("x", slog.Any("error", v))
 
-	if strings.Contains(b.String(), "forged") || strings.Count(b.String(), want) != 2 {
-		t.Errorf("the log of %T = %.400q, want %q", v, b.String(), want)
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%p", "%w", "%t"} {
+		fmt.Fprintf(&b, verb+"\n", v)
+	}
+
+	if out := b.String(); strings.Contains(out, "forged") || strings.Contains(out, handoff) || len(out) > 1<<13 {
+		t.Errorf("the output of %T holds text of the answer: %d bytes, %.2000q", v, len(out), out)
 	}
 }
 
@@ -461,9 +462,11 @@ func TestEveryProtocolCodeIsKnown(t *testing.T) {
 
 		found++
 
-		e := session.Error{Status: 400, Body: protocol.Error{Code: code, Message: "", Supported: ""}, RetryAfter: 0}
-		if !strings.HasSuffix(e.Error(), " and the code "+code) {
-			t.Errorf("%s: the error is %q, want the code in it", spec.Names[0].Name, e.Error())
+		answer := func(*session.Request) (*session.Response, error) { return errorAnswer(t, 400, code), nil }
+
+		_, err = session.Open(t.Context(), client(newFake(t, answer)), handoff)
+		if err == nil || !strings.HasSuffix(err.Error(), " and the code "+code) {
+			t.Errorf("%s: the error is %v, want the code in it", spec.Names[0].Name, err)
 		}
 
 		return true

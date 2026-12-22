@@ -26,6 +26,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -109,35 +111,35 @@ func serveRaw(t *testing.T, ln net.Listener, serve func(net.Conn, *http.Request)
 }
 
 // serveConns accepts connections on ln until the test ends, and calls serve
-// for each one.
+// for each one in its own goroutine.
 func serveConns(t *testing.T, ln net.Listener, serve func(net.Conn)) {
 	t.Helper()
 
-	done := make(chan struct{})
+	var wg sync.WaitGroup
 
-	go func() {
-		defer close(done)
-
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
 
-			serve(c)
+			wg.Go(func() {
+				serve(c)
 
-			if err := c.Close(); err != nil {
-				continue
-			}
+				if err := c.Close(); err != nil {
+					return
+				}
+			})
 		}
-	}()
+	})
 
 	t.Cleanup(func() {
 		if err := ln.Close(); err != nil {
 			t.Errorf("close the listener: %v", err)
 		}
 
-		<-done
+		wg.Wait()
 	})
 }
 
@@ -297,16 +299,137 @@ func TestProxyGivesNoAnswer(t *testing.T) {
 	}
 }
 
-// TestConnectedCallDoesNotNameTheProxy checks a call that got another
-// connection while its CONNECT waited: its failure is not at the proxy.
-func TestConnectedCallDoesNotNameTheProxy(t *testing.T) {
+// tunnelProxy starts a proxy that opens a tunnel to a TLS server for its first
+// connection and gives the TLS side to first. It gives each later connection to
+// later after the CONNECT, with no answer. It returns a transport through it.
+func tunnelProxy(t *testing.T, first func(net.Conn, *bufio.Reader), later func()) *httpTransport {
+	t.Helper()
+
+	certs := httptest.NewUnstartedServer(http.NotFoundHandler())
+	certs.StartTLS()
+	t.Cleanup(certs.Close)
+
+	var count atomic.Int32
+
+	ln := listen(t)
+	serveRaw(t, ln, func(c net.Conn, _ *http.Request) {
+		if count.Add(1) > 1 {
+			later()
+
+			return
+		}
+
+		if _, err := io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
+			t.Errorf("answer the CONNECT: %v", err)
+		}
+
+		tc := tls.Server(c, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: certs.TLS.Certificates})
+		first(tc, bufio.NewReader(tc))
+	})
+
+	tr, inner := proxiedTransport(t, proxyURLOf(t, ln.Addr().String()))
+	// The certificate of the test server is for this name.
+	inner.TLSClientConfig.ServerName = "example.com"
+	inner.TLSClientConfig.RootCAs = x509.NewCertPool()
+	inner.TLSClientConfig.RootCAs.AddCert(certs.Certificate())
+
+	return tr
+}
+
+// readCall reads one request of a tunnel.
+func readCall(t *testing.T, br *bufio.Reader) {
+	t.Helper()
+
+	if _, err := http.ReadRequest(br); err != nil {
+		t.Errorf("read the request: %v", err)
+	}
+}
+
+// answerCall answers one request of a tunnel with no body.
+func answerCall(t *testing.T, c net.Conn) {
+	t.Helper()
+
+	if _, err := io.WriteString(c, "HTTP/1.1 204 No Content\r\n\r\n"); err != nil {
+		t.Errorf("answer the request: %v", err)
+	}
+}
+
+// TestNewTryNamesTheProxy checks a call whose reused connection ends: net/http
+// tries again with a new CONNECT, and the proxy gives no answer to it.
+func TestNewTryNamesTheProxy(t *testing.T) {
+	t.Parallel()
+
+	tr := tunnelProxy(t, func(c net.Conn, br *bufio.Reader) {
+		readCall(t, br)
+		answerCall(t, c)
+		readCall(t, br)
+	}, func() {})
+
+	// net/http tries only a call again that it can repeat, so this is a GET.
+	req := &session.Request{Method: http.MethodGet, Path: "/", Header: nil, Body: nil}
+	if _, err := tr.Do(t.Context(), req); err != nil {
+		t.Fatalf("the first call: %v", err)
+	}
+
+	_, err := tr.Do(t.Context(), req)
+
+	const want = "send the request: connect through the proxy: the connection ended before the end of the answer"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+// TestReusedConnectionDoesNotNameTheProxy checks a call whose CONNECT still
+// waits when it gets the connection of another call. The server then ends that
+// connection, so the failure is not at the proxy.
+func TestReusedConnectionDoesNotNameTheProxy(t *testing.T) {
+	t.Parallel()
+
+	started, waiting, end := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	tr := tunnelProxy(t, func(c net.Conn, br *bufio.Reader) {
+		readCall(t, br)
+		close(started)
+		<-waiting
+		answerCall(t, c)
+		readCall(t, br)
+	}, func() {
+		close(waiting)
+		<-end
+	})
+
+	first := make(chan error, 1)
+
+	go func() {
+		_, err := tr.Do(t.Context(), &session.Request{Method: http.MethodGet, Path: "/", Header: nil, Body: nil})
+		first <- err
+	}()
+
+	<-started
+
+	err := renewCall(t, tr)
+	close(end)
+
+	if firstErr := <-first; firstErr != nil {
+		t.Errorf("the first call: %v", firstErr)
+	}
+
+	if want := "send the request: the connection ended before the end of the answer"; err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+// TestOtherHandshakeGivesNoAdvice checks a call that ends with another error
+// than the recorded error of a handshake: the error describes the end.
+func TestOtherHandshakeGivesNoAdvice(t *testing.T) {
 	t.Parallel()
 
 	_, trace := watch(t.Context())
-	trace.connecting, trace.connected = true, true
+	trace.handshake = valueError("tls: server selected unsupported protocol version 303")
 
-	if err := trace.describe(io.EOF, "x"); strings.Contains(err.Error(), "proxy") {
-		t.Errorf("err = %v, want no proxy", err)
+	err := trace.describe(io.EOF, "server.example:443")
+	if want := "the connection ended before the end of the answer"; err.Error() != want ||
+		errors.Is(err, tlspolicy.ErrVersionRefused) {
+		t.Errorf("err = %v, want %q with no advice", err, want)
 	}
 }
 
@@ -315,7 +438,7 @@ func TestConnectedCallDoesNotNameTheProxy(t *testing.T) {
 func TestSOCKSProxy(t *testing.T) {
 	t.Parallel()
 
-	const refused = "the SOCKS proxy refused the connection or the credential"
+	const refused = "the SOCKS handshake failed"
 
 	for name, tc := range map[string]struct {
 		answers []string
@@ -324,6 +447,7 @@ func TestSOCKSProxy(t *testing.T) {
 		"credential refused": {[]string{"\x05\x02", "\x01\x01"}, refused},
 		"no method":          {[]string{"\x05\xff"}, refused},
 		"no route":           {[]string{"\x05\x00", "\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00"}, refused},
+		"not SOCKS":          {[]string{"HTTP/1.1 400 Bad Request\r\n\r\n"}, refused},
 		"hangup":             {nil, "the connection ended before the end of the answer"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -67,7 +67,9 @@ malformed answer sent, because that text can hold the password of the proxy.
 When the server refuses a call, the log line has the HTTP status and the code
 of the refusal, for example `the server answered with the status 409 and the
 code claim-lost`. A code that the runner protocol does not define gives `an
-unknown code`. The launcher does not show the message of the server, because a
+unknown code`. A 429 or a 5xx answer with no error body of the protocol, for
+example from a load balancer, gets the code `unavailable` from the launcher
+itself. The launcher does not show the message of the server, because a
 server or a reverse proxy can send the handoff token back in it.
 When a library writes its own log message, the launcher writes one line with
 the size of the message and does not show its text.
