@@ -456,6 +456,12 @@ var devJobFieldDecisions = map[string]devDecision{
 	"Approval.Agent":  {strip: false, reason: "name of an agent, not of a person; an agent verdict never counts"},
 	"Approval.Auth":   {strip: false, reason: "kind of fresh authentication, not a subject"},
 	"Approval.AuthAt": {strip: false, reason: "time of a fresh authentication, not a subject"},
+	"ProfilePinParams.Authority": {
+		strip: false,
+		reason: "ID of the principal behind a profile attachment; each open reads the principal and its grants again, " +
+			"and refuses a principal that does not exist",
+	},
+	"ProfilePinRead.By": {strip: false, reason: "ID of the profile that imports, not of a person"},
 	"TriggerRef.Saver": {
 		strip:  false,
 		reason: "subject of the last saver of the trigger at the start; history text, as triggers.last_saver_subject",
