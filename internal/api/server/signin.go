@@ -363,6 +363,27 @@ func (h *Handler) routeProvider(r *http.Request) (SignInProvider, error) {
 	}
 }
 
+// startParams returns the query parameters of the start of a sign-in: whether it
+// needs a new authentication, and the path of this server where the browser goes
+// after it.
+func startParams(r *http.Request) (bool, string, error) {
+	fresh, err := freshParam(r)
+	if err != nil {
+		return false, "", err
+	}
+
+	returnPath := queryOf(r).Get("return")
+	if returnPath == "" {
+		returnPath = defaultReturnPath
+	}
+
+	if !session.ValidReturnPath(returnPath) {
+		return false, "", errReturnPath
+	}
+
+	return fresh, returnPath, nil
+}
+
 // startSignIn stores a new sign-in request, binds the browser to it with
 // the sign-in cookie, and sends the browser to the identity provider. A
 // provider of a trusted header has no such steps: see headerSignIn. The
@@ -388,20 +409,9 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	fresh, err := freshParam(r)
+	fresh, returnPath, err := startParams(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	returnPath := queryOf(r).Get("return")
-	if returnPath == "" {
-		returnPath = defaultReturnPath
-	}
-
-	if !session.ValidReturnPath(returnPath) {
-		h.writeError(ctx, w, errReturnPath)
 
 		return
 	}

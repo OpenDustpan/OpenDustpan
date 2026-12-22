@@ -243,15 +243,8 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 
 			change.Version, change.HeaderKeyURL = p.Version, &refusedURL
 
-			if _, err = f.admin.Update(
-				t.Context(),
-				sessionCallerEntry(),
-				p.ID,
-				change,
-			); !errors.Is(
-				err,
-				egress.ErrRefused,
-			) {
+			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change)
+			if !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
 		})
@@ -411,15 +404,8 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 
 	c.Version, c.HeaderTrustedProxies = 1, &none
 
-	if _, err := f.admin.Update(
-		t.Context(),
-		sessionCallerEntry(),
-		"corp",
-		c,
-	); !errors.Is(
-		err,
-		session.ErrInvalidProvider,
-	) {
+	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("change to an empty list = %v, want ErrInvalidProvider", err)
 	}
 
