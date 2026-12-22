@@ -55,26 +55,6 @@ The system SHALL interrupt the workload, wait for the grace of the pool and veri
 - **WHEN** a user cancels a running operation
 - **THEN** the system must interrupt the workload, wait for the grace of the pool, delete only the Job with the recorded UID and verify termination before releasing its environment
 
-#### Scenario: Requests of a canceled job
-
-- **WHEN** a user cancels a running operation, and the operation asks for a new step, a new credential, a new lock, a read or another unit
-- **THEN** the system must refuse the request at once and write an audit entry with the outcome denied
-
-#### Scenario: Last state write of a canceled job
-
-- **WHEN** a canceled operation that passed the apply decision writes state under the lock that it already holds, or releases this lock, before its process ends and before the grace passes
-- **THEN** the system must accept the request
-
-#### Scenario: Canceled plan
-
-- **WHEN** a canceled operation that did not pass the apply decision writes state under its lock
-- **THEN** the system must refuse the write with 403, write an audit entry with the outcome denied, and still accept the release of the lock
-
-#### Scenario: Write after the grace
-
-- **WHEN** a canceled operation sends a request after the grace
-- **THEN** the system must refuse the request and keep the current state
-
 #### Scenario: Cancellation refused
 
 - **WHEN** a caller without `job:cancel` cancels a running operation
