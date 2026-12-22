@@ -154,6 +154,10 @@ A join with a refused release writes `runner.request.refused`, and a join with a
 body that does not decode writes `runner.join.refused` with the reason
 `invalid-body`.
 
+For one client, the refused joins with the same reason share one entry in a
+window. The entry names the token of the first of them, and the count of the next
+entry can include joins with other tokens.
+
 A runner whose proof verified can also get these entries, with the runner ID as
 the subject:
 
@@ -163,6 +167,10 @@ the subject:
 | `runner.rotate.refused` | `new-key-proof` | the signature of the new key |
 | `runner.claim.renew.refused` | `wrong-runner` | another runner holds the claim |
 | `runner.claim.release.refused` | `wrong-runner` | another runner holds the claim |
+
+The reason `wrong-runner` is not always an attack. A runner that lost its network
+can send its renewal after its lease passed. If another runner took the operation
+before that, the server writes this entry.
 
 These entries never hold a runner ID that no proof verified, a join token, a
 proof or the text of an error. The server limits the entries as for the session

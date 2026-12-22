@@ -156,8 +156,9 @@ func (h *Handler) refuseRotate(r *http.Request, reason, runnerID string, err err
 }
 
 // refuseOtherClaim writes the denial entry of the action when err says that the
-// claim is of another runner, and returns err unchanged. A claim that ended is
-// no denial: a runner that is late gets the same answer.
+// claim is of another runner, and returns err unchanged. That runner can be
+// late: its lease passed, and another runner took the operation. A claim that
+// ended with no new holder is no denial.
 func (h *Handler) refuseOtherClaim(r *http.Request, action identity.Action, runnerID string, err error) error {
 	if errors.Is(err, runner.ErrWrongRunner) {
 		h.recordRequestRefusal(r, requestDenial{
