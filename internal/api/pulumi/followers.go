@@ -123,6 +123,8 @@ func currentSource(ctx context.Context, src graph.Sources, source graph.Unit, na
 
 // Defense in depth: use later declarations only to reject stale evidence.
 // A replacement can keep the same count. Never select names from these edges.
+// This check does not rely on the check of the refusal shape or on the read
+// checks of the source and the followers.
 func sameDeclarations(ctx context.Context, reader graph.EdgeReader, source graph.Unit, followers []graph.Unit) bool {
 	edges, err := reader.Edges(ctx, []graph.Unit{source}, graph.Downstream, time.Time{}, len(followers))
 	if err != nil || len(edges) != len(followers) {

@@ -42,6 +42,10 @@ type followerReads struct {
 	checked   int
 }
 
+// errTooManyUnits refuses a read above the batch limit, as the readers of the
+// server do.
+var errTooManyUnits = errors.New("too many units in one read")
+
 // newFollowerReads returns four live readable followers of the stack web/prod.
 func newFollowerReads() *followerReads {
 	s := &followerReads{
@@ -58,6 +62,21 @@ func newFollowerReads() *followerReads {
 	return s
 }
 
+// newManyFollowers returns n live readable followers, web/00000 and on.
+func newManyFollowers(n int) *followerReads {
+	s := newFollowerReads()
+	s.followers = nil
+	for i := range n {
+		s.followers = append(s.followers, graph.Unit{
+			Namespace: "acme", Tool: "pulumi", ID: fmt.Sprintf("stk-%05d", i),
+		})
+	}
+	s.count = int64(n)
+	s.link()
+
+	return s
+}
+
 func (s *followerReads) Edges(
 	_ context.Context, _ []graph.Unit, _ graph.Direction, _ time.Time, _ int,
 ) ([]graph.Edge, error) {
@@ -65,6 +84,9 @@ func (s *followerReads) Edges(
 }
 
 func (s *followerReads) Describe(_ context.Context, units []graph.Unit) (map[graph.Unit]graph.Facts, error) {
+	if len(units) > graph.MaxBatch {
+		return nil, errTooManyUnits
+	}
 	if !slices.Contains(units, s.source) {
 		s.described = append(s.described, units...)
 		return maps.Clone(s.facts), s.factsErr
@@ -74,6 +96,9 @@ func (s *followerReads) Describe(_ context.Context, units []graph.Unit) (map[gra
 }
 
 func (s *followerReads) Readable(_ context.Context, units []graph.Unit) (map[graph.Unit]bool, error) {
+	if len(units) > graph.MaxBatch {
+		return nil, errTooManyUnits
+	}
 	if !slices.Contains(units, s.source) {
 		return maps.Clone(s.readable), s.readableErr
 	}
@@ -104,6 +129,20 @@ func (s *followerReads) ListObjects(
 	context.Context, identity.Principal, identity.Action,
 ) (identity.Scope, error) {
 	return identity.Every(), nil
+}
+
+// hide makes the first n followers unreadable.
+func (s *followerReads) hide(n int) {
+	for _, u := range s.followers[:n] {
+		delete(s.readable, u)
+	}
+}
+
+// removeFirst deletes the first n followers.
+func (s *followerReads) removeFirst(n int) {
+	for _, u := range s.followers[:n] {
+		s.remove(u)
+	}
 }
 
 // link derives the declarations, the facts and the read scope from the source
@@ -225,6 +264,49 @@ func TestFollowerNames(t *testing.T) {
 				if !s.readable[u] {
 					t.Error("the handler read the facts of a hidden follower")
 				}
+			}
+		})
+	}
+}
+
+// TestFollowerNamesInBatches checks the search over more than one batch of
+// followers: at most three names in all, no stop at a batch that gives none,
+// and no name when a later batch fails.
+func TestFollowerNamesInBatches(t *testing.T) {
+	t.Parallel()
+	const total = 2*graph.MaxBatch + 2
+	for _, tc := range []struct {
+		name   string
+		change func(*followerReads)
+		want   []int
+	}{
+		{"a hidden batch", func(s *followerReads) { s.hide(graph.MaxBatch) }, []int{500, 501, 502}},
+		{"a deleted batch", func(s *followerReads) {
+			s.removeFirst(graph.MaxBatch)
+		}, []int{500, 501, 502}},
+		{"names from two batches", func(s *followerReads) { s.hide(graph.MaxBatch - 1) }, []int{499, 500, 501}},
+		{"the last follower", func(s *followerReads) { s.hide(total - 1) }, []int{total - 1}},
+		{"a later batch fails", func(s *followerReads) {
+			s.hide(graph.MaxBatch - 1)
+			delete(s.facts, s.followers[graph.MaxBatch])
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newManyFollowers(total)
+			tc.change(s)
+
+			want := s.countMessage()
+			names := make([]string, 0, len(tc.want))
+			for _, i := range tc.want {
+				names = append(names, fmt.Sprintf("web/%05d", i))
+			}
+			if len(names) > 0 {
+				want += " Readable dependents: " + strings.Join(names, ", ") + "."
+			}
+			want = `{"message":"` + want + `","code":409,"errorCode":"trigger.dependents"}`
+			if got := s.refuse(t, removeWebProd); got != want {
+				t.Errorf("got %s, want %s", got, want)
 			}
 		})
 	}
