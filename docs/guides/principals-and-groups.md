@@ -394,13 +394,20 @@ the server writes `group-claim:refuse-member` with the reason
 `the removal would leave no site administrator`.
 
 A claim add also runs the cover check of a member add through the API. A group
-can hold `principal:manage-tokens` on a service principal of a namespace, and
-that group is not protected. The reach of the person that the claim adds must
-cover the reach of that service principal. If it does not, the claim adds no
+can hold `principal:manage-tokens` on a service principal of the installation.
+Such a group is protected, so a claim can add a member only when the group
+trusts the identity provider. The reach of the person that the claim adds must
+then cover the reach of that service principal. A disabled service principal
+counts as if it were enabled. If the reach does not cover it, the claim adds no
 membership, and the audit entry `group-claim:refuse-member` has the reason
 `the member does not cover the reach of the group`. To let the person join,
 give the person the grants that the service holds, or add the member through
 `POST /api/server/groups/{id}/members` as a caller whose reach covers it.
+
+The server does not create a grant of `token-manager` on a service principal of
+a namespace. If a group holds such a grant, for example from an old backup, the
+server refuses each add of a member, except one by the bootstrap administrator.
+Revoke the grant to let members join.
 
 A read that can return secret material stays sensitive. A secret setting, for
 example the database URL or a credential, shows only whether it holds a value,
