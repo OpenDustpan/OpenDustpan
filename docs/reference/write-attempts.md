@@ -133,7 +133,8 @@ clocks of the server and the database do not agree.
 One run takes at most one minute, because other schedules of the instance wait
 for it. The next run goes on. The snapshots have at most half of this time, and
 each part of the run starts at a random ID. So a delete that fails at each run
-does not stop the others for ever. When three deletes in
+does not stop the others for ever, and several runs together reach all blobs of a
+namespace that is too large for one run. When three deletes in
 a row fail, that part of the run ends. The output says so in `skipped`.
 
 After a restore, a namespace that is newer than the backup does not exist. The

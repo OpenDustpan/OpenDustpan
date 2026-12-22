@@ -61,6 +61,8 @@ type sweepWorld struct {
 	limit    time.Duration
 	// list has the namespaces.
 	list []namespace.Namespace
+	// exist, when it is not nil, answers whether a snapshot has a record.
+	exist func(id string) bool
 	// befores has the time of each call of Retire.
 	befores []time.Time
 	// afterLease runs after each lease.
@@ -103,6 +105,7 @@ func newSweepWorld(t *testing.T) *sweepWorld {
 		stateErr:   nil,
 		limit:      0,
 		list:       []namespace.Namespace{w.ns},
+		exist:      nil,
 		befores:    nil,
 		afterLease: func() {},
 	}
@@ -125,6 +128,15 @@ func (w *sweepWorld) Retire(ctx context.Context, id string, before time.Time, fe
 	}
 
 	return w.SweepStore.Retire(ctx, id, before, fence)
+}
+
+// Exists implements source.SweepStore.
+func (w *sweepWorld) Exists(ctx context.Context, id string) (bool, error) {
+	if w.exist != nil {
+		return w.exist(id), nil
+	}
+
+	return w.SweepStore.Exists(ctx, id)
 }
 
 // Delete implements source.SweepStore.
@@ -256,8 +268,8 @@ func (w *sweepWorld) put(t *testing.T, id, name string) blob.Key {
 	return key
 }
 
-// exists reports whether the snapshot id has a record.
-func (w *sweepWorld) exists(t *testing.T, id string) bool {
+// recorded reports whether the snapshot id has a record.
+func (w *sweepWorld) recorded(t *testing.T, id string) bool {
 	t.Helper()
 
 	ok, err := w.Exists(t.Context(), id)
@@ -302,7 +314,7 @@ func (w *sweepWorld) wantBlobs(t *testing.T, want ...blob.Key) {
 func (w *sweepWorld) wantGone(t *testing.T) {
 	t.Helper()
 
-	if w.exists(t, w.snapshot.ID) {
+	if w.recorded(t, w.snapshot.ID) {
 		t.Error("the record of the snapshot still exists")
 	}
 }
@@ -374,7 +386,7 @@ func TestSnapshotSweepYoung(t *testing.T) {
 	key := w.put(t, w.snapshot.ID, source.NewPackBlob())
 	w.at = w.snapshot.CreatedAt.Add(sourcesvc.Retention - time.Second)
 
-	if res := w.must(t); res.Snapshots != 0 || res.Blobs != 0 || !w.exists(t, w.snapshot.ID) {
+	if res := w.must(t); res.Snapshots != 0 || res.Blobs != 0 || !w.recorded(t, w.snapshot.ID) {
 		t.Errorf("the result = %+v, want no delete", res)
 	}
 
@@ -394,7 +406,7 @@ func TestSweepUsedAgain(t *testing.T) {
 		t.Errorf("the result = %+v, want no delete and no failure", res)
 	}
 
-	if !w.exists(t, w.snapshot.ID) || !slices.Equal(w.keys(t), []blob.Key{key}) || len(w.deletes) != 0 {
+	if !w.recorded(t, w.snapshot.ID) || !slices.Equal(w.keys(t), []blob.Key{key}) || len(w.deletes) != 0 {
 		t.Error("the sweep deleted a snapshot that a job uses again")
 	}
 }
@@ -449,7 +461,7 @@ func TestSweepCrash(t *testing.T) {
 func (w *sweepWorld) wantStopped(t *testing.T, blobs int) {
 	t.Helper()
 
-	if res := w.must(t); res.Snapshots != 0 || !w.exists(t, w.snapshot.ID) || len(w.keys(t)) != blobs {
+	if res := w.must(t); res.Snapshots != 0 || !w.recorded(t, w.snapshot.ID) || len(w.keys(t)) != blobs {
 		t.Fatalf("the run that stops: %+v, blobs %q", res, w.keys(t))
 	}
 
@@ -465,7 +477,7 @@ func (w *sweepWorld) wantEnded(t *testing.T, entries int) {
 
 	w.must(t)
 
-	if w.exists(t, w.snapshot.ID) || len(w.keys(t)) != 0 {
+	if w.recorded(t, w.snapshot.ID) || len(w.keys(t)) != 0 {
 		t.Errorf("the next run left the record or the blobs %q", w.keys(t))
 	}
 
@@ -508,7 +520,7 @@ func TestSweepPages(t *testing.T) {
 	}
 
 	res := w.must(t)
-	if res.Failed != 100 || !slices.Equal(res.SnapshotIDs, []string{last}) || w.exists(t, last) {
+	if res.Failed != 100 || !slices.Equal(res.SnapshotIDs, []string{last}) || w.recorded(t, last) {
 		t.Errorf("the result = %+v, want the delete of %s and 100 failures", res, last)
 	}
 }
@@ -702,7 +714,7 @@ func TestSweepWaitsForBackup(t *testing.T) {
 		t.Errorf("the result = %+v with %d refused leases, want one blob and a run that stops", res, w.waits)
 	}
 
-	if len(w.keys(t)) != 2 || !w.exists(t, w.snapshot.ID) {
+	if len(w.keys(t)) != 2 || !w.recorded(t, w.snapshot.ID) {
 		t.Errorf("after the start of a backup: blobs %q", w.keys(t))
 	}
 
@@ -807,7 +819,7 @@ func TestSweepDeletesUnderLease(t *testing.T) {
 		return errBroken
 	}}
 
-	if res := w.must(t); res.Failed != 1 || res.Snapshots != 0 || !w.exists(t, w.snapshot.ID) {
+	if res := w.must(t); res.Failed != 1 || res.Snapshots != 0 || !w.recorded(t, w.snapshot.ID) {
 		t.Errorf("the result = %+v, want one failure", res)
 	}
 
@@ -1020,6 +1032,75 @@ func TestSweepStartsAnywhere(t *testing.T) {
 	}
 }
 
+// shortList gives one blob in each page, and ends the list of all code of a namespace after
+// two pages. So a run never reads the whole list.
+type shortList struct {
+	blob.Store
+
+	left int
+}
+
+func (s *shortList) ListPage(ctx context.Context, req blob.PageRequest) (blob.Page, error) {
+	if strings.HasSuffix(req.Prefix, "/source/") {
+		s.left--
+		if s.left < 0 {
+			return blob.Page{}, errBroken
+		}
+
+		req.Limit = 1
+	}
+
+	page, err := s.Store.ListPage(ctx, req)
+	if err != nil {
+		return page, fmt.Errorf("list: %w", err)
+	}
+
+	return page, nil
+}
+
+// TestSweepPartsOfAList proves that several runs reach each directory of a namespace when
+// one run reads only a small part of the list. The other directories have a snapshot, so
+// they always stay before or after the one to delete. It is very improbable that none of
+// 400 runs starts near it.
+func TestSweepPartsOfAList(t *testing.T) {
+	t.Parallel()
+
+	ids := []string{
+		"src-aaaaaaaaaaaaaaaaaaaa", "src-gaaaaaaaaaaaaaaaaaaa", "src-maaaaaaaaaaaaaaaaaaa",
+		"src-saaaaaaaaaaaaaaaaaaa", "src-yaaaaaaaaaaaaaaaaaaa",
+	}
+
+	for _, gone := range ids {
+		t.Run(gone, func(t *testing.T) {
+			t.Parallel()
+
+			w := newSweepWorld(t)
+			w.retire = func(string) error { return source.ErrConflict }
+			w.exist = func(id string) bool { return id != gone }
+
+			for _, id := range ids {
+				w.put(t, id, "pack-1")
+			}
+
+			files := w.files
+
+			for range 400 {
+				w.files = &shortList{Store: files, left: 2}
+
+				if res := w.must(t); res.Orphans == 1 {
+					break
+				}
+			}
+
+			w.files = files
+
+			if keys := w.keys(t); len(keys) != len(ids)-1 {
+				t.Errorf("the blobs = %q, want all but those of %s", keys, gone)
+			}
+		})
+	}
+}
+
 // TestSweepNoNamespace proves that a snapshot with no namespace is a failure.
 func TestSweepNoNamespace(t *testing.T) {
 	t.Parallel()
@@ -1027,7 +1108,7 @@ func TestSweepNoNamespace(t *testing.T) {
 	w := newSweepWorld(t)
 	w.list = nil
 
-	if res := w.must(t); res.Failed != 1 || !w.exists(t, w.snapshot.ID) {
+	if res := w.must(t); res.Failed != 1 || !w.recorded(t, w.snapshot.ID) {
 		t.Errorf("the result = %+v, want one failure", res)
 	}
 }
@@ -1110,7 +1191,7 @@ func TestSweepClock(t *testing.T) {
 	w.put(t, w.snapshot.ID, source.NewPackBlob())
 	w.skew = time.Hour
 
-	if res := w.must(t); res.Skipped == "" || res.Blobs != 0 || !w.exists(t, w.snapshot.ID) || len(w.keys(t)) != 1 {
+	if res := w.must(t); res.Skipped == "" || res.Blobs != 0 || !w.recorded(t, w.snapshot.ID) || len(w.keys(t)) != 1 {
 		t.Errorf("the result = %+v, want no delete", res)
 	}
 }

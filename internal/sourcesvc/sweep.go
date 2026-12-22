@@ -178,7 +178,8 @@ func orDefault(limit time.Duration) time.Duration {
 // A run ends after the limit of its time. The snapshots have the first half of it at most,
 // and each part starts at a random ID. So the deletes that fail at each run do not stop
 // the others for ever. A part also ends when maxBroken deletes fail in a
-// row.
+// row. A run that has no time for all blobs of a namespace starts at another one the next
+// time, so several runs together reach all of them.
 //
 // Each run first asks the authorizer for identity.ActionServerSweepSource on the
 // installation. A run that is refused deletes nothing, writes a denied entry and returns
@@ -546,7 +547,7 @@ func (r *sweepRun) blobs(ctx context.Context, ns *namespace.Namespace, id, reaso
 	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
 	n, told := 0, false
 
-	err := r.cfg.Blobs.walk(ctx, ns.ID, id, func(key blob.Key, _ time.Time) error {
+	err := r.cfg.Blobs.walk(ctx, ns.ID, id, "", func(key blob.Key, _ time.Time) error {
 		return r.underLease(ctx, id, func(held context.Context) error {
 			if !told {
 				if err := r.entry(held, fence, id, audit.OutcomeSuccess, reason); err != nil {
@@ -646,15 +647,44 @@ func (d *directory) add(modified time.Time) {
 	}
 }
 
-// directories calls fn with each directory of a snapshot in the namespace ns. It
-// returns the number of blobs whose key names no snapshot.
-func (b *Blobs) directories(ctx context.Context, ns namespace.ID, fn func(directory) error) (int, error) {
+// span is a part of the blobs of a namespace, in the order of the keys: those after the
+// key after and up to the key last. An empty key is the start or the end of the list.
+type span struct {
+	after, last blob.Key
+}
+
+// errSpanEnd ends a walk at the last key of its span.
+var errSpanEnd = errors.New("the walk is at the end of its span")
+
+// walkSpan calls fn with each blob of the code of the namespace ns in the span in.
+func (b *Blobs) walkSpan(
+	ctx context.Context, ns namespace.ID, in span, fn func(blob.Key, time.Time) error,
+) error {
+	err := b.walk(ctx, ns, "", in.after, func(key blob.Key, modified time.Time) error {
+		if in.last != "" && key > in.last {
+			return errSpanEnd
+		}
+
+		return fn(key, modified)
+	})
+	if errors.Is(err, errSpanEnd) {
+		return nil
+	}
+
+	return err
+}
+
+// directories calls fn with each directory of a snapshot in the span in of the namespace
+// ns. It returns the number of blobs whose key names no snapshot.
+func (b *Blobs) directories(
+	ctx context.Context, ns namespace.ID, in span, fn func(directory) error,
+) (int, error) {
 	var (
 		dir   directory
 		other int
 	)
 
-	err := b.walk(ctx, ns, "", func(key blob.Key, modified time.Time) error {
+	err := b.walkSpan(ctx, ns, in, func(key blob.Key, modified time.Time) error {
 		id, ok := snapshotOf(key)
 		if !ok {
 			other++
@@ -691,34 +721,25 @@ func (b *Blobs) directories(ctx context.Context, ns namespace.ID, fn func(direct
 // for the record. The record comes before the first blob, and an ID is never used again,
 // so a directory with no record never gets one.
 //
-// It starts at a random ID too, so it reads the list two times: first the directories
-// after the ID, and then the others.
+// The list itself starts at a random ID, goes to its end, and then from its start to the
+// ID. So also when no run has the time for the whole list, several runs together reach
+// each directory.
 func (r *sweepRun) orphans(ctx context.Context, ns *namespace.Namespace) error {
-	from := ident.NewID(source.SnapshotIDPrefix)
+	// The key is that of a directory, so no directory is in both parts.
+	from := blob.Key(packDir + ident.NewID(source.SnapshotIDPrefix))
 
-	other, err := r.someOrphans(ctx, ns, func(id string) bool { return id > from })
-	// The sweep deletes only the keys that it knows.
-	r.res.Unknown += other
-
-	if err != nil {
-		return err
+	for _, in := range []span{{after: from, last: ""}, {after: "", last: from}} {
+		if err := r.someOrphans(ctx, ns, in); err != nil {
+			return err
+		}
 	}
 
-	_, err = r.someOrphans(ctx, ns, func(id string) bool { return id <= from })
-
-	return err
+	return nil
 }
 
-// someOrphans does the work of orphans for the directories that match takes. It returns
-// the number of blobs whose key names no snapshot.
-func (r *sweepRun) someOrphans(
-	ctx context.Context, ns *namespace.Namespace, match func(id string) bool,
-) (int, error) {
-	return r.cfg.Blobs.directories(ctx, ns.ID, func(dir directory) error {
-		if !match(dir.id) {
-			return nil
-		}
-
+// someOrphans does the work of orphans for the directories in the span in.
+func (r *sweepRun) someOrphans(ctx context.Context, ns *namespace.Namespace, in span) error {
+	other, err := r.cfg.Blobs.directories(ctx, ns.ID, in, func(dir directory) error {
 		r.res.Unknown += dir.unknown
 
 		if dir.unknown != 0 || !dir.newest.Before(r.before) {
@@ -746,6 +767,10 @@ func (r *sweepRun) someOrphans(
 
 		return nil
 	})
+	// The sweep deletes only the keys that it knows.
+	r.res.Unknown += other
+
+	return err
 }
 
 // entry writes an audit entry of the delete of the snapshot id.

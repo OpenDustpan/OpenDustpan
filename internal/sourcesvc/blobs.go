@@ -172,8 +172,11 @@ const packDir = "source/"
 
 // walk calls fn with the key, inside the namespace ns, and the time of each blob in the
 // directory of the snapshot id, or of every snapshot when id is empty. The order is that
-// of the keys, so the blobs of one snapshot come together.
-func (b *Blobs) walk(ctx context.Context, ns namespace.ID, id string, fn func(blob.Key, time.Time) error) error {
+// of the keys, so the blobs of one snapshot come together. The walk starts after the key
+// after, inside the namespace. An empty after is the first blob.
+func (b *Blobs) walk(
+	ctx context.Context, ns namespace.ID, id string, after blob.Key, fn func(blob.Key, time.Time) error,
+) error {
 	view, err := blob.NewScoped(b.store, ns)
 	if err != nil {
 		return fmt.Errorf("scope of the pack blobs: %w", err)
@@ -184,7 +187,13 @@ func (b *Blobs) walk(ctx context.Context, ns namespace.ID, id string, fn func(bl
 		dir += id + "/"
 	}
 
-	err = blob.Walk(ctx, view, dir, func(o blob.Object) error {
+	if after != "" {
+		if after, err = view.Key(after.String()); err != nil {
+			return fmt.Errorf("key of a pack blob: %w", err)
+		}
+	}
+
+	err = blob.WalkAfter(ctx, view, dir, after, func(o blob.Object) error {
 		if outside := inside(o.Key, dir); outside != nil {
 			return outside
 		}

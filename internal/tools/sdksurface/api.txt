@@ -4416,6 +4416,7 @@ func pkg/blob.ParseKey(s string) (#rv1 pkg/blob.Key, #rv2 error)
 func pkg/blob.StoreCheckKey(key pkg/blob.Key) bool
 func pkg/blob.SweepNow(ctx context.Context, c pkg/blob.DatabaseClock, instance time.Time) (time.Time, error)
 func pkg/blob.Walk(ctx context.Context, s pkg/blob.Store, prefix string, fn func(pkg/blob.Object) error) error
+func pkg/blob.WalkAfter(ctx context.Context, s pkg/blob.Store, prefix string, after pkg/blob.Key, fn func(pkg/blob.Object) error) error
 func pkg/blob.WalkPages(ctx context.Context, s pkg/blob.Store, prefix string, fn func([]pkg/blob.Object) error) error
 func pkg/blob/blobtest.ListAll(ctx context.Context, s pkg/blob.Store, prefix string) ([]pkg/blob.Object, error)
 func pkg/blob/blobtest.Run(t *testing.T, newStore pkg/blob/blobtest.Factory)
