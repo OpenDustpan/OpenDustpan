@@ -2185,6 +2185,10 @@ const pkg/runner/protocol.MaxLogChunksPerPhase untyped int = 100000
 const pkg/runner/protocol.MaxLogChunksPerStep untyped int = 20000
 const pkg/runner/protocol.MaxPlanParts untyped int = 8
 const pkg/runner/protocol.MaxPollWait time.Duration = 50000000000
+const pkg/runner/protocol.MaxProxyRecordBatches untyped int = 50000
+const pkg/runner/protocol.MaxProxyRecordBytes untyped int = 268435456
+const pkg/runner/protocol.MaxProxyRecords untyped int = 1000
+const pkg/runner/protocol.MaxProxyRecordsBody untyped int = 1048576
 const pkg/runner/protocol.MaxSessionLogChunk untyped int = 65536
 const pkg/runner/protocol.PathClaimHandoff untyped string = "/runner/v1/claims/{operation}/handoff"
 const pkg/runner/protocol.PathClaimProxyHandoff untyped string = "/runner/v1/claims/{operation}/proxy-handoff"
@@ -2193,6 +2197,7 @@ const pkg/runner/protocol.PathClaimRenew untyped string = "/runner/v1/claims/{op
 const pkg/runner/protocol.PathHeartbeat untyped string = "/runner/v1/heartbeat"
 const pkg/runner/protocol.PathJoin untyped string = "/runner/v1/join"
 const pkg/runner/protocol.PathPoll untyped string = "/runner/v1/poll"
+const pkg/runner/protocol.PathProxyRecords untyped string = "/runner/v1/proxy/session/records/{seq}"
 const pkg/runner/protocol.PathProxySession untyped string = "/runner/v1/proxy/session"
 const pkg/runner/protocol.PathProxyUpstreamCredential untyped string = "/runner/v1/proxy/session/upstream-credential"
 const pkg/runner/protocol.PathRotate untyped string = "/runner/v1/rotate"
@@ -7508,6 +7513,8 @@ type pkg/runner/protocol.PlanCommit struct{Parts []pkg/runner/protocol.PlanPart 
 type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""}
 type pkg/runner/protocol.PollRequest struct{Wait pkg/runner/protocol.Duration "json:\"wait\""; AssignmentVersion int "json:\"assignmentVersion\""}
 type pkg/runner/protocol.ProxyAssignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit\""; Operation string "json:\"operation\""; Rules []pkg/runner/protocol.ProxyRule "json:\"rules\""; RulesDigest string "json:\"rulesDigest\""; ServerHost string "json:\"serverHost\""; AllowedRanges []string "json:\"allowedRanges\""; UpstreamURL string "json:\"upstreamURL\""}
+type pkg/runner/protocol.ProxyRecord struct{ID int64 "json:\"id\""; Part string "json:\"part\""; Time time.Time "json:\"time\""; Operation string "json:\"operation\""; Mode string "json:\"mode\""; Method string "json:\"method\""; Host string "json:\"host\""; Path string "json:\"path\""; Rule string "json:\"rule\""; Reason string "json:\"reason\""; Status int "json:\"status\""; Bytes int64 "json:\"bytes\""}
+type pkg/runner/protocol.ProxyRecordsRequest struct{Records []pkg/runner/protocol.ProxyRecord "json:\"records\""}
 type pkg/runner/protocol.ProxyRule struct{Scope string "json:\"scope\""; ID string "json:\"id\""; Operations []string "json:\"operations\""; Host string "json:\"host\""; Port int "json:\"port\""; Mode string "json:\"mode\""; Methods []string "json:\"methods\""; Paths []string "json:\"paths\""; Credential string "json:\"credential,omitempty\""; ClientCertificate string "json:\"clientCertificate,omitempty\""; ServerTrust string "json:\"serverTrust\""}
 type pkg/runner/protocol.ProxySessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Assignment pkg/runner/protocol.ProxyAssignment "json:\"assignment\""}
 type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; ExitCode *int "json:\"exitCode,omitempty\""; Refusal string "json:\"refusal,omitempty\""}

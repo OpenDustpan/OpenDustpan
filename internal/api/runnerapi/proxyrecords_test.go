@@ -78,6 +78,10 @@ func TestProxyRecords(t *testing.T) {
 		}
 	}
 
+	if c, b := p.jobs.proxyChunks, p.jobs.proxyBytes; c != 50_000 || b != 256<<20 {
+		t.Errorf("the caps of the proxy log = %d batches and %d bytes, want 50000 and 256 MiB", c, b)
+	}
+
 	// The server stores its own encoding of the record.
 	if got := p.jobs.proxyBatches()[0]; got != goodRecord+"\n" {
 		t.Errorf("stored = %s, want %s", got, goodRecord)
@@ -233,6 +237,15 @@ func TestProxyRecordsRecorderErrors(t *testing.T) {
 	}{
 		"cap": {
 			&job.LogCapError{Cap: job.LogCapStepBytes}, http.StatusBadRequest, protocol.ErrorInvalid, "log-cap",
+		},
+		"other records": {
+			fmt.Errorf("%w: other", job.ErrConflict), http.StatusConflict, protocol.ErrorConflict, "hash-mismatch",
+		},
+		"another log": {
+			fmt.Errorf("%w: other", job.ErrInvalid), http.StatusBadRequest, protocol.ErrorInvalid, "log-refused",
+		},
+		"not the next": {
+			&job.ChunkError{Rule: job.ChunkOutOfOrder}, http.StatusBadRequest, protocol.ErrorInvalid, "out-of-order",
 		},
 		"lost claim":  {job.ErrClaimLost, http.StatusConflict, protocol.ErrorClaimLost, ""},
 		"no database": {namespace.ErrUnavailable, http.StatusServiceUnavailable, protocol.ErrorUnavailable, ""},

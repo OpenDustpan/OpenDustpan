@@ -20,7 +20,7 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
   - Both return `job.ErrClaimLost` when the claim is not live.
 - `jobproxy.RecordBatch` has an unexported field. `jobproxy.NewRecordBatch(records []Record) (RecordBatch, error)` checks each record and returns `jobproxy.ErrRecord` with the index and the field, never the value. The types are in `pkg/jobproxy`, because the job proxy, the runner API and the job store all use them.
 - `jobproxy.Record.Clean()` empties a method, a host or a path that a record must not hold. The job proxy calls it before it sends a record. So a hostile request of a step cannot make the server refuse a batch.
-- `POST /runner/v1/proxy/session/records/{seq}` with `{"records": [...]}`, 1 to 1000 records and at most `job.MaxLogChunk` bytes. The answer is 204. A launcher session gets 403 `wrong-session-kind`.
+- `POST /runner/v1/proxy/session/records/{seq}` with `{"records": [...]}`, 1 to 1000 records and at most 1 MiB. A proxy log has at most 50,000 batches and 256 MiB, so a batch each second is possible for more than 13 hours. The answer is 204. A launcher session gets 403 `wrong-session-kind`. A refused batch gets an audit entry with the action `runner.proxy-records.refused` and a fixed reason.
 - `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records?phase=plan&after=<cursor>&limit=<1 to 1000>`. The default limit is 100. The answer is `{"proxied": bool, "rulesDigest": "...", "allowed": n, "refused": n, "records": [...], "next": "<cursor>"}`. Each record has `id`, `time`, `mode`, `method`, `host`, `path`, `rule`, `allowed`, `reason`, `status`, `bytes` and `ended`.
 - Audit entry: action `runner:claim`, kind `change`, the reason `proxy-phase-ended`, the object of the unit, the job, and the changes `phase`, `allowed`, `refused`, `rulesDigest`, `sessions` and `lastSession`. The digest is the one of the last session.
 
@@ -31,7 +31,7 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 ## Risks
 
 - A record shows a path to a person who must not see it. The route needs the action of the job log.
-- A step sends many requests to fill the store. The limits of a step log apply.
+- A step sends many requests to fill the store. The number of batches and the bytes of a proxy log have a limit.
 - The write of each batch changes the row of the job, as a chunk of a step log does. The job proxy sends at most one batch each second, or when 1000 records wait.
 
 ## Layers (defense in depth)

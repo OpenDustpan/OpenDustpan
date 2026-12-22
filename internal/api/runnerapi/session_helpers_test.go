@@ -45,6 +45,9 @@ type sessionJobs struct {
 	// proxyOpen is the open of the proxy log, and batches its records.
 	proxyOpen job.ProxyLogOpen
 	batches   [][]byte
+	// proxyChunks and proxyBytes are the caps of the last append.
+	proxyChunks int
+	proxyBytes  int64
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -61,6 +64,7 @@ func newSessionJobs() *sessionJobs {
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
 		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil,
+		proxyChunks: 0, proxyBytes: 0,
 	}
 }
 
@@ -83,6 +87,8 @@ func (f *sessionJobs) OpenProxyLog(_ context.Context, _ job.PhaseClaim, o job.Pr
 func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a job.ProxyAppend) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.proxyChunks, f.proxyBytes = a.MaxChunks, a.MaxBytes
 
 	if err := f.failure["proxy-append"]; err != nil {
 		return err
