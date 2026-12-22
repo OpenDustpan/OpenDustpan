@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ const (
 type installRun struct {
 	requests       atomic.Int64
 	out            string
+	goos           string
 	temp           string
 	stdout, stderr bytes.Buffer
 }
@@ -61,14 +63,21 @@ func (r *installRun) fakePulumi(t *testing.T) string {
 	t.Helper()
 
 	r.out, r.temp = t.TempDir(), t.TempDir()
+	if r.goos == "" {
+		r.goos = runtime.GOOS
+	}
+
 	t.Setenv("TMPDIR", r.temp)
 	t.Setenv("FAKE_PULUMI_OUT", r.out)
 
 	script := `#!/bin/sh
 printf '%s\n' "$@" > "$FAKE_PULUMI_OUT/args"
 cat "$7" > "$FAKE_PULUMI_OUT/archive"
-ls -l "$7" | cut -c1-10 > "$FAKE_PULUMI_OUT/mode"
-for name in DUSTPAN_ADMIN_TOKEN DUSTPAN_ADMIN_TOKEN_FILE DUSTPAN_KEY_ENCRYPTION_KEY PULUMI_HOME; do
+printf '%s\n' "$7" > "$FAKE_PULUMI_OUT/file"
+ls -lL "$7" | cut -c1-10 > "$FAKE_PULUMI_OUT/mode"
+ls -ld "$TMPDIR"/opendustpan-plugin-* | cut -c1-10 > "$FAKE_PULUMI_OUT/dirmode"
+ls "$TMPDIR"/opendustpan-plugin-* > "$FAKE_PULUMI_OUT/left"
+for name in DUSTPAN_ADMIN_TOKEN DUSTPAN_ADMIN_TOKEN_FILE DUSTPAN_KEY_ENCRYPTION_KEY PULUMI_ACCESS_TOKEN PULUMI_HOME; do
   if eval "[ -n \"\${$name+set}\" ]"; then echo "$name"; fi
 done > "$FAKE_PULUMI_OUT/names"
 echo installed
@@ -101,7 +110,7 @@ func (r *installRun) read(t *testing.T, name string) string {
 func (r *installRun) run(ctx context.Context, server, pulumi string, maxBytes int64, args ...string) error {
 	all := append([]string{"--server", server, "--os", "linux", "--arch", "amd64", "--pulumi", pulumi}, args...)
 
-	return pluginInstallCommand(maxBytes).Run(ctx, all, &r.stdout, &r.stderr)
+	return pluginInstallCommand(pluginInstallHost{maxBytes: maxBytes, goos: r.goos}).Run(ctx, all, &r.stdout, &r.stderr)
 }
 
 func archiveSum() string {
@@ -141,9 +150,15 @@ func TestRegistryPluginInstall_Success(t *testing.T) {
 		t.Errorf("archive = %q with mode %q, want the bytes and mode 0600", r.read(t, "archive"), r.read(t, "mode"))
 	}
 
-	want := "downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 " + archiveSum() + "\n"
+	want := "downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 " + archiveSum() + "\nrunning " +
+		pulumi + "\n"
 	if r.stderr.String() != want || r.stdout.String() != "installed\n" {
-		t.Errorf("output = %q and %q, want %q and the output of the Pulumi CLI", r.stderr.String(), r.stdout.String(), want)
+		t.Errorf(
+			"output = %q and %q, want %q and the output of the Pulumi CLI",
+			r.stderr.String(),
+			r.stdout.String(),
+			want,
+		)
 	}
 
 	r.wantNothingLeft(t)
@@ -242,6 +257,23 @@ func TestRegistryPluginInstall_ChecksumMismatch(t *testing.T) {
 	}
 }
 
+// TestRegistryPluginInstall_NoChecksumReadsNothing proves that the command
+// refuses an answer with no checksum before it reads the body: the bound of
+// one byte is not the error.
+func TestRegistryPluginInstall_NoChecksumReadsNothing(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	var r installRun
+
+	pulumi := r.fakePulumi(t)
+	srv := installServer(t, &r, "")
+
+	err := r.run(t.Context(), srv.URL, pulumi, 1, "acme/payments", "1.0.0")
+	if !errors.Is(err, errPluginChecksum) {
+		t.Fatalf("install = %v, want errPluginChecksum", err)
+	}
+}
+
 // TestRegistryPluginInstall_SizeBound proves that the command stops at its
 // bound and does not run the Pulumi CLI.
 func TestRegistryPluginInstall_SizeBound(t *testing.T) {
@@ -256,7 +288,8 @@ func TestRegistryPluginInstall_SizeBound(t *testing.T) {
 		srv := installServer(t, &r, archiveSum())
 
 		err := r.run(t.Context(), srv.URL, pulumi, limit, "acme/payments", "1.0.0")
-		if errors.Is(err, ErrInventoryTooLarge) != wantErr || (err == nil) == wantErr || (r.read(t, "args") == "") != wantErr {
+		if errors.Is(err, ErrInventoryTooLarge) != wantErr || (err == nil) == wantErr ||
+			(r.read(t, "args") == "") != wantErr {
 			t.Errorf("install with a bound of %d bytes = %v, want an error %t", limit, err, wantErr)
 		}
 
@@ -265,24 +298,132 @@ func TestRegistryPluginInstall_SizeBound(t *testing.T) {
 }
 
 // TestRegistryPluginInstall_CleanEnvironment proves that the Pulumi CLI gets
-// no variable of the opendustpan command, and keeps its own variables.
+// no variable of the opendustpan command and no other variable with one of its
+// tokens, and keeps the rest.
 func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
-	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", "")
-	t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", "not-a-key")
-	t.Setenv("PULUMI_HOME", t.TempDir())
+	for name, tc := range map[string]struct {
+		variable, file, pulumi, want string
+	}{
+		"the token in PULUMI_ACCESS_TOKEN":        {"test-token", "", "test-token", "PULUMI_HOME\n"},
+		"the second token in PULUMI_ACCESS_TOKEN": {"test-token,second-token", "", "second-token", "PULUMI_HOME\n"},
+		"the token of the file":                   {"", "test-token\nfile-token\n", "file-token", "PULUMI_HOME\n"},
+		"the token of the unused file":            {"test-token", "file-token\n", "file-token", "PULUMI_HOME\n"},
+		"another token":                           {"test-token", "", "other", "PULUMI_ACCESS_TOKEN\nPULUMI_HOME\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := ""
 
+			if tc.file != "" {
+				path = filepath.Join(t.TempDir(), "token")
+				if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", tc.variable)
+			t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", path)
+			t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", "not-a-key")
+			t.Setenv("PULUMI_ACCESS_TOKEN", tc.pulumi)
+			t.Setenv("PULUMI_HOME", t.TempDir())
+
+			var r installRun
+
+			pulumi := r.fakePulumi(t)
+			srv := installServer(t, &r, archiveSum())
+
+			if err := r.run(
+				t.Context(),
+				srv.URL,
+				pulumi,
+				maxPluginDownloadBytes,
+				"acme/payments",
+				"1.0.0",
+			); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+
+			if names := r.read(t, "names"); names != tc.want {
+				t.Errorf("the Pulumi CLI got the variables %q, want %q", names, tc.want)
+			}
+		})
+	}
+}
+
+// TestRegistryPluginInstall_ArchiveCannotBeSwapped reads the temporary
+// directory while the Pulumi CLI runs. On Linux no path names the archive. On
+// macOS only its owner can open the directory.
+func TestRegistryPluginInstall_ArchiveCannotBeSwapped(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	for goos, left := range map[string]string{
+		"linux":  "",
+		"darwin": "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz\n",
+	} {
+		r := installRun{goos: goos}
+		pulumi := r.fakePulumi(t)
+		srv := installServer(t, &r, archiveSum())
+
+		if err := r.run(t.Context(), srv.URL, pulumi, maxPluginDownloadBytes, "acme/payments", "1.0.0"); err != nil {
+			t.Fatalf("%s: install: %v", goos, err)
+		}
+
+		if got := r.read(t, "left"); got != left || r.read(t, "archive") != installArchive {
+			t.Errorf("%s: the directory holds %q and the CLI read %q", goos, got, r.read(t, "archive"))
+		}
+
+		if dir, file := r.read(t, "dirmode"), r.read(t, "mode"); dir != "drwx------\n" || file != "-rw-------\n" {
+			t.Errorf("%s: directory mode %q and file mode %q, want 0700 and 0600", goos, dir, file)
+		}
+
+		if got := r.read(t, "file"); (got == "/dev/fd/3\n") != (goos == "linux") {
+			t.Errorf("%s: --file %q", goos, got)
+		}
+	}
+}
+
+// TestPulumiPath proves which program a name selects. A name without a
+// separator never selects a program of the current directory, through no form
+// of a PATH entry.
+func TestPulumiPath(t *testing.T) {
 	var r installRun
 
-	pulumi := r.fakePulumi(t)
-	srv := installServer(t, &r, archiveSum())
+	program := r.fakePulumi(t)
+	dir := filepath.Dir(program)
 
-	if err := r.run(t.Context(), srv.URL, pulumi, maxPluginDownloadBytes, "acme/payments", "1.0.0"); err != nil {
-		t.Fatalf("install: %v", err)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
 	}
 
-	if names := r.read(t, "names"); names != "PULUMI_HOME\n" {
-		t.Errorf("the Pulumi CLI got the variables %q, want only PULUMI_HOME", names)
+	parent, base := filepath.Dir(dir), filepath.Base(dir)
+
+	for name, tc := range map[string]struct {
+		cwd, path, godebug, name string
+		want                     string
+	}{
+		"a full PATH entry":                  {parent, dir, "", "pulumi", program},
+		"a dot in PATH":                      {dir, ".", "", "pulumi", ""},
+		"an empty PATH entry":                {dir, ":/nowhere", "", "pulumi", ""},
+		"a relative PATH entry":              {parent, base, "", "pulumi", ""},
+		"a dot with the Go check off":        {dir, ".", "execerrdot=0", "pulumi", ""},
+		"a relative entry, Go check off":     {parent, base, "execerrdot=0", "pulumi", ""},
+		"the current directory in full":      {dir, dir, "", "pulumi", ""},
+		"a link to the current directory":    {dir, link, "", "pulumi", ""},
+		"an explicit relative path":          {parent, "", "", base + "/pulumi", program},
+		"an explicit path in this directory": {dir, "", "", "./pulumi", program},
+		"an explicit full path":              {parent, "", "", program, program},
+		"an explicit path to no program":     {parent, "", "", "./nothing", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(tc.cwd)
+			t.Setenv("PATH", tc.path)
+			t.Setenv("GODEBUG", tc.godebug)
+
+			got, err := pulumiPath(tc.name)
+			if got != tc.want || (err != nil) != (tc.want == "") {
+				t.Errorf("pulumiPath(%q) = %q, %v; want %q", tc.name, got, err, tc.want)
+			}
+		})
 	}
 }
 
