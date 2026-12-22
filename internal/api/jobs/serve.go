@@ -76,8 +76,10 @@ type locationResponse struct {
 	Ref        string `json:"ref,omitempty"`
 	Directory  string `json:"directory,omitempty"`
 	Revision   string `json:"revision,omitempty"`
-	// RevisionSource tells how the server got Revision: from the request, as the
-	// head of the branch that Ref names, or from another ref.
+	// RevisionSource tells how the server got Revision: request for a commit of
+	// the request, server for a commit that the server chose for the job, for
+	// example the base commit of edits, branch for the head of the branch that Ref
+	// names, and ref for another ref.
 	RevisionSource string `json:"revisionSource,omitempty"`
 	Source         string `json:"source,omitempty"`
 }

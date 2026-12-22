@@ -27,7 +27,6 @@ import (
 // job.FreezeStore over one database.
 type JobStore interface {
 	job.Store
-	job.SourceStore
 	job.FreezeStore
 	job.RecordStore
 	job.ArtifactKeyStore
@@ -614,9 +613,9 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 
 // BeginSource implements jobstore.Tx.
 func (t *jobTx) BeginSource(
-	ctx context.Context, r *source.Request, job string, fence namespace.Fence,
+	ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence,
 ) (source.Snapshot, bool, error) {
-	return snapshotstore.Begin(ctx, sourceSnapshotTx{q: t.q}, r, job, fence)
+	return snapshotstore.Begin(ctx, sourceSnapshotTx{q: t.q}, r, string(id), fence)
 }
 
 // CancelOperation implements jobstore.Tx.

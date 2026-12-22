@@ -25,8 +25,7 @@ import (
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
 	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0 ||
-		c.Source.missingPort()
+		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -579,29 +578,10 @@ func (s *service) create(
 		return Job{}, false, err
 	}
 
-	code, err := s.fixCommit(ctx, a, source, req, &spec)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	if code.replayed {
-		return code.replay, false, nil
-	}
-
-	j := s.newJob(a, &decided{
+	return s.startCoded(ctx, a, origin, &codedStart{
 		source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg, starterID: starterID,
+		fence: fence, policyVersion: decision.PolicyVersion,
 	})
-
-	e, err := s.entry(a, req, &j, decision.PolicyVersion)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	e.Changes = append(e.Changes, code.changes...)
-
-	return s.persist(ctx, &j, &startWrite{
-		fence: fence, check: func() error { return s.checkStartWrite(ctx, a, req, &j, origin) }, fetch: code.fetch,
-	}, e)
 }
 
 // checkGates refuses a set of approval gates of one phase that the matching

@@ -6,16 +6,12 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/source"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	portsource "opendustpan.org/opendustpan/pkg/source"
 )
 
-var _ job.SourceStore = (*Store)(nil)
-
-// JobOfKey implements job.SourceStore.
+// JobOfKey implements job.Store.
 func (s *Store) JobOfKey(ctx context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
 	if key == "" {
 		return noJob(), false, nil
@@ -60,26 +56,27 @@ func (s *Store) JobOfKey(ctx context.Context, ns namespace.Name, key string) (jo
 	return out, found, nil
 }
 
-// CreateWithSource implements job.SourceStore.
-func (s *Store) CreateWithSource(ctx context.Context, j *job.Job, d *durable.StartRequest, f portsource.Filter,
-	fence namespace.Fence, e []audit.Entry,
-) (job.Job, bool, error) {
-	r := sourceRequest(j, f, fence)
+// CreateWithSource implements job.Store.
+func (s *Store) CreateWithSource(ctx context.Context, w *job.SourceWrite) (job.Job, bool, error) {
+	r := sourceRequest(w)
 
 	// Defense in depth: the service checks the commit, and the snapshot rules
 	// check the request again. This check stays so that a job never starts with
 	// a fetch that cannot run.
 	if err := r.ValidateStored(); err != nil {
-		return noJob(), false, fmt.Errorf("%w: the code location of job %s has no fetch: %w", job.ErrInvalid, j.ID, err)
+		return noJob(), false, fmt.Errorf("%w: the code location of job %s has no fetch: %w", job.ErrInvalid, w.Job.ID,
+			err)
 	}
 
-	return s.create(ctx, &createRequest{job: j, dispatch: d, fetch: &r, fence: fence, entries: e})
+	return s.createJob(ctx, &createRequest{
+		job: w.Job, dispatch: w.Dispatch, fetch: &r, fence: w.Fence, entries: w.Entries,
+	})
 }
 
-// sourceRequest returns the request of the source snapshot of j. The length of
+// sourceRequest returns the request of the source snapshot of the job of w. The length of
 // the commit ID gives the object format.
-func sourceRequest(j *job.Job, f portsource.Filter, fence namespace.Fence) source.Request {
-	loc := &j.Spec.Location
+func sourceRequest(w *job.SourceWrite) source.Request {
+	loc := &w.Job.Spec.Location
 
 	format := source.FormatSHA1
 	if source.ValidCommit(source.FormatSHA256, loc.Revision) {
@@ -87,8 +84,8 @@ func sourceRequest(j *job.Job, f portsource.Filter, fence namespace.Fence) sourc
 	}
 
 	return source.Request{
-		Namespace: fence.Namespace, Connection: loc.Connection, Repository: loc.Repository, Commit: loc.Revision,
-		Format: format, Filter: f,
+		Namespace: w.Fence.Namespace, Connection: loc.Connection, Repository: loc.Repository, Commit: loc.Revision,
+		Format: format, Filter: w.Filter,
 	}
 }
 
@@ -100,7 +97,7 @@ func startSource(ctx context.Context, tx Tx, req *createRequest) error {
 		return nil
 	}
 
-	id := string(req.job.ID)
+	id := req.job.ID
 
 	snapshot, created, err := tx.BeginSource(ctx, req.fetch, id, req.fence)
 
@@ -114,7 +111,7 @@ func startSource(ctx context.Context, tx Tx, req *createRequest) error {
 		return nil
 	}
 
-	input, err := source.FetchInput{NamespaceID: snapshot.NamespaceID, Snapshot: snapshot.ID, Job: id}.Encode()
+	input, err := source.FetchInput{NamespaceID: snapshot.NamespaceID, Snapshot: snapshot.ID, Job: string(id)}.Encode()
 	if err != nil {
 		return fmt.Errorf("fetch of the source of job %s: %w", id, err)
 	}

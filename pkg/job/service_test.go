@@ -29,6 +29,9 @@ var (
 // svcStore is a job.Store that keeps what Create and Apply get. It fails the
 // first creates with the errors in createErrs, in order.
 type svcStore struct {
+	// StartStore is nil: codePorts has JobOfKey and CreateWithSource.
+	job.StartStore
+
 	mu      sync.Mutex
 	creates []createCall
 	applies []job.Change
@@ -125,6 +128,7 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
+		StartStore:       nil,
 		damaged:          nil,
 		damagedCancels:   nil,
 		getDamagedErr:    nil,
@@ -575,15 +579,15 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Source:       nil,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected:  r.refProtected,
+		ResolveCommit: nil, SourceFilter: nil,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1212,15 +1216,15 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Source:       nil,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected:  r.refProtected,
+		ResolveCommit: nil, SourceFilter: nil,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1933,23 +1937,23 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
-			Decider:      r.decider,
-			Authorizer:   r.authz,
-			Gates:        r.gates,
-			Fences:       svcFences{err: nil},
-			Denials:      r.denials,
-			Freezes:      nil,
-			Switches:     nil,
-			RefProtected: r.refProtected,
-			Source:       nil,
-			Now:          nil,
-			NewID:        nil,
-			Log:          slog.New(slog.DiscardHandler),
-			Approvers:    nil,
-			MaxPlanAge:   0,
-			Groups:       nil,
-			Principals:   nil,
-			Owners:       nil, GroupNames: nil,
+			Decider:       r.decider,
+			Authorizer:    r.authz,
+			Gates:         r.gates,
+			Fences:        svcFences{err: nil},
+			Denials:       r.denials,
+			Freezes:       nil,
+			Switches:      nil,
+			RefProtected:  r.refProtected,
+			ResolveCommit: nil, SourceFilter: nil,
+			Now:        nil,
+			NewID:      nil,
+			Log:        slog.New(slog.DiscardHandler),
+			Approvers:  nil,
+			MaxPlanAge: 0,
+			Groups:     nil,
+			Principals: nil,
+			Owners:     nil, GroupNames: nil,
 			Artifacts:  nil,
 			FreshGuard: freshstep.Guard{},
 		}

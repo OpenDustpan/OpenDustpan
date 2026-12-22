@@ -30,7 +30,7 @@ func (lostTx) UnitNamespace(context.Context, string) (namespace.Name, bool, erro
 func (lostTx) CountOpen(context.Context, namespace.Name, string) (int, error) { return 0, nil }
 
 func (lostTx) BeginSource(
-	context.Context, *source.Request, string, namespace.Fence,
+	context.Context, *source.Request, job.ID, namespace.Fence,
 ) (source.Snapshot, bool, error) {
 	var none source.Snapshot
 
@@ -51,9 +51,11 @@ func TestCreateWithSourceLostSnapshot(t *testing.T) {
 	j.Spec.Location.Connection, j.Spec.Location.Repository = "gh-1", "acme/infra"
 	j.Spec.Location.Revision = resolvedCommit
 
-	_, _, err := s.CreateWithSource(t.Context(), &j, nil, portsource.Filter{
-		Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: nil,
-	}, testFence(), nil)
+	_, _, err := s.CreateWithSource(t.Context(), &job.SourceWrite{
+		Job: &j, Dispatch: nil, Filter: portsource.Filter{
+			Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: nil,
+		}, Fence: testFence(), Entries: nil,
+	})
 	if !errors.Is(err, job.ErrSourceUnavailable) || len(fake.rows) != 0 {
 		t.Errorf("CreateWithSource = %v with %d rows, want ErrSourceUnavailable and no job", err, len(fake.rows))
 	}

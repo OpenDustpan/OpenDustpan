@@ -1,7 +1,6 @@
 package job
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,6 +33,9 @@ const (
 	// RevisionRequest is a commit that the start named. The server did not
 	// check that a branch holds it.
 	RevisionRequest RevisionSource = "request"
+	// RevisionServer is a commit that the planner of the server chose for the
+	// job. No request names it.
+	RevisionServer RevisionSource = "server"
 	// RevisionBranch is a commit that the server read as the head of the branch
 	// with exactly the name of the ref.
 	RevisionBranch RevisionSource = "branch"
@@ -45,7 +47,7 @@ const (
 // Valid reports whether r is one of the sources of this package.
 func (r RevisionSource) Valid() bool {
 	switch r {
-	case RevisionNone, RevisionRequest, RevisionBranch, RevisionRef:
+	case RevisionNone, RevisionRequest, RevisionServer, RevisionBranch, RevisionRef:
 		return true
 	default:
 		return false
@@ -76,87 +78,33 @@ func (s *Spec) WithRevisionSource(r RevisionSource) (Spec, error) {
 	return out, nil
 }
 
-// Commit is the answer of a CommitResolver.
-type Commit struct {
-	// ID is the full commit ID.
-	ID string
-	// Branch is true when the commit is the head of the branch with exactly
-	// the name of the ref, and false for a tag or another ref.
-	Branch bool
+// SourceWrite is what StartStore.CreateWithSource stores. The fields other than
+// Filter are the arguments of Store.Create.
+type SourceWrite struct {
+	Job      *Job
+	Dispatch *durable.StartRequest
+	// Filter is the source filter of the fetch.
+	Filter  source.Filter
+	Fence   namespace.Fence
+	Entries []audit.Entry
 }
 
-// CommitResolver reads the commit of a ref from the Git host of a connection.
-type CommitResolver interface {
-	// Resolve returns the commit of loc.Ref in loc.Repository through the
-	// connection loc.Connection of ns. e is the entry of the caller, for the
-	// audit of a connection that the server refuses. It returns
-	// ErrRefNotFound for a repository or a ref that the connection does not
-	// find, with no difference between the two, identity.ErrDenied for a
-	// connection that the namespace cannot use, and an error that wraps
-	// ErrSourceUnavailable, for example a *SourceUnavailableError, when the Git
-	// host gives no answer. No error holds a token or a text of the Git host.
-	Resolve(ctx context.Context, e audit.Entry, ns namespace.Name, loc Location) (Commit, error)
-}
-
-// SourceFilters gives the source filter of a namespace. source.Filters
-// implements it.
-type SourceFilters interface {
-	// Filter returns the source filter of ns.
-	Filter(ctx context.Context, ns namespace.Name) (source.Filter, error)
-}
-
-// SourceStore is the part of the job store that a start with a code location of
-// a connection needs. The store of the jobs implements it.
-type SourceStore interface {
-	// JobOfKey returns the job of ns that the stored idempotency key names, and
-	// false when no job has the key or when the key is expired on the clock of
-	// the store. key is Job.IdempotencyKey, not the key of the client. It
-	// changes nothing.
-	JobOfKey(ctx context.Context, ns namespace.Name, key string) (Job, bool, error)
-	// CreateWithSource is Store.Create for a job whose code the server fetches.
-	// In the transaction of the job it links the job to the live source
-	// snapshot of its connection, repository, commit and filter f, and starts
-	// the fetch of a snapshot that it had to make. When the key of j names a
-	// job already, it links nothing and starts no fetch. It returns ErrInvalid
-	// when the location has no connection, no repository or no full commit ID,
-	// and ErrSourceUnavailable when other writes kept it from a live snapshot.
-	// On every error it stores nothing: no job, no snapshot, no link and no
-	// operation. It does not change j.
-	CreateWithSource(ctx context.Context, j *Job, dispatch *durable.StartRequest, f source.Filter,
-		fence namespace.Fence, e []audit.Entry) (stored Job, created bool, err error)
-}
-
-// SourceConfig holds the ports of a start whose code location names a
-// connection to a Git host.
-type SourceConfig struct {
-	// Commits resolves the ref. It is required.
-	Commits CommitResolver
-	// Store finds the job of a retry and stores a job with its fetch. It is
-	// required.
-	Store SourceStore
-	// Filters gives the filter of the fetch of a runner job. Nil means that this
-	// server fetches no code: the start still fixes the commit, and its audit
-	// entry says that the job has no source snapshot.
-	Filters SourceFilters
-}
-
-// missingPort reports whether c lacks a required port. A nil c has no ports and
-// lacks none.
-func (c *SourceConfig) missingPort() bool {
-	return c != nil && (c.Commits == nil || c.Store == nil)
-}
-
-// RefNotFoundError is the refusal of a start whose ref does not exist. It wraps
-// ErrRefNotFound.
+// RefNotFoundError is the refusal of a start whose ref, or whose commit, does not
+// exist. It wraps ErrRefNotFound.
 type RefNotFoundError struct {
 	Repository string
-	Ref        string
+	// Ref is the ref, or the commit that the request names.
+	Ref string
 }
 
 // Error implements error. It is the text for the caller too.
 func (e *RefNotFoundError) Error() string {
-	return fmt.Sprintf("the connection finds no ref %s in the repository %s: check the two names and the access "+
-		"of the connection", ident.Echo(e.Ref), ident.Echo(e.Repository))
+	return fmt.Sprintf(
+		"the connection finds no ref or commit %s in the repository %s: check the two names and the access "+
+			"of the connection",
+		ident.Echo(e.Ref),
+		ident.Echo(e.Repository),
+	)
 }
 
 // Unwrap returns ErrRefNotFound.

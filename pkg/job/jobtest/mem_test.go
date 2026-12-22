@@ -396,6 +396,42 @@ func (m *memDB) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entr
 	return slices.Clone(m.audit[ns]), nil
 }
 
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var none job.Job
+
+	first, ok := m.jobs[m.keys[string(ns)+"/"+key]]
+	if key == "" || !ok {
+		return none, false, nil
+	}
+
+	return copyJob(first), true, nil
+}
+
+// CreateWithSource stores the job alone: the fake has no source snapshots.
+func (m *memDB) CreateWithSource(ctx context.Context, w *job.SourceWrite) (job.Job, bool, error) {
+	loc := w.Job.Spec.Location
+	if loc.Connection == "" || loc.Repository == "" || len(loc.Revision) != 40 {
+		return job.Job{}, false, job.ErrInvalid
+	}
+
+	return m.Create(ctx, *w.Job, w.Dispatch, w.Fence, w.Entries)
+}
+
+// sameSpec compares two specs with no commit when the server got both from the
+// ref.
+func sameSpec(a, b *job.Spec) bool {
+	x := *a
+	if a.RevisionSource().Resolved() && b.RevisionSource().Resolved() {
+		x.Location.Revision = b.Location.Revision
+	}
+
+	return reflect.DeepEqual(&x, b)
+}
+
 // Create implements job.Store.
 //
 //nolint:gocritic // hugeParam: the signature of job.Store takes the job by value.
@@ -413,7 +449,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !sameSpec(&first.Spec, &j.Spec) || first.RequestHash != j.RequestHash {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 

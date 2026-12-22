@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/source"
 )
 
 // PhaseVersion is the version of the durable kinds of the phases that the
@@ -194,9 +196,28 @@ type ServiceConfig struct {
 	// RefProtected tells whether the ref of a start is protected. Nil keeps
 	// Spec.RefProtected false for every start.
 	RefProtected RefProtected
-	// Source resolves the ref of a location with a connection to a Git host
-	// and starts the fetch of its code. Nil keeps the location as planned.
-	Source    *SourceConfig
+	// ResolveCommit reads the commit of loc.Ref in loc.Repository from the Git
+	// host, through the connection loc.Connection of ns. When loc.Revision is
+	// set, it reads the commit that the Git host finds for that ID instead. e is
+	// the entry of the caller, for the audit of a connection that the server
+	// refuses. branch is true only when the commit is the head of the branch with
+	// exactly the name of the ref.
+	//
+	// It returns ErrRefNotFound for a repository or a ref that the connection
+	// does not find, with no difference between the two, identity.ErrDenied for a
+	// connection that the namespace cannot use, and an error that wraps
+	// ErrSourceUnavailable, for example a *SourceUnavailableError, when the Git
+	// host gives no answer. No error holds a token or a text of the Git host.
+	//
+	// Nil keeps the location as planned.
+	ResolveCommit func(ctx context.Context, e audit.Entry, ns namespace.Name, loc Location) (
+		id string, branch bool, err error)
+	// SourceFilter returns the source filter of ns for the fetch of the code of a
+	// runner job. Nil means that this server fetches no code: the start still
+	// fixes the commit, and its audit entry says that the job has no source
+	// snapshot.
+	SourceFilter func(ctx context.Context, ns namespace.Name) (source.Filter, error)
+
 	Executors []Executor
 	Decider   Decider
 	// Authorizer decides the start actions. The server gives it the access
@@ -280,7 +301,8 @@ type service struct {
 	units        UnitResolver
 	planner      Planner
 	refProtected RefProtected
-	source       *SourceConfig
+	commitOf     commitFunc
+	sourceFilter filterFunc
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
@@ -331,7 +353,8 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		units:        cfg.Units,
 		planner:      cfg.Planner,
 		refProtected: cfg.RefProtected,
-		source:       cfg.Source,
+		commitOf:     cfg.ResolveCommit,
+		sourceFilter: cfg.SourceFilter,
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
@@ -395,12 +418,12 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, fmt.Errorf("start job: %w", err)
 	}
 
-	source, err := checkRequest(a, &req)
+	kind, err := checkRequest(a, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
 
-	unit, err := s.unitOf(ctx, a, source, &req)
+	unit, err := s.unitOf(ctx, a, kind, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -415,7 +438,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	origin, err := s.startOrigin(ctx, a, source, unit, &req)
+	origin, err := s.startOrigin(ctx, a, kind, unit, &req)
 	if err != nil {
 		return Job{}, false, err
 	}

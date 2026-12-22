@@ -379,7 +379,7 @@ func TestSourceSnapshotFetchCannotEndInComplete(t *testing.T) {
 	}
 }
 
-// TestJobStartWithSourceConformance proves job.SourceStore over PostgreSQL.
+// TestJobStartWithSourceConformance proves job.StartStore over PostgreSQL.
 func TestJobStartWithSourceConformance(t *testing.T) {
 	t.Parallel()
 
@@ -395,8 +395,10 @@ func TestJobStartWithSourceConformance(t *testing.T) {
 
 		return sourcetest.JobStartHarness{
 			Jobs: jobHarness(t, s), Starts: s.Jobs(), Snapshots: s.SourceSnapshots(),
-			Count: func(t *testing.T) (snapshots, links int) {
+			Count: func(t *testing.T) (int, int) {
 				t.Helper()
+
+				var snapshots, links int
 
 				err := postgres.Pool(s).QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM source_snapshots),
 					(SELECT COUNT(*) FROM source_snapshot_jobs)`).Scan(&snapshots, &links)

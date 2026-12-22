@@ -23,6 +23,15 @@ const (
 	hostDetail = "ghs_detail"
 )
 
+// errHostDetail is an error that the adapter does not know.
+var errHostDetail = errors.New(hostDetail)
+
+// hostCommit is an answer of the adapter.
+type hostCommit struct {
+	ID     string
+	Branch bool
+}
+
 // commitHost is a connection whose repository acme/infra has the branch main and
 // the tag v1.
 type commitHost struct {
@@ -32,18 +41,6 @@ type commitHost struct {
 	branchErr error
 	headErr   error
 	calls     []string
-}
-
-func (h *commitHost) Open(_ context.Context, _ audit.Entry, ns namespace.Name, id string) (forge.Forge, error) {
-	if h.openErr != nil {
-		return nil, h.openErr
-	}
-
-	if ns != "acme" || id != "gh-1" {
-		return nil, forge.ErrConnectionNotFound
-	}
-
-	return h, nil
 }
 
 func (*commitHost) GitURL(repo string) (string, error) {
@@ -69,21 +66,38 @@ func (h *commitHost) Head(_ context.Context, repo, ref string) (forge.Commit, er
 	switch {
 	case h.headErr != nil:
 		return forge.Commit{}, h.headErr
-	case repo == "acme/infra" && ref == "v1":
+	case repo == "acme/infra" && (ref == "v1" || ref == tagCommit):
 		return forge.Commit{ID: tagCommit, Time: time.Unix(1, 0)}, nil
 	default:
 		return forge.Commit{}, forge.ErrNotFound
 	}
 }
 
-func resolveCommit(t *testing.T, h *commitHost, connection, repository, ref string) (job.Commit, error) {
+// commits returns the adapter over the connection gh-1 of the namespace acme.
+func (h *commitHost) commits() jobCommits {
+	return jobCommits{open: func(_ context.Context, _ audit.Entry, ns namespace.Name, id string) (forge.Forge, error) {
+		if h.openErr != nil {
+			return nil, h.openErr
+		}
+
+		if ns != "acme" || id != "gh-1" {
+			return nil, forge.ErrConnectionNotFound
+		}
+
+		return h, nil
+	}}
+}
+
+func resolveCommit(t *testing.T, h *commitHost, connection, repository, ref string) (hostCommit, error) {
 	t.Helper()
 
 	var e audit.Entry
 
-	return jobCommits{connections: h}.Resolve(t.Context(), e, "acme", job.Location{
+	id, branch, err := h.commits().resolve(t.Context(), e, "acme", job.Location{
 		Connection: connection, Repository: repository, Ref: ref, Directory: "", Revision: "",
 	})
+
+	return hostCommit{ID: id, Branch: branch}, err
 }
 
 func newCommitHost() *commitHost {
@@ -95,12 +109,12 @@ func newCommitHost() *commitHost {
 func TestJobCommitsResolve(t *testing.T) {
 	t.Parallel()
 
-	branch, tag := job.Commit{ID: branchCommit, Branch: true}, job.Commit{ID: tagCommit, Branch: false}
-	none := job.Commit{ID: "", Branch: false}
+	branch, tag := hostCommit{ID: branchCommit, Branch: true}, hostCommit{ID: tagCommit, Branch: false}
+	none := hostCommit{ID: "", Branch: false}
 
 	for _, tt := range []struct {
 		name, connection, repository, ref string
-		want                              job.Commit
+		want                              hostCommit
 		err                               error
 	}{
 		{"a branch", "gh-1", "acme/infra", "main", branch, nil},
@@ -149,6 +163,7 @@ func TestJobCommitsErrors(t *testing.T) {
 		{wrap(forge.ErrRefused), identity.ErrDenied},
 		{wrap(forge.ErrInvalid), job.ErrRefNotFound},
 		{wrap(forge.ErrTooLarge), errGitHostAnswer},
+		{errHostDetail, errGitHostAnswer},
 	} {
 		inBranch, inHead := newCommitHost(), newCommitHost()
 		inBranch.branchErr, inHead.headErr = tt.err, tt.err
@@ -182,11 +197,46 @@ func TestJobCommitsErrors(t *testing.T) {
 	}
 }
 
-// plainJobStore is a job store that does not implement job.SourceStore.
-type plainJobStore struct{ job.Store }
+// TestJobCommitsNamedCommit proves that a commit ID goes to the Git host, that it
+// never counts as a branch, and that its failures map as those of a ref.
+func TestJobCommitsNamedCommit(t *testing.T) {
+	t.Parallel()
 
-// TestSetJobSource proves that a server with connections resolves refs, and that
-// it does not start over a store that would lose the commit of a retry.
+	var e audit.Entry
+
+	loc := job.Location{
+		Connection: "gh-1", Repository: "acme/infra", Ref: "main", Directory: "", Revision: tagCommit,
+	}
+	h := newCommitHost()
+
+	id, branch, err := h.commits().resolve(t.Context(), e, "acme", loc)
+	if err != nil || id != tagCommit || branch ||
+		!slices.Equal(h.calls, []string{"head acme/infra " + tagCommit}) {
+		t.Errorf("resolve = %q, %v, %v with the calls %v; want the commit", id, branch, err, h.calls)
+	}
+
+	loc.Revision = branchCommit
+
+	_, _, err = h.commits().resolve(t.Context(), e, "acme", loc)
+	if !errors.Is(
+		err,
+		job.ErrRefNotFound,
+	) {
+		t.Errorf("an unknown commit = %v, want ErrRefNotFound", err)
+	}
+
+	h.headErr = errHostDetail
+	_, _, err = h.commits().resolve(t.Context(), e, "acme", loc)
+	if !errors.Is(
+		err,
+		errGitHostAnswer,
+	) {
+		t.Errorf("an unknown error = %v, want errGitHostAnswer", err)
+	}
+}
+
+// TestSetJobSource proves that only a server with connections asks a Git host for
+// the commit of a job.
 func TestSetJobSource(t *testing.T) {
 	t.Parallel()
 
@@ -195,24 +245,16 @@ func TestSetJobSource(t *testing.T) {
 		svc services
 	)
 
-	cfg := new(settings)
-	cfg.jobStore = plainJobStore{Store: nil}
+	setJobSource(&c, svc)
 
-	if err := setJobSource(&c, svc, cfg); err != nil || c.Source != nil {
-		t.Errorf("a server with no connections = %+v, %v; want no source", c.Source, err)
+	if c.ResolveCommit != nil {
+		t.Error("a server with no connections asks a Git host for a commit")
 	}
 
 	svc.forgeSvc = new(forge.Service)
-	if err := setJobSource(&c, svc, cfg); !errors.Is(err, errNoSourceStore) {
-		t.Errorf("a store with no job.SourceStore = %v, want errNoSourceStore", err)
-	}
+	setJobSource(&c, svc)
 
-	cfg.jobStore = struct {
-		job.Store
-		job.SourceStore
-	}{Store: nil, SourceStore: nil}
-
-	if err := setJobSource(&c, svc, cfg); err != nil || c.Source == nil || c.Source.Commits == nil {
-		t.Errorf("a server with connections = %+v, %v; want the source ports", c.Source, err)
+	if c.ResolveCommit == nil {
+		t.Error("a server with connections asks no Git host for a commit")
 	}
 }

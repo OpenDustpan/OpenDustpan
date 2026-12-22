@@ -16,6 +16,13 @@ import (
 // resolveTimeout bounds the calls to the Git host of one start.
 const resolveTimeout = 10 * time.Second
 
+// commitFunc is the type of ServiceConfig.ResolveCommit.
+type commitFunc = func(ctx context.Context, e audit.Entry, ns namespace.Name, loc Location) (
+	id string, branch bool, err error)
+
+// filterFunc is the type of ServiceConfig.SourceFilter.
+type filterFunc = func(ctx context.Context, ns namespace.Name) (source.Filter, error)
+
 // startCode is what a start does for the code of its job.
 type startCode struct {
 	// replay is the job that the idempotency key names already. It counts only
@@ -29,75 +36,155 @@ type startCode struct {
 	changes []audit.Change
 }
 
+// codedStart is a start that every rule allows, before its commit is fixed.
+type codedStart struct {
+	decided
+
+	fence         namespace.Fence
+	policyVersion string
+}
+
+// startCoded fixes the commit of the start c and stores its job, or returns the
+// job of a retry.
+func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c *codedStart) (Job, bool, error) {
+	code, err := s.fixCommit(ctx, a, c.source, c.req, &c.spec)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	if code.replayed {
+		return code.replay, false, nil
+	}
+
+	j := s.newJob(a, &c.decided)
+
+	e, err := s.entry(a, c.req, &j, c.policyVersion)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	e.Changes = append(e.Changes, code.changes...)
+
+	return s.persist(ctx, &j, &startWrite{
+		fence: c.fence, check: func() error { return s.checkStartWrite(ctx, a, c.req, &j, origin) }, fetch: code.fetch,
+	}, e)
+}
+
 // fixCommit sets the commit of the location of spec, and returns the job of a
-// retry instead when the key of req names one. A ref of a connection resolves
-// through the connection. The caller authorized the start and the policy allows
-// it, so nobody else learns from the answer which refs exist. fixCommit runs
-// before the transaction of the job, and never in it.
+// retry instead when the key of req names one. A ref of a connection, and a
+// commit that the request names, go through the connection. The caller authorized
+// the start and the policy allows it, so nobody else learns from the answer which
+// refs exist. fixCommit runs before the transaction of the job, and never in it.
 func (s *service) fixCommit(
 	ctx context.Context, a Actor, kind SourceKind, req *StartRequest, spec *Spec,
 ) (startCode, error) {
-	none := startCode{replay: Job{}, replayed: false, fetch: nil, changes: nil}
+	var none startCode
+
 	loc := &spec.Location
 
-	// The planner does not decide how the commit was found: clear its value.
-	spec.revisionSource = RevisionNone
-	if loc.Revision != "" {
-		spec.revisionSource = RevisionRequest
-	}
+	fixRevisionSource(req, spec)
 
-	if s.source == nil || loc.Connection == "" {
+	if s.commitOf == nil || loc.Connection == "" {
 		return none, nil
 	}
 
-	if loc.Revision != "" && !fullCommit(loc.Revision) {
-		return none, fmt.Errorf("%w: the revision of a location with a connection must be a full commit ID of %d "+
-			"or %d lowercase hex digits", ErrInvalid, sha1Length, sha256Length)
-	}
-
-	if loc.Revision == "" {
-		first, found, err := s.replayOf(ctx, a, kind, req, spec)
-		if err != nil || found {
-			return startCode{replay: first, replayed: found, fetch: nil, changes: nil}, err
-		}
-	}
-
-	out := none
-	if err := s.setFetch(ctx, spec, &out); err != nil {
+	err := checkPlannedCommit(req, loc)
+	if err != nil {
 		return none, err
 	}
 
-	if loc.Revision == "" {
-		if err := s.resolveRef(ctx, a, req, spec); err != nil {
-			return none, err
-		}
+	first, found, err := s.replayOf(ctx, a, kind, req, spec)
+	if err != nil || found {
+		return startCode{replay: first, replayed: found, fetch: nil, changes: nil}, err
 	}
 
-	out.changes = codeChanges(spec, out.fetch != nil)
+	out := none
+
+	err = s.setFetch(ctx, spec, &out)
+	if err != nil {
+		return none, err
+	}
+
+	err = s.askGitHost(ctx, a, req, spec)
+	if err != nil {
+		return none, err
+	}
+
+	out.changes = out.audit(spec)
 
 	return out, nil
 }
 
+// askGitHost checks the commit of the request, or finds the commit of the ref.
+func (s *service) askGitHost(ctx context.Context, a Actor, req *StartRequest, spec *Spec) error {
+	// The planner chose the commit, and the job depends on exactly that one.
+	if spec.revisionSource == RevisionServer {
+		return nil
+	}
+
+	if spec.revisionSource == RevisionRequest {
+		return s.checkNamedCommit(ctx, a, req, spec)
+	}
+
+	return s.resolveRef(ctx, a, req, spec)
+}
+
+// checkPlannedCommit checks the form of a commit that the planned location loc of a
+// connection has, and that it is the commit of the request when that names one.
+func checkPlannedCommit(req *StartRequest, loc *Location) error {
+	if req.Location.Revision != "" && loc.Revision != req.Location.Revision {
+		return errPlannedCommit
+	}
+
+	if loc.Revision != "" && !fullCommit(loc.Revision) {
+		return fmt.Errorf("%w: the revision of a location with a connection must be a full commit ID of %d "+
+			"or %d lowercase hex digits", ErrInvalid, sha1Length, sha256Length)
+	}
+
+	return nil
+}
+
+// fixRevisionSource sets the source of a commit that spec has before the server
+// asks the Git host. Only the request decides whether the commit is the one of the
+// caller: a request that names a commit never gives RevisionServer. A planner
+// cannot say how the commit was found.
+func fixRevisionSource(req *StartRequest, spec *Spec) {
+	switch {
+	case spec.Location.Revision == "":
+		spec.revisionSource = RevisionNone
+	case req.Location.Revision != "":
+		spec.revisionSource = RevisionRequest
+	default:
+		spec.revisionSource = RevisionServer
+	}
+}
+
+// errPlannedCommit stops a start whose planner lost the commit of the request.
+var errPlannedCommit = errors.New("the planner changed the commit that the request names")
+
 // replayOf returns the job that the idempotency key of req names, and false
-// when it names none. The ref can have another commit now, so a retry must find its job before the
-// server asks the Git host. The unit and the hash of the whole request decide,
-// as in the store: another request with the key is ErrKeyConflict. The store
-// looks the key up again in the transaction of the job, for two starts at once.
+// when it names none. The ref can have another commit now, so a retry must find
+// its job before the server asks the Git host. The unit and the hash of the whole
+// request decide, as in the store: another request with the key is
+// ErrKeyConflict. The store looks the key up again in the transaction of the job,
+// for two starts at once.
 func (s *service) replayOf(
 	ctx context.Context, a Actor, kind SourceKind, req *StartRequest, spec *Spec,
 ) (Job, bool, error) {
+	var none Job
+
 	if req.IdempotencyKey == "" {
-		return Job{}, false, nil
+		return none, false, nil
 	}
 
-	first, found, err := s.source.Store.JobOfKey(ctx, spec.Unit.Namespace(),
+	first, found, err := s.store.JobOfKey(ctx, spec.Unit.Namespace(),
 		scopedKey(a.Principal.Subject, req.IdempotencyKey))
 	if err != nil {
 		return Job{}, false, fmt.Errorf("find the job of the idempotency key: %w", err)
 	}
 
 	if !found {
-		return Job{}, false, nil
+		return none, false, nil
 	}
 
 	if first.Spec.Unit.UnitID() != spec.Unit.UnitID() || first.RequestHash != requestHash(kind, req) {
@@ -111,13 +198,13 @@ func (s *service) replayOf(
 // no snapshot when the server fetches no code, and when it does not run on a
 // runner: only a runner takes its code from the server.
 func (s *service) setFetch(ctx context.Context, spec *Spec, out *startCode) error {
-	if s.source.Filters == nil || spec.Executor != ExecutorRunner {
+	if s.sourceFilter == nil || spec.Executor != ExecutorRunner {
 		return nil
 	}
 
 	ns := spec.Unit.Namespace()
 
-	f, err := s.source.Filters.Filter(ctx, ns)
+	f, err := s.sourceFilter(ctx, ns)
 	if err != nil {
 		return &SourceFilterError{Namespace: ns, Err: err}
 	}
@@ -127,50 +214,85 @@ func (s *service) setFetch(ctx context.Context, spec *Spec, out *startCode) erro
 	return nil
 }
 
-// resolveRef sets the commit of the ref of spec.
-func (s *service) resolveRef(ctx context.Context, a Actor, req *StartRequest, spec *Spec) error {
-	action, err := startActionFor(spec.Executor, spec.Operation, spec.Purpose)
+// checkNamedCommit asks the Git host for the commit that the request names, and
+// refuses a commit that the connection does not find. The commit stays a commit of
+// the request: a Git host can also find a commit that no branch of the repository
+// holds, so the answer does not make the commit trusted.
+func (s *service) checkNamedCommit(ctx context.Context, a Actor, req *StartRequest, spec *Spec) error {
+	missing := &RefNotFoundError{Repository: spec.Location.Repository, Ref: spec.Location.Revision}
+
+	id, _, err := s.askCommit(ctx, a, req, spec, missing)
 	if err != nil {
 		return err
 	}
 
-	loc := spec.Location
-	missing := &RefNotFoundError{Repository: loc.Repository, Ref: loc.Ref}
+	// A branch or a tag can have the text of a commit ID as its name. The answer
+	// is then another commit, and not the commit that the request names.
+	if id != spec.Location.Revision {
+		return missing
+	}
+
+	return nil
+}
+
+// askCommit asks the Git host for the commit of the location of spec, with a time
+// limit. missing is the error for an unknown one.
+func (s *service) askCommit(
+	ctx context.Context, a Actor, req *StartRequest, spec *Spec, missing *RefNotFoundError,
+) (string, bool, error) {
+	action, err := startActionFor(spec.Executor, spec.Operation, spec.Purpose)
+	if err != nil {
+		return "", false, err
+	}
 
 	callCtx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
 
-	c, err := s.source.Commits.Resolve(callCtx, s.refusedEntry(a, req, action, spec.Unit), spec.Unit.Namespace(), loc)
+	id, branch, err := s.commitOf(callCtx, s.refusedEntry(a, req, action, spec.Unit), spec.Unit.Namespace(),
+		spec.Location)
 	if err != nil {
-		return resolveError(ctx, callCtx, err, missing)
+		return "", false, resolveError(ctx, callCtx, err, missing)
 	}
 
 	// Defense in depth: the adapter of the Git host checks the ID too. This
 	// check stays so that no answer of a Git host puts another text in the job,
 	// in the address of a fetch or in an audit entry.
-	if !fullCommit(c.ID) {
-		return &SourceUnavailableError{After: 0}
+	if !fullCommit(id) {
+		return "", false, &SourceUnavailableError{After: 0}
+	}
+
+	return id, branch, nil
+}
+
+// resolveRef sets the commit of the ref of spec.
+func (s *service) resolveRef(ctx context.Context, a Actor, req *StartRequest, spec *Spec) error {
+	loc := spec.Location
+	missing := &RefNotFoundError{Repository: loc.Repository, Ref: loc.Ref}
+
+	id, branch, err := s.askCommit(ctx, a, req, spec, missing)
+	if err != nil {
+		return err
 	}
 
 	// A Git host can read a commit ID as a ref. Such a request names a commit,
 	// so its commit never counts as the commit of a ref.
-	if !c.Branch && namesCommit(loc.Ref, c.ID) {
+	if !branch && namesCommit(loc.Ref, id) {
 		return missing
 	}
 
 	// The filter protects a branch by its name. When no branch has the name, the
 	// ref is a tag or another ref, and its commit did not pass the protection.
 	// The policy decision already read the flag, so the start stops.
-	if !c.Branch && spec.RefProtected {
+	if !branch && spec.RefProtected {
 		return missing
 	}
 
 	from := RevisionRef
-	if c.Branch {
+	if branch {
 		from = RevisionBranch
 	}
 
-	spec.Location.Revision, spec.revisionSource = c.ID, from
+	spec.Location.Revision, spec.revisionSource = id, from
 
 	return nil
 }
@@ -200,12 +322,12 @@ func resolveError(ctx, callCtx context.Context, err error, missing *RefNotFoundE
 	}
 }
 
-// codeChanges returns the changes of the audit entry of a start that say which
+// audit returns the changes of the audit entry of a start that say which
 // commit the job has, how the server found it, and whether the server gets the
 // code of the commit.
-func codeChanges(spec *Spec, fetched bool) []audit.Change {
+func (c *startCode) audit(spec *Spec) []audit.Change {
 	snapshot := "none: the server does not fetch the code of this job"
-	if fetched {
+	if c.fetch != nil {
 		snapshot = "linked"
 	}
 
@@ -233,5 +355,7 @@ func (s *service) storeStart(
 		return s.store.Create(ctx, *j, dispatch, w.fence, e)
 	}
 
-	return s.source.Store.CreateWithSource(ctx, j, dispatch, *w.fetch, w.fence, e)
+	return s.store.CreateWithSource(ctx, &SourceWrite{
+		Job: j, Dispatch: dispatch, Filter: *w.fetch, Fence: w.fence, Entries: e,
+	})
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -25,25 +24,38 @@ const (
 
 var errHost = errors.New("answer: " + hostText)
 
-// codePorts is the job.CommitResolver, the job.SourceStore and the
-// job.SourceFilters of a rig.
+// commit is an answer of the Git host.
+type commit struct {
+	ID     string
+	Branch bool
+}
+
+// codePorts gives the commits, the source filter and the source store of a rig.
 type codePorts struct {
-	store     *svcStore
+	*svcStore
+
 	filterErr error
-	resolve   func(ctx context.Context) (job.Commit, error)
+	resolve   func(ctx context.Context) (commit, error)
 	entries   []audit.Entry
 	asked     []job.Location
+	// named is the commit that the Git host finds for a commit ID.
+	named string
 	// fetched are the filters of the starts that asked for a snapshot.
 	fetched  []source.Filter
 	storeErr error
 }
 
-func (p *codePorts) Resolve(
+func (p *codePorts) Commit(
 	ctx context.Context, e audit.Entry, _ namespace.Name, loc job.Location,
-) (job.Commit, error) {
+) (string, bool, error) {
 	p.entries, p.asked = append(p.entries, e), append(p.asked, loc)
 
-	return p.resolve(ctx)
+	c, err := p.resolve(ctx)
+	if err == nil && loc.Revision != "" {
+		return p.named, false, nil
+	}
+
+	return c.ID, c.Branch, err
 }
 
 func (p *codePorts) Filter(context.Context, namespace.Name) (source.Filter, error) {
@@ -51,20 +63,20 @@ func (p *codePorts) Filter(context.Context, namespace.Name) (source.Filter, erro
 }
 
 func (p *codePorts) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
-	j, ok := p.store.keys[key]
+	j, ok := p.keys[key]
 
 	return j, ok, nil
 }
 
 func (p *codePorts) CreateWithSource(
-	ctx context.Context, j *job.Job, d *durable.StartRequest, f source.Filter, fence namespace.Fence, e []audit.Entry,
+	ctx context.Context, w *job.SourceWrite,
 ) (job.Job, bool, error) {
-	p.fetched = append(p.fetched, f)
+	p.fetched = append(p.fetched, w.Filter)
 	if p.storeErr != nil {
 		return job.Job{}, false, p.storeErr
 	}
 
-	return p.store.Create(ctx, *j, d, fence, e)
+	return p.Create(ctx, *w.Job, w.Dispatch, w.Fence, w.Entries)
 }
 
 func codeFilter() source.Filter {
@@ -73,17 +85,18 @@ func codeFilter() source.Filter {
 
 // codeRig returns a rig whose planner plans the location of the request, and
 // whose resolver answers c and err.
-func codeRig(t *testing.T, c job.Commit, err error, opts ...rigOption) (*rig, *codePorts) {
+func codeRig(t *testing.T, c commit, err error, opts ...rigOption) (*rig, *codePorts) {
 	t.Helper()
 
 	p := &codePorts{
-		store: nil, filterErr: nil, entries: nil, asked: nil, fetched: nil, storeErr: nil,
-		resolve: func(context.Context) (job.Commit, error) { return c, err },
+		svcStore: nil, filterErr: nil, entries: nil, asked: nil, named: nextCommit, fetched: nil, storeErr: nil,
+		resolve: func(context.Context) (commit, error) { return c, err },
 	}
 
 	r := newRig(t, append([]rigOption{func(cfg *job.ServiceConfig, r *rig) {
-		p.store = r.store
-		cfg.Source = &job.SourceConfig{Commits: p, Store: p, Filters: p}
+		p.svcStore = r.store
+		cfg.Store = p
+		cfg.ResolveCommit, cfg.SourceFilter = p.Commit, p.Filter
 
 		plan := r.planner.spec
 		r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
@@ -106,7 +119,7 @@ func codeRequest(r *rig, ref, revision string) job.StartRequest {
 	return req
 }
 
-func branchHead() job.Commit { return job.Commit{ID: headCommit, Branch: true} }
+func branchHead() commit { return commit{ID: headCommit, Branch: true} }
 
 func changesOf(e *audit.Entry) map[string]string {
 	out := map[string]string{}
@@ -125,12 +138,12 @@ func TestStartResolvesCommit(t *testing.T) {
 
 	for _, tt := range []struct {
 		name   string
-		commit job.Commit
+		commit commit
 		want   job.RevisionSource
 	}{
 		{"a branch", branchHead(), job.RevisionBranch},
-		{"a tag", job.Commit{ID: headCommit, Branch: false}, job.RevisionRef},
-		{"a sha256 repository", job.Commit{ID: strings.Repeat("ab", 32), Branch: true}, job.RevisionBranch},
+		{"a tag", commit{ID: headCommit, Branch: false}, job.RevisionRef},
+		{"a sha256 repository", commit{ID: strings.Repeat("ab", 32), Branch: true}, job.RevisionBranch},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,17 +163,25 @@ func TestStartResolvesCommit(t *testing.T) {
 				t.Errorf("the store got the filters %+v, want the filter of the namespace", p.fetched)
 			}
 
-			got := changesOf(&r.store.creates[0].entries[0])
-			if got["commit"] != tt.commit.ID || got["commit-source"] != string(tt.want) ||
-				got["source-snapshot"] != "linked" {
-				t.Errorf("the audit entry says %v", got)
-			}
-
-			if e := p.entries[0]; e.Subject != "ada" || e.Action != string(job.ActionUnitRunPlan) ||
-				e.Object != r.unit.String() {
-				t.Errorf("the resolver got the entry %+v, want the start of ada", e)
-			}
+			checkCodeEntries(t, r, p, tt.commit.ID, tt.want)
 		})
+	}
+}
+
+// checkCodeEntries checks the audit entry of the start of ada and the entry that
+// the resolver got.
+func checkCodeEntries(t *testing.T, r *rig, p *codePorts, commit string, from job.RevisionSource) {
+	t.Helper()
+
+	got := changesOf(&r.store.creates[0].entries[0])
+	if got["commit"] != commit || got["commit-source"] != string(from) ||
+		got["source-snapshot"] != "linked" {
+		t.Errorf("the audit entry says %v", got)
+	}
+
+	if e := p.entries[0]; e.Subject != "ada" || e.Action != string(job.ActionUnitRunPlan) ||
+		e.Object != r.unit.String() {
+		t.Errorf("the resolver got the entry %+v, want the start of ada", e)
 	}
 }
 
@@ -169,7 +190,7 @@ func TestStartResolvesCommit(t *testing.T) {
 func TestStartWithNoFetchSaysSo(t *testing.T) {
 	t.Parallel()
 
-	r, p := codeRig(t, branchHead(), nil, func(cfg *job.ServiceConfig, _ *rig) { cfg.Source.Filters = nil })
+	r, p := codeRig(t, branchHead(), nil, func(cfg *job.ServiceConfig, _ *rig) { cfg.SourceFilter = nil })
 
 	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
 	if err != nil || j.Spec.Location.Revision != headCommit {
@@ -187,7 +208,7 @@ func TestStartWithNoFetchSaysSo(t *testing.T) {
 func TestStartUnknownRef(t *testing.T) {
 	t.Parallel()
 
-	r, _ := codeRig(t, job.Commit{ID: "", Branch: false}, errors.Join(job.ErrRefNotFound, errHost))
+	r, _ := codeRig(t, commit{ID: "", Branch: false}, errors.Join(job.ErrRefNotFound, errHost))
 
 	_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "gone", ""))
 
@@ -217,7 +238,7 @@ func TestStartResolveErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			r, _ := codeRig(t, job.Commit{ID: "", Branch: false}, tt.err)
+			r, _ := codeRig(t, commit{ID: "", Branch: false}, tt.err)
 
 			_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
 			if !errors.Is(err, tt.want) || strings.Contains(err.Error(), hostText) || len(r.store.creates) != 0 {
@@ -238,10 +259,10 @@ func TestStartResolveTimeLimit(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		r, p := codeRig(t, branchHead(), nil)
-		p.resolve = func(ctx context.Context) (job.Commit, error) {
+		p.resolve = func(ctx context.Context) (commit, error) {
 			select {
 			case <-ctx.Done():
-				return job.Commit{ID: "", Branch: false}, ctx.Err()
+				return commit{ID: "", Branch: false}, ctx.Err()
 			case <-time.After(time.Hour):
 				return branchHead(), nil
 			}
@@ -263,7 +284,7 @@ func TestStartRefusesHostileCommit(t *testing.T) {
 		"", "main", headCommit[:39], headCommit + "0", strings.ToUpper(headCommit), headCommit[:39] + "\n",
 		"--upload-pack=" + headCommit[:26], strings.Repeat("a", 1<<16),
 	} {
-		r, _ := codeRig(t, job.Commit{ID: id, Branch: true}, nil)
+		r, _ := codeRig(t, commit{ID: id, Branch: true}, nil)
 
 		_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
 		if !errors.Is(err, job.ErrSourceUnavailable) || len(r.store.creates) != 0 {
@@ -278,7 +299,7 @@ func TestStartRefNamesCommit(t *testing.T) {
 	t.Parallel()
 
 	for _, ref := range []string{headCommit, headCommit[:7], headCommit[:4], strings.ToUpper(headCommit[:12])} {
-		r, _ := codeRig(t, job.Commit{ID: headCommit, Branch: false}, nil)
+		r, _ := codeRig(t, commit{ID: headCommit, Branch: false}, nil)
 
 		_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, ref, ""))
 		if !errors.Is(err, job.ErrRefNotFound) || len(r.store.creates) != 0 {
@@ -311,9 +332,10 @@ func TestStartResolvedCommitKeepsRefProtected(t *testing.T) {
 		}
 	}
 
-	r, _ := codeRig(t, job.Commit{ID: headCommit, Branch: false}, nil, protect)
+	r, _ := codeRig(t, commit{ID: headCommit, Branch: false}, nil, protect)
 	if _, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", "")); !errors.Is(
-		err, job.ErrRefNotFound) || len(r.store.creates) != 0 {
+		err, job.ErrRefNotFound,
+	) || len(r.store.creates) != 0 {
 		t.Errorf("a tag with the name of a protected branch = %v, want ErrRefNotFound and no job", err)
 	}
 }
@@ -337,7 +359,7 @@ func TestStartNamedCommit(t *testing.T) {
 	}
 
 	if j.Spec.Location.Revision != nextCommit || j.Spec.RevisionSource() != job.RevisionRequest ||
-		j.Spec.RefProtected || len(p.asked) != 0 || len(p.fetched) != 1 {
+		j.Spec.RefProtected || len(p.asked) != 1 || p.asked[0].Revision != nextCommit || len(p.fetched) != 1 {
 		t.Errorf("commit %q from %q, protected %v, %d calls to the Git host, %d snapshots", j.Spec.Location.Revision,
 			j.Spec.RevisionSource(), j.Spec.RefProtected, len(p.asked), len(p.fetched))
 	}
@@ -399,7 +421,7 @@ func TestStartAuthorizesBeforeTheGitHost(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			r, p := codeRig(t, job.Commit{ID: "", Branch: false}, job.ErrRefNotFound)
+			r, p := codeRig(t, commit{ID: "", Branch: false}, job.ErrRefNotFound)
 			tt.setUp(r)
 
 			_, _, err := r.svc.StartOnce(t.Context(), actorOf(tt.who), codeRequest(r, "gone", ""))
@@ -426,7 +448,7 @@ func TestStartReplayAsksNoGitHost(t *testing.T) {
 		t.Fatalf("StartOnce = created %v, error %v", created, err)
 	}
 
-	p.resolve = func(context.Context) (job.Commit, error) { return job.Commit{ID: nextCommit, Branch: true}, nil }
+	p.resolve = func(context.Context) (commit, error) { return commit{ID: nextCommit, Branch: true}, nil }
 
 	again, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
 	if err != nil || created || again.ID != first.ID || again.Spec.Location.Revision != headCommit {
@@ -521,32 +543,128 @@ func TestWithRevisionSource(t *testing.T) {
 		s.Location.Revision = tt.revision
 
 		got, err := s.WithRevisionSource(tt.from)
-		if (err == nil) != tt.ok || (tt.ok && got.RevisionSource() != tt.from) || (!tt.ok && got.RevisionSource() != "") {
+		if (err == nil) != tt.ok || (tt.ok && got.RevisionSource() != tt.from) ||
+			(!tt.ok && got.RevisionSource() != "") {
 			t.Errorf("WithRevisionSource(%q) of %q = %q, %v", tt.from, tt.revision, got.RevisionSource(), err)
 		}
 	}
 }
 
-// TestNewServiceNeedsTheSourcePorts proves that a half source configuration is
-// refused.
-func TestNewServiceNeedsTheSourcePorts(t *testing.T) {
+// TestStartRefusesUnknownNamedCommit proves that a commit of a request does not
+// skip the Git host: each failure of the call stops the start.
+func TestStartRefusesUnknownNamedCommit(t *testing.T) {
 	t.Parallel()
 
-	_, p := codeRig(t, branchHead(), nil)
-
-	for _, c := range []*job.SourceConfig{
-		{Commits: nil, Store: p, Filters: nil}, {Commits: p, Store: nil, Filters: nil},
+	for _, tt := range []struct {
+		name  string
+		named string
+		err   error
+		want  error
+	}{
+		{"the Git host finds no commit", "", job.ErrRefNotFound, job.ErrRefNotFound},
+		{"a branch has the ID as its name", headCommit, nil, job.ErrRefNotFound},
+		{"an answer that is no commit ID", "main", nil, job.ErrSourceUnavailable},
+		{"no answer", "", job.ErrSourceUnavailable, job.ErrSourceUnavailable},
+		{"a refused connection", "", identity.ErrDenied, identity.ErrDenied},
+		{"an unknown error", "", errHost, errHost},
 	} {
-		var err error
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		newRig(t, func(cfg *job.ServiceConfig, _ *rig) {
-			half := *cfg
-			half.Source = c
-			_, err = job.NewService(half)
+			r, p := codeRig(t, branchHead(), tt.err)
+			p.named = tt.named
+
+			_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", nextCommit))
+			if !errors.Is(err, tt.want) || len(p.asked) != 1 || len(r.store.creates) != 0 {
+				t.Errorf("StartOnce = %v with %d calls and %d jobs, want %v, one call and no job", err, len(p.asked),
+					len(r.store.creates), tt.want)
+			}
 		})
+	}
+}
 
-		if !errors.Is(err, job.ErrInvalid) {
-			t.Errorf("NewService with half a source configuration = %v, want ErrInvalid", err)
+// planCommit makes the planner of r choose commit, with the forged source branch.
+func planCommit(t *testing.T, r *rig, commit string) {
+	t.Helper()
+
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		s := plan(u, req)
+		s.Location.Revision = commit
+
+		forged, err := s.WithRevisionSource(job.RevisionBranch)
+		if err != nil {
+			t.Errorf("WithRevisionSource = %v", err)
 		}
+
+		return forged
+	}
+}
+
+// TestStartKeepsPlannedCommit proves that the commit of the planner stays as it
+// is while the branch has another head, that the server asks no Git host for it,
+// and that it does not count as the commit of the branch.
+func TestStartKeepsPlannedCommit(t *testing.T) {
+	t.Parallel()
+
+	r, p := codeRig(t, branchHead(), nil, func(cfg *job.ServiceConfig, _ *rig) { cfg.RefProtected = protectMain{} })
+	planCommit(t, r, nextCommit)
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
+	if err != nil {
+		t.Fatalf("StartOnce = %v", err)
+	}
+
+	if j.Spec.Location.Revision != nextCommit || j.Spec.RevisionSource() != job.RevisionServer ||
+		j.Spec.RefProtected || len(p.asked) != 0 {
+		t.Errorf("commit %q from %q, protected %v, %d calls to the Git host; want the commit of the planner",
+			j.Spec.Location.Revision, j.Spec.RevisionSource(), j.Spec.RefProtected, len(p.asked))
+	}
+
+	got := changesOf(&r.store.creates[0].entries[0])
+	if got["commit"] != nextCommit || got["commit-source"] != "server" {
+		t.Errorf("the audit entry has the changes %v, want the commit of the server", got)
+	}
+}
+
+// TestStartPlannerCannotReplaceNamedCommit proves that a commit of a request never
+// counts as the commit of the planner, also when the planner returns another one.
+func TestStartPlannerCannotReplaceNamedCommit(t *testing.T) {
+	t.Parallel()
+
+	r, p := codeRig(t, branchHead(), nil)
+	planCommit(t, r, headCommit)
+
+	_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", nextCommit))
+	if err == nil || len(r.store.creates) != 0 || len(p.asked) != 0 {
+		t.Errorf("StartOnce = %v with %d jobs, want an error and no job", err, len(r.store.creates))
+	}
+}
+
+// TestStartFetchesForRunnersAlone proves that a job that does not run on a runner
+// gets its commit and no source snapshot.
+func TestStartFetchesForRunnersAlone(t *testing.T) {
+	t.Parallel()
+
+	r, p := codeRig(t, branchHead(), nil, func(cfg *job.ServiceConfig, _ *rig) {
+		cfg.Executors = []job.Executor{svcExecutor{kind: job.ExecutorWriteBack, err: nil}}
+	})
+	r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
+
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		s := plan(u, req)
+		s.Executor = job.ExecutorWriteBack
+
+		return s
+	}
+
+	req := codeRequest(r, "main", "")
+	req.Operation = job.OperationApply
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+	if err != nil || j.Spec.Location.Revision != headCommit || len(p.fetched) != 0 {
+		t.Errorf("StartOnce = commit %q, error %v, %d snapshots; want the commit and no snapshot",
+			j.Spec.Location.Revision, err, len(p.fetched))
 	}
 }

@@ -227,6 +227,43 @@ type defaultStore interface {
 	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
 }
 
+// StartStore stores the job of a start, and finds the job of a retry.
+type StartStore interface {
+	// Create persists j as queued with its wait reason j.Wait, with e, and
+	// returns it. When dispatch is not nil, the job starts dispatched and
+	// the store starts the durable operation in the same transaction, with
+	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
+	// and ErrFrozen. Such an error stores nothing. Service.Start then calls
+	// Create again with no dispatch and j.Wait set to WaitLocked for
+	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
+	// dispatches the job when the unit is free. A create with no dispatch
+	// stores the job whatever manual lock covers the unit: the lock stops
+	// the dispatch, not the queue. A second create with the
+	// key of j returns the first job and created false, when the spec is
+	// equal. A key names its job for 24 hours from the creation of that job:
+	// a later create with the same key stores a new job. It returns
+	// ErrKeyConflict when the key names a live job with another spec, and
+	// ErrLimit when the unit has MaxOpenPerUnit jobs that
+	// are not terminal, or the namespace MaxOpenPerNamespace.
+	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
+		e []audit.Entry) (stored Job, created bool, err error)
+	// JobOfKey returns the job of ns that the stored idempotency key names, and
+	// false when no job has the key or when the key is expired on the clock of
+	// the store. key is Job.IdempotencyKey, not the key of the client. It
+	// changes nothing.
+	JobOfKey(ctx context.Context, ns namespace.Name, key string) (Job, bool, error)
+	// CreateWithSource is Store.Create for a job whose code the server fetches.
+	// In the transaction of the job it links the job to the live source
+	// snapshot of its connection, repository, commit and filter, and starts
+	// the fetch of a snapshot that it had to make. When the key of the job names a
+	// job already, it links nothing and starts no fetch. It returns ErrInvalid
+	// when the location has no connection, no repository or no full commit ID,
+	// and ErrSourceUnavailable when other writes kept it from a live snapshot.
+	// On every error it stores nothing: no job, no snapshot, no link and no
+	// operation. It does not change w.
+	CreateWithSource(ctx context.Context, w *SourceWrite) (stored Job, created bool, err error)
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //
@@ -247,24 +284,8 @@ type defaultStore interface {
 // Every method that writes returns namespace.ErrFenced for a stale fence,
 // and changes nothing on an error: its audit entries roll back with it.
 type Store interface {
-	// Create persists j as queued with its wait reason j.Wait, with e, and
-	// returns it. When dispatch is not nil, the job starts dispatched and
-	// the store starts the durable operation in the same transaction, with
-	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
-	// and ErrFrozen. Such an error stores nothing. Service.Start then calls
-	// Create again with no dispatch and j.Wait set to WaitLocked for
-	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
-	// dispatches the job when the unit is free. A create with no dispatch
-	// stores the job whatever manual lock covers the unit: the lock stops
-	// the dispatch, not the queue. A second create with the
-	// key of j returns the first job and created false, when the spec is
-	// equal. A key names its job for 24 hours from the creation of that job:
-	// a later create with the same key stores a new job. It returns
-	// ErrKeyConflict when the key names a live job with another spec, and
-	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
-	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
-		e []audit.Entry) (stored Job, created bool, err error)
+	StartStore
+
 	// Get returns the job id, or ErrNotFound. It returns an error that wraps
 	// ErrDamaged for a row whose body does not decode.
 	Get(ctx context.Context, id ID) (Job, error)

@@ -588,7 +588,7 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		{job.ErrLimit, http.StatusTooManyRequests, "job.limit", "too many"},
 		{
 			&job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"}, http.StatusUnprocessableEntity,
-			"job.ref-not-found", "the connection finds no ref",
+			"job.ref-not-found", "the connection finds no ref or commit",
 		},
 		{
 			&job.SourceUnavailableError{After: 0}, http.StatusServiceUnavailable, "job.source-unavailable",

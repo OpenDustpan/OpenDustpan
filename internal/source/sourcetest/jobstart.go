@@ -2,6 +2,7 @@ package sourcetest
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -25,8 +26,8 @@ type JobStartHarness struct {
 	// Jobs is the harness of the suite of job.Store. FailAudit and AgeJob must be
 	// set.
 	Jobs jobtest.Harness
-	// Starts is the job.SourceStore of the database.
-	Starts job.SourceStore
+	// Starts is the job.StartStore of the database.
+	Starts job.StartStore
 	// Snapshots is the source.Store of the database.
 	Snapshots source.Store
 	// Count returns the number of the rows of all snapshots and of all links
@@ -34,7 +35,20 @@ type JobStartHarness struct {
 	Count func(t *testing.T) (snapshots, links int)
 }
 
-// RunJobStart runs the conformance suite of job.SourceStore.
+// parallelStarts is the number of the starts at the same time.
+const parallelStarts = 6
+
+// listLimit is above the number of the fetches of each case.
+const listLimit = 100
+
+// The location of the requests of the suites.
+const (
+	gitConnection = "github"
+	gitRepository = "acme/infra"
+	gitBranch     = "main"
+)
+
+// RunJobStart runs the conformance suite of job.StartStore.
 func RunJobStart(t *testing.T, newHarness func(t *testing.T) JobStartHarness) {
 	t.Helper()
 
@@ -93,7 +107,7 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 	spec := job.Spec{
 		Unit: w.unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 		Location: job.Location{
-			Connection: "github", Repository: "acme/infra", Ref: "main", Directory: "", Revision: commit,
+			Connection: gitConnection, Repository: gitRepository, Ref: gitBranch, Directory: "", Revision: commit,
 		},
 		LocationSource: job.LocationSourceRequest, Steps: nil, Pool: "rpl-default", Profile: "", Edits: nil,
 		Delivery: "", Defaulted: nil, RefProtected: false,
@@ -104,10 +118,13 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 		t.Fatalf("WithRevisionSource: %v", err)
 	}
 
+	phases := make([]job.Phase, 1)
+	phases[0].Kind = job.PhasePlan
+
 	return &job.Job{
 		ID: job.ID(ident.NewID(job.IDPrefix)), NamespaceID: "", Spec: spec, State: job.StateQueued, Wait: job.WaitNone,
 		Reason:  "",
-		Phases:  []job.Phase{{Kind: job.PhasePlan}},
+		Phases:  phases,
 		Current: 0, StartedBy: "al", StartedByID: "", Source: job.SourceAPI, Agent: "", AgentMode: "",
 		BreakGlass: nil, Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone,
 		IdempotencyKey: key, RequestHash: "r1:one", Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
@@ -134,7 +151,11 @@ func dispatchOf(j *job.Job) *durable.StartRequest {
 func (w *startWorld) start(t *testing.T, j *job.Job, d *durable.StartRequest) (job.Job, bool, error) {
 	t.Helper()
 
-	return w.h.Starts.CreateWithSource(t.Context(), j, d, noFilter(), w.fence, []audit.Entry{w.entry()})
+	return w.h.Starts.CreateWithSource(t.Context(), w.write(j, d))
+}
+
+func (w *startWorld) write(j *job.Job, d *durable.StartRequest) *job.SourceWrite {
+	return &job.SourceWrite{Job: j, Dispatch: d, Filter: noFilter(), Fence: w.fence, Entries: []audit.Entry{w.entry()}}
 }
 
 func (w *startWorld) mustStart(t *testing.T, j *job.Job) job.Job {
@@ -156,7 +177,10 @@ func noFilter() portsource.Filter {
 func (w *startWorld) fetches(t *testing.T) []durable.Operation {
 	t.Helper()
 
-	ops, err := w.h.Jobs.Durable.List(t.Context(), durable.Filter{Kind: source.KindFetch, States: nil, Limit: 100})
+	ops, err := w.h.Jobs.Durable.List(
+		t.Context(),
+		durable.Filter{Kind: source.KindFetch, States: nil, Limit: listLimit},
+	)
 	if err != nil {
 		t.Fatalf("list the fetches: %v", err)
 	}
@@ -164,14 +188,16 @@ func (w *startWorld) fetches(t *testing.T) []durable.Operation {
 	return ops
 }
 
-// want checks the number of the snapshots, the links and the fetches.
-func (w *startWorld) want(t *testing.T, snapshots, links, fetches int) {
+// want checks the number of the snapshots, the links and the fetches. want has
+// the form "1 snapshots, 1 links, 1 fetches".
+func (w *startWorld) want(t *testing.T, want string) {
 	t.Helper()
 
-	gotSnapshots, gotLinks := w.h.Count(t)
-	if got := len(w.fetches(t)); gotSnapshots != snapshots || gotLinks != links || got != fetches {
-		t.Errorf("the database has %d snapshots, %d links and %d fetches; want %d, %d and %d",
-			gotSnapshots, gotLinks, got, snapshots, links, fetches)
+	snapshots, links := w.h.Count(t)
+
+	got := fmt.Sprintf("%d snapshots, %d links, %d fetches", snapshots, links, len(w.fetches(t)))
+	if got != want {
+		t.Errorf("the database has %s; want %s", got, want)
 	}
 }
 
@@ -194,18 +220,27 @@ func testStartNew(t *testing.T, w *startWorld) {
 		t.Fatalf("CreateWithSource = %s, created %v, error %v; want a new dispatched job", stored.State, created, err)
 	}
 
-	w.want(t, 1, 1, 1)
+	w.want(t, "1 snapshots, 1 links, 1 fetches")
 
 	snapshot, err := w.h.Snapshots.OfJob(t.Context(), "acme", string(j.ID))
 	if err != nil {
 		t.Fatalf("OfJob: %v", err)
 	}
 
-	r := snapshot.Request
-	if r.Commit != commitA || r.Connection != "github" || r.Repository != "acme/infra" ||
-		r.Format != source.FormatSHA1 {
+	want := source.Request{
+		Namespace: nsAcme, Connection: gitConnection, Repository: gitRepository, Commit: commitA,
+		Format: source.FormatSHA1, Filter: noFilter(),
+	}
+	if r := snapshot.Request; r.Format != want.Format || source.SnapshotKey(&r) != source.SnapshotKey(&want) {
 		t.Errorf("the snapshot is for %+v, want the location of the job", r)
 	}
+
+	w.checkFetch(t, &snapshot, j.ID)
+}
+
+// checkFetch checks the one fetch of the database.
+func (w *startWorld) checkFetch(t *testing.T, snapshot *source.Snapshot, id job.ID) {
+	t.Helper()
 
 	op := w.fetches(t)[0]
 	if op.Key != source.FetchKey(snapshot.ID) || op.Version != source.FetchVersion {
@@ -217,7 +252,7 @@ func testStartNew(t *testing.T, w *startWorld) {
 		t.Fatalf("DecodeFetchInput: %v", err)
 	}
 
-	if in.Snapshot != snapshot.ID || in.Job != string(j.ID) || in.NamespaceID != snapshot.NamespaceID {
+	if in != (source.FetchInput{NamespaceID: snapshot.NamespaceID, Snapshot: snapshot.ID, Job: string(id)}) {
 		t.Errorf("the input of the fetch is %+v", in)
 	}
 }
@@ -227,10 +262,10 @@ func testStartShared(t *testing.T, w *startWorld) {
 
 	w.mustStart(t, w.newJob(t, commitA, ""))
 	w.mustStart(t, w.newJob(t, commitA, ""))
-	w.want(t, 1, 2, 1)
+	w.want(t, "1 snapshots, 2 links, 1 fetches")
 
 	w.mustStart(t, w.newJob(t, commitB, ""))
-	w.want(t, 2, 3, 2)
+	w.want(t, "2 snapshots, 3 links, 2 fetches")
 }
 
 func testStartReplay(t *testing.T, w *startWorld) {
@@ -244,7 +279,7 @@ func testStartReplay(t *testing.T, w *startWorld) {
 			again.Spec.Location.Revision, created, err)
 	}
 
-	w.want(t, 1, 1, 1)
+	w.want(t, "1 snapshots, 1 links, 1 fetches")
 }
 
 func testStartReplayPinned(t *testing.T, w *startWorld) {
@@ -276,7 +311,7 @@ func testStartReplayPinned(t *testing.T, w *startWorld) {
 		t.Errorf("a resolved commit = %v, want ErrKeyConflict", err)
 	}
 
-	w.want(t, 1, 1, 1)
+	w.want(t, "1 snapshots, 1 links, 1 fetches")
 	w.wantNoJob(t, other)
 }
 
@@ -291,8 +326,7 @@ func (w *startWorld) parallel(t *testing.T, jobs []*job.Job) []job.ID {
 
 	for i, j := range jobs {
 		wg.Go(func() {
-			stored, _, err := w.h.Starts.CreateWithSource(
-				t.Context(), j, nil, noFilter(), w.fence, []audit.Entry{w.entry()})
+			stored, _, err := w.h.Starts.CreateWithSource(t.Context(), w.write(j, nil))
 			ids[i], errs[i] = stored.ID, err
 		})
 	}
@@ -311,8 +345,8 @@ func (w *startWorld) parallel(t *testing.T, jobs []*job.Job) []job.ID {
 func testStartConcurrent(t *testing.T, w *startWorld) {
 	t.Helper()
 
-	jobs := make([]*job.Job, 0, 6)
-	for range 3 {
+	jobs := make([]*job.Job, 0, parallelStarts)
+	for range parallelStarts / 2 {
 		jobs = append(jobs, w.newJob(t, commitA, "key"), w.newJob(t, commitB, "key"))
 	}
 
@@ -320,14 +354,14 @@ func testStartConcurrent(t *testing.T, w *startWorld) {
 		t.Errorf("the starts gave the jobs %v, want one", ids)
 	}
 
-	w.want(t, 1, 1, 1)
+	w.want(t, "1 snapshots, 1 links, 1 fetches")
 }
 
 func testStartConcurrentShared(t *testing.T, w *startWorld) {
 	t.Helper()
 
-	jobs := make([]*job.Job, 0, 6)
-	for range 6 {
+	jobs := make([]*job.Job, 0, parallelStarts)
+	for range parallelStarts {
 		jobs = append(jobs, w.newJob(t, commitA, ""))
 	}
 
@@ -335,7 +369,7 @@ func testStartConcurrentShared(t *testing.T, w *startWorld) {
 		t.Errorf("the starts gave %d jobs, want %d", len(ids), len(jobs))
 	}
 
-	w.want(t, 1, len(jobs), 1)
+	w.want(t, fmt.Sprintf("1 snapshots, %d links, 1 fetches", len(jobs)))
 }
 
 func testStartRollsBack(t *testing.T, w *startWorld) {
@@ -349,7 +383,7 @@ func testStartRollsBack(t *testing.T, w *startWorld) {
 		t.Fatal("CreateWithSource gave no error for a failed audit entry")
 	}
 
-	w.want(t, 0, 0, 0)
+	w.want(t, "0 snapshots, 0 links, 0 fetches")
 	w.wantNoJob(t, j)
 }
 
@@ -359,7 +393,7 @@ func testStartBusy(t *testing.T, w *startWorld) {
 	apply := func(commit string) *job.Job {
 		j := w.newJob(t, commit, "")
 		j.Spec.Operation = job.OperationApply
-		j.Phases = []job.Phase{{Kind: job.PhaseApply}}
+		j.Phases[0].Kind = job.PhaseApply
 
 		return j
 	}
@@ -374,12 +408,12 @@ func testStartBusy(t *testing.T, w *startWorld) {
 		t.Fatalf("CreateWithSource on a busy unit = %v, want ErrUnitBusy", err)
 	}
 
-	w.want(t, 1, 1, 1)
+	w.want(t, "1 snapshots, 1 links, 1 fetches")
 
 	// The service stores the job again with no dispatch.
 	second.Wait = job.WaitUnitBusy
 	w.mustStart(t, second)
-	w.want(t, 2, 2, 2)
+	w.want(t, "2 snapshots, 2 links, 2 fetches")
 }
 
 func testStartFenced(t *testing.T, w *startWorld) {
@@ -394,7 +428,7 @@ func testStartFenced(t *testing.T, w *startWorld) {
 		t.Errorf("CreateWithSource with a stale fence = %v, want ErrFenced", err)
 	}
 
-	w.want(t, 0, 0, 0)
+	w.want(t, "0 snapshots, 0 links, 0 fetches")
 	w.wantNoJob(t, j)
 }
 
@@ -406,7 +440,7 @@ func testStartInvalid(t *testing.T, w *startWorld) {
 		"no repository":      func(l *job.Location) { l.Repository = "" },
 		"no commit":          func(l *job.Location) { l.Revision = "" },
 		"a part of a commit": func(l *job.Location) { l.Revision = commitA[:12] },
-		"a branch name":      func(l *job.Location) { l.Revision = "main" },
+		"a branch name":      func(l *job.Location) { l.Revision = gitBranch },
 		"a hidden character": func(l *job.Location) { l.Repository = "acme/in\u202efra" },
 	} {
 		j := w.newJob(t, commitA, "")
@@ -419,7 +453,7 @@ func testStartInvalid(t *testing.T, w *startWorld) {
 		w.wantNoJob(t, j)
 	}
 
-	w.want(t, 0, 0, 0)
+	w.want(t, "0 snapshots, 0 links, 0 fetches")
 }
 
 func testStartKeepsSource(t *testing.T, w *startWorld) {

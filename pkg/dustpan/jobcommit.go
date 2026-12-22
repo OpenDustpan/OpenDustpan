@@ -13,56 +13,62 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// jobCommits is the job.CommitResolver over the connections to a Git host.
+// jobCommits reads the commit of a job through the connections to a Git host.
 type jobCommits struct {
-	connections gitfetch.Connections
+	// open opens a connection of a namespace: forge.Service.Open.
+	open func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (forge.Forge, error)
 }
-
-var _ job.CommitResolver = jobCommits{connections: nil}
 
 // errGitHostAnswer is the error of an answer that the resolver does not know. It
 // names no text of the Git host.
 var errGitHostAnswer = errors.New("the Git host gave an answer that the server cannot use")
 
-// Resolve implements job.CommitResolver. It looks for a branch with the exact
+// resolve is job.ServiceConfig.ResolveCommit. It looks for a branch with the exact
 // name of the ref first, because the general lookup of a Git host also finds a
 // tag and a commit ID and does not tell which one it found.
-func (c jobCommits) Resolve(
+func (c jobCommits) resolve(
 	ctx context.Context, e audit.Entry, ns namespace.Name, loc job.Location,
-) (job.Commit, error) {
-	none := job.Commit{ID: "", Branch: false}
-
-	conn, err := c.connections.Open(ctx, e, ns, loc.Connection)
+) (string, bool, error) {
+	conn, err := c.open(ctx, e, ns, loc.Connection)
 
 	switch {
 	case errors.Is(err, forge.ErrConnectionNotFound), errors.Is(err, forge.ErrAuth):
-		return none, identity.ErrDenied
+		return "", false, identity.ErrDenied
 	case errors.Is(err, forge.ErrUnavailable):
-		return none, commitError(err)
+		return "", false, commitError(err)
 	case err != nil:
-		return none, fmt.Errorf("open the connection of the code location: %w", err)
+		return "", false, fmt.Errorf("open the connection of the code location: %w", err)
 	}
 
 	repo, ok := gitfetch.RepositoryName(conn, loc.Repository)
 	if !ok {
-		return none, job.ErrRefNotFound
+		return "", false, job.ErrRefNotFound
+	}
+
+	if loc.Revision != "" {
+		return headOf(ctx, conn, repo, loc.Revision)
 	}
 
 	id, err := conn.BranchHead(ctx, repo, loc.Ref)
 	if err == nil {
-		return job.Commit{ID: id, Branch: true}, nil
+		return id, true, nil
 	}
 
 	if !errors.Is(err, forge.ErrNotFound) {
-		return none, commitError(err)
+		return "", false, commitError(err)
 	}
 
-	head, err := conn.Head(ctx, repo, loc.Ref)
+	return headOf(ctx, conn, repo, loc.Ref)
+}
+
+// headOf returns the commit that the general lookup of the Git host finds for ref.
+func headOf(ctx context.Context, conn forge.Forge, repo, ref string) (string, bool, error) {
+	head, err := conn.Head(ctx, repo, ref)
 	if err != nil {
-		return none, commitError(err)
+		return "", false, commitError(err)
 	}
 
-	return job.Commit{ID: head.ID, Branch: false}, nil
+	return head.ID, false, nil
 }
 
 // commitError maps an error of the Git host port to an error of the resolver. It
@@ -88,24 +94,11 @@ func commitError(err error) error {
 // start fixes the commit of its ref. A server with no connections has no
 // location that names one: the planner refuses it.
 //
-// Filters stays nil until the server runs the fetch of a source snapshot: an
+// SourceFilter stays nil until the server runs the fetch of a source snapshot: an
 // operation that no runner knows would wait without an end. The audit entry of
 // each start says that the job has no source snapshot.
-func setJobSource(c *job.ServiceConfig, svc services, cfg *settings) error {
-	if svc.forgeSvc == nil {
-		return nil
+func setJobSource(c *job.ServiceConfig, svc services) {
+	if svc.forgeSvc != nil {
+		c.ResolveCommit = jobCommits{open: svc.forgeSvc.Open}.resolve
 	}
-
-	starts, ok := cfg.jobStore.(job.SourceStore)
-	if !ok {
-		return errNoSourceStore
-	}
-
-	c.Source = &job.SourceConfig{Commits: jobCommits{connections: svc.forgeSvc}, Store: starts, Filters: nil}
-
-	return nil
 }
-
-// errNoSourceStore stops a server that would lose the commit of a retry.
-var errNoSourceStore = errors.New("a server with connections to a Git host needs a job store that implements " +
-	"job.SourceStore")

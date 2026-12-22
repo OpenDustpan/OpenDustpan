@@ -155,27 +155,7 @@ func freshRequired(ctx context.Context, r FreshResolver, tx Tx) (bool, error) {
 func (s *Store) Create(ctx context.Context, j job.Job, d *durable.StartRequest, fence namespace.Fence,
 	e []audit.Entry,
 ) (job.Job, bool, error) {
-	return s.create(ctx, &createRequest{job: &j, dispatch: d, fetch: nil, fence: fence, entries: e})
-}
-
-// create checks req and stores its job.
-func (s *Store) create(ctx context.Context, req *createRequest) (job.Job, bool, error) {
-	if err := checkNewJob(req.job, req.dispatch, req.fence); err != nil {
-		return job.Job{}, false, err
-	}
-
-	if err := checkEntries(req.entries, req.fence); err != nil {
-		return job.Job{}, false, err
-	}
-
-	for attempt := 1; ; attempt++ {
-		stored, created, err := s.createOnce(ctx, req)
-		if errors.Is(err, ErrKeyIndex) && attempt < createAttempts {
-			continue
-		}
-
-		return stored, created, err
-	}
+	return s.createJob(ctx, &createRequest{job: &j, dispatch: d, fetch: nil, fence: fence, entries: e})
 }
 
 // checkCreateNoneKind refuses an approval of a destroy with the authentication
@@ -646,6 +626,26 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	}
 
 	return nil
+}
+
+// createJob checks req and stores its job.
+func (s *Store) createJob(ctx context.Context, req *createRequest) (job.Job, bool, error) {
+	if err := checkNewJob(req.job, req.dispatch, req.fence); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := checkEntries(req.entries, req.fence); err != nil {
+		return job.Job{}, false, err
+	}
+
+	for attempt := 1; ; attempt++ {
+		stored, created, err := s.createOnce(ctx, req)
+		if errors.Is(err, ErrKeyIndex) && attempt < createAttempts {
+			continue
+		}
+
+		return stored, created, err
+	}
 }
 
 // createIn stores the job of req in the transaction tx, or returns the job that
