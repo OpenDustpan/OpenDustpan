@@ -44,13 +44,9 @@ type KeyPeeker interface {
 		open PortableOpener,
 		files []PortableFile,
 		wrapperID string,
-		visit ItemKeyVisitor,
+		visit func(ns namespace.ID, record secret.ItemKey),
 	) error
 }
-
-// ItemKeyVisitor takes one item key record of a backup and the ID of its
-// namespace.
-type ItemKeyVisitor func(ns namespace.ID, record secret.ItemKey)
 
 // InstallationKeyPeeker reads one wrapped data key from the table file of
 // installation_secret_keys without loading it into a store. A KeyPeeker

@@ -73,7 +73,7 @@ func (e *MissingKeysError) names() string {
 // A count of zero means that no key is unproven.
 type UnprovenKey struct {
 	// WrapperID names the key-encryption key. It holds no key material.
-	WrapperID string `json:"wrapperID"`
+	WrapperID string `json:"wrapperId"`
 	// ItemKeys counts the item keys that the key wraps. Not one of them has a
 	// copy in the backup.
 	ItemKeys int64 `json:"itemKeys"`

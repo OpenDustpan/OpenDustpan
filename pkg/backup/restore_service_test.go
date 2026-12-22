@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -182,7 +183,7 @@ func (l *restoreServiceLive) ExportPortable(
 // VisitPortableItemKeys implements backup.KeyPeeker over the check store.
 func (l *restoreServiceLive) VisitPortableItemKeys(
 	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
-	visit backup.ItemKeyVisitor,
+	visit func(ns namespace.ID, record secret.ItemKey),
 ) error {
 	return l.checks.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
 }

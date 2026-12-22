@@ -1971,7 +1971,7 @@ func (s *Store) PeekPortableInstallationKey(
 // records of a backup without loading it into the store.
 func (s *Store) VisitPortableItemKeys(
 	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
-	visit backup.ItemKeyVisitor,
+	visit func(ns namespace.ID, record secret.ItemKey),
 ) error {
 	return codec.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
 }

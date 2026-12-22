@@ -357,6 +357,7 @@ const pkg/backup.WarnAuditAppendFailed pkg/backup.RestoreWarningCode = "audit-ap
 const pkg/backup.WarnBlobsNotHeld pkg/backup.RestoreWarningCode = "blobs-not-held"
 const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "dev-backup-into-production"
 const pkg/backup.WarnDevBackupWouldRemove pkg/backup.RestoreWarningCode = "dev-backup-would-remove"
+const pkg/backup.WarnKeyNotProven pkg/backup.RestoreWarningCode = "key-not-proven"
 const pkg/backup.WarnMissingLiveBlobs pkg/backup.RestoreWarningCode = "missing-live-blobs"
 const pkg/backup.WarnProductionBackupIntoDev pkg/backup.RestoreWarningCode = "production-backup-into-dev"
 const pkg/backup/blobguard.Backup pkg/backup/blobguard.Kind = "backup"
@@ -5948,7 +5949,7 @@ type pkg/backup.DevApproverRemoval struct{Kind string "json:\"kind\""; Scope str
 type pkg/backup.DevRemoval struct{Subject string "json:\"subject\""; SubjectCut bool "json:\"subjectCut\""; Counts map[pkg/backup.DevRemovalClass]int64 "json:\"counts\""}
 type pkg/backup.DevRemovalClass string
 type pkg/backup.DevStripMode int
-type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
+type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; UnprovenKey *pkg/backup.UnprovenKey "json:\"unprovenKey,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
 type pkg/backup.DevStripper interface{StripDevStaged(ctx context.Context, mode pkg/backup.DevStripMode) (pkg/backup.DevStripReport, error)}
 type pkg/backup.Dialect string
 type pkg/backup.DroppedRunnerCredentials struct{HandoffTokens int64; JobSessions int64; Runners []string}
@@ -5963,7 +5964,7 @@ type pkg/backup.IssuerKeysDropped struct{Namespace string; Keys int64}
 type pkg/backup.JobRow struct{ID string; Namespace string; NamespaceID string; UnitID string; State string; Wait string; Operation string; Key string; Body string; Seq int64; Phase int64; Version int64; CreatedMs int64; UpdatedMs int64; ChangedMs int64; Changes bool}
 type pkg/backup.JobRowChecker interface{CheckJobRow(row pkg/backup.JobRow) error}
 type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
-type pkg/backup.KeyPeeker interface{PeekPortableItemKey(ctx context.Context, open pkg/backup.PortableOpener, files []pkg/backup.PortableFile, wrapperID string) (pkg/namespace.ID, pkg/secret.ItemKey, error); PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
+type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error); VisitPortableItemKeys(ctx context.Context, open pkg/backup.PortableOpener, files []pkg/backup.PortableFile, wrapperID string, visit func(ns pkg/namespace.ID, record pkg/secret.ItemKey)) error}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
@@ -6015,6 +6016,7 @@ type pkg/backup.Summary struct{Dialect pkg/backup.Dialect; PrimaryInstallations 
 type pkg/backup.SwapDecision struct{KeepAccessTables bool; Widened bool; KeepSettingKeys []string; SettingBefore string; SettingAfter string; SettingStatic bool; Guard pkg/setting.Guard}
 type pkg/backup.TableWriter struct{}
 type pkg/backup.TooManyUnverifiedError struct{Count int; Limit int}
+type pkg/backup.UnprovenKey struct{WrapperID string "json:\"wrapperId\""; ItemKeys int64 "json:\"itemKeys\""}
 type pkg/backup/backuptest.AgentRestoreFactory func(t *testing.T) pkg/backup/backuptest.AgentRestoreStore
 type pkg/backup/backuptest.AgentRestoreStore interface{pkg/backup.PortableExporter; pkg/backup.PortableStager; pkg/backup.Applier; pkg/backup.AccessKeepingApplier; pkg/principal.Store}
 type pkg/backup/backuptest.MFARestoreFactory func(t *testing.T) pkg/backup/backuptest.MFARestoreStore

@@ -2880,7 +2880,7 @@ func (s *fakeBackupStore) BumpFailoverVersions(_ context.Context) (int64, error)
 // VisitPortableItemKeys implements backup.KeyPeeker over a backup with no item
 // key.
 func (*fakeBackupStore) VisitPortableItemKeys(
-	context.Context, backup.PortableOpener, []backup.PortableFile, string, backup.ItemKeyVisitor,
+	context.Context, backup.PortableOpener, []backup.PortableFile, string, func(namespace.ID, secret.ItemKey),
 ) error {
 	return nil
 }

@@ -80,7 +80,7 @@ func eachPortableRow(
 // such file, for a record with no namespace and for a row that is not valid.
 func VisitPortableItemKeys(
 	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
-	visit backup.ItemKeyVisitor,
+	visit func(ns namespace.ID, record secret.ItemKey),
 ) error {
 	names := make(map[string]string)
 

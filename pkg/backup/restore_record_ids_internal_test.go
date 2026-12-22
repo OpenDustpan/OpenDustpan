@@ -126,7 +126,7 @@ func (itemKeyFile) PeekPortableKey(
 
 // VisitPortableItemKeys implements KeyPeeker.
 func (f itemKeyFile) VisitPortableItemKeys(
-	_ context.Context, _ PortableOpener, _ []PortableFile, _ string, visit ItemKeyVisitor,
+	_ context.Context, _ PortableOpener, _ []PortableFile, _ string, visit func(ns namespace.ID, record secret.ItemKey),
 ) error {
 	for _, record := range f.records {
 		visit(f.ns, record)

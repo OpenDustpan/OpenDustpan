@@ -141,7 +141,7 @@ type listRestoresResponse struct {
 // unprovenKeyJSON is a key-encryption key that a restore could not prove, with
 // the count of the item keys that it wraps.
 type unprovenKeyJSON struct {
-	WrapperID string `json:"wrapperID"`
+	WrapperID string `json:"wrapperId"`
 	ItemKeys  int64  `json:"itemKeys"`
 }
 

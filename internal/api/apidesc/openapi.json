@@ -4341,6 +4341,9 @@
           "state": {
             "type": "string"
           },
+          "unprovenKey": {
+            "$ref": "#/components/schemas/UnprovenKeyJSON"
+          },
           "warnings": {
             "items": {
               "$ref": "#/components/schemas/RestoreWarning"
@@ -12652,6 +12655,22 @@
         },
         "required": [
           "cleared"
+        ],
+        "type": "object"
+      },
+      "UnprovenKeyJSON": {
+        "properties": {
+          "itemKeys": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wrapperId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemKeys",
+          "wrapperId"
         ],
         "type": "object"
       },
