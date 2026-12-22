@@ -214,7 +214,11 @@ func TestLoopStopsOnAnAnswerAboveTheLimit(t *testing.T) {
 			return nil
 		})
 		if !errors.Is(err, client.ErrRetired) || !errors.Is(stopped, client.ErrAnswerTooLarge) {
-			t.Errorf("Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrAnswerTooLarge", err, stopped)
+			t.Errorf(
+				"Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrAnswerTooLarge",
+				err,
+				stopped,
+			)
 		}
 	})
 }

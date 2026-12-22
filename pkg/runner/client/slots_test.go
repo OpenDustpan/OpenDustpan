@@ -42,35 +42,6 @@ type slotServer struct {
 	polls, maxPolls int
 }
 
-// add puts operations at the end of the queue.
-func (s *slotServer) add(ops ...string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.queue = append(s.queue, ops...)
-}
-
-// set changes the server under its lock.
-func (s *slotServer) set(change func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	change()
-}
-
-// lastBeat returns the last heartbeat.
-func (s *slotServer) lastBeat(t *testing.T) protocol.Heartbeat {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if len(s.beats) == 0 {
-		t.Fatal("the server got no heartbeat")
-	}
-
-	return s.beats[len(s.beats)-1]
-}
-
 // Do implements client.Transport.
 func (s *slotServer) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
 	s.mu.Lock()
@@ -106,8 +77,39 @@ func (s *slotServer) Do(ctx context.Context, req *session.Request) (*client.Answ
 
 		s.renewed[strings.Split(req.Path, "/")[4]]++
 
-		return ok(protocol.RenewResponse{ExpiresAt: testNow().Add(time.Hour)}).send()
+		return ok(
+			protocol.RenewResponse{ExpiresAt: testNow().Add(time.Hour), Canceled: false, SessionOpen: false},
+		).send()
 	}
+}
+
+// add puts operations at the end of the queue.
+func (s *slotServer) add(ops ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.queue = append(s.queue, ops...)
+}
+
+// set changes the server under its lock.
+func (s *slotServer) set(change func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	change()
+}
+
+// lastBeat returns the last heartbeat.
+func (s *slotServer) lastBeat(t *testing.T) protocol.Heartbeat {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.beats) == 0 {
+		t.Fatal("the server got no heartbeat")
+	}
+
+	return s.beats[len(s.beats)-1]
 }
 
 // poll answers with the first operation of the queue, and waits for one for the
