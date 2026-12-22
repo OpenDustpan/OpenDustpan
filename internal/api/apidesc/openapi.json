@@ -3347,6 +3347,7 @@
             "stack.reveal-path-too-long": "#/components/schemas/StackRevealPathTooLongError",
             "state-version.reveal-path-too-long": "#/components/schemas/StateVersionRevealPathTooLongError",
             "store.failover-setting-invalid": "#/components/schemas/StoreFailoverSettingInvalidError",
+            "unit-settings.apply-timing-override-forbidden": "#/components/schemas/UnitSettingsApplyTimingOverrideForbiddenError",
             "unit.no-state": "#/components/schemas/UnitNoStateError",
             "workspace.no-state-at": "#/components/schemas/WorkspaceNoStateAtError"
           },
@@ -3448,6 +3449,9 @@
           },
           {
             "$ref": "#/components/schemas/StoreFailoverSettingInvalidError"
+          },
+          {
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingOverrideForbiddenError"
           },
           {
             "$ref": "#/components/schemas/UnitNoStateError"
@@ -3895,6 +3899,7 @@
           "trust-rule.principal-refused",
           "trust-rule.sign-in-required",
           "trust-rule.spiffe-wildcard",
+          "unit-settings.apply-timing-override-forbidden",
           "unit-settings.bulk-size",
           "unit-settings.connection-lacks-capability",
           "unit-settings.connection-unknown",
@@ -11954,6 +11959,9 @@
       },
       "UnitDefaults": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTiming"
+          },
           "namespace": {
             "type": "string"
           },
@@ -11969,6 +11977,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "namespace",
           "pool",
           "updatedAt",
@@ -11976,13 +11985,46 @@
         ],
         "type": "object"
       },
+      "UnitDefaultsApplyTiming": {
+        "properties": {
+          "allowOverride": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowOverride",
+          "value"
+        ],
+        "type": "object"
+      },
+      "UnitDefaultsApplyTimingRequest": {
+        "properties": {
+          "allowOverride": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
       "UnitDefaultsRequest": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTimingRequest"
+          },
           "pool": {
             "type": "string"
           }
         },
         "required": [
+          "applyTiming",
           "pool"
         ],
         "type": "object"
@@ -12273,6 +12315,47 @@
         ],
         "type": "object"
       },
+      "UnitSettingsApplyTimingOverrideForbiddenError": {
+        "description": "The error answer with the code unit-settings.apply-timing-override-forbidden.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingOverrideForbiddenErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "unit-settings.apply-timing-override-forbidden"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "UnitSettingsApplyTimingOverrideForbiddenErrorArgs": {
+        "description": "The arguments of the text of the error with the code unit-settings.apply-timing-override-forbidden.",
+        "properties": {
+          "level": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "type": "object"
+      },
       "UnitSettingsBoolField": {
         "properties": {
           "origin": {
@@ -12313,6 +12396,9 @@
       },
       "UnitSettingsEffective": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitSettingsStringField"
+          },
           "connection": {
             "$ref": "#/components/schemas/UnitSettingsStringField"
           },
@@ -12345,6 +12431,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "connection",
           "delivery",
           "directory",
@@ -12360,6 +12447,9 @@
       },
       "UnitSettingsFields": {
         "properties": {
+          "applyTiming": {
+            "type": "string"
+          },
           "codeLocation": {
             "$ref": "#/components/schemas/UnitSettingsCodeLocation"
           },
@@ -12383,6 +12473,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "codeLocation",
           "executor",
           "pool",

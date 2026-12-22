@@ -18,8 +18,10 @@ func pgCopyUnitSettingsTables() []pgCopyTable {
 			orderBy: []string{pgColUnitID},
 		},
 		{
-			table:   "unit_defaults",
-			columns: []string{pgColNamespaceID, "pool", pgColVersion, pgColUpdatedAtMs},
+			table: "unit_defaults",
+			columns: []string{
+				pgColNamespaceID, "pool", "apply_timing", "forbid_timing_override", pgColVersion, pgColUpdatedAtMs,
+			},
 			orderBy: []string{pgColNamespaceID},
 		},
 	}
@@ -77,8 +79,14 @@ func checkStagedUnitSettings(ctx context.Context, pool pgQuerier, staging string
 
 // checkStagedUnitDefaults checks each unit defaults row of a staged backup.
 func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, d.pool, d.version FROM " + stagingTable(staging, "unit_defaults") +
-		" AS d LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = d.namespace_id"
+	query := "SELECT n.name, d.pool, d.apply_timing, d.forbid_timing_override, d.version FROM " + stagingTable(
+		staging,
+		"unit_defaults",
+	) +
+		" AS d LEFT JOIN " + stagingTable(
+		staging,
+		"namespaces",
+	) + " AS n ON n.id = d.namespace_id"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -91,10 +99,12 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 		var (
 			namespace *string
 			poolID    string
+			timing    string
+			forbid    bool
 			version   int64
 		)
 
-		if scanErr := rows.Scan(&namespace, &poolID, &version); scanErr != nil {
+		if scanErr := rows.Scan(&namespace, &poolID, &timing, &forbid, &version); scanErr != nil {
 			return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 		}
 
@@ -104,6 +114,11 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 
 		if poolErr := unitsettings.CheckPool(poolID); poolErr != nil {
 			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", *namespace, poolErr,
+				backup.ErrCorrupt)
+		}
+
+		if timingErr := unitsettings.CheckTiming(unitsettings.ApplyTiming(timing), forbid); timingErr != nil {
+			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", *namespace, timingErr,
 				backup.ErrCorrupt)
 		}
 	}

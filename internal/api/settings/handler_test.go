@@ -484,6 +484,66 @@ func TestUnitDefaults(t *testing.T) {
 	}
 }
 
+// TestApplyTiming sets the timing of the namespace, overrides it in a unit, and then
+// forbids overrides.
+func TestApplyTiming(t *testing.T) {
+	t.Parallel()
+
+	const (
+		open      = `{"applyTiming":{"value":"post-merge"}}`
+		forbidden = `{"applyTiming":{"value":"post-merge","allowOverride":false}}`
+		early     = `{"applyTiming":"pre-merge"}`
+	)
+
+	r := newRig(t, fullAccess()...)
+
+	timing := func(want, origin string) {
+		t.Helper()
+
+		got := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil)).Effective["applyTiming"]
+		if got.Value != want || got.Origin != origin {
+			t.Fatalf("effective apply timing = %+v, want %s from %s", got, want, origin)
+		}
+	}
+
+	timing("post-merge", "built-in-default")
+
+	for _, bad := range []string{
+		`{"applyTiming":{"value":"later"}}`, `{"applyTiming":{"allowOverride":false}}`,
+	} {
+		wantStatus(t, r.call(t, http.MethodPut, defaultsPath, bad, ifMatch(`"0"`)), http.StatusBadRequest,
+			errcode.UnitSettingsInvalid)
+	}
+
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"later"}`, ifMatch(`"0"`)),
+		http.StatusBadRequest, errcode.UnitSettingsInvalid)
+
+	rec := r.call(t, http.MethodPut, defaultsPath, open, ifMatch(`"0"`))
+	wantStatus(t, rec, http.StatusOK, "")
+
+	// An override that the request does not name is allowed, and the answer says so.
+	if body := rec.Body.String(); !strings.Contains(body, `"applyTiming":{"value":"post-merge","allowOverride":true}`) {
+		t.Fatalf("answer = %s, want the effective flag", body)
+	}
+
+	timing("post-merge", "namespace-default")
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, early, ifMatch(`"0"`)), http.StatusOK, "")
+	timing("pre-merge", "unit")
+
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, forbidden, ifMatch(`"1"`)), http.StatusOK, "")
+	timing("post-merge", "namespace-default")
+
+	// The record keeps its value. A new value that differs is refused.
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{}`, ifMatch(`"1"`)), http.StatusOK, "")
+
+	refused := r.call(t, http.MethodPut, settingsPath, early, ifMatch(`"2"`))
+	wantStatus(t, refused, http.StatusConflict, errcode.UnitSettingsApplyTimingOverrideForbidden)
+
+	if !strings.Contains(refused.Body.String(), "namespace-default") {
+		t.Fatalf("refusal = %s, want the level that forbids", refused.Body.String())
+	}
+}
+
 func TestDefaultsWritesNeedNamespaceAdmin(t *testing.T) {
 	t.Parallel()
 

@@ -2461,6 +2461,8 @@ const pkg/trustrule.MaxValueLength untyped int = 512
 const pkg/trustrule.MaxValues untyped int = 32
 const pkg/trustrule.MinRSABits untyped int = 2048
 const pkg/trustrule.SubjectClaim untyped string = "sub"
+const pkg/unitsettings.ApplyPostMerge pkg/unitsettings.ApplyTiming = "post-merge"
+const pkg/unitsettings.ApplyPreMerge pkg/unitsettings.ApplyTiming = "pre-merge"
 const pkg/unitsettings.AuditActionChanged untyped string = "unit-settings-changed"
 const pkg/unitsettings.AuditActionDefaultsChanged untyped string = "unit-defaults-changed"
 const pkg/unitsettings.AuditActionReset untyped string = "unit-settings-reset"
@@ -3408,6 +3410,8 @@ func (*pkg/trustrule.Token).CheckIssuer(issuer string) error
 func (*pkg/trustrule.Token).CheckTime(now time.Time) error
 func (*pkg/trustrule.Token).ID() string
 func (*pkg/trustrule.Token).Subject() string
+func (*pkg/unitsettings.OverrideError).Error() string
+func (*pkg/unitsettings.OverrideError).Unwrap() error
 func (*pkg/unitsettings.Settings).Canonical() pkg/unitsettings.Settings
 func (*pkg/unitsettings.Settings).Validate() error
 func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string) error
@@ -4157,6 +4161,7 @@ func (pkg/trustrule.BundleID).Validate() error
 func (pkg/trustrule.ID).Validate() error
 func (pkg/trustrule.KeySet).Has(kid string) bool
 func (pkg/trustrule.KeySet).Len() int
+func (pkg/unitsettings.ApplyTiming).Valid() bool
 func (pkg/unitsettings.NamespaceDefaults).Validate() error
 func (pkg/workspace.ClientEncrypted).Encrypted() bool
 func (pkg/workspace.ClientEncrypted).Known() bool
@@ -5693,13 +5698,16 @@ func pkg/trustrule/trustruletest.Run(t *testing.T, newHarness pkg/trustrule/trus
 func pkg/unitsettings.CanonicalDirectory(dir string) string
 func pkg/unitsettings.ChangeEntry(e pkg/audit.Entry, old *pkg/unitsettings.Settings, next *pkg/unitsettings.Settings) pkg/audit.Entry
 func pkg/unitsettings.CheckConnection(connection string) error
+func pkg/unitsettings.CheckOverride(old *pkg/unitsettings.Settings, next *pkg/unitsettings.Settings, d pkg/unitsettings.NamespaceDefaults) error
 func pkg/unitsettings.CheckPool(pool string) error
+func pkg/unitsettings.CheckTiming(t pkg/unitsettings.ApplyTiming, forbidOverride bool) error
 func pkg/unitsettings.DefaultsEntry(e pkg/audit.Entry, old pkg/unitsettings.NamespaceDefaults, next pkg/unitsettings.NamespaceDefaults) pkg/audit.Entry
 func pkg/unitsettings.Equal(a *pkg/unitsettings.Settings, b *pkg/unitsettings.Settings) bool
 func pkg/unitsettings.Marshal(s *pkg/unitsettings.Settings) ([]byte, error)
 func pkg/unitsettings.Parse(doc []byte) (pkg/unitsettings.Settings, error)
 func pkg/unitsettings.ResetEntry(e pkg/audit.Entry, old *pkg/unitsettings.Settings) pkg/audit.Entry
 func pkg/unitsettings.Resolve(s *pkg/unitsettings.Settings, d pkg/unitsettings.NamespaceDefaults, c pkg/unitsettings.Context) pkg/unitsettings.Effective
+func pkg/unitsettings.SameDefaults(a pkg/unitsettings.NamespaceDefaults, b pkg/unitsettings.NamespaceDefaults) bool
 func pkg/unitsettings/unitsettingstest.CaseNames() []string
 func pkg/unitsettings/unitsettingstest.Run(t *testing.T, newHarness pkg/unitsettings/unitsettingstest.Factory)
 func pkg/workspace.CheckClaimEntry(fence pkg/namespace.Fence, entry pkg/audit.Entry) error
@@ -7993,15 +8001,17 @@ type pkg/trustrule.Token struct{Claims map[string]encoding/json.RawMessage; Alg 
 type pkg/trustrule.Write struct{Fence pkg/namespace.Fence; Entry pkg/audit.Entry; Check pkg/accesstoken.IssueCheck}
 type pkg/trustrule/trustruletest.Factory func(t *testing.T) pkg/trustrule/trustruletest.Harness
 type pkg/trustrule/trustruletest.Harness struct{Store pkg/trustrule.Store; Bundles pkg/trustrule.BundleStore; Exchanges pkg/trustrule.ExchangeStore; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Principal func(t *testing.T, ns pkg/namespace.Name, kind pkg/principal.Kind) string; DeletePrincipal func(t *testing.T, id string); DisablePrincipal func(t *testing.T, id string); Token func(t *testing.T, id string) (pkg/accesstoken.Token, bool)}
+type pkg/unitsettings.ApplyTiming string
 type pkg/unitsettings.CodeLocation struct{Connection string "json:\"connection,omitempty\""; Repository string "json:\"repository,omitempty\""; Ref string "json:\"ref,omitempty\""; Directory string "json:\"directory,omitempty\""}
 type pkg/unitsettings.Context struct{DefaultConnection string; HasJobPool bool; DefaultFiles []string}
-type pkg/unitsettings.Effective struct{Executor pkg/unitsettings.Field[pkg/job.ExecutorKind]; Pool pkg/unitsettings.Field[string]; Connection pkg/unitsettings.Field[string]; Repository pkg/unitsettings.Field[string]; Ref pkg/unitsettings.Field[string]; Directory pkg/unitsettings.Field[string]; Delivery pkg/unitsettings.Field[pkg/job.Delivery]; Files pkg/unitsettings.Field[[]string]; ReviewRequests pkg/unitsettings.Field[bool]; Steps pkg/unitsettings.Field[[]pkg/job.Step]}
+type pkg/unitsettings.Effective struct{Executor pkg/unitsettings.Field[pkg/job.ExecutorKind]; Pool pkg/unitsettings.Field[string]; Connection pkg/unitsettings.Field[string]; Repository pkg/unitsettings.Field[string]; Ref pkg/unitsettings.Field[string]; Directory pkg/unitsettings.Field[string]; Delivery pkg/unitsettings.Field[pkg/job.Delivery]; Files pkg/unitsettings.Field[[]string]; ReviewRequests pkg/unitsettings.Field[bool]; ApplyTiming pkg/unitsettings.Field[pkg/unitsettings.ApplyTiming]; Steps pkg/unitsettings.Field[[]pkg/job.Step]}
 type pkg/unitsettings.Field[T any] struct{Value T; Origin pkg/unitsettings.Origin}
-type pkg/unitsettings.NamespaceDefaults struct{Namespace pkg/namespace.Name; Pool string; Version int64; UpdatedAt time.Time}
+type pkg/unitsettings.NamespaceDefaults struct{Namespace pkg/namespace.Name; Pool string; ApplyTiming pkg/unitsettings.ApplyTiming; ForbidTimingOverride bool; Version int64; UpdatedAt time.Time}
 type pkg/unitsettings.Origin string
+type pkg/unitsettings.OverrideError struct{Level pkg/unitsettings.Origin; Timing pkg/unitsettings.ApplyTiming}
 type pkg/unitsettings.PutResult struct{Settings pkg/unitsettings.Settings; Defaults pkg/unitsettings.NamespaceDefaults}
 type pkg/unitsettings.ReviewRequests struct{Enabled bool "json:\"enabled,omitempty\""}
-type pkg/unitsettings.Settings struct{Unit pkg/identity.Object "json:\"-\""; Executor pkg/job.ExecutorKind "json:\"executor,omitempty\""; Pool string "json:\"pool,omitempty\""; CodeLocation pkg/unitsettings.CodeLocation "json:\"codeLocation\""; WriteBack pkg/unitsettings.WriteBack "json:\"writeBack\""; ReviewRequests pkg/unitsettings.ReviewRequests "json:\"reviewRequests\""; Steps []pkg/job.Step "json:\"-\""; Version int64 "json:\"-\""; UpdatedAt time.Time "json:\"-\""}
+type pkg/unitsettings.Settings struct{Unit pkg/identity.Object "json:\"-\""; Executor pkg/job.ExecutorKind "json:\"executor,omitempty\""; Pool string "json:\"pool,omitempty\""; CodeLocation pkg/unitsettings.CodeLocation "json:\"codeLocation\""; WriteBack pkg/unitsettings.WriteBack "json:\"writeBack\""; ReviewRequests pkg/unitsettings.ReviewRequests "json:\"reviewRequests\""; ApplyTiming pkg/unitsettings.ApplyTiming "json:\"applyTiming,omitempty\""; Steps []pkg/job.Step "json:\"-\""; Version int64 "json:\"-\""; UpdatedAt time.Time "json:\"-\""}
 type pkg/unitsettings.Store interface{Defaults(ctx context.Context, ns pkg/namespace.Name) (pkg/unitsettings.NamespaceDefaults, error); Delete(ctx context.Context, unit pkg/identity.Object, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, unit pkg/identity.Object) (pkg/unitsettings.Settings, error); Put(ctx context.Context, s *pkg/unitsettings.Settings, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.PutResult, error); SetDefaults(ctx context.Context, d pkg/unitsettings.NamespaceDefaults, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.NamespaceDefaults, error)}
 type pkg/unitsettings.WriteBack struct{Delivery pkg/job.Delivery "json:\"delivery,omitempty\""; Files []string "json:\"files,omitempty\""}
 type pkg/unitsettings/unitsettingstest.Factory func(t *testing.T) pkg/unitsettings/unitsettingstest.Harness
@@ -8991,6 +9001,7 @@ var pkg/trustrule.ErrToken error
 var pkg/unitsettings.ErrConflict error
 var pkg/unitsettings.ErrInvalid error
 var pkg/unitsettings.ErrNotFound error
+var pkg/unitsettings.ErrOverrideForbidden error
 var pkg/unitsettings.ErrUnknownUnit error
 var pkg/workspace.ErrAlreadyExists error
 var pkg/workspace.ErrAlreadyRestored error

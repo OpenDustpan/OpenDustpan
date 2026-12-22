@@ -360,7 +360,7 @@ func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity
 	}
 }
 
-// storeDefaults stores the pool of the body of r as the unit defaults of the
+// storeDefaults stores the values of the body of r as the unit defaults of the
 // namespace of t, over the defaults at version expected.
 func (h *Handler) storeDefaults(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target, expected int64,
@@ -374,7 +374,7 @@ func (h *Handler) storeDefaults(
 		return
 	}
 
-	d, err := h.service.SetDefaults(ctx, t.ns.Name, body.Pool, expected, entryOf(r, p))
+	d, err := h.service.SetDefaults(ctx, body.toDefaults(t.ns.Name), expected, entryOf(r, p))
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -387,7 +387,9 @@ func (h *Handler) storeDefaults(
 
 func defaultsOf(d *unitsettings.NamespaceDefaults) defaultsResponse {
 	return defaultsResponse{
-		Namespace: d.Namespace.String(), Pool: d.Pool, Version: d.Version, UpdatedAt: wireTime(d.UpdatedAt),
+		Namespace: d.Namespace.String(), Pool: d.Pool,
+		ApplyTiming: defaultTimingBody{Value: string(d.ApplyTiming), AllowOverride: !d.ForbidTimingOverride},
+		Version:     d.Version, UpdatedAt: wireTime(d.UpdatedAt),
 	}
 }
 

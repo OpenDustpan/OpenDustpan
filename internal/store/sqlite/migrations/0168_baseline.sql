@@ -1818,10 +1818,12 @@ CREATE TABLE unit_settings (
 ) STRICT;
 
 CREATE TABLE unit_defaults (
-    namespace_id  TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
-    pool          TEXT    NOT NULL,
-    version       INTEGER NOT NULL CHECK (version >= 1),
-    updated_at_ms INTEGER NOT NULL
+    namespace_id           TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
+    pool                   TEXT    NOT NULL,
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE placement_rules (

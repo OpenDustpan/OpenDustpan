@@ -20,8 +20,15 @@ func sqliteUnitSettingsBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table:   "unit_defaults",
-			columns: []string{backupColNamespaceID, "pool", backupColVersion, backupColUpdatedAtMs},
+			table: "unit_defaults",
+			columns: []string{
+				backupColNamespaceID,
+				"pool",
+				"apply_timing",
+				"forbid_timing_override",
+				backupColVersion,
+				backupColUpdatedAtMs,
+			},
 		},
 	}
 }
@@ -82,7 +89,7 @@ FROM unit_settings AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
 // checkStagedUnitDefaults checks each unit defaults row of a staged backup.
 func checkStagedUnitDefaults(ctx context.Context, conn *sql.DB) (retErr error) {
-	const defaults = `SELECT n.name, d.pool, d.version
+	const defaults = `SELECT n.name, d.pool, d.apply_timing, d.forbid_timing_override, d.version
 FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 
 	rows, err := statementOf(defaults).query(ctx, conn)
@@ -100,10 +107,12 @@ FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 		var (
 			namespace sql.NullString
 			pool      string
+			timing    string
+			forbid    bool
 			version   int64
 		)
 
-		if scanErr := rows.Scan(&namespace, &pool, &version); scanErr != nil {
+		if scanErr := rows.Scan(&namespace, &pool, &timing, &forbid, &version); scanErr != nil {
 			return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 		}
 
@@ -113,6 +122,11 @@ FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 
 		if poolErr := unitsettings.CheckPool(pool); poolErr != nil {
 			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", namespace.String, poolErr,
+				backup.ErrCorrupt)
+		}
+
+		if timingErr := unitsettings.CheckTiming(unitsettings.ApplyTiming(timing), forbid); timingErr != nil {
+			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", namespace.String, timingErr,
 				backup.ErrCorrupt)
 		}
 	}

@@ -1702,10 +1702,12 @@ type TrustRule struct {
 }
 
 type UnitDefault struct {
-	NamespaceID string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	NamespaceID          string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 type UnitSetting struct {

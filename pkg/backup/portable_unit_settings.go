@@ -33,6 +33,8 @@ func portableUnitSettingsTables() []PortableTable {
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "pool", Kind: KindText},
+				{Name: "apply_timing", Kind: KindText},
+				{Name: "forbid_timing_override", Kind: KindBool},
 				{Name: portColVersion, Kind: KindInteger},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 			},
@@ -48,6 +50,8 @@ func checkUnitSettingsValue(table, column string, value any) error {
 		return checkUnitSettingsBody(value)
 	case table == tableUnitDefaults && column == "pool":
 		return checkUnitDefaultsPool(value)
+	case table == tableUnitDefaults && column == "apply_timing":
+		return checkUnitDefaultsTiming(value)
 	case (table == tableUnitSettings || table == tableUnitDefaults) && column == portColVersion:
 		return checkUnitSettingsVersion(table, value)
 	default:
@@ -90,6 +94,25 @@ func checkUnitDefaultsPool(value any) error {
 
 	if err := unitsettings.CheckPool(pool); err != nil {
 		return fmt.Errorf("unit defaults row has an invalid pool: %w: %w", unitsettings.ErrInvalid, ErrCorrupt)
+	}
+
+	return nil
+}
+
+// checkUnitDefaultsTiming refuses a unit defaults row whose apply timing is neither
+// empty nor a known one. It returns ErrCorrupt, wrapped with unitsettings.ErrInvalid.
+//
+// Defense in depth: the staged check of the restore and the store check the timing
+// too. This check stays so that a restored backup fails before it reaches the
+// database.
+func checkUnitDefaultsTiming(value any) error {
+	timing, isText := value.(string)
+	if !isText {
+		return fmt.Errorf("unit defaults row has no apply timing: %w: %w", unitsettings.ErrInvalid, ErrCorrupt)
+	}
+
+	if err := unitsettings.CheckTiming(unitsettings.ApplyTiming(timing), false); err != nil {
+		return fmt.Errorf("unit defaults row has an invalid apply timing: %w: %w", unitsettings.ErrInvalid, ErrCorrupt)
 	}
 
 	return nil

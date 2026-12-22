@@ -58,12 +58,20 @@ func validSettings(t *testing.T) unitsettings.Settings {
 	t.Helper()
 
 	return unitsettings.Settings{
-		Unit: testUnit(t), Executor: job.ExecutorRunner, Pool: testPool,
+		Unit:     testUnit(t),
+		Executor: job.ExecutorRunner,
+		Pool:     testPool,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: testConnection, Repository: "acme/infra", Ref: refMain, Directory: "stacks/prod",
 		},
-		WriteBack:      unitsettings.WriteBack{Delivery: job.DeliveryDirectPush, Files: []string{"Pulumi.prod.yaml"}},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: true}, Steps: nil, Version: 0, UpdatedAt: time.Time{},
+		WriteBack: unitsettings.WriteBack{Delivery: job.DeliveryDirectPush, Files: []string{"Pulumi.prod.yaml"}},
+		ReviewRequests: unitsettings.ReviewRequests{
+			Enabled: true,
+		},
+		ApplyTiming: "",
+		Steps:       nil,
+		Version:     0,
+		UpdatedAt:   time.Time{},
 	}
 }
 

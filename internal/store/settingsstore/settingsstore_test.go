@@ -57,7 +57,9 @@ func (f *fakeTx) Delete(context.Context, namespace.Name, string, int64) (bool, e
 }
 
 func (f *fakeTx) Defaults(context.Context, namespace.Name) (settingsstore.DefaultsRow, bool, error) {
-	return settingsstore.DefaultsRow{Namespace: "", Pool: "", Version: 0, UpdatedAtMs: 0}, false, nil
+	return settingsstore.DefaultsRow{
+		Namespace: "acme", Pool: "", ApplyTiming: "", ForbidTimingOverride: false, Version: 1, UpdatedAtMs: 1,
+	}, true, nil
 }
 
 func (f *fakeTx) InsertDefaults(context.Context, settingsstore.DefaultsRow) (bool, error) {
@@ -84,10 +86,18 @@ func storedRow(unitID, ns, body string, version int64) *settingsstore.Row {
 
 func settingsOf(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
-		Unit: unit, Executor: "", Pool: "",
-		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
-		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, Steps: nil, Version: 0, UpdatedAt: time.Time{},
+		Unit:         unit,
+		Executor:     "",
+		Pool:         "",
+		CodeLocation: unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
+		WriteBack:    unitsettings.WriteBack{Delivery: "", Files: nil},
+		ReviewRequests: unitsettings.ReviewRequests{
+			Enabled: false,
+		},
+		ApplyTiming: "",
+		Steps:       nil,
+		Version:     0,
+		UpdatedAt:   time.Time{},
 	}
 }
 
@@ -254,7 +264,14 @@ func TestWriteDefaultsRefusesAPoolThatIsNotAPoolID(t *testing.T) {
 	t.Parallel()
 
 	tx := newFake("", false, nil)
-	d := unitsettings.NamespaceDefaults{Namespace: "acme", Pool: "x; y", Version: 0, UpdatedAt: time.Time{}}
+	d := unitsettings.NamespaceDefaults{
+		Namespace:            "acme",
+		Pool:                 "x; y",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
+	}
 
 	_, _, err := settingsstore.WriteDefaults(t.Context(), tx, d, 0, entry())
 	if !errors.Is(err, unitsettings.ErrInvalid) {

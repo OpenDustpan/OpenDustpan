@@ -307,7 +307,14 @@ func (fences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, erro
 
 // noDefaults are the unit defaults of a namespace that never set them.
 func noDefaults() unitsettings.NamespaceDefaults {
-	return unitsettings.NamespaceDefaults{Namespace: "", Pool: "", Version: 0, UpdatedAt: time.Time{}}
+	return unitsettings.NamespaceDefaults{
+		Namespace:            "",
+		Pool:                 "",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
+	}
 }
 
 // connection is the default connection with push access of the namespace ns.

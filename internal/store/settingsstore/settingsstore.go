@@ -33,6 +33,10 @@ type Row struct {
 type DefaultsRow struct {
 	Namespace   string
 	Pool        string
+	ApplyTiming string
+	// ForbidTimingOverride is true when no unit can have another apply timing.
+	ForbidTimingOverride bool
+
 	Version     int64
 	UpdatedAtMs int64
 }
@@ -203,7 +207,7 @@ func previous(unit identity.Object, row *Row) *unitsettings.Settings {
 // returns the stored record and the audit entry that the adapter must append in
 // the same transaction. The entry is nil when the write changes nothing.
 func Write(
-	ctx context.Context, tx RecordTx, s *unitsettings.Settings, expected int64, e audit.Entry,
+	ctx context.Context, tx Tx, s *unitsettings.Settings, expected int64, e audit.Entry,
 ) (unitsettings.Settings, *audit.Entry, error) {
 	// Defense in depth: the service writes the stored form already. This step
 	// stays so that the compare with the old record, the audit entry and the
@@ -239,6 +243,15 @@ func Write(
 	old := previous(s.Unit, existing)
 	if old != nil && unitsettings.Equal(old, s) {
 		return *old, nil, nil
+	}
+
+	defaults, err := ReadDefaults(ctx, tx, ns)
+	if err != nil {
+		return zero(), nil, err
+	}
+
+	if err = unitsettings.CheckOverride(old, s, defaults); err != nil {
+		return zero(), nil, err
 	}
 
 	body, err := unitsettings.Marshal(s)
@@ -389,12 +402,16 @@ func ReadDefaults(ctx context.Context, tx DefaultsTx, ns namespace.Name) (unitse
 
 // emptyDefaults returns the defaults of a namespace that never set them.
 func emptyDefaults(ns namespace.Name) unitsettings.NamespaceDefaults {
-	return unitsettings.NamespaceDefaults{Namespace: ns, Pool: "", Version: 0, UpdatedAt: time.Time{}}
+	return unitsettings.NamespaceDefaults{
+		Namespace: ns, Pool: "", ApplyTiming: "", ForbidTimingOverride: false, Version: 0, UpdatedAt: time.Time{},
+	}
 }
 
 func defaultsOf(ns namespace.Name, row DefaultsRow) unitsettings.NamespaceDefaults {
 	return unitsettings.NamespaceDefaults{
-		Namespace: ns, Pool: row.Pool, Version: row.Version, UpdatedAt: codec.FromMillis(row.UpdatedAtMs),
+		Namespace: ns, Pool: row.Pool, ApplyTiming: unitsettings.ApplyTiming(row.ApplyTiming),
+		ForbidTimingOverride: row.ForbidTimingOverride, Version: row.Version,
+		UpdatedAt: codec.FromMillis(row.UpdatedAtMs),
 	}
 }
 
@@ -428,14 +445,15 @@ func WriteDefaults(
 		return d, nil, unitsettings.ErrConflict
 	}
 
-	// A write of the pool that is stored changes nothing. A namespace with no
-	// row and an empty pool has nothing to store.
-	if old.Pool == d.Pool && (existing != nil || d.Pool == "") {
+	// A write of the values that are stored changes nothing. A namespace with no row
+	// has empty values.
+	if unitsettings.SameDefaults(old, d) {
 		return old, nil, nil
 	}
 
 	stored := DefaultsRow{
-		Namespace: d.Namespace.String(), Pool: d.Pool, Version: expected + 1, UpdatedAtMs: codec.Millis(e.At),
+		Namespace: d.Namespace.String(), Pool: d.Pool, ApplyTiming: string(d.ApplyTiming),
+		ForbidTimingOverride: d.ForbidTimingOverride, Version: expected + 1, UpdatedAtMs: codec.Millis(e.At),
 	}
 	if err := persistDefaults(ctx, tx, existing, stored, expected); err != nil {
 		return d, nil, err

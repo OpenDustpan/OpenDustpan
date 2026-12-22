@@ -37,6 +37,7 @@ type Effective struct {
 	Delivery       Field[job.Delivery]
 	Files          Field[[]string]
 	ReviewRequests Field[bool]
+	ApplyTiming    Field[ApplyTiming]
 	Steps          Field[[]job.Step]
 }
 
@@ -60,8 +61,9 @@ const RootDirectory = "."
 // Resolve returns the effective value of each field of the unit. s is the
 // record of the unit, or nil for a unit with no record. d are the defaults of
 // the namespace. There is no merge by field across levels: the record gives a
-// field when it sets the field, the defaults give the pool and the connection
-// when the record does not, and the built-in value gives the rest.
+// field when it sets the field, the defaults give the pool, the connection and the
+// apply timing when the record does not, and the built-in value gives the rest. The
+// apply timing of a namespace that forbids overrides wins over the record.
 //
 // The built-in executor is runner when the namespace has a runner pool for
 // jobs, and write-back when it has none.
@@ -85,6 +87,7 @@ func Resolve(s *Settings, d NamespaceDefaults, c Context) Effective {
 		Delivery:       Field[job.Delivery]{Value: job.DeliveryReviewRequest, Origin: OriginBuiltIn},
 		Files:          Field[[]string]{Value: c.DefaultFiles, Origin: OriginBuiltIn},
 		ReviewRequests: Field[bool]{Value: false, Origin: OriginBuiltIn},
+		ApplyTiming:    resolveTiming(s.ApplyTiming, d),
 		Steps:          Field[[]job.Step]{Value: nil, Origin: OriginBuiltIn},
 	}
 

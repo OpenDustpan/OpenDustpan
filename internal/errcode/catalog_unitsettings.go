@@ -3,6 +3,9 @@ package errcode
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
+	// UnitSettingsApplyTimingOverrideForbidden means that a wider level forbids an apply timing that differs from its
+	// own.
+	UnitSettingsApplyTimingOverrideForbidden = "unit-settings.apply-timing-override-forbidden"
 	// UnitSettingsBulkSize means that a bulk call names no unit, or more units than the limit.
 	UnitSettingsBulkSize = "unit-settings.bulk-size"
 	// UnitSettingsConnectionLacksCapability means that the Git host connection cannot do what the settings use it for.
@@ -21,6 +24,11 @@ const (
 // unitSettingsSpecs are the codes of the settings of a unit.
 func unitSettingsSpecs() []Spec {
 	return []Spec{
+		{
+			Code:    UnitSettingsApplyTimingOverrideForbidden,
+			Meaning: "a wider level forbids an apply timing that differs from its own",
+			Args:    []Arg{{Name: "level", Kind: KindIdentifier}},
+		},
 		{
 			Code:    UnitSettingsBulkSize,
 			Meaning: "a bulk call names no unit, or more units than the limit",

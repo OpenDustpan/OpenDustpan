@@ -56,9 +56,15 @@ func suggestionsSchema() apidesc.Body {
 		apidesc.Named[suggestionBody]("UnitSettingsSuggestion"))
 }
 
-func defaultsRequestSchema() apidesc.Body { return apidesc.Typed[defaultsBody]("UnitDefaultsRequest") }
+func defaultsRequestSchema() apidesc.Body {
+	return apidesc.Typed[defaultsBody]("UnitDefaultsRequest",
+		apidesc.Named[timingRequest]("UnitDefaultsApplyTimingRequest"))
+}
 
-func defaultsResponseSchema() apidesc.Body { return apidesc.Typed[defaultsResponse]("UnitDefaults") }
+func defaultsResponseSchema() apidesc.Body {
+	return apidesc.Typed[defaultsResponse]("UnitDefaults",
+		apidesc.Named[defaultTimingBody]("UnitDefaultsApplyTiming"))
+}
 
 func bulkSchema() apidesc.Body {
 	return apidesc.Typed[bulkBody]("BulkUnitSettingsRequest", append(requestParts(),

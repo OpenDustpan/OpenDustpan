@@ -61,7 +61,10 @@ func TestPortableUnitSettingsRowsAreChecked(t *testing.T) {
 		return []any{"stk-1", nsID, version, body, int64(1000)}
 	}
 	defaults := func(pool any, version int64) []any {
-		return []any{nsID, pool, version, int64(1000)}
+		return []any{nsID, pool, "", false, version, int64(1000)}
+	}
+	timing := func(value any) []any {
+		return []any{nsID, "", value, false, int64(1), int64(1000)}
 	}
 
 	cases := []struct {
@@ -93,6 +96,10 @@ func TestPortableUnitSettingsRowsAreChecked(t *testing.T) {
 		{"defaults with no pool", "unit_defaults", defaults("", 1), false},
 		{"pool that is not a pool ID", "unit_defaults", defaults("pool; drop", 1), true},
 		{"no pool", "unit_defaults", defaults(nil, 1), true},
+		{"defaults with a timing", "unit_defaults", timing("pre-merge"), false},
+		{"a timing that is not known", "unit_defaults", timing("later"), true},
+		{"no timing", "unit_defaults", timing(nil), true},
+		{"settings with a timing that is not known", "unit_settings", settings(`{"applyTiming":"later"}`, 1), true},
 		{"defaults at version below one", "unit_defaults", defaults("", 0), true},
 	}
 

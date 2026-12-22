@@ -256,6 +256,11 @@ func classifyBody(err error) (problem.Problem, bool) {
 			errcode.Quantity("maxBytes", tooLarge.Limit)), true
 	}
 
+	if override, ok := errors.AsType[*unitsettings.OverrideError](err); ok {
+		return problem.New(http.StatusConflict, errcode.UnitSettingsApplyTimingOverrideForbidden, override.Error(),
+			errcode.Identifier("level", string(override.Level))), true
+	}
+
 	switch {
 	case errors.Is(err, textbody.ErrRepeatedKey):
 		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid,

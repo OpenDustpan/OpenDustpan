@@ -323,12 +323,29 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 	t.Parallel()
 
 	before := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "0123456789abcdef", Version: 1, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "0123456789abcdef",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              1,
+		UpdatedAt:            time.Time{},
 	}
 	next := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "fedcba9876543210", Version: 2, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "fedcba9876543210",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              2,
+		UpdatedAt:            time.Time{},
 	}
-	none := unitsettings.NamespaceDefaults{Namespace: "acme", Pool: "", Version: 2, UpdatedAt: time.Time{}}
+	none := unitsettings.NamespaceDefaults{
+		Namespace:            "acme",
+		Pool:                 "",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              2,
+		UpdatedAt:            time.Time{},
+	}
 
 	cases := []struct {
 		name  string
@@ -461,12 +478,12 @@ func TestResetAndDefaults(t *testing.T) {
 		t.Fatalf("Reset: %v", err)
 	}
 
-	d, err := r.svc.SetDefaults(t.Context(), "acme", poolJobs, 0, entry())
+	d, err := r.svc.SetDefaults(t.Context(), poolDefaults(poolJobs), 0, entry())
 	if err != nil || d.Pool != poolJobs || d.Version != 1 {
 		t.Fatalf("SetDefaults = %+v, %v", d, err)
 	}
 
-	_, err = r.svc.SetDefaults(t.Context(), "acme", poolSwp, 1, entry())
+	_, err = r.svc.SetDefaults(t.Context(), poolDefaults(poolSwp), 1, entry())
 	if !errors.Is(err, unitsettingssvc.ErrPoolUnknown) {
 		t.Fatalf("SetDefaults of a sweeps pool = %v, want ErrPoolUnknown", err)
 	}
@@ -494,4 +511,32 @@ func recordPtr(push bool) *forge.ConnectionRecord {
 	rec := connection("acme", connRW, push, false)
 
 	return &rec
+}
+
+func poolDefaults(pool string) unitsettings.NamespaceDefaults {
+	return unitsettings.NamespaceDefaults{
+		Namespace: "acme", Pool: pool, ApplyTiming: "", ForbidTimingOverride: false, Version: 0, UpdatedAt: time.Time{},
+	}
+}
+
+// TestPutRefusesAForbiddenTimingBeforeTheStore checks the layer of the service: the
+// fake store does not check the override.
+func TestPutRefusesAForbiddenTimingBeforeTheStore(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, false)
+	r.store.defaults = poolDefaults("")
+	r.store.defaults.ApplyTiming = unitsettings.ApplyPostMerge
+	r.store.defaults.ForbidTimingOverride = true
+
+	in := settingsFor(r.unit)
+	in.ApplyTiming = unitsettings.ApplyPreMerge
+
+	if _, err := r.svc.Put(t.Context(), &in, 0, entry()); !errors.Is(err, unitsettings.ErrOverrideForbidden) {
+		t.Fatalf("Put = %v, want ErrOverrideForbidden", err)
+	}
+
+	if len(r.store.entries) != 0 {
+		t.Fatalf("the refused write reached the store: %+v", r.store.entries)
+	}
 }

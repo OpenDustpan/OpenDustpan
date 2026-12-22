@@ -6872,7 +6872,7 @@ WHERE unit_id = sqlc.arg(unit_id)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
 -- name: GetUnitDefaults :one
-SELECT n.name AS namespace, d.pool, d.version, d.updated_at_ms
+SELECT n.name AS namespace, d.pool, d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
 FROM unit_defaults AS d
 JOIN namespaces AS n ON n.id = d.namespace_id
 WHERE n.name = sqlc.arg(namespace);
@@ -6880,10 +6880,10 @@ WHERE n.name = sqlc.arg(namespace);
 -- name: InsertUnitDefaults :execrows
 -- The caller checks the fence in the same transaction. A row that exists is
 -- not written: the count is 0.
-INSERT INTO unit_defaults (namespace_id, pool, version, updated_at_ms)
+INSERT INTO unit_defaults (namespace_id, pool, apply_timing, forbid_timing_override, version, updated_at_ms)
 VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(pool), 1,
-    sqlc.arg(updated_at_ms)
+    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(pool), sqlc.arg(apply_timing),
+    sqlc.arg(forbid_timing_override), 1, sqlc.arg(updated_at_ms)
 )
 ON CONFLICT (namespace_id) DO NOTHING;
 
@@ -6891,7 +6891,9 @@ ON CONFLICT (namespace_id) DO NOTHING;
 -- Replaces the row that the caller read: the version must be the one that the
 -- caller read. It sets the version one above.
 UPDATE unit_defaults
-SET pool = sqlc.arg(pool), version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+SET pool = sqlc.arg(pool), apply_timing = sqlc.arg(apply_timing),
+    forbid_timing_override = sqlc.arg(forbid_timing_override),
+    version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE version = CAST(sqlc.arg(expected) AS INTEGER)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 

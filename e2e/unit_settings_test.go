@@ -133,6 +133,7 @@ func runUnitSettingsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	t.Run("job_uses_location", func(t *testing.T) { fx.jobUsesTheLocation(ctx, t) })
 	fx.refusesWhatItMust(ctx, t)
 	fx.setsNamespaceDefaults(ctx, t)
+	fx.forbidsAnApplyTiming(ctx, t)
 	fx.linksManyUnits(ctx, t)
 	fx.repeatsAKeyedWrite(ctx, t)
 	fx.resetsAndAudits(ctx, t)
@@ -400,6 +401,25 @@ func (fx *unitSettingsFixture) setsNamespaceDefaults(ctx context.Context, t *tes
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"pool": "namespace-default"})))
 }
 
+// forbidsAnApplyTiming sets the apply timing of the namespace, refuses another value
+// in a unit, and then sets the first defaults again.
+func (fx *unitSettingsFixture) forbidsAnApplyTiming(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	fx.run(ctx, t, fx.admin, readStep("forbid another apply timing", unitDefaultsPath, http.StatusOK,
+		inDoc(`"applyTiming":{"value":"post-merge","allowOverride":false}`, `"version":2`),
+	).sending(http.MethodPut,
+		`{"pool":"`+fx.pool+`","applyTiming":{"value":"post-merge","allowOverride":false}}`, `"1"`))
+	fx.run(ctx, t, fx.admin, readStep("refuse another apply timing in a unit", fx.settings(fx.dbID),
+		http.StatusConflict, inDoc("unit-settings.apply-timing-override-forbidden", "namespace-default"),
+	).sending(http.MethodPut, `{"applyTiming":"pre-merge"}`, `"0"`))
+	fx.run(ctx, t, fx.admin, readStep("show the namespace as the origin of the apply timing",
+		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"applyTiming": "namespace-default"})))
+	fx.run(ctx, t, fx.admin, readStep("allow another apply timing again", unitDefaultsPath, http.StatusOK,
+		inDoc(`"applyTiming":{"value":"","allowOverride":true}`, `"version":3`),
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`"}`, `"2"`))
+}
+
 // bulkResultOf is one result of a bulk answer.
 type bulkResultOf struct {
 	ID     string `json:"id"`
@@ -520,8 +540,8 @@ func (fx *unitSettingsFixture) resetsAndAudits(ctx context.Context, t *testing.T
 		}
 	}
 
-	if changed < 2 || reset != 1 || defaults != 1 {
-		t.Fatalf("the audit log holds %d changes, %d resets and %d default changes, want at least 2, 1 and 1",
+	if changed < 2 || reset != 1 || defaults != 3 {
+		t.Fatalf("the audit log holds %d changes, %d resets and %d default changes, want at least 2, 1 and 3",
 			changed, reset, defaults)
 	}
 }

@@ -67,10 +67,20 @@ func TestKeyedPutAnswersTheDefaultsOfTheWrite(t *testing.T) {
 	r := newRig(t, fullAccess()...)
 
 	before := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "0123456789abcdef", Version: 1, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "0123456789abcdef",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              1,
+		UpdatedAt:            time.Time{},
 	}
 	after := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "fedcba9876543210", Version: 2, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "fedcba9876543210",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              2,
+		UpdatedAt:            time.Time{},
 	}
 	r.store.defaults = before
 	r.store.defaultsAtPut = &after

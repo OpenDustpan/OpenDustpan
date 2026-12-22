@@ -260,8 +260,9 @@ func sameSteps(a, b []job.Step) bool {
 //
 // It refuses, before it writes, a connection that the namespace does not have
 // (ErrConnectionUnknown), a connection that cannot do what the settings use
-// it for (ErrConnectionLacksCapability) and a pool that is not a jobs pool of
-// the namespace (ErrPoolUnknown). The store refuses the rest.
+// it for (ErrConnectionLacksCapability), a pool that is not a jobs pool of
+// the namespace (ErrPoolUnknown) and an apply timing that the namespace forbids
+// (unitsettings.ErrOverrideForbidden). The store refuses the rest.
 func (s *Service) Put(
 	ctx context.Context, in *unitsettings.Settings, expected int64, e audit.Entry,
 ) (View, error) {
@@ -282,6 +283,13 @@ func (s *Service) Put(
 	cur, err := s.Read(ctx, in.Unit)
 	if err != nil {
 		return View{}, err
+	}
+
+	// Defense in depth: the store checks the override again in the transaction of the
+	// write, with the defaults of that transaction. This check stays so that a refused
+	// timing never reaches the store.
+	if overrideErr := unitsettings.CheckOverride(&cur.Settings, in, cur.Defaults); overrideErr != nil {
+		return View{}, fmt.Errorf("unit settings: %w", overrideErr)
 	}
 
 	if refErr := s.checkReferences(ctx, in, &cur); refErr != nil {
@@ -355,17 +363,18 @@ func (s *Service) Defaults(ctx context.Context, ns namespace.Name) (unitsettings
 	return d, nil
 }
 
-// SetDefaults stores the pool as the unit defaults of ns, over the defaults at
-// version expected. It refuses a pool that is not a jobs pool of ns.
+// SetDefaults stores d as the unit defaults of its namespace, over the defaults at
+// version expected. It refuses a pool that is not a jobs pool of the namespace.
 func (s *Service) SetDefaults(
-	ctx context.Context, ns namespace.Name, pool string, expected int64, e audit.Entry,
+	ctx context.Context, d unitsettings.NamespaceDefaults, expected int64, e audit.Entry,
 ) (unitsettings.NamespaceDefaults, error) {
-	d := unitsettings.NamespaceDefaults{Namespace: ns, Pool: pool, Version: 0, UpdatedAt: time.Time{}}
+	ns := d.Namespace
+
 	if err := d.Validate(); err != nil {
 		return unitsettings.NamespaceDefaults{}, fmt.Errorf("unit defaults: %w", err)
 	}
 
-	if err := s.checkPool(ctx, ns, pool); err != nil {
+	if err := s.checkPool(ctx, ns, d.Pool); err != nil {
 		return unitsettings.NamespaceDefaults{}, err
 	}
 

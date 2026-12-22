@@ -1896,6 +1896,8 @@ CREATE TABLE trust_rules (
 CREATE TABLE unit_defaults (
     namespace_id text NOT NULL,
     pool text NOT NULL,
+    apply_timing text NOT NULL,
+    forbid_timing_override boolean NOT NULL,
     version bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT unit_defaults_version_check CHECK ((version >= 1))

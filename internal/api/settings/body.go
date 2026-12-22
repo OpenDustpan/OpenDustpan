@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -59,6 +60,7 @@ type settingsBody struct {
 	CodeLocation   codeLocationBody   `json:"codeLocation"`
 	WriteBack      writeBackBody      `json:"writeBack"`
 	ReviewRequests reviewRequestsBody `json:"reviewRequests"`
+	ApplyTiming    string             `json:"applyTiming"`
 	Steps          []stepBody         `json:"steps"`
 }
 
@@ -98,6 +100,7 @@ type effectiveBody struct {
 	Delivery       stringField `json:"delivery"`
 	Files          listField   `json:"files"`
 	ReviewRequests boolField   `json:"reviewRequests"`
+	ApplyTiming    stringField `json:"applyTiming"`
 	Steps          stepsField  `json:"steps"`
 }
 
@@ -112,16 +115,43 @@ type settingsResponse struct {
 	Effective effectiveBody `json:"effective"`
 }
 
-// defaultsBody is the unit defaults of a namespace in a request. Only the pool
-// has a default.
+// timingRequest is the default apply timing in a request. A missing AllowOverride is
+// true.
+type timingRequest struct {
+	Value         string `json:"value"`
+	AllowOverride *bool  `json:"allowOverride,omitempty"`
+}
+
+// defaultTimingBody is the default apply timing in an answer.
+type defaultTimingBody struct {
+	Value         string `json:"value"`
+	AllowOverride bool   `json:"allowOverride"`
+}
+
+// defaultsBody is the unit defaults of a namespace in a request.
 type defaultsBody struct {
-	Pool string `json:"pool"`
+	Pool        string        `json:"pool"`
+	ApplyTiming timingRequest `json:"applyTiming"`
+}
+
+// toDefaults builds the unit defaults of ns from the body. It checks no rule of the
+// defaults: Validate does.
+func (b *defaultsBody) toDefaults(ns namespace.Name) unitsettings.NamespaceDefaults {
+	allow := b.ApplyTiming.AllowOverride
+
+	return unitsettings.NamespaceDefaults{
+		Namespace: ns, Pool: b.Pool, ApplyTiming: unitsettings.ApplyTiming(b.ApplyTiming.Value),
+		ForbidTimingOverride: allow != nil && !*allow, Version: 0, UpdatedAt: time.Time{},
+	}
 }
 
 // defaultsResponse is the unit defaults of a namespace in an answer.
 type defaultsResponse struct {
 	Namespace string `json:"namespace"`
 	Pool      string `json:"pool"`
+
+	ApplyTiming defaultTimingBody `json:"applyTiming"`
+
 	Version   int64  `json:"version"`
 	UpdatedAt string `json:"updatedAt"`
 }
@@ -204,6 +234,7 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: job.Delivery(b.WriteBack.Delivery), Files: b.WriteBack.Files},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: b.ReviewRequests.Enabled},
+		ApplyTiming:    unitsettings.ApplyTiming(b.ApplyTiming),
 		Steps:          steps,
 		Version:        0,
 		UpdatedAt:      time.Time{},
@@ -302,6 +333,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			},
 			WriteBack:      writeBackBody{Delivery: string(s.WriteBack.Delivery), Files: nonNil(s.WriteBack.Files)},
 			ReviewRequests: reviewRequestsBody{Enabled: s.ReviewRequests.Enabled},
+			ApplyTiming:    string(s.ApplyTiming),
 			Steps:          stepBodies(s.Steps),
 		},
 		Effective: effectiveBody{
@@ -314,6 +346,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			Delivery:       stringField{Value: string(e.Delivery.Value), Origin: string(e.Delivery.Origin)},
 			Files:          listField{Value: nonNil(e.Files.Value), Origin: string(e.Files.Origin)},
 			ReviewRequests: boolField{Value: e.ReviewRequests.Value, Origin: string(e.ReviewRequests.Origin)},
+			ApplyTiming:    stringField{Value: string(e.ApplyTiming.Value), Origin: string(e.ApplyTiming.Origin)},
 			Steps:          stepsField{Value: stepBodies(e.Steps.Value), Origin: string(e.Steps.Origin)},
 		},
 	}

@@ -21,7 +21,7 @@ const (
 // Validate returns an error that wraps ErrInvalid for settings that the
 // server must not store. It checks:
 //   - the unit: a unit reference with a stable unit ID,
-//   - the executor and the delivery: empty or a known value,
+//   - the executor, the delivery and the apply timing: empty or a known value,
 //   - the pool: empty or a runner pool ID,
 //   - the connection: empty or a Git host connection ID,
 //   - the repository, the ref and the directory with the rule of
@@ -54,6 +54,10 @@ func (s *Settings) validateFields() error {
 	}
 
 	if err := CheckPool(s.Pool); err != nil {
+		return err
+	}
+
+	if err := CheckTiming(s.ApplyTiming, false); err != nil {
 		return err
 	}
 
@@ -179,7 +183,11 @@ func validateSteps(steps []job.Step) error {
 // Validate returns an error that wraps ErrInvalid for defaults that the server
 // must not store.
 func (d NamespaceDefaults) Validate() error {
-	return CheckPool(d.Pool)
+	if err := CheckPool(d.Pool); err != nil {
+		return err
+	}
+
+	return CheckTiming(d.ApplyTiming, d.ForbidTimingOverride)
 }
 
 func orDefault(v, def string) string {

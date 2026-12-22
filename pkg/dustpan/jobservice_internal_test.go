@@ -1412,9 +1412,18 @@ type fakeSettings struct {
 
 func newFakeSettings(record *unitsettings.Settings, pool string) fakeSettings {
 	return fakeSettings{
-		Store: nil, record: record,
-		defaults: unitsettings.NamespaceDefaults{Namespace: "acme", Pool: pool, Version: 0, UpdatedAt: time.Time{}},
-		getErr:   nil, defaultsErr: nil,
+		Store:  nil,
+		record: record,
+		defaults: unitsettings.NamespaceDefaults{
+			Namespace:            "acme",
+			Pool:                 pool,
+			ApplyTiming:          "",
+			ForbidTimingOverride: false,
+			Version:              0,
+			UpdatedAt:            time.Time{},
+		},
+		getErr:      nil,
+		defaultsErr: nil,
 	}
 }
 
@@ -1505,8 +1514,8 @@ func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 			Connection: loc.Connection, Repository: loc.Repository, Ref: loc.Ref, Directory: loc.Directory,
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
-		Steps:          nil, Version: 1, UpdatedAt: time.Time{},
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
+		Steps: nil, Version: 1, UpdatedAt: time.Time{},
 	}
 }
 

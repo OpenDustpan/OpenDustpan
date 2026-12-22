@@ -1,3 +1,4 @@
+unit-settings.apply-timing-override-forbidden level:identifier
 unit-settings.bulk-size
 unit-settings.connection-lacks-capability
 unit-settings.connection-unknown
