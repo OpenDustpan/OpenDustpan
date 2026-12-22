@@ -416,8 +416,16 @@ the new value.
   if you can start a new directory to turn it off again.
 - A server has no console sign-in when it has no OIDC or LDAP provider and no
   `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a
-  loopback address). On such a server, an access token with the settings grant
-  can turn the setting off. This is a known gap. A later change closes it.
+  loopback address). Such a server cannot ask for a sign-in, so it refuses the
+  change to off with 403 `mfa.fresh-step-required`, and the setting stays on.
+  The refusal writes an audit entry, and the message names
+  `--fresh-auth-enabled`. To turn the setting off, restart
+  `opendustpan serve` with `--fresh-auth-enabled=false`.
+- `--fresh-auth-enabled`, `DUSTPAN_FRESH_AUTH_ENABLED` and the key
+  `freshAuthEnabled` of the configuration file lock the setting to on or to
+  off. A read of the settings then shows `locked: true` and the source `flag`,
+  `env` or `file`. A change of the setting to `true` or `false` through the
+  API gets 409 `settings.locked`. `opendustpan dev` does not read them.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy` for a person who meets the approval rules. The server still checks

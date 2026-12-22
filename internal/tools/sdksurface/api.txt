@@ -2346,6 +2346,9 @@ const pkg/session/sessiontest.TransportPlainName pkg/session/sessiontest.Directo
 const pkg/session/sessiontest.TransportTLS pkg/session/sessiontest.DirectoryTransport = 0
 const pkg/setting.ApplyLive pkg/setting.Apply = "live"
 const pkg/setting.ApplyRestart pkg/setting.Apply = "restart"
+const pkg/setting.FreshStepMissing pkg/setting.FreshStep = 0
+const pkg/setting.FreshStepNotAsked pkg/setting.FreshStep = 1
+const pkg/setting.FreshStepPassed pkg/setting.FreshStep = 2
 const pkg/setting.KindBool pkg/setting.Kind = "bool"
 const pkg/setting.KindInt pkg/setting.Kind = "int"
 const pkg/setting.KindString pkg/setting.Kind = "string"
@@ -7647,9 +7650,10 @@ type pkg/session/sessiontest.TestPerson struct{AuthTime time.Time; Subject strin
 type pkg/session/sessiontest.TicketStoreHarness struct{Open func(t *testing.T) pkg/session.TicketStore; Reopen func(t *testing.T, old pkg/session.TicketStore) pkg/session.TicketStore}
 type pkg/session/sessiontest.TicketsFixture struct{Tickets pkg/session.UsedTickets; Advance func(d time.Duration); Now func() time.Time}
 type pkg/setting.Apply string
-type pkg/setting.ChangeInput struct{Registry *pkg/setting.Registry; Static pkg/setting.Static; Patch pkg/setting.Patch; Entry pkg/audit.Entry; IfMatch int64; Fresh bool; AtMs int64; Guards []pkg/setting.Guard}
+type pkg/setting.ChangeInput struct{Registry *pkg/setting.Registry; Static pkg/setting.Static; Patch pkg/setting.Patch; Entry pkg/audit.Entry; IfMatch int64; Fresh pkg/setting.FreshStep; AtMs int64; Guards []pkg/setting.Guard}
 type pkg/setting.Declaration struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Default string; Secret bool; Database bool; StaticCredentialHost bool; Apply pkg/setting.Apply; Limit int; Check func(value string) error; ReducesSecurity func(old string, next string) bool; Doc string}
 type pkg/setting.Edit struct{Key string; Value string; Delete bool}
+type pkg/setting.FreshStep uint8
 type pkg/setting.Guard interface{CheckChange(ctx context.Context, tx pkg/setting.Tx, scope pkg/setting.Scope, after pkg/setting.Resource) error}
 type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
 type pkg/setting.KeyError struct{Err error; Key string; Reason string; Source pkg/setting.Source; By string}
@@ -7658,7 +7662,7 @@ type pkg/setting.Level string
 type pkg/setting.Namespaces interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/setting.NoStatic struct{}
 type pkg/setting.Patch []pkg/setting.Edit
-type pkg/setting.PatchRequest struct{Entry pkg/audit.Entry; IfMatch int64; Fresh bool}
+type pkg/setting.PatchRequest struct{Entry pkg/audit.Entry; IfMatch int64; Fresh pkg/setting.FreshStep}
 type pkg/setting.Registry struct{}
 type pkg/setting.Resource struct{Items []pkg/setting.Item; Revision int64}
 type pkg/setting.Result struct{Resource pkg/setting.Resource; Changed []string}
