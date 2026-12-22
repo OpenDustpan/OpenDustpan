@@ -2,6 +2,7 @@
 package gatepack
 
 import (
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -36,19 +37,21 @@ func List() ([]Pack, error) {
 	return []Pack{p}, nil
 }
 
-// Find returns a fresh copy of the shipped pack id, and false for an ID that no
-// pack has.
-func Find(id string) (*Pack, bool, error) {
+// ErrNotFound reports an ID that no shipped pack has.
+var ErrNotFound = errors.New("no such starter pack")
+
+// Find returns a fresh copy of the shipped pack id, or ErrNotFound.
+func Find(id string) (Pack, error) {
 	packs, err := List()
 	if err != nil {
-		return nil, false, err
+		return Pack{}, err
 	}
 	for i := range packs {
 		if packs[i].ID == id {
-			return &packs[i], true, nil
+			return packs[i], nil
 		}
 	}
-	return nil, false, nil
+	return Pack{}, ErrNotFound
 }
 
 // GateAt returns the gate of the pack as a new gate of scope. It returns

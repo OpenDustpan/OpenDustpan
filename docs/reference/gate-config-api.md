@@ -104,8 +104,9 @@ The pack has no approval rule.
 
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs
 `namespace:manage-gates` on the namespace. It takes no body. It adds the gate of
-the pack to the namespace in `evaluate` mode, so the gate records its result and
-refuses nothing.
+the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
+no change. The server does not evaluate gates at `change.planned` for a job yet,
+so the gate of the pack `change-plan` writes no decision record in this version.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
@@ -123,14 +124,24 @@ The answer has status 201, the pack, and the stored gate:
 
 The example shows some of the fields of the gate. An install works with an access
 token and asks for no recent sign-in, because it only adds a gate that refuses
-nothing. To change the gate to `enforce` mode, use
+no change. One effect stays: while the namespace has the gate, the installation
+cannot save a `final` gate with the same ID. To change the gate to `enforce` mode, use
 `PUT {scope}/gates/require-plan`, which needs a recent sign-in.
 
 | Status | Code | Reason |
 | --- | --- | --- |
-| 403 | | The caller does not have `namespace:manage-gates` on the namespace |
+| 400 | | The request has a body |
+| 403 | `access.denied` | The caller does not have `namespace:manage-gates` on the namespace |
 | 404 | `gate.not-found` | The server ships no pack with this ID |
-| 409 | `gate.version-conflict` | The namespace has a gate with the ID of the pack gate. The install changes nothing. To install the pack again, delete that gate first |
+| 409 | `gate.version-conflict` | The namespace has a gate with the ID of the pack gate. The install changes nothing |
+| 409 | `gate.final` | The installation has a `final` gate with the ID of the pack gate |
+| 422 | `gate.limit` | The namespace has the maximum number of gates |
+| 503 | `gate.unavailable` | The server cannot check the gate |
+
+To install a pack again, or a later version of it, delete its gate first with
+`DELETE {scope}/gates/{id}`. The delete needs a recent sign-in. You then lose
+your changes of the gate, and an `enforce` mode: the new gate starts in
+`evaluate` mode.
 
 The server writes one audit entry for each install. The entry names the caller
 and the gate, and its reason names the pack and the version.

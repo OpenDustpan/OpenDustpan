@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -43,7 +44,7 @@ var errNoGatePack = &codedError{
 
 // gatePackRoutes returns the list and the install of the starter packs. An
 // install asks for no fresh sign-in: it only adds a gate in evaluate mode, and
-// such a gate refuses nothing. The switch of that gate to enforce is a write of
+// such a gate refuses no change. The switch of that gate to enforce is a write of
 // the gate, which asks for one.
 func (h *Handler) gatePackRoutes() []Route {
 	manage := identity.ActionNamespaceManageGates
@@ -75,6 +76,14 @@ func packBodyOf(p *gatepack.Pack) gatePackBody {
 	return gatePackBody{ID: p.ID, Version: p.Version, Framework: p.Framework}
 }
 
+// packFindError returns the answer for the error err of gatepack.Find.
+func packFindError(err error) error {
+	if errors.Is(err, gatepack.ErrNotFound) {
+		return errNoGatePack
+	}
+	return err
+}
+
 // installGatePack serves POST {namespace}/gate-packs/{id}/install. A pack has
 // one gate, so one write installs it all or not at all. The write takes version
 // 0, so the store refuses a gate ID that the namespace holds, also when two
@@ -82,12 +91,16 @@ func packBodyOf(p *gatepack.Pack) gatePackBody {
 func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
-	pack, found, err := gatepack.Find(r.PathValue("id"))
-	if err == nil && !found {
-		err = errNoGatePack
+	// The route takes no body. A body that it ignored could look like an
+	// accepted mode.
+	if n, readErr := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || !errors.Is(readErr, io.EOF) {
+		h.writeError(ctx, w, errInvalidBody)
+		return
 	}
+
+	pack, err := gatepack.Find(r.PathValue("id"))
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, packFindError(err))
 		return
 	}
 
@@ -98,6 +111,9 @@ func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p iden
 	}
 
 	entry := gateEntry(r, p, obj)
+	// The entry of a console session holds the change sessionId, and PutGate
+	// takes only the changes of held locks. A gate of a pack has none.
+	entry.Changes = nil
 	entry.Reason = fmt.Sprintf("installed from starter pack %s version %d", pack.ID, pack.Version)
 
 	stored, err := h.gates.PutGate(ctx, g, 0, "", entry)
@@ -107,7 +123,7 @@ func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p iden
 			code:   errcode.GateVersionConflict,
 			args:   nil,
 			message: fmt.Sprintf(
-				"the namespace has a gate with the ID %s: delete it before you install the pack",
+				"the namespace has a gate with the ID %s: read it before you delete it to install the pack",
 				g.ID,
 			),
 		}
@@ -118,7 +134,7 @@ func (h *Handler) installGatePack(w http.ResponseWriter, r *http.Request, p iden
 	}
 
 	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusCreated, gatePackInstallBody{Pack: packBodyOf(pack), Gate: gateOf(stored)})
+	h.writeJSON(ctx, w, http.StatusCreated, gatePackInstallBody{Pack: packBodyOf(&pack), Gate: gateOf(stored)})
 }
 
 func (h *Handler) listGatePacks(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {

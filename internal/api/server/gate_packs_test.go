@@ -153,8 +153,8 @@ func TestInstallGatePackOnlyAdds(t *testing.T) {
 	if got := serveGate(t, h, gateCall{http.MethodGet, path, "", ""}).Body.String(); !strings.Contains(got, `"mine"`) {
 		t.Fatalf("gate = %s, want it unchanged", got)
 	}
-	if last := packEntries(t, st); len(last) != 2 {
-		t.Fatalf("entries = %+v, want the save and the refusal", last)
+	if denied := deniedPackReasons(t, st); !slices.Equal(denied, []string{errcode.GateVersionConflict}) {
+		t.Fatalf("refusals in the audit log = %v, want one conflict", denied)
 	}
 
 	// After a delete, the pack installs again.
@@ -212,5 +212,68 @@ func TestInstallGatePackRefusals(t *testing.T) {
 				t.Fatal("a refused install made a gate")
 			}
 		})
+	}
+}
+
+// deniedPackReasons returns the reason of each denied gate write in acme.
+func deniedPackReasons(t *testing.T, st *sqlite.Store) []string {
+	t.Helper()
+	var out []string
+	entries := packEntries(t, st)
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeDenied {
+			out = append(out, entries[i].Reason)
+		}
+	}
+	return out
+}
+
+// TestInstallGatePackWithASession installs from the console, whose audit entry
+// also holds the session. The sign-in is old, because an install does not ask
+// for a recent one. A request with no CSRF value is refused.
+func TestInstallGatePackWithASession(t *testing.T) {
+	t.Parallel()
+	e := newSignInEnv(t, true)
+	stale := e.staleSession(t)
+	target := gateBase + testNamespace + "/gate-packs/change-plan/install"
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, http.NoBody)
+	req.AddCookie(stale)
+	forged := httptest.NewRecorder()
+	e.handler.ServeHTTP(forged, req)
+	wantStatus(t, forged, http.StatusForbidden)
+
+	wantStatus(t, e.postWithSession(t, stale, target, ""), http.StatusCreated)
+}
+
+func TestInstallGatePackRefusesABody(t *testing.T) {
+	t.Parallel()
+	st, h := newGateHandler(t, adminGates())
+	for _, body := range []string{`{"mode":"enforce"}`, `{}`, " "} {
+		rec := serveGate(t, h, gateCall{http.MethodPost, gateBase + packInstall, body, ""})
+		wantStatus(t, rec, http.StatusBadRequest)
+	}
+	if got := deniedPackReasons(t, st); len(got) != 3 {
+		t.Fatalf("refusals in the audit log = %v, want 3", got)
+	}
+	wantStatus(t, installPack(t, h), http.StatusCreated)
+}
+
+// TestInstallGatePackUnderAFinalGate has a final gate of the installation with
+// the ID of the pack gate. The answer must not tell the caller to delete a gate
+// that the namespace does not have.
+func TestInstallGatePackUnderAFinalGate(t *testing.T) {
+	t.Parallel()
+	st, h := newGateHandler(t, adminGatesAndInstallation())
+	const final = `{"decisionPoint":"change.planned","condition":"context.plan.available","unless":"",` +
+		`"outcome":"warn","message":"wide","mode":"evaluate","onError":"fail","final":true}`
+	wantStatus(t, serveGate(t, h, gateCall{http.MethodPut, installationBase + "/gates/require-plan", final, ""}),
+		http.StatusOK)
+
+	rec := installPack(t, h)
+	wantStatus(t, rec, http.StatusConflict)
+	wantCode(t, rec, errcode.GateFinal)
+	if got := deniedPackReasons(t, st); !slices.Equal(got, []string{errcode.GateFinal}) {
+		t.Fatalf("refusals in the audit log = %v, want one", got)
 	}
 }

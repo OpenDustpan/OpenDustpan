@@ -119,7 +119,8 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here.
-- `reason`: the text that a person gave for the action, else omitted. It has
+- `reason`: the text that a person gave for the action, or a text of the
+  server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
   a control character, a format character or a line or paragraph
   separator, is refused. A force-unlock can carry one.

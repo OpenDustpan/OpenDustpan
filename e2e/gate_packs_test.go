@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -147,15 +148,17 @@ func checkPackDenial(t *testing.T, env *e2e.Env) {
 func TestGatePackCoverage(t *testing.T) {
 	t.Parallel()
 	const path = "/api/dustpan/v1/namespaces/{namespace}/gate-packs"
-	route := e2e.RouteRef{Method: http.MethodGet, Path: path}
 	allowed := e2e.CoverageAllowlist()
-	if missing := e2e.UncoveredRoutes([]e2e.RouteRef{route}, allowed, nil); len(missing) != 0 {
-		t.Fatalf("uncovered route: %s", route)
-	}
-	for _, entry := range allowed {
-		if entry.Method == route.Method && entry.Path == path && entry.CoveringTest == "TestGatePackCatalog" {
-			return
+	for _, route := range []e2e.RouteRef{
+		{Method: http.MethodGet, Path: path}, {Method: http.MethodPost, Path: path + "/{id}/install"},
+	} {
+		if missing := e2e.UncoveredRoutes([]e2e.RouteRef{route}, allowed, nil); len(missing) != 0 {
+			t.Fatalf("uncovered route: %s", route)
+		}
+		if !slices.ContainsFunc(allowed, func(a e2e.AllowEntry) bool {
+			return a.Method == route.Method && a.Path == route.Path && a.CoveringTest == "TestGatePackCatalog"
+		}) {
+			t.Fatalf("%s needs TestGatePackCatalog", route)
 		}
 	}
-	t.Fatal("the starter pack list needs TestGatePackCatalog")
 }

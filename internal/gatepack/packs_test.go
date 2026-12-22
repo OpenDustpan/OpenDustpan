@@ -64,12 +64,12 @@ func TestStarterPackRefusals(t *testing.T) {
 
 func TestFindAndGateAt(t *testing.T) {
 	t.Parallel()
-	if _, found, err := gatepack.Find("other"); found || err != nil {
-		t.Fatalf("Find(other) = %v, %v, want no pack", found, err)
+	if _, err := gatepack.Find("other"); !errors.Is(err, gatepack.ErrNotFound) {
+		t.Fatalf("Find(other) = %v, want ErrNotFound", err)
 	}
-	p, found, err := gatepack.Find("change-plan")
-	if !found || err != nil {
-		t.Fatalf("Find(change-plan) = %v, %v", found, err)
+	p, err := gatepack.Find("change-plan")
+	if err != nil {
+		t.Fatalf("Find(change-plan) = %v", err)
 	}
 	scope := gate.NamespaceScope("acme")
 	g, err := p.GateAt(scope)

@@ -29,7 +29,7 @@
 ## Starter pack install
 
 - [x] Install a pack with `POST /api/dustpan/v1/namespaces/{namespace}/gate-packs/{id}/install` in `internal/api/server/gate_packs.go`. The action is namespace:manage-gates, with no fresh sign-in. The audit entry names the pack and its version. Check: `TestInstallGatePack` in `internal/api/server/gate_packs_test.go`.
-- [x] Refuse an install that is not only an addition. Check: `TestInstallGatePackOnlyAdds` and `TestInstallGatePackAtTheSameTime` give 409 for an ID that exists. `TestInstallGatePackRefusals` checks the grant, the namespace and the pack ID.
+- [x] Refuse an install that is not only an addition. Check: `TestInstallGatePackOnlyAdds` and `TestInstallGatePackAtTheSameTime` give 409 for an ID that exists. `TestInstallGatePackUnderAFinalGate` gives 409 for a final gate of the installation. `TestInstallGatePackRefusals` checks the grant, the namespace and the pack ID. `TestInstallGatePackWithASession` installs from a console session with an old sign-in.
 - [x] Check the pack again before the write in `internal/gatepack/packs.go`. Check: `TestStarterPackRefusals` gives each changed pack to `GateAt` directly.
 - [x] Document the install in `docs/reference/gate-config-api.md`, and install a pack with a personal token in `e2e/gate_packs_test.go`.
 
