@@ -90,6 +90,19 @@ func (d sealedDB) RecordCount(t *testing.T) int {
 	return n
 }
 
+func (d sealedDB) ChangeRows(t *testing.T, query string) {
+	t.Helper()
+	d.exec(t, query)
+}
+
+func (d sealedDB) FailAttach(t *testing.T) {
+	t.Helper()
+	d.exec(t, `CREATE FUNCTION fail_attach() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'attachment failed'; END; $$;
+ CREATE TRIGGER fail_attach AFTER UPDATE OF fingerprint ON idempotency_records
+ FOR EACH ROW EXECUTE FUNCTION fail_attach()`)
+}
+
 // exec runs the statement query on the schema.
 func (d sealedDB) exec(t *testing.T, query string) {
 	t.Helper()
@@ -145,17 +158,4 @@ func TestIdempotencySealedKey(t *testing.T) {
 	}
 	idempotencytest.RunSealed(t, factory)
 	storefixture.RunStream(t, factory)
-}
-
-func (d sealedDB) ChangeRows(t *testing.T, query string) {
-	t.Helper()
-	d.exec(t, query)
-}
-
-func (d sealedDB) FailAttach(t *testing.T) {
-	t.Helper()
-	d.exec(t, `CREATE FUNCTION fail_attach() RETURNS trigger LANGUAGE plpgsql AS $$
- BEGIN RAISE EXCEPTION 'attachment failed'; END; $$;
- CREATE TRIGGER fail_attach AFTER UPDATE OF fingerprint ON idempotency_records
- FOR EACH ROW EXECUTE FUNCTION fail_attach()`)
 }

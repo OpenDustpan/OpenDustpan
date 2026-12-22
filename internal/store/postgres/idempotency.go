@@ -291,6 +291,19 @@ func (i *Idempotency) Sweep(ctx context.Context, now time.Time) (int, error) {
 	return int(n), nil
 }
 
+// BeginStream reserves and fingerprints a stream on the normal write path.
+func (i *Idempotency) BeginStream(
+	ctx context.Context,
+	r idempotency.Ref,
+	in codec.Stream,
+) (idempotency.Result, error) {
+	ops := codec.StreamOps[*db.Queries]{
+		Run: i.store.inTx, Keys: i.keys, KeyOps: sharedKeyOps, Exclusive: exclusiveKeyOps,
+		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint,
+	}
+	return ops.BeginStream(ctx, r, in)
+}
+
 // attempt runs one transaction of Begin with the key operations that keyOps
 // makes, on the transaction path that run gives. It returns
 // codec.ErrIdempotencyResetNeeded when the key row needs a reset and the
@@ -336,19 +349,6 @@ func finishCompletion(ctx context.Context, q *db.Queries, result any) error {
 	return c.Finish(result, func(token string, a idempotency.Answer) error {
 		return completeIdempotencyRecord(ctx, q, c.Ref, token, a)
 	})
-}
-
-// BeginStream reserves and fingerprints a stream on the normal write path.
-func (i *Idempotency) BeginStream(
-	ctx context.Context,
-	r idempotency.Ref,
-	in codec.Stream,
-) (idempotency.Result, error) {
-	ops := codec.StreamOps[*db.Queries]{
-		Run: i.store.inTx, Keys: i.keys, KeyOps: sharedKeyOps, Exclusive: exclusiveKeyOps,
-		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint,
-	}
-	return ops.BeginStream(ctx, r, in)
 }
 
 func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) error {

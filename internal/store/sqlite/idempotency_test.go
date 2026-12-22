@@ -128,6 +128,12 @@ func (d *sealedDB) RecordCount(t *testing.T) int {
 	return n
 }
 
+func (d *sealedDB) FailAttach(t *testing.T) {
+	t.Helper()
+	d.ChangeRows(t, `CREATE TRIGGER fail_attach AFTER UPDATE OF fingerprint ON idempotency_records
+ BEGIN SELECT RAISE(ABORT, 'attachment failed'); END`)
+}
+
 // closeCurrent closes the open store, if any.
 func (d *sealedDB) closeCurrent(t *testing.T) {
 	t.Helper()
@@ -223,10 +229,4 @@ func TestIdempotencyKeepsNoRequestBytes(t *testing.T) {
 			t.Errorf("%s holds the request bytes", name)
 		}
 	}
-}
-
-func (d *sealedDB) FailAttach(t *testing.T) {
-	t.Helper()
-	d.ChangeRows(t, `CREATE TRIGGER fail_attach AFTER UPDATE OF fingerprint ON idempotency_records
- BEGIN SELECT RAISE(ABORT, 'attachment failed'); END`)
 }
