@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -157,6 +158,32 @@ func TestReadInTimeSetsAndRemovesTheDeadline(t *testing.T) {
 
 		if want == nil && (len(w.reads) != 2 || w.reads[0].IsZero() || !w.reads[1].IsZero()) {
 			t.Errorf("deadlines = %v, want one time and then the zero time", w.reads)
+		}
+
+		lease.Release()
+	}
+}
+
+// TestReadInTimeKeepsTheDeadlineAfterAFailedRead checks that a body that fails,
+// and a body over the size limit, leave the deadline at the connection. Without
+// it the server waits for the rest of the body with no time limit.
+func TestReadInTimeKeepsTheDeadlineAfterAFailedRead(t *testing.T) {
+	t.Parallel()
+
+	for name, body := range map[string]io.Reader{
+		"a body that fails":   iotest.ErrReader(io.ErrUnexpectedEOF),
+		"a body over 8 bytes": strings.NewReader("0123456789"),
+	} {
+		w := &deadlineWriter{ResponseWriter: nil, reads: nil, failAt: 0}
+		lease := testLease(t)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body)
+
+		if _, err := readInTime(w, req, stateRead{limit: 8, timeout: time.Minute, lease: lease}); err == nil {
+			t.Errorf("%s: readInTime = nil, want an error", name)
+		}
+
+		if len(w.reads) != 1 || w.reads[0].IsZero() {
+			t.Errorf("%s: deadlines = %v, want the one of the read", name, w.reads)
 		}
 
 		lease.Release()

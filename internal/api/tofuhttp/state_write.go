@@ -242,7 +242,7 @@ type stateRead struct {
 // removes the deadline, so that it covers only the read and never the store
 // write. The HTTP/1 server of the standard library removes it too when the body
 // ends; this step does not rely on that. After a failed read the deadline
-// stays, so that the server does not wait for the rest of the body.
+// stays, so that the server waits for the rest of the body no longer than that.
 func readInTime(w http.ResponseWriter, r *http.Request, b stateRead) ([]byte, error) {
 	ctl := http.NewResponseController(w)
 

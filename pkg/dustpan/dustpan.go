@@ -2519,7 +2519,9 @@ func newSessionPolicyService(cfg *settings) (*session.Policies, error) {
 // succeeded, every route answers 503 in the error shape of its adapter,
 // except GET /health/live, which answers 204. GET /health/ready answers 503
 // in this time. A forgotten Start so fails at the first request, and not
-// open. A backup that a request starts waits for a worker. An SDK user who
+// open. A response writer that wraps the one of the server needs an Unwrap
+// method: an unlocked state write that meets the gates is refused when the
+// handler cannot set a read deadline. A backup that a request starts waits for a worker. An SDK user who
 // serves Handler without Run must call Work on the service that Backups
 // returns, or no instance runs the backup. Only Run ends the waiting polls of
 // the runners at a stop: http.Server.Shutdown of your own server can wait up to
