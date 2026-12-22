@@ -23246,7 +23246,7 @@ WITH open_jobs AS MATERIALIZED (
     SELECT o.id
     FROM jobs AS o
     WHERE o.namespace_id = $2
-      AND o.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND o.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
 )
 SELECT j.id, octet_length(j.body)::bigint AS body_bytes
 FROM open_jobs
