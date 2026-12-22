@@ -1,10 +1,14 @@
 package run
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 
@@ -91,6 +95,44 @@ func TestAClaimLostBeforeThePlanReadStartsNothing(t *testing.T) {
 	step := stepOf()
 	if res := r.freshStep(t.Context(), &step); res.reason != claimLostReason {
 		t.Fatalf("freshStep = %+v, want the lost claim", res)
+	}
+}
+
+// TestRefusePlanChecksTheClaimAfterTheRead calls refusePlan with the correct plan
+// in the checkout. It refuses the step only when the claim is lost.
+func TestRefusePlanChecksTheClaimAfterTheRead(t *testing.T) {
+	t.Parallel()
+
+	const content = "plan"
+
+	for _, lost := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lost %t", lost), func(t *testing.T) {
+			t.Parallel()
+
+			hash := sha256.Sum256([]byte(content))
+			a := assignmentOf("job-1", "apply")
+			a.Plan = &protocol.Plan{ID: "pln-1", ApplyPath: "tfplan", Parts: []protocol.PlanPart{
+				{Kind: "plan-apply", Size: int64(len(content)), SHA256: hex.EncodeToString(hash[:])},
+			}}
+
+			r := guardRun(t, newGuardTransport(), a)
+			if err := os.WriteFile(filepath.Join(r.checkout, "tfplan"), []byte(content), 0o600); err != nil {
+				t.Fatalf("write the plan: %v", err)
+			}
+
+			if lost {
+				r.markLost()
+			}
+
+			step := stepOf()
+
+			var log launcher.Masker
+
+			res, refused := r.refusePlan(t.Context(), &step, log)
+			if refused != lost || (lost && res.reason != claimLostReason) {
+				t.Fatalf("refusePlan = %+v, %t; want refused %t", res, refused, lost)
+			}
+		})
 	}
 }
 

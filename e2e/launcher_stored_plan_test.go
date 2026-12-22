@@ -93,7 +93,7 @@ func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 	// The plan phase records the state version at its claim, so the workspace
 	// gets its state before the runner polls.
 	c := claimAPhaseOf(t, env, func(id string) {
-		env.AddApplyPhase(ctx, t, id)
+		env.AddApplyPhase(t.Context(), t, id)
 
 		ws, base = seedState(t, env)
 	})
@@ -179,7 +179,16 @@ func seedState(t *testing.T, env *e2e.Env) (string, mergeUpload) {
 func pollFor(ctx context.Context, t *testing.T, c claimed, limit time.Duration) *protocol.Work {
 	t.Helper()
 
-	for end := time.Now().Add(limit); time.Now().Before(end); {
+	end := time.NewTimer(limit)
+	defer end.Stop()
+
+	for {
+		select {
+		case <-end.C:
+			t.Fatalf("the runner got no apply phase of the job %s in %s", c.job, limit)
+		default:
+		}
+
 		if work := c.runner.Poll(ctx, t, pollWait); work != nil {
 			if work.Job != c.job {
 				t.Fatalf("poll = %+v, want the job %s", work, c.job)
@@ -188,10 +197,6 @@ func pollFor(ctx context.Context, t *testing.T, c claimed, limit time.Duration) 
 			return work
 		}
 	}
-
-	t.Fatalf("the runner got no apply phase of the job %s in %s", c.job, limit)
-
-	return nil
 }
 
 // tokenOfTheStep waits for the answer of the helper and returns its token.
@@ -216,7 +221,16 @@ func tokenOfTheStep(t *testing.T, sync string) string {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 
-	for end := time.Now().Add(launcherLimit); time.Now().Before(end); <-tick.C {
+	end := time.NewTimer(launcherLimit)
+	defer end.Stop()
+
+	for {
+		select {
+		case <-end.C:
+			t.Fatal("the step init did not ask the helper for a token")
+		case <-tick.C:
+		}
+
 		data, err := root.ReadFile("own")
 		if err != nil {
 			continue
@@ -228,10 +242,6 @@ func tokenOfTheStep(t *testing.T, sync string) string {
 
 		return answer.Token
 	}
-
-	t.Fatal("the step init did not ask the helper for a token")
-
-	return ""
 }
 
 // writeSync writes text to the file name of the directory that the test shares

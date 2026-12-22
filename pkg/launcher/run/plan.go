@@ -205,8 +205,9 @@ func (r *phaseRun) refusePlan(ctx context.Context, step *protocol.Step, log laun
 
 	err := r.ensurePlan(work, log)
 	if err == nil {
-		// The claim can end while the launcher reads the plan. The step then
-		// never starts: another runner can own the claim.
+		// Defense in depth: execStarted checks the claim before the start, and
+		// the wait loop ends a step that runs; this check stays so that a claim
+		// that ended during the read of the plan gets no credentials of a step.
 		reason := r.endReason()
 
 		return stepResult{exitCode: -1, reason: reason}, reason != ""
