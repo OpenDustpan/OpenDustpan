@@ -198,6 +198,14 @@ that passed the apply decision. The access limits still hold for a job token.
 Each other write with a job token is denied, also a write to a unit that the
 job does not hold. Such a denial runs no gate and writes no decision record.
 
+These rules also hold when a job token creates a Pulumi update, a refresh or a
+destroy, or starts one. A job in its plan phase can create and start only a
+preview or a dry run. The start has its own check, because another principal
+can have created the update. A job token meets the gates at the create and at
+the start, with the operation kind `apply`, `refresh` or `destroy`. The server
+does not check the Pulumi update of a person yet, so the effective value still
+names `pulumi.update` as `unchecked`.
+
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
 decision record for it, and a gate in `enforce` mode with the outcome `deny`

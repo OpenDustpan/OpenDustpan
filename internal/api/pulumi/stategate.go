@@ -6,8 +6,10 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // stateCheck says what a route writes: the action that the route needs and the
@@ -45,6 +47,110 @@ func checkDelete() stateCheck {
 // lease, so it frees the stack.
 func checkCancel() stateCheck {
 	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationUnlock}
+}
+
+// checkUpdate is the create of a `pulumi up`, `pulumi refresh` or `pulumi
+// destroy`. It returns false for each other kind: a kind that this function
+// does not know has no operation kind that a gate can read.
+func checkUpdate(kind stack.UpdateKind) (stateCheck, bool) {
+	op, known := map[stack.UpdateKind]gate.OperationKind{
+		stack.KindUpdate:  gate.OperationApply,
+		stack.KindRefresh: gate.OperationRefresh,
+		stack.KindDestroy: gate.OperationDestroy,
+	}[kind]
+
+	return stateCheck{action: identity.ActionUnitWrite, op: op}, known
+}
+
+// unknownKindText is the message of the refusal of an update create whose kind
+// has no operation kind at the gates.
+const unknownKindText = "The server does not know the operation kind of this update, so the update is refused. " +
+	"(error " + errcode.GateUnavailable + ")"
+
+// guardJobCreate asks the state guard about the update of plan before its
+// create with a job token. It returns true when the create may go on. When it
+// returns false, the answer is written.
+//
+// A job that did not pass its apply decision may only plan, so it creates a
+// preview or a dry run and no update that writes state. The create of any other
+// credential goes on with no check here.
+func (h *Handler) guardJobCreate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
+) bool {
+	return p.Credential != identity.CredentialJobToken || h.guardUpdate(w, r, p, obj, plan)
+}
+
+// guardJobStart asks the state guard before the update of the path starts with
+// a job token. It returns true when the start may go on. When it returns false,
+// the answer is written.
+//
+// Another principal can have created the update, and the start gives the lease
+// that saves state. So this check does not rely on the check of the create:
+// without it, a job that may only plan could save state through the update of a
+// person.
+func (h *Handler) guardJobStart(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if p.Credential != identity.CredentialJobToken {
+		return true
+	}
+
+	ref, id, ok := h.updateTarget(w, r)
+	if !ok {
+		return false
+	}
+
+	u, err := h.updates.Get(r.Context(), ref, id)
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return false
+	}
+
+	return h.guardUpdate(w, r, p, obj, stack.Plan{
+		Kind: u.Kind, DryRun: u.DryRun, CreatedBy: u.CreatedBy, RestoredFrom: u.RestoredFrom, GitHead: u.GitHead,
+	})
+}
+
+// guardUpdate asks the state guard about the update of plan, before its
+// create or its start with a job token. It returns true when the request may go
+// on. When it returns false, the answer is written, as guardStateWrite does.
+//
+// A preview and a dry run meet no gate, because they write no state. The
+// client chooses the dry run, but the choice also holds for each later save:
+// the server stores it with the update, and the update service and the store
+// each refuse a checkpoint, a delta and a journal batch of a dry run.
+func (h *Handler) guardUpdate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
+) bool {
+	if plan.Kind == stack.KindPreview {
+		return true
+	}
+
+	check, known := checkUpdate(plan.Kind)
+
+	// Defense in depth: the route table creates only the kinds that
+	// checkUpdate knows. This check does not rely on the route table. It stays
+	// so that a new route with a new kind never creates an update that no gate
+	// saw. It comes before the dry run, so that no option of the client skips it.
+	if !known {
+		ctx := r.Context()
+
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: check.action, Object: obj,
+			Reason:       "state.write refused with " + errcode.GateUnavailable + ": unknown update kind",
+			ReasonWithin: nil, Window: 0,
+		})
+		h.writeFailure(ctx, w, coded(http.StatusForbidden, unknownKindText, errcode.GateUnavailable))
+
+		return false
+	}
+
+	if plan.DryRun {
+		return true
+	}
+
+	return h.guardStateWrite(w, r, p, obj, check)
 }
 
 // guardStateWrite asks the state guard before the write of the route. It
