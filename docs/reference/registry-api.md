@@ -102,7 +102,9 @@ The body of `PUT /providers/{name}/versions/{version}` is:
 to the highest, with no repeat. It has one to four entries in the form `5.0`.
 `files` has one `sums`, one `signature`, one to 64 `archive` entries and at most
 one `manifest` entry. A token names a file that was staged in the same
-namespace. Each token is used once.
+namespace. A publish uses each token once: after its answer the server removes
+the staged files. After a 503 `registry.publish-busy` the server keeps them, and
+you send the same request again with the same tokens.
 
 The `manifest` file is the `terraform-registry-manifest.json` file that the
 release tools publish next to the archives. The server refuses the publish with

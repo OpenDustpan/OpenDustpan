@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -38,6 +39,7 @@ func newRegistryHarness(t *testing.T, s *sqlite.Store) registrytest.Harness {
 			return allAuditEntries(t, s, name)
 		},
 		ID: nil, Operations: nil, ExpireHolds: nil, ExpireClaims: nil, DamageReleases: nil, Maintenance: nil,
+		HoldRows: nil, KeepStoredFiles: nil, RefuseEntries: nil, WhileLocked: nil,
 	}
 }
 
@@ -130,8 +132,61 @@ func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) 
 		t.Helper()
 		run(t, `UPDATE installation SET state = 'maintenance'`)
 	}
+	h.KeepStoredFiles = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE registry_releases SET sums_sha256 = '', signature_sha256 = '', archives_json = '[]'`)
+	}
+	h.RefuseEntries = func(t *testing.T) {
+		t.Helper()
+		run(t, `CREATE TRIGGER refuse_entries BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	}
+	h.HoldRows = func(t *testing.T, name namespace.Name) []registrytest.HoldRow {
+		t.Helper()
+
+		return registryHoldRows(t, s, name)
+	}
 
 	return h
+}
+
+// registryHoldRows reads the stored holds of the namespace name.
+func registryHoldRows(t *testing.T, s *sqlite.Store, name namespace.Name) []registrytest.HoldRow {
+	t.Helper()
+
+	rows, err := sqlite.DB(s).QueryContext(t.Context(), `SELECT h.sha256, h.holder, h.purpose = 'delete',
+		h.expires_at_ms - CAST(unixepoch('now', 'subsec') * 1000 AS INTEGER)
+	FROM registry_blob_holds AS h JOIN namespaces AS n ON n.id = h.namespace_id WHERE n.name = ?`, name.String())
+	if err != nil {
+		t.Fatalf("read the holds: %v", err)
+	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			t.Errorf("close the holds: %v", closeErr)
+		}
+	}()
+
+	var out []registrytest.HoldRow
+
+	for rows.Next() {
+		var (
+			row  registrytest.HoldRow
+			left int64
+		)
+
+		if err := rows.Scan(&row.Hash, &row.Holder, &row.Delete, &left); err != nil {
+			t.Fatalf("read a hold: %v", err)
+		}
+
+		row.Left = time.Duration(left) * time.Millisecond
+		out = append(out, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the holds: %v", err)
+	}
+
+	return out
 }
 
 func registryKeyHarness(t *testing.T) registrytest.KeyHarness {

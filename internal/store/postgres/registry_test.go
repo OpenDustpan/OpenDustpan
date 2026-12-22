@@ -2,9 +2,13 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -40,6 +44,7 @@ func newRegistryHarness(t *testing.T, s *postgres.Store) registrytest.Harness {
 			return allAuditEntries(t, s, name)
 		},
 		ID: nil, Operations: nil, ExpireHolds: nil, ExpireClaims: nil, DamageReleases: nil, Maintenance: nil,
+		HoldRows: nil, KeepStoredFiles: nil, RefuseEntries: nil, WhileLocked: nil,
 	}
 }
 
@@ -147,8 +152,64 @@ func registryHoldHarness(t *testing.T, s *postgres.Store, h registrytest.Harness
 		t.Helper()
 		run(t, `UPDATE installation SET state = 'maintenance'`)
 	}
+	h.KeepStoredFiles = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE registry_releases SET sums_sha256 = '', signature_sha256 = '', archives_json = '[]'`)
+	}
+	h.RefuseEntries = func(t *testing.T) {
+		t.Helper()
+		run(t, `ALTER TABLE audit_entries ADD CONSTRAINT refuse_entries CHECK (false) NOT VALID`)
+	}
+	h.HoldRows = func(t *testing.T, name namespace.Name) []registrytest.HoldRow {
+		t.Helper()
+
+		return registryHoldRows(t, s, name)
+	}
+	h.WhileLocked = func(
+		t *testing.T, name namespace.Name, change registrytest.LockedChange, call func() error,
+	) error {
+		t.Helper()
+
+		return whileNamespaceLocked(t, s, name, change, call)
+	}
 
 	return h
+}
+
+// registryHoldRows reads the stored holds of the namespace name.
+func registryHoldRows(t *testing.T, s *postgres.Store, name namespace.Name) []registrytest.HoldRow {
+	t.Helper()
+
+	rows, err := postgres.Pool(s).Query(t.Context(), `SELECT h.sha256, h.holder, h.purpose = 'delete',
+		h.expires_at_ms - FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+	FROM registry_blob_holds AS h JOIN namespaces AS n ON n.id = h.namespace_id WHERE n.name = $1`, name.String())
+	if err != nil {
+		t.Fatalf("read the holds: %v", err)
+	}
+
+	defer rows.Close()
+
+	var out []registrytest.HoldRow
+
+	for rows.Next() {
+		var (
+			row  registrytest.HoldRow
+			left int64
+		)
+
+		if err := rows.Scan(&row.Hash, &row.Holder, &row.Delete, &left); err != nil {
+			t.Fatalf("read a hold: %v", err)
+		}
+
+		row.Left = time.Duration(left) * time.Millisecond
+		out = append(out, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the holds: %v", err)
+	}
+
+	return out
 }
 
 func registryKeyHarness(base string) registrytest.KeyFactory {
@@ -194,4 +255,76 @@ func TestRegistryKeyConformance(t *testing.T) {
 	}
 
 	registrytest.RunKeyStore(t, registryKeyHarness(base))
+}
+
+// whileNamespaceLocked runs call while another transaction holds the row of the
+// namespace name. When call waits for that transaction, the transaction makes
+// change and commits. It returns the answer of call.
+func whileNamespaceLocked(
+	t *testing.T, s *postgres.Store, name namespace.Name, change registrytest.LockedChange, call func() error,
+) error {
+	t.Helper()
+
+	const poll = 5 * time.Millisecond
+
+	tx, err := postgres.Pool(s).Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	defer func() {
+		if endErr := tx.Rollback(context.WithoutCancel(t.Context())); endErr != nil && !errors.Is(endErr, pgx.ErrTxClosed) {
+			t.Errorf("rollback: %v", endErr)
+		}
+	}()
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+
+		if _, execErr := tx.Exec(t.Context(), query, args...); execErr != nil {
+			t.Fatalf("%s: %v", query, execErr)
+		}
+	}
+
+	exec(`SELECT id FROM namespaces WHERE name = $1 FOR UPDATE`, name.String())
+
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+
+	for waiting := 0; waiting == 0; {
+		select {
+		case early := <-done:
+			t.Fatalf("the call did not wait for the lock of the namespace: %v", early)
+		case <-tick.C:
+		}
+
+		if err := tx.QueryRow(
+			t.Context(), `SELECT COUNT(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+		).Scan(&waiting); err != nil {
+			t.Fatalf("read the waiting sessions: %v", err)
+		}
+	}
+
+	if change.End {
+		exec(`UPDATE registry_blob_holds SET expires_at_ms = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`)
+	} else {
+		purpose := "publish"
+		if change.Add.Delete {
+			purpose = "delete"
+		}
+
+		exec(`INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+			SELECT id, $2, $3, $4, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint + $5
+			FROM namespaces WHERE name = $1`,
+			name.String(), change.Add.Hash, change.Add.Holder, purpose, change.Add.Left.Milliseconds())
+	}
+
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	return <-done
 }

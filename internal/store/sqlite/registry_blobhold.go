@@ -256,5 +256,10 @@ func addRegistryBlobHolds(ctx context.Context, q *db.Queries, ns namespace.Name,
 		return false, fmt.Errorf("insert registry blob holds: %w", err)
 	}
 
-	return n > 0, nil
+	added, err := h.Added(n)
+	if err != nil {
+		return false, fmt.Errorf("insert registry blob holds: %w", err)
+	}
+
+	return added, nil
 }

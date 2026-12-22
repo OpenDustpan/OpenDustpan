@@ -50,8 +50,10 @@ func moduleArchiveName(addr registry.Address, version string, format modulecheck
 // stays unreferenced. It returns registry.ErrInvalid or
 // ErrBadRequest for a request that fails its checks, ErrNotStaged,
 // ErrTooLarge, modulecheck.ErrRefused, registry.ErrVersionExists,
-// namespace.ErrNotFound or namespace.ErrFenced. The staged file is removed
-// whatever the result.
+// namespace.ErrNotFound or namespace.ErrFenced. It returns
+// registry.ErrBlobDeleting or registry.ErrHoldEnded when the same request can
+// succeed later, and it then keeps the staged file. For every other result it
+// removes the staged file.
 func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublishRequest) (registry.Release, error) {
 	if err := c.check(); err != nil {
 		return registry.Release{}, err

@@ -1,6 +1,7 @@
 package registrystore
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -21,6 +22,9 @@ const (
 // name a content hash. Each adapter adds its placeholder of the namespace ID.
 const NamedHashesQuery = "SELECT sums_sha256, signature_sha256, archives_json, stored_files_json " +
 	"FROM registry_releases WHERE namespace_id = "
+
+// errPartHold reports a statement that took holds on some of the hashes only.
+var errPartHold = errors.New("the store took a part of the holds")
 
 var hashRE = regexp.MustCompile(`[0-9a-f]{64}`)
 
@@ -116,5 +120,23 @@ func DeleteHolds(holder, hash string) Holds {
 	return Holds{
 		Holder: holder, Purpose: HoldDelete, BlockedBy: HoldPublish, Hashes: []string{hash},
 		TTL: registry.DeleteHoldTTL,
+	}
+}
+
+// Added reports whether the statement that added n rows took the whole set. No
+// row means that a live hold of the other purpose refused the set.
+//
+// Defense in depth: the statement adds a row for each hash or no row. This check
+// stays so that a changed statement cannot take a part of a set and answer that
+// the publish holds all of its files. The transaction of the caller then writes
+// nothing. It does not rely on the count of the commit.
+func (h Holds) Added(n int64) (bool, error) {
+	switch n {
+	case 0:
+		return false, nil
+	case int64(len(h.Hashes)):
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: %d of %d rows", errPartHold, n, len(h.Hashes))
 	}
 }

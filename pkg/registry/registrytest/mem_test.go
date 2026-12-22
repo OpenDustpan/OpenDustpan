@@ -255,6 +255,17 @@ func newMem() registrytest.Harness {
 		ExpireClaims:   func(*testing.T) { clock = clock.Add(time.Hour) },
 		DamageReleases: nil,
 		Maintenance:    nil,
+		HoldRows: func(_ *testing.T, name namespace.Name) []registrytest.HoldRow {
+			var out []registrytest.HoldRow
+			for _, r := range m.Rows(name) {
+				out = append(out, registrytest.HoldRow(r))
+			}
+
+			return out
+		},
+		KeepStoredFiles: nil,
+		RefuseEntries:   nil,
+		WhileLocked:     nil,
 	}
 }
 

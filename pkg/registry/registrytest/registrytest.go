@@ -87,6 +87,35 @@ type Harness struct {
 	// Maintenance puts the installation in maintenance mode. It is nil for a
 	// store that has no installation state.
 	Maintenance func(t *testing.T)
+	// HoldRows returns the stored holds of the namespace, also a hold that
+	// ended.
+	HoldRows func(t *testing.T, name namespace.Name) []HoldRow
+	// KeepStoredFiles empties each column of the release rows that can name a
+	// file, but not the stored files. It is nil for a store with no columns.
+	KeepStoredFiles func(t *testing.T)
+	// RefuseEntries makes each later append of an audit entry fail. It is nil
+	// for a store whose append cannot fail.
+	RefuseEntries func(t *testing.T)
+	// WhileLocked locks the row of the namespace in a transaction of its own and
+	// starts call. When call waits for the lock, it makes the change and commits.
+	// It returns the answer of call. It is nil for a store with no row lock.
+	WhileLocked func(t *testing.T, name namespace.Name, change LockedChange, call func() error) error
+}
+
+// LockedChange is what another transaction commits while a call waits for its
+// lock: the hold Add, or the end of each hold at that time.
+type LockedChange struct {
+	Add HoldRow
+	End bool
+}
+
+// HoldRow is one stored hold. Left is the time to its end, on the clock of the
+// database. Delete is true for the hold of a delete.
+type HoldRow struct {
+	Hash   string
+	Holder string
+	Left   time.Duration
+	Delete bool
 }
 
 // StoreFactory returns a fresh harness for one subtest.

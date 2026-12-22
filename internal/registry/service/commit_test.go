@@ -353,3 +353,36 @@ func TestFailedPublishEndsItsHold(t *testing.T) {
 		}
 	})
 }
+
+// TestCanceledPublishEndsItsHold proves that a publish whose request ends during
+// the copy leaves no hold: the end of the hold does not use the context of the
+// request.
+func TestCanceledPublishEndsItsHold(t *testing.T) {
+	t.Parallel()
+
+	eachFlow(t, func(t *testing.T, e *env, publish func(ctx context.Context) error, hash string) {
+		t.Helper()
+
+		blobs, ok := e.blobs.(*flipBlobs)
+		if !ok {
+			t.Fatalf("the blob store is a %T", e.blobs)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		blobs.beforePut = func(key blob.Key) {
+			if strings.HasSuffix(key.String(), "/sha256/"+hash) {
+				cancel()
+			}
+		}
+
+		if err := publish(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("publish of a request that ended = %v, want Canceled", err)
+		}
+
+		if err := e.takeDelete(t.Context(), e.deleteOf(t, hash)); err != nil {
+			t.Fatalf("delete after a canceled publish = %v, want nil", err)
+		}
+	})
+}

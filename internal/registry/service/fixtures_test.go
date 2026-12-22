@@ -312,6 +312,11 @@ func (f *flipBlobs) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 		f.beforePut(key)
 	}
 
+	// A real blob store stops a write of a request that ended.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+
 	if err := f.Store.Put(ctx, key, r); err != nil {
 		return fmt.Errorf("put: %w", err)
 	}

@@ -47,7 +47,11 @@ type row struct {
 }
 
 // HoldBlobs implements registry.BlobHolds.
-func (m *Holds) HoldBlobs(_ context.Context, hold registry.BlobHold, fence namespace.Fence) error {
+func (m *Holds) HoldBlobs(ctx context.Context, hold registry.BlobHold, fence namespace.Fence) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+
 	m.Lock.Lock()
 	defer m.Lock.Unlock()
 
@@ -76,7 +80,11 @@ func (m *Holds) HoldBlobs(_ context.Context, hold registry.BlobHold, fence names
 }
 
 // ReleaseBlobs implements registry.BlobHolds.
-func (m *Holds) ReleaseBlobs(_ context.Context, hold registry.BlobHold, fence namespace.Fence) error {
+func (m *Holds) ReleaseBlobs(ctx context.Context, hold registry.BlobHold, fence namespace.Fence) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+
 	m.Lock.Lock()
 	defer m.Lock.Unlock()
 
@@ -185,6 +193,30 @@ func (m *Holds) Commit(ns namespace.Name, hold registry.BlobHold, hashes []strin
 	m.drop(ns, hold.Holder())
 
 	return nil
+}
+
+// Row is one hold of a namespace.
+type Row struct {
+	Hash   string
+	Holder string
+	Left   time.Duration
+	Delete bool
+}
+
+// Rows returns the holds of the namespace ns.
+func (m *Holds) Rows(ns namespace.Name) []Row {
+	m.Lock.Lock()
+	defer m.Lock.Unlock()
+
+	var out []Row
+
+	for _, r := range m.rows {
+		if r.ns == ns {
+			out = append(out, Row{Hash: r.hash, Holder: r.holder, Left: time.Until(r.ends), Delete: r.del})
+		}
+	}
+
+	return out
 }
 
 // Expire ends each hold as if its time passed.

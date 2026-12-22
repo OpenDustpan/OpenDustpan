@@ -40,6 +40,9 @@ func (r registryStore) Publish(
 		return fmt.Errorf("check the publish: %w", err)
 	}
 
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
 	return r.s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		result, repeat, pubErr := publishRegistryRelease(ctx, q, &p)
 		if pubErr != nil {

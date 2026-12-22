@@ -72,6 +72,13 @@ func RunBlobHolds(t *testing.T, newHarness StoreFactory) {
 		{"a staged upload needs no hold", testDeleteStaged},
 		{"the unnamed blobs", testUnnamedBlobs},
 		{"no hold and no delete in maintenance mode", testHoldsMaintenance},
+		{"a delete of any file refuses the whole hold", testHoldIsWhole},
+		{"the length of a hold", testHoldLength},
+		{"a publish ends its hold", testPublishEndsHold},
+		{"a delete refuses a blob that one column names", testDeleteRefusesColumn},
+		{"the end of a hold needs the current fence", testEndNeedsFence},
+		{"a delete whose entry is not stored", testDeleteEntryRefused},
+		{"a change that commits during the wait for the lock", testChangeDuringWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -629,5 +636,303 @@ func testHoldsMaintenance(t *testing.T, h *Harness) {
 
 	if err := h.Store.HoldBlobs(t.Context(), holdOf(t, sumA), f); !errors.Is(err, maintenance.ErrInMaintenance) {
 		t.Fatalf("HoldBlobs in maintenance mode = %v, want ErrMaintenance", err)
+	}
+}
+
+// holdersOf returns the hashes of the stored holds of holder in acme, in order.
+func (h *Harness) holdersOf(t *testing.T, holder string) []string {
+	t.Helper()
+
+	var out []string
+
+	for _, r := range h.HoldRows(t, acme) {
+		if r.Holder == holder {
+			out = append(out, r.Hash)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// testHoldIsWhole puts the delete on the first, a middle and the last file of a
+// hold. The refused hold stores no row for any other file. With no delete, the
+// hold stores one row for each file.
+func testHoldIsWhole(t *testing.T, h *Harness) {
+	t.Helper()
+
+	const files = 5
+
+	f := homed(t, *h, acme)
+	c := h.claim(t)
+	hashes := make([]string, 0, files)
+
+	for i := range files {
+		hashes = append(hashes, hashNo(i))
+	}
+
+	for _, i := range []int{0, files / 2, files - 1} {
+		d := h.deleteOf(t, acme, hashes[i], c)
+		h.mustTake(t, d, f)
+
+		if err := h.Store.HoldBlobs(t.Context(), holdOf(t, hashes...), f); !errors.Is(err, registry.ErrBlobDeleting) {
+			t.Fatalf("HoldBlobs with file %d under delete = %v, want ErrBlobDeleting", i, err)
+		}
+
+		if rows := h.HoldRows(t, acme); len(rows) != 1 || rows[0].Holder != d.Holder() || !rows[0].Delete {
+			t.Fatalf("holds after a refused hold = %v, want only the delete of file %d", rows, i)
+		}
+
+		if err := h.Store.EndBlobDelete(t.Context(), d, f); err != nil {
+			t.Fatalf("EndBlobDelete: %v", err)
+		}
+	}
+
+	hold := holdOf(t, hashes...)
+	h.mustHold(t, hold, f)
+
+	if got := h.holdersOf(t, hold.Holder()); !slices.Equal(got, hashes) {
+		t.Fatalf("held files = %v, want %v", got, hashes)
+	}
+}
+
+// testHoldLength compares the end of each kind of hold with the clock of the
+// database.
+func testHoldLength(t *testing.T, h *Harness) {
+	t.Helper()
+
+	// The time that the database can take between the hold and the read.
+	const slack = time.Minute
+
+	f := homed(t, *h, acme)
+	h.mustHold(t, holdOf(t, sumA, sumB), f)
+	h.mustTake(t, h.deleteOf(t, acme, sumD, h.claim(t)), f)
+
+	rows := h.HoldRows(t, acme)
+	if len(rows) != 3 {
+		t.Fatalf("holds = %v, want 3", rows)
+	}
+
+	for _, r := range rows {
+		want := registry.PublishHoldTTL
+		if r.Delete {
+			want = registry.DeleteHoldTTL
+		}
+
+		if r.Left > want || r.Left < want-slack {
+			t.Errorf("the hold %+v ends in %v, want %v", r, r.Left, want)
+		}
+	}
+}
+
+// testPublishEndsHold proves that a publish ends its hold in its own
+// transaction, also a repeat, and leaves the hold of another publish. A refused
+// publish keeps its hold.
+func testPublishEndsHold(t *testing.T, h *Harness) {
+	t.Helper()
+
+	f := homed(t, *h, acme)
+	r := provider("payments", v100)
+	files := r.FileHashes()
+
+	first, repeat, other := holdOf(t, files...), holdOf(t, files...), holdOf(t, files...)
+	for _, hold := range []registry.BlobHold{first, repeat, other} {
+		h.mustHold(t, hold, f)
+	}
+
+	for name, hold := range map[string]registry.BlobHold{"first": first, "repeated": repeat} {
+		if err := h.Store.Publish(t.Context(), r, hold, f, entry(acme)); err != nil {
+			t.Fatalf("%s publish: %v", name, err)
+		}
+
+		if got := h.holdersOf(t, hold.Holder()); len(got) != 0 {
+			t.Fatalf("held files after the %s publish = %v, want none", name, got)
+		}
+	}
+
+	changed := r
+	changed.SumsSHA256 = sumC
+
+	err := h.Store.Publish(t.Context(), changed, other, f, entry(acme))
+	if !errors.Is(err, registry.ErrVersionExists) {
+		t.Fatalf("publish of other content = %v, want ErrVersionExists", err)
+	}
+
+	if got := h.holdersOf(t, other.Holder()); !slices.Equal(got, other.Hashes()) {
+		t.Fatalf("held files of a refused publish = %v, want %v", got, other.Hashes())
+	}
+}
+
+// testDeleteRefusesColumn gives each file of a release a hash of its own, so
+// that one column alone names it: the checksums file, the signature and the
+// archive. Then only the column of the stored files names the archive.
+func testDeleteRefusesColumn(t *testing.T, h *Harness) {
+	t.Helper()
+
+	f := homed(t, *h, acme)
+	c := h.claim(t)
+
+	r := provider("payments", v100)
+	r.SumsSHA256, r.SignatureSHA256, r.Archives[0].SHA256 = sumA, sumB, sumC
+	mustPublish(t, *h, r, f)
+
+	kept := func(name, hash string) {
+		t.Helper()
+
+		h.expectRefusedDelete(t, h.deleteOf(t, acme, hash, c), f, registry.ErrBlobInUse)
+
+		left, err := h.Store.UnnamedBlobs(t.Context(), h.ID(t, acme), []string{hash, sumD})
+		if err != nil || !slices.Equal(left, []string{sumD}) {
+			t.Fatalf("UnnamedBlobs of the %s = %v, %v, want only %s", name, left, err, sumD)
+		}
+	}
+
+	kept("checksums file", sumA)
+	kept("signature", sumB)
+	kept("archive", sumC)
+
+	if h.KeepStoredFiles == nil {
+		return
+	}
+
+	stored := hashNo(0)
+	r = provider("payments", "1.0.1")
+	r.Archives[0].SHA256 = stored
+	r.Files = []registry.StoredFile{{SHA256: stored, Size: archiveSize, MD5: strings.Repeat("a", md5Length)}}
+	mustPublish(t, *h, r, f)
+	h.KeepStoredFiles(t)
+
+	kept("stored file", stored)
+	// No column names the archive of the first release now.
+	h.mustTake(t, h.deleteOf(t, acme, sumC, c), f)
+}
+
+// testEndNeedsFence sends the end of a publish hold and of a delete under a
+// stale fence. Both holds stay live.
+func testEndNeedsFence(t *testing.T, h *Harness) {
+	t.Helper()
+
+	f := homed(t, *h, acme)
+	c := h.claim(t)
+	hold, del := holdOf(t, sumA), h.deleteOf(t, acme, sumB, c)
+	h.mustHold(t, hold, f)
+	h.mustTake(t, del, f)
+
+	if err := h.Store.ReleaseBlobs(t.Context(), hold, stale(f)); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("ReleaseBlobs with a stale fence = %v, want ErrFenced", err)
+	}
+
+	if err := h.Store.EndBlobDelete(t.Context(), del, stale(f)); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("EndBlobDelete with a stale fence = %v, want ErrFenced", err)
+	}
+
+	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, c), f, registry.ErrBlobInUse)
+
+	if err := h.Store.HoldBlobs(t.Context(), holdOf(t, sumB), f); !errors.Is(err, registry.ErrBlobDeleting) {
+		t.Fatalf("HoldBlobs during the delete = %v, want ErrBlobDeleting", err)
+	}
+}
+
+// testDeleteEntryRefused makes the append of the audit entry fail. The delete is
+// refused and holds nothing.
+func testDeleteEntryRefused(t *testing.T, h *Harness) {
+	t.Helper()
+
+	if h.RefuseEntries == nil {
+		t.Skip("the append of an entry cannot fail")
+	}
+
+	f := homed(t, *h, acme)
+	d := h.deleteOf(t, acme, sumA, h.claim(t))
+	h.RefuseEntries(t)
+
+	if err := h.Store.TakeBlobDelete(t.Context(), d, f, deleteEntry(acme)); err == nil {
+		t.Fatal("TakeBlobDelete with an entry that is not stored = nil, want an error")
+	}
+
+	if rows := h.HoldRows(t, acme); len(rows) != 0 {
+		t.Fatalf("holds after a refused delete = %v, want none", rows)
+	}
+}
+
+// testChangeDuringWait commits a change while a call waits for the lock of the
+// namespace. The call must see it: a check in the statement that takes the lock,
+// or a clock from the start of the transaction, does not.
+func testChangeDuringWait(t *testing.T, h *Harness) {
+	t.Helper()
+
+	if h.WhileLocked == nil {
+		t.Skip("the store locks no row")
+	}
+
+	f := homed(t, *h, acme)
+	d := h.deleteOf(t, acme, sumD, h.claim(t))
+
+	added := HoldRow{Hash: sumD, Holder: "suite-publish", Left: time.Minute, Delete: false}
+	if err := h.WhileLocked(t, acme, LockedChange{Add: added, End: false}, func() error {
+		return h.Store.TakeBlobDelete(t.Context(), d, f, deleteEntry(acme))
+	}); !errors.Is(err, registry.ErrBlobInUse) {
+		t.Fatalf("TakeBlobDelete after a publish took a hold = %v, want ErrBlobInUse", err)
+	}
+
+	other := holdOf(t, hashNo(0))
+
+	added = HoldRow{Hash: hashNo(0), Holder: "suite-delete", Left: time.Minute, Delete: true}
+	if err := h.WhileLocked(t, acme, LockedChange{Add: added, End: false}, func() error {
+		return h.Store.HoldBlobs(t.Context(), other, f)
+	}); !errors.Is(err, registry.ErrBlobDeleting) {
+		t.Fatalf("HoldBlobs after a delete took a hold = %v, want ErrBlobDeleting", err)
+	}
+
+	r := provider("payments", v100)
+	hold := holdOf(t, r.FileHashes()...)
+	h.mustHold(t, hold, f)
+
+	var none HoldRow
+
+	if err := h.WhileLocked(t, acme, LockedChange{Add: none, End: true}, func() error {
+		return h.Store.Publish(t.Context(), r, hold, f, entry(acme))
+	}); !errors.Is(err, registry.ErrHoldEnded) {
+		t.Fatalf("Publish after its hold ended = %v, want ErrHoldEnded", err)
+	}
+
+	expectNoReleases(t, *h, r.Address)
+}
+
+// HoldCall is one call of the store that reads or writes a hold.
+type HoldCall struct {
+	Name string
+	Call func() error
+}
+
+// HoldCalls returns one valid call of each method of registry.BlobHolds and of
+// Publish. A test of an adapter uses them to prove a rule of all of them, for
+// example that each one waits for a lock.
+func HoldCalls(t *testing.T, h *Harness) []HoldCall {
+	t.Helper()
+
+	f := homed(t, *h, acme)
+	c := h.claim(t)
+	r := provider("payments", v100)
+	publish, hold, release := holdOf(t, r.FileHashes()...), holdOf(t, sumC), holdOf(t, sumC)
+	take, end := h.deleteOf(t, acme, sumD, c), h.deleteOf(t, acme, hashNo(0), c)
+	id := h.ID(t, acme)
+
+	h.mustHold(t, publish, f)
+	h.mustHold(t, release, f)
+	h.mustTake(t, end, f)
+
+	return []HoldCall{
+		{"Publish", func() error { return h.Store.Publish(t.Context(), r, publish, f, entry(acme)) }},
+		{"HoldBlobs", func() error { return h.Store.HoldBlobs(t.Context(), hold, f) }},
+		{"ReleaseBlobs", func() error { return h.Store.ReleaseBlobs(t.Context(), release, f) }},
+		{"TakeBlobDelete", func() error { return h.Store.TakeBlobDelete(t.Context(), take, f, deleteEntry(acme)) }},
+		{"EndBlobDelete", func() error { return h.Store.EndBlobDelete(t.Context(), end, f) }},
+		{"UnnamedBlobs", func() error {
+			_, err := h.Store.UnnamedBlobs(t.Context(), id, []string{sumD})
+
+			return err
+		}},
 	}
 }
