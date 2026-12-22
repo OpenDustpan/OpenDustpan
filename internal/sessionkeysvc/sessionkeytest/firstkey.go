@@ -115,6 +115,23 @@ func firstKeyBadInput(t *testing.T, factory func(t *testing.T) FirstKeyHarness) 
 	if got := list(t, s); len(got) != 0 {
 		t.Fatalf("ListKeys has %d keys, want none", len(got))
 	}
+
+	// A store with a version refuses the same input: it does not answer that
+	// another version is there.
+	_, _, err := addFirst(t, s)
+	wantOK(t, err)
+
+	if _, err := s.AddFirstKey(t.Context(), bad, keyEntry(sessionkeysvc.ActionKeyAdded, bad.ID)); !errors.Is(
+		err, session.ErrInvalid,
+	) {
+		t.Fatalf("an invalid version for a store with a version: %v, want ErrInvalid", err)
+	}
+
+	if _, err := s.AddFirstKey(t.Context(), wrapped(keyStoreStart()), badEntry()); !errors.Is(
+		err, audit.ErrInvalidEntry,
+	) {
+		t.Fatalf("an invalid entry for a store with a version: %v, want ErrInvalidEntry", err)
+	}
 }
 
 func firstKeyConcurrentAdds(t *testing.T, factory func(t *testing.T) FirstKeyHarness) {

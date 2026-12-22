@@ -479,7 +479,9 @@ type RotateRequest struct {
 // session:key-retired, so each cookie and each purpose value of an earlier
 // version stops at once on this replica and within one reload interval on
 // each other replica. It returns ErrInvalid for a reason that
-// ValidRotationReason refuses.
+// ValidRotationReason refuses. It returns ErrKeyUnwrap, and stores nothing,
+// when the store holds a version that the key-encryption key does not open: a
+// new version would then leave no key-encryption key that opens all of them.
 func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (RingStatus, error) {
 	retireAll := req.RetireAll
 	var none RingStatus
@@ -492,11 +494,11 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 
 	now := r.clock()
 
-	stored, err := r.store.ListKeys(ctx)
+	stored, err := r.listOwn(ctx)
 	if err != nil {
 		r.reloadMu.Unlock()
 
-		return none, fmt.Errorf("list the session keys: %w", err)
+		return none, err
 	}
 
 	earlier := make([]string, 0, len(stored))
@@ -538,6 +540,20 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 	return r.Status(ctx)
 }
 
+// listOwn lists the store and returns an error when a version does not unwrap.
+func (r *Ring) listOwn(ctx context.Context) ([]session.WrappedKey, error) {
+	stored, err := r.store.ListKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if _, err := r.unwrapAll(ctx, stored); err != nil {
+		return nil, err
+	}
+
+	return stored, nil
+}
+
 // reloadWith is Reload with the cause of an add to an empty store.
 func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	r.reloadMu.Lock()
@@ -559,6 +575,9 @@ func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	return nil
 }
 
+// errRingEmptied reports a store that lost its versions during a load.
+var errRingEmptied = errors.New("the store lost its session keys during the load")
+
 // readStore lists the store, adds a version that seals at once when it lists
 // none, and lists it again. Another instance can add its version first, so r
 // takes what the second list returns. readStore then unwraps each version that
@@ -578,6 +597,12 @@ func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
 
 		if stored, err = r.store.ListKeys(ctx); err != nil {
 			return fmt.Errorf("list the session keys: %w", err)
+		}
+
+		// A restore can empty the store again between the add and this list. A
+		// ring with no version is not a load that succeeded.
+		if len(stored) == 0 {
+			return errRingEmptied
 		}
 	}
 
@@ -710,7 +735,10 @@ func (r *Ring) addFirstKey(ctx context.Context, cause KeyCause) error {
 	}
 
 	if !stored {
-		r.logger.InfoContext(ctx, "another instance stored the first session key")
+		r.logger.InfoContext(
+			ctx, "another instance stored the first session key: this instance uses that key",
+			slog.String("cause", string(cause)),
+		)
 	}
 
 	return nil

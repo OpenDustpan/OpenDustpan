@@ -48,19 +48,25 @@ func ValidEntry(e audit.Entry) error {
 	return nil
 }
 
+// checkAdd checks the input of an add.
+//
+// Defense in depth: each adapter checks k and e before it opens the
+// transaction. These checks stay, so that a new caller of the shared write
+// cannot skip them, and they do not rely on the adapter.
+func checkAdd(k session.WrappedKey, e audit.Entry) error {
+	if err := k.Validate(); err != nil {
+		return err
+	}
+
+	return ValidEntry(e)
+}
+
 // Add stores k, sets the end of the seal of each version, and appends e, in
 // the transaction of tx. It returns session.ErrInvalid for a k that
 // WrappedKey.Validate refuses, session.ErrAlreadyExists for a taken ID, and
 // audit.ErrInvalidEntry for an entry that fails validation.
 func Add(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) error {
-	// Defense in depth: each adapter checks k and e before it opens the
-	// transaction. These checks stay, so that a new caller of the shared
-	// write cannot skip them, and they do not rely on the adapter.
-	if err := k.Validate(); err != nil {
-		return err
-	}
-
-	if err := ValidEntry(e); err != nil {
+	if err := checkAdd(k, e); err != nil {
 		return err
 	}
 
@@ -92,6 +98,11 @@ func Add(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) error 
 // before the list to the end of the transaction. Without that lock, two
 // transactions can both list no version, and both then insert one.
 func AddFirst(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) (bool, error) {
+	// A bad input is an error also when the store lists a version.
+	if err := checkAdd(k, e); err != nil {
+		return false, err
+	}
+
 	open, err := tx.List(ctx)
 	if err != nil {
 		return false, fmt.Errorf("list the session keys: %w", err)

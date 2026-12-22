@@ -173,6 +173,11 @@ A backup holds no session key version. A restore through the backup feature
 empties the ring, and each instance makes a new version within one reload
 interval with the cause `restore`. Each session and each signed URL ends.
 
+When the instances have different key-encryption keys, the first new version
+is wrapped with the key of one of them. An instance with another key stops at
+its next start. Until then it refuses each rotation, and it refuses each
+session at the latest 300 seconds (`staleAfterSeconds`) after its last read.
+
 A restore of the database outside the backup feature, for example from a
 snapshot of the volume or a restore to a point in time, brings back the ring
 of that time. Run `retireAll` after such a restore.
