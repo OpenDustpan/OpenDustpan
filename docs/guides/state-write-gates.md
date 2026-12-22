@@ -12,10 +12,14 @@ gate and no access limit lets every write go on, as before.
 
 ## What you need
 
-A change of a gate, an approval rule or an access limit needs a console
-session with a recent sign-in. An access token never gives one. A `PUT` or a
-`DELETE` with an access token answers `403` with the error code
-`mfa.fresh-step-required`. A read works with an access token.
+While the installation setting
+[`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, a
+change of a gate, an approval rule or an access limit needs a console session
+with a recent sign-in. A `PUT` or a `DELETE` with an access token then answers
+`403` with the error code `mfa.fresh-step-required`. The setting is off by
+default, and a change with an access token works. A read always works with an
+access token. The commands below use a console session, which works in both
+cases.
 
 - The bootstrap admin token, in `$TOKEN` in the commands below.
 - The URL of the server. In the commands below it is `http://127.0.0.1:8080`,

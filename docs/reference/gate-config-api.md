@@ -79,10 +79,13 @@ approval rules of its namespace. A `GET` of an ID that a wider scope holds
 answers 404 with `gate.not-found`. The server serves these routes only when the
 store keeps gates.
 
-A change (`PUT` or `DELETE`) needs a console session with a recent sign-in. An
-access token never gives a recent sign-in, so a change with a token fails with
-403 and the code `mfa.fresh-step-required`. To change an object, sign in to the
-console again and repeat the call with the session (see
+A change (`PUT` or `DELETE`) works with a console session or an access token
+while the installation setting
+[`freshAuthEnabled`](../guides/approval-rules.md#the-setting-freshauthenabled)
+is off, which is the default. While the setting is on, a change needs a console
+session with a recent sign-in. An access token never gives one, so a change with
+a token then fails with 403 and the code `mfa.fresh-step-required`. Sign in to
+the console again and repeat the call with the session (see
 [Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
 server writes an audit entry for each successful change.
 
@@ -123,10 +126,10 @@ The answer has status 201, the pack, and the stored gate:
 ```
 
 The example shows some of the fields of the gate. An install works with an access
-token and asks for no recent sign-in, because it only adds a gate that refuses
-no change. One effect stays: while the namespace has the gate, the installation
+token and never asks for a recent sign-in, because it only adds a gate that
+refuses no change. One effect stays: while the namespace has the gate, the installation
 cannot save a `final` gate with the same ID. To change the gate to `enforce` mode, use
-`PUT {scope}/gates/require-plan`, which needs a recent sign-in.
+`PUT {scope}/gates/require-plan`.
 
 | Status | Code | Reason |
 | --- | --- | --- |
@@ -139,7 +142,7 @@ cannot save a `final` gate with the same ID. To change the gate to `enforce` mod
 | 503 | `gate.unavailable` | The server cannot check the gate |
 
 To install a pack again, or a later version of it, delete its gate first with
-`DELETE {scope}/gates/{id}`. The delete needs a recent sign-in. You then lose
+`DELETE {scope}/gates/{id}`. You then lose
 your changes of the gate, and an `enforce` mode: the new gate starts in
 `evaluate` mode.
 
@@ -168,7 +171,8 @@ of versions, IDs, bodies and fresh sign-in on this page hold for these routes to
 
 ## Sign in for a change
 
-A change needs a console session. This example uses a local user with a password
+While `freshAuthEnabled` is on, a change needs a console session. While it is
+off, a change can use an access token as a read does. This example uses a local user with a password
 ([Local users with a password](../guides/local-users.md)). The person needs a role
 that holds the action of the route, for example `admin` on the namespace or
 `site-administrator`. A new installation has no person with a role: see
@@ -423,7 +427,7 @@ Each answer holds the field `errorCode`.
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
-| 403 | `mfa.fresh-step-required` | The change has no recent sign-in, or the caller uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
+| 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
