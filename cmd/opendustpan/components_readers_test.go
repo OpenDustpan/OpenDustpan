@@ -119,10 +119,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// reads the switch that it locks.
 		"ipAllowlistStatic": "api",
 	},
-	// The ranges apply to the connections that the routes of a namespace make, and to the
-	// fetch of the code of a job, which the worker component runs.
+	// The ranges apply to the connections that the routes of a namespace make, to the
+	// calls of the write-back cleanup and to the fetch of the code of a job. The worker
+	// component runs the last two.
 	"gitHost": {
-		"newGitHostService": "api", "newInstallationAPI": "api", "newJobPlanner": "api",
+		"newGitHostService": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
 		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "api",
 	},
 	"oidcProviders": {
