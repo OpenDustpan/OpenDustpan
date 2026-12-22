@@ -22,7 +22,9 @@
 ## 3. Definition of done
 
 - [ ] 3.1 Add the launcher docs page in the NEW file docs/guides/launcher.md. Check: make docs-lint
-- [ ] 3.2 Run mode tests on amd64 and arm64 builds and the license check. Check: make licenses
-  At `39dae46cb0df6dd25bf7f9688e9c38aa8d4ed301`, `make licenses` passed. On Linux amd64, UID 1000 ran 34 launcher mode and build tests in `cmd/dustpan-launcher`. All passed with no skips. The Linux arm64 mode run remains open.
+- [x] 3.2 Run mode tests on amd64 and arm64 builds and the license check. Check: make licenses
+  At `39dae46cb0df6dd25bf7f9688e9c38aa8d4ed301`, `make licenses` passed.
+  The local Linux amd64 run and the coordinator's native Linux arm64 Docker run used Go 1.27.5 and UID 1000.
+  Both ran the same mode and build tests in `./cmd/dustpan-launcher`. Each passed 34 top-level tests (67 including subtests) with zero skips or failures.
 - [ ] 3.3 Usability check: BLOCKED by the sibling part 3 change, which adds the real runner e2e step and the route and credential kind for it. Check: BLOCKED by add-e2e-step-runs-real-runner.
 - [ ] 3.4 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
