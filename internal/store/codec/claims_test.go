@@ -42,14 +42,6 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		t.Fatalf("wrapper row = %+v, %v, want its lease and renewal time", got, err)
 	}
 
-	whole := good
-	whole.StrictCase, whole.Addresses, whole.Base, whole.NoState = "whole-workspace", "[]", "", true
-
-	got, err = codec.ClaimFromRow(whole)
-	if err != nil || !got.NoState || got.Base != "" || got.StrictCase != workspace.StrictWholeWorkspace {
-		t.Fatalf("whole claim with no state = %+v, %v, want its mark", got, err)
-	}
-
 	for _, c := range []struct {
 		name   string
 		mutate func(r *codec.ClaimRow)
@@ -119,6 +111,22 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		if _, err = codec.ClaimFromRow(row); !errors.Is(err, codec.ErrClaimRow) {
 			t.Errorf("%s: ClaimFromRow = %v, want ErrClaimRow", c.name, err)
 		}
+	}
+}
+
+// TestClaimFromRowReadsWholeRow proves that the claim of a whole workspace with no
+// state reads with its mark and without a base.
+func TestClaimFromRowReadsWholeRow(t *testing.T) {
+	t.Parallel()
+
+	got, err := codec.ClaimFromRow(codec.ClaimRow{
+		ID: "clm-1", WorkspaceID: "ws-1", Base: "", Addresses: "[]", Principal: "@server", JobID: "job-1",
+		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
+		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "", OverlapAddress: "",
+		StrictCase: "whole-workspace", RefusalCase: "", PlanID: "pln-1", NoState: true,
+	})
+	if err != nil || !got.NoState || got.Base != "" || got.StrictCase != workspace.StrictWholeWorkspace {
+		t.Fatalf("whole claim with no state = %+v, %v, want its mark", got, err)
 	}
 }
 

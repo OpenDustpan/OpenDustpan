@@ -968,7 +968,7 @@ func findClaimRetry(
 
 		// The server made the claim of the whole workspace for this plan when a
 		// runner took the phase. It covers each address that the runner can name.
-		if stored.holdsWhole(req.JobID, call.proof.planID) {
+		if stored.HoldsWhole(req.JobID, call.proof.planID) {
 			return *stored, true
 		}
 

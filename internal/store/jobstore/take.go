@@ -6,16 +6,26 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/wholeclaim"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // toolOpenTofu is the tool whose units are workspaces. A stack has no claim.
 const toolOpenTofu = "opentofu"
 
-// takeWorkspace makes the claim of the whole workspace of next when the event ev
-// gives an executor a phase that applies. It runs in the transaction of that
+// takePhase binds the event of req to its durable claim, and then claims the
+// workspace of the job of t for a phase that applies.
+func takePhase(ctx context.Context, tx Tx, cur *job.Job, t transition, req applyRequest) error {
+	if err := bindClaim(ctx, tx, cur, req.change); err != nil {
+		return err
+	}
+
+	return takeWorkspace(ctx, tx, t, req)
+}
+
+// takeWorkspace makes the claim of the whole workspace of the job of t when the event of
+// req gives an executor a phase that applies. It runs in the transaction of that
 // event, so an executor never holds the phase without the claim, and a refused
 // claim changes nothing. Every value comes from the stored job.
 //
@@ -25,10 +35,9 @@ const toolOpenTofu = "opentofu"
 //
 // Defense in depth: the dispatch checks the plan too. A state version can commit
 // after the dispatch, so this check does not rely on it.
-func takeWorkspace(
-	ctx context.Context, tx Tx, next *job.Job, ev job.Event, fence namespace.Fence, now time.Time,
-) error {
-	if ev != job.EventClaim || next.Spec.Unit.Tool() != toolOpenTofu ||
+func takeWorkspace(ctx context.Context, tx Tx, t transition, req applyRequest) error {
+	next := t.next
+	if req.change.Event != job.EventClaim || next.Spec.Unit.Tool() != toolOpenTofu ||
 		next.Phases[next.Current].Kind != job.PhaseApply {
 		return nil
 	}
@@ -37,26 +46,27 @@ func takeWorkspace(
 		return err
 	}
 
-	claims, err := tx.UnitClaims(ctx, fence, next.Spec.Unit.UnitID())
+	claims, err := tx.UnitClaims(ctx, req.fence, next.Spec.Unit.UnitID())
 	if err != nil {
 		return takeError(err)
 	}
 
-	req, err := wholeClaimOf(ctx, claims, next, now)
+	ask, err := wholeClaimOf(ctx, claims, t)
 	if err != nil {
 		return takeError(err)
 	}
 
-	_, err = workspace.TakeWholeWorkspace(ctx, claims, req)
+	_, err = wholeclaim.Take(ctx, claims, ask)
 
 	return takeError(err)
 }
 
-// wholeClaimOf returns the claim that the phase of j needs: the plan of the plan
+// wholeClaimOf returns the claim that the phase of the job of t needs: the plan of the plan
 // phase before it and the state version that this plan read. A phase with no
 // plan phase before it, such as a refresh, starts from the current version.
-func wholeClaimOf(ctx context.Context, tx workspace.ClaimTx, j *job.Job, now time.Time) (workspace.WholeClaim, error) {
-	req := workspace.WholeClaim{JobID: string(j.ID), PlanID: "", Base: "", NoState: false, At: now}
+func wholeClaimOf(ctx context.Context, tx workspace.ClaimTx, t transition) (wholeclaim.Request, error) {
+	j := t.next
+	req := wholeclaim.Request{JobID: string(j.ID), PlanID: "", Base: "", NoState: false, At: t.at}
 
 	if j.Current > 0 && j.Phases[j.Current-1].Kind == job.PhasePlan {
 		plan := j.Phases[j.Current-1].Plan
@@ -86,11 +96,11 @@ func wholeClaimOf(ctx context.Context, tx workspace.ClaimTx, j *job.Job, now tim
 // takeError returns the job error of a refused claim of a workspace, and every
 // other error as it is.
 func takeError(err error) error {
-	if held, ok := errors.AsType[*workspace.WholeHeldError](err); ok {
+	if held, ok := errors.AsType[*wholeclaim.HeldError](err); ok {
 		return &job.UnitHeldError{Claim: held.Claim, Job: job.ID(held.Job), Holder: held.Holder}
 	}
 
-	if locked, ok := errors.AsType[*workspace.WorkspaceLockedError](err); ok {
+	if locked, ok := errors.AsType[*wholeclaim.LockedError](err); ok {
 		return &job.UnitHeldError{Claim: "", Job: "", Holder: locked.Holder}
 	}
 

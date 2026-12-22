@@ -68,6 +68,30 @@ When a runner claims a phase that changes resources, the server SHALL check the 
 - **WHEN** a runner claims a phase that changes, and its unit is no longer in the inventory
 - **THEN** the runner gets no phase, and the job is `failed` with a reason
 
+### Requirement: The claim of an apply phase claims the whole workspace
+
+The claim of an apply phase of an OpenTofu workspace SHALL store an accepted claim of the whole workspace for the job in the same transaction. The server SHALL take the plan and the base from the stored job and never from the runner. A refused claim SHALL change nothing else and SHALL give the runner no phase. A takeover SHALL keep the live claim of the same plan. Applies on one workspace run one after the other, also against a claim with other addresses.
+
+#### Scenario: Another holder has the workspace
+
+- **WHEN** a runner claims the apply phase while the local wrapper or another job holds a live claim on any address, or a tool holds the lock of the workspace
+- **THEN** the job is `blocked`, the reason and the audit entry name the holder, and the runner gets no phase
+
+#### Scenario: The state changed after the plan
+
+- **WHEN** the current state version is not the version that the plan read
+- **THEN** the job goes back to `queued` and plans again, and no claim is stored
+
+#### Scenario: The workspace has no state
+
+- **WHEN** the plan found no state and the workspace still has none
+- **THEN** the claim records that there was no state, and names no state version
+
+#### Scenario: A first state version comes before the claim
+
+- **WHEN** the plan found no state and a state version commits before the claim
+- **THEN** the job goes back to `queued` and plans again
+
 ### Requirement: A phase that changes dispatches again only after a claim that the job knows
 
 The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.

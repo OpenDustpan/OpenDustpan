@@ -30,6 +30,8 @@ func claimCases() []suiteCase {
 const (
 	blockedBy = "clm-1"
 	blockedAt = "aws_instance.a"
+	// claimBase is the base of a claim that no case compares with a state version.
+	claimBase = "sv-1"
 )
 
 // blockJob calls Block of the claimer of the harness for the job id with the

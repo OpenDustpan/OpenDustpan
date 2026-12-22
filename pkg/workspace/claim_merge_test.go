@@ -324,7 +324,7 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 	ctx := t.Context()
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
 	claim := workspace.Claim{
-		ID: "clm-injected-" + job, WorkspaceID: f.ws.ID, Base: base,
+		ID: "clm-injected-" + job, WorkspaceID: f.ws.ID, Base: base, NoState: false,
 		Addresses: workspace.NormalizeClaimAddresses(addrs), Principal: "alice", JobID: job, Trigger: "",
 		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StartedAt: *f.now,
 		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},

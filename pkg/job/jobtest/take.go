@@ -90,7 +90,7 @@ func liveClaimOf(t *testing.T, h Harness, f fixture) workspace.Claim {
 func wrapperClaim(f fixture) (workspace.Claim, audit.Entry) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	c := workspace.Claim{
-		ID: "clm-wrapper", WorkspaceID: workspace.ID(f.unit.UnitID()), Base: "sv-1", NoState: false,
+		ID: "clm-wrapper", WorkspaceID: workspace.ID(f.unit.UnitID()), Base: claimBase, NoState: false,
 		Addresses: []string{"null_resource.other"}, Principal: takeWrapper, JobID: "", Trigger: "",
 		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StrictCase: workspace.StrictNone,
 		RefusalCase: workspace.StrictNone, PlanID: "", StartedAt: now, EndedAt: time.Time{},
@@ -120,12 +120,7 @@ func testTakeClaims(t *testing.T, h Harness) {
 		a := claimOf(t, h, runnerOne, longRenew, runnerKind(&j))
 		first := liveClaimOf(t, h, at)
 
-		if first.StrictCase != workspace.StrictWholeWorkspace || len(first.Addresses) != 0 ||
-			first.JobID != string(j.ID) || first.PlanID != j.Phases[0].Plan.ID || first.Base.String() != base ||
-			first.NoState == withState || first.Principal != history.ServerSubject || !first.LeaseEndsAt.IsZero() {
-			t.Fatalf("claim of the take = %+v; want the whole workspace for the plan, base %q", first, base)
-		}
-
+		checkWhole(t, &first, &j, base)
 		checkTakeEntry(t, h, at, &first)
 		lapse(t, h, a)
 
@@ -136,6 +131,18 @@ func testTakeClaims(t *testing.T, h Harness) {
 		if again := liveClaimOf(t, h, at); again.ID != first.ID {
 			t.Fatalf("claim after the takeover = %s, want the first claim %s", again.ID, first.ID)
 		}
+	}
+}
+
+// checkWhole checks that c is the claim of the whole workspace for the plan of j,
+// which read the state version base.
+func checkWhole(t *testing.T, c *workspace.Claim, j *job.Job, base string) {
+	t.Helper()
+
+	if c.StrictCase != workspace.StrictWholeWorkspace || len(c.Addresses) != 0 || c.JobID != string(j.ID) ||
+		c.PlanID != j.Phases[0].Plan.ID || c.Base.String() != base || c.NoState != (base == "") ||
+		c.Principal != history.ServerSubject || !c.LeaseEndsAt.IsZero() {
+		t.Fatalf("claim of the take = %+v; want the whole workspace for the plan, base %q", *c, base)
 	}
 }
 
@@ -207,10 +214,8 @@ func takeRefused(t *testing.T, h Harness, f fixture, j *job.Job, names ...string
 		t.Fatalf("operation = %s, %v; want an ended operation", op.State, err)
 	}
 
-	for _, c := range claimsOf(t, h, f) {
-		if c.JobID == string(j.ID) {
-			t.Fatalf("the refused take left the claim %+v", c)
-		}
+	if slices.ContainsFunc(claimsOf(t, h, f), func(c workspace.Claim) bool { return c.JobID == string(j.ID) }) {
+		t.Fatalf("the refused take left a claim of job %s", j.ID)
 	}
 
 	denied := slices.DeleteFunc(claimEntriesOf(t, h, f), func(e audit.Entry) bool {
@@ -231,9 +236,10 @@ func testTakeHeld(t *testing.T, h Harness) {
 	j := readyApply(t, h, f, "")
 	c, e := wrapperClaim(f)
 
-	if err := h.Claims.WithClaims(t.Context(), c.WorkspaceID, f.fence, func(tx workspace.ClaimTx) error {
+	err := h.Claims.WithClaims(t.Context(), c.WorkspaceID, f.fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(t.Context(), c, e)
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("insert the claim of the wrapper = %v", err)
 	}
 

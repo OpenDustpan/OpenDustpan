@@ -69,7 +69,9 @@ A claim of a job is for the newest stored plan of the job. When the job plans
 again, its old claim does not pass the apply: the server answers 409 with the
 code `claim-required`. The job then registers a claim for its new plan. The
 server ends the old claim in the same transaction and writes an audit entry with
-the reason `claim ended: the job planned again`.
+the reason `claim ended: the job planned again`. When the server claims the whole
+workspace for the plan that the old claim is for, the reason is
+`claim ended: the server claimed the whole workspace for the job`.
 
 If the job plans again while the server registers the claim, the server answers
 503 and changes nothing. Send the same request again after the new plan is
@@ -98,6 +100,38 @@ does not start again by itself.
 The job of a strict claim uploads its whole state. While the claim is live, the
 server refuses every other state write. See
 [Strict claims take turns](strict-case-takes-turns.md).
+
+## The claim of an apply job
+
+When a runner takes the apply phase of a job, the server claims the whole
+workspace for the job. The runner sends no request for it. The server makes the
+claim in the same transaction that gives the phase to the runner, from the
+stored plan of the job. The claim has the case `whole-workspace`, an empty
+address set and the principal `@server`. An empty set with this case means every
+address.
+
+| Before the claim, the server finds | What it does |
+| --- | --- |
+| Another live claim on the workspace, also a claim of the local wrapper on other addresses | The job ends as `blocked`. The reason names the claim and its holder. |
+| The lock of the workspace | The job ends as `blocked`. The reason names the holder of the lock. |
+| A state version that is not the one that the plan read | The job goes back to `queued` and plans again. |
+| None of these | The job runs with the claim. |
+
+In the first three cases the runner gets no phase, so it calls no provider.
+
+The base of the claim is the state version that the plan read. If the workspace
+had no state, the claim has an empty `base` and the field `noState` with the
+value `true`. If a first state version comes before the runner takes the phase,
+the job plans again.
+
+If another runner takes the phase again after the first runner stopped, the claim
+stays or the server makes a new one for the same plan. If the runner registers a
+claim for the same plan, it gets the claim of the whole workspace back.
+
+Applies on one workspace run one after the other for now, also when their plans
+change different resources. This also holds between a job and the local wrapper: a
+live claim of the wrapper on any address blocks the job, and the claim of the job
+refuses each claim of the wrapper.
 
 ## Renew a claim
 
@@ -137,7 +171,8 @@ fields `blockerID`, the ID of the accepted claim that blocks it, and
 `overlapAddress`, the first address that both claims name. When the two claims
 take turns, it holds `refusalCase` in place of the address. A claim of a job
 holds `planID`, the stored plan that the claim is for. A strict claim holds
-`strictCase`, the reason why it takes turns. A caller who lacks
+`strictCase`, the reason why it takes turns. A claim of a plan that found no state
+holds `noState`. A caller who lacks
 `job:read` on the workspace gets 404 from this list while the workspace has a
 refused claim. See [Refused claims](refused-claims.md).
 

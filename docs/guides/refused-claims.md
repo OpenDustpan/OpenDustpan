@@ -77,6 +77,7 @@ The case has one of these values:
 | --- | --- |
 | `data-source` | The plan of one of the two jobs reads a data source. |
 | `data-source-unproven` | The server cannot read the plan of one of the two jobs, so it cannot prove that the plan reads no data source. |
+| `whole-workspace` | The server claimed the whole workspace for the apply of the other job. |
 
 The body names the blocking claim, the address and the case only in the message
 text. The fields `blockerID`, `overlapAddress` and `refusalCase` are on the
@@ -110,7 +111,19 @@ For a strict claim it has this form:
 takes turns with claim clm-a1b2c3d4e5f6g7h8i9j0, case data-source
 ```
 
-Read the claim list of the workspace to see the refused claim itself:
+When the server refuses the claim that it makes for an apply job, the reason names
+the holder. It has one of these forms:
+
+```text
+claim clm-a1b2c3d4e5f6g7h8i9j0 of ada holds the workspace
+claim clm-a1b2c3d4e5f6g7h8i9j0 of job job-a1b2c3d4e5f6g7h8i9j0 holds the workspace
+the workspace is locked by ada
+```
+
+The server stores no refused claim for such a job. The job and its audit entry
+hold the reason.
+
+Read the claim list of the workspace to see a refused claim itself:
 
 ```sh
 curl -s -H "Authorization: token $TOKEN" \

@@ -476,10 +476,24 @@ func (w *claimWorld) wantCount(t *testing.T, ws workspace.ID, n int) {
 // straight into the store.
 func (w *claimWorld) claimRecord(id string) workspace.Claim {
 	return workspace.Claim{
-		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
-		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
-		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(claimJob1),
+		ID:             id,
+		WorkspaceID:    w.wsAcme,
+		Base:           w.baseAcme,
+		NoState:        false,
+		Addresses:      []string{"a"},
+		Principal:      claimPrincipal,
+		JobID:          claimJob1,
+		Trigger:        "",
+		State:          workspace.ClaimAccepted,
+		StartedAt:      claimNow(),
+		EndedAt:        time.Time{},
+		LeaseEndsAt:    time.Time{},
+		RenewedAt:      time.Time{},
+		BlockerID:      "",
+		OverlapAddress: "",
+		StrictCase:     workspace.StrictNone,
+		RefusalCase:    workspace.StrictNone,
+		PlanID:         claimplantest.ManagedID(claimJob1),
 	}
 }
 

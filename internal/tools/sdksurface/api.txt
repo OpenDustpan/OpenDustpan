@@ -2488,6 +2488,7 @@ const pkg/workspace.ClaimEndedByExpiry untyped string = "the lease expired"
 const pkg/workspace.ClaimEndedByJob untyped string = "the job ended"
 const pkg/workspace.ClaimEndedByLostRun untyped string = "the durable claim of the job ended"
 const pkg/workspace.ClaimEndedByNewPlan untyped string = "the job planned again"
+const pkg/workspace.ClaimEndedByWholeClaim untyped string = "the server claimed the whole workspace for the job"
 const pkg/workspace.ClaimIDPrefix untyped string = "clm-"
 const pkg/workspace.ClaimLease time.Duration = 90000000000
 const pkg/workspace.ClaimRefused pkg/workspace.ClaimState = "refused"
@@ -2525,6 +2526,7 @@ const pkg/workspace.StatusPending pkg/workspace.StateStatus = "pending"
 const pkg/workspace.StrictDataSource pkg/workspace.StrictCase = "data-source"
 const pkg/workspace.StrictDataSourceUnproven pkg/workspace.StrictCase = "data-source-unproven"
 const pkg/workspace.StrictNone pkg/workspace.StrictCase = ""
+const pkg/workspace.StrictWholeWorkspace pkg/workspace.StrictCase = "whole-workspace"
 const pkg/workspace.SweepGracePeriod time.Duration = 3600000000000
 const pkg/workspace.UploadWindow time.Duration = 600000000000
 const pkg/workspace/workspacetest.BlobSweepPurpose untyped string = "blob-sweep"
@@ -2949,6 +2951,8 @@ func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec,
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
+func (*pkg/job.UnitHeldError).Error() string
+func (*pkg/job.UnitHeldError).Is(target error) bool
 func (*pkg/jobtoken.Service).Authenticate(ctx context.Context, secret string) (pkg/identity.Principal, pkg/identity.Object, error)
 func (*pkg/jobtoken.Service).AuthenticateToken(ctx context.Context, raw string) (pkg/identity.Principal, error)
 func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueRequest) (pkg/jobtoken.Secret, error)
@@ -3442,6 +3446,7 @@ func (*pkg/trustrule.Token).ID() string
 func (*pkg/trustrule.Token).Subject() string
 func (*pkg/unitsettings.Settings).Canonical() pkg/unitsettings.Settings
 func (*pkg/unitsettings.Settings).Validate() error
+func (*pkg/workspace.Claim).HoldsWhole(jobID string, planID string) bool
 func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string, planID string) error
 func (*pkg/workspace.ClaimRegistry).ClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error)
 func (*pkg/workspace.ClaimRegistry).ExpireLeases(ctx context.Context, fence pkg/namespace.Fence, limit int) (int, error)
@@ -5787,6 +5792,8 @@ func pkg/workspace.RefusedOverride(err error) (pkg/workspace.Override, bool)
 func pkg/workspace.RefusingLock(err error) (pkg/workspace.Lock, bool)
 func pkg/workspace.RevealVersion(ctx context.Context, versions pkg/workspace.VersionReader, id pkg/workspace.StateVersionID, path string, logger *log/slog.Logger) (any, error)
 func pkg/workspace.StateBlobFamily() internal/scopeaudit.Family
+func pkg/workspace.SupersededCause(old string, next string) string
+func pkg/workspace.ValidClaimBase(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidClaimEndCause(cause string) bool
 func pkg/workspace.ValidClaimPlan(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
@@ -6776,6 +6783,7 @@ type pkg/job.Store interface{Apply(ctx context.Context, c pkg/job.Change, fence 
 type pkg/job.Substitution struct{Match []byte}
 type pkg/job.SweepFailure string
 type pkg/job.TriggerRef struct{ID string; Saver string}
+type pkg/job.UnitHeldError struct{Claim string; Job pkg/job.ID; Holder string}
 type pkg/job.UnitOwner struct{PrincipalID string; GroupName string}
 type pkg/job.UnitOwnerReader interface{UnitOwners(ctx context.Context, unit pkg/identity.Object, scope pkg/gate.Scope) ([]pkg/job.UnitOwner, error)}
 type pkg/job.UnitResolver interface{Unit(ctx context.Context, ref pkg/identity.Object) (pkg/identity.Object, error); UnitByID(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/identity.Object, error)}
@@ -8075,7 +8083,7 @@ type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Sto
 type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error; HeldLockID string}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
-type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StrictCase pkg/workspace.StrictCase; RefusalCase pkg/workspace.StrictCase; PlanID string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
+type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; NoState bool; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StrictCase pkg/workspace.StrictCase; RefusalCase pkg/workspace.StrictCase; PlanID string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time}
@@ -8548,6 +8556,7 @@ var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error
 var pkg/job.ErrUnitBusy error
 var pkg/job.ErrUnitGone error
+var pkg/job.ErrUnitHeld error
 var pkg/job.ErrUnitOutsideFence error
 var pkg/job.ErrUnsupported error
 var pkg/jobproxy.ErrCredential error

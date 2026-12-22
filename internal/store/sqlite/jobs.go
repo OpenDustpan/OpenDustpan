@@ -495,6 +495,8 @@ func (t *jobTx) CoveringLocks(ctx context.Context, ns namespace.Name, unitID str
 
 // UnitClaims implements jobstore.Tx. The claim lock of the workspace comes before
 // the write of the job row, as in the commit of a state version.
+//
+//nolint:ireturn // The method of jobstore.Tx returns the interface.
 func (t *jobTx) UnitClaims(
 	ctx context.Context, fence namespace.Fence, unitID string,
 ) (workspace.ClaimTx, error) {

@@ -817,9 +817,25 @@ func ValidateNewClaim(c Claim) error {
 		return fmt.Errorf("%w: a new claim is accepted or refused and has no end time", ErrClaimInvalid)
 	case !c.RenewedAt.IsZero():
 		return fmt.Errorf("%w: a new claim has no renewal time", ErrClaimInvalid)
+	}
+
+	if err := validateNewClaimSet(&c); err != nil {
+		return err
+	}
+
+	return validateNewClaimState(&c)
+}
+
+// validateNewClaimSet checks the address set of a new claim. The claim of the whole
+// workspace names no address. Every other claim has a normalized set within the
+// bounds that is not empty.
+func validateNewClaimSet(c *Claim) error {
+	switch {
 	case c.StrictCase == StrictWholeWorkspace && len(c.Addresses) != 0:
 		return fmt.Errorf("%w: a claim of the whole workspace names no address", ErrClaimInvalid)
-	case c.StrictCase != StrictWholeWorkspace && len(c.Addresses) == 0:
+	case c.StrictCase == StrictWholeWorkspace:
+		return nil
+	case len(c.Addresses) == 0:
 		return ErrClaimEmptySet
 	}
 
@@ -831,7 +847,7 @@ func ValidateNewClaim(c Claim) error {
 		return fmt.Errorf("%w: the address set is not normalized", ErrClaimInvalid)
 	}
 
-	return validateNewClaimState(&c)
+	return nil
 }
 
 // validateNewClaimState checks the fields that depend on the state of a new

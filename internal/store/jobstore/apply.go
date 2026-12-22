@@ -113,11 +113,8 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		return job.Job{}, err
 	}
 
-	if err := bindClaim(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := takeWorkspace(ctx, tx, &next, c.Event, req.fence, rules.now); err != nil {
+	t := transition{from: cur.State, next: &next, at: rules.now, by: req.by}
+	if err := takePhase(ctx, tx, &cur, t, req); err != nil {
 		return job.Job{}, err
 	}
 
@@ -129,7 +126,6 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		next.StateChangedAt = rules.now
 	}
 
-	t := transition{from: cur.State, next: &next, at: rules.now, by: req.by}
 	if err := updateAndNotify(ctx, tx, t, cur.Version); err != nil {
 		return job.Job{}, err
 	}

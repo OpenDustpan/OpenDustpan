@@ -146,6 +146,13 @@ func ValidClaimBase(c *Claim) bool {
 	return (c.Base == "") == c.NoState && (!c.NoState || c.StrictCase == StrictWholeWorkspace)
 }
 
+// HoldsWhole reports whether c is the live claim of the whole workspace that the
+// job jobID holds for the plan planID. An empty jobID holds none.
+func (c *Claim) HoldsWhole(jobID, planID string) bool {
+	return jobID != "" && c.JobID == jobID && c.State == ClaimAccepted &&
+		c.StrictCase == StrictWholeWorkspace && c.PlanID == planID
+}
+
 // checkNewClaimCase refuses a new claim with an unknown case, and one whose
 // plan does not agree with its job.
 func checkNewClaimCase(c *Claim) error {

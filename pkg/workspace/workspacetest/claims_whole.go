@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
+	"opendustpan.org/opendustpan/internal/wholeclaim"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -28,14 +29,14 @@ func wholeCases() []struct {
 }
 
 // wholeRequest returns the request of claimJob1 on the base of acme.
-func (w *claimWorld) wholeRequest() workspace.WholeClaim {
-	return workspace.WholeClaim{
+func (w *claimWorld) wholeRequest() wholeclaim.Request {
+	return wholeclaim.Request{
 		JobID: claimJob1, PlanID: claimplantest.ManagedID(claimJob1), Base: w.baseAcme, NoState: false, At: w.now(),
 	}
 }
 
-// take calls TakeWholeWorkspace in a transaction of the store.
-func (w *claimWorld) take(t *testing.T, req workspace.WholeClaim) (workspace.Claim, error) {
+// take calls Take in a transaction of the store.
+func (w *claimWorld) take(t *testing.T, req wholeclaim.Request) (workspace.Claim, error) {
 	t.Helper()
 
 	var got workspace.Claim
@@ -43,7 +44,7 @@ func (w *claimWorld) take(t *testing.T, req workspace.WholeClaim) (workspace.Cla
 	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
 		var takeErr error
 
-		got, takeErr = workspace.TakeWholeWorkspace(t.Context(), tx, req)
+		got, takeErr = wholeclaim.Take(t.Context(), tx, req)
 
 		return takeErr
 	})
@@ -60,11 +61,7 @@ func wholeHolder(t *testing.T, w *claimWorld) {
 		t.Fatalf("take = %v", err)
 	}
 
-	stored := w.list(t, w.wsAcme)
-	if len(stored) != 1 || stored[0].ID != held.ID || stored[0].StrictCase != workspace.StrictWholeWorkspace ||
-		len(stored[0].Addresses) != 0 || stored[0].Base != w.baseAcme || stored[0].NoState {
-		t.Fatalf("stored claims = %+v, want the claim of the whole workspace", stored)
-	}
+	w.checkStoredWhole(t, held.ID)
 
 	// The runner of the job names addresses for the same plan: it gets the claim
 	// that it has, and nothing is stored.
@@ -83,13 +80,25 @@ func wholeHolder(t *testing.T, w *claimWorld) {
 	other.JobID, other.PlanID = claimJob2, claimplantest.ManagedID(claimJob2)
 	_, err = w.take(t, other)
 
-	blocked, _ := errors.AsType[*workspace.WholeHeldError](err)
+	blocked, _ := errors.AsType[*wholeclaim.HeldError](err)
 	if blocked == nil || blocked.Claim != held.ID || blocked.Job != claimJob1 ||
 		!errors.Is(err, workspace.ErrClaimOverlap) {
 		t.Fatalf("take of another job = %v, want the claim %s of %s", err, held.ID, claimJob1)
 	}
 
 	w.wantAccepted(t, w.wsAcme, 1)
+}
+
+// checkStoredWhole checks that the store holds one claim, the claim id of the whole
+// workspace.
+func (w *claimWorld) checkStoredWhole(t *testing.T, id string) {
+	t.Helper()
+
+	stored := w.list(t, w.wsAcme)
+	if len(stored) != 1 || stored[0].ID != id || stored[0].StrictCase != workspace.StrictWholeWorkspace ||
+		len(stored[0].Addresses) != 0 || stored[0].Base != w.baseAcme || stored[0].NoState {
+		t.Fatalf("stored claims = %+v, want the claim of the whole workspace", stored)
+	}
 }
 
 func wholeReplacesAddresses(t *testing.T, w *claimWorld) {
@@ -139,12 +148,12 @@ func wholeHostile(t *testing.T, w *claimWorld) {
 
 	for _, c := range []struct {
 		name   string
-		mutate func(r *workspace.WholeClaim)
+		mutate func(r *wholeclaim.Request)
 	}{
-		{"no job", func(r *workspace.WholeClaim) { r.JobID = "" }},
-		{"no time", func(r *workspace.WholeClaim) { r.At = time.Time{} }},
-		{"no base and no mark", func(r *workspace.WholeClaim) { r.Base = "" }},
-		{"a base and the mark", func(r *workspace.WholeClaim) { r.NoState = true }},
+		{"no job", func(r *wholeclaim.Request) { r.JobID = "" }},
+		{"no time", func(r *wholeclaim.Request) { r.At = time.Time{} }},
+		{"no base and no mark", func(r *wholeclaim.Request) { r.Base = "" }},
+		{"a base and the mark", func(r *wholeclaim.Request) { r.NoState = true }},
 	} {
 		req := w.wholeRequest()
 		c.mutate(&req)
@@ -156,7 +165,7 @@ func wholeHostile(t *testing.T, w *claimWorld) {
 
 	w.setSeedLock(t, seedHeldLock())
 
-	locked, _ := errors.AsType[*workspace.WorkspaceLockedError](second(w.take(t, w.wholeRequest())))
+	locked, _ := errors.AsType[*wholeclaim.LockedError](second(w.take(t, w.wholeRequest())))
 	if locked == nil || locked.Holder != seedHolder {
 		t.Fatalf("take of a locked workspace = %v, want the holder %s", locked, seedHolder)
 	}
@@ -167,7 +176,7 @@ func wholeHostile(t *testing.T, w *claimWorld) {
 // second returns the error of a call that also returns a claim.
 func second(_ workspace.Claim, err error) error { return err }
 
-// wholeHostileRecords sends records that TakeWholeWorkspace never makes straight
+// wholeHostileRecords sends records that Take never makes straight
 // to the store.
 func wholeHostileRecords(t *testing.T, w *claimWorld) {
 	t.Helper()
