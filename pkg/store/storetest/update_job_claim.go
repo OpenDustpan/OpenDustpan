@@ -44,6 +44,7 @@ func RunUpdateJobClaim(t *testing.T, newWorld UpdateJobClaimFactory) {
 	}{
 		{name: "a live claim passes every write of the lease holder", test: testJobClaimLive},
 		{name: "the start stores the live claim and not the one of the caller", test: testJobClaimBound},
+		{name: "an ended update keeps its job and its end", test: testJobClaimCompletion},
 		{name: "an update that no job started needs no claim", test: testJobClaimNoJob},
 		{name: "a preview needs the claim too", test: testJobClaimPreview},
 		{name: "a canceling job keeps its lease", test: testJobClaimCanceling},
@@ -264,6 +265,15 @@ func renewedUpdate(u stack.Update) stack.Update {
 	u.Revision++
 
 	return u
+}
+
+// testJobClaimCompletion proves that an update keeps the job that started it,
+// and its end, through a completion with each result.
+func testJobClaimCompletion(t *testing.T, j jobUpdateWorld) {
+	t.Helper()
+
+	j.f.checkCompletion(t, j.runByJob(t, "u1", mutating()), stack.StatusSucceeded)
+	j.f.checkCompletion(t, j.runByJob(t, "u2", mutating()), stack.StatusFailed)
 }
 
 func testJobClaimLive(t *testing.T, j jobUpdateWorld) {
