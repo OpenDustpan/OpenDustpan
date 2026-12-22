@@ -7,8 +7,8 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [x] 1.1 Add the package with `Read`, `Pack.Size` and `Pack.Open`, as the Contract of `design.md` gives them, and `pkg/source/gitpack/leak_test.go`. Check: `TestReadFromGit` reads packs that `git pack-objects` makes, in SHA-1 and SHA-256, with offset deltas and with reference deltas, and every object equals the answer of `git cat-file`.
 - [x] 1.2 SECURITY. The header, the count, the entry reader and the trailer. Test: `TestHostilePack`, one row for each refusal. Removal tests: remove a check, and its row fails. Denial entry: none, as `design.md` says under "Layers".
 - [x] 1.3 SECURITY. The delta reader. Test: `TestHostileDelta`. Removal tests as 1.2. Denial entry: none, as 1.2.
-- [ ] 1.4 SECURITY. The limits. Tests: `TestInflatedLimit`, `TestObjectLimit` and `TestDeltaLimit`, each at the limit and one above it. `TestDeltaMemory` proves that a base is one time in memory. Removal tests as 1.2. Denial entry: none, as 1.2.
-- [ ] 1.5 SECURITY. The fuzz target `FuzzRead`: no input makes a panic, and each object of an accepted pack has the ID of its content.
+- [x] 1.4 SECURITY. The limits. Tests: `TestInflatedLimit`, `TestObjectLimit` and `TestDeltaLimit`, each at the limit and one above it. `TestDeltaMemory` proves that a base is one time in memory. Removal tests as 1.2. Denial entry: none, as 1.2.
+- [x] 1.5 SECURITY. The fuzz target `FuzzRead`: no input makes a panic, and each object of an accepted pack has the ID of its content.
 - [x] 1.6 SECURITY. The second read. Tests: `TestChangeAfterRead`, `TestExactRead` and `TestOpenDiskError`: a pack or a spool that changed gives `ErrCorrupt`, also to a caller that reads exactly the size, and a disk error stays a disk error. Removal tests as 1.2. Denial entry: none, as 1.2.
 - [x] 1.7 Add `pkg/source/gitpack` to the depguard rule `launcher`. Check: an import of `internal/` in the package fails the lint.
 
