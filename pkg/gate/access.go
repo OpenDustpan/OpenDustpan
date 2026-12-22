@@ -151,6 +151,7 @@ func (lc *limitCheck) verdict() limitVerdict {
 			Matched:    false,
 			Error:      false,
 			Diagnostic: "",
+			Unanswered: false,
 			Skipped:    false,
 			BrokenBy:   "",
 			Message:    "",

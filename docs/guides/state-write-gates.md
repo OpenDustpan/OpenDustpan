@@ -581,6 +581,8 @@ answer shows `"refProtected":true`. The second answer shows
   `onError: skip`. The decision record then shows each of these gates with
   `error` and `skipped`. When the engine does answer about some of the gates,
   each of these answers decides as usual.
+- A person can get a [break-glass pass](gate-break-glass.md) for a write that the
+  server refused because the engine did not answer.
 - The server fails closed for each other fault, also when each gate has
   `onError: skip`: a store error, an unknown value, a policy engine whose answer
   is not valid, and a read of the state that fails. A state that the client

@@ -763,8 +763,19 @@ func sqliteBreakGlassPassTables() []sqliteBackupTable {
 		{
 			table: backup.TableGateBreakGlassPasses,
 			columns: []string{
-				"id", backupColNamespaceID, backupColHolder, backupColUnitID, "operation_kind", "record_id",
-				backupColReason, "issued_at_ms", backupColExpiresAtMs, "used_at_ms", "used_record_id", "final_gates",
+				"id",
+				backupColNamespaceID,
+				backupColHolder,
+				backupColUnitID,
+				"operation_kind",
+				"record_id",
+				backupColReason,
+				"issued_at_ms",
+				backupColExpiresAtMs,
+				"used_at_ms",
+				"used_record_id",
+				"final_gates",
+				"unanswered_gates",
 			},
 		},
 	}

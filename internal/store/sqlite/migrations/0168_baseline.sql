@@ -821,6 +821,7 @@ CREATE TABLE gate_break_glass_passes (
     used_at_ms     INTEGER NOT NULL DEFAULT 0,
     used_record_id TEXT    NOT NULL DEFAULT '',
     final_gates    INTEGER NOT NULL CHECK (final_gates IN (0, 1)),
+    unanswered_gates INTEGER NOT NULL CHECK (unanswered_gates IN (0, 1)),
     CHECK ((used_at_ms = 0) = (used_record_id = ''))
 ) STRICT;
 

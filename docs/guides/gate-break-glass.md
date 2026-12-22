@@ -3,7 +3,9 @@
 This guide shows how to write state one time through a gate that is in error.
 A gate in error could not evaluate its condition. The server then refuses the
 write with the code `gate.rule-failed`, because it does not know the answer of
-the gate.
+the gate. When the policy engine does not answer, the server refuses the write
+with the code `gate.unavailable`. Each gate that needed the engine is then in
+error too.
 
 The best way out is to correct the gate and to write again. Use a break-glass only
 when the write cannot wait for that. A break-glass passes gates in error only.
@@ -69,6 +71,7 @@ answer is `201`:
   "operationKind": "lock",
   "reason": "incident 42: the gate text is broken",
   "finalGates": false,
+  "unansweredGates": false,
   "issuedAt": "2026-12-01T10:00:00Z",
   "expiresAt": "2026-12-01T10:15:00Z"
 }
@@ -77,6 +80,22 @@ answer is `201`:
 The pass is for one write, in 15 minutes, by the same person, of the same stack
 or workspace and with the same operation kind. The operation kind of `tofu plan`
 and `tofu apply` is `lock`, because the gates check the lock.
+
+### When the policy engine does not answer
+
+The server then cannot know whether a gate would deny the write. So look at each
+gate in the decision record before you ask for a pass. In the record,
+`unanswered` is `true` for each gate that nobody evaluated.
+
+- `unansweredGates` in the answer is `true` when the refused write had such a
+  gate. Only this pass lets a write through a gate that nobody evaluated.
+- A gate that has an answer keeps it. A gate that denies the write still denies
+  it.
+- When you got the pass for a gate with a broken text, and the engine stops
+  before you write, the server refuses the write. Ask for a new pass with the
+  decision record of that refusal.
+- No pass helps when the engine gives an answer that the server cannot trust, for
+  example one with a bad signature.
 
 ## Write with the pass
 
@@ -121,6 +140,7 @@ does not use the pass. The access token of the CLI must hold the action too.
 - The issue of a pass writes an audit entry with the kind `override` and the
   action `namespace:break-gate-error`. The entry names the person, the reason,
   the pass, the decision record, the operation kind and each gate in error.
+  `gates.unanswered` names the gates that nobody evaluated.
 - The use of a pass writes a second entry of the same kind, and a decision
   record that names the pass. The use, the entry and the record are one
   transaction.
@@ -137,7 +157,7 @@ does not use the pass. The access token of the CLI must hold the action too.
 | 403 | `mfa.fresh-step-required` | The request has no console session of a person. | Sign in to the console. |
 | 403 | `access.denied` | An action is missing. | Ask for a role with the action that the message names. |
 | 404 | `gate.not-found` | No refused state write that you made has this record ID. | Take the ID from your own refusal. |
-| 409 | `gate.not-in-error` | Gates in error are not the only reason of the refusal. For example, a gate denied the write or needs an approval, or the engine did not answer. | Read the [decision record](decision-records.md). |
+| 409 | `gate.not-in-error` | Gates in error are not the only reason of the refusal. For example, a gate denied the write or needs an approval, or the answer of the engine was not trusted. | Read the [decision record](decision-records.md). |
 | 400 | `request.body-invalid` | The body is not one JSON object with `reason`. | Correct the body. |
 | 413 | `request.body-too-large` | The body is larger than 8 KiB. | Make the reason shorter. |
 | 422 | `gate.invalid` | The record ID or the reason is not valid. | Correct the value. |
@@ -147,5 +167,3 @@ does not use the pass. The access token of the CLI must hold the action too.
 
 - The routes of the inventory API that restore and purge a stack or workspace do
   not read the header.
-- A pass does not help when the engine that evaluates the gates does not
-  answer. The server refuses the write with `gate.unavailable`.

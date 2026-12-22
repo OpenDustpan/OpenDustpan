@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -508,6 +509,37 @@ func TestIssueForAFinalGate(t *testing.T) {
 	}
 	if !slices.Equal(e.checks, want) {
 		t.Errorf("checks = %q, want %q", e.checks, want)
+	}
+}
+
+// TestIssueForUnansweredGates checks that only the record of a write that the
+// engine did not answer for gives a pass for unanswered gates.
+func TestIssueForUnansweredGates(t *testing.T) {
+	t.Parallel()
+
+	for _, unanswered := range []bool{false, true} {
+		e := newEnv(t)
+		e.rec.Units[0].Gates[0].Unanswered = unanswered
+
+		got, err := e.service(t).Issue(signedIn(t, time.Minute), request())
+		if err != nil || got.Pass.UnansweredGates() != unanswered || e.pass.UnansweredGates() != unanswered {
+			t.Errorf("Issue = %+v, %v, want a pass for unanswered gates %v", got, err, unanswered)
+		}
+
+		want := ""
+		if unanswered {
+			want = e.rec.Units[0].Gates[0].Policy.String()
+		}
+
+		for key, value := range map[string]string{
+			"gates.unanswered": want, "pass.unansweredGates": strconv.FormatBool(unanswered),
+		} {
+			if !slices.ContainsFunc(e.entry.Changes, func(c audit.Change) bool {
+				return c.Key == key && c.New == value
+			}) {
+				t.Errorf("changes = %+v, want %s %q", e.entry.Changes, key, value)
+			}
+		}
 	}
 }
 
