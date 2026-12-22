@@ -55,6 +55,9 @@ var (
 	// ErrTooLarge reports a pack, a file or a checkout above a limit of this
 	// package.
 	ErrTooLarge = errors.New("source is too large")
+	// ErrConflict reports a write that the state of the snapshot refuses: an
+	// end that differs from the stored end, or a delete while a job uses it.
+	ErrConflict = errors.New("source snapshot has another state")
 )
 
 // KindFetch is the durable kind of a fetch. The job store starts one
@@ -126,6 +129,11 @@ func (r *Request) Validate() error {
 	switch {
 	case r.Namespace == "" || r.Connection == "" || r.Repository == "":
 		return fmt.Errorf("%w: a snapshot needs a namespace, a connection and a repository", portsource.ErrInvalid)
+	case strings.Contains(r.Connection, "/") || len(r.Connection)+len(r.Repository) > maxRepository:
+		// SnapshotKey joins the parts with "/", and only the repository may
+		// hold one, so two requests never have one key.
+		return fmt.Errorf("%w: a connection has no slash, and a connection and its repository have at most %d bytes",
+			portsource.ErrInvalid, maxRepository)
 	case !ValidCommit(r.Format, r.Commit):
 		return fmt.Errorf("%w: commit %q is not a %s commit ID", portsource.ErrInvalid, r.Commit, r.Format)
 	default:
@@ -133,35 +141,17 @@ func (r *Request) Validate() error {
 	}
 }
 
-// SnapshotKey returns the durable start key of the fetch of r, and the key
-// of its snapshot: the namespace, the connection, the repository, the
+// maxRepository bounds a connection and its repository together, so that the
+// key of a snapshot fits the index of each database.
+const maxRepository = 1024
+
+// SnapshotKey returns the key of the snapshot of r: the namespace, the connection, the repository, the
 // commit and the hash of the filter. A change of the filter makes a new
 // snapshot.
 func SnapshotKey(r *Request) string {
 	return strings.Join([]string{
 		string(r.Namespace), r.Connection, r.Repository, r.Commit, r.Filter.Hash(),
 	}, "/")
-}
-
-// Snapshot is the record of the code of one commit in the blob store.
-type Snapshot struct {
-	// ID has the prefix SnapshotIDPrefix.
-	ID      string
-	Request Request
-	// PackSHA256 is the hex SHA-256 of the pack blob, and PackSize its
-	// size.
-	PackSHA256 string
-	PackSize   int64
-	Submodules []Submodule
-	LargeFiles []LargeFile
-	// Ready is true when the fetch ended with success. Failed is the reason
-	// of a fetch that failed for good.
-	Ready     bool
-	Failed    string
-	CreatedAt time.Time
-	// ExpiresAt is Retention after the end of the last job that names the
-	// snapshot. The server deletes the blobs after it.
-	ExpiresAt time.Time
 }
 
 // SnapshotIDPrefix starts the ID of a snapshot.
@@ -182,12 +172,6 @@ type LargeFile struct {
 	// OID is the hex SHA-256 of the content.
 	OID  string
 	Size int64
-}
-
-// PackKey returns the blob key of the pack of the repository of the
-// snapshot id.
-func PackKey(id string) (blob.Key, error) {
-	return blob.ParseKey("source/" + id + "/pack")
 }
 
 // SubmodulePackKey returns the blob key of the pack of the submodule at
@@ -237,25 +221,6 @@ type Fetcher interface {
 	// content does not have the hash oid or the size of the pointer
 	// (CheckLargeFile).
 	LargeFile(ctx context.Context, r Request, oid string, size int64, w io.Writer) error
-}
-
-// Store is the persistence port for snapshots. A snapshot is data of its
-// namespace, so every write checks the fence. The blobs of a snapshot are
-// in the blob store under PackKey, SubmodulePackKey and LargeFileKey.
-type Store interface {
-	// Begin returns the snapshot of r, and creates it, not ready, when it
-	// does not exist. Two calls with one SnapshotKey give one snapshot.
-	Begin(ctx context.Context, r Request, fence namespace.Fence) (Snapshot, error)
-	// Complete records the end of a fetch: the hash and the size of the
-	// pack, the submodules and the Git LFS objects. It sets Ready. It
-	// returns ErrNotFound for an unknown snapshot. A second Complete with
-	// the same values changes nothing.
-	Complete(ctx context.Context, s Snapshot, fence namespace.Fence) error
-	// Fail records a fetch that failed for good, with its reason. The jobs
-	// that name the snapshot then fail their phase with the reason.
-	Fail(ctx context.Context, id, reason string, fence namespace.Fence) error
-	// Get returns the snapshot id, or ErrNotFound.
-	Get(ctx context.Context, id string) (Snapshot, error)
 }
 
 // Checkout is the port of the launcher to its work directory. The

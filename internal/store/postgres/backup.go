@@ -627,6 +627,7 @@ func pgEmptiedTables() []pgCopyTable {
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
 		pgBreakGlassPassTables(),
+		pgSourceSnapshotTables(),
 	)
 }
 

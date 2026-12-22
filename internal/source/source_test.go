@@ -60,6 +60,8 @@ func TestRequestValidate(t *testing.T) {
 		{"valid", func(*source.Request) {}, true},
 		{"no namespace", func(r *source.Request) { r.Namespace = "" }, false},
 		{"no connection", func(r *source.Request) { r.Connection = "" }, false},
+		{"a slash in the connection", func(r *source.Request) { r.Connection = "github/acme" }, false},
+		{"a long repository", func(r *source.Request) { r.Repository = strings.Repeat("a", 1025) }, false},
 		{"a branch, not a commit", func(r *source.Request) { r.Commit = "main" }, false},
 		{
 			"bad filter",
@@ -105,7 +107,7 @@ func TestBlobKeys(t *testing.T) {
 	t.Parallel()
 
 	for _, f := range []func() (string, error){
-		func() (string, error) { k, err := source.PackKey("src-1"); return string(k), err },
+		func() (string, error) { k, err := source.PackKey("src-1", "pack-1"); return string(k), err },
 		func() (string, error) { k, err := source.SubmodulePackKey("src-1", 3); return string(k), err },
 		func() (string, error) {
 			k, err := source.LargeFileKey("src-1", strings.Repeat("a", 64))

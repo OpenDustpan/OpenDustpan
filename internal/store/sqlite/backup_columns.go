@@ -751,6 +751,7 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 

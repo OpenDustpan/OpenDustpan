@@ -1,0 +1,525 @@
+// Package sourcetest is the conformance suite of source.Store. Each adapter
+// runs it, so that every database gives the same answers.
+package sourcetest
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/source"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	portsource "opendustpan.org/opendustpan/pkg/source"
+)
+
+// Harness is one empty store and the rows around it that a case needs.
+type Harness struct {
+	Store source.Store
+	// Namespace makes the namespace name when it does not exist, and returns
+	// its current fence.
+	Namespace func(t *testing.T, name namespace.Name) namespace.Fence
+	// NamespaceID returns the stable ID of the namespace name.
+	NamespaceID func(t *testing.T, name namespace.Name) namespace.ID
+	// SetJob writes a job with the ID and the state in the namespace. The job
+	// got the state at the time at. A second call replaces the state.
+	SetJob func(t *testing.T, ns namespace.Name, id, state string, at time.Time)
+}
+
+// Factory returns a new harness for one case.
+type Factory func(t *testing.T) Harness
+
+type suiteCase struct {
+	test func(t *testing.T, h Harness)
+	name string
+}
+
+// Run runs every case of the suite.
+func Run(t *testing.T, newHarness Factory) {
+	t.Helper()
+
+	for _, tc := range allCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.test(t, newHarness(t))
+		})
+	}
+}
+
+func allCases() []suiteCase {
+	return []suiteCase{
+		{testBegin, "begin makes a snapshot that is not ready and get returns each field"},
+		{testBeginAgain, "begin with the same request returns the live snapshot"},
+		{testBeginConcurrent, "begin at the same time makes one snapshot"},
+		{testBeginOther, "begin with another commit, filter or namespace makes another snapshot"},
+		{testBeginInvalid, "begin refuses an invalid request and an invalid job ID"},
+		{testUnknownNamespace, "a write in an unknown namespace is not found"},
+		{testFence, "each write refuses a stale fence and changes nothing"},
+		{testForeignNamespace, "a snapshot of another namespace is not found"},
+		{testComplete, "complete makes the snapshot ready one time"},
+		{testCompleteInvalid, "complete refuses an invalid pack"},
+		{testFail, "fail keeps the first reason and the next begin starts again"},
+		{testFailInvalid, "fail refuses an invalid reason"},
+		{testExpired, "expired lists a snapshot after the end of its last job"},
+		{testExpiredPage, "expired lists the oldest IDs of every namespace up to the limit"},
+		{testDelete, "delete refuses a snapshot of an open job and then removes it"},
+	}
+}
+
+const (
+	nsAcme   namespace.Name = "acme"
+	nsGlobex namespace.Name = "globex"
+
+	commitA = "0123456789abcdef0123456789abcdef01234567"
+	commitB = "89abcdef0123456789abcdef0123456789abcdef"
+
+	missingID = "src-missing"
+	running   = "running"
+	succeeded = "succeeded"
+
+	// page is a limit above the number of snapshots of each case.
+	page = 10
+	// packBytes is the size of the pack of Pack.
+	packBytes = 42
+)
+
+// Request returns a valid request in the namespace ns.
+func Request(ns namespace.Name) source.Request {
+	return source.Request{
+		Namespace: ns, Connection: "github", Repository: "acme/infra", Commit: commitA, Format: source.FormatSHA1,
+		Filter: portsource.Filter{
+			Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: []string{"main"},
+		},
+	}
+}
+
+// Pack returns a valid pack with a new blob name.
+func Pack() source.Pack {
+	return source.Pack{Blob: source.NewPackBlob(), SHA256: strings.Repeat("ab", sha256.Size), Size: packBytes}
+}
+
+func begin(t *testing.T, h Harness, r source.Request, job string) source.Snapshot {
+	t.Helper()
+
+	s, _, err := h.Store.Begin(t.Context(), r, job, h.Namespace(t, r.Namespace))
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+
+	return s
+}
+
+func getAcme(t *testing.T, h Harness, id string) source.Snapshot {
+	t.Helper()
+
+	s, err := h.Store.Get(t.Context(), nsAcme, id)
+	if err != nil {
+		t.Fatalf("Get(%s): %v", id, err)
+	}
+
+	return s
+}
+
+func wantErr(t *testing.T, what string, err, want error) {
+	t.Helper()
+
+	if !errors.Is(err, want) {
+		t.Errorf("%s = %v, want %v", what, err, want)
+	}
+}
+
+func testBegin(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	r := Request(nsAcme)
+
+	s, created, err := h.Store.Begin(t.Context(), r, "job-1", fence)
+	if err != nil || !created {
+		t.Fatalf("Begin = created %v, %v, want a new snapshot", created, err)
+	}
+
+	if !strings.HasPrefix(s.ID, source.SnapshotIDPrefix) || s.NamespaceID != h.NamespaceID(t, nsAcme) {
+		t.Errorf("Begin = ID %q in namespace %q, want a snapshot ID and the ID of the namespace", s.ID, s.NamespaceID)
+	}
+
+	checkFetching(t, &s)
+
+	got := getAcme(t, h, s.ID)
+	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", s) {
+		t.Errorf("Get = %+v, want %+v", got, s)
+	}
+
+	if source.SnapshotKey(&got.Request) != source.SnapshotKey(&r) || got.Request.Namespace != nsAcme {
+		t.Errorf("Get gave the request %+v, want %+v", got.Request, r)
+	}
+}
+
+// checkFetching checks that s is a snapshot whose fetch did not end.
+func checkFetching(t *testing.T, s *source.Snapshot) {
+	t.Helper()
+
+	if s.Ready || s.Failed != "" || s.Pack != (source.Pack{Blob: "", SHA256: "", Size: 0}) || !s.EndedAt.IsZero() {
+		t.Errorf("the snapshot is %+v, want a fetch that did not end", s)
+	}
+
+	if s.CreatedAt.IsZero() {
+		t.Error("the snapshot has no creation time")
+	}
+}
+
+func testBeginAgain(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	first := begin(t, h, Request(nsAcme), "job-1")
+
+	for _, job := range []string{"job-1", "job-2"} {
+		s, created, err := h.Store.Begin(t.Context(), Request(nsAcme), job, fence)
+		if err != nil || created || s.ID != first.ID {
+			t.Errorf("Begin for %s = %s, created %v, %v, want %s again", job, s.ID, created, err, first.ID)
+		}
+	}
+
+	if err := h.Store.Complete(t.Context(), first.ID, Pack(), fence); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	s, created, err := h.Store.Begin(t.Context(), Request(nsAcme), "job-3", fence)
+	if err != nil || created || s.ID != first.ID || !s.Ready {
+		t.Errorf("Begin = %+v, created %v, %v, want the ready snapshot", s, created, err)
+	}
+}
+
+func testBeginConcurrent(t *testing.T, h Harness) {
+	t.Helper()
+
+	const callers = 8
+
+	fence := h.Namespace(t, nsAcme)
+
+	var (
+		wg      sync.WaitGroup
+		ids     [callers]string
+		created [callers]bool
+		errs    [callers]error
+	)
+
+	for i := range callers {
+		wg.Go(func() {
+			s, made, err := h.Store.Begin(t.Context(), Request(nsAcme), fmt.Sprintf("job-%d", i), fence)
+			ids[i], created[i], errs[i] = s.ID, made, err
+		})
+	}
+
+	wg.Wait()
+
+	makers := 0
+
+	for i := range callers {
+		if errs[i] != nil || ids[i] != ids[0] {
+			t.Errorf("caller %d got %q, %v, want %q", i, ids[i], errs[i], ids[0])
+		}
+
+		if created[i] {
+			makers++
+		}
+	}
+
+	if makers != 1 {
+		t.Errorf("%d callers made the snapshot, want 1", makers)
+	}
+}
+
+func testBeginOther(t *testing.T, h Harness) {
+	t.Helper()
+
+	h.Namespace(t, nsGlobex)
+
+	commit, filter := Request(nsAcme), Request(nsAcme)
+	commit.Commit = commitB
+	filter.Filter.FailOnDenied = true
+
+	seen := map[string]bool{begin(t, h, Request(nsAcme), "job-1").ID: true}
+
+	other := Request(nsGlobex)
+
+	for name, r := range map[string]*source.Request{"commit": &commit, "filter": &filter, "namespace": &other} {
+		id := begin(t, h, *r, "job-1").ID
+		if seen[id] {
+			t.Errorf("another %s gave the same snapshot %s", name, id)
+		}
+
+		seen[id] = true
+	}
+}
+
+func testBeginInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+
+	branch := Request(nsAcme)
+	branch.Commit = "main"
+
+	_, _, err := h.Store.Begin(t.Context(), branch, "job-1", fence)
+	wantErr(t, "Begin with a branch", err, portsource.ErrInvalid)
+
+	for _, job := range []string{"", "1", "job-", "job-../x", "job-A", "job-1\n"} {
+		_, _, err = h.Store.Begin(t.Context(), Request(nsAcme), job, fence)
+		wantErr(t, fmt.Sprintf("Begin for the job %q", job), err, portsource.ErrInvalid)
+	}
+}
+
+func testUnknownNamespace(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := namespace.Fence{Namespace: "nowhere", FailoverVersion: 1}
+
+	_, _, err := h.Store.Begin(t.Context(), Request("nowhere"), "job-1", fence)
+	wantErr(t, "Begin", err, namespace.ErrNotFound)
+
+	_, err = h.Store.Get(t.Context(), "nowhere", missingID)
+	wantErr(t, "Get", err, source.ErrNotFound)
+}
+
+func testFence(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	globex := h.Namespace(t, nsGlobex)
+	s := begin(t, h, Request(nsAcme), "job-1")
+
+	stale := fence
+	stale.FailoverVersion++
+
+	_, _, err := h.Store.Begin(t.Context(), Request(nsAcme), "job-1", stale)
+	wantErr(t, "Begin with a stale fence", err, namespace.ErrFenced)
+
+	_, _, err = h.Store.Begin(t.Context(), Request(nsAcme), "job-1", globex)
+	wantErr(t, "Begin with the fence of another namespace", err, namespace.ErrFenced)
+
+	wantErr(t, "Complete", h.Store.Complete(t.Context(), s.ID, Pack(), stale), namespace.ErrFenced)
+	wantErr(t, "Fail", h.Store.Fail(t.Context(), s.ID, "no access", stale), namespace.ErrFenced)
+	wantErr(t, "Delete", h.Store.Delete(t.Context(), s.ID, stale), namespace.ErrFenced)
+
+	if got := getAcme(t, h, s.ID); got.Ready || got.Failed != "" {
+		t.Errorf("a refused write changed the snapshot: %+v", got)
+	}
+}
+
+func testForeignNamespace(t *testing.T, h Harness) {
+	t.Helper()
+
+	h.Namespace(t, nsAcme)
+
+	globex := h.Namespace(t, nsGlobex)
+	id := begin(t, h, Request(nsAcme), "job-1").ID
+
+	for _, each := range []string{id, missingID, "", "'"} {
+		_, err := h.Store.Get(t.Context(), nsGlobex, each)
+		wantErr(t, "Get", err, source.ErrNotFound)
+		wantErr(t, "Complete", h.Store.Complete(t.Context(), each, Pack(), globex), source.ErrNotFound)
+		wantErr(t, "Fail", h.Store.Fail(t.Context(), each, "no access", globex), source.ErrNotFound)
+		wantErr(t, "Delete", h.Store.Delete(t.Context(), each, globex), source.ErrNotFound)
+	}
+
+	if got := getAcme(t, h, id); got.Ready || got.Failed != "" {
+		t.Errorf("a write of another namespace changed the snapshot: %+v", got)
+	}
+}
+
+func testComplete(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	id := begin(t, h, Request(nsAcme), "job-1").ID
+	pack := Pack()
+
+	for range 2 {
+		if err := h.Store.Complete(t.Context(), id, pack, fence); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+	}
+
+	wantErr(t, "Complete with another pack", h.Store.Complete(t.Context(), id, Pack(), fence), source.ErrConflict)
+	wantErr(t, "Fail of a ready snapshot", h.Store.Fail(t.Context(), id, "late", fence), source.ErrConflict)
+
+	got := getAcme(t, h, id)
+	if !got.Ready || got.Failed != "" || got.Pack != pack || got.EndedAt.Before(got.CreatedAt) {
+		t.Errorf("Get = %+v, want a ready snapshot with the first pack", got)
+	}
+}
+
+func testCompleteInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	id := begin(t, h, Request(nsAcme), "job-1").ID
+
+	for name, change := range map[string]func(p *source.Pack){
+		"no blob":              func(p *source.Pack) { p.Blob = "" },
+		"a path in the blob":   func(p *source.Pack) { p.Blob = "pack-1/../../x" },
+		"a short hash":         func(p *source.Pack) { p.SHA256 = p.SHA256[1:] },
+		"an uppercase hash":    func(p *source.Pack) { p.SHA256 = strings.ToUpper(p.SHA256) },
+		"no size":              func(p *source.Pack) { p.Size = 0 },
+		"a size above the cap": func(p *source.Pack) { p.Size = source.MaxPack + 1 },
+	} {
+		p := Pack()
+		change(&p)
+		wantErr(t, name, h.Store.Complete(t.Context(), id, p, fence), portsource.ErrInvalid)
+	}
+
+	if got := getAcme(t, h, id); got.Ready {
+		t.Error("an invalid pack made the snapshot ready")
+	}
+}
+
+func testFail(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	id := begin(t, h, Request(nsAcme), "job-1").ID
+
+	for _, reason := range []string{"the Git host refused the token", "another reason"} {
+		if err := h.Store.Fail(t.Context(), id, reason, fence); err != nil {
+			t.Fatalf("Fail: %v", err)
+		}
+	}
+
+	wantErr(t, "Complete of a failed snapshot", h.Store.Complete(t.Context(), id, Pack(), fence), source.ErrConflict)
+
+	got := getAcme(t, h, id)
+	if got.Ready || got.Failed != "the Git host refused the token" || got.EndedAt.IsZero() {
+		t.Errorf("Get = %+v, want the first reason", got)
+	}
+
+	s, created, err := h.Store.Begin(t.Context(), Request(nsAcme), "job-2", fence)
+	if err != nil || !created || s.ID == id {
+		t.Errorf("Begin after a failure = %s, created %v, %v, want a new snapshot", s.ID, created, err)
+	}
+}
+
+func testFailInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	id := begin(t, h, Request(nsAcme), "job-1").ID
+
+	for _, reason := range []string{"", "a\nb", "a\x00b", "\xff", strings.Repeat("a", source.MaxReason+1)} {
+		wantErr(t, fmt.Sprintf("Fail(%.10q)", reason), h.Store.Fail(t.Context(), id, reason, fence),
+			portsource.ErrInvalid)
+	}
+
+	if err := h.Store.Fail(t.Context(), id, strings.Repeat("a", source.MaxReason), fence); err != nil {
+		t.Errorf("Fail with the longest reason: %v", err)
+	}
+}
+
+func expired(t *testing.T, h Harness, at time.Time, limit int) []string {
+	t.Helper()
+
+	list, err := h.Store.Expired(t.Context(), at, limit)
+	if err != nil {
+		t.Fatalf("Expired: %v", err)
+	}
+
+	ids := make([]string, 0, len(list))
+	for i := range list {
+		ids = append(ids, list[i].ID)
+	}
+
+	return ids
+}
+
+func testExpired(t *testing.T, h Harness) {
+	t.Helper()
+
+	h.Namespace(t, nsAcme)
+
+	s := begin(t, h, Request(nsAcme), "job-1")
+	begin(t, h, Request(nsAcme), "job-2")
+
+	hour := s.CreatedAt.Add(time.Hour)
+	h.SetJob(t, nsAcme, "job-1", succeeded, hour)
+	h.SetJob(t, nsAcme, "job-2", running, s.CreatedAt)
+
+	if ids := expired(t, h, hour.Add(time.Hour), page); len(ids) != 0 {
+		t.Errorf("Expired = %v while a job is open, want none", ids)
+	}
+
+	h.SetJob(t, nsAcme, "job-2", "canceled", hour.Add(time.Minute))
+
+	if ids := expired(t, h, hour.Add(time.Minute), page); len(ids) != 0 {
+		t.Errorf("Expired = %v at the end of the last job, want none", ids)
+	}
+
+	if ids := expired(t, h, hour.Add(time.Hour), page); !slices.Equal(ids, []string{s.ID}) {
+		t.Errorf("Expired = %v after the end of the last job, want %s", ids, s.ID)
+	}
+}
+
+func testExpiredPage(t *testing.T, h Harness) {
+	t.Helper()
+
+	h.Namespace(t, nsAcme)
+	h.Namespace(t, nsGlobex)
+
+	// No row exists for these jobs, so only the creation time counts.
+	a, b := begin(t, h, Request(nsAcme), "job-1"), begin(t, h, Request(nsGlobex), "job-2")
+	want := []string{a.ID, b.ID}
+	slices.Sort(want)
+
+	first := a.CreatedAt
+	if b.CreatedAt.Before(first) {
+		first = b.CreatedAt
+	}
+
+	if ids := expired(t, h, first, page); len(ids) != 0 {
+		t.Errorf("Expired = %v at the creation, want none", ids)
+	}
+
+	later := first.Add(time.Hour)
+	if ids := expired(t, h, later, page); !slices.Equal(ids, want) {
+		t.Errorf("Expired = %v, want %v", ids, want)
+	}
+
+	if ids := expired(t, h, later, 1); !slices.Equal(ids, want[:1]) {
+		t.Errorf("Expired with the limit 1 = %v, want %v", ids, want[:1])
+	}
+
+	for _, limit := range []int{-1, 0, source.MaxExpired + 1} {
+		_, err := h.Store.Expired(t.Context(), later, limit)
+		wantErr(t, fmt.Sprintf("Expired with the limit %d", limit), err, portsource.ErrInvalid)
+	}
+}
+
+func testDelete(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	s := begin(t, h, Request(nsAcme), "job-1")
+
+	h.SetJob(t, nsAcme, "job-1", "awaiting-approval", s.CreatedAt)
+	wantErr(t, "Delete while a job is open", h.Store.Delete(t.Context(), s.ID, fence), source.ErrConflict)
+	getAcme(t, h, s.ID)
+
+	h.SetJob(t, nsAcme, "job-1", "expired", s.CreatedAt)
+
+	if err := h.Store.Delete(t.Context(), s.ID, fence); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	_, err := h.Store.Get(t.Context(), nsAcme, s.ID)
+	wantErr(t, "Get after Delete", err, source.ErrNotFound)
+	wantErr(t, "a second Delete", h.Store.Delete(t.Context(), s.ID, fence), source.ErrNotFound)
+
+	if again := begin(t, h, Request(nsAcme), "job-2"); again.ID == s.ID {
+		t.Error("Begin after Delete gave the deleted snapshot")
+	}
+}

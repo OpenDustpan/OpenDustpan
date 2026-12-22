@@ -5990,6 +5990,24 @@ func (q *Queries) DeleteSignInProvider(ctx context.Context, providerID string) (
 	return result.RowsAffected(), nil
 }
 
+const deleteSourceSnapshot = `-- name: DeleteSourceSnapshot :exec
+DELETE FROM source_snapshots WHERE id = $1
+`
+
+func (q *Queries) DeleteSourceSnapshot(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, deleteSourceSnapshot, id)
+	return err
+}
+
+const deleteSourceSnapshotJobs = `-- name: DeleteSourceSnapshotJobs :exec
+DELETE FROM source_snapshot_jobs WHERE snapshot_id = $1
+`
+
+func (q *Queries) DeleteSourceSnapshotJobs(ctx context.Context, snapshotID string) error {
+	_, err := q.db.Exec(ctx, deleteSourceSnapshotJobs, snapshotID)
+	return err
+}
+
 const deleteStackTags = `-- name: DeleteStackTags :exec
 DELETE FROM stack_tags
 WHERE stack_id = $1
@@ -6783,6 +6801,40 @@ type EndSessionsWithSubjectPrefixParams struct {
 // CountPrincipalsWithSubjectPrefix.
 func (q *Queries) EndSessionsWithSubjectPrefix(ctx context.Context, arg EndSessionsWithSubjectPrefixParams) (int64, error) {
 	result, err := q.db.Exec(ctx, endSessionsWithSubjectPrefix, arg.AtMs, arg.EndReason, arg.Prefix)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const endSourceSnapshot = `-- name: EndSourceSnapshot :execrows
+UPDATE source_snapshots
+SET state = $1, pack_blob = $2, pack_sha256 = $3,
+    pack_size = $4, reason = $5, ended_at_ms = $6
+WHERE id = $7 AND state = 'fetching'
+`
+
+type EndSourceSnapshotParams struct {
+	State      string
+	PackBlob   string
+	PackSha256 string
+	PackSize   int64
+	Reason     string
+	EndedAtMs  int64
+	ID         string
+}
+
+// Writes the end of a fetch. Only a snapshot whose fetch did not end changes.
+func (q *Queries) EndSourceSnapshot(ctx context.Context, arg EndSourceSnapshotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endSourceSnapshot,
+		arg.State,
+		arg.PackBlob,
+		arg.PackSha256,
+		arg.PackSize,
+		arg.Reason,
+		arg.EndedAtMs,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -10478,6 +10530,57 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 	return i, err
 }
 
+const getLiveSourceSnapshot = `-- name: GetLiveSourceSnapshot :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = $1 AND s.snapshot_key = $2 AND s.state <> 'failed'
+FOR UPDATE OF s
+`
+
+type GetLiveSourceSnapshotParams struct {
+	Namespace   string
+	SnapshotKey string
+}
+
+type GetLiveSourceSnapshotRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+// The snapshot of a namespace with a key that did not fail. The index
+// source_snapshots_live holds at most one.
+func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSnapshotParams) (GetLiveSourceSnapshotRow, error) {
+	row := q.db.QueryRow(ctx, getLiveSourceSnapshot, arg.Namespace, arg.SnapshotKey)
+	var i GetLiveSourceSnapshotRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+	)
+	return i, err
+}
+
 const getLocalUser = `-- name: GetLocalUser :one
 SELECT id, principal_id, user_name, password_hash, password_set_at_ms, change_required, demo, created_by, created_at_ms
 FROM local_users WHERE id = $1
@@ -13142,6 +13245,104 @@ func (q *Queries) GetSignInProviderEnabled(ctx context.Context, providerID strin
 	var enabled bool
 	err := row.Scan(&enabled)
 	return enabled, err
+}
+
+const getSourceSnapshot = `-- name: GetSourceSnapshot :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = $1 AND s.id = $2
+`
+
+type GetSourceSnapshotParams struct {
+	Namespace string
+	ID        string
+}
+
+type GetSourceSnapshotRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+func (q *Queries) GetSourceSnapshot(ctx context.Context, arg GetSourceSnapshotParams) (GetSourceSnapshotRow, error) {
+	row := q.db.QueryRow(ctx, getSourceSnapshot, arg.Namespace, arg.ID)
+	var i GetSourceSnapshotRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+	)
+	return i, err
+}
+
+const getSourceSnapshotForUpdate = `-- name: GetSourceSnapshotForUpdate :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = $1 AND s.id = $2
+FOR UPDATE OF s
+`
+
+type GetSourceSnapshotForUpdateParams struct {
+	Namespace string
+	ID        string
+}
+
+type GetSourceSnapshotForUpdateRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+// Locks the row, so that a link to it and its delete wait for each other.
+func (q *Queries) GetSourceSnapshotForUpdate(ctx context.Context, arg GetSourceSnapshotForUpdateParams) (GetSourceSnapshotForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getSourceSnapshotForUpdate, arg.Namespace, arg.ID)
+	var i GetSourceSnapshotForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+	)
+	return i, err
 }
 
 const getStack = `-- name: GetStack :one
@@ -17383,6 +17584,40 @@ func (q *Queries) InsertSessionKey(ctx context.Context, arg InsertSessionKeyPara
 	return result.RowsAffected(), nil
 }
 
+const insertSourceSnapshot = `-- name: InsertSourceSnapshot :execrows
+INSERT INTO source_snapshots (
+    id, namespace_id, snapshot_key, request, state, pack_blob, pack_sha256, pack_size, reason, created_at_ms,
+    ended_at_ms
+) VALUES (
+    $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
+    $4, 'fetching', '', '', 0, '', $5, 0
+)
+ON CONFLICT (namespace_id, snapshot_key) WHERE state <> 'failed' DO NOTHING
+`
+
+type InsertSourceSnapshotParams struct {
+	ID          string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	CreatedAtMs int64
+}
+
+// Inserts nothing when a live snapshot of the namespace has the key.
+func (q *Queries) InsertSourceSnapshot(ctx context.Context, arg InsertSourceSnapshotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertSourceSnapshot,
+		arg.ID,
+		arg.Namespace,
+		arg.SnapshotKey,
+		arg.Request,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertTicket = `-- name: InsertTicket :execrows
 INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING
@@ -17800,6 +18035,23 @@ func (q *Queries) InsertWorkspaceResourceChange(ctx context.Context, arg InsertW
 	return err
 }
 
+const isSourceSnapshotInUse = `-- name: IsSourceSnapshotInUse :one
+SELECT EXISTS (
+    SELECT 1 FROM source_snapshot_jobs AS l
+    JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = $1 AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+)
+`
+
+// Reports whether an open job names the snapshot. A link to a job that is gone
+// does not count.
+func (q *Queries) IsSourceSnapshotInUse(ctx context.Context, snapshotID string) (bool, error) {
+	row := q.db.QueryRow(ctx, isSourceSnapshotInUse, snapshotID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const journalBatchRefs = `-- name: JournalBatchRefs :many
 SELECT blob_key, sha256, size FROM update_journal
 WHERE stack_id = $1 AND update_id = $2
@@ -18121,6 +18373,21 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 	var finalized_at_ms int64
 	err := row.Scan(&finalized_at_ms)
 	return finalized_at_ms, err
+}
+
+const linkSourceSnapshotJob = `-- name: LinkSourceSnapshotJob :exec
+INSERT INTO source_snapshot_jobs (snapshot_id, job_id) VALUES ($1, $2)
+ON CONFLICT (snapshot_id, job_id) DO NOTHING
+`
+
+type LinkSourceSnapshotJobParams struct {
+	SnapshotID string
+	JobID      string
+}
+
+func (q *Queries) LinkSourceSnapshotJob(ctx context.Context, arg LinkSourceSnapshotJobParams) error {
+	_, err := q.db.Exec(ctx, linkSourceSnapshotJob, arg.SnapshotID, arg.JobID)
+	return err
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
@@ -19897,6 +20164,76 @@ func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfil
 			&i.PurgeAfterMs,
 			&i.DeletionProtection,
 			&i.NamespaceName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredSourceSnapshots = `-- name: ListExpiredSourceSnapshots :many
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE s.created_at_ms < $1 AND NOT EXISTS (
+    SELECT 1 FROM source_snapshot_jobs AS l
+    JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = s.id
+      AND (j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired') OR j.state_changed_at_ms >= $1)
+)
+ORDER BY s.id COLLATE "C"
+LIMIT $2
+`
+
+type ListExpiredSourceSnapshotsParams struct {
+	BeforeMs  int64
+	PageLimit int32
+}
+
+type ListExpiredSourceSnapshotsRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+// The snapshots of every namespace that no open job names, whose creation and
+// the end of each job that names them are before the given time.
+func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpiredSourceSnapshotsParams) ([]ListExpiredSourceSnapshotsRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredSourceSnapshots, arg.BeforeMs, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredSourceSnapshotsRow
+	for rows.Next() {
+		var i ListExpiredSourceSnapshotsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NamespaceID,
+			&i.Namespace,
+			&i.SnapshotKey,
+			&i.Request,
+			&i.State,
+			&i.PackBlob,
+			&i.PackSha256,
+			&i.PackSize,
+			&i.Reason,
+			&i.CreatedAtMs,
+			&i.EndedAtMs,
 		); err != nil {
 			return nil, err
 		}
