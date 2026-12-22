@@ -31,17 +31,11 @@ func newPush(t *testing.T) *delivery {
 }
 
 // mustRelease runs one phase and checks that the job goes back with no end.
-func (w *delivery) mustRelease(want error) {
+func (w *delivery) mustRelease() {
 	w.t.Helper()
 
-	if err := w.runOnce(); !errors.Is(err, want) || w.released != 1 || w.outcome != nil || w.delivered != nil {
-		w.t.Fatalf(
-			"RunOnce = %v, released = %d, outcome = %+v; want %v and a release",
-			err,
-			w.released,
-			w.outcome,
-			want,
-		)
+	if err := w.runOnce(); err != nil || w.released != 1 || w.outcome != nil || w.delivered != nil {
+		w.t.Fatalf("RunOnce = %v, released = %d, outcome = %+v; want a release", err, w.released, w.outcome)
 	}
 }
 
@@ -55,7 +49,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 		w.job.Spec.Delivery = d
 		w.fail["Commit"] = down(1)
 		w.after["FindCommit"] = func() { w.cancel = true }
-		w.mustRelease(nil)
+		w.mustRelease()
 
 		if w.count("Commit") != 1 || w.writes != 0 {
 			t.Errorf("%s: calls = %v, want no second Commit", d, w.calls)
@@ -66,7 +60,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 	r := newDelivery(t)
 	r.fail["OpenReview"] = down(1)
 	r.after["OpenReview"] = func() { r.cancel = true }
-	r.mustRelease(nil)
+	r.mustRelease()
 
 	if r.count("OpenReview") != 1 {
 		t.Errorf("calls = %v, want no second OpenReview", r.calls)
@@ -75,7 +69,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 	// The cancel arrives after the record of the intent.
 	w := newPush(t)
 	w.afterIntent = func() { w.cancel = true }
-	w.mustRelease(nil)
+	w.mustRelease()
 
 	if w.count("Commit") != 0 {
 		t.Errorf("calls = %v, want no Commit", w.calls)
@@ -119,7 +113,7 @@ func TestDeliverUnknownPushAfterACancel(t *testing.T) {
 	w := newPush(t)
 	w.fail["Commit"], w.fail["FindCommit"] = down(1), down(5)
 	w.after["Commit"] = func() { w.cancel = true }
-	w.mustRelease(nil)
+	w.mustRelease()
 
 	if w.count("FindCommit") != 5 {
 		t.Errorf("calls = %v, want 5 searches after the cancel", w.calls)
