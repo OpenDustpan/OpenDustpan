@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,7 +59,9 @@ func TestRunnerFailoverInventory(t *testing.T) {
 func runnerFailoverInventory(t *testing.T, b backend) {
 	t.Helper()
 	log := newTestAudit()
-	clock := newFakeClock()
+	// The store compares the time of each proof with its own clock, so the clock
+	// of the test starts at the time of the machine.
+	clock := &fakeClock{mu: sync.Mutex{}, at: fresh(t).at.UTC().Truncate(time.Millisecond)}
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
 		o.now = clock.Now
 		o.claimer = job.NewClaimer(

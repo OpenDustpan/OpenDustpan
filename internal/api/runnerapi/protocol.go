@@ -702,11 +702,20 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		UsedAt:    time.Time{},
 	}
 
-	if err = h.handoffs.IssueHandoffToken(ctx, tok, claim); err != nil {
+	replaced, err := h.handoffs.IssueHandoffToken(ctx, tok, claim)
+	if err != nil {
 		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	if replaced.State != "" {
+		if err = h.recordHandoffReplacement(r, &c.runner, &tok, replaced); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.HandoffResponse{HandoffToken: secret, ExpiresAt: tok.ExpiresAt})

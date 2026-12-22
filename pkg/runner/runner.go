@@ -82,6 +82,13 @@ var (
 	// ErrReplay reports a proof whose nonce the server saw before for the
 	// same subject, on a path that NeedsNonce names.
 	ErrReplay = errors.New("proof of possession is a replay")
+	// ErrProofStale reports a proof whose NonceExpiry passed on the clock of
+	// the database, on a path that NeedsNonce names. The store may have
+	// deleted its nonce, so it cannot tell if the proof is a replay. A proof
+	// inside ProofWindow has this error only when the clock of the instance
+	// is behind the clock of the database.
+	ErrProofStale = errors.New("proof of possession is too old on the clock of the database: " +
+		"synchronize the clocks of the server instances")
 	// ErrSessionOpen reports a renewal by the runner of a claim whose
 	// launcher opened its job session. The launcher renews the claim from
 	// then on. The runner stops its renewals and leaves the Job or the

@@ -1996,6 +1996,7 @@ const pkg/runner.EventClaimRefused pkg/runner.Event = "claim-refused"
 const pkg/runner.EventClaimReleased pkg/runner.Event = "claim-released"
 const pkg/runner.EventCredentialsIssued pkg/runner.Event = "credentials-issued"
 const pkg/runner.EventHandoffRefused pkg/runner.Event = "handoff-refused"
+const pkg/runner.EventHandoffReplaced pkg/runner.Event = "handoff-replaced"
 const pkg/runner.EventJoinTokenCreated pkg/runner.Event = "join-token-created"
 const pkg/runner.EventJoinTokenRevoked pkg/runner.Event = "join-token-revoked"
 const pkg/runner.EventKeyRotated pkg/runner.Event = "runner-key-rotated"
@@ -2019,8 +2020,11 @@ const pkg/runner.HandoffExpired pkg/runner.HandoffReason = "expired"
 const pkg/runner.HandoffKubernetes pkg/runner.Handoff = "kubernetes"
 const pkg/runner.HandoffPipe pkg/runner.Handoff = "pipe"
 const pkg/runner.HandoffStdin pkg/runner.Handoff = "stdin"
+const pkg/runner.HandoffTokenExpired pkg/runner.HandoffTokenState = "expired"
+const pkg/runner.HandoffTokenGood pkg/runner.HandoffTokenState = "good"
 const pkg/runner.HandoffTokenPrefix untyped string = "dph_"
 const pkg/runner.HandoffTokenTTL time.Duration = 600000000000
+const pkg/runner.HandoffTokenUsed pkg/runner.HandoffTokenState = "used"
 const pkg/runner.HandoffUnknown pkg/runner.HandoffReason = "unknown"
 const pkg/runner.HandoffUsed pkg/runner.HandoffReason = "used"
 const pkg/runner.HandoffVsock pkg/runner.Handoff = "vsock"
@@ -3181,6 +3185,7 @@ func (*pkg/runner.FieldError).Field() string
 func (*pkg/runner.FieldError).Sentence() string
 func (*pkg/runner.FieldError).Unwrap() error
 func (*pkg/runner.HandoffToken).CheckUse(now time.Time) error
+func (*pkg/runner.HandoffToken).ReplacedBy(now time.Time) pkg/runner.HandoffReplacement
 func (*pkg/runner.JoinRequest).Validate() error
 func (*pkg/runner.JoinToken).CheckUse(now time.Time) error
 func (*pkg/runner.Pool).Allows(k pkg/runner.Isolation) bool
@@ -7383,7 +7388,7 @@ type pkg/runner.CapabilityError struct{Reason string}
 type pkg/runner.CapabilitySets struct{Permitted uint64; Effective uint64; Ambient uint64; NoNewPrivs bool}
 type pkg/runner.ClaimRecord struct{Job string; Phase int; ClaimedAt time.Time; HasSession bool}
 type pkg/runner.Cluster interface{CreateJob(ctx context.Context, j pkg/runner.KubernetesJob) error; DeleteJob(ctx context.Context, name string) error; JobEnded(ctx context.Context, name string) (ended bool, failedEarly bool, err error); Pod(ctx context.Context, name string) (pkg/runner.PodIdentity, error); ReviewToken(ctx context.Context, token string) (pkg/runner.PodIdentity, error)}
-type pkg/runner.ConditionalNonceStore interface{UseNonceIf(ctx context.Context, p pkg/runner.Proof, expires time.Time, now time.Time, allow func() bool) error}
+type pkg/runner.ConditionalNonceStore interface{UseNonceIf(ctx context.Context, p pkg/runner.Proof, expires time.Time, allow func() bool) error}
 type pkg/runner.Event string
 type pkg/runner.Executor struct{}
 type pkg/runner.FieldError struct{}
@@ -7392,7 +7397,9 @@ type pkg/runner.GitCredentials struct{Mode pkg/runner.GitCredentialMode; Helper 
 type pkg/runner.Handoff string
 type pkg/runner.HandoffReason string
 type pkg/runner.HandoffRefusal struct{Reason pkg/runner.HandoffReason; Runner string; Verified bool}
+type pkg/runner.HandoffReplacement struct{State pkg/runner.HandoffTokenState; ExpiresAt time.Time}
 type pkg/runner.HandoffToken struct{SHA256 string; Kind pkg/runner.SessionKind; Operation string; Token int64; Runner string; IssuedAt time.Time; ExpiresAt time.Time; UsedAt time.Time}
+type pkg/runner.HandoffTokenState string
 type pkg/runner.Isolation string
 type pkg/runner.JoinAudit func(j *pkg/runner.Joined) []pkg/audit.Entry
 type pkg/runner.JoinRequest struct{Token string; Name string; Kind pkg/runner.Kind; Isolation pkg/runner.Isolation; Labels map[string]string; Release pkg/runner.Release; Key pkg/runner.Key; Proof []byte}
@@ -7426,7 +7433,7 @@ type pkg/runner.Session struct{ID string; Kind pkg/runner.SessionKind; Operation
 type pkg/runner.SessionCancel struct{Requested bool; At time.Time}
 type pkg/runner.SessionKind string
 type pkg/runner.SessionOpen struct{Kind pkg/runner.SessionKind; Key pkg/runner.Key; StepUser *pkg/runner.StepUser}
-type pkg/runner.SessionStore interface{IssueHandoffToken(ctx context.Context, t pkg/runner.HandoffToken, c pkg/durable.Claim) error; LookupClaim(ctx context.Context, c pkg/durable.Claim) (pkg/runner.ClaimRecord, error); OpenSession(ctx context.Context, sha256 string, open pkg/runner.SessionOpen, now time.Time) (pkg/runner.Session, error); RecordClaim(ctx context.Context, c pkg/durable.Claim, job string, phase int) error; RunnerRenew(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, d time.Duration, now time.Time) (pkg/durable.Claim, error); Session(ctx context.Context, id string) (pkg/runner.Session, error); SessionRenew(ctx context.Context, id string, fence pkg/namespace.Fence, d time.Duration) (pkg/durable.Claim, error); UseNonce(ctx context.Context, subject string, nonce string, expires time.Time, now time.Time) error}
+type pkg/runner.SessionStore interface{IssueHandoffToken(ctx context.Context, t pkg/runner.HandoffToken, c pkg/durable.Claim) (pkg/runner.HandoffReplacement, error); LookupClaim(ctx context.Context, c pkg/durable.Claim) (pkg/runner.ClaimRecord, error); OpenSession(ctx context.Context, sha256 string, open pkg/runner.SessionOpen, now time.Time) (pkg/runner.Session, error); RecordClaim(ctx context.Context, c pkg/durable.Claim, job string, phase int) error; RunnerRenew(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, d time.Duration, now time.Time) (pkg/durable.Claim, error); Session(ctx context.Context, id string) (pkg/runner.Session, error); SessionRenew(ctx context.Context, id string, fence pkg/namespace.Fence, d time.Duration) (pkg/durable.Claim, error); UseNonce(ctx context.Context, subject string, nonce string, expires time.Time) error}
 type pkg/runner.Signed struct{Method string; PathQuery string; BodySHA256 []byte}
 type pkg/runner.Status string
 type pkg/runner.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
@@ -8796,6 +8803,7 @@ var pkg/runner.ErrNotFound error
 var pkg/runner.ErrPoolInUse error
 var pkg/runner.ErrPoolRequired error
 var pkg/runner.ErrPreviewIdentity error
+var pkg/runner.ErrProofStale error
 var pkg/runner.ErrPurpose error
 var pkg/runner.ErrReplay error
 var pkg/runner.ErrReportTooLarge error

@@ -44,6 +44,11 @@ const (
 	// a pod, or a handoff token or a proof that the server refused. Its
 	// outcome is denied.
 	EventHandoffRefused Event = "handoff-refused"
+	// EventHandoffReplaced is a new handoff token of a claim that made an
+	// earlier one void. The entry holds the state that the earlier token had:
+	// a good one is a sign that two holders used one claim, and an expired one
+	// is the normal case of a pod that waited for a node.
+	EventHandoffReplaced Event = "handoff-replaced"
 	// EventClaimRefused is a claim that a coordinator gave back because it
 	// refused the step user of the claim, or because the launcher ended with
 	// an exit code that asks for a release. The release comes first, and the
@@ -97,6 +102,7 @@ func AuditRules() map[Event]AuditRule {
 		EventKeyRotated:        {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 		EventCredentialsIssued: {Action: job.ActionRunnerClaim, Kind: audit.KindReveal},
 		EventHandoffRefused:    {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
+		EventHandoffReplaced:   {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 		EventClaimRefused:      {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 		EventClaimReleased:     {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 

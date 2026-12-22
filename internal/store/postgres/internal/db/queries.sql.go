@@ -5848,20 +5848,29 @@ func (q *Queries) DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
-const deleteRunnerHandoffTokensOfClaim = `-- name: DeleteRunnerHandoffTokensOfClaim :exec
+const deleteRunnerHandoffTokenOfClaim = `-- name: DeleteRunnerHandoffTokenOfClaim :one
 DELETE FROM runner_handoff_tokens
 WHERE operation_id = $1 AND token = $2 AND kind = $3
+RETURNING expires_at_ms, used_at_ms
 `
 
-type DeleteRunnerHandoffTokensOfClaimParams struct {
+type DeleteRunnerHandoffTokenOfClaimParams struct {
 	OperationID string
 	Token       int64
 	Kind        string
 }
 
-func (q *Queries) DeleteRunnerHandoffTokensOfClaim(ctx context.Context, arg DeleteRunnerHandoffTokensOfClaimParams) error {
-	_, err := q.db.Exec(ctx, deleteRunnerHandoffTokensOfClaim, arg.OperationID, arg.Token, arg.Kind)
-	return err
+type DeleteRunnerHandoffTokenOfClaimRow struct {
+	ExpiresAtMs int64
+	UsedAtMs    int64
+}
+
+// A claim has one token of each kind at most.
+func (q *Queries) DeleteRunnerHandoffTokenOfClaim(ctx context.Context, arg DeleteRunnerHandoffTokenOfClaimParams) (DeleteRunnerHandoffTokenOfClaimRow, error) {
+	row := q.db.QueryRow(ctx, deleteRunnerHandoffTokenOfClaim, arg.OperationID, arg.Token, arg.Kind)
+	var i DeleteRunnerHandoffTokenOfClaimRow
+	err := row.Scan(&i.ExpiresAtMs, &i.UsedAtMs)
+	return i, err
 }
 
 const deleteRunnerPool = `-- name: DeleteRunnerPool :exec
@@ -33541,10 +33550,11 @@ func (q *Queries) UseRunnerJoinToken(ctx context.Context, arg UseRunnerJoinToken
 	return err
 }
 
-const useRunnerNonce = `-- name: UseRunnerNonce :execrows
+const useRunnerNonce = `-- name: UseRunnerNonce :one
 INSERT INTO runner_nonces (subject, nonce, expires_at_ms)
 VALUES ($1, $2, $3)
 ON CONFLICT (subject, nonce) DO NOTHING
+RETURNING FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 `
 
 type UseRunnerNonceParams struct {
@@ -33553,15 +33563,15 @@ type UseRunnerNonceParams struct {
 	ExpiresAtMs int64
 }
 
-// Keeps the nonce until its expiry. It changes nothing, and so returns 0
-// rows, when the store holds the nonce. The caller deletes the nonces whose
-// expiry passed first, in the same transaction.
+// Keeps the nonce until its expiry. It changes nothing, and so returns no
+// row, when the store holds the nonce. Else it returns the time of the
+// database clock in Unix milliseconds, read after the insert: an insert that
+// waited for a delete of the same nonce gets a later time than the delete.
 func (q *Queries) UseRunnerNonce(ctx context.Context, arg UseRunnerNonceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, useRunnerNonce, arg.Subject, arg.Nonce, arg.ExpiresAtMs)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	row := q.db.QueryRow(ctx, useRunnerNonce, arg.Subject, arg.Nonce, arg.ExpiresAtMs)
+	var now_ms int64
+	err := row.Scan(&now_ms)
+	return now_ms, err
 }
 
 const workspaceExists = `-- name: WorkspaceExists :one

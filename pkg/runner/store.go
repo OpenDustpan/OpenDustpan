@@ -166,8 +166,10 @@ type SessionStore interface {
 	// A second token of one kind for a claim with no session of that kind
 	// replaces the first: the first then opens nothing (ErrNotFound). A token
 	// of the other kind stays. So a pod that waited past HandoffTokenTTL can
-	// get a new one, until MaxSessionWait.
-	IssueHandoffToken(ctx context.Context, t HandoffToken, c durable.Claim) error
+	// get a new one, until MaxSessionWait. The replacement tells the caller
+	// what the new token did to the first (ReplacedBy), so that the caller
+	// writes the audit entry of EventHandoffReplaced.
+	IssueHandoffToken(ctx context.Context, t HandoffToken, c durable.Claim) (HandoffReplacement, error)
 	// OpenSession exchanges the handoff token whose secret has the hash
 	// sha256 for a job session of the given kind with the key k, at now. In
 	// one transaction it checks that the token is of that kind, checks the
@@ -235,25 +237,27 @@ type SessionStore interface {
 	// UseNonce records the nonce of a proof of subject, a runner ID, a
 	// session ID or the hash of a handoff token, and keeps it until
 	// expires (NonceExpiry). It returns ErrReplay when the store holds the
-	// same nonce for subject and now is not after its expiry: up to and
-	// at the expiry, so a replay at exactly the end of ProofWindow, which
-	// CheckProof accepts, still fails. A nonce after its expiry is free
-	// again. The protocol adapter calls it after CheckProof, on the paths
-	// that protocol.NeedsNonce names, with the clock of its instance. The
-	// store deletes a nonce only after its expiry on the clock of the
-	// instance that deletes it. NonceTTL allows for MaxClockSkew between
-	// the instances, so no instance accepts a proof whose nonce another
-	// instance deleted. Nonces are control data, and a backup does not
-	// hold them.
-	UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error
+	// same nonce for subject, and ErrProofStale when expires passed. The
+	// protocol adapter calls it after CheckProof, on the paths that
+	// protocol.NeedsNonce names.
+	//
+	// The clock of the database decides, and no caller passes a time. The
+	// store reads the clock one time, after it recorded the nonce, and then
+	// deletes the nonces whose expiry passed at that time. So a store that
+	// lost a nonce to a delete reads a later time than the delete, and
+	// refuses the proof: a deleted nonce never comes back. This holds for
+	// each difference between the clocks of the instances. Nonces are control
+	// data, and a backup does not hold them.
+	UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error
 }
 
 // ConditionalNonceStore extends SessionStore for poll admission. UseNonceIf
-// checks replay before calling allow once. A replay returns ErrReplay without
-// calling allow. A false result returns ErrLimit and stores no nonce.
+// checks the nonce as UseNonce does before it calls allow once. A replay
+// returns ErrReplay and a stale proof ErrProofStale, without a call of allow.
+// A false result returns ErrLimit and stores no nonce.
 // With nil allow it has the same behavior as UseNonce.
 type ConditionalNonceStore interface {
-	UseNonceIf(ctx context.Context, p Proof, expires, now time.Time, allow func() bool) error
+	UseNonceIf(ctx context.Context, p Proof, expires time.Time, allow func() bool) error
 }
 
 // SweepClaimStore is the persistence port of the claim of a sweep. The SQL

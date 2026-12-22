@@ -5,9 +5,12 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
 
@@ -21,12 +24,13 @@ func TestJobInventoryOnStartup(t *testing.T) {
 			t.Parallel()
 
 			dsn := database(t)
-			f, closeFirst := startJobInventory(t, dsn)
+			now := startupClock(t)
+			f, closeFirst := startJobInventory(t, dsn, now)
 			status, _ := serveServerAPI(t, f, http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`)
 			if status != http.StatusCreated {
 				t.Fatalf("create namespace = %d, want 201", status)
 			}
-			runner := joinStartupPool(t, f)
+			runner := joinStartupPool(t, f, now)
 			canceled := queueStartupPlan(t, f, "control")
 			mustDo(
 				t,
@@ -40,14 +44,14 @@ func TestJobInventoryOnStartup(t *testing.T) {
 			)
 			live := queueStartupPlan(t, f, "web")
 			work := runner.poll(0)
-			if work == nil || work.Job != live || !work.ExpiresAt.After(flowNow()) {
+			if work == nil || work.Job != live || !work.ExpiresAt.After(now()) {
 				t.Fatal("want a live claim for the web job")
 			}
 			checkStartupInventory(t, f, "running")
 			runner.srv.Close()
 			closeFirst()
 
-			reopened, _ := startJobInventory(t, dsn)
+			reopened, _ := startJobInventory(t, dsn, now)
 			checkStartupJob(t, reopened, canceled, "canceled")
 			checkStartupJob(t, reopened, live, "running")
 			checkStartupInventory(t, reopened, "running")
@@ -58,7 +62,25 @@ func TestJobInventoryOnStartup(t *testing.T) {
 	}
 }
 
-func startJobInventory(t *testing.T, dsn string) (fixture, func()) {
+// startupClock returns the clock of a new SQLite store, which is the clock of
+// the machine.
+func startupClock(t *testing.T) func() time.Time {
+	t.Helper()
+
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "clock.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	return flowClock(t, st)
+}
+
+func startJobInventory(t *testing.T, dsn string, now func() time.Time) (fixture, func()) {
 	t.Helper()
 
 	st := openAdoptedStore(t, dsn)
@@ -69,7 +91,7 @@ func startJobInventory(t *testing.T, dsn string) (fixture, func()) {
 	})
 	t.Cleanup(closeStore)
 
-	srv := newAdoptingServer(t, st, dustpan.WithClock(flowNow), dustpan.WithPublicURL("https://dustpan.test/"))
+	srv := newAdoptingServer(t, st, dustpan.WithClock(now), dustpan.WithPublicURL("https://dustpan.test/"))
 	closeServer := sync.OnceFunc(func() {
 		if err := srv.Close(); err != nil {
 			t.Fatalf("close server: %v", err)
@@ -101,7 +123,7 @@ func startupCreate(t *testing.T, f fixture, path, body string, out any) {
 	}
 }
 
-func joinStartupPool(t *testing.T, f fixture) *flowRunner {
+func joinStartupPool(t *testing.T, f fixture, now func() time.Time) *flowRunner {
 	t.Helper()
 
 	var pool struct {
@@ -112,7 +134,7 @@ func joinStartupPool(t *testing.T, f fixture) *flowRunner {
 		Token string `json:"token"`
 	}
 	startupCreate(t, f, "runner-pools/"+pool.ID+"/join-tokens", "", &join)
-	runner := newFlowRunner(t, f.srv.Handler())
+	runner := newFlowRunner(t, f.srv.Handler(), now)
 	runner.token = join.Token
 	runner.join(pool.ID)
 	return runner

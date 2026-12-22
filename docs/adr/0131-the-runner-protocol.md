@@ -5,6 +5,7 @@ Status: accepted · 2026-10-18 · adds to ADR 101 decisions 2, 13 and 15. Decisi
 Changed by:
 
 - ADR 139 extends decision 6: work carries the image only as a digest.
+- ADR 450 extends decision 13: the clock of the database decides when a nonce ends, and the server refuses a proof after that time. No value of the decision changes.
 
 ## Context
 

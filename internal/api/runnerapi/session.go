@@ -100,10 +100,13 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 		return tokenErr
 	}
 
-	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
+	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof)); err != nil {
 		reason = sessionRefusedStore
-		if errors.Is(err, runner.ErrReplay) {
+		switch {
+		case errors.Is(err, runner.ErrReplay):
 			reason = handoffRefusedNonce
+		case errors.Is(err, runner.ErrProofStale):
+			reason = handoffRefusedStale
 		}
 
 		return h.refuseSession(r, reason, fmt.Errorf("keep nonce: %w", err))
@@ -392,6 +395,7 @@ const (
 	handoffRefusedLauncherRelease = "launcher-release"
 	handoffRefusedChallenge       = "challenge"
 	handoffRefusedNonce           = "nonce-replay"
+	handoffRefusedStale           = "proof-stale"
 )
 
 // sessionStoreReason returns the reason of a refusal that the session store

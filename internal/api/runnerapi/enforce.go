@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -170,20 +171,38 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 		return runner.ErrKeyExpired
 	}
 
-	if rt.Path == protocol.PathPoll {
-		if err = h.pollNonce(r, proof, now); err != nil {
-			return fmt.Errorf("poll nonce: %w", err)
-		}
-	} else if protocol.NeedsNonce(rt.Path) {
-		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof), now)
-		if err != nil {
-			return fmt.Errorf("keep nonce: %w", err)
-		}
+	switch {
+	case rt.Path == protocol.PathPoll:
+		err = h.pollNonce(r, proof)
+	case protocol.NeedsNonce(rt.Path):
+		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof))
+	}
+
+	if err != nil {
+		h.recordRefusedNonce(r, rn.ID, err)
+
+		return fmt.Errorf("keep nonce: %w", err)
 	}
 
 	c.runner, c.signer, c.proof = rn, signer, proof
 
 	return nil
+}
+
+// actionProofRefused is the action of the entry of a proof that a key of the
+// runner verified and that the server refused for its nonce.
+const actionProofRefused identity.Action = "runner.proof.refused"
+
+// recordRefusedNonce writes one denied entry when err is a replay or a stale
+// proof, with its reason code. The proof identifies the runner. The denial
+// limiter bounds repeated entries.
+func (h *Handler) recordRefusedNonce(r *http.Request, runnerID string, err error) {
+	switch {
+	case errors.Is(err, runner.ErrReplay):
+		h.recordRunnerDenial(r, runnerID, actionProofRefused, handoffRefusedNonce)
+	case errors.Is(err, runner.ErrProofStale):
+		h.recordRunnerDenial(r, runnerID, actionProofRefused, handoffRefusedStale)
+	}
 }
 
 // verifyAny returns the first key of keys that verifies the proof, or the
