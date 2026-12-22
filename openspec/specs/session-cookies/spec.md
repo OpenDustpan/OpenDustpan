@@ -223,11 +223,15 @@ At each sign-in that starts a console session of a person, the server SHALL set 
 
 ### Requirement: A renewal carries no fresh fact
 
-A renewal of a session after a password change is not a sign-in and SHALL set an access cookie with no fresh fact.
+A renewal of a session after a change of a credential is not a sign-in and SHALL set an access cookie with no fresh fact. The renewal SHALL keep the ID, the start and the sign-in time of the session. It SHALL NOT give a session that ended a new cookie.
 
 #### Scenario: Renewal after a password change
 - **WHEN** a person changes a password and the session renews
 - **THEN** the new access cookie has no kind and no times
+
+#### Scenario: Sign-out during the change
+- **WHEN** the session ends after the change and before its renewal
+- **THEN** the session stays ended and the audit log has a denied entry of the renewal
 
 ### Requirement: An unreliable SSO time gives no fact
 

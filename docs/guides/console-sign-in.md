@@ -428,7 +428,7 @@ record in the fields `freshKind` and `freshAt`.
 | A new authentication at an OpenID, SAML or CAS provider | Yes. |
 | A password alone, local or LDAP | Only for a person with no factor, when the installation has no identity provider and `mfa.requireForAll` is off. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
-| A dev sign-in, or a session with a new cookie after a password change | No. |
+| A dev sign-in, or a session with a new cookie after a change of a credential | No. |
 
 An agent never does a fresh step.
 

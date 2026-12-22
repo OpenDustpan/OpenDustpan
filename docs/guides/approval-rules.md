@@ -357,7 +357,7 @@ A request never moves them.
 | Password and a second factor | `mfa` | The sign-in |
 | Password alone, local or at a directory | `password` | The sign-in |
 | SSO identity provider that gives the time of the authentication | `sso` | The time from the provider, when it is not in the future and not older than 15 minutes |
-| SSO with no time from the provider, the dev sign-in, or the new session cookie after a password change | none | none |
+| SSO with no time from the provider, the dev sign-in, or the new session cookie after a change of a credential | none | none |
 
 Read the fact of your session with `GET /api/server/session`: the fields
 `freshKind` and `freshAt`. An empty kind and a null time are no fact.
