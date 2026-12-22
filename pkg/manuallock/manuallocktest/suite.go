@@ -32,15 +32,15 @@ type Store interface {
 	manuallock.Store
 	collection.Store
 	namespace.Store
-	WorkspaceStore
+	workspaceStore
 	stack.Store
 	stack.UpdateStore
 	inventory.Reader
 	audit.Store
 }
 
-// WorkspaceStore keeps the workspaces and the state versions of the suite.
-type WorkspaceStore interface {
+// workspaceStore keeps the workspaces and the state versions of the suite.
+type workspaceStore interface {
 	workspace.Store
 	workspace.StateStore
 }
