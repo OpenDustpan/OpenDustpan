@@ -408,6 +408,20 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// toStepResponses maps the steps of a job to their wire shape.
+func toStepResponses(steps []job.Step) []stepResponse {
+	out := make([]stepResponse, 0, len(steps))
+
+	for i := range steps {
+		s := &steps[i]
+		out = append(out, stepResponse{
+			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
+		})
+	}
+
+	return out
+}
+
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
 	out := jobResponse{
@@ -431,7 +445,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		RequiredLabels: requiredLabelsOf(&j.Spec),
 		MissingLabels:  nil,
 		LabelWait:      nil,
-		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),
+		Steps:          toStepResponses(j.Spec.Steps),
 		Phases:         make([]phaseResponse, 0, len(j.Phases)),
 		Current:        j.Current,
 		StartedBy:      j.StartedBy,
@@ -447,13 +461,6 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Version:        j.Version,
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
-	}
-
-	for i := range j.Spec.Steps {
-		s := &j.Spec.Steps[i]
-		out.Steps = append(out.Steps, stepResponse{
-			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
-		})
 	}
 
 	for i := range j.Phases {
