@@ -68,6 +68,9 @@ The server adds a version at these times. Each add writes the audit entry
 
 - At the first start, when the database holds no version. The cause is
   `first-start`, and the version seals at once.
+  When several instances start at the same time, one of them makes the version
+  and the others use it. An instance with a different key-encryption key stops
+  with the error of [A server that does not start](#a-server-that-does-not-start).
 - When the version that seals is older than the rotation period. The cause is
   `period`.
 - When one instance made 134217728 seals (`sealCountLimit`) with the version

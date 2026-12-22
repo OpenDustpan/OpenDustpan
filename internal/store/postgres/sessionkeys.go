@@ -132,6 +132,38 @@ func (s *Store) AddKey(ctx context.Context, k session.WrappedKey, e audit.Entry)
 	})
 }
 
+// AddFirstKey implements session.KeyStore. The transaction takes the lock of
+// the scope @server first, and each statement under READ COMMITTED reads a
+// new snapshot. So a call that waited for the lock lists the version of the
+// call before it.
+func (s *Store) AddFirstKey(ctx context.Context, k session.WrappedKey, e audit.Entry) (bool, error) {
+	// Defense in depth: sessionkeystore.Add checks k and e again in the
+	// transaction. These checks stay so that the adapter refuses before it
+	// opens a transaction, and they do not rely on the shared write.
+	if err := k.Validate(); err != nil {
+		return false, err
+	}
+
+	if err := sessionkeystore.ValidEntry(e); err != nil {
+		return false, err
+	}
+
+	var stored bool
+
+	err := runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+		var addErr error
+
+		stored, addErr = sessionkeystore.AddFirst(ctx, sessionKeyTx{q: tx.q, srv: tx}, k, e)
+
+		return addErr
+	})
+	if err != nil {
+		return false, err
+	}
+
+	return stored, nil
+}
+
 // ListKeys implements session.KeyStore.
 func (s *Store) ListKeys(ctx context.Context) ([]session.WrappedKey, error) {
 	return listSessionKeys(ctx, s.queries)

@@ -7561,7 +7561,7 @@ type pkg/session.FreshKind string
 type pkg/session.FreshTarget struct{PrincipalID string; Subject string}
 type pkg/session.InactivityRule interface{AccountInactive(o pkg/session.Owner, p pkg/session.AccountPolicy, now time.Time) bool}
 type pkg/session.Issued struct{Access string; Refresh string; Nonce string; AccessClaims pkg/session.AccessClaims}
-type pkg/session.KeyStore interface{AddKey(ctx context.Context, k pkg/session.WrappedKey, e pkg/audit.Entry) error; ListKeys(ctx context.Context) ([]pkg/session.WrappedKey, error); RetireKeys(ctx context.Context, ids []string, at time.Time, e pkg/audit.Entry) error}
+type pkg/session.KeyStore interface{AddFirstKey(ctx context.Context, k pkg/session.WrappedKey, e pkg/audit.Entry) (bool, error); AddKey(ctx context.Context, k pkg/session.WrappedKey, e pkg/audit.Entry) error; ListKeys(ctx context.Context) ([]pkg/session.WrappedKey, error); RetireKeys(ctx context.Context, ids []string, at time.Time, e pkg/audit.Entry) error}
 type pkg/session.Limits struct{Idle time.Duration; MaxLength time.Duration}
 type pkg/session.Match struct{Session pkg/session.Session; Owner pkg/session.Owner; Digest pkg/session.Digest; Policy pkg/session.Policy; Accounts pkg/session.AccountPolicy; Generation uint64}
 type pkg/session.MethodKind string

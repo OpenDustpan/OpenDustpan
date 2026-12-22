@@ -84,6 +84,30 @@ func Add(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) error 
 	return nil
 }
 
+// AddFirst is Add for a store that lists no version. It reports true when it
+// stored k, and false, with no change and no entry, when the store lists a
+// version.
+//
+// The caller holds the lock that orders the writes of the scope @server from
+// before the list to the end of the transaction. Without that lock, two
+// transactions can both list no version, and both then insert one.
+func AddFirst(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) (bool, error) {
+	open, err := tx.List(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if len(open) > 0 {
+		return false, nil
+	}
+
+	if err := Add(ctx, tx, k, e); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 // Retire sets the retirement time of each version of ids to at, sets the end
 // of the seal of each version, and appends e, in the transaction of tx. It
 // returns session.ErrInvalid for no ID, an ID outside session.ValidKeyID, a

@@ -492,6 +492,12 @@ type KeyStore interface {
 	// ErrInvalid when k fails validation or k.SealsFrom is before
 	// k.CreatedAt, and ErrAlreadyExists when the ID is taken.
 	AddKey(ctx context.Context, k WrappedKey, e audit.Entry) error
+	// AddFirstKey is AddKey for a store with no version that is not retired.
+	// It reports true when it stored k. When the store holds such a version,
+	// it changes nothing, appends no entry and reports false. The check and
+	// the insert run under one lock, so only one of several calls at the same
+	// time, also from several servers, stores its version.
+	AddFirstKey(ctx context.Context, k WrappedKey, e audit.Entry) (bool, error)
 	// ListKeys returns each version that is not retired, newest first.
 	ListKeys(ctx context.Context) ([]WrappedKey, error)
 	// RetireKeys sets RetiredAt of each version in ids to at, and appends e.
