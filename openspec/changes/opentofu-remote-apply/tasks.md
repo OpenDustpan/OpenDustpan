@@ -15,7 +15,7 @@
 - [ ] 1.4c SECURITY. The requester at the dispatch, and the limit of `allowSelf` for the requester. Test: `TestRequesterLostAction`, with a row for an error of the authorizer, and `TestRequesterIsNoSecondPerson`, with a row for each order of the request and the approval. Removal test: remove each check, and its test fails. Denial entry test: the lost action writes a denied entry.
 - [ ] 1.4d `DiscardRequest`. SECURITY. Test: `TestDiscardDenied` with the planner role, a holder of `job:cancel` only and a job token. Removal test: remove the check of the service, and it fails. Denial entry test: the same test reads the entry.
 - [ ] 1.4e The calls at the same time: approve, request, cancel, discard and expire, in pairs. Check: `TestApplyRaces` on SQLite and PostgreSQL ends each pair in one state of the table, and never applies after a reject or a cancel.
-- [ ] 1.4f The end of the wait. Conformance first. Check: `TestApprovalWaitExpires` has one row for the timeout of a gate, one for the default and one for the plan age. Each ends the job `expired` with its reason, and the unit takes a new job.
+- [ ] 1.4f The end of the wait. Conformance first. Check: `TestApprovalWaitExpires` has one row for the timeout of a gate, one for the default and one for the plan age. Each ends the job `expired` with its reason, and the unit takes a new job. A job with `replan` and a plan above the maximum age keeps waiting.
 - [ ] 1.5 `StalePlan` with the value `fail`. Check: `TestStaleCLIRunFails` has one row for each of the three causes and ends the job `failed` with the text of that cause, and `TestStaleJobReplans` shows that each other job plans again.
 
 ## 2. The TFE routes of the apply
@@ -40,7 +40,7 @@
 
 ## 4. `auto-apply`
 
-- [ ] 4.1 Condition: a job has a decision record of `change.planned`. Until then the server refuses `auto-apply` at the start, and the refusal names `tofu apply` with no flag. Check: `TestAutoApplyRefused`.
+- [ ] 4.1 Condition: a job has a decision record of `change.planned`, and a second evaluation counts the signatures, so that a requirement with all its approvals no longer gives `awaiting-approval`. Until then the server refuses `auto-apply` at the start, and the refusal names `tofu apply` with no flag. Check: `TestAutoApplyRefused`.
 - [ ] 4.2 SECURITY. The request of the starter after the plan. Test: `TestAutoApplyNeedsRecord`: no record, `autoApply: false`, an open approval gate and a starter that lost `unit:run-apply` each leave the gate open. Removal test: remove each condition, and its row fails. Denial entry test: the lost action writes a denied entry.
 - [ ] 4.3 E2e: `tofu apply -auto-approve` applies with no requirement, and waits in `confirmed` with an approval default. After the approval it applies with no other call. With a `warn` gate in `enforce` mode it stays `confirmed`.
 

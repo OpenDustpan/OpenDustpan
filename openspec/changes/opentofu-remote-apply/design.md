@@ -29,7 +29,9 @@ adds the second phase and the request to apply.
    `awaiting-approval`, and so `autoApply: false`, while a gate asks for an
    approval. So after the last approval the server evaluates `change.planned`
    again, for the same plan and with the signatures, and writes a new decision
-   record. The newest record gives `autoApply`. A `warn` keeps it `false`.
+   record. The newest record gives `autoApply`. The
+   reconcile does this evaluation when a crash prevented it. A `deny` ends the
+   run `errored`. A `warn` keeps it `false`.
    While the condition is not met, the run is
    `confirmed`, as ADR 452 decision 4 says. A person can still send the request.
 4. **A stale plan ends the run.** `Spec` gets the field `StalePlan` with the
@@ -73,7 +75,10 @@ adds the second phase and the request to apply.
     The reconcile gets the end of `awaiting-approval`. It applies `expire` to a
     job whose wait passed the shortest timeout of its gates (7 days by default),
     or whose plan passed the maximum plan age, what comes first. The API shows
-    this time. This holds for each job that waits.
+    this time. The end by the timeout of a gate holds for each job that waits.
+    The end by the plan age holds only for a job with `StalePlan` `fail`. Each
+    other job waits until its timeout and plans again at the dispatch (ADR 102
+    decision 7).
 11. **The action of the requester holds at the dispatch.** The wait can take
     days. The dispatch checks `unit:run-apply` or `unit:run-destroy` of the
     requester again. When it is gone, the run ends `errored`, with an audit
@@ -91,11 +96,13 @@ adds the second phase and the request to apply.
       log, so the text has 3 lines before it: the run, the workspace and an empty
       line.
     - For a run that is `discarded`, the log URL of the apply answers 422 with a
-      JSON:API error that holds the text. go-tfe returns it as an error, so the
+      JSON:API error that holds the text, after the checks of the token and of
+      `job:read-logs`. go-tfe returns it as an error, so the
       CLI shows the text and ends with exit code 1.
 14. **`tofu apply -auto-approve FILE`.** The CLI then sends no request, and reads
     the apply log at once. A read must never start an apply. So while a saved plan
-    has no request, the log URL answers 422, as in decision 13, with "This run
+    has no request, the status of the apply is `pending` and the log URL answers
+    422, as in decision 13, with "This run
     waits for a request to apply. Run tofu apply FILE without -auto-approve."
     The run does not change. RFC 30 says that such a run applies by the rule for
     `-auto-approve`. The server gets no signal for that, so this differs, and the
