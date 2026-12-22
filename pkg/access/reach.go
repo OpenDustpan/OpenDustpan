@@ -394,8 +394,8 @@ func (r Reach) ProtectedBy(
 
 // protected reports whether r holds a sensitive action, or a data action that
 // gives access, on an object that is not confined to one namespace. An action
-// that no family classifies
-// returns ErrUnknownAction, so that a new action fails closed.
+// that no family classifies returns ErrUnknownAction, so that a new action
+// fails closed.
 func (r Reach) protected(ctx context.Context) (protection, error) {
 	var causes []protectionCause
 
@@ -417,7 +417,7 @@ func (r Reach) protected(ctx context.Context) (protection, error) {
 				return protection{}, fmt.Errorf("%w: %q", ErrUnknownAction, action)
 			}
 
-			if installWide && (IsSensitive(action) || givesAccess(action)) {
+			if installWide && protectsInstallWide(action) {
 				c := e.causes[action]
 				held := HeldAction{Action: action, Object: e.object}
 				causes = append(causes, protectionCause{grantID: c.grantID, held: held, actAs: slices.Clone(c.actAs)})

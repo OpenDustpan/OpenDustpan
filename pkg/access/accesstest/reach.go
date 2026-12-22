@@ -1255,18 +1255,21 @@ func delegatingGroupCases(t *testing.T, s reachStore, server, ns identity.Object
 
 	out := make([]protectedCase, 0, 2*len(actions))
 
+	places := []struct {
+		suffix string
+		obj    identity.Object
+		want   bool
+	}{
+		{suffix: "server", obj: server, want: true},
+		{suffix: "namespace", obj: ns, want: false},
+	}
+
 	for i, action := range actions {
 		role := newRole(fmt.Sprintf("rol-delegating-%d", i), fmt.Sprintf("rol-delegating-%d", i), action)
 		mustCreateRole(t, s, role)
 
-		for _, on := range []struct {
-			suffix string
-			obj    identity.Object
-			want   bool
-		}{
-			{suffix: "server", obj: server, want: true},
-			{suffix: "namespace", obj: ns, want: false},
-		} {
+		for k := range places {
+			on := &places[k]
 			id := fmt.Sprintf("grp-delegating-%d-%s", i, on.suffix)
 
 			mustCreateMemberGroup(t, s, id, id, "prn-outsider")
