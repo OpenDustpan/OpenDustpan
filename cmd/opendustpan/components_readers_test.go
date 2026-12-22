@@ -120,9 +120,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make, and
-	// to the calls of the write-back cleanup, which the worker component runs.
+	// to the calls of the write-back jobs, which the worker component runs.
 	"gitHost": {
-		"newGitHostService": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
+		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
 		"newUnitSettingsHandler": "api", "gitHostRules": "api",
 	},
 	"oidcProviders": {
