@@ -265,6 +265,9 @@ type inventoryCall struct {
 	want int
 	// out receives the decoded answer. Nil skips the decoding.
 	out any
+	// maxAnswer is the largest answer that the command reads, in bytes. Zero
+	// takes inventoryMaxAnswerBytes.
+	maxAnswer int64
 }
 
 // inventoryHTTPClient answers a client for one command run: with the trust
@@ -449,7 +452,12 @@ func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 		return nil
 	}
 
-	if err := decodeCappedInventoryJSON(resp.Body, inventoryMaxAnswerBytes, call.out); err != nil {
+	limit := call.maxAnswer
+	if limit == 0 {
+		limit = inventoryMaxAnswerBytes
+	}
+
+	if err := decodeCappedInventoryJSON(resp.Body, limit, call.out); err != nil {
 		return fmt.Errorf(
 			"%w: %s: %w: the server answered, so check the server log",
 			ErrInventoryRequest,
@@ -695,7 +703,7 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 			path:    inventoryPath("namespaces", operand.namespace, "collections"),
 			body:    collectionCreateBody{Name: operand.name},
 			want:    http.StatusCreated,
-			out:     &created,
+			out:     &created, maxAnswer: 0,
 		},
 	)
 	if err != nil {
@@ -756,7 +764,7 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 			path:    inventoryPath("namespaces", ns, "collections"),
 			body:    nil,
 			want:    http.StatusOK,
-			out:     &doc,
+			out:     &doc, maxAnswer: 0,
 		},
 	)
 	if err != nil {

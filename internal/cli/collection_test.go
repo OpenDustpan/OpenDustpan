@@ -45,6 +45,7 @@ func commandRuns() map[string]cli.RunFunc {
 		"placement list":    cli.PlacementList,
 		"placement delete":  cli.PlacementDelete,
 		"runner pools list": cli.RunnerPoolsList,
+		"job plan":          cli.JobPlan,
 	}
 }
 

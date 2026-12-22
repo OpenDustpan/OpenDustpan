@@ -169,7 +169,7 @@ func RunnerPoolsList(ctx context.Context, args []string, stdout, stderr io.Write
 			path:    inventoryPath("namespaces", namespace, "runner-pools"),
 			body:    nil,
 			want:    http.StatusOK,
-			out:     &raw,
+			out:     &raw, maxAnswer: 0,
 		},
 	)
 	if err != nil {
