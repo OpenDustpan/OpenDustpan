@@ -171,38 +171,45 @@ func TestAnotherJobWritesNoStateUnderAJobLock(t *testing.T) {
 	t.Parallel()
 
 	refused := map[string]int{"opentofu http backend": http.StatusLocked, "tfe declare": http.StatusConflict}
-	lock := tofuReq("LOCK", "web", `{"ID":"job-lock"}`)
 
 	for _, tc := range lockedWrites() {
 		for _, state := range []job.State{job.StateRunning, job.StateFailed} {
 			t.Run(tc.name+"/job-1 "+string(state), func(t *testing.T) {
 				t.Parallel()
-
-				e := setupJobTokenStateGate(t)
-				e.setApplyPhase(t, "job-1")
-
-				other := e.addJobToken(t, "job-2")
-				before := e.currentVersion(t)
-
-				if status, body := e.send(t, e.token, lock); status != http.StatusOK {
-					t.Fatalf("lock = %d %s, want 200", status, body)
-				}
-
-				e.jobs.update(t, "job-1", func(j *job.Job) { j.State = state })
-
-				if status, body := e.send(t, other, tc.write(e)); status != refused[tc.name] {
-					t.Errorf("write of job-2 = %d %s, want %d", status, body, refused[tc.name])
-				}
-
-				if got := e.deniedStateWrites(t); got != 1 {
-					t.Errorf("denied unit:write entries = %d, want 1", got)
-				}
-
-				if after := e.currentVersion(t); after != before {
-					t.Errorf("current version = %s, want %s", after, before)
-				}
+				checkAnotherJobRefused(t, tc, state, refused[tc.name])
 			})
 		}
+	}
+}
+
+// checkAnotherJobRefused locks acme/web as job-1, puts job-1 in state and
+// proves that the write tc of job-2 answers want, with one denied audit entry,
+// and leaves the current state.
+func checkAnotherJobRefused(t *testing.T, tc lockedWrite, state job.State, want int) {
+	t.Helper()
+
+	e := setupJobTokenStateGate(t)
+	e.setApplyPhase(t, "job-1")
+
+	other := e.addJobToken(t, "job-2")
+	before := e.currentVersion(t)
+
+	if status, body := e.send(t, e.token, tofuReq("LOCK", "web", `{"ID":"job-lock"}`)); status != http.StatusOK {
+		t.Fatalf("lock = %d %s, want 200", status, body)
+	}
+
+	e.jobs.update(t, "job-1", func(j *job.Job) { j.State = state })
+
+	if status, body := e.send(t, other, tc.write(e)); status != want {
+		t.Errorf("write of job-2 = %d %s, want %d", status, body, want)
+	}
+
+	if got := e.deniedStateWrites(t); got != 1 {
+		t.Errorf("denied unit:write entries = %d, want 1", got)
+	}
+
+	if after := e.currentVersion(t); after != before {
+		t.Errorf("current version = %s, want %s", after, before)
 	}
 }
 
