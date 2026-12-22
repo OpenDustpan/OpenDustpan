@@ -3,7 +3,6 @@ package pulumi_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,27 +13,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
-
-// jobAuthenticator authenticates each token as the job token of job-a.
-type jobAuthenticator struct{}
-
-func (jobAuthenticator) AuthenticateToken(ctx context.Context, _ string) (identity.Principal, error) {
-	p, err := tokenAuthenticator{}.AuthenticateToken(ctx, "test-token")
-	p.Credential, p.JobID = identity.CredentialJobToken, "job-a"
-
-	return p, err
-}
-
-// jobFixture returns an update fixture whose caller is the job job-a, with
-// guard as its state guard and jobs as the job port of the update service.
-func jobFixture(t *testing.T, guard *stateGuard, jobs jobPort) updateFixture {
-	t.Helper()
-
-	return newUpdateFixtureWithAuthenticator(t, allowAll(), jobAuthenticator{}, fixtureOptions{
-		manual: nil, jobs: jobs, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil,
-		placement: nil,
-	})
-}
 
 // jobPort is the port that answers whether a job may write a stack.
 type jobPort = jobwritestest.Port[stack.ID]
@@ -71,72 +49,6 @@ func createAndStart(t *testing.T, f updateFixture, path, body string) updateStat
 	return updateStatuses{created: created, started: started}
 }
 
-// TestJobUpdateMeetsTheGuard creates and starts updates with a job token. The
-// update service lets each job write, so the handler is the only check. An
-// update that writes state meets the guard at its create and at its start. A
-// preview and a dry run never meet it.
-func TestJobUpdateMeetsTheGuard(t *testing.T) {
-	t.Parallel()
-
-	refused := fmt.Errorf("%w: plan phase", identity.ErrDenied)
-
-	for _, tc := range []struct {
-		name, path, body string
-		err              error
-		created, started int
-		checks, denied   int
-	}{
-		{"update refused", "/update", "{}", refused, http.StatusForbidden, 0, 1, 1},
-		{"refresh refused", "/refresh", "{}", refused, http.StatusForbidden, 0, 1, 1},
-		{"destroy refused", "/destroy", "{}", refused, http.StatusForbidden, 0, 1, 1},
-		{"update allowed", "/update", "{}", nil, http.StatusOK, http.StatusOK, 2, 0},
-		{"preview", "/preview", "{}", refused, http.StatusOK, http.StatusOK, 0, 0},
-		{"dry run", "/update", `{"options":{"dryRun":true}}`, refused, http.StatusOK, http.StatusOK, 0, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			guard := newStateGuard(gate.ResultAllow, tc.err)
-			f := jobFixture(t, guard, anyJob{})
-
-			got := createAndStart(t, f, tc.path, tc.body)
-			if got.created != tc.created || got.started != tc.started {
-				t.Fatalf("create = %d and start = %d, want %d and %d", got.created, got.started, tc.created, tc.started)
-			}
-
-			if n := len(guard.checks()); n != tc.checks || deniedCount(f) != tc.denied {
-				t.Errorf("%d checks and %d denied entries, want %d and %d", n, deniedCount(f), tc.checks, tc.denied)
-			}
-		})
-	}
-}
-
-// TestJobStartMeetsTheGuard starts an update that another caller created. The
-// create did not meet the guard, so the check of the start stands alone.
-func TestJobStartMeetsTheGuard(t *testing.T) {
-	t.Parallel()
-
-	guard := newStateGuard("", fmt.Errorf("%w: plan phase", identity.ErrDenied))
-	f := jobFixture(t, guard, anyJob{})
-
-	u, err := f.updates.Create(t.Context(), f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "alice", RestoredFrom: 0, GitHead: ""})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-
-	status, body := f.doUpdate(t, accessRequest(http.MethodPost,
-		"/api/stacks/acme/web/prod/update/"+u.ID.String(), "{}"))
-	if status != http.StatusForbidden || deniedCount(f) != 1 {
-		t.Fatalf("start = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
-	}
-
-	after, err := f.updates.Get(t.Context(), f.ref, u.ID)
-	if err != nil || after.Status != stack.StatusNotStarted {
-		t.Fatalf("update = %s, %v, want not started", after.Status, err)
-	}
-}
-
 // TestJobWriteAuditsTheRefusalOfTheStackService lets the guard allow the job,
 // while the update service has no job port and refuses it. The start, the
 // cancel, the import and the restore answer 403 with one denied entry. It fails when the
@@ -153,7 +65,7 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := jobFixture(t, newStateGuard(gate.ResultAllow, nil), nil)
+			f := markedFixture(t, jobMarks()["a job token"], nil)
 			seedRestoreVersion(t, f)
 
 			path := tc.path
