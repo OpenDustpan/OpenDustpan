@@ -1,6 +1,7 @@
 package signinsvc_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -196,5 +197,34 @@ func TestNewNeedsStatesForTheGate(t *testing.T) {
 	})
 	if !errors.Is(err, signinsvc.ErrMissingDependency) {
 		t.Fatalf("New() = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestClosedConnectionKeepsTheRefusals checks that a client that goes away
+// cannot stop the entry of its refused sign-in.
+func TestClosedConnectionKeepsTheRefusals(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	h := newPasswordHarness(t, nil)
+	h.w.stateErr, h.w.onState = errStoreStopped, cancel
+
+	_, err := h.svc.CompletePassword(ctx, &signinsvc.PasswordRequest{
+		Entry: callerEntry(), Provider: ldapProvider(), Method: h.dir, UserName: "alice",
+		Password: session.NewPassword("right"), SubjectFailureLimit: h.subjectLimit,
+	})
+	if !errors.Is(err, mfa.ErrUnavailable) || len(h.w.entries) != 1 {
+		t.Errorf("unreadable person = %v with %d entries, want ErrUnavailable and 1", err, len(h.w.entries))
+	}
+
+	var none session.Assertion
+
+	w := newWorld()
+
+	_, err = w.service(t).Complete(ctx, requestOf(oidcProvider(), none, session.ErrReplay))
+	if r := refusalOf(t, err); r.Reason != signinsvc.ReasonReplay || len(w.entries) != 1 {
+		t.Errorf("replay = %q with %d entries, want 1", r.Reason, len(w.entries))
 	}
 }

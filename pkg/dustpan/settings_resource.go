@@ -261,14 +261,8 @@ func checkSettingDeclarations(cfg *settings) error {
 		}
 	}
 
-	// The resource does not check a static value, so check this one here: it
-	// would lock out each person with no factor.
-	if static := cfg.settingsConfig.static; static != nil && !cfg.requireForAllAllowed {
-		if v, set := static.Lookup(mfa.SettingRequireForAll); set {
-			if err := checkRequireForAll(v.Value); err != nil {
-				return err
-			}
-		}
+	if err := checkStaticRequireForAll(cfg); err != nil {
+		return err
 	}
 
 	if static := cfg.settingsConfig.static; static != nil && len(cfg.auditSinks) > 0 {
@@ -284,9 +278,20 @@ func checkSettingDeclarations(cfg *settings) error {
 	return nil
 }
 
-// checkRequireForAll refuses a static value of mfa.requireForAll that the
-// declaration refuses.
-func checkRequireForAll(value string) error {
+// checkStaticRequireForAll refuses a static value of mfa.requireForAll that the
+// declaration refuses. The settings resource does not check a static value, and
+// this one would lock out each person with no factor.
+func checkStaticRequireForAll(cfg *settings) error {
+	static := cfg.settingsConfig.static
+	if static == nil || cfg.requireForAllAllowed {
+		return nil
+	}
+
+	v, set := static.Lookup(mfa.SettingRequireForAll)
+	if !set {
+		return nil
+	}
+
 	decls := mfa.SettingDeclarations()
 
 	for i := range decls {
@@ -294,7 +299,7 @@ func checkRequireForAll(value string) error {
 			continue
 		}
 
-		if err := decls[i].CheckValue(value); err != nil {
+		if err := decls[i].CheckValue(v.Value); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidOption, err)
 		}
 	}
