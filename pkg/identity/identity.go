@@ -651,6 +651,12 @@ const (
 	// ActionProfileManage allows deleting a profile. Its object is the
 	// namespace that holds the profile.
 	ActionProfileManage Action = "profile:manage"
+	// ActionProfileAttach allows attaching a profile to a namespace, a
+	// collection or a unit, and detaching it. Its object is the profile. Each
+	// job of the object then reads the config and the secrets of the profile,
+	// so an attach also needs profile:open on the profile and unit:manage on
+	// the object.
+	ActionProfileAttach Action = "profile:attach"
 	// ActionProfilePurge allows the final delete of a deleted profile whose
 	// recovery window ended. Only the housekeeping role of the purge of
 	// profiles holds it. Its object is the namespace that holds the profile.
@@ -779,7 +785,8 @@ func Actions() []Action {
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
 		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
 		ActionBlueprintRead, ActionBlueprintSetContext, ActionUnitRedact,
-		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
+		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfileAttach,
+		ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
 		ActionNamespaceUseGitHostConnection, ActionServerReadGitHost, ActionServerManageGitHost,

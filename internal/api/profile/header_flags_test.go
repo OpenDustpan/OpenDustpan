@@ -221,6 +221,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 	}
 
 	maps.Copy(scenarios, lifecycleHeaderScenarios(f, probe, fresh))
+	maps.Copy(scenarios, attachmentHeaderScenarios(f, probe, fresh))
 
 	ops := f.handler.Operations()
 	if len(ops) != len(scenarios) {

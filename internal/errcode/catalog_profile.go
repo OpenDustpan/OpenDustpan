@@ -32,11 +32,22 @@ const (
 	// ProfileDeletionProtected means that the deletion protection of the
 	// profile is on.
 	ProfileDeletionProtected = "profile.deletion-protected"
+	// ProfileObjectNotFound means that the object of a profile attachment
+	// does not exist.
+	ProfileObjectNotFound = "profile.object-not-found"
+	// ProfileAttachmentAuthority means that the authority of a profile
+	// attachment may not open the profile.
+	ProfileAttachmentAuthority = "profile.attachment-authority"
 )
 
 // profileSpecs are the codes of the profiles.
 func profileSpecs() []Spec {
 	return []Spec{
+		{Code: ProfileObjectNotFound, Meaning: "the object of the profile attachment does not exist", Args: nil},
+		{
+			Code:    ProfileAttachmentAuthority,
+			Meaning: "the authority of the profile attachment may not open the profile", Args: nil,
+		},
 		{Code: ProfileConflict, Meaning: "the profile changed since the caller read it", Args: nil},
 		{Code: ProfileInvalid, Meaning: "the profile is not valid", Args: nil},
 		{Code: ProfileLimit, Meaning: "the profile is over a limit", Args: nil},

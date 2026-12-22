@@ -47,6 +47,12 @@ type Route struct {
 	// The read of an open session needs the caller: a session belongs to
 	// the principal that opened it, and its object is its root profile.
 	ObjectFor func(r *http.Request, p identity.Principal, obj identity.Object) (identity.Object, error)
+	// Check, when it is set, replaces the check of Actions on one object. A
+	// route on an attachment checks its actions on a profile and on another
+	// object, and the body or the stored attachment names them. Check runs
+	// before the handler and before the replay of a key, and it writes each
+	// refusal to the audit log.
+	Check func(r *http.Request, p identity.Principal, obj identity.Object) error
 }
 
 const (
@@ -66,6 +72,11 @@ const (
 	labelKeysPath = v1Prefix + "/namespaces/{namespace}/profile-labels"
 	sessionsPath  = v1Prefix + "/namespaces/{namespace}/profile-sessions"
 	sessionPath   = sessionsPath + "/{session}"
+	// An attachment names a profile and an object, so it is an object of the
+	// namespace.
+	attachmentsPath = v1Prefix + "/namespaces/{namespace}/profile-attachments"
+	attachmentPath  = attachmentsPath + "/{attachment}"
+	reauthorizePath = attachmentPath + "/reauthorize"
 )
 
 // buildRoutes returns the route table. It is the single source of the
@@ -78,7 +89,7 @@ func (h *Handler) buildRoutes() []Route {
 
 	// A list and a create act on the namespace. Each other route acts on one
 	// profile: its object is the profile, keyed by its ID.
-	return []Route{
+	return append([]Route{
 		h.readRoute(profilesPath, read, h.list),
 		h.keyedRoute(http.MethodPost, profilesPath, write, h.create, createdAnswer),
 		h.onProfile(h.readRoute(profilePath, read, h.get)),
@@ -128,12 +139,48 @@ func (h *Handler) buildRoutes() []Route {
 			}),
 		),
 		h.onSession(h.readRoute(sessionPath, open, h.readSession)),
+	}, h.attachmentRoutes()...)
+}
+
+// attachmentRoutes returns the routes of the attachments. The actions of a
+// route act on the profile and on the object of the attachment, so each route
+// on one attachment has its own check.
+func (h *Handler) attachmentRoutes() []Route {
+	read := []identity.Action{identity.ActionProfileRead}
+	attach := []identity.Action{
+		identity.ActionProfileAttach, identity.ActionProfileOpen, identity.ActionUnitManage,
+	}
+	detach := []identity.Action{identity.ActionProfileAttach, identity.ActionUnitManage}
+
+	return []Route{
+		h.readRoute(attachmentsPath, read, h.listAttachments),
+		checkedBy(h.keyedRoute(http.MethodPost, attachmentsPath, attach, h.attach, func(identity.Object) answerFunc {
+			return attachmentAnswer(http.StatusCreated)
+		}), h.checkAttach),
+		checkedBy(h.readRoute(attachmentPath, read, h.getAttachment), h.checkReadAttachment),
+		checkedBy(h.keyedRoute(http.MethodDelete, attachmentPath, detach, h.detach, func(identity.Object) answerFunc {
+			return deletedAnswer()
+		}), h.checkDetach),
+		checkedBy(
+			h.keyedRoute(http.MethodPost, reauthorizePath, attach, h.reauthorize, func(identity.Object) answerFunc {
+				return attachmentAnswer(http.StatusOK)
+			}),
+			h.checkReauthorize,
+		),
 	}
 }
 
 // onProfile returns rt with the resolver of a route on one profile.
 func (h *Handler) onProfile(rt Route) Route {
 	rt.Resolve = h.resolveProfile
+
+	return rt
+}
+
+// checkedBy returns rt with its own check: the objects of its actions are not
+// all in the path.
+func checkedBy(rt Route, check func(*http.Request, identity.Principal, identity.Object) error) Route {
+	rt.Check = check
 
 	return rt
 }
@@ -151,7 +198,7 @@ func (*Handler) readRoute(path string, actions []identity.Action, serve RouteHan
 	return Route{
 		Method: http.MethodGet, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: false, Answer: nil, SecretAnswer: nil, ObjectFor: nil,
+		IdempotencyKey: false, Answer: nil, SecretAnswer: nil, ObjectFor: nil, Check: nil,
 	}
 }
 
@@ -163,7 +210,7 @@ func (*Handler) keyedRoute(
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: true, Answer: answer, SecretAnswer: nil, ObjectFor: nil,
+		IdempotencyKey: true, Answer: answer, SecretAnswer: nil, ObjectFor: nil, Check: nil,
 	}
 }
 
@@ -183,7 +230,7 @@ func (*Handler) keyedSecretRoute(
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: true, Answer: spec.answer, SecretAnswer: spec.secret, ObjectFor: nil,
+		IdempotencyKey: true, Answer: spec.answer, SecretAnswer: spec.secret, ObjectFor: nil, Check: nil,
 	}
 }
 
@@ -263,6 +310,10 @@ func (h *Handler) kit() route.Guard {
 // caller who lost the action gets 403 and never the stored answer.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	steps := route.StepsOf(h.kit(), rt.Route, route.Self)
+
+	if rt.Check != nil {
+		steps.Authorize = rt.Check
+	}
 
 	if rt.ObjectFor != nil {
 		steps.Authorize = func(r *http.Request, p identity.Principal, obj identity.Object) error {

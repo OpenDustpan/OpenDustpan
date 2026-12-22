@@ -115,6 +115,7 @@ func TestActionsAreToolNeutral(t *testing.T) {
 		identity.ActionProfileWrite,
 		identity.ActionProfileOpen,
 		identity.ActionProfileManage,
+		identity.ActionProfileAttach,
 		identity.ActionRegistryRead,
 		identity.ActionRegistryPublish,
 		identity.ActionRegistryManage,

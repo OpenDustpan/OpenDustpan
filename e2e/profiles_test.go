@@ -189,6 +189,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
 	imported := profileImportChecks(t, env, tool)
+	profileAttachments(t, env, tool, tag.id, tag.etag)
 
 	profileStep(t, env, profileRequest("a write with a stale tag is refused",
 		http.MethodDelete, one, http.StatusPreconditionFailed).withTag(`"`+tag.id+`.1"`))

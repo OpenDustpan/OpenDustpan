@@ -259,6 +259,7 @@ var families = map[identity.Action]Family{
 	identity.ActionProfileWrite:                      FamilyData,
 	identity.ActionProfileOpen:                       FamilyData,
 	identity.ActionProfileManage:                     FamilyData,
+	identity.ActionProfileAttach:                     FamilyData,
 	identity.ActionProfilePurge:                      FamilyData,
 	identity.ActionNamespaceManageNotifications:      FamilyData,
 	identity.ActionViewCreate:                        FamilyData,

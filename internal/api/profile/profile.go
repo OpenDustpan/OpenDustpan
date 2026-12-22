@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/profileattachsvc"
 	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -43,6 +44,8 @@ type Config struct {
 	Profiles *profile.Service
 	// Diffs compares revisions on the profile service. It is required.
 	Diffs DiffService
+	// Attachments attaches profiles to objects. It is required.
+	Attachments *profileattachsvc.Service
 	// Opens serves the open and the session read. Nil means Profiles. A test
 	// sets it to count the calls that reach the service.
 	Opens         OpenService
@@ -97,14 +100,16 @@ type Handler struct {
 	addresses route.AddressChecker
 	profiles  *profile.Service
 	diffs     DiffService
-	opens     OpenService
-	authn     identity.Authenticator
-	authz     identity.Authorizer
-	guard     *refusal.Recorder
-	sessions  *sessionauth.Checker
-	policy    SessionPolicy
-	idem      *idempotent.Middleware
-	logger    *slog.Logger
+	// attachments attaches profiles to objects.
+	attachments *profileattachsvc.Service
+	opens       OpenService
+	authn       identity.Authenticator
+	authz       identity.Authorizer
+	guard       *refusal.Recorder
+	sessions    *sessionauth.Checker
+	policy      SessionPolicy
+	idem        *idempotent.Middleware
+	logger      *slog.Logger
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -122,6 +127,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: profile service", ErrMissingDependency)
 	case cfg.Diffs == nil:
 		return nil, fmt.Errorf("%w: diff service", ErrMissingDependency)
+	case cfg.Attachments == nil:
+		return nil, fmt.Errorf("%w: profile attachment service", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -141,20 +148,21 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		profiles:   cfg.Profiles,
-		diffs:      cfg.Diffs,
-		opens:      opens,
-		authn:      cfg.Authenticator,
-		authz:      cfg.Authorizer,
-		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("profile"),
-		addresses:  cfg.AddressGate,
-		sessions:   cfg.Sessions,
-		policy:     cfg.SessionPolicy,
-		idem:       cfg.Idempotency,
-		logger:     cfg.Logger,
-		freshGuard: freshstep.Guard{},
-		mux:        route.NewMux(),
-		routes:     nil,
+		profiles:    cfg.Profiles,
+		diffs:       cfg.Diffs,
+		attachments: cfg.Attachments,
+		opens:       opens,
+		authn:       cfg.Authenticator,
+		authz:       cfg.Authorizer,
+		guard:       recorder.WithLimiter(cfg.DenialLimiter).WithSurface("profile"),
+		addresses:   cfg.AddressGate,
+		sessions:    cfg.Sessions,
+		policy:      cfg.SessionPolicy,
+		idem:        cfg.Idempotency,
+		logger:      cfg.Logger,
+		freshGuard:  freshstep.Guard{},
+		mux:         route.NewMux(),
+		routes:      nil,
 	}
 
 	// A handler with no SetFreshPolicy call requires the fresh step.
@@ -202,6 +210,7 @@ func profileErrorTable() []profileErrorRow {
 			status:   http.StatusConflict,
 			code:     errcode.ProfileDeletionProtected,
 		},
+		{sentinel: profile.ErrUnknownObject, status: http.StatusNotFound, code: errcode.ProfileObjectNotFound},
 		{sentinel: profile.ErrNotFound, status: http.StatusNotFound, code: errcode.ProfileNotFound},
 		{
 			sentinel: profile.ErrSchemaVersion,
@@ -230,9 +239,14 @@ func profileErrors(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// keepDenied answers the one class of the profile API that wraps a denial and
-// keeps its own code: a refused change of the routing of a profile.
+// keepDenied answers the classes of the profile API that wrap a denial and
+// keep their own code: a refused change of the routing of a profile, and an
+// attachment authority that may not open the profile.
 func keepDenied(err error) (problem.Problem, bool) {
+	if errors.Is(err, profile.ErrAttachmentAuthority) {
+		return problem.New(http.StatusForbidden, errcode.ProfileAttachmentAuthority, err.Error()), true
+	}
+
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
 	}
