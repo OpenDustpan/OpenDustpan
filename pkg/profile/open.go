@@ -393,6 +393,10 @@ const reasonSessionEnded = "the server deletes the open session after a denied r
 // reasonSessionNotEnded is the reason of the entry when the delete failed.
 const reasonSessionNotEnded = "the server could not delete the open session after a denied read"
 
+// reasonSessionGone is the reason of the entry when the session ended between
+// the read and the delete, for example through another denied read.
+const reasonSessionGone = "the open session ended before the denied read could delete it"
+
 // denySessionRead ends the session after a refused read and answers the denial.
 func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
 	s.endSession(ctx, a, ns, id)
@@ -444,7 +448,13 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	// The delete is best effort: the denial is the answer either way.
 	entry := s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionEnded)
 
-	if delErr := s.sessions.Delete(ctx, id, owner, fence, []audit.Entry{entry}); delErr != nil {
+	delErr := s.sessions.Delete(ctx, id, owner, fence, []audit.Entry{entry})
+
+	switch {
+	case delErr == nil:
+	case errors.Is(delErr, ErrNotFound):
+		s.appendRefused(ctx, fence, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionGone))
+	default:
 		// The delete and its entry share one transaction, so a failed delete
 		// wrote no entry. The denial still needs its record: write it alone, with
 		// the reason that the session stays.

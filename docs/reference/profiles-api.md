@@ -288,7 +288,8 @@ entry of the delete has the reason `the server deletes the open session after
 a denied read`. If the delete fails, the
 reason is `the server could not delete the open session after a denied read`.
 The session then stays until it expires, and each read of it checks the grants
-again.
+again. If the session ended at the same time, the reason is `the open session
+ended before the denied read could delete it`.
 
 A read by another principal answers 404: it never shows that the session
 exists. A session that ended answers 404. A forged ID answers 404.
