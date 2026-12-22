@@ -430,11 +430,11 @@ An entry never holds the value, its digest or a part of it.
 
 | `reason` | Meaning |
 | --- | --- |
-| `unknown token` | No token has the value. |
+| `unknown token` | No token of a live principal has the value. A token of a deleted principal gets this reason too, with no token ID. |
 | `expired` | The expiry of the token passed. |
 | `revoked` | The token was revoked. |
 | `disabled` | The inactivity sweep disabled the token. |
-| `principal disabled` | The principal of the token is disabled or deleted. |
+| `principal disabled` | The principal of the token is disabled. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
@@ -442,7 +442,7 @@ An entry never holds the value, its digest or a part of it.
 | `unknown kind` | The token has a kind that this version does not know. |
 | `maker without path` | A service token whose maker lost access to its principal. |
 
-A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values gets the rate-limit answer and writes no entry for the refusals over the limit.
+A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait writes its entry too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
 A refused job token writes no entry here: only the access tokens write this entry in this version.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 
