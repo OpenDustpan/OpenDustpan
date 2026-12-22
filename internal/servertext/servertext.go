@@ -1,15 +1,16 @@
-// Package servertext makes the text of a server safe to print for a client
-// command. A server, or a proxy before it, can send back what the client sent.
-// The package removes each credential of the client from an answer and from an
-// error text, then removes the hidden runes, then limits the length.
+// Package servertext removes the credentials of a client command from a text of
+// a server. A server, or a proxy before it, can send back what the client sent.
+// Transport removes them from an answer, and Writer from what a command prints.
 //
 // It finds a credential as it is, in base64 (also inside the credential of a
 // Basic header), with JSON or percent escapes, and split by white space or
 // hidden runes. It does not find a part of a credential, or an encoding that a
-// server selects to hide the credential.
+// server selects to hide the credential. Before a base64 match it can leave
+// the character that holds the first bits of the credential.
 package servertext
 
 import (
+	"cmp"
 	"encoding/base64"
 	"strings"
 	"unicode"
@@ -21,10 +22,6 @@ import (
 const (
 	// Removed takes the place of a credential.
 	Removed = "[credential removed]"
-	// Cut ends a text that was longer than MaxText.
-	Cut = " [text cut]"
-	// MaxText is the largest number of bytes of a cleaned text, without Cut.
-	MaxText = 2048
 
 	// minSecret is the shortest credential that the filter removes at each
 	// place. A shorter one can be a part of a usual word, so the filter removes
@@ -32,7 +29,7 @@ const (
 	minSecret = 8
 	// maxLevel is the number of escape layers that the filter reads through,
 	// for example a JSON text inside a JSON text.
-	maxLevel = 3
+	maxLevel = 2
 
 	schemeBearer = "Bearer"
 	schemeBasic  = "Basic"
@@ -42,8 +39,10 @@ const (
 // rune.
 type form struct {
 	runes []rune
-	// encoded is true for a base64 form. The characters at its ends hold bits
-	// of the credential too, so the filter removes the complete base64 word.
+	// encoded is true for a base64 form. The characters after it hold bits of
+	// the credential too, so the filter removes the base64 word to its end. It
+	// does not remove the characters before it: they can be a part of a JSON
+	// escape, and the body must stay valid JSON.
 	encoded bool
 	// word is true for a short credential after its scheme. It matches only
 	// when no more word characters follow.
@@ -73,7 +72,7 @@ func New(tokens ...string) *Filter {
 
 // addHeader adds the credential of an Authorization or Proxy-Authorization
 // header value. For Basic it adds the user and password pair, and the
-// password alone.
+// password alone. With no password, the user name is the credential.
 func (f *Filter) addHeader(value string) {
 	scheme, credential, ok := strings.Cut(strings.TrimSpace(value), " ")
 	if !ok {
@@ -93,9 +92,8 @@ func (f *Filter) addHeader(value string) {
 		return
 	}
 
-	if _, password, ok := strings.Cut(string(raw), ":"); ok {
-		f.add(schemeBasic, password)
-	}
+	user, password, _ := strings.Cut(string(raw), ":")
+	f.add(schemeBasic, cmp.Or(password, user))
 }
 
 // add adds the forms of one credential.
@@ -175,14 +173,14 @@ func (f *Filter) Redact(text string) string {
 	kept := 0
 
 	for i := 0; i < len(text); {
-		start, end := f.match(text, i, levels)
+		end := f.match(text, i, levels)
 		if end < 0 {
 			i++
 
 			continue
 		}
 
-		out.WriteString(text[kept:max(start, kept)])
+		out.WriteString(text[kept:i])
 		out.WriteString(Removed)
 
 		kept, i = end, end
@@ -197,29 +195,27 @@ func (f *Filter) Redact(text string) string {
 	return out.String()
 }
 
-// match returns the bounds of the longest credential that starts at i, or an
-// end of -1. It reads the text through at most levels layers of escapes.
-func (f *Filter) match(text string, i, levels int) (int, int) {
-	start, end := i, -1
+// match returns the end of the longest credential that starts at i, or -1. It
+// reads the text through at most levels layers of escapes.
+func (f *Filter) match(text string, i, levels int) int {
+	end := -1
 
 	if c := text[i]; c < utf8.RuneSelf && c != '\\' && c != '%' && !f.ascii[c] {
-		return start, end
+		return end
 	}
 
 	for level := range levels + 1 {
 		first, _ := read(text, i, level)
 
 		for _, candidate := range f.forms[first] {
-			if from, to := candidate.match(text, i, level); to > end {
-				start, end = from, to
-			}
+			end = max(end, candidate.match(text, i, level))
 		}
 	}
 
-	return start, end
+	return end
 }
 
-func (m *form) match(text string, i, level int) (int, int) {
+func (m *form) match(text string, i, level int) int {
 	end := i
 
 	for n, want := range m.runes {
@@ -231,29 +227,21 @@ func (m *form) match(text string, i, level int) (int, int) {
 		}
 
 		if next == end || got != want {
-			return i, -1
+			return -1
 		}
 
 		end = next
 	}
 
 	if m.word && end < len(text) && wordByte(text[end]) {
-		return i, -1
+		return -1
 	}
 
-	if !m.encoded {
-		return i, end
-	}
-
-	for i > 0 && wordByte(text[i-1]) {
-		i--
-	}
-
-	for end < len(text) && wordByte(text[end]) {
+	for m.encoded && end < len(text) && wordByte(text[end]) {
 		end++
 	}
 
-	return i, end
+	return end
 }
 
 // wordByte reports whether c can be a part of a base64 word or of a token.
@@ -287,9 +275,13 @@ func read(text string, i, level int) (rune, int) {
 	return first, next
 }
 
-// readEscape reads the part of a JSON escape after its backslash.
+// readEscape reads the part of an escape of JSON, or of the error line of the
+// binary, after its backslash.
 func readEscape(text string, i, level int) (rune, int) {
-	const unicodeDigits = 4
+	const (
+		byteDigits    = 2
+		unicodeDigits = 4
+	)
 
 	r, next := read(text, i, level)
 
@@ -298,6 +290,10 @@ func readEscape(text string, i, level int) (rune, int) {
 		return '\\', i
 	case r == 'u':
 		if got, end, ok := readHex(text, next, level, unicodeDigits); ok {
+			return got, end
+		}
+	case r == 'x':
+		if got, end, ok := readHex(text, next, level, byteDigits); ok {
 			return got, end
 		}
 	case r == '"' || r == '\\' || r == '/':
@@ -339,29 +335,4 @@ func readHex(text string, i, level, digits int) (rune, int, bool) {
 	}
 
 	return value, i, true
-}
-
-// Text returns text ready to print: with no credential, no hidden rune, and at
-// most MaxText bytes before Cut. The order is important. A cut before the
-// removal could keep the first part of a credential, and that part would not
-// match.
-func (f *Filter) Text(text string) string {
-	clean := strings.Map(func(r rune) rune {
-		if ident.IsHiddenRune(r) {
-			return -1
-		}
-
-		return r
-	}, f.Redact(text))
-
-	if len(clean) <= MaxText {
-		return clean
-	}
-
-	end := MaxText
-	for end > 0 && !utf8.RuneStart(clean[end]) {
-		end--
-	}
-
-	return clean[:end] + Cut
 }

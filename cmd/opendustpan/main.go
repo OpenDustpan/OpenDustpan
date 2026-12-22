@@ -56,6 +56,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/logguard"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -215,14 +216,51 @@ type exitCoder interface {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
 
 	stop()
 
-	if err != nil {
-		writeErrorLine(os.Stderr, "opendustpan", err)
-		os.Exit(exitCodeOf(err))
+	if code != 0 {
+		os.Exit(code)
 	}
+}
+
+// execute runs the command of args, prints its error and returns the exit code.
+// It removes the admin tokens of the environment from what a client command
+// prints, and from each error.
+//
+// Defense in depth: the transport of the client commands removes the
+// credentials of a request from its answer. This layer does not rely on it.
+//
+// The commands serve and dev get the writers as they are: they are the server,
+// dev prints its own token for the person who starts it, and both check for a
+// terminal.
+func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	// A token that cannot be read is not in the filter. The command that needs
+	// it fails with the same error before it sends a request.
+	tokens, err := loadAdminTokensFrom(os.LookupEnv)
+	if err != nil {
+		tokens = nil
+	}
+
+	filter := servertext.New(tokens...)
+	out, errOut := servertext.NewWriter(stdout, filter), servertext.NewWriter(stderr, filter)
+
+	if len(args) > 0 && (args[0] == "serve" || args[0] == "dev") {
+		err = run(ctx, args, stdout, stderr)
+	} else {
+		err = run(ctx, args, out, errOut)
+	}
+
+	if flushErr := errors.Join(out.Flush(), errOut.Flush()); err == nil {
+		err = flushErr
+	}
+
+	if err != nil {
+		writeErrorLine(errOut, "opendustpan", err)
+	}
+
+	return exitCodeOf(err)
 }
 
 // exitCodeOf returns the exit code of an error: the code of an error that

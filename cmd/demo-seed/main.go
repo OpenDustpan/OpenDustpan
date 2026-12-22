@@ -239,7 +239,25 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return fmt.Errorf("%w: set %s and run make demo again", errSeedNoToken, tokenEnvVar)
 	}
 
-	return runSeed(ctx, stdout, base, token, seedOptions{skipBackup: *skipBackup})
+	return withoutToken(stdout, token, func(out io.Writer) error {
+		return runSeed(ctx, out, base, token, seedOptions{skipBackup: *skipBackup})
+	})
+}
+
+// withoutToken runs seed and removes token from what it prints and from its
+// error.
+//
+// Defense in depth: the transport of the seeder removes the token from each
+// answer. This layer does not rely on it.
+func withoutToken(stdout io.Writer, token string, seed func(out io.Writer) error) error {
+	filter := servertext.New(token)
+	out := servertext.NewWriter(stdout, filter)
+
+	if err := errors.Join(seed(out), out.Flush()); err != nil {
+		return filter.Error(err)
+	}
+
+	return nil
 }
 
 // stackSeeds answers the stacks to create with the outcomes of their updates
@@ -274,12 +292,12 @@ type seedOptions struct {
 // server at base, and prints one line per step.
 func runSeed(ctx context.Context, stdout io.Writer, base, token string, opts seedOptions) error {
 	s := &seeder{
-		base:   strings.TrimSuffix(base, "/"),
-		token:  token,
+		base:  strings.TrimSuffix(base, "/"),
+		token: token,
 		client: &http.Client{Timeout: requestTimeout, Transport: &servertext.Transport{
 			Next: http.DefaultTransport, Proxy: http.ProxyFromEnvironment,
 		}},
-		out:    stdout,
+		out: stdout,
 	}
 
 	for _, name := range []string{namespacePlatform, namespaceData} {

@@ -10,9 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/cli"
 )
 
 // echoRequestID is the request ID that each error text of the echo server
@@ -71,8 +74,8 @@ func noTokenCommands() map[string]string {
 }
 
 // echoAnswers returns the answers of a hostile server. Each one sends the
-// Authorization header back in one place of the answer.
-func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
+// header value "Bearer <token>" back in one place of the answer.
+func echoAnswers(t *testing.T, token string) map[string]http.HandlerFunc {
 	t.Helper()
 
 	send := func(w io.Writer, format string, values ...any) {
@@ -82,7 +85,7 @@ func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
 	}
 
 	raw := func(answer string) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) {
 			conn, _, err := http.NewResponseController(w).Hijack()
 			if err != nil {
 				t.Errorf("take the connection: %v", err)
@@ -90,7 +93,7 @@ func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
 				return
 			}
 
-			send(conn, answer, r.Header.Get("Authorization"))
+			send(conn, answer, "Bearer "+token)
 
 			if err := conn.Close(); err != nil {
 				t.Logf("close the connection: %v", err)
@@ -100,16 +103,16 @@ func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
 
 	answers := map[string]http.HandlerFunc{
 		"status line":    raw("HTTP/1.1 400 bad %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
-		"malformed line": raw("bad %s\r\n\r\n"),
-		"redirect": func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Location", "http://127.0.0.1:1/"+strings.ReplaceAll(r.Header.Get("Authorization"), " ", "/"))
+		"malformed line": raw("%s\r\n\r\n"),
+		"redirect": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "http://127.0.0.1:1/"+token)
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		},
 	}
 
 	for _, status := range []int{200, 201, 202, 400, 401, 403, 404, 409, 500, 503} {
-		answers[fmt.Sprintf("JSON %d", status)] = func(w http.ResponseWriter, r *http.Request) {
-			text := "bad header " + r.Header.Get("Authorization") + ", request " + echoRequestID
+		answers[fmt.Sprintf("JSON %d", status)] = func(w http.ResponseWriter, _ *http.Request) {
+			text := "bad header Bearer " + token + ", request " + echoRequestID
 
 			body, err := json.Marshal(map[string]string{
 				"message": text, "errorCode": "echo.refused", "error": text, "id": "bkp-aaaa",
@@ -122,9 +125,7 @@ func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
 			w.WriteHeader(status)
 			send(w, "%s", body)
 		}
-		answers[fmt.Sprintf("text %d", status)] = func(w http.ResponseWriter, r *http.Request) {
-			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-
+		answers[fmt.Sprintf("text %d", status)] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
 			send(w, "bad header %s %s, request %s",
 				token, base64.StdEncoding.EncodeToString([]byte("user:"+token)), echoRequestID)
@@ -134,75 +135,109 @@ func echoAnswers(t *testing.T) map[string]http.HandlerFunc {
 	return answers
 }
 
-// TestNoCommandPrintsItsTokenFromAnAnswer runs each command of the command
-// table against a server that sends the token back. A new command fails the
-// test until a person adds its arguments, or the reason why it sends no token.
-func TestNoCommandPrintsItsTokenFromAnAnswer(t *testing.T) {
-	token := "fake-" + rand.Text()
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", token)
+// TestNoCommandPrintsATokenFromAnAnswer runs each command of the command table
+// against a server that sends a token back, one time for each layer alone. A
+// new command fails the test until a person adds its arguments, or the reason
+// why it sends no token.
+func TestNoCommandPrintsATokenFromAnAnswer(t *testing.T) {
+	sent, other := "fake-"+rand.Text(), "fake-"+rand.Text()
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", sent+","+other)
 	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", "")
 
-	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("user:"+token)), "=")
-
-	for name, answer := range echoAnswers(t) {
-		t.Run(name, func(t *testing.T) {
-			var (
-				calls atomic.Int64
-				stop  atomic.Pointer[context.CancelFunc]
-			)
-
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// A command that polls ends here, not at a time limit.
-				if r.Header.Get("Authorization") == "Bearer "+token && calls.Add(1) == maxEchoCalls {
-					(*stop.Load())()
+	for _, layer := range []struct {
+		name string
+		echo string
+		run  func(ctx context.Context, command cli.Command, args []string, out io.Writer)
+	}{
+		{
+			// The command runs without execute, so only the transport removes
+			// the token.
+			name: "transport", echo: sent,
+			run: func(ctx context.Context, command cli.Command, args []string, out io.Writer) {
+				if err := command.Run(ctx, args, out, out); err != nil {
+					writeErrorLine(out, "opendustpan", err)
 				}
+			},
+		},
+		{
+			// No request sends this token, so the transport does not know it.
+			name: "output", echo: other,
+			run: func(ctx context.Context, command cli.Command, args []string, out io.Writer) {
+				execute(ctx, slices.Concat(command.Path, args), out, out)
+			},
+		},
+	} {
+		for name, answer := range echoAnswers(t, layer.echo) {
+			t.Run(layer.name+"/"+name, func(t *testing.T) {
+				runEchoCommands(t, answer, sent, func(ctx context.Context, command cli.Command, args []string) {
+					var out bytes.Buffer
 
-				answer(w, r)
-			}))
-			defer srv.Close()
+					layer.run(ctx, command, args, &out)
 
-			commands := echoCommands(srv.URL)
+					path, printed := strings.Join(command.Path, " "), out.String()
+					// The base64 form after a user name. Its first characters hold the user name.
+					encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("user:"+layer.echo)), "=")[8:]
 
-			for _, command := range commandTable() {
-				path := strings.Join(command.Path, " ")
-
-				args, ok := commands[path]
-				if !ok {
-					if noTokenCommands()[path] == "" {
-						t.Errorf("the command %q is not in this test: add its arguments to echoCommands", path)
+					if strings.Contains(printed, layer.echo) || strings.Contains(printed, encoded) {
+						t.Errorf("%s: the command printed the token", path)
 					}
 
-					continue
-				}
+					if strings.HasSuffix(name, " 400") && !strings.Contains(printed, echoRequestID) {
+						t.Errorf("%s: the useful part of the error is gone: %s", path, printed)
+					}
+				})
+			})
+		}
+	}
+}
 
-				calls.Store(0)
+// runEchoCommands calls run for each command that sends the token sent, against
+// a server with the answer answer.
+func runEchoCommands(
+	t *testing.T, answer http.HandlerFunc, sent string,
+	run func(ctx context.Context, command cli.Command, args []string),
+) {
+	t.Helper()
 
-				ctx, cancel := context.WithCancel(t.Context())
-				stop.Store(&cancel)
+	var (
+		calls atomic.Int64
+		stop  atomic.Pointer[context.CancelFunc]
+	)
 
-				var out bytes.Buffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A command that polls ends here, not at a time limit.
+		if r.Header.Get("Authorization") == "Bearer "+sent && calls.Add(1) == maxEchoCalls {
+			(*stop.Load())()
+		}
 
-				err := command.Run(ctx, args, &out, &out)
+		answer(w, r)
+	}))
+	defer srv.Close()
 
-				cancel()
+	commands := echoCommands(srv.URL)
 
-				if err != nil {
-					out.WriteString(err.Error())
-				}
+	for _, command := range commandTable() {
+		path := strings.Join(command.Path, " ")
 
-				printed := out.String()
-				if calls.Load() == 0 {
-					t.Errorf("%s: the command sent no token: %s", path, printed)
-				}
-
-				if strings.Contains(printed, token) || strings.Contains(printed, encoded) {
-					t.Errorf("%s: the command printed its token", path)
-				}
-
-				if strings.HasSuffix(name, " 400") && !strings.Contains(printed, echoRequestID) {
-					t.Errorf("%s: the useful part of the error is gone: %s", path, printed)
-				}
+		args, ok := commands[path]
+		if !ok {
+			if noTokenCommands()[path] == "" {
+				t.Errorf("the command %q is not in this test: add its arguments to echoCommands", path)
 			}
-		})
+
+			continue
+		}
+
+		calls.Store(0)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		stop.Store(&cancel)
+
+		run(ctx, command, args)
+		cancel()
+
+		if calls.Load() == 0 {
+			t.Errorf("%s: the command sent no token", path)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package servertext
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -12,25 +13,32 @@ import (
 // MaxAnswer is the largest answer body, in bytes, that a client command reads.
 const MaxAnswer = 64 << 20
 
+// statusClass divides a status into its class.
+const statusClass = 100
+
 // ErrAnswerTooLarge is the read error of an answer body above MaxAnswer.
 var ErrAnswerTooLarge = errors.New("the server answer is too large")
 
 // Transport is an http.RoundTripper that removes the credentials of each
-// request from its answer: the status text, the headers and the body. It does
-// the same for the text of an error, because net/http quotes the bytes of an
-// answer that it cannot read. A command that uses it cannot print these
-// credentials from an answer.
+// request from its answer: the status text, the values of the headers and of
+// the trailers, and the body. It does the same for the text of an error,
+// because net/http quotes the bytes of an answer that it cannot read. The names
+// of the headers and of the trailers stay as they are. The body of a 2xx answer
+// can keep the credential of the proxy: a weak one can be a usual word, and
+// its removal would change a correct answer.
 type Transport struct {
 	// Next sends the request.
 	Next http.RoundTripper
-	// Proxy returns the proxy of a request, whose password is a credential too.
+	// Proxy returns the proxy of a request, whose user information is a
+	// credential too.
 	// Nil is no proxy.
 	Proxy func(*http.Request) (*url.URL, error)
 }
 
 // RoundTrip implements http.RoundTripper.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	filter := t.filter(req)
+	sent := requestFilter(req)
+	filter := t.withProxy(requestFilter(req), req)
 
 	resp, err := t.Next.RoundTrip(req)
 	if err != nil {
@@ -39,11 +47,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	resp.Status = filter.Redact(resp.Status)
 
-	for _, values := range resp.Header {
-		for i, value := range values {
-			values[i] = filter.Redact(value)
-		}
-	}
+	filter.header(resp.Header)
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswer+1))
 	err = errors.Join(err, resp.Body.Close())
@@ -52,7 +56,15 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		err = errors.Join(err, fmt.Errorf("%w: over %d bytes", ErrAnswerTooLarge, MaxAnswer))
 	}
 
-	body := filter.Redact(string(raw))
+	// The read of the body to its end sets the trailers.
+	filter.header(resp.Trailer)
+
+	bodyFilter := filter
+	if resp.StatusCode/statusClass == http.StatusOK/statusClass {
+		bodyFilter = sent
+	}
+
+	body := bodyFilter.Redact(string(raw))
 	if len(body) != len(raw) {
 		resp.ContentLength = int64(len(body))
 	}
@@ -67,8 +79,18 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// filter returns the filter of the credentials that go out with req.
-func (t *Transport) filter(req *http.Request) *Filter {
+// header removes the credentials from the values of h.
+func (f *Filter) header(h http.Header) {
+	for _, values := range h {
+		for i, value := range values {
+			values[i] = f.Redact(value)
+		}
+	}
+}
+
+// requestFilter returns the filter of the credentials that go to the server of
+// req.
+func requestFilter(req *http.Request) *Filter {
 	filter := New()
 	for _, name := range []string{"Authorization", "Proxy-Authorization"} {
 		for _, value := range req.Header.Values(name) {
@@ -78,6 +100,11 @@ func (t *Transport) filter(req *http.Request) *Filter {
 
 	filter.addUser(req.URL)
 
+	return filter
+}
+
+// withProxy adds the credential of the proxy of req to filter.
+func (t *Transport) withProxy(filter *Filter, req *http.Request) *Filter {
 	if t.Proxy == nil {
 		return filter
 	}
@@ -97,16 +124,8 @@ func (f *Filter) addUser(u *url.URL) {
 		return
 	}
 
-	password, ok := u.User.Password()
-	if !ok {
-		return
-	}
-
-	var header http.Request
-
-	header.Header = http.Header{}
-	header.SetBasicAuth(u.User.Username(), password)
-	f.addHeader(header.Header.Get("Authorization"))
+	password, _ := u.User.Password()
+	f.addHeader(schemeBasic + " " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+password)))
 }
 
 // failedReader returns its error on each read.

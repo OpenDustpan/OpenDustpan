@@ -1,6 +1,7 @@
 package servertext_test
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ func echo(text string) roundTrip {
 		return &http.Response{
 			Status: "400 " + text, StatusCode: http.StatusBadRequest, Request: req,
 			Header:        http.Header{"Location": {"/next?t=" + text}},
+			Trailer:       http.Header{"X-Trailer": {text}},
 			ContentLength: int64(len(text)),
 			Body:          io.NopCloser(strings.NewReader(text)),
 		}, nil
@@ -67,6 +69,10 @@ func TestTransportRemovesTheCredentialsOfTheRequest(t *testing.T) {
 	}
 
 	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	userProxy := func(*http.Request) (*url.URL, error) {
+		return &url.URL{Scheme: "http", Host: "proxy.example", User: url.User(fakePassword)}, nil
+	}
+	userValue := base64.StdEncoding.EncodeToString([]byte(fakePassword + ":"))
 
 	for name, tc := range map[string]struct {
 		req   *http.Request
@@ -82,6 +88,8 @@ func TestTransportRemovesTheCredentialsOfTheRequest(t *testing.T) {
 		"password of the URL": {newRequest(t, fakecred.URL("https", "user", fakePassword, "dustpan.example", "")), nil, fakePassword},
 		"proxy password":      {newRequest(t, server), proxy, fakePassword},
 		"proxy Basic value":   {newRequest(t, server), proxy, strings.TrimPrefix(basicValue, "Basic ")},
+		"proxy user name":     {newRequest(t, server), userProxy, fakePassword},
+		"proxy user value":    {newRequest(t, server), userProxy, userValue},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -109,7 +117,45 @@ func TestTransportRemovesTheCredentialsOfTheRequest(t *testing.T) {
 			if got := resp.Header.Get("Location"); strings.Contains(got, tc.echo) {
 				t.Errorf("Location = %q", got)
 			}
+
+			if got := resp.Trailer.Get("X-Trailer"); got != servertext.Removed {
+				t.Errorf("X-Trailer = %q", got)
+			}
 		})
+	}
+}
+
+// TestTransportKeepsACorrectAnswer has a proxy password that is a usual word.
+func TestTransportKeepsACorrectAnswer(t *testing.T) {
+	t.Parallel()
+
+	proxyURL, err := url.Parse(fakecred.URL("http", "user", "manifest", "proxy.example", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for status, want := range map[int]string{
+		http.StatusOK: "the manifest", http.StatusBadGateway: "the " + servertext.Removed,
+	} {
+		next := roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("the manifest"))}, nil
+		})
+
+		transport := &servertext.Transport{Next: next, Proxy: http.ProxyURL(proxyURL)}
+
+		resp, err := transport.RoundTrip(newRequest(t, "https://dustpan.example/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		if err = errors.Join(err, resp.Body.Close()); err != nil {
+			t.Fatal(err)
+		}
+
+		if string(body) != want {
+			t.Errorf("the body of a %d answer = %q, want %q", status, body, want)
+		}
 	}
 }
 

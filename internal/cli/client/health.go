@@ -94,7 +94,7 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 
 	if status < 200 || status > 299 {
-		text := answerText(status, fmt.Sprintf("GET %s answered %d %s", url, status, cli.ServerText(body)),
+		text := answerText(status, fmt.Sprintf("GET %s answered %d %s", url, status, body),
 			"check the server log and run opendustpan health again")
 
 		// A 4xx answer has no hint in answerText. This answer has one fix,
