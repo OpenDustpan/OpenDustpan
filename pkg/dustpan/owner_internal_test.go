@@ -88,7 +88,7 @@ type ownerStore struct {
 
 // DurableOperationsPort returns the recording store of the durable operations.
 //
-//nolint:ireturn // The method replaces the one of the store, which returns the port.
+//nolint:ireturn // The server finds the port through this method, which returns the interface.
 func (s ownerStore) DurableOperationsPort() durable.Store { return s.ops }
 
 func (s ownerStore) AcquireSinkLease(

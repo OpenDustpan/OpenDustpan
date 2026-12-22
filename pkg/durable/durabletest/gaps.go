@@ -29,10 +29,8 @@ func gapCases() []struct {
 	}
 }
 
-// beats returns the heartbeat port of the handle s.
-//
-//nolint:ireturn // The suite takes the port, as every case does.
-func beats(t *testing.T, s durable.Store) durable.HeartbeatStore {
+// beatAs writes the heartbeat of owner through the handle s.
+func beatAs(t *testing.T, s durable.Store, owner string) {
 	t.Helper()
 
 	b, ok := s.(durable.HeartbeatStore)
@@ -40,7 +38,19 @@ func beats(t *testing.T, s durable.Store) durable.HeartbeatStore {
 		t.Fatalf("store %T does not implement durable.HeartbeatStore", s)
 	}
 
-	return b
+	mustBeat(t, b, owner)
+}
+
+// lastBeatOf reads the last heartbeat and the clock of the store of s.
+func lastBeatOf(t *testing.T, s durable.Store) durable.Beat {
+	t.Helper()
+
+	b, ok := s.(durable.HeartbeatStore)
+	if !ok {
+		t.Fatalf("store %T does not implement durable.HeartbeatStore", s)
+	}
+
+	return mustLastBeat(t, b)
 }
 
 // waitClockPast waits until the clock of the store is after the expiry of c, and
@@ -49,7 +59,7 @@ func waitClockPast(t *testing.T, s durable.Store, c durable.Claim) {
 	t.Helper()
 
 	for deadline := time.Now().Add(expiryWait); time.Now().Before(deadline); {
-		if mustLastBeat(t, beats(t, s)).Now.After(c.ExpiresAt) {
+		if lastBeatOf(t, s).Now.After(c.ExpiresAt) {
 			return
 		}
 
@@ -88,7 +98,7 @@ func testGapDoesNotCount(t *testing.T, h Harness) {
 
 	held := mustClaim(t, a, ownerA, shortLease, kindA)
 	waitClockPast(t, a, held.Claim)
-	mustBeat(t, beats(t, a), ownerA)
+	beatAs(t, a, ownerA)
 
 	taken := claimWhenExpired(t, b)
 	checkExpiries(t, a, taken, 0)
@@ -107,9 +117,9 @@ func testBeatBeforeExpiryCounts(t *testing.T, h Harness) {
 
 	// The lease is long enough that a slow store beats before the expiry.
 	held := mustClaim(t, a, ownerA, liveLease, kindA)
-	mustBeat(t, beats(t, a), ownerA)
+	beatAs(t, a, ownerA)
 
-	if beat := mustLastBeat(t, beats(t, a)); !beat.At.Before(held.Claim.ExpiresAt) {
+	if beat := lastBeatOf(t, a); !beat.At.Before(held.Claim.ExpiresAt) {
 		t.Fatalf("the store was too slow: the beat at %v is not before the expiry %v", beat.At, held.Claim.ExpiresAt)
 	}
 
@@ -124,7 +134,7 @@ func testBeatOfAnotherOwnerCounts(t *testing.T, h Harness) {
 
 	held := mustClaim(t, a, ownerA, shortLease, kindA)
 	waitClockPast(t, a, held.Claim)
-	mustBeat(t, beats(t, b), ownerB)
+	beatAs(t, b, ownerB)
 
 	taken := claimWhenExpired(t, b)
 	checkExpiries(t, a, taken, 1)
@@ -153,7 +163,7 @@ func testRecheckTakesBack(t *testing.T, h Harness) {
 	taken := claimWhenExpired(t, b)
 	checkExpiries(t, a, taken, 2)
 
-	mustBeat(t, beats(t, a), ownerA)
+	beatAs(t, a, ownerA)
 
 	// A second call finds the expiry gone and takes nothing more.
 	for range 2 {
@@ -192,7 +202,7 @@ func testRecheckNonHolder(t *testing.T, h Harness) {
 	lost := mustClaim(t, a, ownerA, shortLease, kindA)
 	taken := claimWhenExpired(t, b)
 
-	mustBeat(t, beats(t, a), ownerA)
+	beatAs(t, a, ownerA)
 
 	unknown := taken.Claim
 	unknown.Operation = "no-such-operation"
@@ -214,7 +224,7 @@ func testRecheckCanceled(t *testing.T, h Harness) {
 	mustClaim(t, a, ownerA, shortLease, kindA)
 
 	taken := claimWhenExpired(t, b)
-	mustBeat(t, beats(t, a), ownerA)
+	beatAs(t, a, ownerA)
 
 	if err := a.Cancel(t.Context(), taken.ID); err != nil {
 		t.Fatalf("Cancel: %v", err)
@@ -255,7 +265,7 @@ func RunExpiryInGap(t *testing.T, newHarness Factory) {
 
 			after, want := func() {}, durable.DefaultExpiryLimit
 			if tc.gap {
-				after, want = func() { mustBeat(t, beats(t, a), ownerA) }, 0
+				after, want = func() { beatAs(t, a, ownerA) }, 0
 			}
 
 			if counted := expireClaimsPastLimit(t, a, after); counted != want {

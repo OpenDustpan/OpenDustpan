@@ -45,6 +45,9 @@ const (
 	ShipReleaseTimeout = 5 * time.Second
 	// shipBackoffFactor multiplies the wait after each failed round.
 	shipBackoffFactor = 2
+	// shipJitterDivisor gives the part of a backoff that stays fixed: one half.
+	// The jitter is in the other half.
+	shipJitterDivisor = 2
 	// maxSinkNameLen caps a sink name, which is a cursor key and a metric
 	// label value.
 	maxSinkNameLen = 64
@@ -367,10 +370,9 @@ func (s *Shipper) ShipOnce(ctx context.Context) error {
 }
 
 // loop runs rounds for sink until ctx is done. After a failed round it
-// waits twice as long as before, up to MaxShipBackoff, with jitter. A round that ends at
-// its round deadline or loses its lease ends cleanly with no failure. It
-// takes or renews
-// the lease of the sink before every round and ships only while it holds
+// waits twice as long as before, up to MaxShipBackoff, with jitter. A round
+// that ends at its round deadline or loses its lease ends cleanly with no
+// failure. It takes or renews the lease of the sink before every round and ships only while it holds
 // it. It wakes at least every renew interval to renew, so a ship interval
 // longer than the lease still holds it, and it releases the lease when the
 // context ends.
@@ -447,7 +449,7 @@ func (w *shipWait) sleep(limit time.Duration) time.Duration {
 	}
 
 	// RandomDelay answers the upper half of its base.
-	half := min(w.backoff, limit) / 2 //nolint:mnd // The half of the wait that stays fixed.
+	half := min(w.backoff, limit) / shipJitterDivisor
 
 	return half + durable.Backoff{Base: half, Max: half}.RandomDelay(1)
 }
