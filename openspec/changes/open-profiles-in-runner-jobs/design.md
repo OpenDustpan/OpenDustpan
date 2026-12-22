@@ -264,6 +264,37 @@ The rule is a decision of the lead (2026-12-22). No ADR has it.
 - **What it does not compare.** The directory. Another directory of a protected branch
   holds reviewed code too.
 
+**The approved location (lead, 2026-12-22).** `unit:manage` alone can change the
+connection and the repository in the settings of a unit. A person could so point a
+covered unit at their own repository. Two layers stop this, and neither relies on the
+other.
+
+- **The write.** A PUT, a bulk PUT or a DELETE of the settings that changes the effective
+  connection or the repository of a covered unit needs `profile:attach` and
+  `profile:open` on each profile that covers it, also through its collection or its
+  namespace. The check is the check of an attach, imports included. The refusal is 403
+  `access.denied` with a denied audit entry. It names the first profile that the caller
+  lacks, only when the caller may read that profile.
+- **The first location.** A covered unit with no repository in its settings takes its
+  first one with `unit:manage` alone. ADR 203 decision 4 accepts this for a new unit in an
+  attached collection. The guide says that a person who can make a unit there can reach
+  the secrets.
+- **The stored location.** The row of the settings keeps `approved_connection` and
+  `approved_repository`. Each write that passes the check above sets both to the effective
+  location. So does each write by a caller with the actions, when no location changed. A
+  write by a caller without them, and with no change, leaves both. A unit that no profile
+  covers has no check, so each write sets both, and an attach finds the location that the
+  person who attaches can read. The transaction of the write reads the attachments again. It answers 409
+  when they are not the ones of the check.
+- **The start and each open.** `CheckLocation` compares the job with the settings and
+  with the stored location. A change of the default connection of the namespace changes
+  no row, so the comparison finds it. The error says that a person with `profile:attach`
+  and `profile:open` on the profiles saves the settings of the unit again.
+- **The protected branches.** The source filter needs `namespace:manage-runners` today and no
+  profile action. A holder of that action can make a branch protected. The same person
+  can make a runner pool, and a runner reads what it gets for a job. The guide names the
+  action as one that reaches the secrets.
+
 A holder of `unit:define-steps` can write a step that reads each value of the
 profile. The guide says this. The rule does not try to stop it (ADR 203 decision 4:
 "The job is not a hard boundary").

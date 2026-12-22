@@ -118,6 +118,10 @@ Not in this change:
   has no effect: a caller names their own repository, and its branch `main` has the
   name of a protected branch. The layer of the job start adds the rule to the catalog of
   code rules (`docs/reference/code-rules.md`).
+- A change of the location of a covered unit (lead, 2026-12-22): no ADR has this rule.
+  The change needs the profile actions of an attach, and the server keeps the approved
+  location. ADR 203 decision 4 accepts that a person who can make a unit in an attached
+  collection gets the profile, so the first location of a unit needs no profile action.
 - ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
   change passes the access of the phase to the open. #4788 adds the field and the
   refusal. Until then a document cannot say that a secret is write-only.
@@ -138,10 +142,7 @@ No conflict.
 
 ## Open questions
 
-1. A person with `unit:manage` can change the connection or the repository in the
-   settings of a covered unit. The location rule then compares the job with the new
-   settings and passes. Which action does this change need? To be decided by the lead,
-   before the layer of the job start.
+none
 
 Considered:
 
