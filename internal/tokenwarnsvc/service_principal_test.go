@@ -1,0 +1,140 @@
+package tokenwarnsvc_test
+
+import (
+	"errors"
+	"maps"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+var errHomeRead = errors.New("private-canary of the namespace store")
+
+// serviceFixture is fixture with a token of a service principal of shop.
+func serviceFixture() *source {
+	f := fixture()
+	f.owner.Kind, f.owner.Namespace, f.owner.Subject = principal.KindService, "shop", "svc:shop/deploy"
+	f.current.Kind = accesstoken.KindService
+	f.listed = f.current
+	f.home.ID, f.home.Name, f.home.FailoverVersion = "ns-shop-1", "shop", 4
+
+	return f
+}
+
+// TestServiceTokenWarning proves that a token of a service principal gives one
+// warning in the scope of its namespace, under the fence of the namespace, and
+// none in the scope of the server.
+func TestServiceTokenWarning(t *testing.T) {
+	t.Parallel()
+
+	f := serviceFixture()
+	s := f.service(t)
+
+	for _, want := range []int{1, 0} {
+		if count, err := s.Run(t.Context()); count != want || err != nil {
+			t.Fatalf("Run = %d, %v, want %d", count, err, want)
+		}
+	}
+
+	n := f.rows[0]
+	if n.Validate() != nil || n.Type != notify.ServiceTokenExpiryWarning || f.asked != "shop" ||
+		n.Scope != notify.NewNamespaceScope("ns-shop-1", "shop") || n.Object != "shop" || n.ObjectID != "ns-shop-1" ||
+		n.Severity != notify.SeverityWarning || len(n.Recipients) != 0 {
+		t.Fatalf("warning = %+v, want one of the namespace shop with no personal recipient", n)
+	}
+
+	want := map[string]string{
+		"token.id": "tok-test", "token.name": "build", "token.expires-at": "2026-08-14T05:00:00Z", "level": "soon",
+		"principal.id": "prn-owner", "principal.subject": "svc:shop/deploy",
+	}
+	if !maps.Equal(n.Attributes, want) {
+		t.Fatalf("attributes = %v, want %v", n.Attributes, want)
+	}
+}
+
+// TestServiceTokenWarningRefused sends each state that gives no warning.
+func TestServiceTokenWarningRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*source){
+		"a principal of the installation": func(f *source) { f.owner.Namespace = "" },
+		"a person with a service token":   func(f *source) { f.owner.Kind = principal.KindPerson },
+		"a disabled principal":            func(f *source) { f.owner.DisabledAt = f.now },
+		"a deleted principal":             func(f *source) { f.fail = "deleted" },
+		"a deleted namespace":             func(f *source) { f.homeErr = namespace.ErrNotFound },
+		"another primary installation":    func(f *source) { f.homeErr = namespace.ErrNotHome },
+		"a rotated token":                 func(f *source) { f.current.ReplacedBy = "tok-next" },
+		"a revoked token":                 func(f *source) { f.current.RevokedAt = f.now },
+		"a personal token of a service principal": func(f *source) {
+			f.current.Kind = accesstoken.KindPersonal
+			f.listed = f.current
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := serviceFixture()
+			change(f)
+
+			if count, err := f.service(t).Run(t.Context()); count != 0 || err != nil || len(f.rows) != 0 {
+				t.Fatalf("Run = %d, %v with %d rows, want none", count, err, len(f.rows))
+			}
+		})
+	}
+}
+
+// TestServiceTokenWarningFailure proves that a namespace that takes no warning
+// fails the run with a fixed text, and does not stop the warning of the next
+// token.
+func TestServiceTokenWarningFailure(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*source){
+		"the read of the namespace": func(f *source) { f.homeErr = errHomeRead },
+		"another namespace":         func(f *source) { f.home.Name = "other" },
+		"a namespace with no ID":    func(f *source) { f.home.ID = "" },
+		"the append":                func(f *source) { f.fail = "append" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := serviceFixture()
+			change(f)
+			f.twice = true
+
+			count, err := f.service(t).Run(t.Context())
+			if count != 0 || err == nil || err.Error() != "token warnings: namespace failed" {
+				t.Fatalf("Run = %d, %v, want the fixed error", count, err)
+			}
+
+			if f.reads != 2 {
+				t.Fatalf("the run read %d owners, want both", f.reads)
+			}
+		})
+	}
+}
+
+// TestServiceTokenWarningHoldsNoSecret proves that a name with the prefix of a
+// token secret crosses no boundary.
+func TestServiceTokenWarningHoldsNoSecret(t *testing.T) {
+	t.Parallel()
+
+	f := serviceFixture()
+	f.current.Name = accesstoken.SecretPrefix + "private-canary"
+	f.owner.Subject = "svc:shop/" + accesstoken.SecretPrefix + "private-canary"
+	f.listed = f.current
+
+	if count, err := f.service(t).Run(t.Context()); count != 1 || err != nil {
+		t.Fatalf("Run = %d, %v, want 1", count, err)
+	}
+
+	for k, v := range f.rows[0].Attributes {
+		if strings.Contains(v, "canary") {
+			t.Errorf("attribute %s holds a secret prefix", k)
+		}
+	}
+}

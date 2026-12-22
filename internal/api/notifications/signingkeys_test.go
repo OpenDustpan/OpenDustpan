@@ -47,7 +47,8 @@ func TestSigningKeyRotation(t *testing.T) {
 	wantCode(t, "add", first, http.StatusCreated)
 
 	added := decode[keyWire](t, first)
-	if !hex64.MatchString(added.SigningKey) || added.SigningKey == s.SigningKey || first.header.Get("Cache-Control") != "no-store" {
+	if !hex64.MatchString(added.SigningKey) || added.SigningKey == s.SigningKey ||
+		first.header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("added = %s, want a new signing key and no cache", first.body)
 	}
 
