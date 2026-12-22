@@ -83,10 +83,8 @@ type Membership struct {
 	Pinned   bool
 }
 
-// Tx is the reads and the writes of one transaction.
-//
-//nolint:interfacebloat // One contract for one transaction: every method reads or changes what one claim sync decides on.
-type Tx interface {
+// ClaimReads is what one claim sync reads in its transaction.
+type ClaimReads interface {
 	Reads
 	// Group returns the source and the closed flag of the group, and false
 	// when the group does not exist or was deleted.
@@ -96,6 +94,11 @@ type Tx interface {
 	FullSync(ctx context.Context) (bool, error)
 	// Memberships returns each current membership of the principal.
 	Memberships(ctx context.Context, principalID string) ([]Membership, error)
+}
+
+// Tx is the reads and the writes of one transaction.
+type Tx interface {
+	ClaimReads
 	// AddMember inserts m, and reports false when a current membership of
 	// the principal in the group exists already.
 	AddMember(ctx context.Context, m principal.Membership) (bool, error)
