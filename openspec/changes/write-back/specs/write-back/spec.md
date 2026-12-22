@@ -74,7 +74,7 @@ When the forge reports the merge of the review request of a job, the server SHAL
 
 #### Scenario: Merge before an expiry
 - **WHEN** the review request merged, the event did not arrive, and the wait of the job expires
-- **THEN** the job records the merge and does not end `expired`
+- **THEN** the job records the merge and does not end `expired`, also at the next reconcile
 
 ### Requirement: Untrusted commit
 
@@ -106,7 +106,7 @@ When an edit names a Pulumi config key whose value is `secure` in the file, or g
 
 ### Requirement: No branch of a failed job stays
 
-When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch.
+When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch. When the job failed because of an untrusted commit, the server SHALL keep the branch and the review request.
 
 #### Scenario: Review request refused
 - **WHEN** the forge refuses the review request after the commit
@@ -122,11 +122,15 @@ When a job with a review request ends in a state other than `succeeded` after a 
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push while no executor holds its deliver phase, and the phase had a claim, the server SHALL end the job as `failed` with a reason that says that the commit can be on the branch.
+When a person cancels a job with a direct push after the first claim of its deliver phase and the job has no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
-- **THEN** the job is `failed` and not `canceled`, and the reason names the trailer of the commit
+- **THEN** the job is `canceled`, and the reason says that the commit can be on the branch and names the trailer
+
+#### Scenario: Cancel while the result of the push is not known
+- **WHEN** the push gets a timeout, the lookup of the commit fails, and a person cancels the job
+- **THEN** the job is `canceled` with the same reason
 
 ### Requirement: Commit trailer text
 
@@ -138,7 +142,7 @@ When the deliver phase writes the commit, the server SHALL write one trailer lin
 
 ### Requirement: Address of the person
 
-When the message names the starting principal, the server SHALL use the no-reply address of the linked github.com account, when the connection is on github.com too, and no other address. With no such address, the message SHALL give the display name and no Co-authored-by line.
+When the message names the starting principal, the server SHALL use the no-reply address of the linked github.com account, when the connection is on github.com too, and no other address. With no such address, the message SHALL give the display name and no Co-authored-by line. The server SHALL leave a name out of the message when the forge can act on it or when it can add a line.
 
 #### Scenario: Linked account hides the private address
 - **WHEN** the starting principal has a linked github.com account and the connection is on github.com
@@ -156,6 +160,14 @@ When the message names the starting principal, the server SHALL use the no-reply
 - **WHEN** the display name of the starting principal is `closes #12`, `fixes GH-12` or `@org/team`
 - **THEN** the commit message and the review request do not hold the name
 
+### Requirement: Fixed text of the commit
+
+When the server writes a commit message or a review request, it SHALL write the unit, a path or a key only when the value has the allowed characters, and SHALL give a count for each other one. The text SHALL hold no value of an edit and no reason of the start.
+
+#### Scenario: Key that the forge acts on
+- **WHEN** an edit names the key `closes #12`, `@org/team`, or a key with a line break and a `Dustpan-Job:` line
+- **THEN** the commit message and the review request do not hold the key, they say that there is one other key, and the message has one Dustpan-Job line
+
 ### Requirement: The approver sees the edit
 
 When a principal reads the edits of one job, the server SHALL return each file and key with the old value at the base commit and the new value, only to a principal who may approve or start that job, and SHALL write an audit entry for the read with no value. The server SHALL give the values in no list, log or audit entry. The edits of a job SHALL NOT change after the start, so an approval covers the edits that the approver read.
@@ -163,6 +175,10 @@ When a principal reads the edits of one job, the server SHALL return each file a
 #### Scenario: Approver reads the edits before a direct push
 - **WHEN** a write-back job with `direct-push` waits for an approval and a principal who may approve it reads its edits
 - **THEN** the answer has the old and the new value of each key, and the audit log has one entry for the read with no value
+
+#### Scenario: Job answer tells the approver what to read
+- **WHEN** a principal who may read a job with edits reads the job
+- **THEN** the answer has the delivery and its origin, the files, the keys and the route of the edits, and no value
 
 #### Scenario: Reader of the job gets no value
 - **WHEN** a principal who may read the job, and may not approve or start it, reads its edits
@@ -239,6 +255,14 @@ When a principal sends a start request with edits again with the same `Idempoten
 #### Scenario: Branch moved between two tries
 - **WHEN** the answer of a start is lost, the branch moves, and the principal sends the same request with the same key
 - **THEN** the server answers with the first job and starts no second job
+
+#### Scenario: Retry while the forge does not answer
+- **WHEN** the first start made a job, the forge does not answer, and the principal sends the same request with the same key
+- **THEN** the server answers with the first job
+
+#### Scenario: Unit made again with the same name
+- **WHEN** a person deletes the unit, makes it again with the same name, and sends the same request with the same key
+- **THEN** the server does not answer with the job of the first unit
 
 ### Requirement: Refuse a config edit without a runner pool
 

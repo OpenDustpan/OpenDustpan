@@ -100,6 +100,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "A review request that a person closes without a merge ends the job `rejected`, as a rejection in OpenDustpan does."
 - Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
 - Extension of decision 12: `job.abandon` runs "after a cancel, a rejection or an expiry of a job that delivered". A commit can exist with no record of the delivery, so this change starts it also for a failed job and for a job with no record. The effect of the operation stays the same.
+- Decisions 7 and 14 stay: a canceled job ends `canceled`, and its reason says that the commit of a direct push can be on the branch.
 - Conflict: none. The change adds cases and removes none.
 
 - Decision 15 compares the state commit with the delivered commit. After a squash or a rebase the delivered commit is not in the history, so the check uses the merge commit that the host gives.
@@ -124,19 +125,33 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The start and the deliver phase check for a runner pool for jobs.
 - Conflict: none.
 
-**ADR 110: decision 5** (Self-service in git).
+**ADR 103: Job gates, actions and audit entries** (decisions 1 and 2, not owner-tagged).
 
+- Current rule: this ADR, with ADR 110, 126, 128, 138, 141, 142, 146, 148, 190, 212, 213, 222, 224, 225, 227, 299, 384, 401.
+- Quote: "**A policy decision at start.**"
+- Quote: "**Gates in front of a phase, of two types.**"
+- Effect: The gates of a job apply to a write-back job as they are.
+- Conflict: none.
+
+**ADR 110: The Catalog** (decision 5, not owner-tagged).
+
+- Current rule: this ADR, with ADR 210, 218, 222, 225, 286, 305, 308, 407.
+- Quote: "A submit through the API starts a write-back job that commits the file, as a review request or a direct push."
 - Effect: A Self-service request gives its own delivery and its own file. The rules of the REST route for the delivery and the files do not apply to it.
 - Conflict: none.
 
-**ADR 125: decision 2** (agent modes).
+**ADR 125: Agent changes go through the job model** (decision 2, not owner-tagged).
 
-- Effect: The jobs API sets no agent today, so no agent starts a write-back. A change that lets an agent start one must refuse a direct push in the mode `approve-first`.
+- Current rule: this ADR, with ADR 128, 210, 299, 354.
+- Quote: "| `approve-first` on write-back | write-back | review request | deliver |"
+- Effect: The jobs API sets no agent today, so no agent starts a write-back. A change that lets an agent start one must take the delivery from the mode and not from the unit settings.
 - Conflict: none.
 
-**ADR 103 and ADR 271** (gates and audit of a job; the forge port).
+**ADR 271: The Forge port** (the port and its conformance suite, not owner-tagged).
 
-- Effect: The gates of a job apply to a write-back job as they are. The port gets two methods and one interface, with conformance cases.
+- Current rule: this ADR, with ADR 286, 299, 300, 303, 336, 374.
+- Quote: "Every adapter implements every method."
+- Effect: The port `Reviews` gets two methods, and `Prover` moves to the port package. Each has conformance cases, and the GitHub adapter implements them.
 - Conflict: none.
 
 ## Open questions
