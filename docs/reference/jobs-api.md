@@ -426,6 +426,10 @@ the values that the list leaves out because it is full. A list holds 200 values.
 
 Each answer has `Cache-Control: no-store`.
 
+Known limit: the server serves 32 of these requests at one time, and the write of an
+answer can take 30 seconds. Eight principals that do not read their answers can use
+all 32 places. Other callers then get 429 until a place is free.
+
 ### Read the plain values
 
 `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` answers the same summary
