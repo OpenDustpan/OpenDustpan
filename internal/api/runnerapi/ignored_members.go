@@ -27,7 +27,10 @@ func decodeBody(body []byte, v any) (int, error) {
 	//
 	// Defense in depth: this decoder refuses a repeated name and invalid UTF-8 too. It
 	// does not rely on the decode below.
-	r := memberReader{dec: jsontext.NewDecoder(bytes.NewReader(body)), ignored: 0, ignoredBytes: 0}
+	r := memberReader{
+		dec: jsontext.NewDecoder(bytes.NewReader(body)), types: map[reflect.Type]map[string]reflect.Type{},
+		ignored: 0, ignoredBytes: 0,
+	}
 	if err := r.value(reflect.TypeOf(v)); err != nil {
 		return 0, fmt.Errorf("%w: %w", errBadBody, err)
 	}
@@ -52,6 +55,9 @@ const (
 // memberReader reads a body and counts its unknown members.
 type memberReader struct {
 	dec *jsontext.Decoder
+	// types holds the members of each type that the reader met. A list can have many
+	// elements of one type, and memberTypes costs much more than the read of an element.
+	types map[reflect.Type]map[string]reflect.Type
 	// ignored is the number of unknown members, and ignoredBytes the size of their
 	// values.
 	ignored      int
@@ -71,7 +77,13 @@ func (r *memberReader) value(t reflect.Type) error {
 
 	switch {
 	case kind == jsontext.KindBeginObject && t.Kind() == reflect.Struct:
-		return r.object(memberTypes(t))
+		members, ok := r.types[t]
+		if !ok {
+			members = memberTypes(t)
+			r.types[t] = members
+		}
+
+		return r.object(members)
 	case kind == jsontext.KindBeginArray && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array):
 		return r.array(t.Elem())
 	}

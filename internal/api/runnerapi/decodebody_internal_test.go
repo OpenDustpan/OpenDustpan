@@ -1,7 +1,10 @@
 package runnerapi
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -156,6 +159,33 @@ func TestDecodeBodyBoundsNewMembers(t *testing.T) {
 				t.Fatalf("decodeBody = %v, want refused %t", err, tc.refused)
 			}
 		})
+	}
+}
+
+// TestMemberReaderReadsATypeOneTime checks that the elements of a list share the members
+// of their type. A reader that made them again for each element would let one body with
+// many small elements cost seconds.
+//
+// The test is not parallel: AllocsPerRun panics in a parallel test. The call to
+// t.Setenv marks the test as serial.
+func TestMemberReaderReadsATypeOneTime(t *testing.T) {
+	t.Setenv("RUNNERAPI_SERIAL_TEST", "1")
+
+	const elements = 10_000
+
+	body := []byte(`{"helperDenials":[` + strings.Repeat("{},", elements-1) + `{}]}`)
+
+	allocs := testing.AllocsPerRun(1, func() {
+		r := memberReader{
+			dec: jsontext.NewDecoder(bytes.NewReader(body)), types: map[reflect.Type]map[string]reflect.Type{},
+			ignored: 0, ignoredBytes: 0,
+		}
+		if err := r.value(reflect.TypeFor[protocol.StepEnd]()); err != nil {
+			t.Errorf("read a list = %v", err)
+		}
+	})
+	if allocs >= elements {
+		t.Errorf("a list of %d elements made %.0f allocations, want fewer than one for each element", elements, allocs)
 	}
 }
 
