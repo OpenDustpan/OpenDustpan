@@ -173,9 +173,6 @@ const (
 	// reasonBreakGlassReason is the reason of the entry of a break-glass start
 	// whose reason is not valid.
 	reasonBreakGlassReason = "the break-glass reason is not valid"
-	// reasonLocation is the reason of the entry of a start whose code location
-	// names a repository that the server refuses.
-	reasonLocation = "the repository of the code location is not valid"
 )
 
 // idempotencyKey returns the key of the request, or "" for a request with no
@@ -374,7 +371,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 func (h *Handler) refusalsOf(
 	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
 ) (job.StartRequest, error) {
-	if err := h.checkLocation(r, p, req.Unit, b); err != nil {
+	if err := h.guard.CheckRepository(r, p, req.Unit, req.Location.Repository); err != nil {
 		return job.StartRequest{}, err
 	}
 
@@ -398,30 +395,6 @@ func (h *Handler) authorizeStart(r *http.Request, p identity.Principal, req *job
 		return err
 	}
 	return h.guard.Authorize(r.Context(), r, p, needs[0].Action, req.Unit)
-}
-
-// checkLocation refuses a code location whose repository job.CheckRepository
-// refuses, for example a URL with credentials or with an address as its host.
-// The refusal writes an audit entry, like each other refusal of the start. The
-// entry holds a fixed reason and never the repository.
-//
-// Defense in depth: the planner of the job service checks the whole code
-// location. This check stays so that a repository with credentials is refused
-// at the boundary, before any other layer holds it.
-func (h *Handler) checkLocation(r *http.Request, p identity.Principal, unit identity.Object, b *startBody) error {
-	if b.Location == nil {
-		return nil
-	}
-
-	if err := job.CheckRepository(b.Location.Repository); err != nil {
-		h.guard.Record(r.Context(), r, p, refusal.Denial{
-			Action: identity.ActionUnitRunPlan, Object: unit, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
-		})
-
-		return fmt.Errorf("location: %w", err)
-	}
-
-	return nil
 }
 
 // breakGlassOf applies withBreakGlass. A refused break-glass reason writes an
