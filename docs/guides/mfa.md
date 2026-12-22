@@ -71,6 +71,9 @@ sign-in.
 > `mfa.requireForAll` is `true`. The person cannot add a first factor either,
 > because that needs a session.
 
+A person adds an authenticator app only while `mfa.enabled` is `true`. So turn
+built-in MFA on first, let each person add a factor, and then require it.
+
 Do these steps before you set `mfa.requireForAll` to `true`:
 
 1. Ask each person with a password to add a passkey.

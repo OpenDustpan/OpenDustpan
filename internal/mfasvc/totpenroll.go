@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -30,6 +31,10 @@ const (
 	// ActionTOTPRefused is an enroll or a confirm that changed no factor.
 	ActionTOTPRefused = "totp.refused"
 )
+
+// ErrBreakGlassFactor means that a break-glass account asked for a TOTP factor.
+// Such an account signs in with its passkey only.
+var ErrBreakGlassFactor = fmt.Errorf("%w: a break-glass account has a passkey only", mfa.ErrInvalid)
 
 // TOTPPendingLife is how long a new factor waits for its first code.
 const TOTPPendingLife = 10 * time.Minute
@@ -54,12 +59,22 @@ type passkeyReader interface {
 	Passkeys(ctx context.Context, personID string) ([]mfa.Passkey, error)
 }
 
+// personReader reads the record of a person.
+type personReader interface {
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+}
+
 // TOTPEnrollmentConfig holds the dependencies of a TOTPEnrollment. Now and Log
 // may be nil. Every other field is required.
 type TOTPEnrollmentConfig struct {
 	TOTP     stepup.TOTPStore
 	Passkeys passkeyReader
+	Persons  personReader
 	Codes    TOTPSealer
+	// Policy tells if built-in MFA is on. While it is off, no code of an app
+	// gives a fresh step. So a person whose only factor is an app could change
+	// no factor again, and the service adds none.
+	Policy mfa.PolicySource
 	// Enrollment takes the enrollment code of a person with no factor.
 	Enrollment CodeUser
 	Audit      Auditor
@@ -84,6 +99,7 @@ type TOTPEnrollment struct {
 func NewTOTPEnrollment(cfg TOTPEnrollmentConfig) (*TOTPEnrollment, error) {
 	for name, missing := range map[string]bool{
 		"TOTP store": cfg.TOTP == nil, "passkeys": cfg.Passkeys == nil, "TOTP codes": cfg.Codes == nil,
+		"persons": cfg.Persons == nil, "policy": cfg.Policy == nil,
 		"enrollment codes": cfg.Enrollment == nil, "audit": cfg.Audit == nil, "locks": cfg.Locks == nil,
 	} {
 		if missing {
@@ -121,13 +137,18 @@ type NewTOTP struct {
 // The caller needs a fresh step, or, with no factor yet, an enrollment code. A
 // person with a factor cannot use a code instead of the fresh step: else an
 // administrator who issues a code could add a factor to that account. It
-// returns mfa.ErrFreshStep, ErrSecondFactorFailed for a code that is not valid,
-// or mfa.ErrUnavailable. Each refusal writes one denial entry.
+// returns sessionauth.ErrMFAOff while built-in MFA is off, ErrBreakGlassFactor for a
+// break-glass account, mfa.ErrFreshStep, ErrSecondFactorFailed for a code that
+// is not valid, or mfa.ErrUnavailable. Each refusal writes one denial entry.
 func (s *TOTPEnrollment) Enroll(ctx context.Context, a *Actor, code string) (NewTOTP, error) {
 	var none NewTOTP
 
 	refused, err := s.checkCaller(ctx, a)
 	if err != nil {
+		return none, err
+	}
+
+	if err = s.checkOpen(ctx, a, refused); err != nil {
 		return none, err
 	}
 
@@ -187,12 +208,19 @@ type ConfirmTOTPInput struct {
 // confirm works once: the store records its step. It returns
 // ErrSecondFactorFailed for a wrong code, a factor that is not the pending one
 // or expired, and a person whose factors are locked. It returns
+// sessionauth.ErrMFAOff and ErrBreakGlassFactor as Enroll does. It returns
 // mfa.ErrFreshStep for a person who got a factor after the enroll and has no
 // fresh step, session.ErrGenerationChanged for a sign-in that ended, and
 // mfa.ErrUnavailable. Each refusal writes one denial entry.
 func (s *TOTPEnrollment) Confirm(ctx context.Context, a *Actor, in ConfirmTOTPInput) (uint64, error) {
 	refused, err := s.checkCaller(ctx, a)
 	if err != nil {
+		return 0, err
+	}
+
+	// Defense in depth: the enroll checked the same. This check stays for a
+	// change of the setting or of the account after the enroll.
+	if err = s.checkOpen(ctx, a, refused); err != nil {
 		return 0, err
 	}
 
@@ -219,12 +247,23 @@ func (s *TOTPEnrollment) Confirm(ctx context.Context, a *Actor, in ConfirmTOTPIn
 		return 0, err
 	}
 
+	confirmed, err := s.confirmed(ctx, a, in.ID)
+	if err != nil {
+		return 0, s.unavailable(ctx, a, refused, "the active factor cannot be read", err)
+	}
+
 	g, err := s.cfg.TOTP.ConfirmTOTP(
 		ctx,
 		stepup.TOTPConfirm{
-			TOTPRef: stepup.TOTPRef{PersonID: a.PrincipalID, ID: in.ID}, Step: step, At: s.now(), Generation: in.Generation,
+			TOTPRef: stepup.TOTPRef{
+				PersonID: a.PrincipalID,
+				ID:       in.ID,
+			},
+			Step:       step,
+			At:         s.now(),
+			Generation: in.Generation,
 		},
-		s.success(a, ActionTOTPConfirmed, in.ID), s.denied(a, "no such pending factor"),
+		confirmed, s.denied(a, "no such pending factor"),
 	)
 
 	switch {
@@ -238,6 +277,52 @@ func (s *TOTPEnrollment) Confirm(ctx context.Context, a *Actor, in ConfirmTOTPIn
 	default:
 		return 0, s.unavailable(ctx, a, refused, "the factor cannot be stored", err)
 	}
+}
+
+// confirmed returns the entry of a confirm of the factor id. It names the active
+// factor that the confirm replaces.
+func (s *TOTPEnrollment) confirmed(ctx context.Context, a *Actor, id string) (audit.Entry, error) {
+	e := s.success(a, ActionTOTPConfirmed, id)
+
+	old, err := s.cfg.TOTP.TOTP(ctx, a.PrincipalID)
+
+	switch {
+	case err == nil:
+		e.Changes[0].Old = &old.ID
+	case errors.Is(err, stepup.ErrNotFound):
+	default:
+		return e, fmt.Errorf("read the TOTP factor: %w", err)
+	}
+
+	return e, nil
+}
+
+// checkOpen refuses while built-in MFA is off, and refuses a break-glass
+// account, which signs in with its passkey only. A setting or a person that
+// cannot be read refuses.
+func (s *TOTPEnrollment) checkOpen(ctx context.Context, a *Actor, refused target) error {
+	policy, err := s.cfg.Policy.Policy(ctx)
+	if err != nil {
+		return s.unavailable(ctx, a, refused, "the MFA settings cannot be read", err)
+	}
+
+	if !policy.Enabled {
+		return s.refuse(ctx, a.Entry, refused, "built-in MFA is off", sessionauth.ErrMFAOff)
+	}
+
+	p, err := s.cfg.Persons.GetPrincipal(ctx, a.PrincipalID)
+	if err != nil {
+		return s.unavailable(ctx, a, refused, "the person cannot be read", err)
+	}
+
+	// Defense in depth: the store refuses a break-glass account too, and such an
+	// account has a passkey, so it needs a fresh step. This check does not rely
+	// on them.
+	if p.BreakGlass {
+		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account", ErrBreakGlassFactor)
+	}
+
+	return nil
 }
 
 // match counts the attempt, and returns the time step of the code when it is a

@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -24,7 +25,7 @@ import (
 const (
 	ActionEnrollmentCodeIssued  = "enrollment-code.issued"
 	ActionEnrollmentCodeUsed    = "enrollment-code.used"
-	ActionEnrollmentCodeRevoked = "enrollment-code.revoked"
+	ActionEnrollmentCodeRevoked = stepup.ActionEnrollmentCodeRevoked
 	ActionEnrollmentCodeExpired = "enrollment-code.expired"
 	ActionEnrollmentCodeRefused = "enrollment-code.refused"
 )

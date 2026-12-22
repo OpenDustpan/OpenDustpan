@@ -40,7 +40,12 @@ func testEnrollSealed(t *testing.T, s TOTPStore) {
 	sealed[0] = 0
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorOne}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorOne},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		serverSuccessEntry("totp:confirm-sealed", totpAt(entrySecond)),
 		serverEntry("totp:confirm-sealed-refusal", totpAt(entrySecond)),
 	)
@@ -92,7 +97,12 @@ func testEnrollInvalid(t *testing.T, s TOTPStore) {
 	}
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorOne}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorOne},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		serverSuccessEntry("totp:confirm-none", totpAt(entrySecond)),
 		serverEntry("totp:confirm-none-refusal", totpAt(entrySecond)),
 	)
@@ -119,7 +129,12 @@ func testEnrollIDInUse(t *testing.T, s TOTPStore) {
 	}
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personTwo, ID: factorOne}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personTwo, ID: factorOne},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
@@ -137,7 +152,12 @@ func testEnrollIDInUse(t *testing.T, s TOTPStore) {
 	countAbout(t, s, r.Object, 1)
 	_, err = s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personTwo, ID: factorTwo}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personTwo, ID: factorTwo},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
@@ -158,7 +178,12 @@ func testPendingKeepsActive(t *testing.T, s TOTPStore) {
 	f.enroll("tot-3", []byte{3})
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorTwo}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
@@ -172,7 +197,12 @@ func testConfirmActivates(t *testing.T, s TOTPStore) {
 	e := f.successEntry("confirm")
 	_, confirmErr := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorTwo}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		e,
 		f.entry("confirm-refusal"),
 	)
@@ -185,7 +215,12 @@ func testConfirmActivates(t *testing.T, s TOTPStore) {
 	}
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorTwo}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
@@ -199,7 +234,12 @@ func testConfirmExpired(t *testing.T, s TOTPStore) {
 	e := f.entry("confirm")
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorTwo}, Step: confirmStep, At: totpAt(pendingUntilSecond + 1), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+			Step:       confirmStep,
+			At:         totpAt(pendingUntilSecond + 1),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		e,
 	)
@@ -211,7 +251,12 @@ func testConfirmExpired(t *testing.T, s TOTPStore) {
 	// The end of the wait is the last moment of a valid confirm.
 	_, err = s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorTwo}, Step: confirmStep, At: totpAt(pendingUntilSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+			Step:       confirmStep,
+			At:         totpAt(pendingUntilSecond),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
@@ -228,7 +273,12 @@ func testConfirmNoPending(t *testing.T, s TOTPStore) {
 		e := f.entry("confirm")
 		_, err := s.ConfirmTOTP(
 			t.Context(),
-			stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: p, ID: factorNine}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+			stepup.TOTPConfirm{
+				TOTPRef:    stepup.TOTPRef{PersonID: p, ID: factorNine},
+				Step:       confirmStep,
+				At:         totpAt(confirmSecond),
+				Generation: 0,
+			},
 			f.successEntry("confirm"),
 			e,
 		)
@@ -238,7 +288,12 @@ func testConfirmNoPending(t *testing.T, s TOTPStore) {
 	f.enroll(factorTwo, []byte{2})
 	_, err := s.ConfirmTOTP(
 		t.Context(),
-		stepup.TOTPConfirm{TOTPRef: stepup.TOTPRef{PersonID: personOne, ID: factorNine}, Step: confirmStep, At: totpAt(confirmSecond), Generation: 0},
+		stepup.TOTPConfirm{
+			TOTPRef:    stepup.TOTPRef{PersonID: personOne, ID: factorNine},
+			Step:       confirmStep,
+			At:         totpAt(confirmSecond),
+			Generation: 0,
+		},
 		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
@@ -367,7 +422,7 @@ func testNoActiveFactor(t *testing.T, s TOTPStore) {
 }
 
 // errOf returns the error of a call that also returns a factor.
-func errOf(_ stepup.TOTP, err error) error { return err }
+func errOf[T any](_ T, err error) error { return err }
 
 func testAcceptedStepOnce(t *testing.T, s TOTPStore) {
 	t.Helper()

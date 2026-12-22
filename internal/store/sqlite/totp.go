@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -46,6 +47,12 @@ func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e, refusalEntry a
 			// factor, a counter or a lock through the enroll.
 			if err := checkNewTOTP(f); err != nil {
 				return refusal{err}
+			}
+
+			// Defense in depth: the service refuses a break-glass account too, and
+			// a disabled person has no session. This check does not rely on them.
+			if err := requireEnrollable(ctx, q, f.PersonID); err != nil {
+				return totpRefusal(err)
 			}
 
 			_, err := q.GetTOTPFactor(ctx, f.ID)
@@ -157,6 +164,10 @@ func (s *Store) ConfirmTOTP(
 			return err
 		}
 
+		if err := endCodeOfConfirm(ctx, q, c.PersonID, e); err != nil {
+			return err
+		}
+
 		if err := appendEntryIn(ctx, q, e); err != nil {
 			return err
 		}
@@ -175,6 +186,37 @@ func (s *Store) ConfirmTOTP(
 	}
 
 	return generation, nil
+}
+
+// totpRefusal returns err with stepup.ErrInvalid when err is a refusal.
+func totpRefusal(err error) error {
+	if r, ok := errors.AsType[refusal](err); ok {
+		return refusal{fmt.Errorf("%w: %w", stepup.ErrInvalid, r.err)}
+	}
+
+	return err
+}
+
+// endCodeOfConfirm deletes the open enrollment code of the person personID, who
+// confirms a factor with the entry e, and appends the entry of its end. So an
+// unused code cannot add a factor after a later removal or reset.
+func endCodeOfConfirm(ctx context.Context, q *db.Queries, personID string, e audit.Entry) error {
+	var ended personEntries
+
+	err := endEnrollmentCode(ctx, q, personID, &ended, func(old mfa.EnrollmentCode) audit.Entry {
+		return stepup.EnrollmentCodeEnded(e, old.ID)
+	})
+	if err != nil {
+		return err
+	}
+
+	for i := range ended.before {
+		if err := appendEntryIn(ctx, q, ended.before[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // confirmTOTPIn activates the pending factor of c in the transaction of q. It

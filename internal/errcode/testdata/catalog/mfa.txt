@@ -5,6 +5,7 @@ mfa.ceremony-wrong-person
 mfa.enrollment-code-invalid
 mfa.enrollment-code-not-found
 mfa.factor-invalid
+mfa.off
 mfa.passkey-exists
 mfa.passkey-invalid
 mfa.passkey-limit limit:quantity
