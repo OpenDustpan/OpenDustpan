@@ -369,12 +369,22 @@ func changedReads(b, a *Document, reads map[string][]string, sums nodeDigests) [
 
 	before, after := b.expressionOrder(reads), a.expressionOrder(reads)
 	inBoth := func(list, other []string) []string {
-		return slices.DeleteFunc(slices.Clone(list), func(at string) bool { return !slices.Contains(other, at) })
+		held := make(map[string]bool, len(other))
+		for _, at := range other {
+			held[at] = true
+		}
+
+		return slices.DeleteFunc(slices.Clone(list), func(at string) bool { return !held[at] })
+	}
+
+	reported := make(map[string]bool, len(out))
+	for _, at := range out {
+		reported[at] = true
 	}
 
 	old := inBoth(before, after)
 	for i, at := range inBoth(after, before) {
-		if at != old[i] && !slices.Contains(out, at) {
+		if at != old[i] && !reported[at] {
 			out = append(out, at)
 		}
 	}
