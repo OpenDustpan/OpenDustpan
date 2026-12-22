@@ -335,9 +335,7 @@ func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok
 	t.Helper()
 
 	// The server writes the entry after the answer of the refusal.
-	deadline := time.Now().Add(10 * time.Second)
-
-	for {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		entries, _ := env.ServerRecords(ctx, t)
 
 		for i := range entries {
@@ -352,13 +350,9 @@ func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok
 
 			return
 		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("no entry of token:authenticate with the reason expired for %s in %d entries", tok.ID, len(entries))
-		}
-
-		time.Sleep(50 * time.Millisecond)
 	}
+
+	t.Fatalf("no entry of token:authenticate with the reason expired for %s", tok.ID)
 }
 
 // accessTokensPage is the guide that names the command of the ended tokens.

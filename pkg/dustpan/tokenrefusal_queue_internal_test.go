@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -150,29 +150,33 @@ func TestLostCountSurvivesAFailedWrite(t *testing.T) {
 	}
 }
 
-// slowStore takes a time for each write.
-type slowStore struct {
+// endingStore ends the context of a flush at its write number after.
+type endingStore struct {
 	*recordingServerStore
 
-	each time.Duration
+	writes atomic.Int64
+	after  int64
+	end    context.CancelFunc
 }
 
 // AppendServer implements audit.ServerStore.
-func (s slowStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
-	time.Sleep(s.each)
+func (s *endingStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if s.writes.Add(1) == s.after {
+		s.end()
+	}
 
 	return s.recordingServerStore.AppendServer(ctx, e)
 }
 
-// TestFlushEndsWithItsContext flushes 200 counts to a slow store. The flush ends
-// with its context, and the log gives the number of the refusals that have no
-// entry.
+// TestFlushEndsWithItsContext flushes 200 counts, and the context ends at the
+// fifth write. The flush stops there, and the log gives the number of the
+// refusals that have no entry.
 func TestFlushEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 
 	const (
 		tokens = 200
-		each   = 10 * time.Millisecond
+		writes = 5
 	)
 
 	r := newLimitRig(newRecordingStore(nil))
@@ -183,22 +187,24 @@ func TestFlushEndsWithItsContext(t *testing.T) {
 		}
 	}
 
+	r.got()
+
 	var logs lockedBuffer
 
-	r.decorator.store = slowStore{recordingServerStore: r.store, each: each}
-	r.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*each)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
+	r.decorator.store = &endingStore{
+		recordingServerStore: r.store, writes: atomic.Int64{}, after: writes, end: cancel,
+	}
+	r.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	r.decorator.flush(ctx)
 
-	written := standsFor(t, r.got()) - tokens
-	if written >= tokens/2 {
-		t.Fatalf("the flush wrote %d counts after its context ended", written)
+	if written := standsFor(t, r.got()) - tokens; written != writes {
+		t.Fatalf("the flush wrote %d counts, want %d", written, writes)
 	}
 
-	if want := fmt.Sprintf("refusals=%d", tokens-written); !strings.Contains(logs.String(), want) {
+	if want := fmt.Sprintf("refusals=%d", tokens-writes); !strings.Contains(logs.String(), want) {
 		t.Fatalf("log = %q, want %q", logs.String(), want)
 	}
 }
