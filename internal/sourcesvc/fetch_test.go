@@ -102,7 +102,7 @@ func TestFetchFailure(t *testing.T) {
 		last  string // the reason after the last attempt
 	}{
 		"no commit":        {source.Failed("the commit is not there", errBusy), "the commit is not there", ""},
-		"a large pack":     {source.ErrTooLarge, "the code is too large", ""},
+		"a large pack":     {source.ErrTooLarge, "the code of the commit is larger", ""},
 		"a bad request":    {portsource.ErrInvalid, "the request for the code is not valid", ""},
 		"a hostile text":   {source.Failed(hidden, errBusy), "no  [31mcommit ", ""},
 		"no text":          {fmt.Errorf("%w: %w", source.ErrFetchFailed, errBusy), "the server cannot get the code", ""},
@@ -140,8 +140,9 @@ func (w *world) checkFailure(t *testing.T, failures int, want string) {
 	t.Helper()
 
 	err := w.run(t, w.input(t), failures)
-	if err == nil || final(err) && want == "" {
-		t.Errorf("the operation after %d failures = %v, want an error that can pass", failures, err)
+	// The class of an error of a time limit hides that it is final.
+	if err == nil || final(err) != (want != "" && !errors.Is(err, context.DeadlineExceeded)) {
+		t.Errorf("the operation after %d failures = %v, final %v; want final %v", failures, err, final(err), want != "")
 	}
 
 	got := w.now(t).Failed

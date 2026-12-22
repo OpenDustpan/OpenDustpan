@@ -90,7 +90,7 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 	case errors.Is(err, gitwire.ErrTooLarge):
 		return fmt.Errorf("%w: %w", source.ErrTooLarge, err)
 	case errors.Is(err, gitwire.ErrRemote), errors.Is(err, gitwire.ErrUnsupported), errors.Is(err, gitwire.ErrInvalid):
-		return failed(err)
+		return source.Failed(wireText(err), err)
 	case errors.As(err, &status):
 		return statusError(status)
 	case isTransport(err) && !errors.Is(err, gitwire.ErrStalled) && ctx.Err() == nil:
@@ -138,9 +138,25 @@ func (t target) redact(err error) error {
 // the token.
 var errRedacted = errors.New("the fetch failed, and the text of its error held the token and is removed")
 
+// wireText returns the text for the job of an error of the git client: its class, and
+// the message of a Git host that refused the fetch. The rest of the text of err can
+// hold the address of the request, which can be an internal one, so it stays out. fail
+// removed the token from err before.
+func wireText(err error) string {
+	for _, class := range []error{gitwire.ErrUnsupported, gitwire.ErrInvalid} {
+		if errors.Is(err, class) {
+			return class.Error()
+		}
+	}
+
+	class := gitwire.ErrRemote.Error()
+	_, message, _ := strings.Cut(err.Error(), class)
+
+	return class + message
+}
+
 // failed returns the error of a fetch that failed for good, with the text of err for
-// the job. The caller gives an error of this package or of the git client, whose text
-// has no address. fail removed the token from it before.
+// the job. The caller gives an error whose whole text is fixed.
 func failed(err error) error {
 	return source.Failed(err.Error(), err)
 }

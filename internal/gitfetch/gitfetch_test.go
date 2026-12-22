@@ -437,8 +437,15 @@ func wantText(t *testing.T, err error) {
 		t.Fatalf("Fetch = %v, want a FailedError", err)
 	}
 
-	if text := failed.Text(); text == "" || strings.Contains(text, privateAddress) {
-		t.Errorf("the text for the job = %q, want one with no address", text)
+	text := failed.Text()
+	if text == "" {
+		t.Error("the text for the job is empty")
+	}
+
+	for _, part := range []string{privateAddress, "example.com", "://", ".git/"} {
+		if strings.Contains(text, part) {
+			t.Errorf("the text for the job = %q, want one with no address", text)
+		}
 	}
 }
 

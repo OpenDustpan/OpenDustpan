@@ -9,6 +9,7 @@ import (
 	"hash"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -205,7 +206,15 @@ func (f *Fetch) store(ctx context.Context, in source.FetchInput, s *source.Snaps
 		return err
 	}
 
-	err = f.cfg.Store.Complete(ctx, in.Snapshot, source.Pack{Blob: ref.Blob, SHA256: sum, Size: size}, fence)
+	pack := source.Pack{Blob: ref.Blob, SHA256: sum, Size: size}
+	if pack.Validate() != nil {
+		// The Git host sent this pack, so the request of the job is not the fault.
+		f.discard(ctx, ref)
+
+		return errPack
+	}
+
+	err = f.cfg.Store.Complete(ctx, in.Snapshot, pack, fence)
 	if errors.Is(err, source.ErrConflict) || errors.Is(err, source.ErrNotFound) {
 		// The store refused the pack, so no snapshot names the blob.
 		f.discard(ctx, ref)
@@ -233,6 +242,9 @@ func (f *Fetch) discard(ctx context.Context, ref Ref) {
 			slog.String("snapshot", ref.Snapshot), slog.String("error", durable.ErrorClass(err)))
 	}
 }
+
+// errPack reports a pack that no snapshot can have, for example an empty one.
+var errPack = errors.New("the pack of the code is not valid")
 
 // errStore reports a pack that the blob store did not take.
 var errStore = errors.New("the server could not store the code")
@@ -270,6 +282,7 @@ func (f *Fetch) transfer(
 	// nothing.
 	defer func() {
 		pw.CloseWithError(errStopped)
+		cancel()
 		<-done
 	}()
 
@@ -284,6 +297,7 @@ func (f *Fetch) transfer(
 		err = pw.Close()
 	} else {
 		pw.CloseWithError(errStopped)
+		cancel() // A store that takes no more data must not hold a fetch that failed.
 	}
 
 	<-done
@@ -305,6 +319,10 @@ func (f *Fetch) transfer(
 func (f *Fetch) put(ctx context.Context, ref Ref, r io.Reader) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
+			// The runner logs the class of an error only, so the stack goes to the log here.
+			f.cfg.Logger.ErrorContext(ctx, "the write of a source pack panicked",
+				slog.String("snapshot", ref.Snapshot), slog.String("stack", string(debug.Stack())))
+
 			err = fmt.Errorf("%w: panic: %v", errStore, v)
 		}
 	}()
@@ -368,7 +386,7 @@ func reasonOf(err error, last bool) string {
 	case errors.Is(err, source.ErrFetchFailed):
 		return "the server cannot get the code from the Git host"
 	case errors.Is(err, source.ErrTooLarge):
-		return fmt.Sprintf("the code is too large. A pack can have at most %d bytes", source.MaxPack)
+		return "the code of the commit is larger than the limit of the server"
 	case errors.Is(err, portsource.ErrInvalid):
 		return "the request for the code is not valid"
 	case !last:

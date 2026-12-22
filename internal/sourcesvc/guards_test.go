@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/source"
@@ -75,6 +76,73 @@ func TestStalledStore(t *testing.T) {
 	}
 }
 
+// TestStoppedStore has a Git host that fails at once, and a blob store that waits for the
+// end of its context. The fetch ends with no wait for its limit.
+func TestStoppedStore(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	w.limit, w.timeout = 2, time.Hour
+	w.get = func(context.Context, io.Writer) error { return errBusy }
+	w.files = filesFunc{Store: w.files, put: func(ctx context.Context, _ blob.Key, _ io.Reader) error {
+		<-ctx.Done()
+
+		return fmt.Errorf("a stalled store: %w", ctx.Err())
+	}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	if err := w.runWith(ctx, t, w.input(t), 0); !errors.Is(err, errBusy) || ctx.Err() != nil {
+		t.Errorf("the fetch = %v, want the error of the Git host at once", err)
+	}
+}
+
+// TestCutSource has a source that fails with an error that wraps io.EOF.
+func TestCutSource(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	cut := io.MultiReader(strings.NewReader(strings.Repeat("x", 100_000)), iotest.ErrReader(
+		fmt.Errorf("connection lost: %w", io.EOF),
+	))
+
+	if err := w.blobs(t).Put(t.Context(), w.ref(source.NewPackBlob()), cut); err == nil {
+		t.Error("Put of a source that failed gave no error")
+	}
+
+	if keys := w.keys(t); len(keys) != 0 {
+		t.Errorf("the blobs %v stay", keys)
+	}
+}
+
+// TestEmptyPack has a Git host that sends no byte and no error.
+func TestEmptyPack(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	w.get = send("")
+	w.checkFailure(t, 0, "too many attempts")
+
+	if keys := w.keys(t); len(keys) != 0 {
+		t.Errorf("the blobs %v stay", keys)
+	}
+}
+
+// TestFailedBefore proves that an operation of a snapshot that failed ends for good.
+func TestFailedBefore(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	w.get = func(context.Context, io.Writer) error { return source.ErrFetchFailed }
+
+	for range 2 {
+		if err := w.run(t, w.input(t), 0); !final(err) || w.calls != 1 {
+			t.Errorf("the fetch = %v with %d calls, want a final error with one", err, w.calls)
+		}
+	}
+}
+
 // TestPanic proves that a panic of a dependency does not stop the server and leaves
 // no goroutine. TestMain checks the goroutines.
 func TestPanic(t *testing.T) {
@@ -86,6 +154,10 @@ func TestPanic(t *testing.T) {
 
 	if err := w.run(t, w.input(t), 0); err == nil || w.now(t).Ready {
 		t.Errorf("a panic of the store: %v, want an error", err)
+	}
+
+	if got := w.now(t).Failed; !strings.HasPrefix(got, "the server could not store the code") {
+		t.Errorf("the reason after a panic of the store = %q", got)
 	}
 
 	w = newWorld(t)

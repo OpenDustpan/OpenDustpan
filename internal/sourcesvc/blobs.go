@@ -110,7 +110,9 @@ type whole struct {
 // Read implements io.Reader.
 func (w *whole) Read(p []byte) (int, error) {
 	n, err := w.r.Read(p)
-	if errors.Is(err, io.EOF) {
+	// Only io.EOF itself is the end. An error that wraps it is a failure, for example
+	// of a connection, and the store must not keep a pack that is cut there.
+	if err == io.EOF {
 		w.end = true
 
 		return n, io.EOF
