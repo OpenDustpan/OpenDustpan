@@ -210,7 +210,7 @@ func TestQueueFullByBytes(t *testing.T) {
 }
 
 // TestQueueHurry checks that hurry does not wait for the sink, that the next batch
-// comes after a part of the interval, and that one call makes only one early batch.
+// comes at once, and that one call makes only one early batch.
 //
 // Guards under test: soon in urgent, and the end of soon in next.
 func TestQueueHurry(t *testing.T) {
@@ -222,7 +222,6 @@ func TestQueueHurry(t *testing.T) {
 		e.q.hurry()
 		e.put(1, "/a")
 		e.put(1, "/b")
-		e.wait(queueInterval / flushGap)
 		e.want("with no call since the record", []int64{1})
 
 		e.q.hurry()
@@ -255,7 +254,7 @@ func TestQueueRefused(t *testing.T) {
 			t.Errorf("reserve = %v, want %v", err, ErrRecordsRefused)
 		}
 
-		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.Contains(err.Error(), "take: 1\n") {
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.Contains(err.Error(), "confirm: 1\n") {
 			t.Errorf("close = %v, want %v with the number 1", err, ErrRecordsLost)
 		}
 
@@ -462,5 +461,138 @@ func TestEnterAfterClose(t *testing.T) {
 
 	if err := p.enter(); !errors.Is(err, ErrClosed) {
 		t.Errorf("enter = %v, want %v", err, ErrClosed)
+	}
+}
+
+// TestQueueHurryAgain checks that a second early batch waits for a part of the
+// interval: a step can call hurry with each connection to the server.
+//
+// Guard under test: gap.
+func TestQueueHurryAgain(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+
+		e.put(1, "/a")
+
+		for range 2 {
+			e.put(1, "/b")
+			e.q.hurry()
+			synctest.Wait()
+		}
+
+		e.wait(queueInterval/flushGap - time.Millisecond)
+		e.want("in the gap", []int64{1}, []int64{2})
+		e.wait(time.Millisecond)
+		e.want("after the gap", []int64{1}, []int64{2}, []int64{3})
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// slowSink takes each batch after a time.
+type slowSink struct{ wait func() }
+
+func (s slowSink) Write([]Record) error {
+	s.wait()
+
+	return nil
+}
+
+// TestQueueCloseEnds checks that a slow sink does not hold the close for each batch
+// that is left, and that the error has the number of the records that stay.
+//
+// Guard under test: flushLimit in close.
+func TestQueueCloseEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const batches = 10
+
+		e := newQueueEnv(t, 5000, nil)
+		e.q.sink = slowSink{wait: func() { e.wait(flushLimit/2 + time.Second) }}
+
+		// Each record fills a batch.
+		for range batches {
+			if err := e.q.reserve(1); err != nil {
+				t.Fatal(err)
+			}
+
+			var r Record
+			r.Path = strings.Repeat("a", maxBatchBytes)
+			e.q.put(queued{rec: r, to: toHost, size: 0})
+		}
+
+		// Two writes of 16 seconds fit before the limit ends the close.
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.HasSuffix(err.Error(), ": 8") {
+			t.Errorf("close = %v, want %v with the number 8", err, ErrRecordsLost)
+		}
+	})
+}
+
+// recordProxy returns a job proxy with only its queue and its time.
+func recordProxy(q *recordQueue) *Proxy {
+	p := new(Proxy)
+	p.cfg.Now, p.queue = func() time.Time { return time.Time{} }, recordQueues{q}
+
+	return p
+}
+
+// TestNoteKeepsTheLimit checks that the extra record of a failed handshake needs a
+// free slot: a step can make such records with no end while the server is down.
+//
+// Guard under test: reserve in note.
+func TestNoteKeepsTheLimit(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 2, errQueueSink)
+		p := recordProxy(e.q)
+
+		for range 5 {
+			p.note(new(Record))
+		}
+
+		if got := e.q.left(); got != 2 {
+			t.Errorf("%d records in a buffer of 2", got)
+		}
+
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+		}
+	})
+}
+
+// TestStartAndNoteCleanTheRecord checks that a value that a record must not have does
+// not get into the buffer.
+//
+// Guards under test: cleanRecord in start and in note.
+func TestStartAndNoteCleanTheRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, add := range map[string]func(p *Proxy, r *Record){
+		"start": func(p *Proxy, r *Record) { p.start(r, toHost) },
+		"note":  (*Proxy).note,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			// The sink takes nothing, so the record stays in the buffer.
+			e := newQueueEnv(t, 2, errQueueSink)
+
+			var r Record
+			r.Method = strings.Repeat("M", 20<<10)
+			add(recordProxy(e.q), &r)
+			synctest.Wait()
+
+			if got := e.q.waiting; len(got) != 1 || got[0].rec.Method != "" {
+				t.Errorf("%s: %d records, or a method that a record must not have", name, len(got))
+			}
+
+			if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+				t.Errorf("%s: close = %v, want %v", name, err, ErrRecordsLost)
+			}
+		})
 	}
 }

@@ -227,6 +227,7 @@ func TestNewRefusesBadConfig(t *testing.T) {
 	bad := map[string]func(c *proxy.Config){
 		"operation": func(c *proxy.Config) { c.Operation = "deploy" },
 		"sink":      func(c *proxy.Config) { c.Records = nil },
+		"nil sink":  func(c *proxy.Config) { c.Records = append(c.Records, nil) },
 		"lifetime":  func(c *proxy.Config) { c.CALifetime = 0 },
 	}
 
@@ -529,8 +530,8 @@ func TestServerDoesNotWait(t *testing.T) {
 	e.sink.waitFor(t, 1)
 }
 
-// TestServerConnectionHurriesTheRecords checks that a CONNECT to the server makes the
-// wait of a record shorter than the interval.
+// TestServerConnectionHurriesTheRecords checks that a CONNECT to the server ends the
+// wait of a record.
 //
 // Guard under test: hurry in connect.
 func TestServerConnectionHurriesTheRecords(t *testing.T) {
@@ -548,22 +549,16 @@ func TestServerConnectionHurriesTheRecords(t *testing.T) {
 			}
 		})
 
-		// The first batch does not wait. The record of the second connection waits until
-		// the third one.
-		for range 3 {
+		// The first batch does not wait. The record of the second connection waits for
+		// the interval, or for the third connection.
+		for n, want := range []int{1, 1, 2} {
 			dialUnbound(t, e, e.up.pool)
 			synctest.Wait()
-		}
 
-		if got := len(e.sink.allStarts()); got != 1 {
-			t.Errorf("%d starts with the sink before a part of the interval, want 1", got)
-		}
-
-		pause(t, interval/4)
-		synctest.Wait()
-
-		if got := len(e.sink.allStarts()); got != 3 {
-			t.Errorf("%d starts with the sink after a part of the interval, want 3", got)
+			// The early batch can have the record of the third connection too.
+			if got := len(e.sink.allStarts()); got != want && (n < 2 || got < want) {
+				t.Errorf("%d starts with the sink after connection %d, want %d", got, n+1, want)
+			}
 		}
 	})
 }
@@ -787,5 +782,53 @@ func TestCloseWaitsForTheRequests(t *testing.T) {
 
 	if w.Code != http.StatusServiceUnavailable || len(dialing) != 0 {
 		t.Errorf("a request after Close = %d with %d connections, want 503 and none", w.Code, len(dialing))
+	}
+}
+
+// TestServerSlotLimit checks that the limit of connections to the server holds, and
+// that a connection that ended gives its slot back.
+//
+// Guards under test: MaxServerConnections in New, and release.
+func TestServerSlotLimit(t *testing.T) {
+	t.Parallel()
+
+	limits := noLimits()
+	limits.MaxServerConnections = 1
+
+	e := newEnv(t, withRules(tunnelRules), withLimits(limits), withConfig(func(cfg proxy.Config) proxy.Config {
+		cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port}
+
+		return cfg
+	}))
+
+	first, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+	if status != http.StatusOK {
+		t.Fatalf("the first CONNECT = %d, want 200", status)
+	}
+
+	if status = connectStatus(t, e); status != http.StatusServiceUnavailable {
+		t.Errorf("a CONNECT over the limit = %d, want 503", status)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !poll(t, func() bool { return connectStatus(t, e) == http.StatusOK }) {
+		t.Error("the connection that ended keeps its slot")
+	}
+}
+
+// TestInspectNeedsASlot checks that a connection of mode inspect counts too.
+//
+// Guard under test: acquire in inspect.
+func TestInspectNeedsASlot(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	proxy.TakeSlotsForTest(e.p, 0, 1)
+
+	if status := connectStatus(t, e); status != http.StatusServiceUnavailable {
+		t.Errorf("CONNECT with no slot = %d, want 503", status)
 	}
 }

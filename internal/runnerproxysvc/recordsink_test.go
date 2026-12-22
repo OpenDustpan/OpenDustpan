@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
@@ -481,4 +483,30 @@ func TestRefusedRecordsLine(t *testing.T) {
 			t.Errorf("code %q: line = %q, want %s", code, got, want)
 		}
 	}
+}
+
+// hangingSender answers only when its context ends.
+type hangingSender struct{}
+
+func (hangingSender) SendRecords(ctx context.Context, _ int, _ []jobproxy.Record) error {
+	<-ctx.Done()
+
+	return fmt.Errorf("no answer: %w", ctx.Err())
+}
+
+// TestASendEnds checks that a server that does not answer cannot hold the sink, and that
+// the error is not final.
+//
+// Guard under test: sendTimeout.
+func TestASendEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		sink := runnerproxysvc.NewServerSinkForTest(t, &strings.Builder{}, hangingSender{})
+
+		err := sink([]proxy.Record{sinkRecord(1, "a.example.com")})
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, proxy.ErrRecordsRefused) {
+			t.Errorf("Write = %v, want %v and no final error", err, context.DeadlineExceeded)
+		}
+	})
 }

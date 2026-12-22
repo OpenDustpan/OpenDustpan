@@ -172,8 +172,9 @@ type Proxy struct {
 	guard  *guardDialer
 	queue  recordQueues
 	// sem has the slots of the connections to the hosts of the rules, and serverSem
-	// the ones to the server. A step that leaves tunnels behind cannot take the
-	// place of the calls of its launcher.
+	// the ones to the server. So tunnels to the hosts of the rules cannot take the
+	// place of the calls of the launcher. A step can still open connections to the
+	// server and use the slots of the server while it runs.
 	sem, serverSem chan struct{}
 
 	// closeErrors counts the failed closes of connections that ended.
