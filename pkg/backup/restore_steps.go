@@ -412,6 +412,11 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 	}
 }
 
+// refusalAccessMismatch is the reason of the end entry of a restore that
+// ErrRestoreAccessMismatch stopped.
+const refusalAccessMismatch = "the backup was refused: it does not agree with the current access tables, " +
+	"which this restore keeps"
+
 // refusalReason returns the reason of the end entry of a restore that cause
 // stopped: the text of the rule when a rule refused the backup, and empty for
 // any other cause. The text is a server constant, so it holds nothing from
@@ -419,6 +424,11 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 func refusalReason(cause error) string {
 	if errors.Is(cause, localuser.ErrNoSignInPath) {
 		return "the backup was refused: " + localuser.ErrNoSignInPath.Error()
+	}
+
+	// The names of the namespaces are in the restore row only.
+	if errors.Is(cause, ErrRestoreAccessMismatch) {
+		return refusalAccessMismatch
 	}
 
 	return ""

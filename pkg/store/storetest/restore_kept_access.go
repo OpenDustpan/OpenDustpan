@@ -3,6 +3,7 @@ package storetest
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -10,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // keptIDGrant is the grant that the cases of testRestoreKeepAccessComparesIDs
@@ -38,6 +40,8 @@ func testRestoreKeepAccessComparesIDs(t *testing.T, newStore RestoreFactory) {
 		{name: "grant, same ID", sameID: true, change: grantKeptID, refuse: false},
 		{name: "grant, other ID", sameID: false, change: grantKeptID, refuse: true},
 		{name: "revoked grant, other ID", sameID: false, change: revokeKeptID, refuse: false},
+		{name: "deleted principal, same ID", sameID: true, change: deleteKeptID, refuse: false},
+		{name: "deleted principal, other ID", sameID: false, change: deleteKeptID, refuse: true},
 		{name: "Git host installation, same ID", sameID: true, change: assignKeptID, refuse: false},
 		{name: "Git host installation, other ID", sameID: false, change: assignKeptID, refuse: true},
 	}
@@ -76,14 +80,14 @@ func runKeptIDCase(t *testing.T, newStore RestoreFactory, tc *keptIDCase) {
 
 	tc.change(t, r.dst, live)
 
-	checkErr, swapErr := checkAndSwapKept(t, r)
+	got := checkAndSwapKept(t, r)
 	after := mustNamespace(t, r.dst, "acme")
 
 	if tc.refuse {
 		// The swap makes the check on its own: it does not rely on the first.
 		want := backup.NamespaceMismatchError{Name: "acme", LiveID: live.ID.String(), BackupID: held.ID.String()}
-		mustNameMismatch(t, "check", checkErr, want)
-		mustNameMismatch(t, "swap", swapErr, want)
+		mustNameMismatch(t, "check", got.check, want)
+		mustNameMismatch(t, "swap", got.swap, want)
 
 		if after.ID != live.ID {
 			t.Fatalf("acme after a refused swap has the ID %s, want %s", after.ID, live.ID)
@@ -92,8 +96,8 @@ func runKeptIDCase(t *testing.T, newStore RestoreFactory, tc *keptIDCase) {
 		return
 	}
 
-	if checkErr != nil || swapErr != nil {
-		t.Fatalf("check = %v, swap = %v, want nil", checkErr, swapErr)
+	if got.check != nil || got.swap != nil {
+		t.Fatalf("check = %v, swap = %v, want nil", got.check, got.swap)
 	}
 
 	if after.ID != held.ID {
@@ -101,9 +105,14 @@ func runKeptIDCase(t *testing.T, newStore RestoreFactory, tc *keptIDCase) {
 	}
 }
 
-// checkAndSwapKept stages the backup of r, and returns the error of the check
-// of the area and then the error of the swap that keeps the access tables.
-func checkAndSwapKept(t *testing.T, r *stagedRestore) (error, error) {
+// keptAnswers holds the error of the check of the area and of the swap.
+type keptAnswers struct {
+	check, swap error
+}
+
+// checkAndSwapKept stages the backup of r, checks the area, and then swaps it
+// in and keeps the access tables.
+func checkAndSwapKept(t *testing.T, r *stagedRestore) keptAnswers {
 	t.Helper()
 
 	ctx := t.Context()
@@ -119,7 +128,7 @@ func checkAndSwapKept(t *testing.T, r *stagedRestore) (error, error) {
 	d.KeepSettingKeys = backup.KeptSettingKeys()
 	_, swapErr := r.staging.ApplyRestoreArea(ctx, r.held.Claim.Step(backup.RestoreStepSwap), area, d)
 
-	return checkErr, swapErr
+	return keptAnswers{check: checkErr, swap: swapErr}
 }
 
 // mustNamespace returns the namespace name of s.
@@ -182,6 +191,33 @@ func revokeKeptID(t *testing.T, s RestoreStore, acme namespace.Namespace) {
 	fence, entry := GrantWrite(t, s, identity.NamespaceObject(acme.Name), now(), "grant:"+keptIDGrant)
 	if err := grants.RevokeGrant(t.Context(), keptIDGrant, fence, entry, nil); err != nil {
 		t.Fatalf("revoke the live grant: %v", err)
+	}
+}
+
+// deleteKeptID makes a service principal of the live acme and deletes it. The
+// store keeps its row.
+func deleteKeptID(t *testing.T, s RestoreStore, acme namespace.Namespace) {
+	t.Helper()
+
+	principals, ok := s.(principal.Store)
+	if !ok {
+		t.Skip("the store keeps no principals")
+	}
+
+	p := principal.Principal{
+		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{}, ID: "prn-kept-id", Subject: "kept-id",
+		DisplayName: "", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: acme.Name,
+		GroupCount: 0, BreakGlass: false,
+	}
+
+	err := principals.CreateNamespacePrincipal(t.Context(), p, acme.Fence(), gateEntry(acme.Name, "principal:create"))
+	if err != nil {
+		t.Fatalf("create the live principal: %v", err)
+	}
+
+	err = principals.DeleteNamespacePrincipal(t.Context(), p.ID, acme.Fence(), gateEntry(acme.Name, "principal:delete"))
+	if err != nil {
+		t.Fatalf("delete the live principal: %v", err)
 	}
 }
 

@@ -43,17 +43,16 @@ type Column struct {
 }
 
 // endedBy returns, for a table that keeps ended rows with a reference that the
-// check reads, the column that is NULL while a row is current, or "". An ended
-// row is history: it gives no access and needs no target.
+// check reads, the column that is NULL while a row is current, or "". A revoked
+// grant is history: it gives no access and needs no target. A deleted principal
+// still counts: the swap keeps its row, and the foreign key of that row needs
+// the namespace in the backup.
 func endedBy(table string) string {
-	switch table {
-	case backup.TableGrants:
+	if table == backup.TableGrants {
 		return "revoked_at_ms"
-	case backup.TablePrincipals:
-		return "deleted_at_ms"
-	default:
-		return ""
 	}
+
+	return ""
 }
 
 // KeptTables returns every table whose live rows such a restore keeps as

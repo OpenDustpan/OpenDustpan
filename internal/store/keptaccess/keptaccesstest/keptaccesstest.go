@@ -91,6 +91,16 @@ func checkTable(
 		}
 	}
 
+	checkForeignKeys(t, schema, table, listed, keptTables)
+}
+
+// checkForeignKeys compares the foreign keys of one kept table with the kinds
+// of the list.
+func checkForeignKeys(
+	t *testing.T, schema Schema, table string, listed map[string]keptaccess.Column, keptTables map[string]bool,
+) {
+	t.Helper()
+
 	for _, key := range schema.ForeignKeys(t, table) {
 		ref := listed[key.Column].Ref
 

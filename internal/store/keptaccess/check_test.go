@@ -134,6 +134,15 @@ func TestCheckRefusesAnotherEntity(t *testing.T) {
 			row: grantRow("acme", "acme/prod", "collection:col-1"), staged: same, want: "",
 		},
 		{
+			name: "grant on a stack with a name as target", table: "grants",
+			row:    grantRow("acme", "pulumi:acme/web/prod", "pulumi:acme/web/prod"),
+			staged: same, want: "a target that is not its object",
+		},
+		{
+			name: "grant on a collection with a name as target", table: "grants",
+			row: grantRow("acme", "acme/prod", "acme/prod"), staged: same, want: "a target that is not its object",
+		},
+		{
 			name: "grant on a deleted collection", table: "grants",
 			row: grantRow("acme", "acme/prod", "collection:col-9"), staged: same, want: "",
 		},
@@ -166,8 +175,8 @@ func TestCheckRefusesAnotherEntity(t *testing.T) {
 			row: row{"namespace_id": same}, staged: other, want: `"ns-other"`,
 		},
 		{
-			name: "deleted principal", table: "principals",
-			row: row{"namespace_id": same, "deleted_at_ms": "5"}, staged: other, want: "",
+			name: "deleted principal, other ID", table: "principals",
+			row: row{"namespace_id": same, "deleted_at_ms": "5"}, staged: other, want: `"ns-other"`,
 		},
 		{
 			name: "principal with a name as ID", table: "principals",
@@ -270,5 +279,54 @@ func TestCheckFailsClosedOnARead(t *testing.T) {
 		if err := keptaccess.Check(t.Context(), sides); !errors.Is(err, backup.ErrExportRead) {
 			t.Errorf("%s: check = %v, want ErrExportRead", name, err)
 		}
+	}
+}
+
+// TestCheckRefusesAnEmptyIDOfTheBackup proves that a principal with an empty
+// namespace ID refuses, also when a damaged backup holds a namespace with an
+// empty ID.
+func TestCheckRefusesAnEmptyIDOfTheBackup(t *testing.T) {
+	t.Parallel()
+
+	live, staged := world("ns-same"), world("ns-same")
+	live["principals"] = []row{{"namespace_id": ""}}
+	staged["namespaces"] = append(staged["namespaces"], row{"id": "", "name": "empty"})
+
+	err := keptaccess.Check(t.Context(), keptaccess.Sides{Live: live.read, Staged: staged.read})
+	if !errors.Is(err, backup.ErrRestoreAccessMismatch) {
+		t.Fatalf("check = %v, want ErrRestoreAccessMismatch", err)
+	}
+}
+
+// TestCheckRefusesOneIDOfTwoUnits proves that a damaged backup cannot give a
+// stack of one namespace the ID of a workspace of another one.
+func TestCheckRefusesOneIDOfTwoUnits(t *testing.T) {
+	t.Parallel()
+
+	live, staged := world("ns-same"), world("ns-same")
+	live["grants"] = []row{grantRow("acme", "pulumi:acme/web/prod", "unit:u2")}
+	staged["workspaces"] = append(staged["workspaces"], row{"id": "u2", "namespace": "acme"})
+
+	err := keptaccess.Check(t.Context(), keptaccess.Sides{Live: live.read, Staged: staged.read})
+	if !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("check = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestCheckReadsNoLiveUnits proves that the check does not read the units of
+// the live data, which can be very many.
+func TestCheckReadsNoLiveUnits(t *testing.T) {
+	t.Parallel()
+
+	live := func(ctx context.Context, q keptaccess.Query) ([][]*string, error) {
+		if q.Table == "stacks" || q.Table == "workspaces" {
+			t.Errorf("the check reads the live table %s", q.Table)
+		}
+
+		return world("ns-same").read(ctx, q)
+	}
+
+	if err := keptaccess.Check(t.Context(), keptaccess.Sides{Live: live, Staged: world("ns-same").read}); err != nil {
+		t.Fatalf("check = %v, want nil", err)
 	}
 }

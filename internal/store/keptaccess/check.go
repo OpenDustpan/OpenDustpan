@@ -66,12 +66,12 @@ func Check(ctx context.Context, sides Sides) error {
 		return err
 	}
 
-	live, err := readEntities(ctx, sides.Live)
+	live, err := readLive(ctx, sides.Live)
 	if err != nil {
 		return err
 	}
 
-	staged, err := readEntities(ctx, sides.Staged)
+	staged, err := readStaged(ctx, sides.Staged)
 	if err != nil {
 		return err
 	}
@@ -112,54 +112,87 @@ func readKept(ctx context.Context, live Read) (keptRefs, error) {
 	refs := keptRefs{names: map[string]bool{}, ids: map[string]bool{}, grants: nil}
 
 	for _, column := range Columns() {
-		var into map[string]bool
-
-		switch column.Ref {
-		case NamespaceName:
-			into = refs.names
-		case NamespaceID:
-			into = refs.ids
-		case NoRef, KeptRow, GrantObject:
-			continue
-		default:
-			// A column with no known kind is a defect of the list: fail closed.
-			return keptRefs{}, fmt.Errorf("check the kept access rows, column %s.%s has no kind: %w",
-				column.Table, column.Name, backup.ErrExportRead)
-		}
-
-		rows, err := read(ctx, live, Query{
-			Table: column.Table, Columns: []string{column.Name}, Unset: endedBy(column.Table),
-		})
+		into, named, err := refs.namespacesOf(column)
 		if err != nil {
 			return keptRefs{}, err
 		}
 
-		for _, row := range rows {
-			// A row of the installation has no namespace: a NULL ID or an empty
-			// name. An empty ID is not valid, so the check of the IDs refuses it.
-			if row[0] == nil || (column.Ref == NamespaceName && *row[0] == "") {
-				continue
-			}
+		if !named {
+			continue
+		}
 
-			into[*row[0]] = true
+		if err := readNamespaces(ctx, live, column, into); err != nil {
+			return keptRefs{}, err
 		}
 	}
 
+	grants, err := readGrants(ctx, live)
+	if err != nil {
+		return keptRefs{}, err
+	}
+
+	refs.grants = grants
+
+	return refs, nil
+}
+
+// namespacesOf returns the set that takes the values of column, and whether
+// the column names a namespace. A column with no known kind is a defect of
+// the list, so it refuses: fail closed.
+func (r keptRefs) namespacesOf(column Column) (map[string]bool, bool, error) {
+	switch column.Ref {
+	case NamespaceName:
+		return r.names, true, nil
+	case NamespaceID:
+		return r.ids, true, nil
+	case NoRef, KeptRow, GrantObject:
+		return nil, false, nil
+	default:
+		return nil, false, fmt.Errorf("check the kept access rows, column %s.%s has no kind: %w",
+			column.Table, column.Name, backup.ErrExportRead)
+	}
+}
+
+// readNamespaces adds the values of the current rows of column to into.
+func readNamespaces(ctx context.Context, live Read, column Column, into map[string]bool) error {
+	rows, err := read(ctx, live, Query{
+		Table: column.Table, Columns: []string{column.Name}, Unset: endedBy(column.Table),
+	})
+	if err != nil {
+		return err
+	}
+
+	for _, row := range rows {
+		// A row of the installation has no namespace: a NULL ID or an empty
+		// name. An empty ID is not valid, so the check of the IDs refuses it.
+		if row[0] == nil || (column.Ref == NamespaceName && *row[0] == "") {
+			continue
+		}
+
+		into[*row[0]] = true
+	}
+
+	return nil
+}
+
+// readGrants reads the objects of the current grants.
+func readGrants(ctx context.Context, live Read) ([]grant, error) {
 	rows, err := read(ctx, live, Query{
 		Table: backup.TableGrants, Columns: []string{columnID, columnNamespace, "object", "target"},
 		Unset: endedBy(backup.TableGrants),
 	})
 	if err != nil {
-		return keptRefs{}, err
+		return nil, err
 	}
 
+	out := make([]grant, 0, len(rows))
 	for _, row := range rows {
-		refs.grants = append(refs.grants, grant{
+		out = append(out, grant{
 			id: text(row[0]), namespace: text(row[1]), object: text(row[2]), target: text(row[3]),
 		})
 	}
 
-	return refs, nil
+	return out, nil
 }
 
 // entities holds the entities of one side that a kept row can name.
@@ -173,35 +206,71 @@ type entities struct {
 	profiles    map[string]string
 }
 
-// readEntities reads the entities of one side.
-func readEntities(ctx context.Context, side Read) (entities, error) {
-	out := entities{
+// source is one read of entities: the table, its key and value columns, and
+// the map that takes them.
+type source struct {
+	into              map[string]string
+	table, key, value string
+}
+
+// readLive reads the entities of the live data. It leaves out the units: the
+// check looks for them in the backup only, and there can be very many.
+func readLive(ctx context.Context, side Read) (entities, error) {
+	out := newEntities()
+
+	return out, readSources(ctx, side, out.shared())
+}
+
+// readStaged reads the entities of the staged backup.
+func readStaged(ctx context.Context, side Read) (entities, error) {
+	out := newEntities()
+
+	return out, readSources(ctx, side, append(
+		out.shared(),
+		source{table: tableStacks, key: columnID, value: columnNamespace, into: out.units},
+		source{table: tableWorkspaces, key: columnID, value: columnNamespace, into: out.units},
+	))
+}
+
+func newEntities() entities {
+	return entities{
 		idOf: map[string]string{}, nameOf: map[string]string{}, units: map[string]string{},
 		collections: map[string]string{}, profiles: map[string]string{},
 	}
+}
 
-	for _, load := range []struct {
-		table, key, value string
-		into              map[string]string
-	}{
-		{table: tableNamespaces, key: columnName, value: columnID, into: out.idOf},
-		{table: tableNamespaces, key: columnID, value: columnName, into: out.nameOf},
-		{table: tableStacks, key: columnID, value: columnNamespace, into: out.units},
-		{table: tableWorkspaces, key: columnID, value: columnNamespace, into: out.units},
-		{table: tableCollections, key: columnID, value: columnNamespace, into: out.collections},
-		{table: tableProfiles, key: columnID, value: "namespace_id", into: out.profiles},
-	} {
-		rows, err := read(ctx, side, Query{Table: load.table, Columns: []string{load.key, load.value}, Unset: ""})
+// shared returns the sources that both sides need.
+func (e entities) shared() []source {
+	return []source{
+		{table: tableNamespaces, key: columnName, value: columnID, into: e.idOf},
+		{table: tableNamespaces, key: columnID, value: columnName, into: e.nameOf},
+		{table: tableCollections, key: columnID, value: columnNamespace, into: e.collections},
+		{table: tableProfiles, key: columnID, value: "namespace_id", into: e.profiles},
+	}
+}
+
+// readSources reads each source into its map. Two entities with one key are
+// damage: the second one could hide the first, so the read refuses them. A
+// stack and a workspace share one map, because a grant names both by the ID.
+func readSources(ctx context.Context, side Read, sources []source) error {
+	for _, src := range sources {
+		rows, err := read(ctx, side, Query{Table: src.table, Columns: []string{src.key, src.value}, Unset: ""})
 		if err != nil {
-			return entities{}, err
+			return err
 		}
 
 		for _, row := range rows {
-			load.into[text(row[0])] = text(row[1])
+			key := text(row[0])
+			if _, twice := src.into[key]; twice {
+				return fmt.Errorf("check the kept access rows, table %q holds a key two times: %w",
+					src.table, backup.ErrCorrupt)
+			}
+
+			src.into[key] = text(row[1])
 		}
 	}
 
-	return out, nil
+	return nil
 }
 
 // read runs q and refuses a row with another number of values.
@@ -263,8 +332,8 @@ func (c *comparison) checkID(id string) {
 }
 
 // checkGrant refuses the object of g unless it is the same one in the backup.
-// The namespace column, the object and the target each name the namespace.
-// The authorizer matches the target, so the check does not rely on the column.
+// The namespace column, the object and the target must name one namespace. The
+// column is in Columns, so checkName compares that namespace by its ID.
 func (c *comparison) checkGrant(g grant) {
 	object, err := identity.ParseObject(g.object)
 	if err != nil {
@@ -277,10 +346,6 @@ func (c *comparison) checkGrant(g grant) {
 		c.refuse(g, "names two namespaces")
 
 		return
-	}
-
-	if g.namespace != "" {
-		c.checkName(g.namespace)
 	}
 
 	if id, ok := strings.CutPrefix(g.target, unitPrefix); ok {
@@ -297,7 +362,9 @@ func (c *comparison) checkGrant(g grant) {
 		return
 	}
 
-	if g.target != g.object {
+	// A grant on a unit or a collection matches a stable ID only. A name there
+	// could match another entity after the restore.
+	if g.target != g.object || object.IsUnit() || object.IsCollection() {
 		c.refuse(g, "has a target that is not its object")
 
 		return
