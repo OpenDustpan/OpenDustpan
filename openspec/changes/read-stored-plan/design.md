@@ -78,14 +78,14 @@ type PlanRevealer interface {
 - It answers the same document with `revealed: true`. A `plan` that is not the stored plan answers 409 `job.plan-changed`.
 - The audit entry has the kind `reveal`, the action `unit:read-secrets`, the plan ID as the version, and an empty value path, which is the whole document.
 
-CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. The command reads each page and stops with an error when the plan changes between two pages.
+CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. The command reads each page. It stops with an error when the plan changes between two pages, and when the changes do not match the counts, the order or the marks. The text output has the texts of the plan as ASCII, puts an unusual name in quotes, cuts a value after 200 characters and ends with the counts. So a runner cannot make a text of the plan look like a line of the command. The JSON output has the whole values.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | Handler | Actions of the route row, on the unit of the job | A caller without each action gets no byte of the plan |
-| Handler | Fresh authentication, then the audit entry, then the read | With the setting on, an access token and an old sign-in get no value. A failed append gets no value |
+| Handler | The body with a time limit, then the fresh authentication, then the read, then the audit entry, then the answer | With the setting on, an access token and an old sign-in get no value. A body that arrives after the step is too old gets no value. A failed append gets no value |
 | Reader | Classification, as in decision 3 | Missing marks, marks of another shape, an unmarked copy of a marked value, a duplicate key and a mark above the value show no secret |
 | Reader | Size, depth and count limits | A plan above each limit is refused |
 | Port type | `MaskedValue` holds no content | The text and the JSON of a masked value hold the marker only |
@@ -99,4 +99,6 @@ CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. Th
 - A key of a sensitive map shows in another resource when the program copies it there without the mark, for example with `keys(nonsensitive(...))`. Masking each such key in the whole plan would hide usual names, for example `username`.
 - A Pulumi step with the operation `same` and a `[secret]` on both sides is not listed. The preview does not tell whether that secret changes or is open, and each unchanged resource with a secret looks like this.
 - A Pulumi preview without `--show-replacement-steps` hides the delete of an old copy, and nothing in the document shows it.
+- Two principals that do not read their answers can hold all 4 reads of the server for 30 seconds, again and again. A higher limit needs more memory: one read of a large plan can take about 560 MiB.
+- A fresh authentication for a reveal is a passkey, a second factor or single sign-on, as for an approval. The state reveals also accept a recent password. This change does not unify the two rules.
 - The runner is not trusted. A hostile runner can store a plan with no mark on a secret that it holds. It can also print that secret to its log. The binding to the hash and ADR 353 cover a plan that differs from the applied plan.
