@@ -1,6 +1,7 @@
 package runnerproxysvc_test
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
@@ -29,12 +31,14 @@ type pipeListener struct {
 	calls  atomic.Int64
 	// clients gets the client side of each connection, when it is not nil.
 	clients chan net.Conn
+	// last is the connection of the last Accept. Read it after that Accept.
+	last *countedConn
 }
 
 func newPipeListener(conns int64, fail error) *pipeListener {
 	l := &pipeListener{
 		open: atomic.Int64{}, peak: atomic.Int64{}, fail: fail, left: atomic.Int64{}, closed: make(chan struct{}),
-		second: make(chan struct{}), calls: atomic.Int64{}, clients: nil,
+		second: make(chan struct{}), calls: atomic.Int64{}, clients: nil, last: nil,
 	}
 	l.left.Store(conns)
 
@@ -65,7 +69,10 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 		l.clients <- client
 	}
 
-	return &countedConn{Conn: server, client: client, open: &l.open, once: sync.Once{}}, nil
+	c := &countedConn{Conn: server, client: client, open: &l.open, once: sync.Once{}, closes: atomic.Int64{}}
+	l.last = c
+
+	return c, nil
 }
 
 func (l *pipeListener) Close() error {
@@ -83,9 +90,11 @@ type countedConn struct {
 	client net.Conn
 	open   *atomic.Int64
 	once   sync.Once
+	closes atomic.Int64
 }
 
 func (c *countedConn) Close() error {
+	c.closes.Add(1)
 	c.once.Do(func() { c.open.Add(-1) })
 
 	return errors.Join(c.Conn.Close(), c.client.Close())
@@ -267,33 +276,38 @@ func TestServeLimitsConnections(t *testing.T) {
 	}
 }
 
-// TestSessionConnIdleLimitFreesTheSlot checks that a connection with a valid
-// credential that sends no more bytes closes, so it cannot hold its slot.
-//
-// Guard under test: watch in sessionConn. Without it, the second read waits
-// until the time limit of the test.
-func TestSessionConnIdleLimitFreesTheSlot(t *testing.T) {
-	t.Parallel()
+// fakeWait waits for d on the fake clock of a synctest bubble.
+func fakeWait(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+
+	<-ctx.Done()
+}
+
+// silentPost is the head of a plain request whose body never comes.
+func silentPost() string {
+	return "POST http://" + testHost + "/ HTTP/1.1\r\nHost: " + testHost + "\r\nContent-Length: 1000\r\n" +
+		"Proxy-Authorization: " + basicAuth(testCredential) + "\r\n\r\n"
+}
+
+// idleConns returns the step side and the proxy side of one connection with the
+// idle limit idle. The proxy side read the head of a valid request.
+func idleConns(t *testing.T, idle time.Duration) (*countedConn, net.Conn) {
+	t.Helper()
 
 	inner := newPipeListener(1, nil)
-	inner.clients = make(chan net.Conn, 1)
-	l := runnerproxysvc.NewIdleListenerForTest(inner, testCredential, 200*time.Millisecond)
 
-	defer closeQuiet(l)
-
-	c, err := l.Accept()
+	c, err := runnerproxysvc.NewIdleListenerForTest(inner, testCredential, idle).Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer closeQuiet(c)
-
-	head := "POST http://" + testHost + "/ HTTP/1.1\r\nHost: " + testHost + "\r\nContent-Length: 1000\r\n" +
-		"Proxy-Authorization: " + basicAuth(testCredential) + "\r\n\r\n"
-	client := <-inner.clients
+	head := silentPost()
 
 	go func() {
-		if _, werr := io.WriteString(client, head); werr != nil {
+		if _, werr := io.WriteString(inner.last.client, head); werr != nil {
 			t.Errorf("send the head: %v", werr)
 		}
 	}()
@@ -303,9 +317,117 @@ func TestSessionConnIdleLimitFreesTheSlot(t *testing.T) {
 		t.Fatalf("read of the head = %q, %v", got, err)
 	}
 
-	if _, err = c.Read(got); err == nil {
-		t.Error("a read of a silent connection gave a byte, want an error")
+	return inner.last, c
+}
+
+// TestSessionConnIdleLimit checks that a connection ends after the idle limit,
+// and that a byte in one direction alone starts the limit again.
+//
+// Guards under test: watch and moved in sessionConn.
+func TestSessionConnIdleLimit(t *testing.T) {
+	t.Parallel()
+
+	const idle = time.Minute
+
+	for _, upload := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			step, proxy := idleConns(t, idle)
+
+			from, to := proxy, step.client
+			if upload {
+				from, to = step.client, proxy
+			}
+
+			for range 5 {
+				fakeWait(t, idle*3/4)
+				moveByte(t, from, to)
+			}
+
+			fakeWait(t, 2*idle)
+
+			if _, err := proxy.Read(make([]byte, 1)); err == nil {
+				t.Errorf("upload %v: the connection is open after the idle limit", upload)
+			}
+
+			closeQuiet(proxy)
+		})
 	}
+}
+
+// moveByte sends one byte over the pipe between from and to.
+func moveByte(t *testing.T, from, to net.Conn) {
+	t.Helper()
+
+	sent := make(chan error, 1)
+
+	go func() {
+		_, err := from.Write([]byte("x"))
+		sent <- err
+	}()
+
+	_, err := to.Read(make([]byte, 1))
+	if err = errors.Join(err, <-sent); err != nil {
+		t.Fatalf("a byte within the idle limit: %v", err)
+	}
+}
+
+// TestSessionConnCloseStopsTheLimit checks that a closed connection keeps no
+// timer, which would hold its memory until the idle limit.
+func TestSessionConnCloseStopsTheLimit(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		step, proxy := idleConns(t, time.Minute)
+		closeQuiet(proxy)
+		fakeWait(t, time.Hour)
+
+		if got := step.closes.Load(); got != 1 {
+			t.Errorf("the connection closed %d times, want 1", got)
+		}
+	})
+}
+
+// TestServeEndsSilentConnections checks the idle limit that Serve uses. A step
+// with a valid credential that sends no body must not hold its slot.
+func TestServeEndsSilentConnections(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		inner := newPipeListener(1, nil)
+		inner.clients = make(chan net.Conn, 1)
+		served := make(chan error, 1)
+
+		go func() { served <- srv.Serve(inner, testCredential) }()
+
+		client := <-inner.clients
+		if _, err = io.WriteString(client, silentPost()); err != nil {
+			t.Fatal(err)
+		}
+
+		go func() {
+			if _, cerr := io.Copy(io.Discard, client); cerr != nil {
+				t.Logf("the read of the step ended: %v", cerr)
+			}
+		}()
+
+		fakeWait(t, 3*time.Minute)
+
+		if got := inner.open.Load(); got != 0 {
+			t.Errorf("%d connections are open after 3 minutes with no byte, want 0", got)
+		}
+
+		if err = errors.Join(srv.Close(), <-served); err != nil {
+			t.Errorf("the end of the job proxy = %v", err)
+		}
+	})
 }
 
 // TestSessionConnCloseWriteKeepsTheReadSide checks that the end of the write
