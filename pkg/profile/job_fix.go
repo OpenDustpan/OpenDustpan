@@ -104,7 +104,10 @@ func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]job.P
 		}
 	}
 
-	eval := jobEval{svc: s, revisions: l.revisions, secrets: nil, done: map[revisionKey]*jobTrees{}, path: nil}
+	eval := jobEval{
+		svc: s, revisions: l.revisions, secrets: nil, done: map[revisionKey]*jobTrees{}, path: nil,
+		budget: MaxResultBytes,
+	}
 
 	trees, err := eval.compute(ctx, roots)
 	if err != nil {
@@ -182,7 +185,7 @@ func (s *Service) checkAuthority(ctx context.Context, ns namespace.Name, f *fixe
 
 	checked := []ID{}
 
-	for _, id := range append([]ID{f.Root.ID}, readIDs(f.Reads)...) {
+	for _, id := range append([]ID{f.Root.ID}, fixedIDs(f.Reads)...) {
 		if slices.Contains(checked, id) {
 			continue
 		}
@@ -202,7 +205,7 @@ func (s *Service) checkAuthority(ctx context.Context, ns namespace.Name, f *fixe
 	return nil
 }
 
-func readIDs(reads []fixedRead) []ID {
+func fixedIDs(reads []fixedRead) []ID {
 	out := make([]ID, 0, len(reads))
 	for i := range reads {
 		out = append(out, reads[i].Target.ID)

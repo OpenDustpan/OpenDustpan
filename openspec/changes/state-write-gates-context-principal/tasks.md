@@ -4,19 +4,19 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Add failing mapping tests in a NEW file pkg/dustpan/stateguard_kind_internal_test.go for principalSubjects.Subject (pkg/dustpan/stateguard.go:335) for person, service, workload, identity.KindAgent, and an unknown kind. Check: New subject mapping test fails on main with agent mapped to person, passes after the fix.
-- [ ] 1.2 Add failing gate evaluation tests in pkg/gate/gate_test.go at state.write (pkg/gate/statewrite.go:65, Service.GuardStateWrite) for an agent gate against each caller kind. Check: New GuardStateWrite test with context.principal.kind == agent passes only for the agent kind.
+- [ ] 1.1 Add a failing test in internal/api/stategate: the audit entry of a refused subject has the fixed reason, for an agent, an unknown kind and a disabled principal. Check: the test finds one entry for each, and fails on main.
+- [x] 1.2 Main has it: `TestGuardStateWriteGates`. Add failing gate evaluation tests in pkg/gate/gate_test.go at state.write (pkg/gate/statewrite.go:65, Service.GuardStateWrite) for an agent gate against each caller kind. Check: New GuardStateWrite test with context.principal.kind == agent passes only for the agent kind.
 
 - [x] 1.3 Check that an agent record with a person label or no label, an unknown or empty stored kind and a disabled principal fail before group lookup. Check: `TestSubjectRefusesIneligibleStoredPrincipal` fails before the stored record check and passes after it.
 
 ## 2. Fix
 
-- [ ] 2.1 Map identity.KindAgent to gate.PrincipalAgent in principalSubjects.Subject with fail-closed unknown handling through the NEW function newSubjectKind. This replaces the refusal of the kind agent that agent-shapes-before-first-tag adds there, and `TestSubjectRefusesAgentKind` in pkg/dustpan/stateguard_internal_test.go changes to expect `gate.PrincipalAgent`. Check: rg shows identity.KindAgent defined by agent-shapes-before-first-tag and its use in pkg/dustpan/stateguard.go through the NEW function newSubjectKind with a fail-closed unknown branch.
-- [ ] 2.2 Apply the same kind mapping at the access-limit schema and the change.propose decision point in pkg/dustpan/stateguard.go through the NEW function newSubjectKind. Check: Same hostile unknown-kind test passes at the adapter, service and handler layers with the NEW error code gate.unknown-principal-kind, covering the access-limit schema and the change.propose decision point.
-- [ ] 2.3 Update docs/guides/state-write-gates.md to state that state.write sets agent for agent principals. Check: docs/guides/state-write-gates.md no longer says the server does not set agent, and its example runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/state_write_gates_context_principal_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
+- [ ] 2.1 WAITS for the credential of an agent. Give gate.PrincipalAgent for a caller with a credential that proves the agent and the person of the Dusty session or of the approval (ADR 402). Keep the refusal and `TestSubjectRefusesAgentKind` for each agent with no such credential. Check: both tests pass, and the first fails when the proof is not read.
+- [ ] 2.2 WAITS for 2.1. Use the same subject at the access limits and at change.propose. Check: a test at each point sees the kind agent for a proven agent and a refusal for each other agent.
+- [ ] 2.3 Say in docs/guides/state-write-gates.md which reason the audit entry has, that no caller has the kind agent yet, and that a stored gate for agents starts to match when the first such credential exists. Check: `make docs-lint` passes.
 
 - [x] 2.4 Refuse ineligible stored principals before group lookup. Correct the guide on unknown kinds. The gate suite checks an agent-only condition with resolved facts. It does not issue agent credentials.
-- [ ] 2.5 Connect the agent fact to a verified delegated action. `accesstoken.KindFor` refuses an agent access token, so the credential of 4.1 is unavailable. Keep the refusal in the subject source until the caller can prove the actor and the delegation. Do not treat a stored agent or a request label as that proof.
+- [ ] 2.6 Change the reason of the existing entry in internal/api/stategate/stategate.go for a refused subject. A denial of the job model reaches it as identity.ErrDenied too, so give the refused subject its own sentinel in pkg/gate that wraps identity.ErrDenied. Do not add a second entry. Check: test 1.1 passes, and a denial of the job model keeps its reason.
 
 ## 3. Side effects (computed from main)
 
@@ -24,6 +24,6 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Run an e2e step with a forbid gate on context.principal.kind == agent through ANY /api/stacks/{}/{}/{}/state/{}/outputs with an access token. Check: E2E gate scenario through ANY /api/stacks/{}/{}/{}/state/{}/outputs with an access token denies an agent-gated write for an agent caller with gate.denied.
+- [ ] 4.1 WAITS for 2.1. Run an e2e step with a forbid gate on context.principal.kind == agent and a proven agent. Check: the write is denied with gate.denied, and the same write by a person passes.
 - [ ] 4.2 Complete the usability check for the namespace administrator path. Check: Usability check: a namespace administrator writes the agent gate from the docs page alone and predicts the outcome for each kind.
 - [ ] 4.3 Run make check with zero findings. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

@@ -40,7 +40,7 @@ func mac(secret string, body []byte) string {
 }
 
 const reviewBody = `{"action":"opened","number":7,"pull_request":{"number":7},` +
-	`"repository":{"full_name":"acme/infra"},"installation":{"id":9001},"sender":{"id":5,"login":"octo"}}`
+	`"repository":{"id":44,"full_name":"acme/infra"},"installation":{"id":9001},"sender":{"id":5,"login":"octo"}}`
 
 const pingBody = `{"zen":"Keep it logically awesome.","hook_id":12,"sender":{"id":5,"login":"octo"}}`
 
@@ -112,8 +112,13 @@ func TestEventSecretsOfTheTests(t *testing.T) {
 // wantReviewEvent is the event that the good review request gives.
 func wantReviewEvent() forge.Event {
 	return forge.Event{
-		DeliveryID: deliveryID, Kind: forge.EventReview, Repo: "acme/infra", ReviewID: "7", InstallationID: "9001",
-		Sender: forge.Account{ID: "5", Login: "octo", ExpiresAt: time.Time{}, NoExpiry: false, Scopes: nil},
+		DeliveryID:     deliveryID,
+		Kind:           forge.EventReview,
+		Repo:           "acme/infra",
+		RepoID:         "44",
+		ReviewID:       "7",
+		InstallationID: "9001",
+		Sender:         forge.Account{ID: "5", Login: "octo", ExpiresAt: time.Time{}, NoExpiry: false, Scopes: nil},
 	}
 }
 
@@ -378,7 +383,7 @@ func eventCases() []verifierCase {
 		{"installation ID below 0", review(replace(`"id":9001`, `"id":-4`)), current, forge.ErrInvalid, nil},
 		{
 			"no repository",
-			review(replace(`"repository":{"full_name":"acme/infra"},`, "")),
+			review(replace(`"repository":{"id":44,"full_name":"acme/infra"},`, "")),
 			current,
 			forge.ErrInvalid,
 			nil,
@@ -434,10 +439,35 @@ func eventCases() []verifierCase {
 		{
 			"ping", eventRequest(secretCurrent, "ping", pingBody), current, nil,
 			&forge.Event{
-				DeliveryID: deliveryID, Kind: forge.EventPing, Repo: "", ReviewID: "", InstallationID: "",
+				DeliveryID: deliveryID, Kind: forge.EventPing, Repo: "", RepoID: "", ReviewID: "", InstallationID: "",
 				Sender: wr.Sender,
 			},
 		},
+		// The signature covers no header, so a signed body under the name of
+		// another event is not valid.
+		{
+			"pull request body named ping", eventRequest(secretCurrent, "ping", reviewBody), current,
+			forge.ErrInvalid, nil,
+		},
+		{"ping body named pull request", review(pingBody), current, forge.ErrInvalid, nil},
+		{
+			"pull request body with no pull request", review(replace(`"pull_request":{"number":7},`, "")), current,
+			forge.ErrInvalid, nil,
+		},
+		{
+			"ping with no hook ID",
+			eventRequest(secretCurrent, "ping", strings.Replace(pingBody, `"hook_id":12,`, "", 1)),
+			current,
+			forge.ErrInvalid,
+			nil,
+		},
+		{
+			"ping with an action",
+			eventRequest(secretCurrent, "ping", strings.Replace(pingBody, `{`, `{"action":"opened",`, 1)),
+			current, forge.ErrInvalid, nil,
+		},
+		{"no repository ID", review(replace(`"id":44,`, "")), current, forge.ErrInvalid, nil},
+		{"sender with a long login", review(replace("octo", strings.Repeat("o", 101))), current, forge.ErrInvalid, nil},
 		{"ping that is not JSON", eventRequest(secretCurrent, "ping", "zen"), current, forge.ErrInvalid, nil},
 		{
 			"ping with a bad signature",

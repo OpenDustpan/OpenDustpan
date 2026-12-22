@@ -302,6 +302,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerpools.Config, *
 	claimer := &opsClaimer{ops: s.operations, released: atomic.Int64{}}
 
 	cfg := runnerpools.Config{
+		AddressGate:    nil,
 		Namespaces:     service,
 		Pools:          s.runners,
 		Members:        s.runners,
@@ -359,6 +360,7 @@ func protocolConfigFor(
 		ServerURL:     serverURL,
 		Now:           opts.now,
 		PollInterval:  20 * time.Millisecond,
+		Stopping:      nil,
 
 		Sweeps: nil, Recorder: nil, Jobs: nil, OnAuditFailure: nil, DenialLimiter: nil,
 		OnHandoffRefusalSuppressed: nil, Sessions: nil, Plans: nil, Artifacts: nil,

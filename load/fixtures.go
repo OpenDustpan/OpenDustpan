@@ -145,7 +145,7 @@ func setAllowlist(
 		Registry: registry, Static: nil,
 		Patch:   setting.Patch{{Key: ipallow.SettingNamespace, Value: list.Encode(), Delete: false}},
 		Entry:   entry,
-		IfMatch: stored.Revision, Fresh: true, AtMs: entry.At.UnixMilli(), Guards: nil,
+		IfMatch: stored.Revision, Fresh: setting.FreshStepPassed, AtMs: entry.At.UnixMilli(), Guards: nil,
 	})
 	if err != nil {
 		return fmt.Errorf("set allowlist: %w", err)
