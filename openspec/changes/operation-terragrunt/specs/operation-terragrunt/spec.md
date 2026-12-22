@@ -45,3 +45,13 @@ The system SHALL report the tool failure, retain committed state and prevent aut
 
 - **WHEN** a unit fails after another commits state
 - **THEN** the system must report the tool failure, retain committed state, prevent automatic replay and write an audit entry with the outcome denied for a refused replay
+
+#### Scenario: Unit that depends on the failed unit
+
+- **WHEN** a unit fails and another unit depends on it, directly or through other units
+- **THEN** the dependent unit must not apply
+
+#### Scenario: Unit without that dependency
+
+- **WHEN** a unit fails and another unit does not depend on it
+- **THEN** the other unit must still apply
