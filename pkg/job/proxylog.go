@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,8 +94,9 @@ type ProxyRecorder interface {
 	// AppendProxyRecords stores the batch a.Seq. The same number with the same
 	// records changes nothing, and with other records it is ErrConflict. It
 	// returns ErrInvalid for a number that is not the next one, for an empty
-	// batch, for a batch above MaxLogChunk bytes, and for a session with no open
-	// proxy log under c. A batch above a limit is a LogCapError.
+	// batch, for records of another operation, and for a session with no open
+	// proxy log under c. After the end of the phase it returns ErrClaimLost. A
+	// batch above a limit is a LogCapError.
 	AppendProxyRecords(ctx context.Context, c PhaseClaim, a ProxyAppend) error
 }
 
@@ -157,16 +159,26 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 }
 
 // CountProxyRecords adds the counts n of a confirmed chunk to the proxy log of
-// the claim in k. It does nothing for a chunk of a step log.
-func CountProxyRecords(j *Job, k StepKey, n jobproxy.RecordCounts) {
-	if k.Name != ProxyLogStep || k.Phase < 0 || k.Phase >= len(j.Phases) {
-		return
+// the claim in k. It does nothing for a chunk of a step log. It returns
+// ErrInvalid when the claim has no open proxy log, so no chunk goes uncounted.
+func CountProxyRecords(j *Job, k StepKey, n jobproxy.RecordCounts) error {
+	if k.Name != ProxyLogStep {
+		return nil
 	}
 
-	if l := openProxyLog(&j.Phases[k.Phase], k.Token); l != nil {
-		l.Counts.Allowed += n.Allowed
-		l.Counts.Refused += n.Refused
+	if k.Phase < 0 || k.Phase >= len(j.Phases) {
+		return fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, k.Phase)
 	}
+
+	l := openProxyLog(&j.Phases[k.Phase], k.Token)
+	if l == nil {
+		return fmt.Errorf("%w: claim %d has no open proxy log", ErrInvalid, k.Token)
+	}
+
+	l.Counts.Allowed += n.Allowed
+	l.Counts.Refused += n.Refused
+
+	return nil
 }
 
 // EndProxyLogs ends the open proxy logs of the phase at index phase of j, at
@@ -261,11 +273,7 @@ func (r *DurableRecorder) AppendProxyRecords(ctx context.Context, c PhaseClaim, 
 		return fmt.Errorf("%w: batch number %d is not 0 to %d", ErrInvalid, a.Seq, MaxLogChunks-1)
 	}
 
-	lines, err := a.Batch.Lines()
-	if err != nil {
-		return fmt.Errorf("proxy records: %w", err)
-	}
-
+	lines := a.Batch.Lines()
 	if len(lines) == 0 {
 		return fmt.Errorf("%w: a batch of proxy records is empty", ErrInvalid)
 	}
@@ -286,14 +294,35 @@ func (r *DurableRecorder) AppendProxyRecords(ctx context.Context, c PhaseClaim, 
 		return fmt.Errorf("%w: job %s has no phase %d", ErrNotFound, j.ID, c.Phase)
 	}
 
-	// Defense in depth: the handler takes the session from the credential, and
-	// the store finds the log by the token of the live claim. This check stays
-	// so that a session of another claim never writes to this log.
-	if l := openProxyLog(&j.Phases[c.Phase], c.Claim.Token); l == nil || l.Session != a.Session {
-		return fmt.Errorf("%w: the proxy session has no open proxy log under claim %d", ErrInvalid, c.Claim.Token)
+	if err := checkProxyAppend(&j, &c, &a); err != nil {
+		return err
 	}
 
 	return r.storeChunkOf(ctx, c, &j, read)
+}
+
+// checkProxyAppend checks the session and the operation of a against the proxy
+// log of the claim c in j.
+//
+// Defense in depth: the handler takes the session from the credential, and the
+// store finds the log by the token of the live claim. This check stays so that a
+// session of another claim never writes to this log.
+func checkProxyAppend(j *Job, c *PhaseClaim, a *ProxyAppend) error {
+	p, token := &j.Phases[c.Phase], c.Claim.Token
+
+	l := openProxyLog(p, token)
+
+	switch {
+	case l == nil && slices.ContainsFunc(p.ProxyLogs, func(l ProxyLog) bool { return l.Token == token }):
+		// The phase ended, and the claim with it. The sender must stop.
+		return fmt.Errorf("%w: the proxy log of claim %d ended", ErrClaimLost, token)
+	case l == nil || l.Session != a.Session:
+		return fmt.Errorf("%w: the proxy session has no open proxy log under claim %d", ErrInvalid, token)
+	case string(a.Batch.Operation()) != string(j.Spec.Operation):
+		return fmt.Errorf("%w: the records are not of the operation of job %s", ErrInvalid, j.ID)
+	default:
+		return nil
+	}
 }
 
 // proxyCaps returns the caps of a proxy log. The caps of the phase are for the

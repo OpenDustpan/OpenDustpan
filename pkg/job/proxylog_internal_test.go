@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -41,22 +42,27 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 
 	// The literals name no field on purpose: this test needs only the open and
 	// the ended proxy log.
-	var ended ProxyLog
+	var ended, open ProxyLog
 	ended.Session, ended.EndedAt = "rps-1", at
+	open.Session = "rps-1"
 
 	for name, tt := range map[string]struct {
 		logs  []ProxyLog
 		seq   int
 		reads int
+		want  error
 	}{
-		"a negative number":      {nil, -1, 0},
-		"a number above the end": {nil, MaxLogChunks, 0},
-		"no proxy log":           {nil, 0, 1},
-		"an ended proxy log":     {[]ProxyLog{ended}, 0, 1},
+		"a negative number":      {nil, -1, 0, ErrInvalid},
+		"a number above the end": {nil, MaxLogChunks, 0, ErrInvalid},
+		"no proxy log":           {nil, 0, 1, ErrInvalid},
+		"an ended proxy log":     {[]ProxyLog{ended}, 0, 1, ErrClaimLost},
+		"another operation":      {[]ProxyLog{open}, 0, 1, ErrInvalid},
 	} {
 		var j Job
 
 		j.ID, j.Spec.Unit, j.Phases = "job-1", unit, make([]Phase, 1)
+		// The batch has the records of a plan.
+		j.Spec.Operation = OperationDestroy
 		j.Phases[0].Kind, j.Phases[0].ProxyLogs = PhasePlan, tt.logs
 
 		jobs := &chunkJobs{Store: nil, job: j, err: nil, reads: 0}
@@ -84,12 +90,111 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 		err = r.AppendProxyRecords(t.Context(), c, ProxyAppend{
 			Session: "rps-1", Seq: tt.seq, Batch: batch, MaxChunks: 1, MaxBytes: 1 << 20,
 		})
-		if !errors.Is(err, ErrInvalid) || strings.Contains(fmt.Sprint(err), "api.example.com") {
-			t.Errorf("%s: %v, want ErrInvalid with no host", name, err)
+		if !errors.Is(err, tt.want) || strings.Contains(fmt.Sprint(err), "api.example.com") {
+			t.Errorf("%s: %v, want %v with no host", name, err, tt.want)
 		}
 
 		if jobs.reads != tt.reads || store.reserves != 0 {
 			t.Errorf("%s: %d job reads and %d reserves, want %d and 0", name, jobs.reads, store.reserves, tt.reads)
+		}
+	}
+}
+
+// proxyOpens is a record store that counts the opens of a proxy log.
+type proxyOpens struct {
+	RecordStore
+
+	opens int
+}
+
+func (s *proxyOpens) OpenProxyLog(context.Context, PhaseClaim, ProxyLogOpen) error {
+	s.opens++
+
+	return nil
+}
+
+// TestOpenProxyLogStopsBeforeTheStore checks the guards of the recorder alone.
+// An apply phase opens no proxy log without its apply claim, and a hostile
+// session reads no job. The store checks the session too, so its fake counts
+// the calls that must not come.
+//
+// Guards under test: validate and requireApplyClaim in OpenProxyLog.
+func TestOpenProxyLogStopsBeforeTheStore(t *testing.T) {
+	t.Parallel()
+
+	good := ProxyLogOpen{Session: "rps-1", RulesDigest: strings.Repeat("ab", 32)}
+	bad := ProxyLogOpen{Session: "rps\n1", RulesDigest: good.RulesDigest}
+
+	for name, tt := range map[string]struct {
+		open  ProxyLogOpen
+		want  error
+		reads int
+	}{
+		"no apply claim":    {good, ErrApplyClaimRequired, 1},
+		"a hostile session": {bad, ErrInvalid, 0},
+	} {
+		// The denial reads the job again for its audit entry, so the reads are
+		// at least the number of the case.
+		jobs := &chunkJobs{Store: nil, job: applyJob(t), err: nil, reads: 0}
+		store := &proxyOpens{RecordStore: nil, opens: 0}
+		r := &DurableRecorder{
+			store:       store,
+			jobs:        jobs,
+			blobs:       nil,
+			sealer:      nil,
+			namespaces:  nil,
+			applyGate:   denyGate{err: ErrApplyClaimRequired},
+			denialAudit: nil,
+			retention:   history.RetentionSettings{Plan: 0, JobLog: 0},
+			now:         time.Now,
+			log:         slog.New(slog.DiscardHandler),
+		}
+
+		var c PhaseClaim
+
+		c.Job, c.Fence.Namespace = "job-1", "acme"
+
+		if err := r.OpenProxyLog(t.Context(), c, tt.open); !errors.Is(err, tt.want) {
+			t.Errorf("%s: OpenProxyLog = %v; want %v", name, err, tt.want)
+		}
+
+		if store.opens != 0 || jobs.reads < tt.reads || (tt.reads == 0 && jobs.reads != 0) {
+			t.Errorf("%s: %d opens and %d job reads; want 0 and %d", name, store.opens, jobs.reads, tt.reads)
+		}
+	}
+}
+
+// TestCreateLogRecordNeedsAnOpenStep checks the guard alone: PlanChunk refuses
+// the step before in each write of the store.
+//
+// Guard under test: openLogOf in CreateLogRecord.
+func TestCreateLogRecordNeedsAnOpenStep(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	var closed, log LogRef
+	closed.ID, closed.ClosedAt, log.ID = "jlv-1", at, "jlv-2"
+
+	for name, tt := range map[string]struct {
+		phase int
+		ended time.Time
+		log   *LogRef
+	}{
+		"a step that ended": {0, at, nil},
+		"a closed log":      {0, time.Time{}, &closed},
+		"no such phase":     {1, time.Time{}, nil},
+	} {
+		var step StepRecord
+		step.Name, step.Token, step.FinishedAt, step.Log = "init", 1, tt.ended, tt.log
+
+		var j Job
+		j.Phases = make([]Phase, 1)
+		j.Phases[0].Steps = []StepRecord{step}
+
+		err := CreateLogRecord(&j, StepKey{Phase: tt.phase, Name: "init", Token: 1}, &log)
+		if !errors.Is(err, ErrInvalid) || j.Phases[0].Steps[0].Log != tt.log {
+			t.Errorf("%s: CreateLogRecord = %v; want ErrInvalid and no other log", name, err)
 		}
 	}
 }

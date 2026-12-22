@@ -68,13 +68,32 @@ func proxyOpen(session string) job.ProxyLogOpen {
 func proxyBatch(t *testing.T, parts ...jobproxy.RecordPart) jobproxy.RecordBatch {
 	t.Helper()
 
+	return proxyBatchOf(t, job.OperationPlan, parts...)
+}
+
+// proxyBatchOf is proxyBatch for the operation op.
+func proxyBatchOf(t *testing.T, op job.Operation, parts ...jobproxy.RecordPart) jobproxy.RecordBatch {
+	t.Helper()
+
 	records := make([]jobproxy.Record, 0, len(parts))
 
 	for i, p := range parts {
+		reason, status := jobproxy.RecordReasonNone, 0
+
+		switch p {
+		case jobproxy.PartStart:
+		case jobproxy.PartEnd:
+			status = proxyStatus
+		case jobproxy.PartRefused:
+			reason = jobproxy.RecordReasonNoRuleMatched
+		default:
+			t.Fatalf("unknown part %q", p)
+		}
+
 		records = append(records, jobproxy.Record{
 			ID: int64(i) + 1, Part: p, Time: time.Date(2026, 12, 21, 10, 0, i, 0, time.UTC),
-			Operation: jobproxy.OperationPlan, Mode: jobproxy.ModeInspect, Method: "GET", Host: proxyHost,
-			Path: "/v1/items", Rule: "registry", Reason: jobproxy.RecordReasonNone, Status: proxyStatus, Bytes: 1,
+			Operation: jobproxy.Operation(op), Mode: jobproxy.ModeInspect, Method: "GET", Host: proxyHost,
+			Path: "/v1/items", Rule: "registry", Reason: reason, Status: status, Bytes: 0,
 		})
 	}
 
@@ -239,6 +258,11 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Finish = %v", err)
 	}
 
+	// The sender must stop, so the error is not the one of a bad batch.
+	if err = appendProxy(t, h, a, chunksPair, first); !errors.Is(err, job.ErrClaimLost) {
+		t.Fatalf("append after the end of the phase = %v; want ErrClaimLost", err)
+	}
+
 	if got, err := readLog(t, h, logs[0].Log.ID); err != nil || string(got) != want {
 		t.Fatalf("read after the end of the phase = %q, %v; want %q", got, err, want)
 	}
@@ -248,12 +272,7 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 func linesOf(t *testing.T, b jobproxy.RecordBatch) string {
 	t.Helper()
 
-	lines, err := b.Lines()
-	if err != nil {
-		t.Fatalf("Lines = %v", err)
-	}
-
-	return string(lines)
+	return string(b.Lines())
 }
 
 func testProxyRepeat(t *testing.T, h RecorderHarness) {
@@ -288,7 +307,11 @@ func testProxyInvalid(t *testing.T, h RecorderHarness) {
 		"a number above the limit": {
 			Session: sessionOne, Seq: job.MaxLogChunks, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes,
 		},
-		"an empty batch":  {Session: sessionOne, Seq: 0, Batch: jobproxy.RecordBatch{}, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
+		"an empty batch": {Session: sessionOne, Seq: 0, Batch: jobproxy.RecordBatch{}, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
+		"records of another operation": {
+			Session: sessionOne, Seq: 0, Batch: proxyBatchOf(t, job.OperationApply, jobproxy.PartStart), MaxChunks: proxyChunks,
+			MaxBytes: proxyBytes,
+		},
 		"another session": {Session: sessionTwo, Seq: 0, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
 	} {
 		if err := h.Proxy.AppendProxyRecords(t.Context(), a.Claim, p); !errors.Is(err, job.ErrInvalid) {
@@ -444,6 +467,16 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 
 			return h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack)
 		}},
+		{"a phase whose claim expired during a cancel", job.OperationPlan, func(a *job.Assignment) error {
+			shorten(t, h.Harness, a)
+			cancelJob(t, h.Harness, f, a.Claim.Job)
+			expired(t, a.Claim)
+
+			j := jobOf(t, h.Harness, a.Claim.Job)
+			noWork(t, h.Harness, runnerTwo, runnerKind(&j), "after the claim expired during a cancel")
+
+			return nil
+		}},
 		{"a phase of a blocked job", job.OperationPlan, func(a *job.Assignment) error {
 			return blockJob(t, h.Harness, f, a.Claim.Job, runnerOne)
 		}},
@@ -452,7 +485,13 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 
 		mustOpenProxy(t, h, a, sessionOne)
-		mustAppendProxy(t, h, a, 0, proxyBatch(t, jobproxy.PartStart, jobproxy.PartRefused, jobproxy.PartRefused))
+		mustAppendProxy(
+			t,
+			h,
+			a,
+			0,
+			proxyBatchOf(t, tc.op, jobproxy.PartStart, jobproxy.PartRefused, jobproxy.PartRefused),
+		)
 
 		if got := proxyEntries(t, h, f, j.ID); len(got) != 0 {
 			t.Errorf("%s: %d entries before the end; want none", tc.name, len(got))
@@ -464,6 +503,24 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 
 		checkProxyEntry(t, h, f, a, tc.name)
 	}
+}
+
+func testProxyEntryStalePlan(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeState(t, h.Harness, f, false)
+
+	a := openPlan(t, h, f, "")
+	mustOpenProxy(t, h, a, sessionOne)
+	mustAppendProxy(t, h, a, 0, proxyBatch(t, jobproxy.PartStart, jobproxy.PartRefused, jobproxy.PartRefused))
+	writeState(t, h.Harness, f, false)
+
+	if _, err := h.Recorder.PutPlan(t.Context(), a.Claim, planParts("a", "b")); !errors.Is(err, job.ErrPlanStale) {
+		t.Fatalf("PutPlan after a state write = %v; want ErrPlanStale", err)
+	}
+
+	checkProxyEntry(t, h, f, a, "a phase with a stale plan")
 }
 
 // checkProxyEntry checks the entry of the phase of a, which had 1 allowed and 2

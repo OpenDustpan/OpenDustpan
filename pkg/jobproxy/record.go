@@ -17,6 +17,9 @@ var ErrRecord = errors.New("the proxy records are not valid")
 const (
 	// MaxBatchRecords is the largest number of records in one batch.
 	MaxBatchRecords = 1000
+	// MaxBatchBytes is the largest size of the lines of one batch. One chunk of
+	// a stored log can hold it.
+	MaxBatchBytes = 1 << 20
 	// maxMethodBytes is the longest method in a record.
 	maxMethodBytes = 32
 	// maxRecordHostBytes is the longest host in a record: a host name, or an
@@ -150,7 +153,27 @@ func (r Record) badField() string {
 		}
 	}
 
-	return ""
+	return r.badResult()
+}
+
+// badResult returns the name of the first field that does not agree with the
+// part of r, or "". At its start, a request has no result. A refused request has
+// a reason.
+func (r Record) badResult() string {
+	switch {
+	case r.Part == PartRefused && r.Reason == RecordReasonNone:
+		return "reason"
+	case r.Part != PartStart:
+		return ""
+	case r.Reason != RecordReasonNone:
+		return "reason"
+	case r.Status != 0:
+		return "status"
+	case r.Bytes != 0:
+		return "bytes"
+	default:
+		return ""
+	}
 }
 
 // recordMethod reports whether m is empty or a short method in uppercase
@@ -201,27 +224,81 @@ func recordPath(p string) bool {
 // Its zero value is empty, and no store accepts it.
 type RecordBatch struct {
 	records []Record
+	lines   []byte
 }
 
-// NewRecordBatch checks 1 to MaxBatchRecords records. It returns ErrRecord with
-// the index and the field of the first record that is not valid.
+// NewRecordBatch checks 1 to MaxBatchRecords records of one operation. It
+// returns ErrRecord with the index and the field of the first record that is not
+// valid. A batch with lines of more than MaxBatchBytes is ErrRecord too, so the
+// store of a valid batch never fails for its size.
 func NewRecordBatch(records []Record) (RecordBatch, error) {
 	if len(records) == 0 || len(records) > MaxBatchRecords {
 		return RecordBatch{}, fmt.Errorf("%w: a batch has 1 to %d records", ErrRecord, MaxBatchRecords)
 	}
 
 	out := make([]Record, len(records))
+	seen := make(seenParts, len(records))
 
 	for i := range records {
-		if field := records[i].badField(); field != "" {
-			return RecordBatch{}, fmt.Errorf("%w: record %d: %s", ErrRecord, i, field)
+		out[i] = records[i]
+		// The change to UTC comes before the checks, because it can change the
+		// year.
+		out[i].Time = records[i].Time.UTC()
+
+		field := out[i].badField()
+
+		switch {
+		case field != "":
+		case out[i].Operation != out[0].Operation:
+			field = "operation"
+		case !seen.add(&out[i]):
+			field = "id"
+		default:
 		}
 
-		out[i] = records[i]
-		out[i].Time = records[i].Time.UTC()
+		if field != "" {
+			return RecordBatch{}, fmt.Errorf("%w: record %d: %s", ErrRecord, i, field)
+		}
 	}
 
-	return RecordBatch{records: out}, nil
+	lines, err := encodeRecords(out)
+	if err != nil {
+		return RecordBatch{}, err
+	}
+
+	if len(lines) > MaxBatchBytes {
+		return RecordBatch{}, fmt.Errorf("%w: a batch has at most %d bytes", ErrRecord, MaxBatchBytes)
+	}
+
+	return RecordBatch{records: out, lines: lines}, nil
+}
+
+// seenParts holds the parts of each request ID in a batch.
+type seenParts map[int64][]RecordPart
+
+// add adds the part of r. It returns false when the batch cannot hold it: the
+// only two parts of one request are one start and one end.
+func (s seenParts) add(r *Record) bool {
+	parts := s[r.ID]
+	s[r.ID] = append(parts, r.Part)
+
+	switch len(parts) {
+	case 0:
+		return true
+	case 1:
+		return parts[0] == PartStart && r.Part == PartEnd
+	default:
+		return false
+	}
+}
+
+// Operation returns the operation of all records in b.
+func (b RecordBatch) Operation() Operation {
+	if len(b.records) == 0 {
+		return ""
+	}
+
+	return b.records[0].Operation
 }
 
 // RecordCounts is the number of allowed and of refused requests.
@@ -250,14 +327,19 @@ func (b RecordBatch) Counts() RecordCounts {
 
 // Lines returns b as one JSON object on each line. The form depends only on the
 // values, so the same batch always has the same bytes.
-func (b RecordBatch) Lines() ([]byte, error) {
+func (b RecordBatch) Lines() []byte { return bytes.Clone(b.lines) }
+
+// encodeRecords returns the lines of records. It does not escape the characters
+// of HTML: that form is 6 times as long, and a step selects the paths.
+func encodeRecords(records []Record) ([]byte, error) {
 	var out bytes.Buffer
 
 	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
 
-	for i := range b.records {
-		if err := enc.Encode(&b.records[i]); err != nil {
-			return nil, fmt.Errorf("encode record %d: %w", i, err)
+	for i := range records {
+		if err := enc.Encode(&records[i]); err != nil {
+			return nil, fmt.Errorf("%w: encode record %d: %w", ErrRecord, i, err)
 		}
 	}
 
@@ -275,10 +357,15 @@ func ParseRecordLines(data []byte) ([]Record, error) {
 	for line := range bytes.Lines(data) {
 		var r Record
 
-		dec := json.NewDecoder(bytes.NewReader(line))
-		dec.DisallowUnknownFields()
+		if err := json.Unmarshal(line, &r); err != nil {
+			return nil, fmt.Errorf("%w: line %d is not a record", ErrRecord, len(out))
+		}
 
-		if err := dec.Decode(&r); err != nil {
+		r.Time = r.Time.UTC()
+
+		// JSON has many forms of one value, and the decoder drops an unknown or
+		// a repeated key. Only the bytes that Lines writes are a record.
+		if same, err := encodeRecords([]Record{r}); err != nil || !bytes.Equal(same, line) {
 			return nil, fmt.Errorf("%w: line %d is not a record", ErrRecord, len(out))
 		}
 

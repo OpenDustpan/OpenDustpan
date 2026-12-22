@@ -94,10 +94,7 @@ func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a 
 		return err
 	}
 
-	lines, err := a.Batch.Lines()
-	if err != nil {
-		return fmt.Errorf("lines: %w", err)
-	}
+	lines := a.Batch.Lines()
 
 	switch {
 	case a.Session != f.proxyOpen.Session:
@@ -112,19 +109,6 @@ func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a 
 	}
 
 	return nil
-}
-
-// proxyBatches returns the stored batches as text.
-func (f *sessionJobs) proxyBatches() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	out := make([]string, 0, len(f.batches))
-	for _, b := range f.batches {
-		out = append(out, string(b))
-	}
-
-	return out
 }
 
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {

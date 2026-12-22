@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -59,5 +60,57 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 		if e = job.EndProxyLogs(&j, phase, at); e != nil {
 			t.Errorf("the phase %d gives an entry, want none", phase)
 		}
+	}
+}
+
+// TestCountProxyRecords checks that a chunk of a proxy log with no open log is
+// an error, and that a chunk of a step log counts nothing.
+func TestCountProxyRecords(t *testing.T) {
+	t.Parallel()
+
+	one := jobproxy.RecordCounts{Allowed: 1, Refused: 1}
+	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		key   job.StepKey
+		ended time.Time
+		ok    bool
+		want  int64
+	}{
+		"the open log":     {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1}, time.Time{}, true, 1},
+		"a step log":       {job.StepKey{Phase: 0, Name: "init", Token: 1}, time.Time{}, true, 0},
+		"another claim":    {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 2}, time.Time{}, false, 0},
+		"a log that ended": {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1}, at, false, 0},
+		"another phase":    {job.StepKey{Phase: 1, Name: job.ProxyLogStep, Token: 1}, time.Time{}, false, 0},
+		"no phase":         {job.StepKey{Phase: -1, Name: job.ProxyLogStep, Token: 1}, time.Time{}, false, 0},
+	} {
+		// The literals name no field on purpose: this test needs only the token
+		// and the end.
+		var log job.ProxyLog
+		log.Token, log.EndedAt = 1, tt.ended
+
+		var phase job.Phase
+		phase.ProxyLogs = []job.ProxyLog{log}
+
+		var j job.Job
+		j.Phases = []job.Phase{phase}
+
+		err := job.CountProxyRecords(&j, tt.key, one)
+		if (err == nil) != tt.ok || (!tt.ok && !errors.Is(err, job.ErrInvalid)) {
+			t.Errorf("%s: CountProxyRecords = %v; want ok %t", name, err, tt.ok)
+		}
+
+		if got := j.Phases[0].ProxyLogs[0].Counts; got.Allowed != tt.want || got.Refused != tt.want {
+			t.Errorf("%s: counts = %+v; want %d of each", name, got, tt.want)
+		}
+	}
+}
+
+// TestABatchFitsAChunk checks that a valid batch never fails for its size.
+func TestABatchFitsAChunk(t *testing.T) {
+	t.Parallel()
+
+	if jobproxy.MaxBatchBytes > job.MaxLogChunk {
+		t.Errorf("a batch has at most %d bytes and a chunk %d", jobproxy.MaxBatchBytes, job.MaxLogChunk)
 	}
 }

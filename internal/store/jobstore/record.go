@@ -354,7 +354,9 @@ func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkCo
 	}
 
 	if changed {
-		job.CountProxyRecords(&j, stepKey(pc, c.Step), c.Counts)
+		if countErr := job.CountProxyRecords(&j, stepKey(pc, c.Step), c.Counts); countErr != nil {
+			return chunkOutcome{won: false, repeat: false}, countErr
+		}
 
 		if saveErr := save(ctx, tx, &j); saveErr != nil {
 			return chunkOutcome{won: false, repeat: false}, saveErr
