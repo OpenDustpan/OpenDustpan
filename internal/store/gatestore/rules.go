@@ -394,42 +394,79 @@ func ParseScope(key string) (gate.Scope, error) {
 	return scope, nil
 }
 
-// CheckJoin returns gate.ErrFinal when the unit holds a gate with the ID of a
-// final gate of the collection. A unit that joins a collection falls under its
-// final gates, so it must not shadow one. Put enforces the same rule when a
-// scope gets a final gate.
+// CheckJoin returns collection.ErrGateConflict when the unit cannot take the
+// collection coll into its scope chain. Put enforces the same rules when an
+// object is saved, but a join changes the chain of the unit with no Put.
+//
+// A unit that joins a collection falls under its final gates, so it must not
+// shadow one. That error wraps gate.ErrFinal too. An approval rule and a path
+// set never shadow another one: a gate names them by ID only, so two with one
+// ID in a chain do not say which one holds.
 func CheckJoin(ctx context.Context, tx Tx, unit, coll gate.Scope) error {
-	held, err := tx.List(ctx, unit, KindGate)
+	for _, kind := range []string{KindApprovalRule, KindPathSet} {
+		held, err := sharedIDs(ctx, tx, kind, unit, coll)
+		if err != nil {
+			return err
+		}
+
+		if len(held) > 0 {
+			return fmt.Errorf(
+				"%w: both have the %s %q: delete one of them",
+				collection.ErrGateConflict,
+				kind,
+				held[0].ID,
+			)
+		}
+	}
+
+	gates, err := sharedIDs(ctx, tx, KindGate, coll, unit)
 	if err != nil {
 		return err
 	}
 
-	if len(held) == 0 {
-		return nil
-	}
-
-	finals, err := tx.List(ctx, coll, KindGate)
-	if err != nil {
-		return err
-	}
-
-	for _, row := range finals {
+	for _, row := range gates {
 		g, derr := decodeGate(coll, row)
 		if derr != nil {
 			return derr
 		}
 
-		if !g.Final {
-			continue
-		}
-
-		for _, h := range held {
-			if h.ID == row.ID {
-				return fmt.Errorf("%w: the unit holds a gate with the ID of the final gate %s of the collection",
-					gate.ErrFinal, g.PolicyID())
-			}
+		if g.Final {
+			return fmt.Errorf(
+				"%w: %w: the unit has a gate with the ID of the final gate %s of the collection: delete it",
+				collection.ErrGateConflict,
+				gate.ErrFinal,
+				g.PolicyID(),
+			)
 		}
 	}
 
 	return nil
+}
+
+// sharedIDs returns the rows of kind in scope whose ID the scope other has too.
+func sharedIDs(ctx context.Context, tx Tx, kind string, scope, other gate.Scope) ([]Row, error) {
+	rows, err := tx.List(ctx, scope, kind)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+
+	others, err := tx.List(ctx, other, kind)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make(map[string]bool, len(others))
+	for _, o := range others {
+		ids[o.ID] = true
+	}
+
+	var out []Row
+
+	for _, row := range rows {
+		if ids[row.ID] {
+			out = append(out, row)
+		}
+	}
+
+	return out, nil
 }

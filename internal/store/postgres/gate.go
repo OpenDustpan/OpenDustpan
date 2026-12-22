@@ -905,8 +905,9 @@ func (t *gateTx) namespaceID(ctx context.Context, ns namespace.Name) (string, bo
 	return id, true, nil
 }
 
-// checkGateJoin returns gate.ErrFinal when the unit of the move m holds a gate
-// with the ID of a final gate of the collection that it joins.
+// checkGateJoin returns collection.ErrGateConflict when a gate, an approval
+// rule or a path set of the unit of the move m conflicts with one of the
+// collection that the unit joins.
 func checkGateJoin(ctx context.Context, q *db.Queries, m collection.Move) error {
 	unit, err := gate.UnitScope(m.Unit.Namespace, m.Unit.Tool, m.Unit.Name)
 	if err != nil {
@@ -915,7 +916,7 @@ func checkGateJoin(ctx context.Context, q *db.Queries, m collection.Move) error 
 
 	err = gatestore.CheckJoin(ctx, newGateTx(q), unit, gate.CollectionScope(m.To.Namespace, m.To.Name))
 	if err != nil {
-		return fmt.Errorf("check the final gates of the collection: %w", err)
+		return fmt.Errorf("check the gates of the collection: %w", err)
 	}
 
 	return nil

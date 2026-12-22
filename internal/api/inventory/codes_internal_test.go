@@ -23,7 +23,7 @@ func TestEveryClassHasACode(t *testing.T) {
 		errMissingOrganization, identity.ErrInvalidObject, namespace.ErrNotFound, collection.ErrInvalidName,
 		coreinventory.ErrUnitNotFound, collection.ErrNotFound, collection.ErrUnitNotFound,
 		collection.ErrPlacementCollectionMissing, collection.ErrAlreadyExists, collection.ErrNotEmpty,
-		collection.ErrCollectionChanged,
+		collection.ErrCollectionChanged, collection.ErrGateConflict,
 		collection.ErrNoCollection, collection.ErrMoveOutOfLockedCollection, errMissingUnit, errCollectionBody,
 		errMoveBody, errInvalidQuery, errInvalidBody, errNoHistory, coreinventory.ErrInvalidName,
 		coreinventory.ErrNotFound, coreinventory.ErrNameTaken, savedview.ErrNotPerson, savedview.ErrNotFound,

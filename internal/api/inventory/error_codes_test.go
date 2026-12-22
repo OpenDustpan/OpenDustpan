@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -110,6 +111,10 @@ func TestRequestAndCollectionErrorsHaveCodes(t *testing.T) {
 			code(errcode.CollectionRuleNamed),
 		},
 		{"collection changed", collection.ErrCollectionChanged, http.StatusConflict, code(errcode.CollectionChanged)},
+		{
+			"join with a gate conflict", fmt.Errorf("move: %w: %w", collection.ErrGateConflict, gate.ErrFinal),
+			http.StatusConflict, code(errcode.CollectionGateConflict),
+		},
 		{"no collection", collection.ErrNoCollection, http.StatusConflict, code(errcode.UnitNoCollection)},
 		{
 			"move out of a locked collection", collection.ErrMoveOutOfLockedCollection, http.StatusConflict,
