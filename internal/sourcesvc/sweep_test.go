@@ -253,7 +253,13 @@ func TestSnapshotSweep(t *testing.T) {
 	w.put(t, w.snapshot.ID, source.NewPackBlob())
 	w.put(t, w.snapshot.ID, source.NewPackBlob())
 	w.put(t, w.snapshot.ID, "submodules/0/pack")
-	neighbor := w.put(t, w.snapshot.ID+".x", "pack-1")
+	// The ID of the neighbor starts with the ID of the snapshot. It is too young to go.
+	neighbor := w.put(t, w.snapshot.ID+"x", "pack-1")
+	w.files = &aged{Store: w.files, change: func(o *blob.Object) {
+		if o.Key == neighbor {
+			o.ModifiedAt = w.at
+		}
+	}}
 
 	other := blob.Key("namespaces/" + w.ns.ID.String() + "/jobs/job-1/blob")
 	if err := w.files.Put(t.Context(), other, strings.NewReader("x")); err != nil {
