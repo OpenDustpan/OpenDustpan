@@ -222,6 +222,7 @@ trufflehog: ## TruffleHog: verified secrets in the commits after the base branch
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 licenses: ## Each module linked into the binary has a license file to ship, on each release platform.
+	./scripts/third-party-licenses.sh --selftest
 	./scripts/third-party-licenses.sh --check $(RELEASE_PLATFORMS)
 
 # Prose that ADR 14 holds to ASD-STE100. Accepted ADRs before ADR 14 are exempt:
@@ -580,6 +581,7 @@ pin-frozen: ## Fail when DocumentVersion, info.version or the version line of op
 FILES_BASE ?= origin/main
 
 files-check: ## Refuse a branch that adds a file over 1 MiB or a binary file outside testdata/ without an allowlist line (base FILES_BASE, default origin/main).
+	./scripts/check-files.sh --selftest
 	./scripts/check-files.sh $(FILES_BASE)
 
 ignored-check: ## Fail when a tracked file matches a rule of a .gitignore file.
