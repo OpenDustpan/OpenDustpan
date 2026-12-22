@@ -80,6 +80,14 @@ The server SHALL give a value of an expression only to an access that each secre
 - **WHEN** an expression that reads a write secret computes null, and another expression looks if its key is there
 - **THEN** the merged tree of an open has the access `write` and the secret mark for the second value
 
+#### Scenario: Computed null over a value of an import
+- **WHEN** an expression that reads a write secret computes null, and an import gives a plain value at, under or above its key
+- **THEN** a plan gets the same values as when the expression computes another value
+
+#### Scenario: Plain value over a computed null
+- **WHEN** a profile puts a plain value at a key where an expression of its import computed null
+- **THEN** the value has no access, because it tells nothing about the expression
+
 #### Scenario: Expression reads both
 - **WHEN** an expression reads a read secret and a write secret
 - **THEN** the profile API shows the access `none`

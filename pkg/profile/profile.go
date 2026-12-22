@@ -95,6 +95,10 @@ const (
 	MaxLeaves = 4096
 	// MaxDepth is the deepest nesting of values.
 	MaxDepth = 32
+	// MaxPathBytes is the longest path of a value: its keys, joined with dots. Each
+	// value under a key repeats the key in its path, so one long key makes a compare
+	// of two documents slow.
+	MaxPathBytes = 512
 	// MaxProviderBlocks is the largest number of provider blocks.
 	MaxProviderBlocks = 64
 	// MaxRotatorBlocks is the largest number of rotator blocks.

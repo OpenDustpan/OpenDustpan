@@ -237,6 +237,10 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 		}
 
 		child := joinPath(path, n.Content[i].Value)
+		if len(child) > MaxPathBytes {
+			return fmt.Errorf("%w: line %d: the path of a value is longer than %d bytes", ErrLimit,
+				n.Content[i].Line, MaxPathBytes)
+		}
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
 		if err != nil {

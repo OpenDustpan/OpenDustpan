@@ -109,8 +109,9 @@ spacing and the quotes can change, and a folded text (`>`) becomes a literal tex
 list can move.
 
 A document has at most 256 KiB, with the IDs that the server adds. It has at most
-4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
-has at most 1,000 profiles. An answer with status 422 names the limit.
+4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator
+blocks and 32 imports. The path of a value, its keys with a dot between them, has at
+most 512 bytes. A namespace has at most 1,000 profiles. An answer with status 422 names the limit.
 
 ### Access of a secret
 

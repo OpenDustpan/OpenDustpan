@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -102,6 +103,24 @@ func TestDigestIsComputedOnce(t *testing.T) {
 
 	if sums.of(child) != want {
 		t.Error("the digest of a child is computed again")
+	}
+}
+
+// TestPathHasALimit writes paths of the longest length and of one byte more, with one key
+// and with keys in each other.
+func TestPathHasALimit(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("k", MaxPathBytes)
+	half := long[:MaxPathBytes/2]
+
+	for text, want := range map[string]error{
+		long + ": 1": nil, long + "k: 1": ErrLimit,
+		half + ": { " + half[1:] + ": 1 }": nil, half + ": { " + half + ": 1 }": ErrLimit,
+	} {
+		if _, err := ParseDocument([]byte("schemaVersion: 1\nvalues:\n  " + text + "\n")); !errors.Is(err, want) {
+			t.Errorf("a line of %d bytes: %v, want %v", len(text), err, want)
+		}
 	}
 }
 

@@ -14,7 +14,9 @@ import (
 // guardDoc has a secret of each access and a flag of each kind. No export and no
 // block reads a secret of values.db.
 const guardDoc = "schemaVersion: 1\nproviders:\n  flagged: { use: login/x, allowUntrustedPreviews: true, " +
-	"with: { role: \"${ values.role }\" } }\n  plain: { use: login/y }\nvalues:\n  role: one\n  db:\n" +
+	"with: { role: \"${ values.role }\" } }\n  plain: { use: login/y }\n  nested: { use: login/w, " +
+	"allowUntrustedPreviews: true, with: { role: \"${ values.via }\" } }\nvalues:\n  role: one\n" +
+	"  base: a\n  via: \"${ values.base }\"\n  db:\n" +
 	"    read: { $secret: r1, $access: read }\n    write: { $secret: w1, $access: write }\n" +
 	"    both: { $secret: b1 }\n    preview: { $secret: p1, $access: read, $allowUntrustedPreviews: true }\n" +
 	"    apply: { $secret: a1, $access: write, $allowReviewUnitApplies: true }\n"
@@ -191,6 +193,9 @@ func TestSaveBindsSecretsAndFlags(t *testing.T) {
 		"an input of a block with a flag changes": {
 			"opener", replace("role: one", "role: two"), refusal{true, []string{"providers.flagged"}, nil},
 		},
+		"a value that the input of a block reads through an expression changes": {
+			"opener", replace("  base: a", "  base: b"), refusal{true, []string{"providers.nested"}, nil},
+		},
 		"a change breaks both rules": {
 			"writer", swap("read", "preview", "$sealed"), refusal{true, []string{"values.db.preview"}, nil},
 		},
@@ -266,8 +271,42 @@ func TestAllowedWithWriteOnly(t *testing.T) {
 	}
 
 	renamed := strings.Replace(stored, "    both:", "    other:", 1) + "  new: { $secret: n1 }\n"
+	renamed = strings.Replace(renamed, "    preview:", "    renamed:", 1)
 	if _, err := saveAs(t, fx, "writer", "root", renamed); err != nil {
 		t.Fatalf("a rename and a new secret: %v", err)
+	}
+}
+
+// TestImportBringsNoFlag changes a profile that imports flags. The flags count only in
+// the document that holds them.
+func TestImportBringsNoFlag(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	createOpenProfile(t, fx, "child", "schemaVersion: 1\nimports: [root]\nvalues:\n  own: 1\n")
+
+	doc := documentOf(t, fx, "child", 1)
+	if _, err := saveAs(t, fx, "writer", "child", strings.Replace(doc, "own: 1", "db: { preview: 2 }", 1)); err != nil {
+		t.Errorf("a value over an imported entry with a flag: %v", err)
+	}
+}
+
+// TestSaveOverNoIDs saves a document over a revision from before the server made IDs.
+func TestSaveOverNoIDs(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	createOpenProfile(t, fx, "old", "schemaVersion: 1\nvalues:\n  a: { $secret: x }\n")
+
+	doc := documentOf(t, fx, "old", 1)
+	doc = strings.Replace(doc, ", $id: "+partOf(t, lineOf(t, doc, "a"), "$id"), "", 1)
+	storeOpenRevision(t, fx, "old", doc)
+
+	_, err := saveAs(t, fx, "writer", "old", doc+"  b: 1\n")
+	wantRefusal(t, fx, err, refusal{false, []string{"values.a"}, []string{"values.a"}}, 0)
+
+	if _, err = saveAs(t, fx, "opener", "old", doc+"  b: 1\n"); err != nil {
+		t.Errorf("save with profile:open: %v", err)
 	}
 }
 
@@ -385,6 +424,25 @@ func TestMovesOfTheSameSecrets(t *testing.T) {
 
 	if err := rollbackTo(t, fx, "writer", "root", 1); err != nil {
 		t.Errorf("rollback: %v", err)
+	}
+}
+
+// TestTagMadeAgain deletes a tag and makes it again on the same revision.
+func TestTagMadeAgain(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	createOpenProfile(t, fx, "one", "schemaVersion: 1\nvalues:\n  a: { $secret: x }\n")
+	mustMoveProd(t, fx, "one", 1)
+
+	if err := moveProd(t, fx, "writer", "one", 0); err != nil {
+		t.Fatalf("delete the tag: %v", err)
+	}
+
+	wantRefusal(t, fx, moveProd(t, fx, "writer", "one", 1), refusal{false, []string{"values.a"}, nil}, 0)
+
+	if err := moveProd(t, fx, "opener", "one", 1); err != nil {
+		t.Errorf("make the tag again with profile:open: %v", err)
 	}
 }
 
