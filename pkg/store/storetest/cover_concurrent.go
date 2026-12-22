@@ -72,6 +72,14 @@ func RunCoverConcurrent(t *testing.T, newStore CoverConcurrentFactory) {
 		name string
 	}{
 		{
+			name: "disabled target gains an uncovered grant",
+			test: testDisabledTargetGainsGrant,
+		},
+		{
+			name: "disabled granter loses authority",
+			test: testDisabledGranter,
+		},
+		{
 			name: "a concurrent revoke removes cover from a grant",
 			test: testGrantCoverChangeBetweenChecksDirect,
 		},
@@ -1093,4 +1101,68 @@ func testPurgeUnitAuditEntryPreserved(t *testing.T, c *coverConcurrent) {
 	if e.ObjectID != w.ID.String() || len(got) != 1 || got[0] != "removed:gate:cost-cap" {
 		t.Fatalf("purge entry = ID %s, changes %v; want ID %s, changes [removed:gate:cost-cap]", e.ObjectID, got, w.ID)
 	}
+}
+
+func testDisabledTargetGainsGrant(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	checkDisabledGrantRace(t, c, func(_, svc principal.Principal) {
+		c.mustGrant(t, c.bootstrap(), svc, access.RoleInstallationOperator, identity.ServerObject())
+	})
+}
+
+func testDisabledGranter(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	checkDisabledGrantRace(t, c, func(acct, _ principal.Principal) {
+		disableForGrant(t, c, acct)
+	})
+}
+
+func disableForGrant(t *testing.T, c *coverConcurrent, p principal.Principal) {
+	t.Helper()
+	if err := c.st.DisablePrincipal(t.Context(), p.ID, ServerChange(time.Unix(5, 0), principal.Ref(p.ID))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the transaction sees the change. Count audit entries after the racing
+// write so that an extra entry for the refused grant cannot hide in it.
+func checkDisabledGrantRace(t *testing.T, c *coverConcurrent, change func(principal.Principal, principal.Principal)) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	bob := c.personOf(t, "bob@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	c.mustGrant(t, c.bootstrap(), svc, access.RoleViewer, identity.ServerObject())
+	disableForGrant(t, c, svc)
+
+	count := func() int {
+		t.Helper()
+		page, err := c.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(page.Entries)
+	}
+	before := -1
+	racing, _ := c.racing(t, func() {
+		change(acct, svc)
+		before = count()
+	})
+	in := access.GrantInput{
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject(svc.ID),
+		Role:      access.RoleTokenManager,
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: bob.ID},
+	}
+	g, err := racing.Grant(t.Context(), ServerChange(time.Unix(6, 0), in.Object.String()), c.signedIn(acct), in)
+	if before < 0 || !errors.Is(err, access.ErrEscalation) || g.ID != "" || count() != before {
+		t.Fatalf(
+			"grant ID %q, error %v, server entries %d to %d, want transaction refusal without a write",
+			g.ID,
+			err,
+			before,
+			count(),
+		)
+	}
+	c.assertNoGrantOn(t, in.Subject, in.Object)
 }
