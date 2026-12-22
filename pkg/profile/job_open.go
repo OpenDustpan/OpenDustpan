@@ -7,12 +7,16 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
+
+// refusalEntryTime is the longest time to write the entry of a refused open.
+const refusalEntryTime = 5 * time.Second
 
 // JobOpen is the input of OpenForJob. The server fills each field from the
 // stored job and from the live claim, and never from the request.
@@ -62,7 +66,12 @@ func (s *Service) OpenForJob(ctx context.Context, a *Actor, in JobOpen) (JobValu
 	if err != nil {
 		e := s.jobOpenEntry(a, in)
 		e.Outcome, e.Reason = jobOpenOutcome(err), jobOpenReason(err)
-		s.appendRefused(ctx, fence, e)
+
+		// A runner that ends its request must not stop the entry of its refusal.
+		kept, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
+		defer cancel()
+
+		s.appendRefused(kept, fence, e)
 
 		return noJobValues(), err
 	}

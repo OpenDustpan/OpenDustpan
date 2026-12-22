@@ -326,7 +326,7 @@ func buildFixtureOn(
 		OnAuditFailure: nil,
 		Profiles:       svc,
 		Diffs:          diffs,
-		Attachments:    testAttachments(t, store, svc, authz),
+		Attachments:    testAttachments(t, store, store, svc, authz),
 		Opens:          nil,
 		Authenticator:  testAuthn{},
 		Authorizer:     authz,

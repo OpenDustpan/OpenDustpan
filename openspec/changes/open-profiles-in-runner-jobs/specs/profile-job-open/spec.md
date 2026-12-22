@@ -157,6 +157,14 @@ The launcher SHALL mask each secret that feeds a file or a value of the profile 
 - **WHEN** a file of the profile holds a secret between other text, and the tool prints one line of the file
 - **THEN** the job log shows `[masked]` in place of the secret
 
+#### Scenario: Text that an expression makes from a secret
+- **WHEN** an export holds the upper case of a secret inside other text, a list or a map, and the tool prints it
+- **THEN** the job log shows `[masked]` in its place
+
+#### Scenario: Short text that an expression makes from a secret
+- **WHEN** an export holds a text of 1 to 3 bytes that an expression makes from a secret
+- **THEN** the server refuses the open and names the path of the secret
+
 #### Scenario: Secret below a computed map
 - **WHEN** `values.db` is the result of an expression that reads a map with a secret, and `exports.variables` reads `values.db.password`
 - **THEN** the start fails with `profile.secret-variable` and names the variable

@@ -1894,6 +1894,8 @@ const pkg/profile.MaxDocumentBytes untyped int = 262144
 const pkg/profile.MaxEmergencyReason untyped int = 500
 const pkg/profile.MaxImports untyped int = 32
 const pkg/profile.MaxIssuerURLBytes untyped int = 2048
+const pkg/profile.MaxJobMaskBytes untyped int = 1048576
+const pkg/profile.MaxJobMasks untyped int = 184
 const pkg/profile.MaxJobWork untyped int = 1048576
 const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
@@ -2147,6 +2149,7 @@ const pkg/runner/protocol.ErrorKeyExpired untyped string = "key-expired"
 const pkg/runner/protocol.ErrorNoUpstream untyped string = "no-upstream"
 const pkg/runner/protocol.ErrorNotFound untyped string = "not-found"
 const pkg/runner/protocol.ErrorPlanStale untyped string = "plan-stale"
+const pkg/runner/protocol.ErrorProfileRefused untyped string = "profile-refused"
 const pkg/runner/protocol.ErrorRateLimited untyped string = "rate-limited"
 const pkg/runner/protocol.ErrorRetired untyped string = "retired"
 const pkg/runner/protocol.ErrorRulesNotRenderable untyped string = "rules-not-renderable"
@@ -3171,6 +3174,7 @@ func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t 
 func (*pkg/profile.Service).MayOpen(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (bool, error)
 func (*pkg/profile.Service).Object(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/identity.Object, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
+func (*pkg/profile.Service).OpenForJob(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.JobOpen) (pkg/profile.JobValues, error)
 func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) ([]pkg/profile.Deleted, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadClosure(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) ([]pkg/profile.Profile, error)
@@ -7319,6 +7323,9 @@ type pkg/profile.IssuerSettingsStore interface{GetIssuerSettings(ctx context.Con
 type pkg/profile.IssuerStore interface{pkg/profile.Keys; pkg/profile.IssuerSettingsStore; pkg/profile.NamespaceResolver}
 type pkg/profile.JWK struct{Kty string "json:\"kty\""; Use string "json:\"use\""; Alg string "json:\"alg\""; Kid string "json:\"kid\""; N string "json:\"n\""; E string "json:\"e\""}
 type pkg/profile.JWKS struct{Keys []pkg/profile.JWK "json:\"keys\""}
+type pkg/profile.JobFile struct{Name string; Variable string; Content []byte}
+type pkg/profile.JobOpen struct{Job string; Phase pkg/job.PhaseKind; Step string; Unit pkg/identity.Object; Profiles []pkg/job.ProfilePin}
+type pkg/profile.JobValues struct{Files []pkg/profile.JobFile; Variables map[string]string; Values encoding/json.RawMessage; Secrets [][]byte}
 type pkg/profile.Key struct{CreatedAt time.Time; ActivatedAt time.Time; RetiredAt time.Time; DeletedAt time.Time; ID pkg/profile.KeyID; Namespace pkg/namespace.Name; State pkg/profile.KeyState; Public []byte; Sealed []byte}
 type pkg/profile.KeyChange struct{Add []pkg/profile.Key; Move []pkg/profile.KeyMove; Initial bool}
 type pkg/profile.KeyID string
@@ -7538,8 +7545,9 @@ type pkg/runner/client.Transport interface{Do(ctx context.Context, req *pkg/laun
 type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
+type pkg/runner/protocol.CredentialVariable struct{Name string "json:\"name\""; Value string "json:\"value\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
-type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
+type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""; Variables []pkg/runner/protocol.CredentialVariable "json:\"variables,omitempty\""; Values encoding/json.RawMessage "json:\"values,omitempty\""; Secrets [][]byte "json:\"secrets,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
@@ -8827,6 +8835,7 @@ var pkg/principal.ErrTempAdminRead error
 var pkg/profile.ErrAttachmentAuthority error
 var pkg/profile.ErrConflict error
 var pkg/profile.ErrDeletionProtected error
+var pkg/profile.ErrEvaluatorBusy error
 var pkg/profile.ErrFileVariable error
 var pkg/profile.ErrFinal error
 var pkg/profile.ErrFreshRequired error

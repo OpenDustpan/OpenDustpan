@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,10 +11,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher"
 )
 
-// MaxJobMasks is the most secret forms that one open for a job returns. The
-// masker of the launcher holds launcher.MaxMaskValues values. The rest is for the
-// tokens of the job and for the files.
-const MaxJobMasks = launcher.MaxMaskValues - launcher.MaxCredentialFiles
+const (
+	// tokenMasks are the places in the masker of the launcher for its own tokens.
+	tokenMasks = 8
+	// MaxJobMasks is the most secret forms that one open for a job returns. The
+	// masker of the launcher holds launcher.MaxMaskValues values. The rest is for the
+	// tokens of the job and for the files.
+	MaxJobMasks = launcher.MaxMaskValues - launcher.MaxCredentialFiles - tokenMasks
+	// MaxJobMaskBytes is the most bytes of all forms. The launcher reads an answer of
+	// at most 4 MiB, and the answer holds the forms and the exports in base64.
+	MaxJobMaskBytes = 1 << 20
+)
 
 // JobValues is what the tool step of a job gets from its profiles. It holds
 // secrets: do not log it.
@@ -46,7 +52,7 @@ func noJobValues() JobValues {
 // them before.
 func deliver(exports *jobNode, tool string) (JobValues, error) {
 	out := noJobValues()
-	masks := jobMasks{forms: nil, seen: map[string]bool{}}
+	masks := jobMasks{forms: nil, seen: map[string]bool{}, size: 0}
 	size := 0
 
 	files := childrenOf(exports, exportFiles)
@@ -83,9 +89,16 @@ func deliver(exports *jobNode, tool string) (JobValues, error) {
 			out.Variables = map[string]string{}
 		}
 
-		size += len(name) + len(text)
 		out.Variables[name] = text
 	}
+
+	// The JSON form can have six bytes for one byte of a value.
+	encoded, err := json.Marshal(out.Variables)
+	if err != nil {
+		return noJobValues(), fmt.Errorf("%w: %s has no JSON form", ErrInvalid, exportPath(exportVariables))
+	}
+
+	size += len(encoded)
 
 	if tool == string(launcher.ToolOpenTofu) {
 		values, err := openTofuValues(exports, &masks)
@@ -149,9 +162,6 @@ func openTofuValues(exports *jobNode, masks *jobMasks) (json.RawMessage, error) 
 				failed = masks.addLeaf(l)
 			}
 
-			if failed == nil {
-				failed = masks.addComputed(l)
-			}
 		})
 
 		if failed != nil {
@@ -177,11 +187,31 @@ func openTofuValues(exports *jobNode, masks *jobMasks) (json.RawMessage, error) 
 type jobMasks struct {
 	forms [][]byte
 	seen  map[string]bool
+	// size is the number of bytes in forms.
+	size int
 }
 
-// addLeaf adds each secret that feeds l.
+// addLeaf adds each secret that feeds l, and each text in l that an expression made
+// from one. A text that an expression made for another value and that l does not hold
+// stays out: the tool never gets it.
 func (m *jobMasks) addLeaf(l *jobLeaf) error {
+	texts, err := textsOf(l.value)
+	if err != nil {
+		return err
+	}
+
 	for _, s := range l.marks.secrets {
+		if s.derived {
+			held, err := holds(texts, s.text)
+			if err != nil {
+				return err
+			}
+
+			if !held {
+				continue
+			}
+		}
+
 		if err := m.addSecret(s); err != nil {
 			return err
 		}
@@ -190,24 +220,15 @@ func (m *jobMasks) addLeaf(l *jobLeaf) error {
 	return nil
 }
 
-// addComputed adds the text of l when an expression made it from a secret: it can
-// be another text than the secret, for example its upper case. The launcher does
-// the same for the content of each file.
-func (m *jobMasks) addComputed(l *jobLeaf) error {
-	text, isText := l.value.(string)
-	if !isText || len(l.marks.secrets) == 0 || len(text) < launcher.MinMaskLen {
-		return nil
-	}
-
-	return m.add(l.marks.secrets[0], text)
-}
-
 // addSecret adds each form of s: the text, its base64 form, each line, and the
 // JSON form of the text and of each line.
 func (m *jobMasks) addSecret(s *jobSecret) error {
 	switch {
 	case s.text == "":
 		return nil
+	case s.derived && len(s.text) < launcher.MinMaskLen:
+		return fmt.Errorf("%w: an expression makes a text of fewer than %d bytes from the secret %s of profile %q, "+
+			"so a log cannot hide it", ErrInvalid, launcher.MinMaskLen, s.path, s.from.Name)
 	case len(s.text) < launcher.MinMaskLen:
 		return fmt.Errorf("%w: the secret %s of profile %q has fewer than %d bytes, so a log cannot hide it",
 			ErrInvalid, s.path, s.from.Name, launcher.MinMaskLen)
@@ -235,23 +256,11 @@ func (m *jobMasks) addSecret(s *jobSecret) error {
 	return nil
 }
 
-// add adds text and its two JSON forms. Some tools write <, > and & with an
-// escape in JSON, and some do not.
+// add adds text in each form that a tool prints.
 func (m *jobMasks) add(s *jobSecret, text string) error {
-	forms := []string{text}
-
-	for _, html := range []bool{true, false} {
-		var buf bytes.Buffer
-
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(html)
-
-		if err := enc.Encode(text); err != nil {
-			return fmt.Errorf("%w: the secret %s of profile %q has no JSON form", ErrInvalid, s.path, s.from.Name)
-		}
-
-		quoted := strings.TrimSuffix(buf.String(), "\n")
-		forms = append(forms, quoted[1:len(quoted)-1])
+	forms, err := formsOf(text)
+	if err != nil {
+		return fmt.Errorf("the secret %s of profile %q: %w", s.path, s.from.Name, err)
 	}
 
 	for _, form := range forms {
@@ -267,6 +276,11 @@ func (m *jobMasks) add(s *jobSecret, text string) error {
 		if len(m.forms) >= MaxJobMasks {
 			return fmt.Errorf("%w: the secrets of the job have more than %d lines and forms that a log must hide, "+
 				"the last at %s of profile %q", ErrLimit, MaxJobMasks, s.path, s.from.Name)
+		}
+
+		if m.size += len(form); m.size > MaxJobMaskBytes {
+			return fmt.Errorf("%w: the forms of the secrets of the job that a log must hide have more than %d bytes, "+
+				"the last at %s of profile %q", ErrLimit, MaxJobMaskBytes, s.path, s.from.Name)
 		}
 
 		m.seen[form] = true

@@ -70,9 +70,11 @@ type mem struct {
 	entries    map[namespace.Name][]audit.Entry
 	// failAppend makes the audit port refuse an Append, for a test.
 	failAppend bool
-	records    idempotency.Store
-	sessions   map[namespace.Name]map[string]*profile.Session
-	keys       map[secret.Scope]secret.WrappedKey
+	// gets counts the calls of Get.
+	gets     int
+	records  idempotency.Store
+	sessions map[namespace.Name]map[string]*profile.Session
+	keys     map[secret.Scope]secret.WrappedKey
 	// attachments, units and collections serve the port profile.Attachments.
 	attachments map[profile.AttachmentID]*profile.Attachment
 	units       map[string]*memUnit
@@ -86,6 +88,7 @@ func newMem() *mem {
 		profiles:    map[profile.ID]*memProfile{},
 		entries:     map[namespace.Name][]audit.Entry{},
 		failAppend:  false,
+		gets:        0,
 		records:     idempotencytest.NewMemory(),
 		sessions:    map[namespace.Name]map[string]*profile.Session{},
 		keys:        map[secret.Scope]secret.WrappedKey{},
@@ -225,6 +228,8 @@ func (m *mem) Create(
 func (m *mem) Get(_ context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.gets++
 
 	for _, p := range m.profiles {
 		byID := ref.ID != "" && p.ID == ref.ID

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // jobRevision is one profile revision that a job reads.
@@ -67,7 +69,7 @@ func (e *jobEval) computeInTime(ctx context.Context, roots []fixedProfile) (*job
 	defer cancel()
 
 	out, err := e.compute(limited, roots)
-	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+	if err != nil && limited.Err() != nil && ctx.Err() == nil && !errors.Is(err, namespace.ErrUnavailable) {
 		return nil, fmt.Errorf("%w: the profiles of the job take more than %s to compute", ErrLimit, e.limit)
 	}
 
@@ -267,7 +269,7 @@ func (o *ownValues) literals(plain map[string]string) error {
 				return fmt.Errorf("%w: profile %q has no secret at %s", ErrInvalid, o.rev.at.Name, l.entry.Path)
 			}
 
-			leaf.marks.secrets = []*jobSecret{{path: l.entry.Path, from: o.rev.at, text: text}}
+			leaf.marks.secrets = []*jobSecret{{path: l.entry.Path, from: o.rev.at, text: text, derived: false}}
 			leaf.value, leaf.unknown = text, plain == nil
 		} else if holdsExpression(l.entry.Value) {
 			o.pending = append(
@@ -426,6 +428,7 @@ func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string)
 	}
 
 	unknown := false
+	marks := jobMarks{secrets: nil, never: false}
 
 	for _, ref := range reads {
 		got, err := o.read(ctx, ref)
@@ -433,10 +436,16 @@ func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string)
 			return nil, err
 		}
 
-		leaf.marks.add(got.marks)
+		if err := o.eval.pay(len(got.marks.secrets)); err != nil {
+			return nil, err
+		}
+
+		marks.add(got.marks)
 
 		unknown = unknown || got.unknown
 	}
+
+	leaf.marks.add(marks)
 
 	if unknown {
 		leaf.unknown = true
@@ -446,13 +455,51 @@ func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string)
 
 	// The expression sees only the paths whose marks count above. So a read that
 	// Reads does not name finds no value, and no value can lose its mark.
-	out, err := o.eval.svc.evaluator.Eval(ctx, inner, o.tree.valuesAt(reads))
+	out, err := o.run(ctx, inner, o.tree.valuesAt(reads))
 	if err != nil {
-		// The error of the engine may quote a value, so it stays out.
-		return nil, o.noCompute()
+		return nil, err
 	}
 
-	return out.Value, o.eval.spend(out.Value)
+	if err := o.eval.spend(out.Value); err != nil {
+		return nil, err
+	}
+
+	return out.Value, o.markDerived(leaf, inner, reads, marks, out.Value)
+}
+
+const (
+	// slowRuns is how often an expression may reach the time limit of one run. On a
+	// loaded server a small expression can reach it too.
+	slowRuns = 3
+	// busyWait is the time between two tries while no run is free.
+	busyWait = 20 * time.Millisecond
+)
+
+// run computes inner. The runs of the server have one limit for all callers, so it
+// waits for a free one: the load of others must not look like a wrong profile. It
+// returns namespace.ErrUnavailable when none is free in the time of the job.
+func (o *ownValues) run(ctx context.Context, inner string, values map[string]any) (Evaluation, error) {
+	var none Evaluation
+
+	for slow := 1; ; {
+		out, err := o.eval.svc.evaluator.Eval(ctx, inner, values)
+
+		switch {
+		case err == nil:
+			return out, nil
+		case errors.Is(err, ErrEvaluatorBusy):
+			select {
+			case <-ctx.Done():
+				return none, fmt.Errorf("%w: no run of an expression is free", namespace.ErrUnavailable)
+			case <-time.After(busyWait):
+			}
+		case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && slow < slowRuns:
+			slow++
+		default:
+			// The error of the engine may quote a value, so it stays out.
+			return none, o.noCompute()
+		}
+	}
 }
 
 func (o *ownValues) noCompute() error {

@@ -72,6 +72,25 @@ func (h *Handler) approve(
 	return nil
 }
 
+// approvalNotice returns the text for a caller when the effective location now is
+// not the approved one, or "" when nothing waits. A write that keeps the settings
+// can leave a new default connection without an approval, and the answer must not
+// look as if the write approved it.
+func approvalNotice(now, approved unitsettings.ApprovedLocation) string {
+	if now.Repository == "" || now == approved {
+		return ""
+	}
+
+	connection := "no connection"
+	if now.Connection != "" {
+		connection = "connection " + now.Connection
+	}
+
+	return fmt.Sprintf("the code location with %s and repository %q waits for an approval, and a job of the unit "+
+		"gets no profile from it: a person who can attach the profiles of the unit must save the settings and name "+
+		"the connection", connection, now.Repository)
+}
+
 // seenConnection reports whether the caller of the write of next knows the
 // connection of the location after. A new default connection of the namespace
 // changes the location with no write, and it changes no version. A client that

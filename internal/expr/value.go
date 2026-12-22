@@ -56,7 +56,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	select {
 	case e.limiter.slots <- struct{}{}:
 	default:
-		return profile.Evaluation{}, fmt.Errorf("%w: no run is free", profile.ErrReference)
+		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, profile.ErrEvaluatorBusy)
 	}
 
 	// The virtual machine of Expr has no way to stop a run from outside. The

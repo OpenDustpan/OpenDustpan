@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"time"
 )
@@ -32,10 +33,15 @@ type Evaluator interface {
 	Reads(source string) ([][]string, error)
 	// Eval computes source against values. It returns ErrReference for a
 	// name other than values, and an error that names the failure for an
-	// expression that does not compute. An expression never panics: a panic
+	// expression that does not compute. The error is ErrEvaluatorBusy too when no
+	// run is free, and context.DeadlineExceeded when the run takes too long. An expression never panics: a panic
 	// is an error.
 	Eval(ctx context.Context, source string, values map[string]any) (Evaluation, error)
 }
+
+// ErrEvaluatorBusy reports an expression that did not run, because each run of the
+// server is in use. The same call can succeed later.
+var ErrEvaluatorBusy = errors.New("no run of an expression is free")
 
 // EvalKinds are the kinds of Evaluation.Kind.
 const (

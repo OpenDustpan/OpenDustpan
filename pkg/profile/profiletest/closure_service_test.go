@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,10 +12,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
+// openAll lets the caller open each profile.
+func openAll(context.Context, profile.Profile) error { return nil }
+
 func closureNames(t *testing.T, fx openFixture, root profile.Profile, at profile.At) ([]string, error) {
 	t.Helper()
 
-	got, err := fx.svc.ReadClosure(t.Context(), fx.ns, root.ID, at)
+	got, err := fx.svc.ReadClosure(t.Context(), fx.ns, root.ID, at, openAll)
 
 	names := make([]string, 0, len(got))
 	for i := range got {
@@ -40,6 +44,31 @@ func TestReadClosureFollowsEachRead(t *testing.T) {
 	got, err := closureNames(t, fx, root, profile.At{Number: 0, Tag: ""})
 	if want := []string{"deep", "left", "read", "right"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("closure = %v, %v, want %v", got, err, want)
+	}
+}
+
+// TestReadClosureReadsEachProfileOnce proves that the walk finds a name once, so
+// one name gives one profile, and that it checks each profile once.
+func TestReadClosureReadsEachProfileOnce(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "deep", "schemaVersion: 1\n")
+	createOpenProfile(t, fx, "left", "schemaVersion: 1\nimports: [deep]\n")
+	createOpenProfile(t, fx, "right", "schemaVersion: 1\nimports: [deep]\n")
+	root := createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [left, right]\n")
+
+	checks := 0
+	fx.m.gets = 0
+
+	_, err := fx.svc.ReadClosure(t.Context(), fx.ns, root.ID, profile.At{Number: 0, Tag: ""},
+		func(context.Context, profile.Profile) error {
+			checks++
+
+			return nil
+		})
+	if err != nil || fx.m.gets != 4 || checks != 3 {
+		t.Errorf("closure = %v with %d reads and %d checks, want 4 reads and 3 checks", err, fx.m.gets, checks)
 	}
 }
 

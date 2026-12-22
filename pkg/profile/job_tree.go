@@ -13,6 +13,8 @@ type jobSecret struct {
 	from fixedProfile
 	// text is empty when the tree was computed without the secrets.
 	text string
+	// derived reports a text that an expression made from the secret at path.
+	derived bool
 }
 
 // jobMarks are what a value of a job inherits from the paths that it reads.

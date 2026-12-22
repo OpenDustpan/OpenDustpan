@@ -112,6 +112,9 @@ type settingsResponse struct {
 	Effective effectiveBody `json:"effective"`
 	// Approved is the code location that the unit may give its profiles to.
 	Approved approvedBody `json:"approvedLocation"`
+	// ApprovalNotice says that the effective code location waits for an approval.
+	// It is empty when the approved location is the effective one.
+	ApprovalNotice string `json:"approvalNotice"`
 }
 
 // approvedBody is the approved code location of a unit. Both fields are empty
@@ -177,6 +180,8 @@ type bulkResult struct {
 	Status  string     `json:"status"`
 	Version int64      `json:"version"`
 	Error   *bulkError `json:"error,omitempty"`
+	// ApprovalNotice is the text of settingsResponse.ApprovalNotice.
+	ApprovalNotice string `json:"approvalNotice,omitempty"`
 }
 
 // bulkResponse holds one result for each unit of the request, in its order.
@@ -325,6 +330,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			ReviewRequests: boolField{Value: e.ReviewRequests.Value, Origin: string(e.ReviewRequests.Origin)},
 			Steps:          stepsField{Value: stepBodies(e.Steps.Value), Origin: string(e.Steps.Origin)},
 		},
-		Approved: approvedBody{Connection: s.Approved.Connection, Repository: s.Approved.Repository},
+		Approved:       approvedBody{Connection: s.Approved.Connection, Repository: s.Approved.Repository},
+		ApprovalNotice: approvalNotice(v.LocationNow(), s.Approved),
 	}
 }

@@ -165,6 +165,13 @@ func (h *Handler) replace(
 		return unitsettingssvc.View{}, err
 	}
 
+	approved := cur.Settings.Approved
+	if in.Approval != nil {
+		approved = in.Approval.Location
+	}
+
+	t.notice = approvalNotice(cur.LocationAfter(&in), approved)
+
 	view, err := h.service.Put(ctx, &in, expected, entryOf(r, p))
 	if err != nil {
 		return unitsettingssvc.View{}, err
@@ -488,7 +495,9 @@ func (h *Handler) bulkItem(r *http.Request, p identity.Principal, ns *target, ru
 		return h.bulkFailure(r, run.item.ID, err)
 	}
 
-	return bulkResult{ID: run.item.ID, Status: statusOK, Version: view.Settings.Version, Error: nil}
+	return bulkResult{
+		ID: run.item.ID, Status: statusOK, Version: view.Settings.Version, Error: nil, ApprovalNotice: t.notice,
+	}
 }
 
 // bulkTarget finds the unit of an item and checks the actions of the wrapper on
@@ -543,7 +552,7 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 		faultlog.LogInternal(r.Context(), h.logger, "bulk item failed", faultlog.Cause(err), pr.Code)
 	}
 
-	return bulkResult{ID: id, Status: statusError, Version: 0, Error: &failure}
+	return bulkResult{ID: id, Status: statusError, Version: 0, Error: &failure, ApprovalNotice: ""}
 }
 
 // requireIfMatch returns the version of the If-Match header. The header holds

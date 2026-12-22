@@ -249,9 +249,9 @@ func (*Handler) keyedSecretRoute(
 // Routes returns a copy of the route table.
 func (h *Handler) Routes() []Route {
 	out := make([]Route, len(h.routes))
-	for i, rt := range h.routes {
-		out[i] = rt
-		out[i].Actions = append([]identity.Action(nil), rt.Actions...)
+	for i := range h.routes {
+		out[i] = h.routes[i]
+		out[i].Actions = append([]identity.Action(nil), h.routes[i].Actions...)
 	}
 
 	return out

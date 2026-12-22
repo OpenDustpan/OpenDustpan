@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -170,8 +171,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h.SetFreshPolicy(nil)
 
 	h.routes = h.buildRoutes()
-	for _, rt := range h.routes {
-		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(rt))
+	for i := range h.routes {
+		rt := &h.routes[i]
+		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(*rt))
 	}
 
 	return h, nil
@@ -185,6 +187,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // writeError answers err through the shared error module of the
 // tool-neutral APIs, with the classes of the profile service.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, profileattachsvc.ErrNoPrincipal) && err.Error() != profileattachsvc.ErrNoPrincipal.Error() {
+		faultlog.LogInternal(ctx, h.logger, "record the refusal of an attachment authority", faultlog.Cause(err),
+			errcode.ProfileAttachmentAuthority)
+	}
+
 	problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: profileErrors}.Write(ctx, w, err)
 }
 
@@ -244,8 +251,12 @@ func profileErrors(err error) (problem.Problem, bool) {
 // keep their own code: a refused change of the routing of a profile, and an
 // attachment authority that may not open the profile.
 func keepDenied(err error) (problem.Problem, bool) {
-	if errors.Is(err, profile.ErrAttachmentAuthority) {
-		return problem.New(http.StatusForbidden, errcode.ProfileAttachmentAuthority, err.Error()), true
+	// The error can also hold the failure to record the refusal, with text of the
+	// database. The answer holds only the fixed text of the class.
+	for _, class := range []error{profileattachsvc.ErrNoPrincipal, profile.ErrAttachmentAuthority} {
+		if errors.Is(err, class) {
+			return problem.New(http.StatusForbidden, errcode.ProfileAttachmentAuthority, class.Error()), true
+		}
 	}
 
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
