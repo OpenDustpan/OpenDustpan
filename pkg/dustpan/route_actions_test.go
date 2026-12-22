@@ -804,9 +804,10 @@ const (
 // discoveryServer opens a store with namespace acme, principals alice and bob,
 // collections team-a and team-b, one OpenTofu workspace in each collection,
 // and returns a server over it whose authorizer is the real access authorizer.
-// grantAlice, when not empty, is the role granted to alice on team-a.
+// grantAlice, when not empty, is the role granted to alice on team-a. Each
+// function of extra gives one more option of the server.
 func discoveryServer(
-	t *testing.T, grantAlice string,
+	t *testing.T, grantAlice string, extra ...func(*sqlite.Store) dustpan.Option,
 ) (*dustpan.Server, *sqlite.Store) {
 	t.Helper()
 
@@ -823,7 +824,12 @@ func discoveryServer(
 		grantDiscoveryAlice(t, st, at, teams[0], grantAlice)
 	}
 
-	srv := newDiscoveryServer(t, st, blobs, at)
+	opts := make([]dustpan.Option, 0, len(extra))
+	for _, option := range extra {
+		opts = append(opts, option(st))
+	}
+
+	srv := newDiscoveryServer(t, st, blobs, at, opts...)
 	registerServer(srv, st, at.UTC)
 
 	return srv, st
@@ -1013,7 +1019,9 @@ func discoveryPrincipal(subject string) identity.Principal {
 
 // newDiscoveryServer returns a server over st and blobs with test principals
 // alice and bob.
-func newDiscoveryServer(t *testing.T, st *sqlite.Store, blobs *fs.Store, at time.Time) *dustpan.Server {
+func newDiscoveryServer(
+	t *testing.T, st *sqlite.Store, blobs *fs.Store, at time.Time, extra ...dustpan.Option,
+) *dustpan.Server {
 	t.Helper()
 
 	tokens := map[string]identity.Principal{
@@ -1026,7 +1034,7 @@ func newDiscoveryServer(t *testing.T, st *sqlite.Store, blobs *fs.Store, at time
 		t.Fatalf("key wrapper: %v", wrapperErr)
 	}
 
-	srv, serverErr := dustpan.NewServer(append(signInOptions(t, st),
+	srv, serverErr := dustpan.NewServer(append(append(signInOptions(t, st), extra...),
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
 		dustpan.WithStackStore(st),

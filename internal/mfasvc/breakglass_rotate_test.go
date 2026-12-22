@@ -304,7 +304,8 @@ func TestBreakGlassRotate(t *testing.T) {
 
 // TestBreakGlassRotateStaleSignInRefused checks the service's own fresh
 // sign-in check: a rotation with a stale sign-in, or with a new sign-in whose
-// factor gives no fresh step, returns the fresh-step refusal and changes nothing. The service reads no fresh-step setting.
+// factor gives no fresh step, returns the fresh-step refusal and changes
+// nothing. The service reads no fresh-step setting.
 // TestBreakGlassRouteFreshStep in the HTTP adapter checks the step with the
 // installation setting off.
 func TestBreakGlassRotateStaleSignInRefused(t *testing.T) {
