@@ -109,6 +109,45 @@ func TestClaimMergeAdapter_DocumentSerialDiffers(t *testing.T) {
 	}
 }
 
+// TestClaimMergeAdapter_SerialMismatchHasItsOwnEntry sends an upload outside
+// the claim of its job and then a document whose serial is not the declared
+// one, for one holder in one window of the denial limiter. Each cause writes
+// its own entry, although both answer with the same code.
+func TestClaimMergeAdapter_SerialMismatchHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	e := newClaimMergeEnv(t)
+	before := len(deniedEntriesWithReason(e.entries, ""))
+
+	outside := e.create(t, "token-job", e.body("a"))
+	mismatch := strings.Replace(e.body("a"), `"serial":5`, `"serial":4`, 1)
+	declared := e.create(t, "token-job-a", mismatch)
+
+	for _, upload := range []struct{ target, content string }{
+		{outside.Attributes.UploadURL, e.body("a")},
+		{declared.Attributes.UploadURL, mismatch},
+	} {
+		rec := e.put(t, upload.target, upload.content)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "state-version.invalid") {
+			t.Fatalf("upload = %d %s, want 422 state-version.invalid", rec.Code, rec.Body)
+		}
+	}
+
+	denied := deniedSince(e.entries, before)
+	if len(denied) != 2 {
+		t.Fatalf("denials = %+v, want one for each cause", denied)
+	}
+
+	for i, want := range []struct{ version, reason string }{
+		{outside.ID, "outside its claim"}, {declared.ID, "document 4, declared 5"},
+	} {
+		if denied[i].Subject != "tester" || denied[i].Version != want.version ||
+			!strings.Contains(denied[i].Reason, want.reason) {
+			t.Fatalf("denial %d = %+v, want version %s and reason %q", i, denied[i], want.version, want.reason)
+		}
+	}
+}
+
 // TestCreateStateClaimSerialDenials proves that a create that the service
 // refuses for its client serial, or for a missing base of the claim, writes one
 // denied unit:write entry, and answers 500 when that entry is lost. A stale

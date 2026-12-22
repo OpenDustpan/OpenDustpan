@@ -10412,11 +10412,11 @@ type GetLiveClaimOfStateVersionRow struct {
 // client declared: the version is still pending. last_client_serial is -1
 // before the first upload of the claim, and base_serial is -1 when the base is
 // not a finalized version of the workspace.
-// Defense in depth: each write of a claim runs under the FOR UPDATE lock of
-// the namespace row, which already makes the writers wait for each other. The
-// lock of the claim row does not rely on that lock. It stays so that a writer
-// that does not take the namespace lock still waits for this transaction,
-// which records the client serial.
+// Defense in depth: this transaction holds the namespace row FOR UPDATE. Each
+// other write of a claim takes that row FOR UPDATE or FOR SHARE, so it waits
+// for this transaction. The lock of the claim row does not rely on that lock.
+// It stays so that a writer that does not take the namespace row still waits
+// for this transaction, which records the client serial.
 func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (GetLiveClaimOfStateVersionRow, error) {
 	row := q.db.QueryRow(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
 	var i GetLiveClaimOfStateVersionRow
