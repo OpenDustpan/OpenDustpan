@@ -876,9 +876,10 @@ func TestStoppedWorkerWritesNoEntryAfterALaterChange(t *testing.T) {
 			later.ChangedBy = "bob"
 
 			// The read before the second scope finds the later change.
-			reads := 0
+			reads, second := 0, map[audit.ChainState]int{audit.ChainStateOn: 3, audit.ChainStateOff: 2}[to]
 			f.beforeRead = func() {
-				if reads++; reads == map[audit.ChainState]int{audit.ChainStateOn: 3, audit.ChainStateOff: 2}[to] {
+				reads++
+				if reads == second {
 					f.rec = later
 				}
 			}
@@ -901,8 +902,10 @@ func TestStoppedWorkerKeepsTheWaitOfAnotherInstance(t *testing.T) {
 	t.Parallel()
 
 	for _, to := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
-		// last is the store of the record that ends the change.
-		for name, last := range map[string]bool{"before the first read": false, "before the last store": true} {
+		for name, stop := range map[string]func(f *fakeChain, waiting audit.ChainRecord){
+			"before the first read": func(f *fakeChain, waiting audit.ChainRecord) { f.rec = waiting },
+			"before the last store": waitBeforeTheLastStore,
+		} {
 			t.Run(string(to)+"/"+name, func(t *testing.T) {
 				t.Parallel()
 
@@ -914,21 +917,10 @@ func TestStoppedWorkerKeepsTheWaitOfAnotherInstance(t *testing.T) {
 					ChangedAt: stale.Change.At, ChangedBy: stale.Change.By, State: to, Pending: true,
 					EnteredMaintenance: true, MigratingAt: time.Time{}, LogReplaced: false,
 				}
+				stop(f, waiting)
 
-				if last {
-					f.beforeSwap = func() {
-						if to == audit.ChainStateOff || f.rec.Pending {
-							f.rec = waiting
-						}
-					}
-				} else {
-					f.rec = waiting
-				}
-
-				if err := audit.MigrateChain(
-					t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}},
-					stale.Change, stale.Started,
-				); err != nil {
+				fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
+				if err := audit.MigrateChain(t.Context(), f, fences, stale.Change, stale.Started); err != nil {
 					t.Fatalf("migration of the stopped worker: %v", err)
 				}
 
@@ -936,6 +928,16 @@ func TestStoppedWorkerKeepsTheWaitOfAnotherInstance(t *testing.T) {
 					t.Fatalf("record = %+v, want the wait of the other instance %+v", f.rec, waiting)
 				}
 			})
+		}
+	}
+}
+
+// waitBeforeTheLastStore puts waiting in f before the store of the record that
+// ends the change. A change to on stores the record one time before that.
+func waitBeforeTheLastStore(f *fakeChain, waiting audit.ChainRecord) {
+	f.beforeSwap = func() {
+		if waiting.State == audit.ChainStateOff || f.rec.Pending {
+			f.rec = waiting
 		}
 	}
 }

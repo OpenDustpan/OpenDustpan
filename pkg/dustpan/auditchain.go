@@ -462,11 +462,11 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 		return err
 	}
 
-	if err := c.refuseWhileRestoring(ctx); err != nil {
+	if err = c.refuseWhileRestoring(ctx); err != nil {
 		return err
 	}
 
-	if err := c.refuseWhileMigrating(ctx); err != nil {
+	if err = c.refuseWhileMigrating(ctx); err != nil {
 		return err
 	}
 
@@ -479,7 +479,7 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 
 	approved := chainMigration{Change: change, Started: audit.ChangeOf(rec)}
 
-	if err := c.commitApproval(ctx, caller, approved); err != nil {
+	if err = c.commitApproval(ctx, caller, approved); err != nil {
 		// The approval did not commit, so no migration runs and none leaves
 		// maintenance mode. Undo the entry of this call, also when another
 		// instance won the approval.

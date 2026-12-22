@@ -146,6 +146,8 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 		{name: "a swap compares each field of the chain record", test: testChainRecordSwapFields},
 		{name: "concurrent swaps of one chain record have one winner", test: testChainRecordSwapRace},
 		{name: "concurrent updates of the chain record lose no change", test: testChainRecordUpdates},
+		{name: "a stopped worker to off changes nothing after its change ended", test: testChainStoppedWorkerOff},
+		{name: "a stopped worker to on changes nothing after its change ended", test: testChainStoppedWorkerOn},
 		{name: "a check of each scope answers the result of check", test: testChainCheckEach},
 		{name: "concurrent appends keep the chain", test: testChainConcurrentAppends},
 		{
@@ -290,6 +292,78 @@ func listScope(t *testing.T, s ChainStore, ns namespace.Name) []audit.Entry {
 	}
 
 	return out
+}
+
+func testChainStoppedWorkerOff(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	tl := newTimeline(t, ts.Store)
+	tl.append(1)
+	tl.stoppedWorker(audit.ChainStateOff, audit.ChainStateOn)
+}
+
+func testChainStoppedWorkerOn(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	tl := newTimeline(t, ts.Store)
+	tl.append(1)
+	tl.migrate(audit.ChainStateOff)
+	tl.stoppedWorker(audit.ChainStateOn, audit.ChainStateOff)
+}
+
+// stoppedWorker runs an approved change to state to, and then runs it again as a
+// worker that stopped before its first read. In the first repeat an instance waits
+// for another change, and in the second a later change to opposite ended. No repeat
+// may change the record or write an entry.
+func (tl *timeline) stoppedWorker(to, opposite audit.ChainState) {
+	tl.t.Helper()
+
+	started := audit.ChangeOf(tl.record())
+	change := audit.ChainChange{At: tl.tick(), By: "alice", To: to}
+	fences := []namespace.Fence{tl.ns.Fence(), audit.ServerFence()}
+
+	repeat := func(name string, want error) {
+		rec, entries := tl.record(), len(listScope(tl.t, tl.s, tl.ns.Name))
+
+		if err := audit.MigrateChain(tl.t.Context(), tl.s, fences, change, started); !errors.Is(err, want) {
+			tl.t.Errorf("%s: err = %v, want %v", name, err, want)
+		}
+
+		if got := tl.record(); got != rec {
+			tl.t.Errorf("%s: record = %+v, want %+v", name, got, rec)
+		}
+
+		if got := len(listScope(tl.t, tl.s, tl.ns.Name)); got != entries {
+			tl.t.Errorf("%s: %d entries, want %d", name, got, entries)
+		}
+	}
+
+	if err := audit.MigrateChain(tl.t.Context(), tl.s, fences, change, started); err != nil {
+		tl.t.Fatalf("migrate the chain %s: %v", to, err)
+	}
+
+	waiting := tl.record()
+	waiting.Pending = true
+
+	if err := StoreRecord(tl.t.Context(), tl.s, waiting); err != nil {
+		tl.t.Fatalf("store the wait of another instance: %v", err)
+	}
+
+	repeat("repeat while an instance waits", nil)
+	tl.migrate(opposite)
+	repeat("repeat after a later change", audit.ErrChainRecordChanged)
+}
+
+// record returns the chain record of the store.
+func (tl *timeline) record() audit.ChainRecord {
+	tl.t.Helper()
+
+	rec, err := tl.s.ChainRecord(tl.t.Context())
+	if err != nil {
+		tl.t.Fatalf("read the chain record: %v", err)
+	}
+
+	return rec
 }
 
 func testChainStepChanges(t *testing.T, ts ChainTestStore) {

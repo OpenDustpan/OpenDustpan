@@ -329,7 +329,7 @@ type migration struct {
 
 func (m migration) run(ctx context.Context, fences []namespace.Fence) error {
 	if m.change.To == ChainStateOn {
-		if err := m.save(ctx, true); err != nil {
+		if err := m.begin(ctx); err != nil {
 			return err
 		}
 	}
@@ -349,7 +349,7 @@ func (m migration) run(ctx context.Context, fences []namespace.Fence) error {
 		}
 	}
 
-	return m.save(ctx, false)
+	return m.end(ctx)
 }
 
 // check returns nil when this run may write while the record is rec. It returns
@@ -378,23 +378,38 @@ func (m migration) check(rec ChainRecord) error {
 	}
 }
 
-// save stores the record of the change, with a wait while running is true. It
-// keeps EnteredMaintenance and LogReplaced of the record that it replaces, so a
-// mark that another writer sets while the migration runs is not lost. It decides
-// with check from the record that it reads.
-func (m migration) save(ctx context.Context, running bool) error {
+// begin stores the record of a running change to on: the new state, with a wait
+// and the mark of the running migration.
+func (m migration) begin(ctx context.Context) error {
+	next := m.ended()
+	next.Pending, next.MigratingAt = true, m.change.At
+
+	return m.save(ctx, next)
+}
+
+// end stores the record of the change with no wait.
+func (m migration) end(ctx context.Context) error {
+	return m.save(ctx, m.ended())
+}
+
+// ended returns the record of the change after its migration.
+func (m migration) ended() ChainRecord {
+	return ChainRecord{
+		ChangedAt: m.change.At, ChangedBy: m.change.By, State: m.change.To, Pending: false,
+		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+	}
+}
+
+// save stores next. It keeps EnteredMaintenance and LogReplaced of the record that
+// it replaces, so a mark that another writer sets while the migration runs is not
+// lost. It decides with check from the record that it reads.
+func (m migration) save(ctx context.Context, next ChainRecord) error {
 	_, err := UpdateChainRecord(ctx, m.store, func(rec ChainRecord) (ChainRecord, error) {
 		if err := m.check(rec); err != nil {
 			return rec, err
 		}
 
-		next := ChainRecord{
-			ChangedAt: m.change.At, ChangedBy: m.change.By, State: m.change.To, Pending: running,
-			EnteredMaintenance: rec.EnteredMaintenance, MigratingAt: time.Time{}, LogReplaced: rec.LogReplaced,
-		}
-		if running {
-			next.MigratingAt = m.change.At
-		}
+		next.EnteredMaintenance, next.LogReplaced = rec.EnteredMaintenance, rec.LogReplaced
 
 		return next, nil
 	})
