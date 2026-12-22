@@ -1,5 +1,5 @@
-// Package jobunits adapts the job store to the identity port that answers the
-// unit of the job of a job token. The rule of job tokens bounds every action
+// Package jobunits adapts the job store to the identity ports that answer the
+// unit of the job of a job token, and whether that job is canceling. The rule of job tokens bounds every action
 // of a token to that unit, and it reads the unit on every request, so this
 // adapter is the only place that turns a job ID into a unit.
 package jobunits
@@ -21,7 +21,10 @@ type Service struct {
 	jobs job.Store
 }
 
-var _ identity.JobUnits = (*Service)(nil)
+var (
+	_ identity.JobUnits   = (*Service)(nil)
+	_ identity.JobCancels = (*Service)(nil)
+)
 
 // New returns the reader of the unit of a job over jobs. It returns
 // ErrMissingStore when jobs is nil: a reader with no store would answer no
@@ -62,4 +65,21 @@ func (s *Service) UnitOfJob(ctx context.Context, jobID string) (identity.JobUnit
 	}
 
 	return unit, nil
+}
+
+// Canceling implements identity.JobCancels. It reads the job on each call, so a
+// cancel counts for the next request. It returns an error that wraps
+// identity.ErrJobNotFound for an unknown job. Every other failure comes back
+// wrapped, and the text names no job ID.
+func (s *Service) Canceling(ctx context.Context, jobID string) (bool, error) {
+	j, err := s.jobs.Get(ctx, job.ID(jobID))
+	if errors.Is(err, job.ErrNotFound) {
+		return false, fmt.Errorf("%w: the job does not exist", identity.ErrJobNotFound)
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("read the job of the cancel reader: %w", err)
+	}
+
+	return j.State == job.StateCanceling, nil
 }

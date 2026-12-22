@@ -317,6 +317,14 @@ func sweepFixture(t *testing.T) fixture {
 	return newFixtureWith(t, "", job.OperationPlan)
 }
 
+// cancelingFixture is newFixture with a canceling job whose operation holds no
+// cancel, as if the store of the operations lost it.
+func cancelingFixture(t *testing.T) fixture {
+	t.Helper()
+
+	return newFixtureOf(t, jobWeb, job.OperationPlan, job.StateCanceling)
+}
+
 // unknownOperationFixture is a fixture whose job has an operation that the
 // job proxy does not know.
 func unknownOperationFixture(t *testing.T) fixture {
@@ -363,6 +371,11 @@ func TestServiceHostile(t *testing.T) {
 		op.Claim.Owner = "rnr-b"
 		f.ops.set(op)
 	}
+	canceled := func(f fixture) {
+		op := liveOp()
+		op.CancelRequested = true
+		f.ops.set(op)
+	}
 	none := func(fixture) {}
 
 	cases := []struct {
@@ -404,6 +417,22 @@ func TestServiceHostile(t *testing.T) {
 			name: "credential after a takeover", prepare: takenOver, call: credential(runner.SessionKindProxy, nsAcme),
 			want: runner.ErrClaimLost, reason: proxysessionsvc.ReasonClaimLost,
 			fixture: newFixture,
+		},
+		{
+			name: "assignment after a cancel", prepare: canceled, call: assignment(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: newFixture,
+		},
+		{
+			name: "credential after a cancel", prepare: canceled, call: credential(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: newFixture,
+		},
+		{
+			name: "assignment of a canceling job", prepare: none, call: assignment(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: cancelingFixture,
+		},
+		{
+			name: "credential of a canceling job", prepare: none, call: credential(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: cancelingFixture,
 		},
 		{
 			name: "assignment of a claim of another runner", prepare: otherRunner,

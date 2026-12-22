@@ -382,6 +382,15 @@ records `unit:write` with outcome `denied` in the audit log.
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+<!-- code-rule: identity.ErrJobCanceling -->
+- After a user cancels a job, its job token can only write state under the lock
+  that the job took itself, and release this lock. A plan phase can only release
+  it. No grant of the person who started the job adds an action. The token ends
+  when the job ends, at the latest 12 minutes after the cancel. The reason: a
+  tool that stops must save what it already changed, and a canceled job must
+  start nothing new. The server answers 403 with the code `access.denied`, or
+  `gate.denied` for a state write of a plan phase, and writes an audit entry with
+  the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that
