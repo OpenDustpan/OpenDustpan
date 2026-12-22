@@ -1106,7 +1106,8 @@ func (s *Service) checkBreakGlass(c Change) (bool, error) {
 
 	if _, ok := s.breakGlass.(unwiredBreakGlassStore); ok {
 		return false, fmt.Errorf(
-			"%w: a break-glass for a gate in error needs a pass store, and none is wired", ErrUnavailable,
+			"%w: a break-glass for a gate in error needs a pass store, and none is wired: %w",
+			ErrUnavailable, ErrPassRefused,
 		)
 	}
 
@@ -1242,9 +1243,9 @@ func hasFinalGate(rec *Record) bool {
 
 // ErrPassRefused marks the refusal of a write whose break-glass pass was not
 // valid: malformed, missing, used, expired, of another write, of a person who no
-// longer holds the action, or sent by a caller that is not a person. The refusal keeps its own kind. The audit entry of
-// the
-// refusal names the pass as a cause.
+// longer holds the action, or sent by a caller that is not a person. It also
+// marks a pass that the server could not check. The refusal keeps its own kind.
+// The audit entry of the refusal names the pass as a cause.
 var ErrPassRefused = errors.New("the break-glass pass was refused")
 
 // errPassNotFinal means that a pass that its holder got without
@@ -1304,7 +1305,7 @@ func (r *gateRun) refuseBreakGlass(err error) {
 	}
 
 	r.refusal = &RefusalError{
-		Err: fmt.Errorf("%w: break-glass pass: %w", ErrUnavailable, err), Record: "",
+		Err: fmt.Errorf("%w: %w: %w", ErrUnavailable, ErrPassRefused, err), Record: "",
 		Messages: []string{"The break-glass pass could not be checked, so the write is refused."},
 		Job:      nil,
 	}
@@ -1322,8 +1323,9 @@ func passedRecord(rec Record, id string) Record {
 		u := rec.Units[i]
 		u.Gates = slices.Clone(u.Gates)
 		for j := range u.Gates {
-			if u.Gates[j].Error && !u.Gates[j].Skipped {
-				u.Gates[j].BrokenBy = id
+			// A gate in evaluate mode stopped nothing, so the pass broke nothing.
+			if g := &u.Gates[j]; g.Error && !g.Skipped && g.Mode == ModeEnforce {
+				g.BrokenBy = id
 			}
 		}
 
