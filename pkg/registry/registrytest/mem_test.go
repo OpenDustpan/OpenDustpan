@@ -257,10 +257,10 @@ func newMem() registrytest.Harness {
 		ExpireClaims:   func(*testing.T) { clock = clock.Add(time.Hour) },
 		DamageReleases: nil,
 		Maintenance:    nil,
-		HoldRows: func(_ *testing.T, name namespace.Name) []registrytest.HoldRow {
-			var out []registrytest.HoldRow
+		HoldRows: func(_ *testing.T, name namespace.Name) []memholds.Row {
+			var out []memholds.Row
 			for _, r := range m.Rows(name) {
-				out = append(out, registrytest.HoldRow(r))
+				out = append(out, r)
 			}
 
 			return out

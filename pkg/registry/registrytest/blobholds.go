@@ -870,8 +870,8 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	c := h.claim(t)
 	d := h.deleteOf(t, acme, sumD, c)
 
-	added := HoldRow{Hash: sumD, Holder: "suite-publish", Left: time.Minute, Delete: false}
-	if err := h.WhileLocked(t, acme, LockedChange{Add: added, End: false}, func() error {
+	added := holdRow{Hash: sumD, Holder: "suite-publish", Left: time.Minute, Delete: false}
+	if err := h.WhileLocked(t, acme, &added, func() error {
 		return h.Store.TakeBlobDelete(t.Context(), d, f, deleteEntry(acme))
 	}); !errors.Is(err, registry.ErrBlobInUse) {
 		t.Fatalf("TakeBlobDelete after a publish took a hold = %v, want ErrBlobInUse", err)
@@ -879,8 +879,8 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 
 	other := holdOf(t, hashNo(0))
 
-	added = HoldRow{Hash: hashNo(0), Holder: "suite-delete", Left: time.Minute, Delete: true}
-	if err := h.WhileLocked(t, acme, LockedChange{Add: added, End: false}, func() error {
+	added = holdRow{Hash: hashNo(0), Holder: "suite-delete", Left: time.Minute, Delete: true}
+	if err := h.WhileLocked(t, acme, &added, func() error {
 		return h.Store.HoldBlobs(t.Context(), other, f)
 	}); !errors.Is(err, registry.ErrBlobDeleting) {
 		t.Fatalf("HoldBlobs after a delete took a hold = %v, want ErrBlobDeleting", err)
@@ -890,9 +890,7 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	hold := holdOf(t, r.FileHashes()...)
 	h.mustHold(t, hold, f)
 
-	var none HoldRow
-
-	if err := h.WhileLocked(t, acme, LockedChange{Add: none, End: true}, func() error {
+	if err := h.WhileLocked(t, acme, nil, func() error {
 		return h.Store.Publish(t.Context(), r, hold, f, entry(acme))
 	}); !errors.Is(err, registry.ErrHoldEnded) {
 		t.Fatalf("Publish after its hold ended = %v, want ErrHoldEnded", err)
@@ -903,23 +901,17 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	// The hold of a delete that ends during the wait keeps no publish back.
 	h.mustTake(t, h.deleteOf(t, acme, hashNo(1), c), f)
 
-	if err := h.WhileLocked(t, acme, LockedChange{Add: none, End: true}, func() error {
+	if err := h.WhileLocked(t, acme, nil, func() error {
 		return h.Store.HoldBlobs(t.Context(), holdOf(t, hashNo(1)), f)
 	}); err != nil {
 		t.Fatalf("HoldBlobs after the hold of a delete ended = %v, want nil", err)
 	}
 }
 
-// HoldCall is one call of the store that reads or writes a hold.
-type HoldCall struct {
-	Name string
-	Call func() error
-}
-
-// HoldCalls returns one valid call of each method of registry.BlobHolds and of
+// HoldCalls returns, by name, one valid call of each method of registry.BlobHolds and of
 // Publish. A test of an adapter uses them to prove a rule of all of them, for
 // example that each one waits for a lock.
-func HoldCalls(t *testing.T, h *Harness) []HoldCall {
+func HoldCalls(t *testing.T, h *Harness) map[string]func() error {
 	t.Helper()
 
 	f := homed(t, *h, acme)
@@ -933,16 +925,16 @@ func HoldCalls(t *testing.T, h *Harness) []HoldCall {
 	h.mustHold(t, release, f)
 	h.mustTake(t, end, f)
 
-	return []HoldCall{
-		{"Publish", func() error { return h.Store.Publish(t.Context(), r, publish, f, entry(acme)) }},
-		{"HoldBlobs", func() error { return h.Store.HoldBlobs(t.Context(), hold, f) }},
-		{"ReleaseBlobs", func() error { return h.Store.ReleaseBlobs(t.Context(), release, f) }},
-		{"TakeBlobDelete", func() error { return h.Store.TakeBlobDelete(t.Context(), take, f, deleteEntry(acme)) }},
-		{"EndBlobDelete", func() error { return h.Store.EndBlobDelete(t.Context(), end, f) }},
-		{"UnnamedBlobs", func() error {
+	return map[string]func() error{
+		"Publish":        func() error { return h.Store.Publish(t.Context(), r, publish, f, entry(acme)) },
+		"HoldBlobs":      func() error { return h.Store.HoldBlobs(t.Context(), hold, f) },
+		"ReleaseBlobs":   func() error { return h.Store.ReleaseBlobs(t.Context(), release, f) },
+		"TakeBlobDelete": func() error { return h.Store.TakeBlobDelete(t.Context(), take, f, deleteEntry(acme)) },
+		"EndBlobDelete":  func() error { return h.Store.EndBlobDelete(t.Context(), end, f) },
+		"UnnamedBlobs": func() error {
 			_, err := h.Store.UnnamedBlobs(t.Context(), id, []string{sumD})
 
 			return err
-		}},
+		},
 	}
 }

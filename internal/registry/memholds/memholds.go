@@ -200,7 +200,7 @@ func (m *Holds) Commit(ns namespace.Name, hold registry.BlobHold, hashes []strin
 func (m *Holds) End(ns namespace.Name, hold registry.BlobHold) { m.drop(ns, hold.Holder()) }
 
 // Row is one hold of a namespace.
-type Row struct {
+type Row = struct {
 	Hash   string
 	Holder string
 	Left   time.Duration

@@ -140,7 +140,7 @@ func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) 
 		t.Helper()
 		run(t, `CREATE TRIGGER refuse_entries BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT, 'refused'); END`)
 	}
-	h.HoldRows = func(t *testing.T, name namespace.Name) []registrytest.HoldRow {
+	h.HoldRows = func(t *testing.T, name namespace.Name) []holdRow {
 		t.Helper()
 
 		return registryHoldRows(t, s, name)
@@ -149,8 +149,16 @@ func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) 
 	return h
 }
 
+// holdRow is one stored hold, in the form of the suite.
+type holdRow = struct {
+	Hash   string
+	Holder string
+	Left   time.Duration
+	Delete bool
+}
+
 // registryHoldRows reads the stored holds of the namespace name.
-func registryHoldRows(t *testing.T, s *sqlite.Store, name namespace.Name) []registrytest.HoldRow {
+func registryHoldRows(t *testing.T, s *sqlite.Store, name namespace.Name) []holdRow {
 	t.Helper()
 
 	rows, err := sqlite.DB(s).QueryContext(t.Context(), `SELECT h.sha256, h.holder, h.purpose = 'delete',
@@ -166,11 +174,11 @@ func registryHoldRows(t *testing.T, s *sqlite.Store, name namespace.Name) []regi
 		}
 	}()
 
-	var out []registrytest.HoldRow
+	var out []holdRow
 
 	for rows.Next() {
 		var (
-			row  registrytest.HoldRow
+			row  holdRow
 			left int64
 		)
 

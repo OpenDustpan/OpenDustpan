@@ -160,24 +160,32 @@ func registryHoldHarness(t *testing.T, s *postgres.Store, h registrytest.Harness
 		t.Helper()
 		run(t, `ALTER TABLE audit_entries ADD CONSTRAINT refuse_entries CHECK (false) NOT VALID`)
 	}
-	h.HoldRows = func(t *testing.T, name namespace.Name) []registrytest.HoldRow {
+	h.HoldRows = func(t *testing.T, name namespace.Name) []holdRow {
 		t.Helper()
 
 		return registryHoldRows(t, s, name)
 	}
 	h.WhileLocked = func(
-		t *testing.T, name namespace.Name, change registrytest.LockedChange, call func() error,
+		t *testing.T, name namespace.Name, add *holdRow, call func() error,
 	) error {
 		t.Helper()
 
-		return whileNamespaceLocked(t, s, name, change, call)
+		return whileNamespaceLocked(t, s, name, add, call)
 	}
 
 	return h
 }
 
+// holdRow is one stored hold, in the form of the suite.
+type holdRow = struct {
+	Hash   string
+	Holder string
+	Left   time.Duration
+	Delete bool
+}
+
 // registryHoldRows reads the stored holds of the namespace name.
-func registryHoldRows(t *testing.T, s *postgres.Store, name namespace.Name) []registrytest.HoldRow {
+func registryHoldRows(t *testing.T, s *postgres.Store, name namespace.Name) []holdRow {
 	t.Helper()
 
 	rows, err := postgres.Pool(s).Query(t.Context(), `SELECT h.sha256, h.holder, h.purpose = 'delete',
@@ -189,11 +197,11 @@ func registryHoldRows(t *testing.T, s *postgres.Store, name namespace.Name) []re
 
 	defer rows.Close()
 
-	var out []registrytest.HoldRow
+	var out []holdRow
 
 	for rows.Next() {
 		var (
-			row  registrytest.HoldRow
+			row  holdRow
 			left int64
 		)
 
@@ -258,10 +266,11 @@ func TestRegistryKeyConformance(t *testing.T) {
 }
 
 // whileNamespaceLocked runs call while another transaction holds the row of the
-// namespace name. When call waits for that transaction, the transaction makes
-// change and commits. It returns the answer of call.
+// namespace name. When call waits for that transaction, the transaction stores
+// the hold add, or ends each hold when add is nil, and commits. It returns the
+// answer of call.
 func whileNamespaceLocked(
-	t *testing.T, s *postgres.Store, name namespace.Name, change registrytest.LockedChange, call func() error,
+	t *testing.T, s *postgres.Store, name namespace.Name, add *holdRow, call func() error,
 ) error {
 	t.Helper()
 
@@ -308,18 +317,18 @@ func whileNamespaceLocked(
 		}
 	}
 
-	if change.End {
+	if add == nil {
 		exec(`UPDATE registry_blob_holds SET expires_at_ms = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`)
 	} else {
 		purpose := "publish"
-		if change.Add.Delete {
+		if add.Delete {
 			purpose = "delete"
 		}
 
 		exec(`INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
 			SELECT id, $2, $3, $4, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint + $5
 			FROM namespaces WHERE name = $1`,
-			name.String(), change.Add.Hash, change.Add.Holder, purpose, change.Add.Left.Milliseconds())
+			name.String(), add.Hash, add.Holder, purpose, add.Left.Milliseconds())
 	}
 
 	if err := tx.Commit(t.Context()); err != nil {

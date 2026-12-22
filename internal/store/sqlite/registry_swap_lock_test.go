@@ -19,24 +19,24 @@ func TestRegistryWaitsForRestoreSwap(t *testing.T) {
 	s := open(t)
 	h := registryHoldHarness(t, s, newRegistryHarness(t, s))
 
-	for _, c := range registrytest.HoldCalls(t, &h) {
+	for name, call := range registrytest.HoldCalls(t, &h) {
 		unlock := sqlite.HoldSwapLock(s)
 		done := make(chan error, 1)
 
-		go runDuringSwap(done, c.Call)
+		go runDuringSwap(done, call)
 
 		waited, early := waitForSwapLock(done)
 
 		unlock()
 
 		if !waited {
-			t.Errorf("%s ran during the swap: %v", c.Name, early)
+			t.Errorf("%s ran during the swap: %v", name, early)
 
 			continue
 		}
 
 		if err := <-done; err != nil {
-			t.Errorf("%s after the swap: %v", c.Name, err)
+			t.Errorf("%s after the swap: %v", name, err)
 		}
 	}
 }
