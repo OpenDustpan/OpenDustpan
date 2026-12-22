@@ -440,6 +440,10 @@ func (h *Handler) checkMoveOutOfLock(
 // locked collection.
 const reasonMoveOutNeedsManage = "move out of a locked collection needs unit:manage"
 
+// reasonMoveGateConflict is the audit reason of a move that the gate
+// configuration refuses.
+const reasonMoveGateConflict = "the gate configuration of the unit conflicts with the target collection"
+
 // recordMoveOutRefusal writes the audit entry of a move that a manual lock of
 // the source collection refuses.
 func (h *Handler) recordMoveOutRefusal(r *http.Request, p identity.Principal, obj identity.Object, reason string) {
@@ -454,12 +458,20 @@ func (h *Handler) recordMoveOutRefusal(r *http.Request, p identity.Principal, ob
 
 // writeMoveError answers the error of the store move. The store checks the lock
 // again in the move transaction, so a lock set after checkMoveOutOfLock refuses
-// the move here, and gets the same audit entry.
+// the move here, and gets the same audit entry. The store also refuses a move
+// that the gate configuration of the target forbids, and that refusal gets an
+// entry too.
 func (h *Handler) writeMoveError(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, err error,
 ) {
 	if errors.Is(err, collection.ErrMoveOutOfLockedCollection) {
 		h.recordMoveOutRefusal(r, p, obj, reasonMoveOutNeedsManage)
+	}
+
+	if errors.Is(err, collection.ErrGateConflict) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitMove, Object: obj, Reason: reasonMoveGateConflict, ReasonWithin: nil, Window: 0,
+		})
 	}
 
 	h.writeError(r.Context(), w, err)
