@@ -55,7 +55,7 @@ func portOf() map[gatetest.Port][]reflect.Type {
 		},
 		gatetest.PortSettings:       {reflect.TypeFor[gate.Settings]()},
 		gatetest.PortStore:          {reflect.TypeFor[gate.Store]()},
-		gatetest.PortOwnershipRules: {reflect.TypeFor[gate.OwnershipRules]()},
+		gatetest.PortOwnershipRules: {reflect.TypeFor[gate.ReplaceObjects[gate.OwnershipRule]]()},
 		gatetest.PortRecords:        {reflect.TypeFor[gate.Records]()},
 	}
 }

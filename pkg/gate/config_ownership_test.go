@@ -31,8 +31,7 @@ type recordedOwnership struct {
 	store *ownershipStore
 }
 
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s *ownershipStore) OwnershipRules() gate.OwnershipRules {
+func (s *ownershipStore) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] {
 	return recordedOwnership{Objects: nil, store: s}
 }
 

@@ -27,9 +27,9 @@ func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.gate.Ac
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.gate.ApprovalRules() }
 
 // OwnershipRules implements gate.Store.
-//
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s *Store) OwnershipRules() gate.OwnershipRules { return s.gate.OwnershipRules() }
+func (s *Store) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] {
+	return s.gate.OwnershipRules()
+}
 
 // PathSets implements gate.Store.
 func (s *Store) PathSets() gate.Objects[gate.PathSet] { return s.gate.PathSets() }

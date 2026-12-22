@@ -36,6 +36,10 @@ func TestGateConfigServiceRunsTheStepCheck(t *testing.T) {
 		t.Fatalf("newGateConfigService() = %v", err)
 	}
 
+	if svc == nil {
+		t.Fatal("newGateConfigService() = nil, want a service")
+	}
+
 	entry := audit.Entry{
 		At:            cfg.now(),
 		Namespace:     audit.ServerScope,

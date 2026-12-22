@@ -6393,7 +6393,6 @@ type pkg/gate.Outcome string
 type pkg/gate.OwnershipEntry struct{If string; Result pkg/gate.OwnershipResult}
 type pkg/gate.OwnershipResult string
 type pkg/gate.OwnershipRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Mode pkg/gate.Mode; Paths []string; When []pkg/gate.OwnershipEntry; Approvers pkg/gate.Approvers; Count int; FreshAuth pkg/gate.FreshAuth; Reads []pkg/gate.ID}
-type pkg/gate.OwnershipRules interface{Replace(ctx context.Context, next pkg/gate.OwnershipRule, stored pkg/gate.OwnershipRule, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); pkg/gate.Objects[pkg/gate.OwnershipRule]}
 type pkg/gate.PathFacts struct{Available bool "json:\"available\""; Touches map[pkg/gate.ID]bool "json:\"touches\""; Only map[pkg/gate.ID]bool "json:\"only\""}
 type pkg/gate.PathSet struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Globs []string}
 type pkg/gate.PathSetVersion struct{Scope pkg/gate.Scope "json:\"scope\""; ID pkg/gate.ID "json:\"id\""; Version int64 "json:\"version\""}
@@ -6415,6 +6414,7 @@ type pkg/gate.RecordID string
 type pkg/gate.RecordQuery struct{Point pkg/gate.DecisionPoint; From time.Time; To time.Time; Limit int}
 type pkg/gate.Records interface{Get(ctx context.Context, ns pkg/namespace.Name, id pkg/gate.RecordID) (pkg/gate.Record, error); ListByChange(ctx context.Context, ns pkg/namespace.Name, change pkg/gate.ChangeRef) ([]pkg/gate.Record, error); NoteRefusal(ctx context.Context, r pkg/gate.Record, window time.Duration, fence pkg/namespace.Fence) (pkg/gate.RecordID, error); PruneExpired(ctx context.Context, ns pkg/namespace.Name, req pkg/gate.PruneRequest, fence pkg/namespace.Fence, e pkg/audit.Entry) ([]pkg/gate.RecordID, error); Put(ctx context.Context, r pkg/gate.Record, fence pkg/namespace.Fence) error; Query(ctx context.Context, ns pkg/namespace.Name, q pkg/gate.RecordQuery) ([]pkg/gate.Record, error)}
 type pkg/gate.RefusalError struct{Err error; Record pkg/gate.RecordID; Messages []string; Job *pkg/gate.JobClaim}
+type pkg/gate.ReplaceObjects[T pkg/gate.Object] interface{Replace(ctx context.Context, next T, stored T, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); pkg/gate.Objects[T]}
 type pkg/gate.Request struct{ID string; Principal string; Groups []string; Action string; Resource pkg/identity.Object; Facts *pkg/gate.Facts; Access *pkg/gate.AccessFacts}
 type pkg/gate.Requirement struct{Name pkg/gate.RequirementName "json:\"name\""; Version int64 "json:\"version\""; Approvers pkg/gate.Approvers "json:\"approvers\""; Count int "json:\"count\""; AuthorMayApprove bool "json:\"authorMayApprove\""; FreshAuth pkg/gate.FreshAuth "json:\"freshAuthSeconds\""; TimeoutSeconds int64 "json:\"timeoutSeconds\""; Signatures []pkg/gate.Signature "json:\"signatures\""; Evaluate bool "json:\"evaluate\""}
 type pkg/gate.RequirementName string
@@ -6433,7 +6433,7 @@ type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
-type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.OwnershipRules; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
+type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.ReplaceObjects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
