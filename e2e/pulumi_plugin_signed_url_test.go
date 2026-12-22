@@ -144,10 +144,7 @@ func runPluginOtherNames(t *testing.T, env *e2e.Env, signer pgpfixture.Signer) {
 
 	const second = "plugins"
 
-	made, err := env.APIStatusHeaders(ctx, http.MethodPost, "/api/server/namespaces", `{"name":"`+second+`"}`)
-	if err != nil || made.Status != http.StatusCreated {
-		t.Fatalf("make the second namespace = %d %s, %v", made.Status, made.Body, err)
-	}
+	env.CreateNamespace(ctx, t, second)
 
 	api := registryAPI{env: env, base: "/api/dustpan/v1/namespaces/" + second + "/registry"}
 	api.addKey(ctx, t, signer)
