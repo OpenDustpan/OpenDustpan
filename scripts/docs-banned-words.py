@@ -82,10 +82,6 @@ EXEMPT = {
 # A term of the glossary, on a line of its own.
 TERM_RE = re.compile(r"^\*\*(.+?)\*\*:\s*$", re.MULTILINE)
 
-# These terms have two entries with different text. A person must decide which
-# text stays. Remove a term from this list when it has one entry. Do not add one.
-TWO_ENTRIES = {"forge", "review request", "write-back"}
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # A line that starts a list item, a table row, a heading or a quote starts a
@@ -180,7 +176,7 @@ def repeated_terms(text):
         term = match.group(1)
         lines = seen.setdefault(term.lower(), [])
         lines.append(text.count("\n", 0, match.start()) + 1)
-        if len(lines) > (2 if term.lower() in TWO_ENTRIES else 1):
+        if len(lines) > 1:
             findings.append((lines[-1], term, lines[0]))
     return findings
 
@@ -192,8 +188,7 @@ def selftest_terms():
         ("**Plan**:\nA.\n\n**Plan**:\nA.\n", [(4, "Plan", 1)]),
         ("**Plan**:\nA.\n\n**plan**:\nB.\n", [(4, "plan", 1)]),
         ("**Plan**:\nA **Plan**: b.\n", []),
-        ("**Forge**:\nA.\n\n**Forge**:\nB.\n", []),
-        ("**Forge**:\nA.\n\n**Forge**:\nB.\n\n**Forge**:\nB.\n", [(7, "Forge", 1)]),
+        ("**Job**:\nA.\n\n**Job**:\nB.\n\n**Job**:\nB.\n", [(4, "Job", 1), (7, "Job", 1)]),
     ]
     failed = 0
     for text, want in cases:

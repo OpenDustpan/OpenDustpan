@@ -253,7 +253,8 @@ _Avoid_: SDK tests, client e2e
 
 **Forge**:
 A git hosting service with an API, for example GitHub, GitLab or Forgejo. The server uses a forge only through the `Forge` port and a forge connection. Internal term. User-facing text names the service (GitHub, GitLab, Forgejo). Where a generic term is needed, it says Git host.
-_Avoid_: VCS provider, SCM, VCS (alone). In user-facing text: forge
+_Avoid_: VCS provider, SCM, VCS (alone), provider, platform. In user-facing text: forge
+_Copy says_: the name of the host: "GitHub" or "Forgejo". Where the text must cover every kind: "Git host". Never write "forge".
 
 **Forge connection**:
 The credentials that let the server use one forge for a namespace. With them, the server reads files, takes webhooks, posts results and, if allowed, pushes. The server keeps them sealed, not as a setting. The credentials of a token connection, and the key and event secret of a per-namespace GitHub App, are namespace credentials. The key and event secret of the installation-level GitHub App, the default for GitHub, are installation credentials. The operator sets them, and a connection of a namespace holds no credential set of its own. A namespace can have many forge connections, and one of them is the default (ADR 213). User-facing text names the service ("GitHub connection"). Where a generic term is needed, it says Git host connection.
@@ -268,8 +269,9 @@ The one-time request that makes a Git host account link. A person in a console s
 _Avoid_: Pairing code, invite
 
 **Review request**:
-A proposed change on a forge that people review before a merge: a pull request of GitHub or a merge request of GitLab. One change order carries each review request. The review mode of its units decides which approvals count and who merges (ADR 299).
-_Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR
+A proposed change on a forge that people review before a merge: a pull request of GitHub or a merge request of GitLab. A person or OpenDustpan opens it. One change order carries each review request. The review mode of its units decides which approvals count and who merges (ADR 299).
+_Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR, change request
+_Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
 **Merge state**:
 What the Git host says about whether a review request can merge now: clean, conflict, blocked, behind, unstable, draft or unknown. Only clean means that the Git host lets the review request merge. Unknown means that the Git host did not compute the merge yet, or that the server does not know the value. A caller treats each state except clean as "not mergeable".
@@ -424,21 +426,6 @@ _Avoid_: Tombstone (that is the shred record of a purged unit)
 **Maintenance mode**:
 The installation state in which the tool APIs answer 503 with `Retry-After`: the Pulumi, TFE-compatible and inventory APIs. The installation API and the probes stay available. The server enters it for a restore after the checks pass. An administrator can also enter it with `POST /api/dustpan/v1/maintenance/enter`. The other state is `normal`.
 _Avoid_: Downtime, freeze
-
-**Forge**:
-The Git host where people review and approve changes, such as GitHub, Forgejo or GitLab. A source of the repository model may sit on one.
-_Avoid_: Provider, platform
-_Copy says_: the name of the host: "GitHub" or "Forgejo". Where the text must cover every kind: "Git host". Never write "forge".
-
-**Review request**:
-The change that OpenDustpan sends to a forge for approval, as a pull request or a merge request.
-_Avoid_: Change request, PR (alone)
-_Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
-
-**Write-back**:
-The act of committing an edit that OpenDustpan received through its API to the Git repository that holds the source.
-_Avoid_: Sync back, push-back
-_Copy says_: "commits to <repo> on GitHub", with the repository and the host named.
 
 **Subject**:
 The identifier of a principal that is unique on the whole installation. For a principal that signs in through a provider, it holds the provider ID and the identity provider subject.
@@ -1133,8 +1120,9 @@ A change freeze on a namespace (ADR 103 decision 4). While it is active, no phas
 _Avoid_: Maintenance mode (that stops the tool APIs of a whole installation), lock
 
 **Write-back**:
-The executor in which OpenDustpan writes a change to git, and the team's existing CI applies it (ADR 100). The change is a direct push or a review request. It runs in the server: each instance claims a deliver phase with a `durable.Runner` (ADR 101 decision 3). It commits through the API of the forge, never with a git client. Each commit has the trailer `Dustpan-Job: <job ID>`. A write-back job does `apply` only, and edits only the config or variable files of the unit. The next final state version of the unit closes the job, after the merge for a review request. A job that sees no such version expires after 14 days by default. OpenDustpan approvals add to the approvals of the forge.
-_Avoid_: Push (alone: a direct push is one of the two deliveries)
+The executor, and the act, in which OpenDustpan writes a change to git, and the team's existing CI applies it (ADR 100). The change is a direct push or a review request. It runs in the server: each instance claims a deliver phase with a `durable.Runner` (ADR 101 decision 3). It commits through the API of the forge, never with a git client. Each commit has the trailer `Dustpan-Job: <job ID>`. A write-back job does `apply` only, and edits only the config or variable files of the unit. The next final state version of the unit closes the job, after the merge for a review request. A job that sees no such version expires after 14 days by default. OpenDustpan approvals add to the approvals of the forge.
+_Avoid_: Push (alone: a direct push is one of the two deliveries), sync back, push-back
+_Copy says_: "commits to <repo> on GitHub", with the repository and the host named.
 
 **Code location**:
 The code of a unit that a job runs on, as the unit settings name it (ADR 100 decision 5, ADR 125). A start request gives the code location, and the server resolves it at start with the commit. A later change of the head of the branch does not change the job. Each phase of a job runs on one commit. A write-back edit must be a path in the directory of the code location (ADR 101 decision 4). No part of that directory can be CI configuration. A review request needs a code location for the unit (ADR 125).
