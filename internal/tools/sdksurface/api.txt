@@ -3038,12 +3038,14 @@ func (*pkg/mfa/gowebauthn.RelyingParty).VerifyAssertion(k pkg/mfa.Ceremony, owne
 func (*pkg/mfa/gowebauthn.RelyingParty).VerifyCreation(p pkg/mfa.Person, c []byte, response []byte) (pkg/mfa.Registration, error)
 func (*pkg/namespace.Service).CountNamespaces(ctx context.Context, f pkg/namespace.Filter) (int64, error)
 func (*pkg/namespace.Service).Create(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
+func (*pkg/namespace.Service).CreateWith(ctx context.Context, name pkg/namespace.Name, write func(ctx context.Context, ns pkg/namespace.Namespace) error) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).Get(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).List(ctx context.Context) ([]pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).New(name pkg/namespace.Name) pkg/namespace.Namespace
 func (*pkg/namespace.Service).PageNamespaces(ctx context.Context, q pkg/namespace.PageQuery) ([]pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).SetOverrides(ctx context.Context, name pkg/namespace.Name, ov pkg/namespace.Overrides) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).WritableHere(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
+func (*pkg/namespace.VersionTooLowError).Error() string
 func (*pkg/notify.Destination).Clear()
 func (*pkg/notify.RetryAfterError).Error() string
 func (*pkg/notify.RetryAfterError).Unwrap() error
@@ -6969,6 +6971,7 @@ type pkg/namespace.PageQuery struct{After pkg/namespace.Name; Limit int; Filter 
 type pkg/namespace.Pager interface{CountNamespaces(ctx context.Context, f pkg/namespace.Filter) (int64, error); PageNamespaces(ctx context.Context, q pkg/namespace.PageQuery) ([]pkg/namespace.Namespace, error)}
 type pkg/namespace.Service struct{}
 type pkg/namespace.Store interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error); ListNamespaces(ctx context.Context) ([]pkg/namespace.Namespace, error); Ping(ctx context.Context) error; SetOverrides(ctx context.Context, name pkg/namespace.Name, ov pkg/namespace.Overrides, fence pkg/namespace.Fence) error}
+type pkg/namespace.VersionTooLowError struct{Version int64; Least int64}
 type pkg/notify.Access interface{pkg/notify.Reader; pkg/notify.Contacts}
 type pkg/notify.ActionLink struct{Title string; URL string}
 type pkg/notify.Attempt struct{ID string; Owner string; Version int64; Now time.Time; State pkg/notify.DeliveryState; Attempts int; NextAt time.Time; LastError string; DeliveredAt time.Time}

@@ -159,18 +159,18 @@ func TestKeepAccessHoldsWriteLockAcrossSwap(t *testing.T) {
 
 	awaitKeepSignal(t, entered)
 
+	// The service, as in the server: after the restore the store refuses the
+	// first version of a new namespace, and the service takes the next one.
+	svc, err := namespace.NewService(namespace.Config{Store: s, Now: nil, Installation: "eu-west"})
+	if err != nil {
+		t.Fatalf("new namespace service: %v", err)
+	}
+
 	writeDone := make(chan error, 1)
 
 	go func() {
-		rival := namespace.Namespace{
-			ID:                  namespace.NewID(),
-			CreatedAt:           time.Now().UTC(),
-			Name:                "rival",
-			PrimaryInstallation: "eu-west",
-			FailoverVersion:     1,
-			Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
-		}
-		writeDone <- s.CreateNamespace(context.WithoutCancel(ctx), rival)
+		_, createErr := svc.Create(context.WithoutCancel(ctx), "rival")
+		writeDone <- createErr
 	}()
 
 	select {

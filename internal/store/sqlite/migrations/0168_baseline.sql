@@ -146,7 +146,8 @@ CREATE TABLE installation (
     id    INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     state TEXT    NOT NULL DEFAULT 'normal' CHECK (state IN ('normal', 'maintenance')),
     kind TEXT CHECK (kind IS NULL OR kind IN ('dev', 'production')),
-    housekeeping_installed_at_ms INTEGER
+    housekeeping_installed_at_ms INTEGER,
+    failover_version_floor INTEGER NOT NULL DEFAULT 0 CHECK (failover_version_floor >= 0)
 ) STRICT;
 
 CREATE TABLE restores (

@@ -650,21 +650,23 @@ func sqliteControlTables() []sqliteBackupTable {
 				"swap_tries",
 			},
 		},
-		{
-			table: backup.TableInstallation,
-			columns: []string{
-				"id",
-				backupColState,
-				"kind",
-				"housekeeping_installed_at_ms",
-			},
-		},
+		sqliteInstallationControlTable(),
 	}
 
 	return slices.Concat(
 		core, sqliteRevocationControlTables(), sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
 		sqliteNameLockControlTables(), sqliteMFAControlTables(),
 	)
+}
+
+// sqliteInstallationControlTable is the column list of the installation row.
+func sqliteInstallationControlTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: backup.TableInstallation,
+		columns: []string{
+			"id", backupColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor",
+		},
+	}
 }
 
 // sqliteNameLockControlTables lists the columns of the counts of the lockout

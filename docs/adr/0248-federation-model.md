@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 286 changes: the words catalog and promotion become self-service and
   failover.
+- ADR 454 changes decision 6: a restore can raise the failover version by more than one.
 
 ## Context
 

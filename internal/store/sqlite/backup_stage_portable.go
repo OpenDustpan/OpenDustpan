@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -118,6 +119,10 @@ func (s *Store) buildCheckedStaging(
 		return backup.Summary{}, err
 	}
 
+	if err := s.checkStagedFailoverVersions(ctx, path); err != nil {
+		return backup.Summary{}, err
+	}
+
 	if err := checkStagedBlobs(sum.Blobs, check.want.Blobs); err != nil {
 		return backup.Summary{}, err
 	}
@@ -129,6 +134,65 @@ func (s *Store) buildCheckedStaging(
 	kept = true
 
 	return sum, nil
+}
+
+// checkStagedFailoverVersions refuses the staged file at path when a namespace
+// has a failover version that no installation can reach. A backup is not
+// authenticated, and one such version would leave no number for a later
+// restore. It returns ErrCorrupt.
+func (s *Store) checkStagedFailoverVersions(ctx context.Context, path string) (err error) {
+	const highest = `SELECT MAX((SELECT COALESCE(MAX(n.failover_version), 0) FROM namespaces AS n),
+		(SELECT i.failover_version_floor FROM installation AS i WHERE i.id = 1))`
+
+	var used int64
+
+	readErr := func() error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		return statementOf(highest).queryRow(ctx, s.conn).Scan(&used)
+	}()
+	if readErr != nil {
+		return fmt.Errorf("read the highest failover version: %w", readErr)
+	}
+
+	conn, err := openSnapshot(ctx, path)
+	if err != nil {
+		return fmt.Errorf("check staged backup: %w", corrupt(err))
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close staged backup: %w", closeErr)
+		}
+	}()
+
+	// The lowest and the highest version are the only ones that can break the
+	// limits.
+	for _, end := range []string{
+		`SELECT name, failover_version FROM namespaces ORDER BY failover_version ASC LIMIT 1`,
+		`SELECT name, failover_version FROM namespaces ORDER BY failover_version DESC LIMIT 1`,
+	} {
+		var (
+			name    string
+			version int64
+		)
+
+		scanErr := statementOf(end).queryRow(ctx, conn).Scan(&name, &version)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return nil
+		}
+
+		if scanErr != nil {
+			return fmt.Errorf("read staged namespaces: %w", backup.ErrExportRead)
+		}
+
+		if checkErr := codec.CheckBackupFailoverVersion(name, version, used); checkErr != nil {
+			return checkErr
+		}
+	}
+
+	return nil
 }
 
 // buildPortableStaging creates the staging file at path next to the live

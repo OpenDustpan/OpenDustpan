@@ -187,7 +187,9 @@ type Fence struct {
 // database through it with no new option.
 type Store interface {
 	// CreateNamespace persists ns. It returns ErrInvalidID if ns.ID fails
-	// ParseID, and ErrAlreadyExists if the name or the ID is taken. A store
+	// ParseID, and ErrAlreadyExists if the name or the ID is taken. It returns
+	// a VersionTooLowError if ns.FailoverVersion is below the highest version
+	// that the installation used, which a restore stores. A store
 	// never changes the ID of a namespace. A purge of a namespace deletes its
 	// row. A later namespace of the same name has a new ID, so it gets no row
 	// that holds the ID of the purged one.
@@ -340,11 +342,58 @@ func NewService(cfg Config) (*Service, error) {
 	return &Service{store: cfg.Store, now: now, installation: cfg.Installation}, nil
 }
 
+// VersionTooLowError reports a new namespace with a failover version below the
+// highest one that the installation used. A process from before a restore can
+// hold such a version, so a namespace that takes it again would accept the
+// writes of that process.
+type VersionTooLowError struct {
+	// Version is the version of the new namespace.
+	Version int64
+	// Least is the lowest version that the store accepts now.
+	Least int64
+}
+
+// Error implements error.
+func (e *VersionTooLowError) Error() string {
+	return fmt.Sprintf("the failover version %d of a new namespace is in use: use %d or higher", e.Version, e.Least)
+}
+
+// createTries is the number of tries of CreateWith. The first refusal names the
+// version to use, so only a restore between two tries needs one more.
+const createTries = 4
+
+// CreateWith makes the namespace of New for name and gives it to write, which
+// stores it. When the store refuses the failover version with a
+// VersionTooLowError, it calls write again with the version that the error
+// names. So the namespace that it returns is the one that write stored. It
+// returns the error of write unchanged. write must store nothing when it
+// returns an error.
+func (s *Service) CreateWith(
+	ctx context.Context, name Name, write func(ctx context.Context, ns Namespace) error,
+) (Namespace, error) {
+	ns := s.New(name)
+
+	for try := 1; ; try++ {
+		err := write(ctx, ns)
+		if err == nil {
+			return ns, nil
+		}
+
+		low, ok := errors.AsType[*VersionTooLowError](err)
+		if !ok || try == createTries {
+			return Namespace{}, err
+		}
+
+		ns.FailoverVersion = low.Least
+	}
+}
+
 // New returns the namespace that Create stores for name: a new ID, with the
 // service's installation as primary installation, at failover version 1,
-// created now. The create time is in UTC at millisecond precision, the precision that the store keeps, so the
-// answer of a create equals a later read. It stores nothing, so a caller can
-// store it with other rows in one transaction.
+// created now. After a restore the store refuses version 1: use CreateWith.
+// The create time is in UTC at millisecond precision, the precision that the
+// store keeps, so the answer of a create equals a later read. It stores
+// nothing, so a caller can store it with other rows in one transaction.
 func (s *Service) New(name Name) Namespace {
 	return Namespace{
 		CreatedAt:           s.now().UTC().Truncate(time.Millisecond),
@@ -356,11 +405,12 @@ func (s *Service) New(name Name) Namespace {
 	}
 }
 
-// Create creates a namespace whose primary installation is the service's installation, at failover version 1.
+// Create creates a namespace whose primary installation is the service's
+// installation. Its failover version is 1, or the highest version that the
+// installation used when a restore ran before.
 func (s *Service) Create(ctx context.Context, name Name) (Namespace, error) {
-	ns := s.New(name)
-
-	if err := s.store.CreateNamespace(ctx, ns); err != nil {
+	ns, err := s.CreateWith(ctx, name, s.store.CreateNamespace)
+	if err != nil {
 		return Namespace{}, fmt.Errorf("create namespace %q: %w", name, err)
 	}
 

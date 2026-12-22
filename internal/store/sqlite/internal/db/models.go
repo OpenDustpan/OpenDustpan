@@ -640,6 +640,7 @@ type Installation struct {
 	State                     string
 	Kind                      sql.NullString
 	HousekeepingInstalledAtMs sql.NullInt64
+	FailoverVersionFloor      int64
 }
 
 type InstallationSecretKey struct {

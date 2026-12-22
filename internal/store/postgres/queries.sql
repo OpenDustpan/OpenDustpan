@@ -1,7 +1,12 @@
 -- name: CreateNamespace :execrows
 INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
-VALUES ($1, $2, $3, $4, $5)
+SELECT sqlc.arg(name)::text, sqlc.arg(primary_installation)::text, sqlc.arg(failover_version)::bigint,
+    sqlc.arg(created_at_ms)::bigint, sqlc.arg(id)::text
+WHERE sqlc.arg(failover_version)::bigint >= (SELECT i.failover_version_floor FROM installation AS i WHERE i.id = 1)
 ON CONFLICT DO NOTHING;
+
+-- name: GetFailoverVersionFloor :one
+SELECT failover_version_floor FROM installation WHERE id = 1;
 
 -- name: GetNamespace :one
 SELECT name, primary_installation, failover_version, created_at_ms, allow_forced_writes, allow_unlocked_writes, id

@@ -3153,7 +3153,9 @@ func (q *Queries) CreateMFARecoveryCode(ctx context.Context, arg CreateMFARecove
 
 const createNamespace = `-- name: CreateNamespace :execrows
 INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
-VALUES (?, ?, ?, ?, ?)
+SELECT CAST(?1 AS TEXT), CAST(?2 AS TEXT),
+    CAST(?3 AS INTEGER), CAST(?4 AS INTEGER), CAST(?5 AS TEXT)
+WHERE CAST(?3 AS INTEGER) >= (SELECT i.failover_version_floor FROM installation AS i WHERE i.id = 1)
 ON CONFLICT DO NOTHING
 `
 
@@ -8245,6 +8247,17 @@ func (q *Queries) GetFailoverVersion(ctx context.Context, name string) (int64, e
 	var failover_version int64
 	err := row.Scan(&failover_version)
 	return failover_version, err
+}
+
+const getFailoverVersionFloor = `-- name: GetFailoverVersionFloor :one
+SELECT failover_version_floor FROM installation WHERE id = 1
+`
+
+func (q *Queries) GetFailoverVersionFloor(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getFailoverVersionFloor)
+	var failover_version_floor int64
+	err := row.Scan(&failover_version_floor)
+	return failover_version_floor, err
 }
 
 const getFirstAdministratorCode = `-- name: GetFirstAdministratorCode :one
