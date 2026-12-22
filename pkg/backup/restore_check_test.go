@@ -677,14 +677,9 @@ func TestCheckRestoreReportsAStagingAreaThatStays(t *testing.T) {
 	}
 
 	text := err.Error()
-	if cause, stays := strings.Index(
-		text,
-		missing.Error(),
-	), strings.Index(
-		text,
-		"staging area may remain",
-	); cause < 0 ||
-		stays < cause {
+
+	cause, stays := strings.Index(text, missing.Error()), strings.Index(text, "staging area may remain")
+	if cause < 0 || stays < cause {
 		t.Fatalf("err = %q, want the cause and then the staging area that stays", text)
 	}
 }

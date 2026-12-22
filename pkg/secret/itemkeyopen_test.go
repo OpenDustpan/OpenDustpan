@@ -110,10 +110,8 @@ func TestItemKeyBlobKey(t *testing.T) {
 		t.Fatalf("ItemKeyBlobKey: %v", err)
 	}
 
-	if got, parseErr := secret.ParseItemKeyBlobKey(
-		key,
-	); parseErr != nil || got.Namespace != ns || got.ID != record.ID ||
-		got.Version != record.Blob.Version ||
+	got, parseErr := secret.ParseItemKeyBlobKey(key)
+	if parseErr != nil || got.Namespace != ns || got.ID != record.ID || got.Version != record.Blob.Version ||
 		got.Attempt != record.Blob.Attempt {
 		t.Fatalf("parse of %q = %+v, %v", key, got, parseErr)
 	}

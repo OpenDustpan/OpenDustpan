@@ -539,6 +539,13 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, keyErr
 	}
 
+	// The result of this step keeps the IDs, so the check comes before it.
+	// Defense in depth: the check step checks them again and does not rely on
+	// this one, because the result can come from another version of the server.
+	if idErr := checkWrapperIDs(staged.WrapperIDs); idErr != nil {
+		return nil, fmt.Errorf("stage backup %s: the staged records: %w", in.BackupID, idErr)
+	}
+
 	if dropErr := s.dropIssuerKeys(ctx, sc, in, area); dropErr != nil {
 		return nil, dropErr
 	}
@@ -710,7 +717,7 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 	// not swap in data that it staged. The swap checks it again in its own
 	// transaction. The error is a retry, so a newer worker can take it.
 	// RestoreLive holds the check, so no live store skips it.
-	if err := s.live.CheckBinaryMinimum(ctx); err != nil {
+	if err = s.live.CheckBinaryMinimum(ctx); err != nil {
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 

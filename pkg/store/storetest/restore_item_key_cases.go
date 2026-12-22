@@ -11,12 +11,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/stack/stacktest"
 )
 
 // restoreItemKeyCases are the cases of a restore of a backup whose
@@ -60,6 +66,10 @@ func restoreItemKeyCases() []restoreCase {
 		{
 			name: "a restore of the backup before a restore needs a data key that opens when all item keys are damaged",
 			test: testWorkerPreBackupDamagedDataKey,
+		},
+		{
+			name: "a restore with an unproven key keeps the journal of an update that has no stored version",
+			test: testWorkerPreBackupKeepsJournal,
 		},
 		{
 			name: "a restore refuses an item key blob that the backup neither holds nor lists as damaged",
@@ -446,6 +456,150 @@ func testWorkerPreBackupDamagedDataKey(t *testing.T, newStore RestoreFactory) {
 		r.restoreAfterLoss(t, r.seed.liveBlob)
 		r.mustRefuseUnopened(t, r.key)
 	}
+}
+
+// testWorkerPreBackupKeepsJournal makes a backup before a restore that holds a
+// running update: its journal is the only record of a created resource, and the
+// blob of its item key, the only key of the backup, is damaged. The restore
+// goes on with a key that nothing proves, so the case proves that no
+// state needs the key: the journal is whole after the restore, and the cancel
+// of the update stores it as a version.
+func testWorkerPreBackupKeepsJournal(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+	updates, ref, update, lost := r.runJournaledUpdate(t)
+
+	// The backup before a restore accepts one missing blob in a small store, so
+	// the item key of the update is the only one.
+	ns, err := r.st.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get namespace acme: %v", err)
+	}
+
+	if _, err = r.st.ShredItemKey(t.Context(), r.seed.liveRef, now(), ns.Fence()); err != nil {
+		t.Fatalf("shred the seeded item key: %v", err)
+	}
+
+	if err = r.live.Store.Delete(t.Context(), lost); err != nil {
+		t.Fatalf("delete the item key blob %s: %v", lost, err)
+	}
+
+	a := r.service(
+		t,
+		workerService{owner: "instance-a", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0, afterApply: nil},
+	)
+
+	first := r.driveToEnd(t, a, r.start(t, a, false, true))
+	if first.State != backup.RestoreSucceeded {
+		t.Fatalf("first restore = %q (%s), want succeeded", first.State, first.Error)
+	}
+
+	if _, err := updates.Get(t.Context(), ref, update); err == nil {
+		t.Fatal("the update is there after the first restore, so the case proves nothing")
+	}
+
+	r.backupID = first.PreBackupID
+
+	row := r.restoreWithKey(t, r.key)
+	if row.State != backup.RestoreSucceeded || row.DevReport == nil || row.DevReport.UnprovenKey == nil ||
+		row.DevReport.UnprovenKey.ItemKeys != 1 {
+		t.Fatalf("restore of the backup before a restore = %q (%s) with the report %+v, "+
+			"want succeeded with one item key that nothing proves", row.State, row.Error, row.DevReport)
+	}
+
+	got, err := updates.Export(t.Context(), ref)
+	if err != nil || !bytes.Contains(got.Deployment, []byte(journaledURN)) {
+		t.Fatalf("export the journaled state of update %s = %q, %v, want the resource %s: "+
+			"when an item key seals the journal, %s", update, got.Deployment, err, journaledURN, changeKindList)
+	}
+
+	if _, err := updates.Cancel(t.Context(), ref, update); err != nil {
+		t.Fatalf("cancel update %s: %v", update, err)
+	}
+
+	got, err = updates.Export(t.Context(), ref)
+	if err != nil || !bytes.Contains(got.Deployment, []byte(journaledURN)) {
+		t.Fatalf("export after the cancel of update %s = %q, %v, want the resource %s",
+			update, got.Deployment, err, journaledURN)
+	}
+}
+
+// runJournaledUpdate starts an update in the live store of the rig and stores a
+// resource in its journal. It returns the update service, the stack, the update
+// and the blob of its item key.
+func (r *workerRig) runJournaledUpdate(t *testing.T) (*stack.Updates, stack.Ref, stack.UpdateID, blob.Key) {
+	t.Helper()
+
+	ns, err := r.st.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get namespace acme: %v", err)
+	}
+
+	st := newStack(ns.Name, "web", "prod")
+	if err := r.st.CreateStack(t.Context(), st, ns.Fence()); err != nil {
+		t.Fatalf("create stack: %v", err)
+	}
+
+	PlaceStack(t, r.st, st.Ref)
+
+	sealer, keyBlobs := itemKeySealerOf(
+		t, &ItemKeyBackupRig{Store: r.st, Backups: nil, Restores: nil, Live: r.live.Store}, r.key,
+	)
+
+	nsSvc, err := namespace.NewService(namespace.Config{Store: r.st, Now: nil, Installation: "local"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	refusals := stacktest.NewRefusals()
+
+	journal, err := stack.NewJournalEntries(r.live.Store, r.st, pulumijournal.Verifier{}, 1<<20, refusals)
+	if err != nil {
+		t.Fatalf("journal writer: %v", err)
+	}
+
+	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
+		CheckpointSweep: stacktest.CheckpointSweep(t),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          sealer, BlobGuard: blobguardtest.None{}, ManualLocks: nil, Updates: r.st,
+		Tokens: nil, Checkpoints: r.st, Events: r.st, Namespaces: nsSvc, Stacks: r.st,
+		Blobs: r.live.Store, Refusals: refusals, Now: nil, Logger: nil,
+		MaxCheckpointBytes: 0, Journal: journal, Replayer: pulumijournal.NewReplayer(time.Now, ""),
+		OnDeleteWait: nil,
+	})
+	if err != nil {
+		t.Fatalf("update service: %v", err)
+	}
+
+	u, err := updates.Create(t.Context(), st.Ref, mutating())
+	if err != nil {
+		t.Fatalf("create update: %v", err)
+	}
+
+	started, err := updates.StartWithJournalVersion(t.Context(), st.Ref, u.ID, 1)
+	if err != nil {
+		t.Fatalf("start update: %v", err)
+	}
+
+	for _, batch := range journaledResource() {
+		if err := updates.AppendJournal(t.Context(), st.Ref, u.ID, started.Token, []byte(batch)); err != nil {
+			t.Fatalf("append journal: %v", err)
+		}
+	}
+
+	item, err := stack.UpdateItem(ns.Name, st.ID, u.ID)
+	if err != nil {
+		t.Fatalf("item of update %s: %v", u.ID, err)
+	}
+
+	record, err := r.st.GetItemKey(t.Context(), item)
+	if err != nil {
+		t.Fatalf("item key of update %s: %v", u.ID, err)
+	}
+
+	return updates, st.Ref, u.ID, itemKeyBlobKey(t, keyBlobs, ns.ID, record)
 }
 
 // errNoInstallationKeys reports a store with no installation data keys.

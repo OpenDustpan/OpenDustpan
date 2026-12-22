@@ -12664,13 +12664,13 @@
             "format": "int64",
             "type": "integer"
           },
-          "wrapperId": {
+          "wrapperID": {
             "type": "string"
           }
         },
         "required": [
           "itemKeys",
-          "wrapperId"
+          "wrapperID"
         ],
         "type": "object"
       },

@@ -73,7 +73,6 @@ func itemKeyVisits(
 	err := s.VisitPortableItemKeys(t.Context(), open, files, wrapperID, func(ns namespace.ID, record secret.ItemKey) {
 		records, owners = append(records, record), append(owners, ns)
 	})
-
 	if err != nil {
 		return records, owners, fmt.Errorf("visit the item keys: %w", err)
 	}
@@ -110,9 +109,22 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 
 	sink, sum, files := exportPortable(t, src)
 
-	got, owners, err := itemKeyVisits(t, dst, sink.read, files, "kek-live")
-	if err != nil || !slices.Equal(owners, []namespace.ID{ns.ID, ns.ID}) {
-		t.Fatalf("item keys of kek-live = %+v in %v, %v, want 2 in %s", got, owners, err, ns.ID)
+	requireItemKeyVisits(t, dst, sink.read, files, items, ns.ID, refs)
+	refuseIncompleteItemKeyFiles(t, dst, sink.read, files)
+	refuseHostileItemKeyRow(t, dst, sink, sum, files, ns.ID)
+}
+
+// requireItemKeyVisits proves that dst reads the records of refs, and only
+// them, for the wrapper kek-live, and none for a wrapper with no live record.
+func requireItemKeyVisits(
+	t *testing.T, dst backup.KeyPeeker, open backup.PortableOpener, files []backup.PortableFile,
+	items secret.ItemKeyStore, ns namespace.ID, refs []secret.ItemRef,
+) {
+	t.Helper()
+
+	got, owners, err := itemKeyVisits(t, dst, open, files, "kek-live")
+	if err != nil || !slices.Equal(owners, []namespace.ID{ns, ns}) {
+		t.Fatalf("item keys of kek-live = %+v in %v, %v, want 2 in %s", got, owners, err, ns)
 	}
 
 	for _, ref := range refs {
@@ -127,10 +139,18 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 	}
 
 	for _, wrapper := range []string{"kek-shredded", "kek-unknown"} {
-		if got, _, err := itemKeyVisits(t, dst, sink.read, files, wrapper); err != nil || len(got) != 0 {
+		if got, _, err := itemKeyVisits(t, dst, open, files, wrapper); err != nil || len(got) != 0 {
 			t.Errorf("item keys of %q = %+v, %v, want none", wrapper, got, err)
 		}
 	}
+}
+
+// refuseIncompleteItemKeyFiles proves that a file list without a table that the
+// read needs is ErrCorrupt.
+func refuseIncompleteItemKeyFiles(
+	t *testing.T, dst backup.KeyPeeker, open backup.PortableOpener, files []backup.PortableFile,
+) {
+	t.Helper()
 
 	for name, list := range map[string][]backup.PortableFile{
 		"no list":            nil,
@@ -138,14 +158,21 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 		"no item_keys file":  withoutTable(files, "item_keys"),
 		"no namespaces file": withoutTable(files, "namespaces"),
 	} {
-		if _, _, err := itemKeyVisits(t, dst, sink.read, list, "kek-live"); !errors.Is(err, backup.ErrCorrupt) {
+		if _, _, err := itemKeyVisits(t, dst, open, list, "kek-live"); !errors.Is(err, backup.ErrCorrupt) {
 			t.Errorf("item keys in a backup with %s: err = %v, want ErrCorrupt", name, err)
 		}
 	}
+}
+
+// refuseHostileItemKeyRow proves that a row that no store writes is ErrCorrupt.
+func refuseHostileItemKeyRow(
+	t *testing.T, dst backup.KeyPeeker, sink *portableSink, sum backup.Summary, files []backup.PortableFile, ns namespace.ID,
+) {
+	t.Helper()
 
 	table := backup.PortablePath("item_keys")
 	row := map[string]any{
-		"id": "ik-hostile", "namespace_id": ns.ID.String(), "scope_id": "stk-1", "kind": "plan", "item": "pln-1",
+		"id": "ik-hostile", "namespace_id": ns.String(), "scope_id": "stk-1", "kind": "plan", "item": "pln-1",
 		"wrapper_id": "kek-hostile", "created_at_ms": now().UnixMilli(), "shredded_at_ms": 0, "blob_version": 1,
 		"blob_size": 60, "blob_md5": base64.StdEncoding.EncodeToString(make([]byte, 16)), "blob_attempt": "../../x",
 	}

@@ -1195,6 +1195,15 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		return limitErr
 	}
 
+	// The reader of a manifest refuses the same lists of key IDs, so the backup
+	// stops here, before the first copy, and not at its restore.
+	if idErr := checkWrapperIDs(exported.sum.WrapperIDs); idErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a restore does not accept its key-encryption key IDs",
+			slog.String("backup", id.String()), slog.Int("keys", len(exported.sum.WrapperIDs)))
+
+		return fmt.Errorf("backup %s: the stored keys: %w", id, idErr)
+	}
+
 	// The export refuses a key that a restore would refuse, so a poisoned row
 	// cannot make this backup and every later one unrestorable.
 	if keyErr := checkExportKeys(id, exported.sum.Blobs); keyErr != nil {
@@ -2129,6 +2138,12 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 		return boundErr
 	}
 
+	// Defense in depth: backup checks the key IDs before the first copy. This
+	// check stays so that no caller writes a manifest that no reader accepts.
+	if idErr := checkWrapperIDs(in.sum.WrapperIDs); idErr != nil {
+		return fmt.Errorf("write manifest of backup %s: %w", in.id, idErr)
+	}
+
 	manifest := Manifest{
 		CreatedAt:            in.startedAt,
 		ID:                   in.id,
@@ -2476,6 +2491,12 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 	// loads nothing, refuses a manifest whose totals do not match its table
 	// files, and so that a restore refuses it before it opens an object.
 	if err := checkManifestPins(manifest); err != nil {
+		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+	}
+
+	// A changed manifest can name IDs of any length and number, and the errors
+	// of a restore name them.
+	if err := checkWrapperIDs(manifest.WrapperIDs); err != nil {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
 	}
 

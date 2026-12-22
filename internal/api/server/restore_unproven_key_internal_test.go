@@ -36,7 +36,7 @@ func TestRestoreAnswerNamesTheUnprovenKey(t *testing.T) {
 		t.Fatalf("encode the unproven key: %v", err)
 	}
 
-	if want := `{"wrapperId":"kek-1","itemKeys":2}`; string(got) != want {
+	if want := `{"wrapperID":"kek-1","itemKeys":2}`; string(got) != want {
 		t.Errorf("unproven key = %s, want %s", got, want)
 	}
 }

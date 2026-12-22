@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -66,6 +67,7 @@ func RunEventSealing(t *testing.T, newStore EventSealFactory) {
 		{name: "a payload moved to an update of another stack does not open", test: testEventSwapStack},
 		{name: "a shredded key refuses the write and the read of events", test: testEventsShredded},
 		{name: "the item key of an update seals its events and not its state", test: testUpdateKeySealsNoState},
+		{name: "the item key of an update does not seal its journal", test: testUpdateKeySealsNoJournal},
 	}
 
 	for _, tc := range cases {
@@ -111,14 +113,21 @@ func newSealRig(t *testing.T, store EventSealStore) *sealRig {
 		t.Fatalf("namespace service: %v", err)
 	}
 
+	live, refusals := openCaseBlobsIn(t, t.TempDir()), stacktest.NewRefusals()
+
+	journal, err := stack.NewJournalEntries(live, store, pulumijournal.Verifier{}, 1<<20, refusals)
+	if err != nil {
+		t.Fatalf("journal writer: %v", err)
+	}
+
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
 		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          realItemSealer(t, store), BlobGuard: blobguardtest.None{}, ManualLocks: nil, Updates: store,
 		Tokens: nil, Checkpoints: store, Events: store, Namespaces: nsSvc, Stacks: store,
-		Blobs: openCaseBlobsIn(t, t.TempDir()), Refusals: stacktest.NewRefusals(), Now: nil, Logger: nil,
-		MaxCheckpointBytes: 0, Journal: nil, Replayer: nil,
+		Blobs: live, Refusals: refusals, Now: nil, Logger: nil,
+		MaxCheckpointBytes: 0, Journal: journal, Replayer: pulumijournal.NewReplayer(time.Now, ""),
 		OnDeleteWait: nil,
 	})
 	if err != nil {
@@ -508,11 +517,11 @@ func testUpdateKeySealsNoState(t *testing.T, r *sealRig) {
 		t.Fatalf("save checkpoint: %v", err)
 	}
 
-	if _, err := r.store.ShredItemKey(t.Context(), r.itemOf(t, s.Update.ID), now(), r.fence); err != nil {
+	if _, err = r.store.ShredItemKey(t.Context(), r.itemOf(t, s.Update.ID), now(), r.fence); err != nil {
 		t.Fatalf("shred: %v", err)
 	}
 
-	if _, err := r.updates.Events(t.Context(), r.ref, s.Update.ID, -1, 10); !errors.Is(err, secret.ErrShredded) {
+	if _, err = r.updates.Events(t.Context(), r.ref, s.Update.ID, -1, 10); !errors.Is(err, secret.ErrShredded) {
 		t.Fatalf("read the events after the shred: err = %v, want ErrShredded", err)
 	}
 
@@ -520,5 +529,50 @@ func testUpdateKeySealsNoState(t *testing.T, r *sealRig) {
 	if err != nil || !bytes.Equal(got.Deployment, want) {
 		t.Fatalf("export the state without the item key = %q, %v, want %q: when an item key seals state, %s",
 			got.Deployment, err, want, changeKindList)
+	}
+}
+
+// journaledURN names the resource of journaledResource.
+const journaledURN = "urn:pulumi:prod::web::t:m:R::journaled"
+
+// journaledResource returns two journal batches that create one resource.
+func journaledResource() []string {
+	return []string{
+		`{"entries":[{"version":1,"kind":0,"sequenceID":1,"operationID":1,"removeOld":null,"removeNew":null}]}`,
+		`{"entries":[{"version":1,"kind":1,"sequenceID":2,"operationID":1,"removeOld":null,"removeNew":null,` +
+			`"state":{"urn":"` + journaledURN + `","custom":false,"type":"t:m:R"}}]}`,
+	}
+}
+
+// testUpdateKeySealsNoJournal saves one resource in the journal of a running
+// update, ends the item key of the update, and reads the state. While the
+// update runs, the journal is the newest state of the stack.
+func testUpdateKeySealsNoJournal(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	u, err := r.updates.Create(t.Context(), r.ref, mutating())
+	if err != nil {
+		t.Fatalf("create update: %v", err)
+	}
+
+	s, err := r.updates.StartWithJournalVersion(t.Context(), r.ref, u.ID, 1)
+	if err != nil {
+		t.Fatalf("start update: %v", err)
+	}
+
+	for _, batch := range journaledResource() {
+		if err = r.updates.AppendJournal(t.Context(), r.ref, u.ID, s.Token, []byte(batch)); err != nil {
+			t.Fatalf("append journal: %v", err)
+		}
+	}
+
+	if _, err = r.store.ShredItemKey(t.Context(), r.itemOf(t, u.ID), now(), r.fence); err != nil {
+		t.Fatalf("shred: %v", err)
+	}
+
+	got, err := r.updates.Export(t.Context(), r.ref)
+	if err != nil || !bytes.Contains(got.Deployment, []byte(journaledURN)) {
+		t.Fatalf("export the journaled state without the item key = %q, %v, want the resource %s: "+
+			"when an item key seals the journal, %s", got.Deployment, err, journaledURN, changeKindList)
 	}
 }

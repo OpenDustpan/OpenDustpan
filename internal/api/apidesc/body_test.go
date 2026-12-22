@@ -319,7 +319,7 @@ func TestLegacyFieldNamesAreExactlyTheKnownOnes(t *testing.T) {
 	want := []string{
 		"appID", "backupID", "collectionID", "effectiveIssuerURL", "grantID", "hookID", "installationID",
 		"issuerURL", "objectID",
-		"poolID", "preBackupID", "principalID", "setID", "unitID", "versionID",
+		"poolID", "preBackupID", "principalID", "setID", "unitID", "versionID", "wrapperID",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("LegacyFieldNames() = %v, want %v", got, want)

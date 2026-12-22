@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -80,12 +82,20 @@ func TestStageWithoutRecordIDsStopsEachStep(t *testing.T) {
 		"a list that is null":                   {"recordWrapperIDs": nil},
 		"a null list with the earlier list too": {"recordWrapperIDs": nil, "wrapperIDs": []string{"kek-1"}},
 	} {
-		sc := durable.StepContext{Operation: stagedOperation(t, fields)}
+		var sc durable.StepContext
+
+		sc.Operation = stagedOperation(t, fields)
 
 		for step, run := range map[string]restoreStepFunc{
 			RestoreStepCheck: svc.stepCheck, RestoreStepEnterMaintenance: svc.stepEnter, RestoreStepSwap: svc.stepSwap,
 		} {
 			_, err := run(t.Context(), sc, in)
+			if err == nil {
+				t.Errorf("%s with %s: err = nil, want the permanent refusal", step, name)
+
+				continue
+			}
+
 			if !errors.Is(err, errNoRecordIDs) || !permanentRestoreError(err) ||
 				sanitizeRestoreError(err) != errNoRecordIDs.Error() {
 				t.Errorf("%s with %s: err = %v, want the permanent refusal with its text", step, name, err)
@@ -132,6 +142,9 @@ func TestEncodeStageResultAlwaysHasTheRecordIDs(t *testing.T) {
 	}
 }
 
+// errRead is the error of a read of the item keys that fails.
+var errRead = errors.New("read failed")
+
 // itemKeyFile is a KeyPeeker over item keys only.
 type itemKeyFile struct {
 	ns      namespace.ID
@@ -152,8 +165,8 @@ func (itemKeyFile) PeekPortableKey(
 func (f itemKeyFile) VisitPortableItemKeys(
 	_ context.Context, _ PortableOpener, _ []PortableFile, _ string, visit func(ns namespace.ID, record secret.ItemKey),
 ) error {
-	for _, record := range f.records {
-		visit(f.ns, record)
+	for i := range f.records {
+		visit(f.ns, f.records[i])
 	}
 
 	return f.err
@@ -168,11 +181,12 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 	ns := namespace.NewID()
 
 	var (
-		records []secret.ItemKey
-		damaged []DamagedBlob
+		records = make([]secret.ItemKey, 0, 2)
+		damaged = make([]DamagedBlob, 0, 2)
+		keys    [2]string
 	)
 
-	for range 2 {
+	for i := range keys {
 		var record secret.ItemKey
 
 		record.ID = secret.NewItemKeyID()
@@ -187,8 +201,14 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 		var entry DamagedBlob
 
 		entry.Key = key.String()
+		keys[i] = entry.Key
 		records, damaged = append(records, record), append(damaged, entry)
 	}
+
+	// firstOnly is the damaged list without the second blob.
+	var firstOnly DamagedBlob
+
+	firstOnly.Key = keys[0]
 
 	// withKind returns the records with the kind of the second one changed.
 	withKind := func(kind secret.ItemKind) []secret.ItemKey {
@@ -199,7 +219,6 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 	}
 
 	isCorrupt := func(err error) bool { return errors.Is(err, ErrCorrupt) && permanentRestoreError(err) }
-	errRead := errors.New("read failed")
 
 	for _, tc := range []struct {
 		name    string
@@ -230,11 +249,11 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 			readErr: nil, want: 0, wantErr: isCorrupt,
 		},
 		{
-			name: "one is in no list", records: records, damaged: damaged[:1], readErr: nil, want: 0,
+			name: "one is in no list", records: records, damaged: []DamagedBlob{firstOnly}, readErr: nil, want: 0,
 			wantErr: func(err error) bool {
 				missing, ok := errors.AsType[*MissingObjectError](err)
 
-				return ok && missing != nil && missing.Key.String() == "blobs/"+damaged[1].Key
+				return ok && missing != nil && missing.Key.String() == "blobs/"+keys[1]
 			},
 		},
 		{
@@ -333,5 +352,64 @@ func TestKeyNotProvenSaysWhatToDo(t *testing.T) {
 		if !strings.Contains(warning.Text, want) {
 			t.Errorf("the warning %q does not say %q", warning.Text, want)
 		}
+	}
+}
+
+// endlessTarget is a target whose objects have no end. It counts the bytes that
+// a reader took, and stops a reader that takes too many.
+type endlessTarget struct {
+	blob.Store
+
+	read int
+}
+
+// errReadTooMuch stops a reader that has no limit of its own.
+var errReadTooMuch = errors.New("the reader has no limit")
+
+// Get implements blob.Store.
+func (e *endlessTarget) Get(context.Context, blob.Key) (io.ReadCloser, error) {
+	return io.NopCloser(e), nil
+}
+
+// Read implements io.Reader.
+func (e *endlessTarget) Read(p []byte) (int, error) {
+	e.read += len(p)
+	if e.read > 1<<20 {
+		return 0, errReadTooMuch
+	}
+
+	return len(p), nil
+}
+
+// TestOpenItemKeyRecordBoundsTheRead proves that the size of an item key blob
+// in the backup target does not decide how much the restore reads.
+func TestOpenItemKeyRecordBoundsTheRead(t *testing.T) {
+	t.Parallel()
+
+	scope, err := secret.NewScope("acme", "stk-1")
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+
+	ref, err := secret.NewItemRef(scope, secret.ItemKindPlan, "pln-1")
+	if err != nil {
+		t.Fatalf("item ref: %v", err)
+	}
+
+	var (
+		check  backupKeyCheck
+		record secret.ItemKey
+	)
+
+	record.Ref, record.ID, record.WrapperID = ref, secret.NewItemKeyID(), "kek-1"
+	record.Blob = secret.ItemKeyBlobInfo{Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij0123456789"}
+
+	target := &endlessTarget{Store: nil, read: 0}
+	check.target = target
+	check.key = namedWrapper("kek-1")
+
+	err = check.openItemKeyRecord(t.Context(), namespace.NewID(), record)
+	if !errors.Is(err, ErrCorrupt) || errors.Is(err, errReadTooMuch) {
+		t.Fatalf("open an item key with no end = %v after %d bytes, want ErrCorrupt", err, target.read)
 	}
 }

@@ -253,6 +253,8 @@ var legacyFieldNames = map[string]string{
 		"because the tagliatelle goCamel rule of the linter demands it.",
 	"preBackupID": "The restore API spells the ID of the backup taken before the restore preBackupID, " +
 		"and the CLI and the console read it.",
+	"wrapperID": "The restore API spells the ID of a key-encryption key wrapperID, because the tagliatelle " +
+		"goCamel rule of the linter demands it.",
 }
 
 // LegacyFieldNames returns a copy of the list of wire names that break the

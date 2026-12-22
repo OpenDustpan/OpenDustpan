@@ -56,7 +56,10 @@ func (e *MissingKeysError) names() string {
 	quoted := make([]string, 0, len(shown))
 
 	for _, id := range shown {
-		quoted = append(quoted, strconv.Quote(id))
+		// Defense in depth: the readers of the manifest and of the staged
+		// records bound the length of an ID. This bound stays because it does
+		// not rely on them: the text goes to the restore row and to the log.
+		quoted = append(quoted, strconv.Quote(truncateKey(id)))
 	}
 
 	text := strings.Join(quoted, ", ")
@@ -73,7 +76,7 @@ func (e *MissingKeysError) names() string {
 // A count of zero means that no key is unproven.
 type UnprovenKey struct {
 	// WrapperID names the key-encryption key. It holds no key material.
-	WrapperID string `json:"wrapperId"`
+	WrapperID string `json:"wrapperID"`
 	// ItemKeys counts the item keys that the key wraps. Not one of them has a
 	// copy in the backup.
 	ItemKeys int64 `json:"itemKeys"`
@@ -99,9 +102,13 @@ type itemKeyCopies struct {
 // only for these. A kind that is not here refuses the restore.
 //
 // An item key of the kind ItemKindState seals the event log of a Pulumi update
-// and nothing else now. When it starts to seal the state too, it must leave
-// this list. A case of storetest.RunEventSealing and a case of
-// storetest.RunWorkspace fail then.
+// and nothing else now. The journal of an update is state until its result is
+// stored as a version, because the server builds the checkpoint from it and it
+// can be the only record of a created resource. No item key seals the journal, a
+// checkpoint or a state version, so a lost key loses no state. When an item key
+// starts to seal one of them, the kind must leave this list. The cases of
+// storetest.RunEventSealing and of storetest.RunWorkspace for the state, and the
+// restore case of a running update with a journal, fail then.
 func isLogOrPlan(kind secret.ItemKind) bool {
 	switch kind {
 	case secret.ItemKindState, secret.ItemKindPlan, secret.ItemKindJobLog:
@@ -111,60 +118,68 @@ func isLogOrPlan(kind secret.ItemKind) bool {
 	}
 }
 
+// itemKeyFinder sorts the item keys of a backup by the lists of its manifest.
+type itemKeyFinder struct {
+	held    map[string]struct{}
+	damaged map[string]struct{}
+	err     error
+	found   itemKeyCopies
+}
+
+// visit adds one item key of the namespace ns.
+func (f *itemKeyFinder) visit(ns namespace.ID, record secret.ItemKey) {
+	live, err := secret.ItemKeyBlobKey(ns, record)
+	if err != nil {
+		f.err = errors.Join(f.err, fmt.Errorf("item key blob of the backup: %w: %w", err, ErrCorrupt))
+
+		return
+	}
+
+	_, held := f.held[live.String()]
+	_, damaged := f.damaged[live.String()]
+
+	switch {
+	case held:
+		if f.found.namespace == "" {
+			f.found.namespace, f.found.record = ns, record
+		}
+	case damaged:
+		f.found.notHeld++
+
+		if f.found.other == "" && !isLogOrPlan(record.Ref.Kind) {
+			f.found.other = record.ID
+		}
+	case f.found.missing == "":
+		f.found.missing = live.String()
+	}
+}
+
 // findItemKeys reads the item keys of the key-encryption key of c and looks
 // for the blob of each one in the lists of the manifest.
 func (c backupKeyCheck) findItemKeys(ctx context.Context, open PortableOpener) (itemKeyCopies, error) {
-	held := make(map[string]struct{}, len(c.manifest.Blobs))
-	for _, ref := range c.manifest.Blobs {
-		held[ref.Key] = struct{}{}
+	var none itemKeyCopies
+
+	finder := itemKeyFinder{
+		found:   none,
+		held:    make(map[string]struct{}, len(c.manifest.Blobs)),
+		damaged: make(map[string]struct{}, len(c.manifest.Damaged)),
+		err:     nil,
 	}
 
-	damaged := make(map[string]struct{}, len(c.manifest.Damaged))
-	for _, ref := range c.manifest.Damaged {
-		damaged[ref.Key] = struct{}{}
+	for i := range c.manifest.Blobs {
+		finder.held[c.manifest.Blobs[i].Key] = struct{}{}
 	}
 
-	var (
-		out    itemKeyCopies
-		keyErr error
-	)
+	for i := range c.manifest.Damaged {
+		finder.damaged[c.manifest.Damaged[i].Key] = struct{}{}
+	}
 
-	err := c.peeker.VisitPortableItemKeys(ctx, open, c.manifest.SQLFiles, c.key.ID(),
-		func(ns namespace.ID, record secret.ItemKey) {
-			live, err := secret.ItemKeyBlobKey(ns, record)
-			if err != nil {
-				keyErr = errors.Join(keyErr, fmt.Errorf("item key blob of the backup: %w: %w", err, ErrCorrupt))
-
-				return
-			}
-
-			if _, ok := held[live.String()]; ok {
-				if out.namespace == "" {
-					out.namespace, out.record = ns, record
-				}
-
-				return
-			}
-
-			if _, ok := damaged[live.String()]; ok {
-				out.notHeld++
-
-				if out.other == "" && !isLogOrPlan(record.Ref.Kind) {
-					out.other = record.ID
-				}
-
-				return
-			}
-
-			if out.missing == "" {
-				out.missing = live.String()
-			}
-		})
+	err := c.peeker.VisitPortableItemKeys(ctx, open, c.manifest.SQLFiles, c.key.ID(), finder.visit)
 	if err != nil {
-		return out, fmt.Errorf("read the item keys of the backup: %w", err)
+		return finder.found, fmt.Errorf("read the item keys of the backup: %w", err)
 	}
 
-	return out, keyErr
+	return finder.found, finder.err
 }
 
 // openItemKey proves that the key-encryption key opens one item key of the

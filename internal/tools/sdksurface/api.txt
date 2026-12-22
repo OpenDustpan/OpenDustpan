@@ -223,6 +223,7 @@ const pkg/backup.MaxReportedSubjectBytes untyped int = 255
 const pkg/backup.MaxRestoreEvents untyped int = 1000
 const pkg/backup.MaxSwapRollbacks untyped int = 3
 const pkg/backup.MaxUnverifiedKeys untyped int = 10000
+const pkg/backup.MaxWrapperIDs untyped int = 1000
 const pkg/backup.OperationKeyPrefix untyped string = "backup:"
 const pkg/backup.OperationKind pkg/durable.Kind = "backup"
 const pkg/backup.OperationVersion untyped int = 1
@@ -2214,6 +2215,7 @@ const pkg/secret.ItemKindPlan pkg/secret.ItemKind = "plan"
 const pkg/secret.ItemKindState pkg/secret.ItemKind = "state"
 const pkg/secret.MaxItemKeyVersion untyped int = 1048576
 const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
+const pkg/secret.MaxWrapperIDBytes untyped int = 256
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
 const pkg/session.AccessLifetime time.Duration = 300000000000
 const pkg/session.ActionBreakGlassLimitUnread untyped string = "session:break-glass-limit-unread"
@@ -5374,6 +5376,7 @@ func pkg/secret.AttemptDeadline(ctx context.Context, start time.Time) time.Time
 func pkg/secret.CheckAttemptDeadline(deadline time.Time, now time.Time) error
 func pkg/secret.CheckInstallationWrapper(ctx context.Context, keys pkg/secret.InstallationKeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.CheckWrapper(ctx context.Context, keys pkg/secret.KeyStore, wrapper pkg/secret.Wrapper) error
+func pkg/secret.CheckWrapperID(id string) error
 func pkg/secret.InstallationScope(id string) (pkg/secret.Scope, error)
 func pkg/secret.ItemKeyBlobKey(ns pkg/namespace.ID, k pkg/secret.ItemKey) (pkg/blob.Key, error)
 func pkg/secret.ItemKeyFamily() internal/scopeaudit.Family
@@ -6018,7 +6021,7 @@ type pkg/backup.Summary struct{Dialect pkg/backup.Dialect; PrimaryInstallations 
 type pkg/backup.SwapDecision struct{KeepAccessTables bool; Widened bool; KeepSettingKeys []string; SettingBefore string; SettingAfter string; SettingStatic bool; Guard pkg/setting.Guard}
 type pkg/backup.TableWriter struct{}
 type pkg/backup.TooManyUnverifiedError struct{Count int; Limit int}
-type pkg/backup.UnprovenKey struct{WrapperID string "json:\"wrapperId\""; ItemKeys int64 "json:\"itemKeys\""}
+type pkg/backup.UnprovenKey struct{WrapperID string "json:\"wrapperID\""; ItemKeys int64 "json:\"itemKeys\""}
 type pkg/backup/backuptest.AgentRestoreFactory func(t *testing.T) pkg/backup/backuptest.AgentRestoreStore
 type pkg/backup/backuptest.AgentRestoreStore interface{pkg/backup.PortableExporter; pkg/backup.PortableStager; pkg/backup.Applier; pkg/backup.AccessKeepingApplier; pkg/principal.Store}
 type pkg/backup/backuptest.MFARestoreFactory func(t *testing.T) pkg/backup/backuptest.MFARestoreStore
@@ -8836,6 +8839,7 @@ var pkg/secret.ErrInvalidBinding error
 var pkg/secret.ErrInvalidItemRef error
 var pkg/secret.ErrInvalidKey error
 var pkg/secret.ErrInvalidScope error
+var pkg/secret.ErrInvalidWrapperID error
 var pkg/secret.ErrItemKeyAttemptExpired error
 var pkg/secret.ErrItemKeyBlobClockSkew error
 var pkg/secret.ErrItemKeyBlobMismatch error

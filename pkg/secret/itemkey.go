@@ -89,9 +89,11 @@ type ItemKind string
 
 // The item kinds.
 const (
-	// ItemKindState is one state item: one Pulumi update (every checkpoint
-	// blob, its update event payloads, and its journal entry blobs) or one
-	// OpenTofu state version with its outputs document.
+	// ItemKindState is one Pulumi update. Its key seals the update event
+	// payloads and nothing else. No item key seals a checkpoint blob, a
+	// journal batch blob or an OpenTofu state version. A restore depends on
+	// this: it can go on without such a key, so a change that seals state with
+	// it must change the restore too.
 	ItemKindState ItemKind = "state"
 	// ItemKindPlan is one stored plan of a job.
 	ItemKindPlan ItemKind = "plan"

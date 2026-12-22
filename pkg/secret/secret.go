@@ -128,6 +128,10 @@ type WrappedKey struct {
 type Wrapper interface {
 	// ID names the key-encryption key. It is stored with each wrapped key, so
 	// keys wrapped before a rotation can still be traced to their wrapper.
+	// It is the same for each call and for each start with the same key. It
+	// has 1 to MaxWrapperIDBytes printable ASCII characters and no space or
+	// comma. CheckWrapperID checks this form: a server whose wrapper has
+	// another ID does not start, because no backup accepts the ID.
 	ID() string
 	// Wrap encrypts a data key and binds it to aad.
 	Wrap(ctx context.Context, key, aad []byte) ([]byte, error)
@@ -216,6 +220,14 @@ func (s *Service) MaxBatchBytes() int {
 func CheckWrapper(ctx context.Context, keys KeyStore, wrapper Wrapper) error {
 	if keys == nil {
 		return fmt.Errorf("%w: key store", ErrMissingDependency)
+	}
+
+	// A backup and a restore refuse an ID of another form, so a server must not
+	// wrap a key with it.
+	if wrapper != nil {
+		if err := CheckWrapperID(wrapper.ID()); err != nil {
+			return fmt.Errorf("server refuses to start: %w", err)
+		}
 	}
 
 	ids, err := keys.ListWrapperIDs(ctx)

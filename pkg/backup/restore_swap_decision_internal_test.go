@@ -87,7 +87,9 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 			var op durable.Operation
 
 			op.Steps = []durable.StepRecord{{
-				Name: RestoreStepStage, Result: []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), DoneAt: time.Time{},
+				Name:   RestoreStepStage,
+				Result: []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`),
+				DoneAt: time.Time{},
 			}}
 
 			var (

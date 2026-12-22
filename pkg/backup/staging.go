@@ -126,7 +126,7 @@ func CheckRestore(ctx context.Context, in CheckInput) (Summary, string, error) {
 // no wrapper ID: the check before the stage opened one otherwise. A check that
 // fails discards the staging area.
 func checkStagedData(ctx context.Context, in CheckInput, check backupKeyCheck, staged Summary) error {
-	keyErr := check.checkIDs(staged.WrapperIDs)
+	keyErr := check.checkIDs(ctx, staged.WrapperIDs)
 	if keyErr == nil && len(check.manifest.WrapperIDs) == 0 {
 		_, keyErr = check.run(ctx, staged.WrapperIDs)
 	}
@@ -327,7 +327,7 @@ type backupKeyCheck struct {
 // The result names the key when the backup holds no copy of any key that it
 // wraps, so that nothing proves it. Otherwise its count is zero.
 func (c backupKeyCheck) run(ctx context.Context, records []string) (UnprovenKey, error) {
-	if err := c.checkIDs(records); err != nil {
+	if err := c.checkIDs(ctx, records); err != nil {
 		return UnprovenKey{WrapperID: "", ItemKeys: 0}, err
 	}
 
@@ -347,8 +347,13 @@ func (c backupKeyCheck) run(ctx context.Context, records []string) (UnprovenKey,
 //
 // Defense in depth: the manifest and the records are checked apart. The check
 // of the records stays because a manifest can leave an ID out, as the manifests
-// of earlier versions do, and it does not rely on the manifest.
-func (c backupKeyCheck) checkIDs(records []string) error {
+// of earlier versions do, and it does not rely on the manifest. The form of the
+// IDs of the records is checked here for the same reason.
+func (c backupKeyCheck) checkIDs(ctx context.Context, records []string) error {
+	if err := checkWrapperIDs(records); err != nil {
+		return fmt.Errorf("restore backup %s: the staged records: %w", c.id, err)
+	}
+
 	notHeld := func(id string) bool { return c.key == nil || c.key.ID() != id }
 	listed := c.manifest.WrapperIDs
 
@@ -359,10 +364,18 @@ func (c backupKeyCheck) checkIDs(records []string) error {
 
 	var missing []string
 
+	seen := make(map[string]struct{}, len(needed))
+
 	for _, id := range needed {
-		if notHeld(id) && !slices.Contains(missing, id) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("restore backup %s: check the key-encryption key: %w", c.id, err)
+		}
+
+		if _, done := seen[id]; !done && notHeld(id) {
 			missing = append(missing, id)
 		}
+
+		seen[id] = struct{}{}
 	}
 
 	if len(missing) > 0 {
