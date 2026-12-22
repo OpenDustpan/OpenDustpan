@@ -68,7 +68,7 @@ func TestRunTriggersMachinePlan(t *testing.T) {
 				},
 			})
 
-			realRunWait(t, env, jobID, "succeeded")
+			realRunWait(t, env, jobID)
 			plannerJobs(t, env, 1)
 			want := triggerPlanWant{trigger: saved, jobID: jobID, poolID: poolID, runnerID: machine.ID()}
 			want.check(t, env, person.token.Secret)
