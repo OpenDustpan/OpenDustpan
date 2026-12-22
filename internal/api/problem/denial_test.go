@@ -370,6 +370,26 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 			args:    map[string]any{"action": "principal:manage-tokens", "objectKind": "principal"},
 		},
 		{
+			name: "an action that the phase of a job token does not have",
+			err: fmt.Errorf("%w: %w", identity.ErrJobTokenPhase, &identity.DeniedError{
+				Subject: deniedSubject,
+				Action:  identity.ActionUnitManageAccess,
+				Object:  unit,
+			}),
+			message: "forbidden: " + identity.JobTokenPhaseText,
+			args:    map[string]any{"action": "unit:manage-access", "objectKind": "unit"},
+		},
+		{
+			name: "another unit than the unit of a job token",
+			err: fmt.Errorf("%w: %w", identity.ErrJobTokenOtherUnit, &identity.DeniedError{
+				Subject: deniedSubject,
+				Action:  identity.ActionUnitManageAccess,
+				Object:  unit,
+			}),
+			message: "forbidden: " + identity.JobTokenOtherUnitText,
+			args:    map[string]any{"action": "unit:manage-access", "objectKind": "unit"},
+		},
+		{
 			name: "an action that an argument cannot hold",
 			err: &identity.DeniedError{
 				Subject: deniedSubject,
