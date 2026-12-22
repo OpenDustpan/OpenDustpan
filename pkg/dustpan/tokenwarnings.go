@@ -47,8 +47,15 @@ func (out *assembleWorkersOut) configureTokenWarnings(
 	}
 
 	svc, err := tokenwarnsvc.New(tokenwarnsvc.Config{
-		Tokens: tokens, Owners: owners, Namespaces: namespaces, Outbox: outbox, Principal: runAs, Authorizer: cfg.authorizer,
-		Audit: entries, Now: cfg.now, Logger: cfg.logger,
+		Tokens:     tokens,
+		Owners:     owners,
+		Namespaces: namespaces,
+		Outbox:     outbox,
+		Principal:  runAs,
+		Authorizer: cfg.authorizer,
+		Audit:      entries,
+		Now:        cfg.now,
+		Logger:     cfg.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("token warning schedule: %w", err)

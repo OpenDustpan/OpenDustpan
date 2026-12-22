@@ -34,11 +34,8 @@ func TestJobNoticeNeedsALiveValidNamespace(t *testing.T) {
 		t.Fatalf("create the namespace: %v", err)
 	}
 
-	if _, err := s.conn.ExecContext(
-		t.Context(),
-		"UPDATE namespaces SET id = 'ns-bad id' WHERE id = ?",
-		string(ns.ID),
-	); err != nil {
+	const damage = "UPDATE namespaces SET id = 'ns-bad id' WHERE id = ?"
+	if _, err := s.conn.ExecContext(t.Context(), damage, string(ns.ID)); err != nil {
 		t.Fatalf("damage the ID: %v", err)
 	}
 
@@ -47,9 +44,9 @@ func TestJobNoticeNeedsALiveValidNamespace(t *testing.T) {
 	}
 
 	var rows int
-	if err := s.conn.QueryRowContext(t.Context(), "SELECT count(*) FROM notifications").
-		Scan(&rows); err != nil ||
-		rows != 0 {
+
+	err := s.conn.QueryRowContext(t.Context(), "SELECT count(*) FROM notifications").Scan(&rows)
+	if err != nil || rows != 0 {
 		t.Errorf("stored notifications = %d (%v), want none", rows, err)
 	}
 }

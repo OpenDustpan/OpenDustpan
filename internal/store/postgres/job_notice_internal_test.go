@@ -41,11 +41,8 @@ func TestJobNoticeNeedsALiveValidNamespace(t *testing.T) {
 		t.Fatalf("create the namespace: %v", err)
 	}
 
-	if _, err := s.pool.Exec(
-		t.Context(),
-		"UPDATE namespaces SET id = 'ns-bad id' WHERE id = $1",
-		string(ns.ID),
-	); err != nil {
+	const damage = "UPDATE namespaces SET id = 'ns-bad id' WHERE id = $1"
+	if _, err := s.pool.Exec(t.Context(), damage, string(ns.ID)); err != nil {
 		t.Fatalf("damage the ID: %v", err)
 	}
 

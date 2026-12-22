@@ -119,21 +119,15 @@ func (s *Service) Run(ctx context.Context) (int, error) {
 			return count, errList
 		}
 
-		for i := range page.Items {
-			added, warnErr := s.warn(ctx, &page.Items[i])
-			if warnErr != nil && stops(ctx, warnErr) {
-				return count, warnErr
-			}
+		added, pageErr := s.warnAll(ctx, page.Items)
+		count += added
 
-			if warnErr != nil {
-				// One token or namespace that fails must not stop the warnings
-				// of the others. The run still fails at its end.
-				failed = warnErr
+		if pageErr != nil {
+			failed = pageErr
+		}
 
-				continue
-			}
-
-			count += added
+		if failed != nil && stops(ctx, failed) {
+			return count, failed
 		}
 
 		if page.NextCursor == "" {
@@ -142,6 +136,32 @@ func (s *Service) Run(ctx context.Context) (int, error) {
 
 		req.Cursor = page.NextCursor
 	}
+}
+
+// warnAll warns for each token of items and returns the count of confirmed
+// inserts. One token or namespace that fails does not stop the warnings of the
+// others: the answer then has the last error. An error that stops the run ends
+// warnAll at once.
+func (s *Service) warnAll(ctx context.Context, items []accesstoken.Token) (int, error) {
+	var (
+		count  int
+		failed error
+	)
+
+	for i := range items {
+		added, err := s.warn(ctx, &items[i])
+		if err != nil && stops(ctx, err) {
+			return count, err
+		}
+
+		if err != nil {
+			failed = err
+		}
+
+		count += added
+	}
+
+	return count, failed
 }
 
 // stops reports whether err ends the run at once: no later token of the run can
@@ -200,16 +220,9 @@ func (s *Service) warn(ctx context.Context, listed *accesstoken.Token) (int, err
 	// one row for each token, level and expiry. No sender delivers the warning
 	// of a personal token.
 	now := s.cfg.Now().UTC()
-	level := current.ExpiryWarningAt(now)
-	if level == accesstoken.WarningNone {
-		return 0, nil
-	}
 
-	// A service token that already had this level when a person or a pipeline
-	// made it is short on purpose, for example for one run. A warning about it
-	// tells nobody anything new.
-	if current.Kind == accesstoken.KindService &&
-		accesstoken.WarningFor(current.ExpiresAt, current.CreatedAt) == level {
+	level := levelFor(&current, now)
+	if level == accesstoken.WarningNone {
 		return 0, nil
 	}
 
@@ -219,6 +232,19 @@ func (s *Service) warn(ctx context.Context, listed *accesstoken.Token) (int, err
 	}
 
 	return s.appendWarning(ctx, home.Fence(), n)
+}
+
+// levelFor returns the level of the warning that t gets at now. A service token
+// that already had this level when a person or a pipeline made it is short on
+// purpose, for example for one run. A warning about it tells nobody anything
+// new, so it gets none.
+func levelFor(t *accesstoken.Token, now time.Time) accesstoken.ExpiryWarning {
+	level := t.ExpiryWarningAt(now)
+	if t.Kind == accesstoken.KindService && accesstoken.WarningFor(t.ExpiresAt, t.CreatedAt) == level {
+		return accesstoken.WarningNone
+	}
+
+	return level
 }
 
 func sameToken(current, listed *accesstoken.Token) bool {
@@ -233,7 +259,9 @@ func sameToken(current, listed *accesstoken.Token) bool {
 // warning.
 func (s *Service) enabled(ctx context.Context, t *accesstoken.Token) (principal.Principal, bool, error) {
 	p, err := s.cfg.Owners.GetPrincipal(ctx, t.PrincipalID)
-	if err != nil && !errors.Is(err, principal.ErrNotFound) {
+
+	gone := errors.Is(err, principal.ErrNotFound)
+	if err != nil && !gone {
 		return p, false, errOwner
 	}
 
@@ -242,7 +270,7 @@ func (s *Service) enabled(ctx context.Context, t *accesstoken.Token) (principal.
 		holds = p.Kind == principal.KindService && p.Namespace != ""
 	}
 
-	if err != nil || p.ID != t.PrincipalID || !holds || !p.DisabledAt.IsZero() {
+	if gone || p.ID != t.PrincipalID || !holds || !p.DisabledAt.IsZero() {
 		s.cfg.Logger.InfoContext(ctx, "Skipped a token warning for an unavailable owner.", slog.Int("skipped", 1))
 
 		return p, false, nil

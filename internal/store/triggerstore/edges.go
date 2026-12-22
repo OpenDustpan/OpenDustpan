@@ -49,12 +49,18 @@ const (
 )
 
 // CheckDeleteFollowers records the count without the names of hidden units.
-func CheckDeleteFollowers(e *audit.Entry, source graph.Unit, count int64, mode DeleteMode) error {
+func CheckDeleteFollowers(
+	e *audit.Entry,
+	source graph.Unit,
+	count int64,
+	mode DeleteMode,
+	read func() ([]graph.Edge, error),
+) error {
 	if count == 0 {
 		return nil
 	}
 	if mode != ForcedDelete {
-		return &dependency.DependentsError{Source: source, Count: count}
+		return dependency.NewDependentsError(source, count, read)
 	}
 	e.Changes = append(
 		e.Changes,

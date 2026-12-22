@@ -3473,7 +3473,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 		return nil, err
 	}
 
-	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+	handler, err := inventoryapi.NewHandlerWithDependents(inventoryapi.Config{
 		AddressGate:   routeAddressGate(cfg),
 		Views:         views,
 		OutputSharing: outputSharing,
@@ -3503,7 +3503,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 		OnAuditFailure: onFailure,
 		DenialLimiter:  cfg.denialLimiter,
 		StateGuard:     svc.stateWrite.guard,
-	})
+	}, dependentSources(cfg, svc.collections))
 	if err != nil {
 		return nil, fmt.Errorf("inventory api: %w", err)
 	}
