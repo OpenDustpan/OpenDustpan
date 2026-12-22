@@ -394,7 +394,7 @@ func TestRestoreSwapRecordHostileDecode(t *testing.T) {
 	for _, tc := range []struct {
 		name, record string
 	}{
-		{"kept and widened", head + `"keepAccessTables":true,"widened":true,"keepSettingKeys":["restore.replace-access-tables","principal.fullSync"],` + tail},
+		{"kept and widened", head + `"keepAccessTables":true,"widened":true,"keepSettingKeys":["restore.replace-access-tables"],` + tail},
 		{"kept without the setting key", head + `"keepAccessTables":true,"widened":false,"keepSettingKeys":[],` + tail},
 		{"widened without the setting key", head + `"keepAccessTables":false,"widened":true,"keepSettingKeys":[],` + tail},
 		{"kept with another key", head + `"keepAccessTables":true,"widened":false,"keepSettingKeys":["other"],` + tail},
@@ -415,8 +415,8 @@ func TestRestoreSwapRecordHostileDecode(t *testing.T) {
 
 	for _, ok := range []string{
 		head + `"keepAccessTables":false,"widened":false,"keepSettingKeys":[],` + tail,
-		head + `"keepAccessTables":true,"widened":false,"keepSettingKeys":["restore.replace-access-tables","principal.fullSync"],` + tail,
-		head + `"keepAccessTables":false,"widened":true,"keepSettingKeys":["restore.replace-access-tables","principal.fullSync"],` + tail,
+		head + `"keepAccessTables":true,"widened":false,"keepSettingKeys":["restore.replace-access-tables"],` + tail,
+		head + `"keepAccessTables":false,"widened":true,"keepSettingKeys":["restore.replace-access-tables"],` + tail,
 	} {
 		if _, err := backup.DecodeRestoreSwapDecision([]byte(ok)); err != nil {
 			t.Fatalf("decode %s = %v, want nil", ok, err)

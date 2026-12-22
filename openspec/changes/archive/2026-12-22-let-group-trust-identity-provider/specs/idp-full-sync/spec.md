@@ -56,9 +56,9 @@ The server SHALL refuse to start when a flag, an environment variable or the con
 - **WHEN** the static layer sets full sync
 - **THEN** the server does not start, and the error names the key
 
-#### Scenario: Restore without the action
-- **WHEN** a caller without `server:restore-access` restores a backup that has full sync on
-- **THEN** the live value of full sync stays
+#### Scenario: Restore
+- **WHEN** a caller restores a backup with another value of full sync
+- **THEN** the live value of full sync stays, also when the caller holds `server:restore-access`
 
 ### Requirement: Break-glass exempt
 
@@ -67,3 +67,15 @@ While full sync is on, the server SHALL keep each break-glass account unchanged.
 #### Scenario: Sync over break-glass
 - **WHEN** full sync processes a break-glass account
 - **THEN** the account stays unchanged
+
+### Requirement: Open a closed group
+
+The closed switch of a group is the only stop for the identity provider while full sync is on. When a caller opens a closed group, the server SHALL check in the write transaction that the reach of the caller covers the reach of the group, and that the caller holds `server:manage-sign-in` when the group is protected.
+
+#### Scenario: Group manager opens a protected group
+- **WHEN** a caller with `server:manage-groups` and a reach that does not cover a closed protected group opens the group
+- **THEN** the server answers 403 and the group stays closed
+
+#### Scenario: Rename races a close
+- **WHEN** a caller renames an open group and another caller closes it first
+- **THEN** the group stays closed

@@ -57,6 +57,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "rename of a group to another case of its own name", test: testRenameGroupCase},
 		{name: "update of a missing group is ErrNotFound", test: testUpdateMissingGroup},
 		{name: "a group records the identity-provider switch", test: testGroupIdentityProviderSwitch},
+		{name: "no write opens a closed group without a check", test: testOpenGroupNeedsACheck},
 		{name: "delete group removes its memberships", test: testDeleteGroup},
 		{name: "delete of a missing group is ErrNotFound", test: testDeleteMissingGroup},
 		{name: "member round trip", test: testMemberRoundTrip},
@@ -257,7 +258,7 @@ func mustGroup(t *testing.T, s principal.Store, id string) principal.Group {
 func mustUpdateGroup(t *testing.T, s principal.Store, g principal.Group) {
 	t.Helper()
 
-	if err := s.UpdateGroup(t.Context(), g, entry()); err != nil {
+	if err := s.UpdateGroup(t.Context(), g, entry(), nil); err != nil {
 		t.Fatalf("update the group %q: %v", g.Name, err)
 	}
 }
@@ -736,7 +737,7 @@ func testUpdateGroup(t *testing.T, s principal.Store) {
 	changed.Description = "Runs the platform"
 	changed.UpdatedAt = at(7)
 
-	if err := s.UpdateGroup(t.Context(), changed, entry()); err != nil {
+	if err := s.UpdateGroup(t.Context(), changed, entry(), nil); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -760,7 +761,7 @@ func testRenameGroupTaken(t *testing.T, s principal.Store) {
 	mustCreateGroup(t, s, g)
 
 	g.Name = "Ops"
-	err := s.UpdateGroup(t.Context(), g, entry())
+	err := s.UpdateGroup(t.Context(), g, entry(), nil)
 	wantErr(t, "rename to a taken name", err, principal.ErrAlreadyExists)
 
 	got, err := s.GetGroup(t.Context(), "grp-2")
@@ -780,7 +781,7 @@ func testRenameGroupCase(t *testing.T, s principal.Store) {
 	mustCreateGroup(t, s, g)
 
 	g.Name = "Ops"
-	if err := s.UpdateGroup(t.Context(), g, entry()); err != nil {
+	if err := s.UpdateGroup(t.Context(), g, entry(), nil); err != nil {
 		t.Fatalf("rename to another case of the same name: %v", err)
 	}
 
@@ -797,7 +798,7 @@ func testRenameGroupCase(t *testing.T, s principal.Store) {
 func testUpdateMissingGroup(t *testing.T, s principal.Store) {
 	t.Helper()
 
-	err := s.UpdateGroup(t.Context(), newGroup("grp-missing", "ops"), entry())
+	err := s.UpdateGroup(t.Context(), newGroup("grp-missing", "ops"), entry(), nil)
 	wantErr(t, "update a missing group", err, principal.ErrNotFound)
 }
 
@@ -838,14 +839,17 @@ func testGroupIdentityProviderSwitch(t *testing.T, s principal.Store) {
 	// Each change is stored, and the rename between them keeps the switch.
 	steps := []principal.Group{closed, renamed, open, again}
 	for i := range steps {
-		mustUpdateGroup(t, s, steps[i])
+		if err := s.UpdateGroup(t.Context(), steps[i], entry(), coverAllowCheck); err != nil {
+			t.Fatalf("update group %d: %v", i, err)
+		}
+
 		equalGroup(t, mustGroup(t, s, steps[i].ID), steps[i])
 	}
 
 	missing := newGroup("grp-missing", "dev")
 	missing.ClosedToIdentityProvider = true
 
-	err := s.UpdateGroup(t.Context(), missing, entry())
+	err := s.UpdateGroup(t.Context(), missing, entry(), nil)
 	wantErr(t, "update an unknown group", err, principal.ErrNotFound)
 
 	mustDeleteGroup(t, s, g.ID)
@@ -853,8 +857,41 @@ func testGroupIdentityProviderSwitch(t *testing.T, s principal.Store) {
 	deleted := open
 	deleted.UpdatedAt = at(11)
 
-	err = s.UpdateGroup(t.Context(), deleted, entry())
+	err = s.UpdateGroup(t.Context(), deleted, entry(), nil)
 	wantErr(t, "update a deleted group", err, principal.ErrNotFound)
+}
+
+// errOpenRefused is the refusal of a check that a test gives to a write.
+var errOpenRefused = errors.New("principaltest: the check refuses to open the group")
+
+// testOpenGroupNeedsACheck proves that no write opens a closed group without
+// an approval in its transaction. A rename that was read before another caller
+// closed the group still says "open", and it must not open the group.
+func testOpenGroupNeedsACheck(t *testing.T, s principal.Store) {
+	t.Helper()
+
+	stale := newGroup("grp-1", "ops")
+	mustCreateGroup(t, s, stale)
+
+	closed := stale
+	closed.ClosedToIdentityProvider = true
+	closed.UpdatedAt = at(7)
+	mustUpdateGroup(t, s, closed)
+
+	stale.Name = "operations"
+	stale.UpdatedAt = at(8)
+
+	wantErr(t, "a stale rename", s.UpdateGroup(t.Context(), stale, entry(), nil), principal.ErrInvalid)
+
+	refuse := func(context.Context, principal.GroupReads) error { return errOpenRefused }
+	wantErr(t, "a refusing check", s.UpdateGroup(t.Context(), stale, entry(), refuse), errOpenRefused)
+	equalGroup(t, mustGroup(t, s, closed.ID), closed)
+
+	// A write that keeps the group closed runs no check.
+	closed.Description, closed.UpdatedAt = "Runs the platform", at(9)
+	if err := s.UpdateGroup(t.Context(), closed, entry(), refuse); err != nil {
+		t.Fatalf("change the description of a closed group: %v", err)
+	}
 }
 
 func testDeleteGroup(t *testing.T, s principal.Store) {

@@ -47,7 +47,7 @@ func TestSettingAuditEntryHostileRecords(t *testing.T) {
 
 	const (
 		keptRecord = `{"droppedTempAdmins":0,"expiredUpdateLeases":0,"keepAccessTables":true,"widened":false,` +
-			`"keepSettingKeys":["restore.replace-access-tables","principal.fullSync"],"settingBefore":"false","settingAfter":"true",` +
+			`"keepSettingKeys":["restore.replace-access-tables"],"settingBefore":"false","settingAfter":"true",` +
 			`"settingStatic":false}`
 		corrupt = `{"keepAccessTables":"yes"`
 	)

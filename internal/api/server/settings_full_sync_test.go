@@ -37,9 +37,10 @@ func settingsEntries(t *testing.T, e keyedSettingsEnv) map[audit.Outcome]int {
 
 	out := map[audit.Outcome]int{}
 
-	for _, entry := range serverEntries(t, e.st) {
-		if entry.Action == string(identity.ActionServerManageSettings) {
-			out[entry.Outcome]++
+	entries := serverEntries(t, e.st)
+	for i := range entries {
+		if entries[i].Action == string(identity.ActionServerManageSettings) {
+			out[entries[i].Outcome]++
 		}
 	}
 
@@ -124,9 +125,10 @@ func TestFullSyncChange(t *testing.T) {
 func hasFullSyncEntry(t *testing.T, e keyedSettingsEnv, old, next string) bool {
 	t.Helper()
 
-	for _, entry := range serverEntries(t, e.st) {
-		for _, c := range entry.Changes {
-			if entry.Outcome == audit.OutcomeSuccess && c.Key == principal.SettingFullSync &&
+	entries := serverEntries(t, e.st)
+	for i := range entries {
+		for _, c := range entries[i].Changes {
+			if entries[i].Outcome == audit.OutcomeSuccess && c.Key == principal.SettingFullSync &&
 				c.Old != nil && *c.Old == old && c.New == next {
 				return true
 			}

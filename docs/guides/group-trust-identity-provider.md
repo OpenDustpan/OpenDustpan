@@ -83,7 +83,11 @@ While full sync is on:
 - The identity provider can add members to each protected group, also to the
   group of the site administrators. No group needs its own trust.
 - Each removal by the identity provider is final. The server ends the membership
-  and does not suspend it. The server still keeps the last site administrator.
+  and does not suspend it. The server still keeps the last site administrator. It
+  does not change a membership that a person added, that is pinned or suspended,
+  or that comes from another provider.
+- The API still shows `identityProviderTrust` as `null` for a group that no person
+  trusted. Read `principal.fullSync` in the settings to see that full sync is on.
 
 Only a site administrator can change the setting. The caller must hold each
 action of the role `site-administrator`. When the setting `freshAuthEnabled` is
@@ -108,7 +112,8 @@ To turn full sync off, send `false`. The members stay. A protected group that is
 not trusted refuses the next add again. A removal that was final stays final.
 
 A flag, an environment variable and the configuration file cannot set the key. A
-restore by a caller without `server:restore-access` keeps the current value.
+restore keeps the current value and never takes the value of the backup. After a
+restore to a new installation, full sync is off. Turn it on again if you need it.
 
 ## What trust does not change
 
@@ -116,7 +121,9 @@ While full sync is on, these points are true too, except the point about a
 removal.
 
 - A closed group stays closed. When `closedToIdentityProvider` is `true`, the
-  server refuses each add by the identity provider, also for a trusted group.
+  server refuses each add by the identity provider, also for a trusted group. To
+  open a closed group again, the reach of the caller must cover the reach of the
+  group. For a protected group, the caller also needs `server:manage-sign-in`.
 - The reach of the member still counts. When the group can act as a service
   principal, the server adds a person only if the reach of the person covers
   the reach of that service principal.

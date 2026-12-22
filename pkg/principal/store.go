@@ -143,7 +143,14 @@ type GroupStore interface {
 	// switch and the update time of the group with the ID g.ID. It returns
 	// ErrNotFound when no such group exists, and ErrAlreadyExists when
 	// another group has the name without regard to case.
-	UpdateGroup(ctx context.Context, g Group, e audit.Entry) error
+	//
+	// A write that opens a closed group to the identity provider runs check in
+	// the transaction of the write, before the write. The store compares g with
+	// the stored switch in that transaction, so a write that was read before
+	// another caller closed the group cannot open it again: with a nil check
+	// it returns ErrInvalid. No other write runs check. An error of check
+	// changes nothing.
+	UpdateGroup(ctx context.Context, g Group, e audit.Entry, check MemberCheck) error
 	// DeleteGroup ends the group with the ID id and each membership in it,
 	// at e.At. It returns ErrNotFound when no such group exists, and
 	// access.ErrLastSiteAdministrator when it ends the last site

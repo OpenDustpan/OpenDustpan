@@ -371,10 +371,11 @@ The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider
 to a protected group. If it cannot check the group, it treats the group as
 protected. A sign-in applies the group claims of the identity provider with
-this function. A claim for a protected group adds no membership. The server
+this function. A claim for a protected group that is not trusted adds no
+membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it. To
-let the identity provider add members to one protected group, see
-[Trust the identity provider for a group](group-trust-identity-provider.md).
+let the identity provider add members to one protected group, or to every
+group, see [Trust the identity provider for a group](group-trust-identity-provider.md).
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person
@@ -427,7 +428,11 @@ the group is open. A `true` value marks the group as closed to the identity
 provider.
 
 A caller with `server:manage-groups` changes the switch with
-`PATCH /api/server/groups/{id}`. The body holds the switch as a JSON boolean:
+`PATCH /api/server/groups/{id}`. To open a closed group, the caller also needs a
+reach that covers the reach of the group, and `server:manage-sign-in` when the
+group is protected. When the setting `freshAuthEnabled` is on, this change needs a
+fresh sign-in. To close a group needs none of these. The body holds the switch as
+a JSON boolean:
 
 ```sh
 curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \

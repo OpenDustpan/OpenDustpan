@@ -286,8 +286,9 @@ func (s *Store) keepOnWorkCopy(ctx context.Context, plan swapPlan) (string, erro
 }
 
 // workCopy returns the path of the file that one swap attempt changes. A plan
-// that keeps no live row changes no data of the staged file before the fence,
-// so it uses the staged file itself. A plan that keeps rows gets a new copy of
+// that names no live row to keep uses the staged file itself: before the fence
+// it changes only the rows of backup.AlwaysKeptSettingKeys, and each attempt
+// writes the live rows of these keys again. A plan that keeps rows gets a new copy of
 // the staged file, made with VACUUM INTO, that the caller removes.
 func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 	if !plan.keepAccess && len(plan.keepSettings) == 0 {

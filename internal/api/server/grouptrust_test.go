@@ -290,3 +290,44 @@ func TestGroupTrustUnknownGroup(t *testing.T) {
 		t.Fatal("an unknown ID set the trust of a group")
 	}
 }
+
+// TestOpenAClosedProtectedGroupIsRefused proves through the API that the holder
+// of server:manage-groups cannot open a closed group with a reach that it does
+// not have. The refusal has one denied entry, and the group stays closed.
+func TestOpenAClosedProtectedGroupIsRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	id := f.trustGroup(t)
+	path := "/api/server/groups/" + id
+
+	f.seed(t, "gus", "", identity.Object{})
+
+	var role roleDoc
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/roles",
+		`{"name":"group-manager","actions":["server:manage-groups","server:read-principals"]}`, http.StatusCreated,
+	}, &role)
+	f.seedReachGrant(t, "grt-gus", "gus", role.ID, identity.ServerObject())
+
+	var group groupDoc
+	f.as(t, "gus", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":true}`, http.StatusOK}, &group)
+
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"group:` + id + `#member","role":"site-administrator"}`, http.StatusCreated,
+	}, nil)
+
+	f.as(t, "gus", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusForbidden}, nil)
+	f.as(t, "gus", apiCall{http.MethodPatch, path, `{"description":"Runs it"}`, http.StatusOK}, &group)
+
+	if !group.ClosedToIdentityProvider {
+		t.Fatalf("group = %+v, want it closed", group)
+	}
+
+	f.as(t, "admin", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusOK}, &group)
+
+	if group.ClosedToIdentityProvider {
+		t.Fatalf("group = %+v, want it open", group)
+	}
+}

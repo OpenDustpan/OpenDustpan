@@ -8,23 +8,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// TestRestoreKeepsTheFullSyncSetting proves that a restore that keeps the
-// access tables keeps the live full sync setting too. A backup could otherwise
-// turn full sync on without the check of the settings API.
-func TestRestoreKeepsTheFullSyncSetting(t *testing.T) {
+// TestEachRestoreKeepsTheFullSyncSetting proves that full sync is a setting
+// that no restore changes, and that no swap decision names it: a decision that
+// left it out would let a backup turn full sync on.
+func TestEachRestoreKeepsTheFullSyncSetting(t *testing.T) {
 	t.Parallel()
 
-	if !backup.IsKeptSettingKey(principal.SettingFullSync) {
-		t.Fatalf("IsKeptSettingKey(%q) = false, want true", principal.SettingFullSync)
+	if !slices.Contains(backup.AlwaysKeptSettingKeys(), principal.SettingFullSync) {
+		t.Fatalf("always kept keys = %q, want the full sync key", backup.AlwaysKeptSettingKeys())
 	}
 
-	d := backup.PlainSwap(true)
-	if !slices.Contains(d.KeepSettingKeys, principal.SettingFullSync) {
-		t.Fatalf("kept keys = %q, want the full sync key", d.KeepSettingKeys)
-	}
-
-	d.KeepSettingKeys = []string{backup.SettingRestoreAccessTables}
-	if err := backup.ValidateSwapDecision(d); err == nil {
-		t.Fatal("a decision that does not keep the full sync row passed")
+	if backup.IsKeptSettingKey(principal.SettingFullSync) {
+		t.Fatal("a swap decision can name the full sync key")
 	}
 }

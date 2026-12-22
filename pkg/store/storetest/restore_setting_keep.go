@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -315,6 +317,76 @@ func checkSwapRecord(t *testing.T, ops durable.Store, id durable.ID, d backup.Sw
 	}
 }
 
+// testRestoreSwapKeepsFullSync proves that no backup turns full sync on or
+// off, also when the caller takes the access tables and the settings from the
+// backup.
+func testRestoreSwapKeepsFullSync(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	replaces, keeps := backup.PlainSwap(false), backup.PlainSwap(true)
+
+	for _, tc := range []struct {
+		name, backup, live, want string
+		decision                 backup.SwapDecision
+	}{
+		{name: "the backup has it on", backup: "true", live: "false", want: "false", decision: replaces},
+		{name: "the backup has it on and the live row is absent", backup: "true", live: "", want: "false", decision: replaces},
+		{name: "the backup has it off", backup: "false", live: "true", want: "true", decision: replaces},
+		{name: "a caller that keeps the access tables", backup: "true", live: "false", want: "false", decision: keeps},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newStagedRestoreWith(t, newStore, func(t *testing.T, s BackupStore) {
+				t.Helper()
+				setInstallationSetting(t, settingsOf(t, s), principal.SettingFullSync, tc.backup)
+			})
+
+			if tc.live != "" {
+				setInstallationSetting(t, settingsOf(t, r.dst), principal.SettingFullSync, tc.live)
+			}
+
+			swapStaged(t, r, tc.decision)
+
+			item, err := settingServiceOf(t, settingsOf(t, r.dst)).Effective(
+				t.Context(), setting.InstallationScope(), principal.SettingFullSync,
+			)
+			if err != nil || item.Value != tc.want {
+				t.Fatalf("full sync after the restore = %q, %v; want %q", item.Value, err, tc.want)
+			}
+		})
+	}
+}
+
+// settingsOf returns the settings port of s. It skips the case for a store that
+// keeps no installation settings.
+func settingsOf(t *testing.T, s any) setting.Store {
+	t.Helper()
+
+	kept, ok := s.(settingKeepStore)
+	if !ok {
+		t.Skip("the store keeps no installation settings")
+	}
+
+	return kept.SettingPorts().Store
+}
+
+// swapStaged stages r and swaps it in with the decision of the caller.
+func swapStaged(t *testing.T, r *stagedRestore, decision backup.SwapDecision) {
+	t.Helper()
+
+	area := r.stage(t, r.held.Claim.Token)
+
+	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	swap := r.held.Claim.Step(backup.RestoreStepSwap)
+	if _, err := r.staging.ApplyRestoreArea(t.Context(), swap, area, decision); err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+}
+
 // errSwapAfterKeep is the failure that the swap retry case injects after the
 // keeps of the swap.
 var errSwapAfterKeep = errors.New("injected failure after the keeps of the swap")
@@ -409,7 +481,9 @@ func CheckSwapRetryAfterKeep(
 func settingServiceOf(t *testing.T, store setting.Store) *setting.Service {
 	t.Helper()
 
-	reg, err := setting.NewRegistry(backup.RestoreAccessSettingDeclarations())
+	reg, err := setting.NewRegistry(slices.Concat(
+		backup.RestoreAccessSettingDeclarations(), principal.FullSyncSettingDeclarations(),
+	))
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
@@ -421,6 +495,13 @@ func settingServiceOf(t *testing.T, store setting.Store) *setting.Service {
 // through the settings service, with a fresh authentication.
 func setRestoreAccessSetting(t *testing.T, store setting.Store, value string) {
 	t.Helper()
+	setInstallationSetting(t, store, backup.SettingRestoreAccessTables, value)
+}
+
+// setInstallationSetting changes one installation setting of store through the
+// settings service.
+func setInstallationSetting(t *testing.T, store setting.Store, key, value string) {
+	t.Helper()
 
 	entry := audit.Entry{
 		At: time.UnixMilli(1), Namespace: audit.ServerScope, Subject: "alice", IDPSubject: "", TokenID: "",
@@ -430,7 +511,7 @@ func setRestoreAccessSetting(t *testing.T, store setting.Store, value string) {
 		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	patch := setting.Patch{{Key: backup.SettingRestoreAccessTables, Value: value, Delete: false}}
+	patch := setting.Patch{{Key: key, Value: value, Delete: false}}
 
 	svc := settingServiceOf(t, store)
 
@@ -444,7 +525,7 @@ func setRestoreAccessSetting(t *testing.T, store setting.Store, value string) {
 		setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: true},
 	)
 	if err != nil {
-		t.Fatalf("set the restore access setting to %q: %v", value, err)
+		t.Fatalf("set the setting %q to %q: %v", key, value, err)
 	}
 }
 

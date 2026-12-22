@@ -114,6 +114,12 @@ type GroupTrustReach interface {
 	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
 	// cannot read what it needs.
 	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupOpenCheck returns the check that a change by caller that opens the
+	// closed group groupID to the identity provider runs in its write
+	// transaction: the reach of caller covers the reach of the group, and for
+	// a protected group caller also holds server:manage-sign-in on the
+	// installation. The check refuses as the check of GroupTrustCheck does.
+	GroupOpenCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 }
 
 // groupTrustGuards are the ports of a trust change. WithGroupTrust is the only

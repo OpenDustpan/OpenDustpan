@@ -93,6 +93,8 @@ func newTestPrincipalStore(t *testing.T) (*principal.Service, *sqlite.Store) {
 		t.Fatalf("principal service: %v", err)
 	}
 
+	principals = principals.WithGroupTrust(allowAllReach{}, noFreshStepGuard(t))
+
 	principalSessions.Store(principals, newStoreSessions(t, st))
 
 	return principals, st
@@ -1895,6 +1897,14 @@ func (allowAllReach) CheckGroupReach(context.Context, identity.Principal, string
 
 func (allowAllReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
+func (allowAllReach) GroupTrustCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
+}
+
+func (allowAllReach) GroupOpenCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
 }
 
 // refuseInWriteReach is a principal.GroupReach whose check before the write

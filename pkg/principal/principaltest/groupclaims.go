@@ -252,7 +252,7 @@ func testMapperRename(t *testing.T, fx GroupMapperFixture) {
 	renamed := newGroup(eng, "engineering")
 	renamed.UpdatedAt = at(5)
 
-	if err := fx.Store.UpdateGroup(t.Context(), renamed, entry()); err != nil {
+	if err := fx.Store.UpdateGroup(t.Context(), renamed, entry(), nil); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
@@ -1469,7 +1469,7 @@ func closeGroup(t *testing.T, fx GroupClaimsFixture) {
 	}
 	g.ClosedToIdentityProvider = true
 	g.UpdatedAt = at(5)
-	if err := fx.Store.UpdateGroup(t.Context(), g, entry()); err != nil {
+	if err := fx.Store.UpdateGroup(t.Context(), g, entry(), nil); err != nil {
 		t.Fatalf("update group: %v", err)
 	}
 }
