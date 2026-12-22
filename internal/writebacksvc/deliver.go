@@ -21,6 +21,10 @@ var errCanceled = errors.New("a person canceled the job")
 // errNoCommit means that a try made no commit, so a next try is safe.
 var errNoCommit = errors.New("the Git host made no commit")
 
+// errPanic means that the run panicked. The next claim tries again, and
+// maxClaims ends the tries.
+var errPanic = errors.New("the write-back panicked")
+
 // failure is a reason to fail the job with no retry. Its text goes into the
 // job.
 type failure struct{ reason string }
@@ -39,10 +43,19 @@ type run struct {
 	begun bool
 	// canceled is true after a cancel of the job.
 	canceled bool
+	// unknown is true while a commit can exist that the run did not find: after
+	// the start of a commit, until the answer or a search tells the result.
+	unknown bool
 }
 
 // deliver makes the delivery and records it.
 func (r *run) deliver(ctx context.Context) error {
+	// An earlier claim recorded the delivery and stopped before the end of the
+	// phase. No later answer of the Git host changes it.
+	if r.job.Delivery != nil {
+		return nil
+	}
+
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
@@ -113,17 +126,54 @@ func (r *run) prepare(ctx context.Context) error {
 		return err
 	}
 
-	starter, err := r.s.cfg.People.Starter(ctx, ns, spec.Location.Connection, r.job.StartedByID)
+	var starter Starter
+
+	err = limited(ctx, func(ctx context.Context) error {
+		var readErr error
+
+		starter, readErr = r.s.cfg.People.Starter(ctx, ns, spec.Location.Connection, r.job.StartedByID)
+
+		return readErr
+	})
 	if err != nil {
 		return fmt.Errorf("read the person who started the job: %w", err)
 	}
 
-	return r.retry(ctx, func(ctx context.Context) error {
-		c, changeErr := newChange(ctx, r.host, r.job, starter)
-		r.change = c
+	r.change, err = newChange(ctx, patient{r}, r.job, starter)
 
-		return changeErr
+	return err
+}
+
+// patient reads the Git host with a time limit and with retries for each call,
+// so the number of the files does not matter.
+type patient struct{ r *run }
+
+func (p patient) ReadFile(ctx context.Context, repo, commit, file string, limit int64) (forge.File, error) {
+	var got forge.File
+
+	err := p.r.retry(ctx, func(ctx context.Context) error {
+		var readErr error
+
+		got, readErr = p.r.host.ReadFile(ctx, repo, commit, file, limit)
+
+		return readErr
 	})
+
+	return got, err
+}
+
+func (p patient) Tree(ctx context.Context, repo, commit, dir string, limit int) ([]forge.TreeEntry, error) {
+	var got []forge.TreeEntry
+
+	err := p.r.retry(ctx, func(ctx context.Context) error {
+		var readErr error
+
+		got, readErr = p.r.host.Tree(ctx, repo, commit, dir, limit)
+
+		return readErr
+	})
+
+	return got, err
 }
 
 func (r *run) phase() *job.Phase { return &r.job.Phases[r.claim.Phase] }
@@ -225,7 +275,20 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 	var made forge.Commit
 
-	err := r.call(ctx, func(ctx context.Context) error {
+	// Each earlier try made no commit. So after a cancel, the run stops here and
+	// does not write.
+	err := r.renew(ctx)
+	if err != nil {
+		return made, err
+	}
+
+	if r.canceled {
+		return made, errCanceled
+	}
+
+	r.unknown = true
+
+	err = r.bounded(ctx, func(ctx context.Context) error {
 		var commitErr error
 
 		made, commitErr = r.host.Commit(ctx, r.change.edits.repo, r.change.request)
@@ -233,11 +296,9 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return commitErr
 	})
 	if err == nil {
-		return made, r.endStep(ctx, job.WriteBackStepCommit)
-	}
+		r.unknown = false
 
-	if lost(err) || ctx.Err() != nil {
-		return forge.Commit{}, err
+		return made, r.endStep(ctx, job.WriteBackStepCommit)
 	}
 
 	// The Git host can have made the commit and lost the answer.
@@ -271,7 +332,7 @@ func (r *run) begin(ctx context.Context) error {
 	// Defense in depth: the Git host adapter refuses a commit when one of its
 	// files changed on the branch. This check stays, because a review request
 	// commits to a new branch, where the adapter compares nothing.
-	err = r.retry(ctx, func(ctx context.Context) error { return r.change.edits.checkStale(ctx, r.host, head.ID) })
+	err = r.change.edits.checkStale(ctx, patient{r}, head.ID, r.job.Spec.Delivery)
 	if err != nil {
 		return err
 	}
@@ -279,14 +340,18 @@ func (r *run) begin(ctx context.Context) error {
 	// Defense in depth: the start of the job checked the pool. A person can
 	// delete the last pool after it, so this check stays. It does not rely on
 	// the start.
-	err = r.s.cfg.Pools.RequireJobPool(ctx, r.job.Spec.Unit.Namespace())
+	err = limited(ctx, func(ctx context.Context) error {
+		return r.s.cfg.Pools.RequireJobPool(ctx, r.job.Spec.Unit.Namespace())
+	})
 	if err != nil {
 		return fmt.Errorf("before the commit: %w", err)
 	}
 
 	// The intent comes before the commit, so a cleanup never guesses a branch.
-	err = r.s.cfg.Recorder.BeginCommit(ctx, r.claim, job.DeliveryIntent{
-		Branch: r.change.request.Branch, Changes: r.change.delivery().Changes,
+	err = limited(ctx, func(ctx context.Context) error {
+		return r.s.cfg.Recorder.BeginCommit(ctx, r.claim, job.DeliveryIntent{
+			Branch: r.change.request.Branch, Changes: r.change.delivery().Changes,
+		})
 	})
 	if errors.Is(err, job.ErrCanceled) {
 		return errCanceled
@@ -314,13 +379,18 @@ func (r *run) find(ctx context.Context) (forge.Commit, error) {
 
 		return findErr
 	})
+	if err == nil || errors.Is(err, forge.ErrNotFound) {
+		r.unknown = false
+	}
 
 	return found, err
 }
 
 func (r *run) openReview(ctx context.Context) (forge.Review, error) {
 	// After a cancel, the cleanup deletes the branch.
-	err := r.s.cfg.Recorder.BeginStep(ctx, r.claim, job.WriteBackStepReview)
+	err := limited(ctx, func(ctx context.Context) error {
+		return r.s.cfg.Recorder.BeginStep(ctx, r.claim, job.WriteBackStepReview)
+	})
 	if errors.Is(err, job.ErrCanceled) {
 		return forge.Review{}, errCanceled
 	}
@@ -328,6 +398,9 @@ func (r *run) openReview(ctx context.Context) (forge.Review, error) {
 	if err != nil {
 		return forge.Review{}, fmt.Errorf("record the start of the review request: %w", err)
 	}
+
+	// The run knows the commit now, so a cancel stops the next call.
+	r.begun = false
 
 	var opened forge.Review
 
@@ -342,13 +415,29 @@ func (r *run) openReview(ctx context.Context) (forge.Review, error) {
 		return forge.Review{}, err
 	}
 
+	// Defense in depth: the adapter compares its answer with the request too.
+	// This check stays so that a different adapter cannot make the job record the
+	// review request of a different change.
+	if opened.Branch != r.change.request.Branch || opened.Target != r.change.edits.ref || opened.FromFork() {
+		return forge.Review{}, failure{"the Git host opened a different review request than the job asked for."}
+	}
+
 	return opened, r.endStep(ctx, job.WriteBackStepReview)
 }
 
 func (r *run) endStep(ctx context.Context, name string) error {
-	err := r.s.cfg.Recorder.EndStep(ctx, r.claim, job.StepRecord{
-		Name: name, Token: r.claim.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
-		Earlier: nil, CleanupMode: "", RunAs: nil,
+	err := limited(ctx, func(ctx context.Context) error {
+		return r.s.cfg.Recorder.EndStep(ctx, r.claim, job.StepRecord{
+			Name:        name,
+			Token:       r.claim.Claim.Token,
+			ExitCode:    0,
+			StartedAt:   time.Time{},
+			FinishedAt:  time.Time{},
+			Log:         nil,
+			Earlier:     nil,
+			CleanupMode: "",
+			RunAs:       nil,
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("record the end of the step %s: %w", name, err)
@@ -358,9 +447,11 @@ func (r *run) endStep(ctx context.Context, name string) error {
 }
 
 func (r *run) record(ctx context.Context, c forge.Commit, review string) error {
-	err := r.s.cfg.Recorder.Delivered(ctx, r.claim, job.DeliveryResult{
-		Delivery: r.job.Spec.Delivery, Commit: c.ID, Branch: r.change.request.Branch, ReviewRequest: review,
-		MergedAt: time.Time{}, DeliveredAt: c.Time,
+	err := limited(ctx, func(ctx context.Context) error {
+		return r.s.cfg.Recorder.Delivered(ctx, r.claim, job.DeliveryResult{
+			Delivery: r.job.Spec.Delivery, Commit: c.ID, Branch: r.change.request.Branch, ReviewRequest: review,
+			MergedAt: time.Time{}, DeliveredAt: c.Time,
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("record the delivery: %w", err)
@@ -396,6 +487,16 @@ func (r *run) pause(ctx context.Context, attempt int, err error) error {
 
 // call renews the claim and then calls fn with a time limit.
 func (r *run) call(ctx context.Context, fn func(ctx context.Context) error) error {
+	if err := r.renew(ctx); err != nil {
+		return err
+	}
+
+	return r.bounded(ctx, fn)
+}
+
+// renew renews the claim. After a cancel it returns errCanceled, or sets
+// r.canceled when the run must first learn whether the commit exists.
+func (r *run) renew(ctx context.Context) error {
 	c, err := r.s.cfg.Claimer.Renew(ctx, r.claim, lease)
 
 	switch {
@@ -406,20 +507,33 @@ func (r *run) call(ctx context.Context, fn func(ctx context.Context) error) erro
 	case !r.begun:
 		return errCanceled
 	default:
-		// The claim stays live until its expiry. The run must learn whether the
-		// commit exists, and a push cannot be undone.
+		// The claim stays live until its expiry, and a push cannot be undone.
 		r.canceled = true
 	}
 
+	return nil
+}
+
+// bounded calls the Git host with a time limit.
+func (r *run) bounded(ctx context.Context, fn func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 
-	err = fn(callCtx)
+	err := fn(callCtx)
 	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
 		return forge.Unavailable(0, "the Git host did not answer in time")
 	}
 
 	return err
+}
+
+// limited calls a dependency of the server with a time limit, so that a store
+// that does not answer cannot hold the only loop.
+func limited(ctx context.Context, fn func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+
+	return fn(ctx)
 }
 
 // lost reports whether err means that the run no longer holds the phase.
@@ -429,17 +543,21 @@ func lost(err error) bool {
 
 // end ends the claim after the run ended with err.
 func (r *run) end(ctx context.Context, err error) error {
+	untrusted := errors.Is(err, forge.ErrUntrustedCommit)
+
 	switch {
 	case err == nil:
 		return r.finish(ctx, job.Outcome{Succeeded: true, Message: ""})
 	case lost(err):
 		// Another holder has the phase, or nobody can write to it.
 		return fmt.Errorf("write-back of the job %s: %w", r.job.ID, err)
-	case errors.Is(err, errCanceled):
+	case errors.Is(err, errCanceled), r.canceled && ctx.Err() == nil && !untrusted:
+		// The release ends the job as canceled. When a push can exist, the job
+		// says so.
 		return r.release(ctx)
 	}
 
-	reason, final := reasonOf(err)
+	reason, final := r.reason(err)
 	if ctx.Err() != nil || !final {
 		// The server stops, or a store did not answer. The next claim goes on.
 		return errors.Join(fmt.Errorf("write-back of the job %s: %w", r.job.ID, err), r.release(ctx))
@@ -453,6 +571,28 @@ func (r *run) end(ctx context.Context, err error) error {
 		slog.String("job", string(r.job.ID)), slog.String("reason", reason))
 
 	return r.finish(ctx, job.Outcome{Succeeded: false, Message: reason})
+}
+
+// reason returns the text for the job, and false when a next claim can help.
+func (r *run) reason(err error) (string, bool) {
+	reason, final := reasonOf(err)
+
+	switch {
+	case !final && r.phase().Claims <= maxClaims:
+		return "", false
+	case errors.Is(err, forge.ErrUntrustedCommit):
+		return reason, true
+	case r.unknown && r.job.Spec.Delivery == job.DeliveryDirectPush:
+		// Nobody can undo a push. A person who sends the edit again must know.
+		return fmt.Sprintf("the result of the direct push is not known: its commit can be on the branch. "+
+			"Search the branch for the trailer %q before you send the edit again.",
+			job.TrailerJob+": "+string(r.job.ID)), true
+	case !final:
+		return fmt.Sprintf("an error of the server stopped the write-back %d times. Ask an operator to read the log.",
+			r.phase().Claims), true
+	default:
+		return reason, true
+	}
 }
 
 func (r *run) finish(ctx context.Context, o job.Outcome) error {

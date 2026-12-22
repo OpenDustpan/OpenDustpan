@@ -213,14 +213,16 @@ func (w *abandonWorld) connect(t *testing.T) {
 
 	w.fence = ns.Fence()
 
-	w.forges, err = newGitHostService(w.cfg, names, w.cfg.observed)
-	if err != nil {
-		t.Fatalf("Git host service: %v", err)
+	forges, err := newGitHostService(w.cfg, names, w.cfg.observed)
+	if err != nil || forges == nil {
+		t.Fatalf("Git host service: %v, %v", forges, err)
 	}
+
+	w.forges = forges
 
 	e := abandonEntry("", "test", "@server")
 
-	_, err = w.forges.PutRegistration(ctx, e, forge.KindGitHub, forge.RegistrationInput{
+	_, err = forges.PutRegistration(ctx, e, forge.KindGitHub, forge.RegistrationInput{
 		AppID: w.fake.AppID(), BaseURL: w.fake.URL(), PrivateKey: []byte(w.fake.PrivateKeyPEM()),
 		EventSecret: []byte(strings.Repeat("0123456789abcdef", 2)),
 	}, 0)
@@ -228,11 +230,11 @@ func (w *abandonWorld) connect(t *testing.T) {
 		t.Fatalf("register the app: %v", err)
 	}
 
-	if _, err = w.forges.AssignInstallation(ctx, e, githubfake.DefaultInstallationID, "acme", 0); err != nil {
+	if _, err = forges.AssignInstallation(ctx, e, githubfake.DefaultInstallationID, "acme", 0); err != nil {
 		t.Fatalf("assign the installation: %v", err)
 	}
 
-	conn, err := w.forges.CreateConnection(ctx, abandonEntry("acme", "test", "acme"), "acme", forge.ConnectionInput{
+	conn, err := forges.CreateConnection(ctx, abandonEntry("acme", "test", "acme"), "acme", forge.ConnectionInput{
 		Kind: forge.KindGitHub, Auth: forge.AuthApp, InstallationID: githubfake.DefaultInstallationID, Push: true,
 	})
 	if err != nil {

@@ -21,6 +21,11 @@ const (
 	maxTitleBytes = 200
 	// maxNameRunes is the longest display name that a commit message has.
 	maxNameRunes = 100
+	// maxPersonBytes is the longest name or address of the Co-authored-by line.
+	maxPersonBytes = 255
+	// maxSummaryBytes is the size at which the list of the files and the keys
+	// stops. It keeps the message below forge.MaxMessageBytes.
+	maxSummaryBytes = 32 << 10
 )
 
 // A Git host acts on some texts, for example "closes #12", "@org/team", "GH-12"
@@ -41,9 +46,11 @@ func plain(pattern *regexp.Regexp, text string) bool {
 
 // plainName reports whether a display name can be in a message. It has letters,
 // marks, digits, spaces and a few signs that no Git host acts on. It has no line
-// break and no angle bracket, so a name never adds a second trailer.
+// break and no angle bracket, so a name never adds a second trailer. It does not
+// start or end with a space, because a Git host refuses such an author.
 func plainName(name string) bool {
-	if utf8.RuneCountInString(name) > maxNameRunes || actingText.MatchString(name) {
+	if utf8.RuneCountInString(name) > maxNameRunes || len(name) > maxPersonBytes || strings.TrimSpace(name) != name ||
+		actingText.MatchString(name) {
 		return false
 	}
 
@@ -90,7 +97,7 @@ func summary(e *edits) string {
 	)
 
 	for _, f := range e.files {
-		if !plain(unitText, f.path) {
+		if !plain(unitText, f.path) || b.Len() >= maxSummaryBytes {
 			others++
 
 			continue
@@ -101,7 +108,7 @@ func summary(e *edits) string {
 		listed := 0
 
 		for _, k := range slices.Sorted(maps.Keys(f.keys)) {
-			if listed < listedKeys && plain(keyText, k) {
+			if listed < listedKeys && b.Len() < maxSummaryBytes && plain(keyText, k) {
 				fmt.Fprintf(&b, "      %q\n", k)
 
 				listed++
@@ -134,7 +141,7 @@ func counted(indent string, n int, what string) string {
 // which makes no line, is the answer for a name or an address that could break
 // it.
 func author(s Starter) forge.Person {
-	if !plainName(s.Name) || !addressText.MatchString(s.Address) {
+	if !plainName(s.Name) || len(s.Address) > maxPersonBytes || !addressText.MatchString(s.Address) {
 		return forge.Person{Name: "", Email: ""}
 	}
 

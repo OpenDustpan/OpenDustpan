@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -59,7 +60,13 @@ type Host interface {
 // Files reads the repository.
 type Files interface {
 	Head(ctx context.Context, repo, ref string) (forge.Commit, error)
+	contents
+}
+
+// contents reads the files of a commit.
+type contents interface {
 	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (forge.File, error)
+	Tree(ctx context.Context, repo, commit, dir string, limit int) ([]forge.TreeEntry, error)
 }
 
 // Writes makes and finds the commit and the review request of a job.
@@ -287,7 +294,26 @@ func (s *Service) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("claim a write-back: %w", err)
 	}
 
-	r := &run{s: s, job: &a.Job, claim: a.Claim, host: nil, change: nil, begun: false, canceled: false}
+	r := &run{
+		s: s, job: &a.Job, claim: a.Claim, host: nil, change: nil, begun: false, canceled: false,
+		unknown: a.Job.Intent != nil,
+	}
 
-	return r.end(ctx, r.deliver(ctx))
+	return r.end(ctx, r.guarded(ctx))
+}
+
+// guarded makes the delivery and turns a panic into an error, so that a file of
+// a repository cannot stop the server. It logs the stack and not the value of
+// the panic, which can hold text of the file.
+func (r *run) guarded(ctx context.Context) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			r.s.cfg.Logger.ErrorContext(ctx, "write-back panicked", slog.String("job", string(r.job.ID)),
+				slog.String("stack", string(debug.Stack())))
+
+			err = errPanic
+		}
+	}()
+
+	return r.deliver(ctx)
 }
