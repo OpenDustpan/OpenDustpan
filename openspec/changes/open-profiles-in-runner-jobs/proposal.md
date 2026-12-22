@@ -70,8 +70,11 @@ Not in this change:
 - `exports.pulumi` and the `api/esc` paths of ADR 209 decision 5. The next change
   builds them. No runner runs the Pulumi CLI on main (`checkRunnerTool`). Files
   and variables do not depend on the tool.
-- The gate `profile.open` (#1035), and the setting `reviewRequestPlans.profiles`
-  (ADR 405).
+- The evaluation of the gate `profile.open` (#1035). Until then an enforced gate
+  refuses the job, and does not make it wait (ADR 300 decision 2).
+- The setting `reviewRequestPlans.profiles` (ADR 405).
+- The check of `$type` after the merge (ADR 201 decision 10). No open on main has it.
+  A computed value of another type reaches the job. #5841 holds it.
 - Attachments that the server makes for a blueprint, the daily authority check and
   its notification.
 - The filter `authority=invalid` of the list (ADR 203 decision 4). A job start and an
@@ -94,6 +97,9 @@ Not in this change:
   "A job open ... opens only the profiles that the spec of the job fixed, at the
   revisions that the spec fixed." "The server checks the authority again at each
   open of a job". The change checks at the job start and at each tool step.
+- ADR 451 (owner; changes ADR 203 decision 4 for the source of the job): the server
+  takes the job from the live claim of the job session. "The server checks the claim
+  and the job again after the open." The credentials route does both.
 - ADR 203 decision 6 (extended by ADR 413): `exports.files`, `exports.variables`
   and `exports.opentofu` reach the runner. "The plan phase opens with the access
   `read`, and the apply phase with `write`."
@@ -102,11 +108,24 @@ Not in this change:
   not exist on main, so its default `none` applies to each job. The error of ADR
   405 names this setting. The error of this change does not, until the setting
   exists.
+- Another branch or commit of the repository of the unit: ADR 409 decision 1
+  decides this case. "The ref decides for every source kind. An unprotected ref, or a
+  start by hash or file set, opens no profile under `none`." The code of a protected
+  branch counts as reviewed, so it can read the secrets. This holds for each directory
+  of that branch.
+- Another connection or repository (lead, 2026-12-22): no ADR has this rule. The start
+  and each open refuse the job. Without the rule, the ref rule of ADR 409 decision 1
+  has no effect: a caller names their own repository, and its branch `main` has the
+  name of a protected branch. The layer of the job start adds the rule to the catalog of
+  code rules (`docs/reference/code-rules.md`).
 - ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
   change passes the access of the phase to the open. #4788 adds the field and the
   refusal. Until then a document cannot say that a secret is write-only.
 - ADR 201 decisions 3, 4 and 12: the merge, the own tree and the marks. `design.md`
   applies them to the attachments of a job.
+- ADR 300 decision 2 and ADR 225 decision 10: a job of a unit with an open rule
+  waits. The server cannot evaluate the rule yet (#1035), so this change refuses the
+  job. No profile opens without its gate.
 - ADR 300 decision 8: "A job with no profile may run." A unit with no attachment
   behaves as today.
 - ADR 201 decision 9: a secret in `exports.variables` is refused. ADR 209
@@ -119,7 +138,10 @@ No conflict.
 
 ## Open questions
 
-none
+1. A person with `unit:manage` can change the connection or the repository in the
+   settings of a covered unit. The location rule then compares the job with the new
+   settings and passes. Which action does this change need? To be decided by the lead,
+   before the layer of the job start.
 
 Considered:
 

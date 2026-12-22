@@ -40,11 +40,15 @@ The server SHALL refuse the delete of a profile that an attachment names, or tha
 
 #### Scenario: Delete of an attached profile
 - **WHEN** a person deletes a profile that a unit attaches
-- **THEN** the server answers 409 `profile.in-use` and names the object
+- **THEN** the server answers 409 `profile.in-use`, names each object that the caller may read, and gives the count of all
 
 #### Scenario: Delete of a profile that a job reads
 - **WHEN** a person deletes a detached profile while a job that fixed it runs
-- **THEN** the server answers 409 `profile.in-use` and names the job
+- **THEN** the server answers 409 `profile.in-use`, names each job that the caller may read, and gives the count of all
+
+#### Scenario: Delete by a caller who may not read the unit
+- **WHEN** a person who may delete the profile and may not read the unit deletes it
+- **THEN** the server answers 409 `profile.in-use` with the count, and with no name of the unit or its jobs
 
 #### Scenario: Damaged row
 - **WHEN** a stored attachment of the unit fails a check of the server
