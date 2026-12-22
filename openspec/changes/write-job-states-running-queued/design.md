@@ -12,14 +12,14 @@ Inventory shows per-unit states from several writers. This change adds the job-m
 
 ## Structure
 
-- **One rule, no database.** The package `internal/store/failed` holds the rule. An `End` comes only from `FromJob` or `FromUpdate`, and its fields are not exported. `Winner` folds the ends of each identity, compares the identities and refuses an end of another unit. The writers and the rebuild call the same rule. For the same evidence they give the same result. Evidence that is damaged after its end was folded is the exception, see "Damaged evidence".
+- **One rule, no database.** The package `internal/store/failed` holds the rule. An `End` has no exported field and comes only from `FromJob`, `FromUpdate`, `FromDamagedJob` or `FromUnprovenUpdate`. `Winner` folds the ends of each identity, compares the identities and refuses an end of another unit. `Merge` compares the stored winner with the fold of the identity that ended. The rebuild calls `Winner`, and the writers call `Winner` for one identity and then `Merge`. For the same evidence they give the same result. Evidence that is damaged after its end was folded is the exception, see "Damaged evidence".
 - **One writer.** Only the helper that applies the rule writes the table `unit_changes`. It takes the queries of the transaction of its caller and has no method that opens one. So no result commits without its source write.
 
 ### The ends that count
 
 | Source | Counts | Time | Identity |
 | --- | --- | --- | --- |
-| Job | an apply or destroy job of the runner that ends `succeeded` or `failed` | `jobs.state_changed_at_ms` | the job ID |
+| Job | an apply or destroy job, except a write-back job, that ends `succeeded` or `failed` | `jobs.state_changed_at_ms` | the job ID |
 | Pulumi update | a non-dry-run update of kind update, destroy or import that ends `succeeded` or `failed` | `updates.ended_at_ms` | `updates.job_id`, or the update ID when it is empty |
 
 - **A write-back job is not a change.** It has one phase, which delivers a commit, so it never changes a resource itself. The server ends it as succeeded when any final version arrives (`internal/store/jobstore/apply.go`, `closeRow`), also the version of a failed update, a refresh or a bare OpenTofu upload. So a job with the executor `write-back` gives no end, failed or succeeded. The writer and the rebuild both read `Spec.Executor` for this. The update that CI then runs counts by itself. When a write-back job cannot deliver its commit, the job shows it, and the server sends the present notification `job.failed`. **Decision of the lead, on ADR 265 decision 10.**
@@ -37,16 +37,16 @@ Both save variants go through `saveUpdateTx`, and each job transition through `a
 
 1. Find the live unit by its namespace ID and unit ID. With none, write no result: a late end never makes a result for a deleted unit.
 2. Read the ends of the identity. For a job ID these are the job and all updates of the stack with that `job_id`. For a standalone update it is its own row.
-3. Fold them, and compare with the stored winner. The same winner is folded again, also with an older failure.
+3. Fold them with `Winner`, and call `Merge` with the stored winner. The same identity keeps its known failure and its later time.
 4. Write the winner. A success keeps its row and its key, with the failure bit off, so an older failure cannot come back.
 
 Keeping only the last winner is not enough: A fails at 10, B succeeds at 20, and the linked update of A succeeds at 30. A must win as failed, so step 2 reads the retained rows. Plan and log expiry (ADR 152) leaves job rows. No code deletes a job row. `DeleteUpdatesOfStack` removes updates only with the stack.
 
 **Locks.** The present locks are enough. A job write and a unit delete hold the namespace row `FOR UPDATE`. `SaveUpdate` holds it `FOR SHARE`, then the stack row, so two saves of one stack are in order, and no job write runs next to a save. The result adds no lock. Never take the `@server` lock after the namespace row, and never change `FOR SHARE` to `FOR UPDATE` in `saveUpdateTx`, because two saves in one namespace would then deadlock. The statements run after the locks, at READ COMMITTED, so they see each earlier commit. A lost race on a row version gives the present `ErrConcurrentModification`. SQLite has one writer.
 
-**Damaged evidence never stops a completion.** On main a damaged job row never fails a state write, and this stays. When the job of a linked update does not decode, or names another namespace or unit, the update commits, its identity counts as failed at the end time of the update, and the log names the job ID. Nothing of a foreign job is read further or shown. When `job_id` names no job row, the update counts with its own result under that identity.
+**Damaged evidence never stops a completion.** On main a damaged job row never fails a state write, and this stays. When the job of a linked update does not decode, or names another namespace or unit, the update commits, its identity counts as failed at the end time of the update (`FromUnprovenUpdate`), and the log names the job ID. Nothing of a foreign job is read further or shown. When `job_id` names no job row, the update counts with its own result under that identity.
 
-The rebuild uses the same rules. A damaged job row with no linked update still has the columns `state` and `state_changed_at_ms`. When the state is `failed`, the row counts as failed at that time, because its operation is unknown and a hidden failure is worse than one too many. With each other state it gives no end. So a row that is damaged after its end was folded can change a clear unit to failed at a rebuild. This can occur only at the restore of a deleted unit, because the restore of a backup refuses a damaged job row (`CheckBackupRow`). A failed read of the database is another case: it rolls back the whole transaction.
+The rebuild uses the same rules. A damaged job row still has the columns `state` and `state_changed_at_ms` (`FromDamagedJob`). When the state is `failed`, the row counts as failed at that time, next to each linked update, because its operation is unknown and a hidden failure is worse than one too many. With each other state it gives no end. An end that `End.Check` refuses, for example with the time 0, is left out, and the log names its ID. One bad row does not stop a restore. So a row that is damaged after its end was folded can change a clear unit to failed at a rebuild. This can occur only at the restore of a deleted unit, because the restore of a backup refuses a damaged job row (`CheckBackupRow`). A failed read of the database is another case: it rolls back the whole transaction.
 
 ### The read
 

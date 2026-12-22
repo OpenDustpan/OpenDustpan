@@ -32,7 +32,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Job model and stack package write failed for apply or destroy jobs of the runner and Pulumi updates of kind update, destroy or import; latest ended change wins by the clock of the store with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
+- Job model and stack package write failed for apply or destroy jobs, except write-back jobs, and Pulumi updates of kind update, destroy or import; latest ended change wins by the clock of the store with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
 - Job model writes apply-needed for a ready stored plan with unapplied changes and clears it on apply, supersede, expiry or invalid plan
 - Stored state facts feed the states slice under unit:read; this change adds no states field and no badge order
 - Inventory reads queued and awaiting-approval from the stored job rows of the namespace of the unit: the job state and its stored transition time. These two waits need no new table, and the jobs are already in the backup. ListUnits, GetUnit and QueryUnits show the oldest open wait of each kind.

@@ -202,6 +202,10 @@ The server SHALL commit each eligible end and its result together under the same
 - **WHEN** A linked update ends with success and its job row does not decode, or names another namespace or unit
 - **THEN** The update commits, the change counts as failed at the end time of the update, and the answer shows nothing of the job. When the job ID names no row, the update counts with its own result.
 
+#### Scenario: damaged job row at the restore of a unit
+- **WHEN** A deleted unit returns under the same ID and one of its job rows does not decode
+- **THEN** The row counts as failed at its last transition time when its state column is `failed`, and gives no end with each other state. An end with no valid time is left out and logged, and the restore commits.
+
 #### Scenario: deletion wins the race
 - **WHEN** A late end arrives after deletion commits
 - **THEN** No failed result is recreated for the deleted unit or written to its replacement.
