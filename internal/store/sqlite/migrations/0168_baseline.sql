@@ -2299,7 +2299,7 @@ CREATE UNIQUE INDEX jobs_list ON jobs (namespace_id, seq);
 CREATE INDEX jobs_unit ON jobs (unit_id, seq);
 
 CREATE INDEX jobs_open ON jobs (namespace_id, state)
-    WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired');
+    WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked');
 
 CREATE INDEX job_freezes_namespace ON job_freezes (namespace_id, starts_at_ms);
 
