@@ -1318,8 +1318,18 @@ func reserveRecordingProxy(
 // read the body at that time, for example to see its end. That read then
 // fails, the transport closes the connection to the backend, and the client
 // gets only a part of a large answer.
+//
+// A request with "Expect: 100-continue" passes with no read: its client waits
+// for the decision of the backend before it sends the body, and a read here
+// would ask for the body of an upload that the backend refuses.
 func bufferedHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Expect"), "100-continue") {
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
 		body, err := bufferBody(r)
 		if err != nil {
 			http.Error(w, "test proxy: read the request body: "+err.Error(), http.StatusBadRequest)

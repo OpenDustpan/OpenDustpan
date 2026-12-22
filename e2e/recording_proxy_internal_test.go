@@ -51,6 +51,27 @@ func TestBufferedHandlerKeepsTheBodyAfterTheAnswer(t *testing.T) {
 	}
 }
 
+// TestBufferedHandlerLeavesABodyThatWaits proves that the buffer does not read
+// the body of a client that waits for the decision of the backend.
+func TestBufferedHandlerLeavesABodyThatWaits(t *testing.T) {
+	t.Parallel()
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	})
+
+	body := strings.NewReader(proxyFirstPart)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body)
+	req.Header.Set("Expect", "100-Continue")
+
+	rec := httptest.NewRecorder()
+	bufferedHandler(next).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge || body.Len() != len(proxyFirstPart) {
+		t.Errorf("status = %d, unread body = %d bytes, want 413 and %d", rec.Code, body.Len(), len(proxyFirstPart))
+	}
+}
+
 // TestRecordingProxyReadsTheBodyBeforeItCallsTheBackend proves that the
 // recording proxy uses the buffer: the backend gets no request before the
 // client sent the last part of the body, and then gets the whole body.
