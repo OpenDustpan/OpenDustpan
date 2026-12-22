@@ -425,9 +425,11 @@ func TestPlanRevealLimitsTheWrites(t *testing.T) {
 
 	close(release)
 
-	for i := range writers {
+	for range writers {
 		<-done
+	}
 
+	for i := range writers {
 		if got := writers[i].deadlines; len(got) != 2 || !got[0].Equal(now.Add(30*time.Second)) || !got[1].IsZero() {
 			t.Errorf("write deadlines = %v, want one after 30 seconds and then none", got)
 		}
