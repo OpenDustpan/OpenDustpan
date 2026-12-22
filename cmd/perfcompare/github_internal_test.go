@@ -247,6 +247,12 @@ func TestCheckIssues(t *testing.T) {
 			0, "", "",
 			[]string{firstPage, secondPage},
 		},
+		{
+			"pull request with a null value", budget("11"), measured, "42",
+			[]string{`[` + issue(title, "github-actions[bot]", "Bot", `,"pull_request":null`) + `]`},
+			0, "", "",
+			[]string{firstPage, secondPage},
+		},
 		{"null list", budget("10"), measured, "42", []string{`null`}, 2, summary, "not a list of issues", []string{firstPage}},
 		{"list that is not JSON", budget("10"), measured, "42", []string{`<html>`}, 2, summary, "decode issues", []string{firstPage}},
 		{

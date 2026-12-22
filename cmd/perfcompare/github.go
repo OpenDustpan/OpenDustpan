@@ -261,9 +261,12 @@ func (g *github) decode(answer []byte) ([]entry, error) {
 		if !issues[i].complete() {
 			return nil, errEntry
 		}
+	}
 
+	// Both lists come from the same answer, so they have the same length.
+	for i, keys := range fields {
 		// Only a pull request has this key.
-		_, issues[i].isPull = fields[i]["pull_request"]
+		_, issues[i].isPull = keys["pull_request"]
 	}
 
 	return issues, nil
