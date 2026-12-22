@@ -1150,6 +1150,7 @@ const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job 
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
 const pkg/job.ReasonRefused untyped string = "the runner refused this phase 3 times."
 const pkg/job.ReasonRestored untyped string = "restored"
+const pkg/job.ReasonUnitGone untyped string = "the stack or workspace of the job does not exist: it was deleted while the job was in the queue"
 const pkg/job.ReconcileInterval time.Duration = 60000000000
 const pkg/job.ReconcileName untyped string = "job.reconcile"
 const pkg/job.ReconcileVersion untyped int = 1
