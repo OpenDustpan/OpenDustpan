@@ -635,7 +635,8 @@ func fenceStagedNamespaces(ctx context.Context, tx *sql.Tx) (int64, error) {
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	if _, err := statementOf(`UPDATE main.namespaces SET failover_version = ?`).exec(ctx, tx, version); err != nil {
+	_, err = statementOf(`UPDATE main.namespaces SET failover_version = ?`).exec(ctx, tx, version)
+	if err != nil {
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 

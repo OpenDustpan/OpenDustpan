@@ -124,6 +124,7 @@ type fakeBackupStore struct {
 	betweenTables    func(table string)
 	dialect          backup.Dialect
 	version          int
+	versionFloor     int64
 	dropTable        string
 	extraSchemaTable string
 	omitSchemaTable  string
@@ -171,6 +172,7 @@ func newFakeBackupStore() *fakeBackupStore {
 		stageLive:        map[int]bool{},
 		dialect:          backup.DialectSQLite,
 		version:          10,
+		versionFloor:     0,
 		mu:               sync.RWMutex{},
 		betweenTables:    nil,
 		dropTable:        "",
@@ -207,6 +209,10 @@ func (s *fakeBackupStore) CreateNamespace(_ context.Context, ns namespace.Namesp
 
 	if _, ok := s.data.namespaces[ns.Name.String()]; ok {
 		return namespace.ErrAlreadyExists
+	}
+
+	if ns.FailoverVersion < s.versionFloor {
+		return &namespace.VersionTooLowError{Version: ns.FailoverVersion, Least: s.versionFloor}
 	}
 
 	s.data.namespaces[ns.Name.String()] = ns
@@ -2830,11 +2836,14 @@ func (s *fakeBackupStore) ApplyStaging(_ context.Context) error {
 		return backup.ErrCorrupt
 	}
 
-	var used int64
-	for _, ns := range s.data.namespaces {
-		used = max(used, ns.FailoverVersion)
+	used := s.versionFloor
+	for _, data := range []map[string]namespace.Namespace{s.data.namespaces, s.staged.namespaces} {
+		for _, ns := range data {
+			used = max(used, ns.FailoverVersion)
+		}
 	}
 
+	s.versionFloor = used + 1
 	s.data = s.staged
 	s.staged = nil
 
@@ -2844,7 +2853,7 @@ func (s *fakeBackupStore) ApplyStaging(_ context.Context) error {
 	}
 
 	for name, ns := range s.data.namespaces {
-		ns.FailoverVersion = max(ns.FailoverVersion, used) + 1
+		ns.FailoverVersion = s.versionFloor
 		s.data.namespaces[name] = ns
 	}
 
@@ -2947,6 +2956,7 @@ func (s *fakeBackupStore) Reopen() storetest.BackupStore { //nolint:ireturn // R
 		stageLive:        map[int]bool{},
 		dialect:          s.dialect,
 		version:          s.version,
+		versionFloor:     s.versionFloor,
 		mu:               sync.RWMutex{},
 		betweenTables:    s.betweenTables,
 		dropTable:        s.dropTable,

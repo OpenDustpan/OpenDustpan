@@ -19,46 +19,57 @@ restore, and the write lands in the restored data.
 This state occurs after a second restore of the same backup, and after an undo
 of a restore.
 
+A live row alone cannot hold the highest number. A restore can remove a
+namespace, and a user can make a new one with the same name. The fence holds
+the name of the namespace and not its ID.
+
 ## Decision
 
 1. **The version after a restore (lead, 2026-12-22, owner to confirm).** A
-   restore gives each restored namespace this failover version: the maximum of
-   its version in the backup and the highest version of all live namespaces,
-   plus one. The server reads the live versions in the transaction of the
-   swap. No write can change them between the read and the end of the swap.
-2. **All live namespaces count (lead, 2026-12-22, owner to confirm).** A
-   restore can remove a live namespace that the backup does not hold. A later
-   restore can bring it back. Its own live row is gone then, so a maximum for
-   each name is not sufficient.
-3. **A promotion does not change.** The version still goes up by one at each
+   restore gives every restored namespace a failover version above each version
+   that this installation ever used and above each version in the backup, and a
+   namespace that is made later never starts below it.
+2. **The installation stores the number (lead, 2026-12-22, owner to confirm).**
+   The row of the installation holds the highest version that a restore gave.
+   Each restore takes the maximum of this number, the live versions and the
+   versions in the backup, and adds one. It does so also when the backup holds
+   no namespace. The server reads and writes the number in the transaction of
+   the swap. A restore keeps the row of the installation, and the number in a
+   backup of another installation does not count.
+3. **A new namespace.** The store refuses a new namespace with a version below
+   the stored number, in the statement that makes it. The service then tries
+   again with that number. An installation that never restored still gives
+   version 1.
+4. **A limit for the versions in a backup.** A restore refuses a backup with a
+   version below 1, or above both 2^40 and the highest version that the
+   installation used. It refuses before the swap, and the error names the
+   version. At one restore each second, 2^40 takes more than 30000 years. One
+   version near the end of the 64-bit range would make each later restore fail.
+5. **A promotion does not change.** The version still goes up by one at each
    promotion.
+
+The version in the backup must count. After the loss of a database it is the
+only known version. Most installations never restored, so nearly every old
+process holds version 1. A restore of a backup at version 1 gives version 2.
 
 ## Cases that stay open
 
-An earlier number can come back in these cases, because no live row holds the
-highest number that was used:
-
-- No namespace is live when the restore starts. For example, a restore of a
-  backup with no namespace came before it. Each namespace then gets its own
-  version in the backup plus one. Only a process from before the previous restore can
-  still hold an old fence there, because no client can read a fence while no
-  namespace is live.
-- A restore removes a namespace, and a user then makes a new namespace with
-  the same name. The new namespace starts at version 1. The fence holds the
-  name of the namespace and not its ID. A test on SQLite and PostgreSQL showed
-  that the store accepts a write with the old fence. The planned ADR 446
-  reserves the name of a namespace that a restore removed. This case ends when
-  the server reserves those names. The server does not do this yet.
-
-The fix for both cases is a stored highest version, or the namespace ID in the
-fence. Each one changes the schema or the shared fence type, so this decision
-does not include it.
+- The database itself is lost, and a restore goes into an empty database. The
+  versions that were used after the backup are then not known, so the operator
+  must stop every old server and runner before the restore. When an old server
+  cannot be stopped, give the new database another address or other
+  credentials, so that the old server cannot connect to it.
+- A forged backup can hold a version of exactly 2^40. The installation that
+  restored it can restore its own backups, but a fresh installation refuses
+  them. The authentication of a backup is a separate subject (issue 5708).
 
 ## Consequences
 
 - The number is not a count of the failovers and the restores. It only tells
   whether a write is from before a change.
-- After a restore, a namespace can skip numbers. No code may expect the next
-  number.
+- After a restore, all namespaces have the same version, and a namespace can
+  skip numbers. No code may expect the next number.
+- A row in a backup that stores a failover version, to compare it later, stays
+  below the new version when it is not above the version of its namespace.
 - The swap on PostgreSQL waits for a write in progress that changes a row of
   the namespaces table.

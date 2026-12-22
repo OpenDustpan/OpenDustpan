@@ -265,8 +265,11 @@ exists stays valid, but its last-use time does not change. A new sign-in is
 not possible until the server leaves maintenance mode.
 
 The restore gives every namespace a new failover version. The number is above
-the version in the backup and above each version that was live before the
-restore, so it can increase by more than one. Leases,
+each version in the backup and above each version that this installation used,
+so it can increase by more than one. A namespace that you make after the
+restore starts at this number and not at 1. The restore refuses a backup with a
+failover version that no installation can reach, and the error names the
+version. Leases,
 update tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
@@ -277,7 +280,8 @@ The restore also expires the lease of every Pulumi update that was running when
 the backup was made. The update stays `running` and its stack stays locked. The
 client that holds the old lease token cannot renew the lease, save a
 checkpoint or complete the update: each call answers 401 with the error code
-`update.lease-expired`. To unlock the stack, run `pulumi cancel` on it. The
+`update.lease-expired`. The next update of the stack answers a conflict until
+the old update ends. To unlock the stack, run `pulumi cancel` on it. The
 cancel ends the update as canceled and builds its checkpoint from the journal,
 as for any update whose lease ran out. When the restore expired at least one
 lease, the audit log holds one entry of the restore that gives the count of the
@@ -335,6 +339,12 @@ bootstrap admin token can restore into the empty installation. The new
 database may be the other kind. The new installation has no record of the
 backup, so check it with `opendustpan restore --backup <id> --check-only`, not
 with `backup check`.
+
+Stop every old server and every old runner before you restore into an empty
+database. The new database does not know the failover versions that the old
+installation used after the backup, so it can accept a write of an old server.
+When you cannot stop an old server, give the new database another address or
+other credentials, so that the old server cannot connect to it.
 
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID.
 

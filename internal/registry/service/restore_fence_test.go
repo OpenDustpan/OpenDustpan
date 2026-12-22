@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -39,7 +38,7 @@ type restoreStore interface {
 	RegistryKeys() registry.KeyStore
 }
 
-func openSQLiteStore(t *testing.T) restoreStore {
+func openSQLiteStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
 	s, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -52,7 +51,7 @@ func openSQLiteStore(t *testing.T) restoreStore {
 	return s
 }
 
-func openPostgresStore(t *testing.T) restoreStore {
+func openPostgresStore(t *testing.T) *postgres.Store {
 	t.Helper()
 
 	base := os.Getenv(postgresEnv)
@@ -113,11 +112,7 @@ func (r *restoreAfterRead) GetNamespace(ctx context.Context, name namespace.Name
 
 	r.once.Do(r.restore)
 
-	if err != nil {
-		return namespace.Namespace{}, fmt.Errorf("read the namespace: %w", err)
-	}
-
-	return ns, nil
+	return ns, err
 }
 
 // TestPublishAcrossARestoreIsFenced proves that a publish that read its
@@ -128,20 +123,22 @@ func TestPublishAcrossARestoreIsFenced(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		open func(t *testing.T) restoreStore
+		run  func(t *testing.T)
 	}{
-		{"sqlite", openSQLiteStore},
-		{"postgres", openPostgresStore},
+		{"sqlite", func(t *testing.T) { t.Helper(); publishAcrossRestore(t, openSQLiteStore(t)) }},
+		{"postgres", func(t *testing.T) { t.Helper(); publishAcrossRestore(t, openPostgresStore(t)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			publishAcrossRestore(t, tc.open(t))
+			tc.run(t)
 		})
 	}
 }
 
-func publishAcrossRestore(t *testing.T, s restoreStore) {
+// stageOlderBackup makes the namespace acme and stages a backup of it that is
+// one failover version older than the live data.
+func stageOlderBackup(t *testing.T, s restoreStore) storetest.StagedArea {
 	t.Helper()
 
 	ctx := t.Context()
@@ -163,6 +160,28 @@ func publishAcrossRestore(t *testing.T, s restoreStore) {
 	if _, err := s.BumpFailoverVersions(ctx); err != nil {
 		t.Fatalf("bump failover versions: %v", err)
 	}
+
+	return staged
+}
+
+// swapIn ends the restore of staged and leaves maintenance mode.
+func swapIn(t *testing.T, s restoreStore, staged storetest.StagedArea) {
+	t.Helper()
+
+	if _, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
+		t.Fatalf("apply restore area: %v", err)
+	}
+
+	if err := s.SetState(t.Context(), maintenance.StateNormal); err != nil {
+		t.Fatalf("leave maintenance mode: %v", err)
+	}
+}
+
+func publishAcrossRestore(t *testing.T, s restoreStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	staged := stageOlderBackup(t, s)
 
 	blobs, err := blobfs.Open(t.TempDir())
 	if err != nil {
@@ -190,15 +209,7 @@ func publishAcrossRestore(t *testing.T, s restoreStore) {
 		t.Fatalf("stage: %v", err)
 	}
 
-	cfg.Namespaces = &restoreAfterRead{Store: s, once: sync.Once{}, restore: func() {
-		if _, applyErr := s.ApplyRestoreArea(ctx, staged.Swap, staged.Area, backup.PlainSwap(false)); applyErr != nil {
-			t.Fatalf("apply restore area: %v", applyErr)
-		}
-
-		if stateErr := s.SetState(ctx, maintenance.StateNormal); stateErr != nil {
-			t.Fatalf("leave maintenance mode: %v", stateErr)
-		}
-	}}
+	cfg.Namespaces = &restoreAfterRead{Store: s, once: sync.Once{}, restore: func() { swapIn(t, s, staged) }}
 
 	svc, err := service.New(cfg)
 	if err != nil {

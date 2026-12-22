@@ -424,19 +424,19 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := s.keepControlTables(ctx, tx, srv, live, previous); err != nil {
-		return err
+	if keepErr := s.keepControlTables(ctx, tx, srv, live, previous); keepErr != nil {
+		return keepErr
 	}
 
-	if err := appendMFARestore(ctx, srv, mfa); err != nil {
-		return err
+	if mfaErr := appendMFARestore(ctx, srv, mfa); mfaErr != nil {
+		return mfaErr
 	}
 
 	// The restored access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended.
-	if err := s.replayRevocations(ctx, srv, tx, live, names.restore); err != nil {
-		return err
+	if replayErr := s.replayRevocations(ctx, srv, tx, live, names.restore); replayErr != nil {
+		return replayErr
 	}
 
 	version, err := nextFailoverVersion(ctx, tx, live, previous)
@@ -580,9 +580,9 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, version int64, k
 	fenceNamespaces := "WITH fenced AS (UPDATE " + pgIdent(live) + ".namespaces SET failover_version = $1) " +
 		"UPDATE " + pgIdent(live+controlSuffix) + ".installation SET failover_version_floor = $1 WHERE id = 1"
 
-	stored, err := statementOf(fenceNamespaces).exec(ctx, tx, version)
-	if err != nil {
-		return fmt.Errorf("fence namespaces after restore: %w", err)
+	stored, fenceErr := statementOf(fenceNamespaces).exec(ctx, tx, version)
+	if fenceErr != nil {
+		return fmt.Errorf("fence namespaces after restore: %w", fenceErr)
 	}
 
 	if stored.RowsAffected() != 1 {
