@@ -50,7 +50,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	case job.EventClaim:
 		return claim(ctx, tx, next, c, now)
 	case job.EventReplan:
-		return replan(next)
+		return replan(next, c.Reason, now)
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
 		return finish(next, c, now)
 	case job.EventMerged:
@@ -239,14 +239,19 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 	return nil
 }
 
-// replan moves the job back to the plan phase before the current phase.
-func replan(next *job.Job) error {
+// replan moves the job back to the plan phase before the current phase. The phase
+// keeps the record of the attempt that ends here, with the reason.
+func replan(next *job.Job, reason string, now time.Time) error {
 	if next.Current == 0 || next.Phases[next.Current-1].Kind != job.PhasePlan {
 		return fmt.Errorf("%w: no plan phase before phase %d", job.ErrInvalid, next.Current)
 	}
 
 	next.Phases[next.Current].Approvals = nil
 	next.Current--
+
+	p := &next.Phases[next.Current]
+	p.Earlier = append(p.Earlier, p.Attempt(reason, now))
+
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""

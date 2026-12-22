@@ -527,6 +527,10 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
 				Refusals: 0,
+				Earlier: []job.PhaseAttempt{{
+					Claims: 2, Steps: 3, Executor: "rnr-old", StateVersion: "sv-0", Plan: "pln-old", Reason: "stale",
+					StartedAt: at, FinishedAt: at.Add(time.Second), ReplacedAt: at.Add(time.Minute),
+				}},
 			},
 			{
 				Kind: job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
@@ -546,7 +550,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0,
+				Refusals: 0, Earlier: nil,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -811,6 +815,8 @@ func TestJobDocument(t *testing.T) {
 		`"id":"` + testJob + `"`, `"namespace":"acme"`, `"tool":"OpenTofu"`, `"id":"` + testUnit + `"`,
 		`"operation":"apply"`, `"executor":"runner"`, `"state":"running"`, `"current":1`, `"startedBy":"ada"`,
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
+		`"earlierAttempts":[{"claims":2,"steps":3,"executor":"rnr-old","stateVersion":"sv-0","plan":"pln-old","reason":"stale"`,
+
 		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
 	} {

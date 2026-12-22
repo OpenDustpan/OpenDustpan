@@ -560,6 +560,50 @@ type Phase struct {
 	Approvals  []Approval
 	StartedAt  time.Time
 	FinishedAt time.Time
+	// Earlier are the attempts of a plan phase that a replan ended, the oldest
+	// first. The other fields describe the attempt that goes on, except Claims and
+	// Steps, which count and hold all attempts.
+	Earlier []PhaseAttempt
+}
+
+// PhaseAttempt is the record of an attempt of a plan phase whose plan became stale.
+// The store writes it at the replan, and nothing changes it after that.
+type PhaseAttempt struct {
+	// Claims is the number of claims that the phase had when the attempt ended,
+	// with those of the attempts before.
+	Claims int
+	// Steps is the number of step records that the phase had then. The records
+	// keep their order, so the attempt made the records after those of the attempt
+	// before, up to this number.
+	Steps int
+	// Executor names the runner or the instance that held the last claim.
+	Executor string
+	// StateVersion is the state version of the unit that the attempt read.
+	StateVersion string
+	// Plan is the ID of the plan that the attempt stored, or empty. The plan stays
+	// readable until its retention ends.
+	Plan string
+	// Reason tells why the job planned again.
+	Reason     string
+	StartedAt  time.Time
+	FinishedAt time.Time
+	// ReplacedAt is the time of the replan.
+	ReplacedAt time.Time
+}
+
+// Attempt returns the record of the current attempt of the phase, which a replan
+// at now ends for reason.
+func (p *Phase) Attempt(reason string, now time.Time) PhaseAttempt {
+	a := PhaseAttempt{
+		Claims: p.Claims, Steps: len(p.Steps), Executor: p.Executor, StateVersion: p.StateVersion, Plan: "",
+		Reason: reason, StartedAt: p.StartedAt, FinishedAt: p.FinishedAt, ReplacedAt: now,
+	}
+
+	if p.Plan != nil {
+		a.Plan = p.Plan.ID
+	}
+
+	return a
 }
 
 // DeliveryResult is what the deliver phase of a write-back job wrote.

@@ -104,6 +104,24 @@ type phaseResponse struct {
 	Approvals    []approvalResponse   `json:"approvals"`
 	StartedAt    *time.Time           `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// EarlierAttempts are the attempts of the phase whose plan became stale, the
+	// oldest first. The other fields describe the attempt that goes on, except
+	// Claims and Steps, which cover all attempts.
+	EarlierAttempts []phaseAttemptResponse `json:"earlierAttempts,omitempty"`
+}
+
+// phaseAttemptResponse is one attempt of a plan phase that a replan ended. Claims
+// and Steps count from the first attempt to the end of this one.
+type phaseAttemptResponse struct {
+	Claims       int        `json:"claims"`
+	Steps        int        `json:"steps"`
+	Executor     string     `json:"executor,omitempty"`
+	StateVersion string     `json:"stateVersion,omitempty"`
+	Plan         string     `json:"plan,omitempty"`
+	Reason       string     `json:"reason"`
+	StartedAt    *time.Time `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
+	ReplacedAt   time.Time  `json:"replacedAt"`
 }
 
 type stepRecordResponse struct {
@@ -445,12 +463,28 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	return out
 }
 
+// attemptsOf maps the earlier attempts of a phase to their wire shape.
+func attemptsOf(earlier []job.PhaseAttempt) []phaseAttemptResponse {
+	out := make([]phaseAttemptResponse, 0, len(earlier))
+
+	for i := range earlier {
+		a := &earlier[i]
+		out = append(out, phaseAttemptResponse{
+			Claims: a.Claims, Steps: a.Steps, Executor: a.Executor, StateVersion: a.StateVersion, Plan: a.Plan,
+			Reason: a.Reason, StartedAt: timeOrNil(a.StartedAt), FinishedAt: timeOrNil(a.FinishedAt),
+			ReplacedAt: a.ReplacedAt,
+		})
+	}
+
+	return out
+}
+
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt),
+		FinishedAt: timeOrNil(p.FinishedAt), EarlierAttempts: attemptsOf(p.Earlier),
 	}
 
 	for i := range p.Steps {

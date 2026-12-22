@@ -1159,6 +1159,7 @@ func clonePhases(in []job.Phase) []job.Phase {
 
 	for i := range out {
 		out[i].Steps = slices.Clone(out[i].Steps)
+		out[i].Earlier = slices.Clone(out[i].Earlier)
 		out[i].Gates = job.CloneGates(out[i].Gates)
 		out[i].Approvals = slices.Clone(out[i].Approvals)
 		for k := range out[i].Approvals {

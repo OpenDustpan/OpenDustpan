@@ -192,6 +192,21 @@ type phaseBody struct {
 	Approvals    []approvalBody   `json:"approvals"`
 	StartedAt    time.Time        `json:"startedAt"`
 	FinishedAt   time.Time        `json:"finishedAt"`
+	// EarlierAttempts is absent from a phase that no replan ran again.
+	EarlierAttempts []phaseAttemptBody `json:"earlierAttempts,omitempty"`
+}
+
+// phaseAttemptBody is the stored form of job.PhaseAttempt.
+type phaseAttemptBody struct {
+	Claims       int       `json:"claims"`
+	Steps        int       `json:"steps"`
+	Executor     string    `json:"executor"`
+	StateVersion string    `json:"stateVersion"`
+	Plan         string    `json:"plan"`
+	Reason       string    `json:"reason"`
+	StartedAt    time.Time `json:"startedAt"`
+	FinishedAt   time.Time `json:"finishedAt"`
+	ReplacedAt   time.Time `json:"replacedAt"`
 }
 
 type deliveryBody struct {
@@ -455,6 +470,12 @@ func encodePhase(p *job.Phase) phaseBody {
 		Approvals:    nil,
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
+
+		EarlierAttempts: nil,
+	}
+
+	for i := range p.Earlier {
+		out.EarlierAttempts = append(out.EarlierAttempts, phaseAttemptBody(p.Earlier[i]))
 	}
 
 	for i := range p.Steps {
@@ -528,6 +549,11 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,
+		Earlier:    nil,
+	}
+
+	for i := range b.EarlierAttempts {
+		out.Earlier = append(out.Earlier, job.PhaseAttempt(b.EarlierAttempts[i]))
 	}
 
 	for i := range b.Steps {

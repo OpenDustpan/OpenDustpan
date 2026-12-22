@@ -115,6 +115,10 @@ func fullJob(t *testing.T) job.Job {
 			},
 			StartedAt: at, FinishedAt: at,
 			Refusals: 0,
+			Earlier: []job.PhaseAttempt{{
+				Claims: 2, Steps: 1, Executor: "rnr-1", StateVersion: "sv-0", Plan: "pln-0", Reason: "stale",
+				StartedAt: at, FinishedAt: at, ReplacedAt: at,
+			}},
 		}},
 		Current:    1,
 		StartedBy:  "ada",
