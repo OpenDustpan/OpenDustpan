@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -152,56 +153,38 @@ func currentOperation(j *job.Job) durable.ID {
 func (s *Service) Authenticate(
 	ctx context.Context, secret string,
 ) (identity.Principal, identity.Object, error) {
+	p, token, err := s.resolveToken(ctx, secret)
+	return p, token.Unit, err
+}
+
+// AuthenticateToken implements identity.Authenticator. It resolves raw to the
+// starter principal of its job token, with the job ID and the credential of a
+// job token set. It returns the same refusals as Authenticate, and it drops
+// the unit that Authenticate answers: the caller must not take the reach of a
+// token from the token itself. The rule of job tokens reads the unit of the
+// job from the job store on every request, so a unit that a record names
+// never widens a token.
+func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
+	p, token, err := s.resolveToken(ctx, raw)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+
+	jobclaim.Bind(ctx, s.recheck(token, p))
+
+	return p, nil
+}
+
+func (s *Service) resolveToken(ctx context.Context, secret string) (identity.Principal, Token, error) {
 	if !LooksLikeSecret(secret) {
-		return identity.Principal{}, identity.Object{}, fmt.Errorf(
+		return identity.Principal{}, Token{}, fmt.Errorf(
 			"%w: job token format", identity.ErrUnauthenticated,
 		)
 	}
 
-	d := digestOfRaw(secret)
-
-	m, err := s.store.GetByDigest(ctx, d)
-	if errors.Is(err, ErrNotFound) {
-		return identity.Principal{}, identity.Object{}, fmt.Errorf(
-			"%w: job token not found", identity.ErrJobTokenEnded,
-		)
-	}
-
+	m, err := s.lookup(ctx, digestOfRaw(secret))
 	if err != nil {
-		return identity.Principal{}, identity.Object{}, fmt.Errorf("authenticate job token: %w", err)
-	}
-
-	// Defense in depth: the store keeps only the digest and answers a lookup
-	// by it. This check stays so that an adapter that returns another record
-	// cannot authenticate a secret against the wrong row.
-	if !m.Token.Digest.Equal(d) {
-		return identity.Principal{}, identity.Object{}, fmt.Errorf(
-			"%w: job token digest differs", identity.ErrUnauthenticated,
-		)
-	}
-
-	// Defense in depth: Store.Issue validates the token record before it
-	// writes it. This check stays so that a restored or damaged row with
-	// empty fields, or with a far expiry, cannot authenticate. Service.Issue
-	// refuses such an expiry at the issue.
-	if err := m.Token.Validate(); err != nil {
-		return identity.Principal{}, identity.Object{}, fmt.Errorf(
-			"%w: the job token record is not valid: %w", identity.ErrUnauthenticated, err,
-		)
-	}
-
-	if err := live(&m, s.now()); err != nil {
-		return identity.Principal{}, identity.Object{}, err
-	}
-
-	// Defense in depth: Store.GetByDigest reads the starter principal by the
-	// ID of the row and refuses a deleted principal. This check stays so that
-	// an adapter that returns a starter record with no subject cannot
-	// authenticate a principal with no identity.
-	if m.Claim.Starter.Subject == "" {
-		return identity.Principal{}, identity.Object{}, fmt.Errorf(
-			"%w: the starter has no subject", identity.ErrUnauthenticated,
-		)
+		return identity.Principal{}, Token{}, err
 	}
 
 	p := m.Claim.Starter
@@ -216,7 +199,55 @@ func (s *Service) Authenticate(
 	p.TemporaryAdministrator = false
 	p.TemporaryExpiresAt = time.Time{}
 
-	return p, m.Token.Unit, nil
+	return p, m.Token, nil
+}
+
+func (s *Service) lookup(ctx context.Context, d Digest) (Match, error) {
+	m, err := s.store.GetByDigest(ctx, d)
+	if errors.Is(err, ErrNotFound) {
+		return Match{}, fmt.Errorf(
+			"%w: job token not found", identity.ErrJobTokenEnded,
+		)
+	}
+
+	if err != nil {
+		return Match{}, fmt.Errorf("authenticate job token: %w", err)
+	}
+
+	// Defense in depth: the store keeps only the digest and answers a lookup
+	// by it. This check stays so that an adapter that returns another record
+	// cannot authenticate a secret against the wrong row.
+	if !m.Token.Digest.Equal(d) {
+		return Match{}, fmt.Errorf(
+			"%w: job token digest differs", identity.ErrUnauthenticated,
+		)
+	}
+
+	// Defense in depth: Store.Issue validates the token record before it
+	// writes it. This check stays so that a restored or damaged row with
+	// empty fields, or with a far expiry, cannot authenticate. Service.Issue
+	// refuses such an expiry at the issue.
+	if err := m.Token.Validate(); err != nil {
+		return Match{}, fmt.Errorf(
+			"%w: the job token record is not valid: %w", identity.ErrUnauthenticated, err,
+		)
+	}
+
+	if err := live(&m, s.now()); err != nil {
+		return Match{}, err
+	}
+
+	// Defense in depth: Store.GetByDigest reads the starter principal by the
+	// ID of the row and refuses a deleted principal. This check stays so that
+	// an adapter that returns a starter record with no subject cannot
+	// authenticate a principal with no identity.
+	if m.Claim.Starter.Subject == "" {
+		return Match{}, fmt.Errorf(
+			"%w: the starter has no subject", identity.ErrUnauthenticated,
+		)
+	}
+
+	return m, nil
 }
 
 // live returns an error that wraps identity.ErrJobTokenEnded when the claim,
@@ -343,20 +374,54 @@ func jobLive(c *Claim, now time.Time) error {
 	return nil
 }
 
-// AuthenticateToken implements identity.Authenticator. It resolves raw to the
-// starter principal of its job token, with the job ID and the credential of a
-// job token set. It returns the same refusals as Authenticate, and it drops
-// the unit that Authenticate answers: the caller must not take the reach of a
-// token from the token itself. The rule of job tokens reads the unit of the
-// job from the job store on every request, so a unit that a record names
-// never widens a token.
-func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
-	p, _, err := s.Authenticate(ctx, raw)
-	if err != nil {
-		return identity.Principal{}, err
-	}
+// recheck captures only the validated record and caller. A renewal can
+// extend the lease beyond the original TokenExpiresAt. A replacement claim
+// can also be live, so compare the record after every fresh lookup. The store
+// reads the names of the unit and the namespace again at each lookup, so a
+// rename during the request also denies.
+func (s *Service) recheck(
+	token Token,
+	caller identity.Principal,
+) jobclaim.Verify {
+	return func(ctx context.Context, p identity.Principal, j *job.Job) error {
+		if p != caller || !matchesConsumer(token, caller.Subject, j) {
+			return jobclaim.ErrChanged
+		}
 
-	return p, nil
+		m, err := s.lookup(ctx, token.Digest)
+
+		switch {
+		case errors.Is(err, identity.ErrUnauthenticated):
+			return jobclaim.ErrChanged
+		case err != nil:
+			// The text of err can hold driver text, so it stops here.
+			return jobclaim.ErrUnavailable
+		}
+
+		// Defense in depth: lookup compares the digest, the claim and the
+		// starter ID. This check stays so that an adapter that returns another
+		// live record cannot pass. It does not rely on the store or on lookup.
+		if m.Token != token || m.Claim.Starter.Subject != caller.Subject ||
+			m.Claim.Starter.Kind != caller.Kind {
+			return jobclaim.ErrChanged
+		}
+
+		return nil
+	}
+}
+
+// matchesConsumer rejects a substituted job before reading protected data.
+// Issuance selects the unit by tool and stable ID. A rename keeps both.
+//
+// Defense in depth: lookup checks the job, its state and its operation as the
+// store has them now. These checks stay because the caller read its job
+// separately, and they do not rely on lookup.
+func matchesConsumer(token Token, subject string, j *job.Job) bool {
+	return j != nil && j.ID == token.JobID && JobStateLive(j.State) &&
+		j.StartedByID == token.StarterID && j.StartedBy == subject &&
+		j.Spec.Unit.Namespace() == token.Namespace && j.Spec.Unit.Tool() == token.Unit.Tool() &&
+		j.Spec.Unit.UnitID() == token.Unit.UnitID() &&
+		currentOperation(j) == token.ClaimOperation
 }
 
 // checkStarter returns ErrInvalid when the starter of req is not the starter

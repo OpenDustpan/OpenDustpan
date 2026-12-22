@@ -19,7 +19,7 @@ The user path does not change. The person sends the cancel and reads the job. Th
 ### Not in this change
 
 - The end of a phase that succeeds during a cancel.
-- What a canceled job can still write. The change `operation-lifecycle` has it.
+- What a canceled job can still write. The change `job-token-after-cancel` has it.
 
 ## Usability
 
