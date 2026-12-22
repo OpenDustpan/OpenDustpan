@@ -387,3 +387,25 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 
 	return step
 }
+
+// TestClosedConnectionKeepsThePasskeyBodyDenial checks the same for the finish
+// of a passkey sign-in.
+func TestClosedConnectionKeepsThePasskeyBodyDenial(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, signInFinishTarget,
+		closingBody{Reader: strings.NewReader(`{"response":1}`), closed: cancel})
+	r.Header.Set("Content-Type", "application/json")
+
+	e.f.handler.ServeHTTP(httptest.NewRecorder(), r)
+
+	if fresh := entriesAfter(serverEntries(t, e.f.store), mark); !hasRefusal(fresh) {
+		t.Fatalf("entries after the refusal = %+v, want a refusal entry", fresh)
+	}
+}

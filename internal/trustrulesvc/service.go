@@ -81,6 +81,11 @@ var ErrAccessUnchecked = errors.New("the access check could not run")
 // that names the missing actions of the principal carries no mark.
 var ErrReachUnchecked = errors.New("the reach check could not run")
 
+// ErrFreshUnchecked marks the refusal of a write whose fresh step check could
+// not run, for example because the session policy or the MFA policy cannot be
+// read. The error that carries it also wraps the error of the check.
+var ErrFreshUnchecked = errors.New("the check of the fresh step could not run")
+
 // Namespaces gives the namespace of a read, and the namespace of a write
 // with its current fence. *namespace.Service meets it.
 type Namespaces interface {
@@ -751,7 +756,8 @@ func requireFresh(ctx context.Context, guard freshstep.Guard) error {
 // session, for example one with an access token only, gives
 // ErrFreshRequired, and a session with an old sign-in gives ErrStaleToken.
 // While built-in MFA is on, a sign-in whose factor does not count gives a
-// *sessionauth.FactorStepError. Any other error fails closed.
+// *sessionauth.FactorStepError. Any other error fails closed, with
+// ErrFreshUnchecked.
 func (s *Service) checkFresh(ctx context.Context, _ string) error {
 	in, ok := sessionauth.SignInFrom(ctx)
 	if !ok || !sessionauth.FromSession(ctx) {
@@ -763,7 +769,7 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 	if s.sessions != nil {
 		policy, err := s.sessions.Policy(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", ErrFreshUnchecked, err)
 		}
 
 		window = policy.FreshAuth
@@ -775,7 +781,11 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 			return ErrStaleToken
 		}
 
-		return err
+		if _, ok := errors.AsType[*sessionauth.FactorStepError](err); ok || err == nil {
+			return err
+		}
+
+		return fmt.Errorf("%w: %w", ErrFreshUnchecked, err)
 	}
 
 	// A sign-in after now has a negative age and is refused like an old one.
