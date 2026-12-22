@@ -770,13 +770,56 @@ func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (a
 		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("select audit entries: %w", err)
 	}
 
+	return auditListing(rows, p.Size)
+}
+
+// ListObject implements audit.ObjectLister: one page of the entries of
+// objectID in ns below the sequence of the page, newest first. It reads one
+// more row than the page holds, as List does.
+func (s *Store) ListObject(
+	ctx context.Context, ns namespace.Name, objectID string, page audit.Page,
+) (audit.Listing, error) {
+	// Defense in depth: the HTTP handler checks the object ID too; this check
+	// stays so that a new caller of the port cannot skip it.
+	if err := audit.CheckObjectID(objectID); err != nil {
+		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("list audit entries of an object: %w", err)
+	}
+
+	// Defense in depth: the HTTP handler checks the page too; this call
+	// stays so that no caller of the store can skip the check.
+	p, err := page.Normalized()
+	if err != nil {
+		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("list audit entries of an object: %w", err)
+	}
+
+	before := p.Before
+	if before == 0 {
+		before = math.MaxInt64
+	}
+
+	rows, err := s.queries.ListAuditEntriesOfObjectBefore(ctx, db.ListAuditEntriesOfObjectBeforeParams{
+		Namespace: ns.String(),
+		ObjectID:  objectID,
+		Sequence:  before,
+		Limit:     clampInt32(p.Size) + 1,
+	})
+	if err != nil {
+		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("select audit entries of an object: %w", err)
+	}
+
+	return auditListing(rows, p.Size)
+}
+
+// auditListing makes the page of size entries from rows, which hold one more
+// row than the page when more entries exist.
+func auditListing(rows []db.AuditEntry, size int) (audit.Listing, error) {
 	// The extra row, if any, tells that more entries exist. It never
 	// reaches the caller.
-	more := len(rows) > p.Size
-	entries := make([]audit.Entry, 0, min(len(rows), p.Size))
+	more := len(rows) > size
+	entries := make([]audit.Entry, 0, min(len(rows), size))
 
 	for i := range rows {
-		if i == p.Size {
+		if i == size {
 			break
 		}
 
