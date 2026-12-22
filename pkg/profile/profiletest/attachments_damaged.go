@@ -161,19 +161,13 @@ func testAttachSharedProfileID(t *testing.T, s Store) {
 	q, r := newProfile(globex.Name, "aws")
 	q.ID, r.Profile = p.ID, p.ID
 
-	if _, err := s.Profiles.Create(
-		t.Context(),
-		q,
-		r,
-		globex.Fence(),
-		entries(globex.Name, "profile:write"),
-	); err != nil {
+	_, err := s.Profiles.Create(t.Context(), q, r, globex.Fence(), entries(globex.Name, "profile:write"))
+	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
-	foreign := attach(t, s, globex, attachSpec{
-		object: identity.NamespaceObject(globex.Name), profile: p.ID, tag: "", position: 1,
-	})
+	unit, _ := s.NewUnit(t, globex.Name, "network", "")
+	foreign := attach(t, s, globex, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	a := attach(t, s, acme, attachSpec{
 		object: identity.NamespaceObject(acme.Name), profile: p.ID, tag: "", position: 1,
 	})
@@ -183,7 +177,7 @@ func testAttachSharedProfileID(t *testing.T, s Store) {
 		t.Errorf("delete = %+v, want 1 attachment, on %s", inUse, a.Object())
 	}
 
-	err := s.Attachments.Detach(t.Context(), at(acme.Name, a.ID(), 1), acme.Fence(), entries(acme.Name, attachAction))
+	err = s.Attachments.Detach(t.Context(), at(acme.Name, a.ID(), 1), acme.Fence(), entries(acme.Name, attachAction))
 	if err != nil {
 		t.Fatalf("Detach: %v", err)
 	}
