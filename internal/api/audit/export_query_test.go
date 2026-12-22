@@ -10,10 +10,11 @@ import (
 )
 
 // TestExportRefusesAQueryItCannotRead proves that the export refuses a query
-// that does not give one readable value for each bound, or that holds an unknown name, before it writes its
-// audit entry and before it sends a line. The parser leaves out a pair that it
-// cannot read, so without the refusal the export drops the bound and sends more
-// entries than the caller asked for.
+// that does not give one readable value for each bound, or that holds an
+// unknown name. It refuses before it writes its audit entry and before it sends
+// a line. The parser leaves out a pair that it cannot read, so without the
+// refusal the export drops the bound and sends more entries than the caller
+// asked for.
 func TestExportRefusesAQueryItCannotRead(t *testing.T) {
 	t.Parallel()
 
