@@ -695,6 +695,23 @@ func testFreshAuthOff(t *testing.T, h Harness) {
 		}
 	}
 
+	// The rule belongs to the key: a declaration with no ReducesSecurity does
+	// not turn it off.
+	weak := setting.FreshAuthEnabledDeclaration()
+	weak.ReducesSecurity = nil
+
+	reg, err := setting.NewRegistry(append(Declarations(), weak))
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	in := freshAuthInput(t, nil, 1, setting.FreshStepNotAsked, set(key, "false"))
+	in.Registry = reg
+
+	if _, err = update(t, h, in); !errors.Is(err, setting.ErrFreshStepRequired) {
+		t.Fatalf("a declaration with no security rule = %v, want ErrFreshStepRequired", err)
+	}
+
 	unchanged(t, h, 1, map[string]string{key: switchOn, KeyEnabled: switchOn}, 1)
 
 	mustUpdate(t, h, freshAuthInput(t, nil, 1, setting.FreshStepNotAsked, set(KeyEnabled, "false")))

@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -656,12 +655,21 @@ func (h *Handler) runSettingsChange(
 	scope := settingScope(obj)
 	req := setting.PatchRequest{Entry: h.settingsEntry(r, p, obj), IfMatch: revision, Fresh: setting.FreshStepMissing}
 
+	// Defense in depth: the settings service refuses the same change without
+	// setting.FreshStepPassed. This check runs before the service and does not
+	// rely on it, so that a fault of its rule cannot write the change.
+	if h.signIn == nil {
+		if err := h.checkFreshAuthOff(r.Context(), scope, patch); err != nil {
+			return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, err
+		}
+	}
+
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
 		return res, err
 	}
 
-	if freshErr := h.requireFreshStep(r, scope, patch); freshErr != nil {
+	if freshErr := h.requireFreshStep(r); freshErr != nil {
 		return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, freshErr
 	}
 
@@ -687,15 +695,60 @@ func (h *Handler) runSettingsChange(
 	return h.settings.Patch(r.Context(), scope, patch, req)
 }
 
-// turnsFreshAuthOff reports whether patch sets freshAuthEnabled of the
-// installation to a value other than on, or deletes its database value. Fail
-// closed: each value other than the text of on counts.
-func turnsFreshAuthOff(scope setting.Scope, patch setting.Patch) bool {
-	return scope.IsInstallation() && slices.ContainsFunc(patch, func(edit setting.Edit) bool {
-		on, err := strconv.ParseBool(edit.Value)
+// checkFreshAuthOff refuses a patch that turns freshAuthEnabled of the
+// installation off while it is on, for an installation with no console
+// sign-in. It answers 403 with the option that turns the setting off. A delete
+// of a database value that a lock to on hides counts too: a later start
+// without the lock would turn the setting off.
+//
+// Fail closed: while the policy requires the step, or cannot be read, each
+// value other than on counts. A patch that sets a locked key goes on to the
+// service, which answers that the key is locked.
+func (h *Handler) checkFreshAuthOff(ctx context.Context, scope setting.Scope, patch setting.Patch) error {
+	if !scope.IsInstallation() {
+		return nil
+	}
 
-		return edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || err != nil || !on)
-	})
+	// A patch holds each key once.
+	for _, edit := range patch {
+		on, err := strconv.ParseBool(edit.Value)
+		if edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || err != nil || !on) {
+			return h.checkFreshAuthOffEdit(ctx, scope, edit)
+		}
+	}
+
+	return nil
+}
+
+// checkFreshAuthOffEdit is checkFreshAuthOff for the edit that turns the
+// setting off or deletes its value.
+func (h *Handler) checkFreshAuthOffEdit(ctx context.Context, scope setting.Scope, edit setting.Edit) error {
+	if !h.freshRequired(ctx) {
+		return nil
+	}
+
+	item, err := h.settings.Effective(ctx, scope, setting.SettingFreshAuthEnabled)
+
+	switch {
+	case errors.Is(err, setting.ErrUnknownKey):
+		// The installation does not declare the setting. The service refuses
+		// the key.
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the setting %s: %w", setting.SettingFreshAuthEnabled, err)
+	case item.Locked && (!edit.Delete || !item.HasDatabaseValue || isOff(item.DatabaseValue)):
+		return nil
+	default:
+		return errFreshAuthOffNoSignIn
+	}
+}
+
+// isOff reports whether text is the value off of a bool setting. A text that
+// is not a bool is not off.
+func isOff(text string) bool {
+	on, err := strconv.ParseBool(text)
+
+	return err == nil && !on
 }
 
 // settingsChangeError maps an error of a settings change to its answer. The
@@ -719,23 +772,15 @@ func settingsChangeError(err error) error {
 
 // requireFreshStep checks the fresh authentication of the request for a
 // change that reduces security. An installation with no console sign-in has
-// no authentication step to ask for, so the change needs none, with one
-// exception: while the setting freshAuthEnabled is on, a patch that turns it
-// off answers 403 with the option that turns it off at a start. Otherwise a
+// no authentication step to ask for, so the change needs none.
+// checkFreshAuthOff holds the one exception. Otherwise a
 // request with an access token answers 403 with mfa.fresh-step-required, and
 // a console session whose sign-in is too old answers the same 403 with the
 // path of a new sign-in. With the setting freshAuthEnabled off, the change
 // needs no step. The change of freshAuthEnabled from on to off happens while
 // the setting is on, so it always needs the step.
-func (h *Handler) requireFreshStep(r *http.Request, scope setting.Scope, patch setting.Patch) error {
+func (h *Handler) requireFreshStep(r *http.Request) error {
 	if h.signIn == nil {
-		// Defense in depth: the settings service refuses the same change with
-		// setting.FreshStepNotAsked. This check does not rely on the service or
-		// the store.
-		if turnsFreshAuthOff(scope, patch) && h.freshRequired(r.Context()) {
-			return errFreshAuthOffNoSignIn
-		}
-
 		return nil
 	}
 

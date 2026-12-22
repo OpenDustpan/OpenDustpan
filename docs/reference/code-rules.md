@@ -91,9 +91,11 @@ suffix" for each reason that gets this text.
   with the code `mfa.fresh-step-required` to a change of `freshAuthEnabled`
   from on to off, and writes an audit entry with the outcome `denied`. It
   answers the same to a delete of the database value `true` under a lock to
-  on. This rule stays because the change turns off each other fresh step. Only
-  the start option `--fresh-auth-enabled=false`, its variable or its
-  configuration file key turns the setting off there.
+  on. This rule stays because the change turns off each other fresh step. The
+  start option `--fresh-auth-enabled=false`, its variable or its configuration
+  file key turns the setting off there. A restore of a backup also replaces the
+  stored value, and it asks for no fresh step. A lock to on keeps the setting
+  on after a restore.
 - A server that has a console sign-in answers 403 with the code
   `mfa.fresh-step-required` to a change with no fresh authentication
   ([Changes that need a fresh sign-in](../guides/settings.md#changes-that-need-a-fresh-sign-in)).
