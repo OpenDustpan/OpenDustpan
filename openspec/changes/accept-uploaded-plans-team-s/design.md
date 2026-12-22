@@ -13,9 +13,8 @@ The server never sees the CI run. The design stores the uploaded bytes as a stor
 
 Only `checkUploadedPlan` produces a `checkedPlanPart` after the stored
 plaintext matches the declared size and SHA-256. A repeat upload only
-measures the part. A whole `uploadedPlan` still requires independent
-evidence of mode and actions and a matching independent rendering.
-A checked part supplies none of that evidence and grants no authority.
+measures the part. A checked part does not establish what the plan does,
+prove where the display came from, or grant authority.
 The service checks identity and scope before staging and again at commit.
 
 ## Risks
