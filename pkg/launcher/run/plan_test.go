@@ -103,7 +103,7 @@ func planStep(name, script string, outputs ...protocol.Output) protocol.Step {
 
 // output returns an output that a later phase needs.
 func output(kind, path string) protocol.Output {
-	return protocol.Output{Kind: kind, Path: path, Needed: true}
+	return protocol.Output{Kind: kind, Path: path, Args: nil, Needed: true}
 }
 
 // applyFake returns the server side of an apply phase that applies planText.

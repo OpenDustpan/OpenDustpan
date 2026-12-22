@@ -43,7 +43,10 @@ func fullJob(t *testing.T) job.Job {
 			Steps: []job.Step{{
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"},
 				Env: map[string]string{"A": "b"}, Dir: "sub", Timeout: time.Minute, AllowFailure: true,
-				ChangesResources: true, Outputs: []job.Output{{Kind: job.OutputPlanDisplay, Path: "plan.json"}},
+				ChangesResources: true, Outputs: []job.Output{
+					{Kind: job.OutputPlanDisplay, Path: "plan.json", Args: nil},
+					{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+				},
 			}},
 			Pool: "pool-1", Profile: "prf-1", Defaulted: []string{"pool", "profile"},
 			Edits:        []job.FileEdit{{Path: "a.json", Keys: map[string][]byte{"k": []byte(`"v"`)}}},

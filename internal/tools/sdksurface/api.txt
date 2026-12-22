@@ -6670,7 +6670,7 @@ type pkg/job.Operation string
 type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; Message string}
-type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
+type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
 type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
@@ -7464,7 +7464,7 @@ type pkg/runner/protocol.HelperDeniedReason string
 type pkg/runner/protocol.JoinRequest struct{Token string "json:\"token\""; Pool string "json:\"pool\""; Name string "json:\"name\""; Kind string "json:\"kind\""; Isolation string "json:\"isolation\""; Labels map[string]string "json:\"labels,omitempty\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""}
 type pkg/runner/protocol.JoinResponse struct{Runner string "json:\"runner\""; Pool string "json:\"pool\""; Namespace string "json:\"namespace\""; KeyExpires time.Time "json:\"keyExpires\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Concurrency int "json:\"concurrency\""}
 type pkg/runner/protocol.LargeFile struct{OID string "json:\"oid\""; Size int64 "json:\"size\""}
-type pkg/runner/protocol.Output struct{Kind string "json:\"kind\""; Path string "json:\"path\""; Needed bool "json:\"needed,omitempty\""}
+type pkg/runner/protocol.Output struct{Kind string "json:\"kind\""; Path string "json:\"path\""; Args []string "json:\"args,omitempty\""; Needed bool "json:\"needed,omitempty\""}
 type pkg/runner/protocol.Plan struct{ID string "json:\"id\""; Parts []pkg/runner/protocol.PlanPart "json:\"parts\""; ApplyPath string "json:\"applyPath,omitempty\""}
 type pkg/runner/protocol.PlanCommit struct{Parts []pkg/runner/protocol.PlanPart "json:\"parts\""}
 type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""}

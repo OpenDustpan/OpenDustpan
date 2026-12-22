@@ -512,7 +512,9 @@ func idBDrive(t *testing.T, c *idBCase) (stepResult, *exec.Cmd) {
 
 	r.closeFile(pw)
 
-	return r.endStep(ctx, &step, cmd, log, pr), cmd
+	return r.endStep(ctx, &startedStep{step: &step, cmd: cmd, log: log, pr: pr, pw: pw}, func() error {
+		return pump(pr, log)
+	}), cmd
 }
 
 // idBGroupCalls returns the group calls of lines as "group <pgid> <signal>

@@ -181,16 +181,25 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 ## The plan of a job
 
 A step of a plan phase can declare outputs: `plan-apply`, the plan file that
-the apply phase applies, and `plan-display`, the readable plan. Each output has
-a path in the checkout. For OpenTofu, the server declares the file `tfplan` as
-`plan-apply`.
+the apply phase applies, and `plan-display`, the readable plan. An output has a
+path in the checkout. In place of a path, `plan-display` can have a program with
+its arguments. For OpenTofu, the server declares the file `tfplan` as
+`plan-apply`, and the program `tofu show -json tfplan` for `plan-display`.
 
 **In a plan phase**, the launcher uploads each declared output after the last
-step that declares one. Then the server stores them as one plan. The log of
-that step names each part:
+step that declares one. It first runs the program of `plan-display`, and the
+standard output of the program is the content of the part. The readable plan can
+hold secret values in plain text. So the launcher writes neither the output nor
+the error text of the program to a log. The program runs as the user of the steps
+and gets no credentials.
+
+Then the server stores the outputs as one plan. The log of that step names the
+program and each part:
 
 ```text
+dustpan-launcher: runs ["tofu" "show" "-json" "tfplan"] for output plan-display, and does not show its output
 dustpan-launcher: uploaded plan-apply: 1519 bytes, sha256 e32dbeb4...
+dustpan-launcher: uploaded plan-display: 2306 bytes, sha256 7c1f0a92...
 dustpan-launcher: the server stored the plan of the phase
 ```
 
@@ -215,6 +224,11 @@ reason too. In an apply phase, the launcher also records a refusal.
 | --- | --- | --- |
 | `the phase left no output "<kind>" at "<path>"` | The step ended with success and wrote no file. | Read the log of the step. |
 | `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
+| `the program of output "<kind>" ended with exit code <number>` | The program failed. | Run the program of the log on a plan in a local checkout. |
+| `the program of output "<kind>" did not start: <cause>` | The image has no such program. | Add the program to the image. |
+| `the program of output "<kind>" wrote nothing` | The program ended with success and no output. | Run the program of the log on a plan in a local checkout. |
+| `output "<kind>" has more than 268435456 bytes` | The readable plan is too large. | Divide the workspace. |
+| `the launcher did not read the complete output "<kind>"` | The output did not end in time after the program. | Start the job again. |
 | `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
 | `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. | Delete it from the source. |
 | `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |
