@@ -7,14 +7,24 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // maxBasic is the last character that one \u escape can write.
 const maxBasic = 0xFFFF
+
+const (
+	// maxNumberBytes and maxExponent bound a number. A reader can need very much
+	// time and memory for a short number with a large exponent.
+	maxNumberBytes = 64
+	maxExponent    = 308
+)
 
 // maxValueDepth bounds the nesting of a new value.
 const maxValueDepth = 32
@@ -48,8 +58,8 @@ func scalar(k kind, text string) *value {
 }
 
 // parseValue parses the JSON of one new value. It refuses input that a reader
-// could understand in two ways: a key twice in an object, text that is not
-// UTF-8, and a replacement character, which a decoder writes for a broken one.
+// could understand in two ways: a key twice in an object, also in two Unicode
+// forms of the same text, text that is not UTF-8, and a replacement character, which a decoder writes for a broken one.
 func parseValue(raw []byte) (*value, error) {
 	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, fmt.Errorf("%w: the value is not JSON", ErrInvalid)
@@ -91,7 +101,7 @@ func decodeValue(dec *json.Decoder, depth int) (*value, error) {
 
 		return scalar(kindBool, "false"), nil
 	case json.Number:
-		return scalar(kindNumber, t.String()), nil
+		return numberValue(t.String())
 	case string:
 		return stringValue(t)
 	case json.Delim:
@@ -103,6 +113,31 @@ func decodeValue(dec *json.Decoder, depth int) (*value, error) {
 	default:
 		return nil, fmt.Errorf("%w: the value is not JSON", ErrInvalid)
 	}
+}
+
+func numberValue(text string) (*value, error) {
+	at := strings.IndexAny(text, "eE")
+	exponent := 0
+
+	if at >= 0 && len(text) <= maxNumberBytes {
+		n, err := strconv.Atoi(text[at+1:])
+		if err != nil {
+			return nil, errNumber()
+		}
+
+		exponent = n
+	}
+
+	if len(text) > maxNumberBytes || exponent > maxExponent || exponent < -maxExponent {
+		return nil, errNumber()
+	}
+
+	return scalar(kindNumber, text), nil
+}
+
+func errNumber() error {
+	return fmt.Errorf("%w: a number has more than %d characters or an exponent above %d",
+		ErrInvalid, maxNumberBytes, maxExponent)
 }
 
 func stringValue(s string) (*value, error) {
@@ -138,11 +173,12 @@ func decodeObject(dec *json.Decoder, depth int) (*value, error) {
 			return nil, err
 		}
 
-		if k.kind != kindString || seen[k.text] {
+		name := norm.NFC.String(k.text)
+		if k.kind != kindString || seen[name] {
 			return nil, fmt.Errorf("%w: an object of the value has a key twice", ErrInvalid)
 		}
 
-		seen[k.text] = true
+		seen[name] = true
 
 		item, err := decodeValue(dec, depth+1)
 		if err != nil {
@@ -159,6 +195,21 @@ func decodeObject(dec *json.Decoder, depth int) (*value, error) {
 func closeValue(dec *json.Decoder) error {
 	if _, err := dec.Token(); err != nil {
 		return fmt.Errorf("%w: the value is not JSON", ErrInvalid)
+	}
+
+	return nil
+}
+
+// each calls fn for v and for each value in it, and returns the first error.
+func (v *value) each(fn func(v *value) error) error {
+	if err := fn(v); err != nil {
+		return err
+	}
+
+	for _, item := range v.items {
+		if err := item.each(fn); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -244,9 +295,9 @@ func quoteYAML(s string) string {
 	})
 }
 
-// quote writes s in double quotes. It escapes each character that does not
-// print, for example one that changes the direction of the text, so that the
-// reviewer of the commit sees it.
+// quote writes s in double quotes. It escapes each character that shows as
+// nothing, for example one that changes the direction of the text or a variation
+// selector, so that the reviewer of the commit sees it.
 func quote(s string, escape func(b *strings.Builder, r rune)) string {
 	var b strings.Builder
 
@@ -261,7 +312,7 @@ func quote(s string, escape func(b *strings.Builder, r rune)) string {
 			b.WriteString(`\n`)
 		case r == '\t':
 			b.WriteString(`\t`)
-		case !unicode.IsPrint(r):
+		case !unicode.IsPrint(r) || unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
 			escape(&b, r)
 		default:
 			b.WriteRune(r)

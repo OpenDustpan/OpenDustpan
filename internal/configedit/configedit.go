@@ -120,8 +120,7 @@ func Check(f Format, keys map[string][]byte) error {
 // Apply returns doc with the new value of each key of keys. A nil doc is a
 // file that does not exist, and Apply makes its content. The result equals doc
 // when the edit changes nothing, so it is nil for a delete in a missing file. The
-// errors wrap ErrInvalid, ErrFile or
-// ErrSecret.
+// errors wrap ErrInvalid, ErrFile or ErrSecret.
 func Apply(f Format, doc []byte, keys map[string][]byte) ([]byte, error) {
 	ed, edits, err := parseEdits(f, keys)
 	if err != nil {
@@ -134,7 +133,7 @@ func Apply(f Format, doc []byte, keys map[string][]byte) ([]byte, error) {
 	}
 
 	// A delete in a file that does not exist makes no file.
-	if doc == nil && !slices.ContainsFunc(edits, func(e edit) bool { return e.value != nil }) {
+	if doc == nil && deletesOnly(edits) {
 		return nil, nil
 	}
 
@@ -169,12 +168,48 @@ func Verify(f Format, before, after []byte, keys map[string][]byte) error {
 		return err
 	}
 
+	err = checkSize(before)
+	if err != nil {
+		return err
+	}
+
+	err = checkSize(after)
+	if err != nil {
+		return err
+	}
+
+	if after == nil {
+		if before == nil && deletesOnly(edits) {
+			return nil
+		}
+
+		return fmt.Errorf("%w: the edit would remove the file", ErrFile)
+	}
+
 	return ed.verify(before, after, edits)
 }
 
+// deletesOnly reports whether each edit deletes its key.
+func deletesOnly(edits []edit) bool {
+	return !slices.ContainsFunc(edits, func(e edit) bool { return e.value != nil })
+}
+
+// named returns the keys of edits.
+func named(edits []edit) map[string]bool {
+	keys := make(map[string]bool, len(edits))
+	for _, e := range edits {
+		keys[e.key] = true
+	}
+
+	return keys
+}
+
 // Changed returns the names in keys whose values differ between base and head,
-// in order. A nil file does not exist. A difference in format only is no
-// change. The errors wrap ErrInvalid or ErrFile.
+// in order. A nil file does not exist. A difference in space, comments or
+// quotes is no change. A value that has the same data in a different form, for
+// example 1.0 and 1, or an object with its keys in a different order, counts as
+// a change, so that no change stays hidden. The errors wrap ErrInvalid or
+// ErrFile.
 func Changed(f Format, base, head []byte, keys []string) ([]string, error) {
 	ed, err := f.editor()
 	if err != nil {

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +20,9 @@ const (
 	configKey = "config"
 	// secureKey marks an encrypted value.
 	secureKey = "secure"
+	// mergeKey merges a mapping into the mapping around it. The Pulumi CLI
+	// also merges when the key has quotes.
+	mergeKey = "<<"
 	// newIndent is the indent of the first key of a config section.
 	newIndent = "  "
 )
@@ -33,59 +38,103 @@ func checkPulumiKey(key string) error {
 	return nil
 }
 
-// checkPulumiValue refuses a value with the key secure at any level. The Pulumi CLI
-// reads such a value as ciphertext, and a person can write a secret there by
-// mistake.
+// checkPulumiValue refuses a value that the Pulumi CLI reads in a different
+// way than it is written: the key secure at any level, which marks ciphertext
+// and where a person can write a secret by mistake, a merge key, and a number
+// that loses digits.
 func checkPulumiValue(v *value) error {
 	if v.hasKey(secureKey) {
 		return fmt.Errorf("%w: a value with the key %q", ErrSecret, secureKey)
 	}
 
-	return nil
-}
-
-// applyPulumi changes the keys of edits in a Pulumi.<stack>.yaml file.
-func applyPulumi(doc []byte, edits []edit) ([]byte, error) {
-	var out []byte
-
-	if doc != nil {
-		// The result of a change that does nothing is doc and not nil.
-		out = append([]byte{}, doc...)
+	if v.hasKey(mergeKey) {
+		return fmt.Errorf("%w: a value with the key %q", ErrInvalid, mergeKey)
 	}
 
-	for _, e := range edits {
-		next, err := applyOne(out, e)
-		if err != nil {
-			return nil, err
+	return v.each(func(v *value) error {
+		if v.kind == kindNumber && !exactNumber(v.text) {
+			return fmt.Errorf("%w: a number has more digits than the Pulumi CLI keeps. Send it as text", ErrInvalid)
 		}
 
-		out = next
-	}
-
-	return out, nil
+		return nil
+	})
 }
 
-func applyOne(doc []byte, e edit) ([]byte, error) {
+// exactNumber reports whether text is an int64, or a number that a float64
+// writes with the same digits.
+func exactNumber(text string) bool {
+	if _, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return true
+	}
+
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return false
+	}
+
+	want, ok := new(big.Rat).SetString(text)
+	if !ok {
+		return false
+	}
+
+	got, ok := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
+
+	return ok && got.Cmp(want) == 0
+}
+
+// patch is new text for one entry of the config section, or its removal.
+type patch struct {
+	remove bool
+	text   string
+}
+
+// applyPulumi changes the keys of edits in a Pulumi.<stack>.yaml file. It
+// parses the file one time, so its cost does not grow with the number of the
+// edits.
+func applyPulumi(doc []byte, edits []edit) ([]byte, error) {
 	s, err := parseSettings(doc)
 	if err != nil {
 		return nil, err
 	}
 
-	i := s.config.find(e.key)
-	if i >= 0 && hasSecure(s.config.entries[i].value) {
-		return nil, fmt.Errorf("%w: key %q is encrypted in the file", ErrSecret, e.key)
+	patches, added := map[int]patch{}, []string{}
+	at := s.config.index()
+
+	for _, e := range edits {
+		i, found := at[e.key]
+		if !found {
+			if e.value != nil {
+				added = append(added, e.key+": "+e.value.render(quoteYAML))
+			}
+
+			continue
+		}
+
+		old := s.config.entries[i].value
+		if hasSecure(old) {
+			return nil, errEncrypted(e.key)
+		}
+
+		switch {
+		case e.value == nil:
+			patches[i] = patch{remove: true, text: ""}
+		case !sameYAML(old, e.value):
+			text, err := s.replaced(i, e.value.render(quoteYAML))
+			if err != nil {
+				return nil, err
+			}
+
+			patches[i] = patch{remove: false, text: text}
+		default:
+			// The file has this value already.
+		}
 	}
 
-	switch {
-	case e.value == nil && i < 0, i >= 0 && e.value != nil && sameYAML(s.config.entries[i].value, e.value):
-		return doc, nil
-	case e.value == nil:
-		return s.remove(i), nil
-	case i >= 0:
-		return s.replace(i, e.value.render(quoteYAML))
-	default:
-		return s.insert(e.key + ": " + e.value.render(quoteYAML))
-	}
+	return s.write(patches, added)
+}
+
+func errEncrypted(key string) error {
+	return fmt.Errorf("%w: key %q is encrypted in the file", ErrSecret, key)
 }
 
 // entry is one key of a block mapping. first and end are its lines: the line
@@ -101,8 +150,14 @@ type mapping struct {
 	entries []entry
 }
 
-func (m *mapping) find(key string) int {
-	return slices.IndexFunc(m.entries, func(e entry) bool { return canonicalKey(e.key.Value) == key })
+// index returns the position of each key in entries.
+func (m *mapping) index() map[string]int {
+	at := make(map[string]int, len(m.entries))
+	for i, e := range m.entries {
+		at[canonicalKey(e.key.Value)] = i
+	}
+
+	return at
 }
 
 // canonicalKey returns the short form of a config key. The Pulumi CLI reads
@@ -152,19 +207,40 @@ func parseSettings(doc []byte) (*settings, error) {
 		return nil, err
 	}
 
-	s.configAt = s.root.find(configKey)
-	if s.configAt < 0 {
+	at, ok := s.root.index()[configKey]
+	if !ok {
 		return s, nil
 	}
+
+	s.configAt = at
 
 	section := s.root.entries[s.configAt]
 	if isNull(section.value) || section.value.Kind == yaml.MappingNode && len(section.value.Content) == 0 {
 		return s, nil
 	}
 
+	err = checkConfigKeys(section.value)
+	if err != nil {
+		return nil, err
+	}
+
 	s.config, err = s.blockMapping(section.value, section.end)
 
 	return s, err
+}
+
+// checkConfigKeys refuses a key with no namespace. The Pulumi CLI reads size as
+// <project>:size, and the file does not tell the name of the project. So the
+// key could be the long name of an edited key, and hold a secret.
+func checkConfigKeys(config *yaml.Node) error {
+	for _, p := range pairs(config) {
+		if !strings.Contains(p.key.Value, ":") {
+			return fmt.Errorf("%w: the config key %q has no namespace. Write it as <project>:%s",
+				ErrFile, p.key.Value, p.key.Value)
+		}
+	}
+
+	return nil
 }
 
 // parseYAML returns the root mapping of doc. The mapping is empty for a file
@@ -206,13 +282,18 @@ func parseYAML(doc []byte) (*yaml.Node, error) {
 	return root, checkPlain(root)
 }
 
-// checkPlain refuses an anchor, an alias and a tag at each level of n.
+// checkPlain refuses an anchor, an alias, a tag and a merge key at each level of
+// n. A merge key needs no anchor: its value can be a mapping.
 func checkPlain(n *yaml.Node) error {
 	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Style&yaml.TaggedStyle != 0 {
 		return fmt.Errorf("%w: line %d has an anchor, an alias or a tag", ErrFile, n.Line)
 	}
 
-	for _, c := range n.Content {
+	for i, c := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 0 && c.Value == mergeKey {
+			return fmt.Errorf("%w: line %d has a merge key", ErrFile, c.Line)
+		}
+
 		if err := checkPlain(c); err != nil {
 			return err
 		}
@@ -258,9 +339,9 @@ func (s *settings) blockMapping(n *yaml.Node, end int) (mapping, error) {
 // trimEnd returns the end of e without the empty lines and the comments that
 // follow its value. They belong to the next key.
 func (s *settings) trimEnd(e entry, indent int) int {
-	end := e.end
+	end, least := e.end, s.quotedEnd(e)
 
-	for end > e.first+1 {
+	for end > least {
 		line := s.lines[end-1]
 		text := strings.TrimLeft(line, " ")
 
@@ -272,6 +353,53 @@ func (s *settings) trimEnd(e entry, indent int) int {
 	}
 
 	return end
+}
+
+// quotedEnd returns the first line that can be after e: the line after the
+// closing quote when the last text of e has quotes, because a line in quotes can
+// look like a comment, and else the line after the key.
+func (s *settings) quotedEnd(e entry) int {
+	last := e.value
+	for len(last.Content) > 0 {
+		last = last.Content[len(last.Content)-1]
+	}
+
+	quote := byte('"')
+	if last.Style&yaml.SingleQuotedStyle != 0 {
+		quote = '\''
+	} else if last.Style&yaml.DoubleQuotedStyle == 0 {
+		return e.first + 1
+	}
+
+	// The column of the parser counts characters.
+	from := len(string([]rune(s.lines[last.Line-1])[:last.Column-1])) + 1
+
+	for at := last.Line - 1; at < e.end; at++ {
+		if closes(s.lines[at][from:], quote) {
+			return at + 1
+		}
+
+		from = 0
+	}
+
+	return e.end
+}
+
+// closes reports whether text, which starts in quotes, has the closing quote.
+func closes(text string, quote byte) bool {
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] == '\\' && quote == '"':
+			i++
+		case text[i] != quote:
+		case quote == '\'' && i+1 < len(text) && text[i+1] == quote:
+			i++
+		default:
+			return true
+		}
+	}
+
+	return false
 }
 
 // keyEnd returns the position after the ':' of the key at the start of line,
@@ -306,74 +434,125 @@ func (s *settings) lineEnd() string {
 	return "\n"
 }
 
-func (s *settings) join(from, to int, lines ...string) []byte {
-	// The last line of a file can have no line end. A line after it needs one.
-	if from > 0 && len(lines) > 0 && !strings.HasSuffix(s.lines[from-1], "\n") {
-		s.lines[from-1] += s.lineEnd()
-	}
+// write returns the file with the patches of the config section, and with the
+// lines of added at the end of the section. It copies each other line.
+func (s *settings) write(patches map[int]patch, added []string) ([]byte, error) {
+	out := make([]string, 0, len(s.lines)+len(added)+1)
+	line := 0
 
-	return []byte(strings.Join(slices.Replace(slices.Clone(s.lines), from, to, lines...), ""))
-}
-
-// remove deletes the lines of entry i of the config section.
-func (s *settings) remove(i int) []byte {
-	e := s.config.entries[i]
-
-	return s.join(e.first, e.end)
-}
-
-// replace writes text as the value of entry i of the config section. It keeps
-// the key, and a comment after a value on one line.
-func (s *settings) replace(i int, text string) ([]byte, error) {
-	e := s.config.entries[i]
-	line := s.lines[e.first]
-	body := strings.TrimRight(line, "\r\n")
-	head := line[:keyEnd(line, s.config.indent, e.key)]
-	tail := ""
-
-	if comment := e.value.LineComment; comment != "" && e.end == e.first+1 {
-		before, ok := strings.CutSuffix(body, comment)
+	for i, e := range s.config.entries {
+		p, ok := patches[i]
 		if !ok {
-			return nil, fmt.Errorf("%w: line %d has a comment in a form that is not supported", ErrFile, e.key.Line)
+			continue
 		}
 
-		tail = before[len(strings.TrimRight(before, " \t")):] + comment
+		out = append(out, s.lines[line:e.first]...)
+		line = e.end
+
+		if !p.remove {
+			out = append(out, p.text)
+		}
 	}
 
-	return s.join(e.first, e.end, head+" "+text+tail+line[len(body):]), nil
+	if len(added) > 0 {
+		p, err := s.end()
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(append(out, s.lines[line:p.from]...), p.header...)
+		line = p.to
+
+		for _, text := range added {
+			out = append(out, p.indent+text+s.lineEnd())
+		}
+	}
+
+	return s.join(append(out, s.lines[line:]...)), nil
 }
 
-// insert puts text at the end of the config section, and makes the section
-// when the file has none.
-func (s *settings) insert(text string) ([]byte, error) {
+// join joins lines. The last line of a file can have no line end, and a line
+// after it needs one.
+func (s *settings) join(lines []string) []byte {
+	var b bytes.Buffer
+
+	for i, line := range lines {
+		b.WriteString(line)
+
+		if i+1 < len(lines) && !strings.HasSuffix(line, "\n") {
+			b.WriteString(s.lineEnd())
+		}
+	}
+
+	return append([]byte{}, b.Bytes()...)
+}
+
+// place is the place for new keys. The lines of header replace the lines from,
+// up to and without to, and the new keys follow with the indent.
+type place struct {
+	from, to int
+	header   []string
+	indent   string
+}
+
+// end returns the place after the last key of the config section, and makes the
+// section when the file has none.
+func (s *settings) end() (place, error) {
 	if n := len(s.config.entries); n > 0 {
 		at := s.config.entries[n-1].end
 
-		return s.join(at, at, strings.Repeat(" ", s.config.indent)+text+s.lineEnd()), nil
+		return place{from: at, to: at, header: nil, indent: strings.Repeat(" ", s.config.indent)}, nil
 	}
 
-	added := []string{newIndent + text + s.lineEnd()}
-
 	if s.configAt < 0 {
-		return s.join(len(s.lines), len(s.lines), append([]string{configKey + ":" + s.lineEnd()}, added...)...), nil
+		n := len(s.lines)
+
+		return place{from: n, to: n, header: []string{configKey + ":" + s.lineEnd()}, indent: newIndent}, nil
 	}
 
 	section := s.root.entries[s.configAt]
 	if section.end != section.first+1 {
-		return nil, fmt.Errorf("%w: line %d has a config section in a form that is not supported",
+		return place{}, fmt.Errorf("%w: line %d has a config section in a form that is not supported",
 			ErrFile, section.key.Line)
 	}
 
-	line := s.lines[section.first]
-	rest := line[keyEnd(line, s.root.indent, section.key):]
-	head := line
+	header := s.lines[section.first]
 
 	// An empty section can be written as {}.
 	if section.value.Kind == yaml.MappingNode {
-		head = strings.TrimSuffix(line, rest) + strings.Replace(rest, " {}", "", 1)
+		at := keyEnd(header, s.root.indent, section.key)
+		header = header[:at] + strings.Replace(header[at:], " {}", "", 1)
 	}
 
-	return s.join(section.first, section.end, append([]string{head}, added...)...), nil
+	return place{from: section.first, to: section.end, header: []string{header}, indent: newIndent}, nil
+}
+
+// replaced returns the line of entry i of the config section with text as its
+// value. It keeps the key, and a comment after a value on one line.
+func (s *settings) replaced(i int, text string) (string, error) {
+	e := s.config.entries[i]
+	line := s.lines[e.first]
+	body := strings.TrimRight(line, "\r\n")
+	at := keyEnd(line, s.config.indent, e.key)
+	tail := ""
+
+	switch comment := e.value.LineComment; {
+	case e.end != e.first+1:
+		// A comment inside a value on more than one line goes with the value.
+	case isNull(e.value) && strings.HasPrefix(strings.TrimLeft(body[at:], " \t"), "#"):
+		tail = body[at:]
+	case comment != "":
+		before, ok := strings.CutSuffix(body, comment)
+		if !ok {
+			return "", fmt.Errorf("%w: line %d has a comment in a form that is not supported", ErrFile, e.key.Line)
+		}
+
+		tail = before[len(strings.TrimRight(before, " \t")):] + comment
+	default:
+		// The line has no comment.
+	}
+
+	return line[:at] + " " + text + tail + line[len(body):], nil
 }
 
 func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Tag == "!!null" }
@@ -445,8 +624,30 @@ func verifyPulumi(before, after []byte, edits []edit) error {
 		return fmt.Errorf("%w: the edit would change a different key", ErrFile)
 	}
 
+	return verifyEdited(was, now, edits)
+}
+
+// verifyEdited checks the keys that edits names.
+func verifyEdited(was, now parts, edits []edit) error {
+	old, err := was.index()
+	if err != nil {
+		return err
+	}
+
+	held, err := now.index()
+	if err != nil {
+		return err
+	}
+
 	for _, e := range edits {
-		if !holds(now.config, e) {
+		// Defense in depth: apply refuses an encrypted value too. This check
+		// stays so that a mistake in apply cannot replace one.
+		if n := old[e.key]; n != nil && hasSecure(n) {
+			return errEncrypted(e.key)
+		}
+
+		n := held[e.key]
+		if (n == nil) != (e.value == nil) || n != nil && !sameYAML(n, e.value) {
 			return fmt.Errorf("%w: key %q would not have the new value", ErrFile, e.key)
 		}
 	}
@@ -456,20 +657,9 @@ func verifyPulumi(before, after []byte, edits []edit) error {
 
 // unnamed returns the pairs of config that edits does not name.
 func unnamed(config []pair, edits []edit) []pair {
-	return slices.DeleteFunc(slices.Clone(config), func(p pair) bool {
-		return slices.ContainsFunc(edits, func(e edit) bool { return e.key == canonicalKey(p.key.Value) })
-	})
-}
+	keys := named(edits)
 
-// holds reports whether config has the key of e one time with its value, or
-// not at all when e deletes it.
-func holds(config []pair, e edit) bool {
-	found := slices.DeleteFunc(slices.Clone(config), func(p pair) bool { return canonicalKey(p.key.Value) != e.key })
-	if e.value == nil {
-		return len(found) == 0
-	}
-
-	return len(found) == 1 && sameYAML(found[0].value, e.value)
+	return slices.DeleteFunc(slices.Clone(config), func(p pair) bool { return keys[canonicalKey(p.key.Value)] })
 }
 
 // pair is one key of a mapping.
@@ -478,6 +668,23 @@ type pair struct{ key, value *yaml.Node }
 // parts are the keys of a stack settings file: those of its config section,
 // and the others.
 type parts struct{ others, config []pair }
+
+// index returns the value of each key of the config section. It refuses a key
+// that the section has twice.
+func (p parts) index() (map[string]*yaml.Node, error) {
+	at := make(map[string]*yaml.Node, len(p.config))
+
+	for _, c := range p.config {
+		key := canonicalKey(c.key.Value)
+		if at[key] != nil {
+			return nil, fmt.Errorf("%w: it has the key %q twice", ErrFile, key)
+		}
+
+		at[key] = c.value
+	}
+
+	return at, nil
+}
 
 func sections(doc []byte) (parts, error) {
 	var out parts
@@ -502,11 +709,15 @@ func sections(doc []byte) (parts, error) {
 
 		seen = true
 
-		if p.value.Kind == yaml.MappingNode {
-			out.config = pairs(p.value)
-		} else if !isNull(p.value) {
+		if p.value.Kind != yaml.MappingNode && !isNull(p.value) {
 			return parts{}, fmt.Errorf("%w: line %d is not a mapping", ErrFile, p.value.Line)
 		}
+
+		if err := checkConfigKeys(p.value); err != nil {
+			return parts{}, err
+		}
+
+		out.config = pairs(p.value)
 	}
 
 	return out, nil
@@ -527,36 +738,33 @@ func lookupPulumi(doc []byte, keys []string) (map[string]string, error) {
 		return nil, err
 	}
 
+	at, err := file.index()
+	if err != nil {
+		return nil, err
+	}
+
 	found := map[string]string{}
 
-	for _, p := range file.config {
-		key := canonicalKey(p.key.Value)
-		if !slices.Contains(keys, key) {
-			continue
-		}
+	for _, key := range keys {
+		if n := at[key]; n != nil {
+			var b strings.Builder
 
-		if _, twice := found[key]; twice {
-			return nil, fmt.Errorf("%w: it has the key %q twice", ErrFile, key)
+			writeNode(&b, n)
+			found[key] = b.String()
 		}
-
-		found[key] = nodeText(p.value)
 	}
 
 	return found, nil
 }
 
-// nodeText returns a text that is equal for two nodes only when they hold the
+// writeNode writes a text that is equal for two nodes only when they hold the
 // same data.
-func nodeText(n *yaml.Node) string {
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "%d %s %q [", n.Kind, n.Tag, n.Value)
+func writeNode(b *strings.Builder, n *yaml.Node) {
+	fmt.Fprintf(b, "%d %s %q [", n.Kind, n.Tag, n.Value)
 
 	for _, c := range n.Content {
-		b.WriteString(nodeText(c))
+		writeNode(b, c)
 	}
 
 	b.WriteByte(']')
-
-	return b.String()
 }

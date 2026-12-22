@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // member is one key of the object of a file, with its positions.
@@ -25,8 +27,14 @@ type object struct {
 	members   []member
 }
 
-func (o *object) find(key string) int {
-	return slices.IndexFunc(o.members, func(m member) bool { return m.key == key })
+// index returns the position of each key in members.
+func (o *object) index() map[string]int {
+	at := make(map[string]int, len(o.members))
+	for i := range o.members {
+		at[o.members[i].key] = i
+	}
+
+	return at
 }
 
 // checkTofuKey accepts the name of an OpenTofu variable: a letter or '_', then
@@ -41,7 +49,7 @@ func checkTofuKey(key string) error {
 		return fmt.Errorf("%w: key %q is not the name of a variable", ErrInvalid, key)
 	}
 
-	if key == "" || !utf8.ValidString(key) {
+	if key == "" || !utf8.ValidString(key) || !norm.NFC.IsNormalString(key) {
 		return fmt.Errorf("%w: key %q is not the name of a variable", ErrInvalid, key)
 	}
 
@@ -51,39 +59,111 @@ func checkTofuKey(key string) error {
 // checkTofuValue accepts each JSON value.
 func checkTofuValue(*value) error { return nil }
 
-// applyTofu changes the keys of edits in a *.tfvars.json file.
+// applyTofu changes the keys of edits in a *.tfvars.json file. It parses the
+// file one time, so its cost does not grow with the number of the edits.
 func applyTofu(doc []byte, edits []edit) ([]byte, error) {
 	if doc == nil {
 		doc = []byte("{}\n")
 	}
 
-	out := slices.Clone(doc)
+	obj, err := parseObject(doc)
+	if err != nil {
+		return nil, err
+	}
+
+	var added []edit
+
+	// texts are the new values of the members, and dropped the members to
+	// delete.
+	texts, dropped := map[string]string{}, map[string]bool{}
+	at := obj.index()
 
 	for _, e := range edits {
-		obj, err := parseObject(out)
-		if err != nil {
-			return nil, err
-		}
-
-		i := obj.find(e.key)
+		i, found := at[e.key]
 
 		switch {
-		case e.value == nil && i < 0:
-			continue
-		case e.value == nil:
-			cut := obj.memberRange(i)
-			out = slices.Replace(out, cut.from, cut.to)
-		case i >= 0:
-			m := obj.members[i]
-			if !sameJSON(out[m.valueStart:m.valueEnd], e.value) {
-				out = slices.Replace(out, m.valueStart, m.valueEnd, []byte(e.value.render(quoteJSON))...)
-			}
+		case found && e.value == nil:
+			dropped[e.key] = true
+		case found && !sameJSON(doc[obj.members[i].valueStart:obj.members[i].valueEnd], e.value):
+			texts[e.key] = e.value.render(quoteJSON)
+		case !found && e.value != nil:
+			added = append(added, e)
 		default:
-			out = obj.insert(out, quoteJSON(e.key)+": "+e.value.render(quoteJSON))
+			// The file has this value, or does not have this key, already.
 		}
 	}
 
-	return out, nil
+	if len(texts)+len(dropped)+len(added) == 0 {
+		return slices.Clone(doc), nil
+	}
+
+	return obj.write(doc, texts, dropped, added), nil
+}
+
+// write returns doc with the new texts, without the dropped members and with
+// the added keys at the end. It copies each other byte. A dropped member takes
+// the space and the comma before it with it, and a dropped first member those
+// after it.
+func (o *object) write(doc []byte, texts map[string]string, dropped map[string]bool, added []edit) []byte {
+	var kept []int
+
+	for i := range o.members {
+		if !dropped[o.members[i].key] {
+			kept = append(kept, i)
+		}
+	}
+
+	out := slices.Clone(doc[:o.open])
+
+	for n, i := range kept {
+		m := o.members[i]
+		out = append(out, o.before(doc, kept, n)...)
+
+		if text, ok := texts[m.key]; ok {
+			out = append(append(out, doc[m.keyStart:m.valueStart]...), text...)
+		} else {
+			out = append(out, doc[m.keyStart:m.valueEnd]...)
+		}
+	}
+
+	// A new key gets the space that the last kept key has before it.
+	space := []byte("\n  ")
+	if len(kept) > 0 {
+		space = o.before(doc, kept, len(kept)-1)
+		space = space[bytes.IndexByte(space, ',')+1:]
+	}
+
+	for n, e := range added {
+		if len(kept)+n > 0 {
+			out = append(out, ',')
+		}
+
+		out = append(append(out, space...), quoteJSON(e.key)+": "+e.value.render(quoteJSON)...)
+	}
+
+	switch {
+	case len(kept) > 0:
+		out = append(out, doc[o.members[len(o.members)-1].valueEnd:o.end]...)
+	case len(added) > 0:
+		out = append(out, '\n')
+	default:
+		// The object is empty now.
+	}
+
+	return append(out, doc[o.end:]...)
+}
+
+// before returns the bytes before the key of the member kept[n]: the space
+// after the '{' for the first key of the result, and else the comma and its
+// space.
+func (o *object) before(doc []byte, kept []int, n int) []byte {
+	if n == 0 {
+		return doc[o.open:o.members[0].keyStart]
+	}
+
+	i := kept[n]
+
+	return doc[o.members[i-1].valueEnd:o.members[i].keyStart]
 }
 
 // sameJSON reports whether raw already holds v, whatever its format.
@@ -95,44 +175,6 @@ func sameJSON(raw []byte, v *value) bool {
 	}
 
 	return old.render(quoteJSON) == v.render(quoteJSON)
-}
-
-// span is a range of bytes: from, up to and without to.
-type span struct{ from, to int }
-
-// memberRange returns the bytes to remove for member i: the member and one
-// comma. The range takes the space before the member with it.
-func (o *object) memberRange(i int) span {
-	m := o.members[i]
-
-	switch {
-	case i > 0:
-		return span{o.members[i-1].valueEnd, m.valueEnd}
-	case len(o.members) > 1:
-		return span{m.keyStart, o.members[1].keyStart}
-	default:
-		return span{o.open, o.end}
-	}
-}
-
-// insert puts text after the last member, with the space that the last member
-// has before its key.
-func (o *object) insert(doc []byte, text string) []byte {
-	if len(o.members) == 0 {
-		return slices.Replace(doc, o.open, o.end, []byte("\n  "+text+"\n")...)
-	}
-
-	last := o.members[len(o.members)-1]
-	space := doc[o.open:last.keyStart]
-
-	if len(o.members) > 1 {
-		space = doc[o.members[len(o.members)-2].valueEnd:last.keyStart]
-		space = space[bytes.IndexByte(space, ',')+1:]
-	}
-
-	add := append([]byte{','}, space...)
-
-	return slices.Insert(doc, last.valueEnd, append(add, text...)...)
 }
 
 // verifyTofu parses both files and compares the keys.
@@ -157,10 +199,12 @@ func verifyTofu(before, after []byte, edits []edit) error {
 		return fmt.Errorf("%w: the edit would change a different key", ErrFile)
 	}
 
+	at := now.index()
+
 	for _, e := range edits {
-		i := now.find(e.key)
-		if (i < 0) != (e.value == nil) ||
-			i >= 0 && !sameJSON(after[now.members[i].valueStart:now.members[i].valueEnd], e.value) {
+		i, found := at[e.key]
+		if found == (e.value == nil) ||
+			found && !sameJSON(after[now.members[i].valueStart:now.members[i].valueEnd], e.value) {
 			return fmt.Errorf("%w: key %q would not have the new value", ErrFile, e.key)
 		}
 	}
@@ -170,9 +214,9 @@ func verifyTofu(before, after []byte, edits []edit) error {
 
 // others returns the members that edits does not name.
 func (o *object) others(edits []edit) []member {
-	return slices.DeleteFunc(slices.Clone(o.members), func(m member) bool {
-		return slices.ContainsFunc(edits, func(e edit) bool { return e.key == m.key })
-	})
+	keys := named(edits)
+
+	return slices.DeleteFunc(slices.Clone(o.members), func(m member) bool { return keys[m.key] })
 }
 
 func lookupTofu(doc []byte, keys []string) (map[string]string, error) {
@@ -187,10 +231,15 @@ func lookupTofu(doc []byte, keys []string) (map[string]string, error) {
 		return nil, err
 	}
 
-	for _, m := range obj.members {
-		if !slices.Contains(keys, m.key) {
+	at := obj.index()
+
+	for _, key := range keys {
+		i, ok := at[key]
+		if !ok {
 			continue
 		}
+
+		m := obj.members[i]
 
 		var b bytes.Buffer
 		if err := json.Compact(&b, doc[m.valueStart:m.valueEnd]); err != nil {
@@ -232,11 +281,13 @@ func parseObject(doc []byte) (*object, error) {
 			return nil, fmt.Errorf("%w: it is not JSON", ErrFile)
 		}
 
-		if seen[m.key] {
+		// OpenTofu reads two Unicode forms of one text as the same text.
+		name := norm.NFC.String(m.key)
+		if seen[name] {
 			return nil, fmt.Errorf("%w: it has the key %q twice", ErrFile, m.key)
 		}
 
-		seen[m.key] = true
+		seen[name] = true
 		colon := skipSpace(doc, keyEnd)
 		m.valueStart = skipSpace(doc, colon+1)
 		m.valueEnd = skipValue(doc, m.valueStart)
