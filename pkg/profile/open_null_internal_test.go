@@ -46,10 +46,6 @@ func nullForms() []nullForm {
 func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *profileTree {
 	t.Helper()
 
-	if slices.Contains(imports, nil) {
-		return nil
-	}
-
 	var (
 		p Profile
 		s Service
@@ -62,6 +58,10 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 	tree := treeOf(t)
 
 	for _, src := range imports {
+		if src == nil {
+			return nil
+		}
+
 		if err := tree.merge(t.Context(), src, p); err != nil {
 			return failedOpen(t, err)
 		}
@@ -226,7 +226,14 @@ func TestAPlainValueForgetsANull(t *testing.T) {
 		{key: "m.x", value: nil, computed: false}:   {"m"},
 		{key: "m.x.y", value: "1", computed: false}: {"m", "x", "y"},
 	} {
-		if m := marksAt(nullTree(t, f, noValue, null), ref...); m.secret || m.reach != everyJob() {
+		tree := nullTree(t, f, noValue, null)
+		if tree == nil {
+			t.Errorf("%v: the open fails", f)
+
+			continue
+		}
+
+		if m := marksAt(tree, ref...); m.secret || m.reach != everyJob() {
 			t.Errorf("%v: %v has the marks of a value that the profile replaced", f, ref)
 		}
 	}

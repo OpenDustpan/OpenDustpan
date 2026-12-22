@@ -117,6 +117,12 @@ func TestOpenKeepsTheAccessOfEachRead(t *testing.T) {
 		"m": AccessWrite, "x": AccessWrite, "both": AccessNone, "copy": "",
 	} {
 		leaf := merged.leafAt(strings.Split(key, "."))
+		if leaf == nil {
+			t.Errorf("%s: no value", key)
+
+			continue
+		}
+
 		if got := leaf.reach.access(leaf.secret); got != want || leaf.secret != (want != "") {
 			t.Errorf("%s: access %q, secret %t, want access %q", key, got, leaf.secret, want)
 		}
@@ -253,6 +259,12 @@ func TestOpenTakesTheAccessOfEachEntry(t *testing.T) {
 
 	for key, want := range map[string]string{"w": AccessWrite, "r": AccessRead, "d": AccessDefault, "p": ""} {
 		leaf := own.leafAt([]string{key})
+		if leaf == nil {
+			t.Errorf("%s: no value", key)
+
+			continue
+		}
+
 		if got := leaf.reach.access(leaf.secret); got != want {
 			t.Errorf("%s: access %q, want %q", key, got, want)
 		}
