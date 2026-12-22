@@ -336,6 +336,12 @@ type source struct {
 }
 
 func (s *source) Read(p []byte) (int, error) {
+	// io.ReadFull drops an error that comes with the last bytes. So the error
+	// stays for each later read.
+	if s.err != nil {
+		return 0, errRead
+	}
+
 	n, err := s.r.Read(p)
 
 	// Only io.EOF itself is the end. An error that wraps it is a failed read, so
