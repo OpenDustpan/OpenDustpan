@@ -31,7 +31,7 @@ func casInput(serverURL string) session.ProviderInput {
 func casLookup(f storedFixture, srv *castest.Server, loopback bool) *storedProviders {
 	return newStoredProviders(&storedProvidersConfig{
 		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
-		RootCAs: srv.RootCAs(), Base: "https://dustpan.example", Loopback: loopback,
+		RootCAs: srv.RootCAs(), Base: "https://dustpan.example", Loopback: loopback, CASAllowed: nil,
 	})
 }
 
@@ -148,7 +148,7 @@ func TestProviderServiceRefusesACASServerOnLoopback(t *testing.T) {
 	cfg := defaultSettings()
 	cfg.secretWrapper, cfg.now = wrapper, time.Now
 
-	admin, err := newProviderAdmin(cfg, stores)
+	admin, err := newProviderAdmin(cfg, stores, "https://dustpan.example")
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}

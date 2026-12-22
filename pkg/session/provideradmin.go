@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -128,6 +129,9 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // change of a stored provider. Egress holds the address rules that a create and
 // a change apply to the server URL of a CAS provider, the same rules as the
 // requests to that server. The zero value lets only a public address pass.
+// CASAllowed lists the private-network ranges that such a server can be in, in
+// addition. PublicURL is the public URL of the server. A CAS provider needs one
+// with https, so an empty PublicURL refuses each of them.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Secrets SecretSealer
@@ -135,7 +139,10 @@ type ProviderAdminConfig struct {
 	Guard   setting.Guard
 	Logger  *slog.Logger
 	Static  []string
-	Egress  egress.Rules
+	// PublicURL and CASAllowed are for a CAS provider only.
+	PublicURL  string
+	CASAllowed []netip.Prefix
+	Egress     egress.Rules
 }
 
 // ProviderAdmin manages the sign-in providers that the API keeps. The store
@@ -151,7 +158,9 @@ type ProviderAdmin struct {
 	static  []string
 	guard   setting.Guard
 	logger  *slog.Logger
-	egress  egress.Rules
+	// casEgress holds the address rules of the server URL of a CAS provider.
+	casEgress egress.Rules
+	publicURL string
 }
 
 // NewProviderAdmin returns a ProviderAdmin. Store, Secrets and Logger
@@ -172,9 +181,13 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 		now = time.Now
 	}
 
+	casEgress := cfg.Egress
+	casEgress.Allow = slices.Concat(cfg.Egress.Allow, cfg.CASAllowed)
+
 	return &ProviderAdmin{
 		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard, logger: cfg.Logger, egress: cfg.Egress,
+		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress,
+		publicURL: cfg.PublicURL,
 	}, nil
 }
 

@@ -56,7 +56,7 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		Scopes: nil, AutoCreate: true,
 	}}
 
-	admin, err := newProviderAdmin(cfg, wrap(st))
+	admin, err := newProviderAdmin(cfg, wrap(st), "https://dustpan.example")
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
@@ -70,6 +70,7 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		RootCAs:    nil,
 		Base:       "https://dustpan.example",
 		Loopback:   false,
+		CASAllowed: nil,
 	})
 
 	return storedFixture{admin: admin, lookup: lookup}

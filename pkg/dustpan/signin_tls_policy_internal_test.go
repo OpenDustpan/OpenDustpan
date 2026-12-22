@@ -82,7 +82,8 @@ func checkStoredProviders(t *testing.T, issuer string, policy tlspolicy.Policy, 
 	t.Helper()
 
 	stored := newStoredProviders(&storedProvidersConfig{
-		Admin: nil, HTTPClient: nil, TLS: policy, Now: time.Now, Tickets: nil, RootCAs: nil,
+		CASAllowed: nil,
+		Admin:      nil, HTTPClient: nil, TLS: policy, Now: time.Now, Tickets: nil, RootCAs: nil,
 		Base: "https://dustpan.example", Loopback: false,
 	})
 

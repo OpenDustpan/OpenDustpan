@@ -88,10 +88,13 @@ type providerResponse struct {
 
 // providerCAS holds the settings of a provider in the cas mode: the base URL
 // of the CAS server and the attribute that identifies a person. The CAS user
-// never identifies a person.
+// never identifies a person. AllowedRanges are the effective private-network
+// ranges that a connection to a CAS server may reach. They come from the
+// configuration of the server, so a request cannot set them.
 type providerCAS struct {
-	ServerURL        string `json:"serverURL"`
-	SubjectAttribute string `json:"subjectAttribute"`
+	AllowedRanges    []string `json:"allowedRanges"`
+	ServerURL        string   `json:"serverURL"`
+	SubjectAttribute string   `json:"subjectAttribute"`
 }
 
 // providerCASChange holds the CAS settings in a request. A create needs both.
@@ -236,7 +239,7 @@ func (h *Handler) listSignInProviders(w http.ResponseWriter, r *http.Request, _ 
 
 	for i := range stored {
 		if _, isStatic := static[stored[i].ID]; !isStatic {
-			out.Providers = append(out.Providers, storedProviderOf(&stored[i]))
+			out.Providers = append(out.Providers, h.storedProviderOf(&stored[i]))
 		}
 	}
 
@@ -270,7 +273,7 @@ func (h *Handler) readSignInProvider(w http.ResponseWriter, r *http.Request, _ i
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	h.writeJSON(ctx, w, http.StatusOK, storedProviderOf(&p))
+	h.writeJSON(ctx, w, http.StatusOK, h.storedProviderOf(&p))
 }
 
 // createSignInProvider serves POST /api/server/sign-in-providers: it
@@ -287,7 +290,7 @@ func (h *Handler) createSignInProvider(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusCreated, storedProviderOf(&p))
+	h.writeJSON(ctx, w, http.StatusCreated, h.storedProviderOf(&p))
 }
 
 // createProvider checks the freshness of a console session, decodes the
@@ -360,7 +363,7 @@ func (h *Handler) changeSignInProvider(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, storedProviderOf(&p))
+	h.writeJSON(ctx, w, http.StatusOK, h.storedProviderOf(&p))
 }
 
 // changeProvider checks the freshness of a console session, decodes the
@@ -500,7 +503,7 @@ func providerLockoutError(err error) error {
 const invalidProviderRef = "sign-in-provider:?"
 
 // storedProviderOf returns the wire form of a provider of the API.
-func storedProviderOf(p *session.ProviderConfig) providerResponse {
+func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 	out := providerResponse{
 		CreatedAt:   optionalWireTime(p.CreatedAt),
 		UpdatedAt:   optionalWireTime(p.UpdatedAt),
@@ -538,7 +541,10 @@ func storedProviderOf(p *session.ProviderConfig) providerResponse {
 	}
 
 	if p.Mode == session.ModeCAS {
-		out.CAS = &providerCAS{ServerURL: p.CASServerURL, SubjectAttribute: p.CASSubjectAttribute}
+		out.CAS = &providerCAS{
+			ServerURL: p.CASServerURL, SubjectAttribute: p.CASSubjectAttribute,
+			AllowedRanges: nonNilRanges(h.signIn.casAllowedRanges),
+		}
 	}
 
 	return out
