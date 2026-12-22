@@ -52,8 +52,15 @@ func ruleDocument(r *outputshare.Rule) sharingRuleDocument {
 	}
 }
 
-// serveRuleFunc serves one route for the rules of obj.
-type serveRuleFunc func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error
+// ruleCall is one call of a route for the rules of producer. The service is not nil.
+type ruleCall struct {
+	service  *outputsharesvc.RuleService
+	caller   identity.Principal
+	producer identity.Object
+}
+
+// serveRuleFunc serves one route for the rules of a producer.
+type serveRuleFunc func(w http.ResponseWriter, r *http.Request, c *ruleCall) error
 
 func (h *Handler) sharingRuleRoutes() []Route {
 	var rows []Route
@@ -96,14 +103,15 @@ func (h *Handler) sharingRuleRoutes() []Route {
 func (h *Handler) serveRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, serve serveRuleFunc,
 ) error {
-	if h.outputSharing.Rules() == nil {
+	svc := h.outputSharing.Rules()
+	if svc == nil {
 		return outputsharesvc.ErrMissingDependency
 	}
 	producer, err := h.ruleProducer(r, obj)
 	if err != nil {
 		return err
 	}
-	return serve(w, r, p, producer)
+	return serve(w, r, &ruleCall{service: svc, caller: p, producer: producer})
 }
 
 func (h *Handler) writeRuleFailure(
@@ -146,8 +154,8 @@ func (h *Handler) ruleProducer(r *http.Request, obj identity.Object) (identity.O
 	}
 }
 
-func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
-	rules, err := h.outputSharing.Rules().List(r.Context(), p, obj)
+func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	rules, err := c.service.List(r.Context(), c.caller, c.producer)
 	if err != nil {
 		return err
 	}
@@ -159,7 +167,7 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, p identity.P
 	return nil
 }
 
-func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
 	id := outputshare.ID(r.PathValue("rule_id"))
 	// Check the rule ID against its allowlist at the boundary.
 	// Defense in depth: RuleService.Remove and the store adapter check the
@@ -168,21 +176,21 @@ func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, p identity.
 	if err := id.Validate(); err != nil {
 		return err
 	}
-	entry := auditEntry(r, p, obj, identity.ActionUnitManageSharing, "")
-	if err := h.outputSharing.Rules().Remove(r.Context(), p, obj, id, entry); err != nil {
+	entry := auditEntry(r, c.caller, c.producer, identity.ActionUnitManageSharing, "")
+	if err := c.service.Remove(r.Context(), c.caller, c.producer, id, entry); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
-	c, err := h.ruleConsumer(w, r, obj)
+func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	consumer, err := h.ruleConsumer(w, r, c.producer)
 	if err != nil {
 		return err
 	}
-	entry := auditEntry(r, p, obj, identity.ActionUnitManageSharing, "")
-	saved, err := h.outputSharing.Rules().Save(r.Context(), p, obj, c, entry)
+	entry := auditEntry(r, c.caller, c.producer, identity.ActionUnitManageSharing, "")
+	saved, err := c.service.Save(r.Context(), c.caller, c.producer, consumer, entry)
 	if err != nil {
 		return err
 	}
