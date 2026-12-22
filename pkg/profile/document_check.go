@@ -37,10 +37,17 @@ func checkKeys(n *yaml.Node) error {
 	return nil
 }
 
-// checkPlain refuses an alias and a duplicate key, at any depth.
+// checkPlain refuses an alias, a binary value and a duplicate key, at any depth.
 func checkPlain(n *yaml.Node) error {
 	if n.Kind == yaml.AliasNode || n.Anchor != "" {
 		return fmt.Errorf("%w: line %d: anchors and aliases are not allowed", ErrInvalid, n.Line)
+	}
+
+	// The server reads the text of a node to find what it reads. The value of a binary
+	// node is another text, so it could hide a read.
+	if n.ShortTag() == "!!binary" {
+		return fmt.Errorf("%w: line %d: binary values are not allowed: write the base64 text with no tag",
+			ErrInvalid, n.Line)
 	}
 
 	if n.Kind == yaml.MappingNode {
@@ -223,6 +230,12 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 // walkChildren walks the values of the map n.
 func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(Entry, *yaml.Node)) error {
 	for i := 0; i < len(n.Content); i += pairSize {
+		// An empty key would give its children the paths of other values at the top
+		// of values, and an empty segment in a path below it.
+		if n.Content[i].Value == "" {
+			return fmt.Errorf("%w: line %d: a key of values is empty", ErrInvalid, n.Content[i].Line)
+		}
+
 		child := joinPath(path, n.Content[i].Value)
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
