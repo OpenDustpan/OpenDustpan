@@ -20,11 +20,16 @@ type waiter struct {
 	granted bool
 }
 
-// maxWaiters is the longest list of waiters. In localuser.HashWait the default
-// budget runs about this number of default hashes, so a call behind them would
-// fail at the end of its wait. The count of the failed sign-ins of a name starts
-// after the hash has its memory, so it does not limit this list.
-const maxWaiters = 256
+// waitersPerHash is the number of calls that can wait for each default hash that
+// fits in the budget. A hash that takes 30 ms ends about this number of times in
+// localuser.HashWait, so a call behind them would fail at the end of its wait.
+// The count of the failed sign-ins of a name starts after the hash has its memory,
+// so it does not limit this list.
+const waitersPerHash = 64
+
+// minWaiters is the limit of the list for the default budget and each smaller
+// one.
+const minWaiters = 256
 
 // Budget is the memory that the password hashes of one instance can use at
 // the same time, in KiB. Each hash takes its own memory cost from it and
@@ -39,6 +44,8 @@ type Budget struct {
 	wait     time.Duration
 	capacity uint32
 	used     uint32
+	// maxWaiters is the longest list of waiters.
+	maxWaiters int
 }
 
 // NewBudget returns a budget of capacityKiB with the wait
@@ -61,11 +68,12 @@ func NewBudgetWithWait(capacityKiB uint32, wait time.Duration) (*Budget, error) 
 	}
 
 	return &Budget{
-		waiters:  nil,
-		mu:       sync.Mutex{},
-		wait:     wait,
-		capacity: capacityKiB,
-		used:     0,
+		waiters:    nil,
+		mu:         sync.Mutex{},
+		wait:       wait,
+		capacity:   capacityKiB,
+		used:       0,
+		maxWaiters: max(minWaiters, waitersPerHash*int(capacityKiB/localuser.DefaultMemoryKiB)),
 	}, nil
 }
 
@@ -91,10 +99,10 @@ func (b *Budget) Acquire(ctx context.Context, kib uint32) (func(), error) {
 		return b.releaser(kib), nil
 	}
 
-	if len(b.waiters) >= maxWaiters {
+	if len(b.waiters) >= b.maxWaiters {
 		b.mu.Unlock()
 
-		return nil, fmt.Errorf("%w: %d hashes wait already", localuser.ErrHashBusy, maxWaiters)
+		return nil, fmt.Errorf("%w: %d hashes wait already", localuser.ErrHashBusy, b.maxWaiters)
 	}
 
 	w := &waiter{ready: make(chan struct{}), kib: kib, granted: false}
