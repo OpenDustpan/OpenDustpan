@@ -113,8 +113,10 @@ enrollment code in place of it: see the
 [Enrollment codes API](enrollment-codes-api.md).
 
 The begin then needs no fresh step and no code. The finish needs the
-code. The server takes the code only after the response passed each check, so a
-ceremony that fails costs no code. A wrong code answers 403 with
+code. The server takes the code only after the response of the browser passed each
+check, so a response that is not valid costs no code. When the store then refuses
+the passkey, for example because the credential is registered already, the code
+is used and the person needs a new one. A wrong code answers 403 with
 `mfa.second-factor-failed` and counts in the lock of the factors. A finish with
 no code answers 403 with `mfa.fresh-step-required` and counts nothing.
 
