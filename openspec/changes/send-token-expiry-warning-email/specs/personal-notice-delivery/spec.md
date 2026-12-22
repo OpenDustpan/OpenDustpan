@@ -10,11 +10,11 @@ When a notification names persons as recipients, the server SHALL store one deli
 
 #### Scenario: no address
 - **WHEN** the owner has no verified address
-- **THEN** a delivery in the state `skipped` with the reason `no-contact` exists, and an audit entry names the reason
+- **THEN** a delivery in the state `skipped` with the reason `no-contact` exists
 
 #### Scenario: no relay
 - **WHEN** the installation has no SMTP relay
-- **THEN** a delivery in the state `skipped` with the reason `no-sender` exists, and an audit entry names the reason
+- **THEN** a delivery in the state `skipped` with the reason `no-sender` exists
 
 #### Scenario: group as a recipient
 - **WHEN** a notification names a group or the administrators
@@ -47,3 +47,35 @@ The server SHALL NOT send a `token.expiry-warning` to a subscription.
 #### Scenario: subscription with a matching filter
 - **WHEN** a subscription of the installation matches `token.*`
 - **THEN** its sink gets no warning of a token
+
+### Requirement: owner-reads-the-own-warning
+
+The server SHALL let the current owner of a token read its `token.expiry-warning` with no grant, and SHALL let no other principal read it.
+
+#### Scenario: Developer with no server grant
+- **WHEN** a Developer with no grant on the server owns a token that expires soon
+- **THEN** the Developer gets the email
+
+#### Scenario: administrator
+- **WHEN** an administrator with every grant does not own the token
+- **THEN** the administrator gets no email, and no route shows the warning
+
+### Requirement: warning-waits-for-business-hours
+
+The server SHALL send a personal notice of the severity `info` or `warning` in business hours only, and a `critical` notice at once.
+
+#### Scenario: weekend
+- **WHEN** a token enters the 14-day level on a Saturday
+- **THEN** the email goes on Monday at 09:00 UTC
+
+#### Scenario: wait into the next level
+- **WHEN** the token enters the 3-day level while the first warning waits
+- **THEN** the person gets the email of the 3-day level only, and the first delivery is skipped with the reason `outdated`
+
+### Requirement: own-deliveries
+
+The server SHALL show a person the deliveries to that person, with the reason of each skip.
+
+#### Scenario: why no email came
+- **WHEN** a person with no verified address reads `GET /api/dustpan/v1/me/notification-deliveries`
+- **THEN** the answer holds the delivery with the state `skipped` and the reason `no-contact`, and no delivery of another person

@@ -22,18 +22,23 @@ Each guard task names its removal test. The removal test sends the hostile input
 - [ ] 2.2 Read `email_verified` in the OpenID Connect client, and set `Assertion.EmailVerified` there and in the LDAP method. Check: NEW `TestEmailVerifiedClaim`: missing, `false`, `"true"`, `1` and `null` give false. Removal: it fails when the claim is not read as a strict boolean.
 - [ ] 2.3 Store and remove the address in the transaction of the sign-in, and at the end of the link to the provider. Check: NEW `TestSignInStoresTheVerifiedAddress` for the four scenarios of the spec. Each write has an audit entry that names the provider and not the address.
 - [ ] 2.4 Add the route `GET /api/dustpan/v1/me/contact`. Check: a route test for the value, for `null`, for a call with no sign-in (401) and for each other method (405). The API description is regenerated.
+- [ ] 2.5 Add `Contacts.FormatOf` with its conformance test. Check: a person with a time zone, with none, and with a zone that the server does not know (UTC).
 
 ## 3. Delivery to a person
 
-- [ ] 3.1 Add `SkipReason`, `PersonDelivery` and the column `skip_reason`. Check: the delivery suite refuses a delivery with no contact and no reason, on both stores.
+- [ ] 3.1 Add `SkipReason`, `PersonDelivery` and the column `skip_reason`. Add the principal to the unique key, and let `Enqueue` take a skipped delivery. Check: the delivery suite refuses a delivery with no contact and no reason, and stores two skips for two persons of one notification, on both stores.
 - [ ] 3.2 Implement `notify.Contacts` on the principal store. Check: `notifytest.RunContacts` passes, with a disabled and a deleted person.
-- [ ] 3.3 Route `Recipients` in `internal/notifydispatch`. Check: NEW `TestRouteToPersons`: one address, no address, no sender, a group, and two instances. Each skip has an audit entry that names the reason.
+- [ ] 3.3 Route `Recipients` in `internal/notifydispatch`. Check: NEW `TestRouteToPersons`: one address, no address, no sender, a group, and two instances. Each skip is one row with its reason, and no audit entry.
 - [ ] 3.4 Add `Freshness` and its token adapter, and let `BeforeAttempt` accept a `token.expiry-warning` for a contact only. Check: NEW `TestOutdatedWarningIsNotSent`: a revoked, disabled, expired and rotated token, and a changed owner. Removal: it fails without `StillTrue`. The existing test that a subscription gets no warning still passes.
+
+- [ ] 3.5 Add the read rule of the own warning. Check: NEW `TestOwnerReadsTheOwnWarning`: a Developer with no grant reads it, and an administrator with every grant does not. Removal: it fails without the rule.
+- [ ] 3.6 Send to persons without a sink, and wait for business hours. Check: NEW `TestPersonDeliveryWaits`: a warning on Saturday goes on Monday at 09:00 UTC, a critical one goes at once, and a warning that waits into the next level is `outdated`. A failed send suspends no subscription.
+- [ ] 3.7 Add the route `GET /api/dustpan/v1/me/notification-deliveries`. Check: a route test with two persons, pages, and a call with no sign-in (401). The API description is regenerated.
 
 ## 4. Definition of done
 
 - [ ] 4.1 Wire the sender, the contacts and the freshness check in `pkg/dustpan`. Check: a server test with a test relay sends one email, and a server with no relay stores the skip.
-- [ ] 4.2 Add an e2e step in `e2e/tokenexpiry_test.go` on SQLite and PostgreSQL, with a test SMTP server over TLS and a sign-in with a verified address. A token with 10 days left gives one email with the level soon. After the clock moves to 2 days, one email with the level imminent follows. A rotated token gives none. Check: the step passes on both stores.
+- [ ] 4.2 Add an e2e step in `e2e/tokenexpiry_test.go` on SQLite and PostgreSQL, with a test SMTP server over TLS and a sign-in with a verified address. A token with 10 days left gives one email with the level soon. After the clock moves to 2 days, one email with the level imminent follows. A rotated token gives none. This step replaces task 4.2 of the archived change `token-life-cycle-expiry-email-warning-email-queue`. Check: the step passes on both stores.
 - [ ] 4.3 Write `docs/guides/email.md` (NEW), and change `docs/guides/access-tokens.md`, which says that this release sends no warning email. Check: `make docs-lint` passes, and a test runs each command of the page.
 - [ ] 4.4 Run the usability check. Check: an Operator sets up the relay from the guide alone, and a Developer finds why no email came. The transcript is in the pull request body.
 - [ ] 4.5 Get an independent security review of the final head. Check: the pull request body names the reviewed commit and the result.

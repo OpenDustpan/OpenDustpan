@@ -50,7 +50,7 @@ The email sender SHALL refuse a header value that holds CR, LF or NUL, and SHALL
 
 ### Requirement: bounded-send
 
-The email sender SHALL end each send at the time limit of the settings and SHALL read a bounded part of each answer.
+The email sender SHALL end each send at the time limit of the dispatcher and SHALL read a bounded part of each answer.
 
 #### Scenario: relay that does not answer
 - **WHEN** the relay accepts the connection and sends nothing
@@ -58,7 +58,7 @@ The email sender SHALL end each send at the time limit of the settings and SHALL
 
 ### Requirement: no-relay-text-in-records
 
-The server SHALL store and log only the class of a send failure.
+The server SHALL store the class of a send failure, and SHALL log the class with the relay host and the setting that refused. It SHALL NOT store or log the text of the relay.
 
 #### Scenario: answer that repeats the address
 - **WHEN** the relay refuses a message with a text that holds the address

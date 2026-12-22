@@ -15,7 +15,7 @@ The user path:
 1. **Configuration.** An Operator sets the SMTP relay and the sender address of the installation, and restarts the server.
 2. **API.** A Site administrator reads the effective SMTP settings in `GET /api/dustpan/v1/settings`. The password shows only as set or not set.
 3. **Console.** The Developer signs in through an identity provider that states a verified email address.
-4. **Email.** The Developer gets one email in the last 14 days of a token, and one in its last 3 days.
+4. **Email.** The Developer gets one email in the last 14 days of a token, and one in its last 3 days. The first waits for business hours. The second goes at once.
 5. **API.** The Developer rotates the token, and gets no more email for the old one.
 6. **Docs page.** Each step is in `docs/guides/email.md` (NEW) and `docs/guides/access-tokens.md`.
 
@@ -24,8 +24,8 @@ Errors that a person can meet, and the one command that helps:
 | Error | What the person sees | The command that helps |
 | --- | --- | --- |
 | `smtp.from` is missing while `smtp.host` is set | The server does not start. The error names the key. | `opendustpan serve --smtp-from <address>` |
-| The installation has no SMTP relay | The delivery has the state `skipped` and the reason `no-sender`. | `GET /api/dustpan/v1/settings` |
-| The Developer has no verified address | The delivery has the state `skipped` and the reason `no-contact`. | `GET /api/dustpan/v1/me/contact` |
+| The installation has no SMTP relay | The own delivery has the state `skipped` and the reason `no-sender`. | `GET /api/dustpan/v1/me/notification-deliveries` |
+| The Developer has no verified address | The own delivery has the state `skipped` and the reason `no-contact`. | `GET /api/dustpan/v1/me/contact` |
 | The relay offers no TLS | The delivery fails with the class `refused`. The log names the relay and the setting. | `GET /api/dustpan/v1/settings` |
 
 ## What Changes
@@ -36,6 +36,8 @@ Errors that a person can meet, and the one command that helps:
 - **Own address.** Add `GET /api/dustpan/v1/me/contact`, so that a person sees the address that the server uses. No route writes it.
 - **Contacts.** Implement `notify.Contacts.ContactsOf` on the stored address. A person who is disabled or deleted has no contact.
 - **Routing.** The dispatcher makes one delivery for each contact of each person that a notification names in `Recipients`. It records a skipped delivery with a reason when no contact or no sender exists.
+- **Own warnings.** The owner of a token can read its warning with no grant. Nobody else can.
+- **Business hours.** The warning at 14 days waits for the business hours of the default calendar.
 - **Check before each send.** The dispatcher reads the token again. A token that ended, or that a rotation replaced, gets no email.
 - **e2e and docs.** An e2e step sends both emails to a test SMTP server over TLS, on SQLite and PostgreSQL.
 
@@ -46,6 +48,7 @@ Out of scope:
 - An address that a person types in. The address comes from the identity provider or the directory only.
 - Groups and administrators as recipients. The dispatcher records them as skipped, and does not drop them without a record.
 - Languages other than English, and a preference to turn the email off.
+- Business calendars that a person can set. Main has the port and no adapter, so the default calendar is the only one.
 - The two warning times as settings (ADR 69 decision 5).
 
 ## What main already does
@@ -66,22 +69,30 @@ Each fact is from main at 2c28da7 or later. The change specifies only the differ
 
 The chains come from `docs/adr/INDEX.md`.
 
-**ADR 53: Access token life cycle** (not owner-tagged).
+**ADR 53: Access token life cycle** (not owner-tagged). Changed by: ADR 69, 70, 212, 237, 354, 373 and 404. ADR 69 and 212 extend decision 11.
 
 - Quote (11): "an email to the owner of the token. This needs SMTP settings."
 - Effect: this change is that email. Conflict: none.
 
 **ADR 69: Token lifetime and session defaults** (not owner-tagged).
 
-- Quote (5): "The warnings of ADR 53 decision 11 start 14 days and again 3 days before the expiry. Both are settings."
+- Quote (5): "The warnings of ADR 53 decision 11 start 14 days and again 3 days before the expiry. Both are settings." Changed by: ADR 297 changes decision 4.
 - Effect: main has the two times as constants. This change does not add the settings. Conflict: none, the gap is not new.
 
-**ADR 145: One event model and sinks** (not owner-tagged).
+**ADR 145: One event model and sinks** (not owner-tagged). Changed by: ADR 146, 149, 197, 203, 204, 210, 234, 241, 248, 262, 315, 334 and 424. Of the decisions below, ADR 149 changes 15, and ADR 334 changes 13.
 
 - Quote (13): "`email`: one address, through the SMTP relay of the installation."
 - Quote (15): "before each attempt the delivery operation calls `notify.BeforeAttempt`. It calls `Reader.CanRead` for the principal and, for a delivery to a contact, `Contacts.ContactsOf`."
 - Quote (16): "and for each personal contact of each recipient."
-- Effect: the routing and the check before each attempt follow these decisions. Conflict: none.
+- Quote (25): "A personal notice of the severity `info` or `warning` waits for the business hours of the calendar of the person (ADR 140 decision 4). A `critical` notice goes at once."
+- Quote (28): "A delivery writes no entry. The delivery history is its record."
+- Effect: the routing and the check before each attempt follow these decisions. The 14-day warning has the severity `warning` and waits. The 3-day warning is `critical` and goes at once. A skip is a row of the delivery history, not an audit entry, and the person reads it with the new route. Conflict: none.
+
+**ADR 140: Business calendars** (not owner-tagged). Changed by: ADR 149 (decisions 1 and 18) and ADR 210.
+
+- Quote (2): "Each installation has the calendar `cal-default`: UTC, Monday to Friday, 09:00 to 17:00, with no holidays."
+- Quote (4): "`Store.Resolve` takes a chain of scopes and answers the calendar of the first scope with an assignment, or the default."
+- Effect: main has no store for calendars, so no assignment can exist, and the answer is always the default. This change uses `calendar.Default()`. Conflict: none.
 
 **ADR 212: SMTP settings and one settings API** (decision 2 is not owner-tagged). Changed by: ADR 301 extends decision 2.
 
@@ -89,11 +100,14 @@ The chains come from `docs/adr/INDEX.md`.
 - Effect: the settings are static. The relay cannot be in the database, because the password is static and a stored host could send it to another server. `ldap.url` is static for the same reason.
 - Not decided there: "The names of the SMTP settings, and whether email needs TLS." ADR 292 answers the second part. The first part is the open question below.
 
-**ADR 234: Where the server localizes its text** (decision 11 is owner-tagged).
+**ADR 234: Where the server localizes its text** (decisions 6 and 11 are owner-tagged).
 
 - Quote (8): "A high-stakes notice that is not `native-reviewed` goes in English as a whole, with `lang="en"`. High-stakes notices are approval requests, security notices, secret and token expiry, and failed jobs."
 - Quote (9): "An email has a plain-text part and an HTML part. Both carry the same text. The HTML root has `lang` and `dir`. The email has a `Content-Language` header."
-- Effect: the email is in English, with both parts. This change adds no formatter. Conflict: none.
+- Quote (6): "A date and a time have one fixed form in every language, for example `2026-10-18 15:33 UTC`, in the time zone of the person, with Western digits". Quote (6): "With no time zone, it uses UTC."
+- Quote (11): "A package in `internal/` holds the server message files and their formatter."
+- Quote (12): "The delivery operation of `pkg/notify` reads the language and the format fields of the recipient through a new method of `notify.Contacts`."
+- Effect: the email is in English, with both parts, `lang`, `dir` and `Content-Language`. The text is a message of `internal/locale`, and the sender calls its formatter. The time is in the time zone of the preferences of the person, read through a new method of `notify.Contacts`. Conflict: none.
 
 **ADR 292: Plain LDAP and SMTP connections** (owner-tagged).
 
@@ -102,8 +116,8 @@ The chains come from `docs/adr/INDEX.md`.
 
 **ADR 301: Fresh step for OAuth and trusted-header sign-in** (decision 15 is owner-tagged).
 
-- Quote (15): "The address comes from the identity provider or the directory, never from the session. A session alone cannot change it."
-- Effect: only the assertion of a sign-in writes the address. No route changes it. Conflict: none.
+- Quote (15): "The address comes from the identity provider or the directory, never from the session. A session alone cannot change it. A change needs a fresh step with an existing factor, or an administrator with the checks of an MFA reset."
+- Effect: only the assertion of a sign-in writes the address. No route changes it. The decision is about the address that gets an enrollment code. Whether its last sentence also covers the address of a notice is open question 2.
 
 **ADR 362: Stable IDs for stored references** (applies to the new column).
 
@@ -122,14 +136,16 @@ The chains come from `docs/adr/INDEX.md`.
    | `smtp.password` | `DUSTPAN_SMTP_PASSWORD`, `DUSTPAN_SMTP_PASSWORD_FILE`, no flag | none |
    | `smtp.tls` | `--smtp-tls`, `DUSTPAN_SMTP_TLS`: `starttls`, `implicit` or `none` | `starttls` |
    | `smtp.caFile` | `--smtp-ca-file`, `DUSTPAN_SMTP_CA_FILE` | none: the certificate authorities of the system |
-   | `smtp.timeoutSeconds` | `--smtp-timeout-seconds`, `DUSTPAN_SMTP_TIMEOUT_SECONDS` | `30`, from 1 to 300 |
 
    The other text of this change uses these names. An answer with other names changes the names only. No task starts before the answer.
+
+2. **A new address of the same provider (the project owner, through the project lead).** A sign-in can state another verified address than the stored one. ADR 301 decision 15 asks for a fresh step or an administrator before a change, for the address that gets an enrollment code. The proposal is: a notice uses the new address at once, because a notice holds no secret and gives no access. The server stores the time of the last change, and the later work on the enrollment code must refuse an address that changed with no fresh step. The other choice is that the old address stays in use until a fresh step.
 
 Considered and answered:
 
 - Does email need TLS? ADR 292 answers it.
 - Can the relay be in the database? No: see ADR 212 above.
 - Which language? ADR 234 decision 8 answers it.
+- Is a time limit for the relay a setting? No. The dispatcher ends each send after `sinks.SendTimeout`, and its lease depends on that value.
 - Who gets the email? ADR 53 decision 11: the owner of the token.
 - Is an address of a directory verified? ADR 301 decision 15 names the directory as a source, so an LDAP address counts. The claim of an OpenID Connect provider counts only with `email_verified` equal to `true`. A name from a trusted header, OAuth 2.0 user information and CAS does not count, because it carries no such statement.

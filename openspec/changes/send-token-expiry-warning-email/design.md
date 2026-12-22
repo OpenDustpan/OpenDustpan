@@ -4,17 +4,20 @@ The server stores a notification for a token that expires soon. The dispatcher r
 
 ## Decisions
 
-1. **One value for the relay.** The package `internal/smtpsend` (NEW) has a type `Relay` with unexported fields. Only `NewRelay` makes one. It checks the host, the port, the sender address, the TLS mode, the certificate file and the time limit. A server with a wrong setting stops at start, and a sender with a wrong relay cannot exist.
+1. **One value for the relay.** The package `internal/smtpsend` (NEW) has a type `Relay` with unexported fields. Only `NewRelay` makes one. It checks the host, the port, the sender address, the TLS mode and the certificate file. A server with a wrong setting stops at start, and a sender with a wrong relay cannot exist.
 2. **Static settings only.** The password is static, so the host, the port, the TLS mode, the certificate file and the user name are static too. A stored value could send the password to another server. The declarations of `smtp.host` and `smtp.port` set `StaticCredentialHost`.
 3. **TLS modes.** `starttls` connects in plain text and changes to TLS before any sign-in. If the relay does not offer STARTTLS, the send stops with `egress.ErrRefused`: it never continues in plain text. `implicit` uses TLS from the first byte. `none` sends in plain text, and works only for a loopback address or with `egress.allowPlainConnections` on. The sender checks the resolved IP address of the open connection, not the name. It reads the setting for each connection, and a failed read counts as off.
 4. **The certificate check has no off switch.** `smtp.caFile` adds a certificate authority. TLS 1.2 follows the installation policy (`--allow-tls12`, `--tls12-destinations`), like the LDAP client.
 5. **No free text in a header.** The sender builds the message from a struct. `From` and `To` come from `net/mail` addresses, the subject is a fixed text for each level, and `Message-ID` holds the delivery ID and the host of the public URL. The token name is in the body only. A header value with CR, LF or NUL is refused, and is not cleaned.
-6. **Two parts, English.** The body has a `text/plain` and a `text/html` part with the same text, quoted-printable. `html/template` writes the HTML. The email names the token, its ID, the expiry time in UTC and the page of the tokens in the console. It holds no secret, no prefix of one, and no link that acts without a sign-in.
-7. **The answer of the relay decides the class.** A 4xx answer and a network fault are `notify.ErrTemporary`. A 5xx answer is `notify.ErrPermanent`. A refused plain connection and a refused address are `egress.ErrRefused`. The error text of the relay stays out of the delivery and the log, because it can repeat the address.
-8. **The address belongs to the sign-in.** The sign-in service writes the address in the transaction of the sign-in, with the ID of the provider that stated it. The same provider can replace it or remove it. Another provider can replace it with a verified address and cannot remove it. A link or an unlink of a provider account that ends the source of the address removes the address. No route writes it.
-9. **A skip is a record.** A delivery to a person with no contact, or on a server with no sender, is stored in the state `skipped` with a reason. The unique key of the deliveries stops a second record for the same person and notification.
+6. **Two parts, English.** The body has a `text/plain` and a `text/html` part with the same text, quoted-printable. The text is a message of `internal/locale`. `html/template` writes the HTML, whose root has `lang="en"` and `dir="ltr"`. The header `Content-Language` is `en`. The email names the token, its ID, the expiry time in the time zone of the person (UTC when the person set none, with the name of the zone) and the page of the tokens in the console. It holds no secret, no prefix of one, and no link that acts without a sign-in.
+7. **The answer of the relay decides the class.** A 4xx answer and a network fault are `notify.ErrTemporary`. A 5xx answer is `notify.ErrPermanent`. A refused plain connection and a refused address are `egress.ErrRefused`. The log and the delivery hold the class, and the log also names the relay host and the setting that refused, for example `smtp.tls`. The text of the relay stays out of both, because it can repeat the address.
+8. **The address belongs to the sign-in.** The sign-in service writes the address in the transaction of the sign-in, with the ID of the provider that stated it. The same provider can replace it (open question 2 of the proposal) or remove it. The row keeps the time of the last change. Another provider can replace it with a verified address and cannot remove it. A link or an unlink of a provider account that ends the source of the address removes the address. No route writes it.
+9. **A skip is a record.** A delivery to a person with no contact, or on a server with no sender, is stored in the state `skipped` with a reason. The unique key of the deliveries gets the principal: scope, notification, subscription, contact and principal. Without it, two recipients with no contact, or with one shared address, would share one row. `Enqueue` accepts a delivery in the state `skipped` with a reason, no attempts and the time of the skip. A skip writes no audit entry. The person reads it in `GET /api/dustpan/v1/me/notification-deliveries`.
 10. **The check before each send.** `BeforeAttempt` calls a new port `Freshness`. For `token.expiry-warning`, the adapter reads the token by its ID. It answers no when the token is not active, when a rotation replaced it, when its owner is another principal, or when its expiry is not the expiry of the notification. The type `token.expiry-warning` still never goes to a subscription.
-11. **One email for one attempt that the relay accepted.** SMTP has no way to undo an accepted message. If the process stops after the relay accepted the message and before the record, the next claim sends it again. `Message-ID` is the same, so a mail client can show one message. The guide says that a second email is possible.
+11. **The owner reads the own warning.** The object of the warning is the notifications of the server, so the rule of `ScopeActions` asks for `server:observe` and `server:manage-notifications`, which a Developer does not have. `CanRead` gets one rule for `token.expiry-warning`, and it comes first: the principal reads it only when it is the current owner of the token `token.id`. No grant gives this right, and a grant does not replace it. The rule goes in the catalog of code rules and in the guide.
+12. **Business hours.** The dispatcher sets the first attempt of a delivery to a person with `notify.Quiet` and `calendar.Default()`. The check before the attempt runs after the wait. A warning whose token has passed into the next level is `outdated`: the warning of that level goes at once, so the person gets one email and not two.
+13. **No sink for a delivery to a person.** `internal/notifydispatch` groups deliveries by sink and loads the sink of each. Deliveries to persons form one group with the email sender of the installation. They load no sink and no subscription, and a failure never suspends a subscription. The group has the same time limit and lease as a sink.
+14. **One email for one attempt that the relay accepted.** SMTP has no way to undo an accepted message. If the process stops after the relay accepted the message and before the record, the next claim sends it again. `Message-ID` is the same, so a mail client can show one message. The guide says that a second email is possible.
 
 ## Structure
 
@@ -31,7 +34,6 @@ type Config struct {
 	Host, From, Username, TLS, CAFile string
 	Port                              int
 	Password                          []byte
-	Timeout                           time.Duration
 	PlainAllowed                      func(context.Context) bool
 	TLSPolicy                         tlspolicy.Policy
 	ConsoleURL                        string
@@ -64,10 +66,19 @@ const (
 func PersonDelivery(id string, n Notification, principal string, to Contact, skip SkipReason, now time.Time) (Delivery, error)
 
 // Freshness reports whether a notification still tells the truth. It is a part
-// of Access. An error means that the dispatcher tries again later.
+// of Access. An error means that the dispatcher tries again later. For a token
+// warning it also answers no when the token is in a later warning level.
 type Freshness interface {
 	StillTrue(ctx context.Context, principal string, n Notification) (bool, error)
 }
+
+// Contacts gets the method FormatOf. It returns the time zone of the preferences
+// of principal, or UTC.
+FormatOf(ctx context.Context, principal string) (Format, error)
+
+// Deliveries gets the method OfPrincipal: the deliveries to the person, newest
+// first, in pages. It never returns a delivery of a subscription.
+OfPrincipal(ctx context.Context, principal string, page Page) ([]Delivery, error)
 
 // Package principal.
 type VerifiedEmail struct {
@@ -94,7 +105,9 @@ Stored schema, in the baseline of each dialect:
 | `principals` | `verified_email_at_ms` | `INTEGER` | `bigint` |
 | `notification_deliveries` | `skip_reason` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` |
 
-API: `GET /api/dustpan/v1/settings` lists the `smtp.*` keys with their value and source. `smtp.password` shows `"secret": true` and `"set"`. A `PATCH` of any of them answers 409 with the code that a static setting has today. One route is new: `GET /api/dustpan/v1/me/contact` answers 200 with `{"verifiedEmail": "dev@example.com", "providerId": "<id>", "verifiedAt": "<RFC 3339, UTC>"}`, or with `null` in each field. It shows a person the address that the server uses. It has the authorization action of `GET /api/dustpan/v1/me/preferences` and no other method. No authorization action is new.
+The unique key of `notification_deliveries` becomes `(scope, notification_id, subscription_id, contact, principal)`.
+
+API: `GET /api/dustpan/v1/settings` lists the `smtp.*` keys with their value and source. `smtp.password` shows `"secret": true` and `"set"`. A `PATCH` of any of them answers 409 with the code that a static setting has today. Two routes are new. `GET /api/dustpan/v1/me/notification-deliveries` lists the deliveries to the caller, with the type, the state, the reason of a skip and the times. It never holds a delivery to another person or to a subscription. The other is `GET /api/dustpan/v1/me/contact` answers 200 with `{"verifiedEmail": "dev@example.com", "providerId": "<id>", "verifiedAt": "<RFC 3339, UTC>"}`, or with `null` in each field. It shows a person the address that the server uses. It has the authorization action of `GET /api/dustpan/v1/me/preferences` and no other method. No authorization action is new.
 
 ## Layers (defense in depth)
 
@@ -103,7 +116,9 @@ API: `GET /api/dustpan/v1/settings` lists the `smtp.*` keys with their value and
 | configuration | `NewRelay` checks each setting | A host with a space, CR or a path; port 0 and 65536; a sender address with two addresses; an unknown TLS mode | The server does not start, and the error holds no value |
 | sign-in | Only a verified claim is stored | `email_verified` missing, `false`, `"true"` as a string, `1`; an address with CR LF, a display name, two addresses, 255 bytes | No address is stored |
 | store | The row holds one bare address | The same table straight to the adapter | `ErrInvalid` |
-| routing | One record for each recipient | A deleted person, a disabled person, a group, 51 recipients | A skip with its reason |
+| routing | One record for each recipient | A deleted person, a disabled person, a group, 51 recipients, two persons with one address | A skip with its reason, and one row for each person |
+| read rule | Only the owner of the token reads its warning | An administrator with every grant, the owner before a transfer, a missing `token.id` | `CanRead` answers no |
+| own deliveries | The query has the principal of the session | The ID of another person as a parameter | The answer holds the deliveries of the caller only |
 | before each attempt | `ContactsOf`, `CanRead`, `StillTrue` | An address that changed; a token that was revoked, rotated or given another owner after the routing | No email, a skip |
 | sender: header | `newHeader` refuses CR, LF and NUL | `To` with `\r\nBcc: x@example.com` put straight into the message | `ErrPermanent`, and the relay gets no byte |
 | sender: body | `html/template`, quoted-printable | A token name with HTML, a line of one dot, 100 bytes of text direction marks | The name shows as text, and the message has one end |
