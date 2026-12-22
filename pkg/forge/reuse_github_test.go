@@ -298,7 +298,13 @@ func TestFortyWorkspacesOnOneConnection(t *testing.T) {
 			if err := r.head(t, id); err != nil {
 				t.Errorf("head: %v", err)
 			}
+		})
+	}
 
+	wg.Wait()
+
+	for i := range tokens {
+		wg.Go(func() {
 			var err error
 			if tokens[i], err = r.step(t, "acme", id, "acme/infra"); err != nil {
 				t.Errorf("step: %v", err)

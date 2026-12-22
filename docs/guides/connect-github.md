@@ -269,11 +269,11 @@ namespaces of the app share this budget. A call over the budget makes no call
 to GitHub, and the request answers 503 with `Retry-After`.
 
 The server keeps the installation tokens that it uses itself in memory, so most
-of its reads and writes sign no call. The read of the source for a job is one of them. The first use of a
-connection reads the installation. Then the server signs one call for each
-repository and permission. It uses such a token until 4 minutes before the
-token expires, and at most 50 minutes after the first use of the connection. It
-never gives such a token to a job.
+of its reads and writes sign no call. The read of the source for a job is one of
+them. The first use of a connection reads the installation. Then the server
+signs one call for each repository and permission. It uses such a token until 4
+minutes before the token expires, and at most 50 minutes after the first use of
+the connection. It never gives such a token to a job.
 
 Each step of a job that gets a token for its `git` commands gets a new one,
 and the server signs one call for it. So about 80 such steps that start in one
