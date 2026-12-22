@@ -373,7 +373,9 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
 		id: "clm-lease-now", job: "job-a", base: w.base.ID, lease: time.Time{},
 	})
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-later", job: "job-a", base: w.base.ID, lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-lease-later", job: "job-a", base: w.base.ID, lease: time.Time{},
+	})
 
 	for id, end := range map[string]time.Time{
 		"clm-lease-past":  at.Add(-time.Minute),
@@ -408,7 +410,9 @@ func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-wrapper", job: "", base: w.base.ID, lease: w.claimAt("").Now.Add(time.Hour)})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-wrapper", job: "", base: w.base.ID, lease: w.claimAt("").Now.Add(time.Hour),
+	})
 
 	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v3", 2))
 	noJob := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(time.Hour), "v3")
