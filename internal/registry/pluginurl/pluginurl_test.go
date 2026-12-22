@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -188,7 +189,7 @@ func TestPluginURL_TokenAllowlist(t *testing.T) {
 	parts := strings.Split(u.Token, ".")
 
 	for name, token := range map[string]string{
-		"over 512 bytes":    tamper(u.Token, 2, parts[2]+strings.Repeat("AAAA", (pluginurl.MaxTokenBytes+4-len(u.Token))/4+1)),
+		"over the bound":    tamper(u.Token, 2, parts[2]+strings.Repeat("AAAA", (pluginurl.MaxTokenBytes+4-len(u.Token))/4+1)),
 		"padding":           tamper(u.Token, 3, parts[3]+"="),
 		"three parts":       strings.Join(parts[:3], "."),
 		"five parts":        u.Token + ".x",
@@ -407,6 +408,15 @@ func TestNewClaims_Allowlists(t *testing.T) {
 		"an issuer with a comma": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
 			Subject: "a,b", Kind: identity.KindPerson, Admin: false,
 		}},
+		"an issuer that starts with a slash": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			Subject: "/a", Kind: identity.KindPerson, Admin: false,
+		}},
+		"an issuer of 256 bytes": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			Subject: strings.Repeat("a", 256), Kind: identity.KindPerson, Admin: false,
+		}},
+		"an issuer with a line break": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			Subject: "a\nb", Kind: identity.KindPerson, Admin: false,
+		}},
 		"no issuer": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{Subject: "", Kind: "", Admin: false}},
 	} {
 		if _, err := pluginurl.NewClaims(tc.id, tc.ns, tc.plugin, tc.version, tc.issuer); !errors.Is(err,
@@ -419,6 +429,49 @@ func TestNewClaims_Allowlists(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.signer.Sign(t.Context(), pluginurl.Claims{}); !errors.Is(err, pluginurl.ErrInvalid) {
 		t.Fatalf("Sign of the zero claims = %v, want ErrInvalid", err)
+	}
+}
+
+// TestPluginURL_PrincipalSubjects signs and verifies a URL for each form of
+// subject that a principal record can have, and for the longest claims. Each
+// principal that holds the read action gets a URL.
+func TestPluginURL_PrincipalSubjects(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("a", 64)
+
+	for name, tc := range map[string]struct{ subject, ns, plugin, version string }{
+		"a SPIFFE ID":  {"spiffe://example.org/ns/ci/sa/deployer", "acme", "payments", "1.0.0"},
+		"an email":     {"alice+ci@example.com", "acme", "payments", "1.0.0"},
+		"a provider":   {"oidc-main:sub_1", "acme", "payments", "1.0.0"},
+		"the longest":  {strings.Repeat("s", 255), long, long, "1.0.0-" + strings.Repeat("b", 58)},
+		"one byte":     {"a", "acme", "payments", "1.0.0"},
+		"a bootstrap":  {"admin-2", "acme", "payments", "1.0.0"},
+		"housekeeping": {"housekeeping:sweeps", "acme", "payments", "1.0.0"},
+	} {
+		f := newFixture(t)
+
+		c, err := pluginurl.NewClaims(nsID, namespace.Name(tc.ns), tc.plugin, tc.version,
+			pluginurl.Issuer{Subject: tc.subject, Kind: identity.KindWorkload, Admin: false})
+		if err != nil {
+			t.Errorf("%s: NewClaims: %v", name, err)
+
+			continue
+		}
+
+		u, err := f.signer.Sign(t.Context(), c)
+		if err != nil {
+			t.Errorf("%s: Sign: %v", name, err)
+
+			continue
+		}
+
+		file := "pulumi-resource-" + tc.plugin + "-v" + tc.version + "-linux-amd64.tar.gz"
+
+		v, err := f.signer.Verify(t.Context(), u.Token, file)
+		if err != nil || v.Issuer().Subject != tc.subject {
+			t.Errorf("%s: Verify = %q, %v", name, v.Issuer().Subject, err)
+		}
 	}
 }
 
@@ -498,5 +551,33 @@ func TestPluginURL_AnotherPurposeDoesNotVerify(t *testing.T) {
 
 	if _, err := f.signer.Verify(t.Context(), u.Token, archive); !errors.Is(err, pluginurl.ErrURLMAC) {
 		t.Fatalf("Verify of a token of another purpose = %v, want ErrURLMAC", err)
+	}
+}
+
+// TestNewClaims_SubjectIsAPrincipalSubject proves that a claim takes the
+// subjects that a principal record takes, and no other one: the two packages
+// each hold the pattern, and they must not drift apart.
+func TestNewClaims_SubjectIsAPrincipalSubject(t *testing.T) {
+	t.Parallel()
+
+	check := func(subject string) {
+		_, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
+			pluginurl.Issuer{Subject: subject, Kind: identity.KindPerson, Admin: false})
+		if want := principal.ValidateSubject(subject); (err == nil) != (want == nil) {
+			t.Errorf("subject %q: claims = %v, principal record = %v", subject, err, want)
+		}
+	}
+
+	for _, subject := range []string{
+		"", "a", "9", strings.Repeat("s", 255), strings.Repeat("s", 256), "spiffe://example.org/ns/ci",
+		"corp:alice@example.com", "a+b", "a\n", "\na", "a b", "a\x00", "é", "a%2f", "a\\b",
+	} {
+		check(subject)
+	}
+
+	// Each ASCII character at the start and inside.
+	for c := range 128 {
+		check(string(rune(c)) + "x")
+		check("x" + string(rune(c)))
 	}
 }
