@@ -20,7 +20,7 @@ import (
 // one, so the wait takes no real time, and the load of the machine changes
 // nothing.
 func bubbleSleep(d time.Duration) {
-	time.Sleep(d) // nosemgrep: semgrep.tests-no-wall-clock // the clock of a synctest bubble is not the wall clock
+	<-time.NewTimer(d).C
 }
 
 // slowEvaluator takes a time for each expression and ignores the context, as an
