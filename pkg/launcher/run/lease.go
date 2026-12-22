@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -19,9 +20,13 @@ const (
 	// at the end of the lease, and the step must be dead by then.
 	leaseMargin = 5 * time.Second
 	// leaseCheckEvery is the time between two checks of the lease.
-	leaseCheckEvery = time.Second
+	leaseCheckEvery = 250 * time.Millisecond
+	// killEvery is the time between two signals that end a step. A signal can
+	// fail, for example when the machine cannot start the process that sends it.
+	killEvery = time.Second
 	// renewTimeout is the longest time of one renewal. It is a third of the
-	// shortest lease, so that a renewal with no answer never uses up a lease.
+	// shortest lease, and renewLoop tries again soon after a failure, so that one
+	// renewal with no answer never uses up a lease.
 	renewTimeout = runner.MinLease / renewParts
 )
 
@@ -35,6 +40,10 @@ func (r *phaseRun) renewClaim(ctx context.Context) error {
 		return err
 	}
 
+	r.mu.Lock()
+	r.renewSent = time.Now()
+	r.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(ctx, renewTimeout)
 	defer cancel()
 
@@ -47,7 +56,10 @@ func (r *phaseRun) renewClaim(ctx context.Context) error {
 		return fmt.Errorf("renew the claim: %w", err)
 	}
 
-	lease := r.leaseOf(&resp)
+	lease, err := leaseOf(&resp)
+	if err != nil {
+		return err
+	}
 
 	r.set(func() {
 		r.leaseEnds = sent + lease - leaseMargin
@@ -56,6 +68,23 @@ func (r *phaseRun) renewClaim(ctx context.Context) error {
 	})
 
 	return nil
+}
+
+// renewAfter returns the wait before the next renewal, when the last one ended
+// with err. It counts from the start of the last renewal, so a slow answer does
+// not use up the lease. After a failure, it tries again early.
+func (r *phaseRun) renewAfter(err error) time.Duration {
+	every := r.renewEvery()
+	wait := every
+
+	if err != nil {
+		wait /= renewParts
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return max(wait-time.Since(r.renewSent), min(every, minRenewEvery))
 }
 
 // renewEvery returns the time between two renewals: a third of the lease of the
@@ -71,17 +100,46 @@ func (r *phaseRun) renewEvery() time.Duration {
 	return max(r.lease/renewParts, minRenewEvery)
 }
 
+// errNoLease reports an answer to a renewal that gives no lease.
+var errNoLease = errors.New("the answer to the renewal gives no lease")
+
 // leaseOf returns the lease that the answer to a renewal gives. An answer with
-// no lease keeps the lease of the session.
-func (r *phaseRun) leaseOf(resp *protocol.RenewResponse) time.Duration {
+// no lease is refused: the launcher cannot know when the claim ends.
+func leaseOf(resp *protocol.RenewResponse) (time.Duration, error) {
 	lease := resp.Lease.Std()
-	if lease == 0 {
-		lease = r.sess.Lease
+	if lease <= 0 {
+		return 0, errNoLease
 	}
 
 	// Defense in depth: the server limits the lease of a pool too; this limit
 	// stays so that a wrong answer never keeps a step alive for longer.
-	return min(lease, runner.MaxLease)
+	return min(lease, runner.MaxLease), nil
+}
+
+// endLeftSteps ends each step that an earlier launcher on this work directory
+// left running. It runs before the first renewal: when the claim is lost, no
+// later code reaches these steps, and another runner can have the work. A step
+// that it cannot end keeps its state, and resumeStep tries again and refuses.
+func (r *phaseRun) endLeftSteps(ctx context.Context) {
+	for i := range r.sess.Assignment.Steps {
+		name := r.sess.Assignment.Steps[i].Name
+
+		// Defense in depth: runStep checks the name too; this check stays so that a
+		// hostile name never reaches a path here.
+		if !job.ValidStepName(name) {
+			continue
+		}
+
+		st, err := r.store.Load(name)
+		if err != nil || st.State != stepRunning {
+			continue
+		}
+
+		if err := r.endStored(ctx, name, &st); err != nil {
+			r.log.ErrorContext(ctx, "end a step of an earlier launcher", slog.String("step", name),
+				slog.Any("error", err))
+		}
+	}
 }
 
 // startLease renews the claim before the first step. The answer that opened the
@@ -89,7 +147,11 @@ func (r *phaseRun) leaseOf(resp *protocol.RenewResponse) time.Duration {
 // step before a renewal. It returns false and the exit code when the server did
 // not renew the claim.
 func (r *phaseRun) startLease(ctx context.Context) (launcher.ExitCode, bool) {
-	err := r.retry(ctx, func() error { return r.renewClaim(ctx) })
+	// A stop signal ends the wait between two tries.
+	work, end := r.interruptible(ctx)
+	defer end()
+
+	err := r.retry(work, func() error { return r.renewClaim(work) })
 
 	switch {
 	case err == nil:
@@ -114,8 +176,9 @@ func (r *phaseRun) watchLease(ctx context.Context) {
 
 	for {
 		if r.leaseEnded() {
-			r.log.WarnContext(ctx, "the lease of the claim ends without a renewal: the claim is lost")
+			// The mark comes first: a log that blocks must not hold the kill back.
 			r.markLost()
+			r.log.WarnContext(ctx, "the lease of the claim ends without a renewal: the claim is lost")
 
 			return
 		}

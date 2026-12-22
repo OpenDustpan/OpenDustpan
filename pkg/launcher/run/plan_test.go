@@ -339,7 +339,12 @@ func TestACancelEndsThePlanUpload(t *testing.T) {
 		case <-started:
 			return answer(
 				200,
-				&protocol.RenewResponse{ExpiresAt: time.Time{}, Lease: 0, Canceled: true, SessionOpen: false},
+				&protocol.RenewResponse{
+					ExpiresAt:   time.Time{},
+					Lease:       protocol.FromStd(time.Minute),
+					Canceled:    true,
+					SessionOpen: false,
+				},
 			)
 		default:
 			return nil
@@ -393,7 +398,15 @@ func TestNoApplyAfterTheClaimEnds(t *testing.T) {
 		{"lost claim", refusal(409, protocol.ErrorClaimLost), launcher.ExitClaimLost},
 		{
 			"cancel",
-			answer(200, &protocol.RenewResponse{ExpiresAt: time.Time{}, Lease: 0, Canceled: true, SessionOpen: false}),
+			answer(
+				200,
+				&protocol.RenewResponse{
+					ExpiresAt:   time.Time{},
+					Lease:       protocol.FromStd(time.Minute),
+					Canceled:    true,
+					SessionOpen: false,
+				},
+			),
 			launcher.ExitOK,
 		},
 	}

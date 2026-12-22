@@ -275,7 +275,12 @@ func cancelDuringBegin(f *fakeServer, _ runConfig) {
 
 		return answer(
 			200,
-			&protocol.RenewResponse{ExpiresAt: time.Time{}, Lease: 0, Canceled: true, SessionOpen: false},
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Time{},
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
 		)
 	}
 }

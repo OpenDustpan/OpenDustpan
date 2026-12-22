@@ -84,7 +84,7 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w,
 			&protocol.RenewResponse{
 				ExpiresAt:   time.Now().Add(time.Minute),
-				Lease:       0,
+				Lease:       protocol.FromStd(time.Minute),
 				Canceled:    false,
 				SessionOpen: false,
 			},

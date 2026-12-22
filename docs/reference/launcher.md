@@ -102,7 +102,8 @@ once, closes the pipe, and never writes the token to its output or to a log.
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
-restarts while a step ran, it ends the process group of that step only while
+restarts while a step ran, it ends the process group of that step before it renews
+the claim: another runner can have the work by then. It does so only while
 the leader of the step still runs. When the leader has ended, the launcher
 sends no signal, because a new process can have the number of the group. It
 writes an audit record and a log line that name the step and the number of
@@ -147,14 +148,18 @@ once, reports nothing more, and stops with the exit code 69.
 
 The claim has a lease, and each renewal starts it again. The launcher renews the
 claim before the first step, and then after each third of the lease. When the
-server cannot renew the claim before the first step, no step starts.
+server cannot renew the claim before the first step, no step starts. One renewal
+waits for at most 10 seconds. After a renewal that failed, the launcher tries
+again after a ninth of the lease.
 
 The launcher does not need the server to see the end of the lease. When no
 renewal succeeded for the time of the lease less 5 seconds, the launcher counts
-the claim as lost. With the default lease of 90 seconds, that is 85 seconds
+the claim as lost. With the default lease of 90 seconds, that is about 85 seconds
 after the last renewal. The log of the launcher then says `the lease of the
 claim ends without a renewal: the claim is lost`. The server can give the work
 to another runner at the end of the lease, so the step must not run after it.
+The launcher sends the kill signal each second until the step ends. It also stops
+each call that still waits for the server.
 On Linux, the time that the machine was suspended counts too.
 
 If your server is not available for longer, for example during an upgrade, set a

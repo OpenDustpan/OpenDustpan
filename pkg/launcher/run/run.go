@@ -161,7 +161,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		events:          make(chan struct{}, 1),
+		renewSent:       time.Time{}, endWork: nil, events: make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
 		tmp:             "",
@@ -392,6 +392,11 @@ type phaseRun struct {
 	// signalErr is the first signal of the running step that failed for a
 	// reason other than an empty group.
 	signalErr error
+	// renewSent is the time of the last renewal. mu guards it too.
+	renewSent time.Time
+	// endWork ends the context of the steps and of the calls of the session. mu
+	// guards it too.
+	endWork context.CancelFunc
 	// events gets a value when one of those changes.
 	events   chan struct{}
 	checkout string
@@ -609,6 +614,8 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason}, code)
 	}
 
+	r.endLeftSteps(ctx)
+
 	if code, ok := r.startLease(ctx); !ok {
 		return code
 	}
@@ -620,13 +627,19 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	loops.Go(func() { r.renewLoop(renewCtx) })
 	loops.Go(func() { r.watchLease(renewCtx) })
 
-	outcome := r.runSteps(ctx)
+	// The end of the claim ends each call that still waits for the server.
+	work, endWork := context.WithCancel(ctx)
+	defer endWork()
+
+	r.set(func() { r.endWork = endWork })
+
+	outcome := r.runSteps(work)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(ctx, outcome, launcher.ExitOK)
+		code = r.finish(work, outcome, launcher.ExitOK)
 	}
 
 	stopRenew()
@@ -727,7 +740,7 @@ func (r *phaseRun) sleep(ctx context.Context, d time.Duration) bool {
 // renewLoop renews the claim until ctx ends. It records a cancel and a lost
 // claim, and signals each change on events.
 func (r *phaseRun) renewLoop(ctx context.Context) {
-	t := time.NewTimer(r.renewEvery())
+	t := time.NewTimer(r.renewAfter(nil))
 	defer t.Stop()
 
 	for {
@@ -746,7 +759,7 @@ func (r *phaseRun) renewLoop(ctx context.Context) {
 			r.log.WarnContext(ctx, "renew the claim", slog.Any("error", err))
 		}
 
-		t.Reset(r.renewEvery())
+		t.Reset(r.renewAfter(err))
 	}
 }
 
@@ -764,7 +777,13 @@ func (r *phaseRun) set(change func()) {
 
 // markLost records that the claim is lost.
 func (r *phaseRun) markLost() {
-	r.set(func() { r.lost = true })
+	r.set(func() {
+		r.lost = true
+
+		if r.endWork != nil {
+			r.endWork()
+		}
+	})
 }
 
 // isLost reports whether the claim is lost.
