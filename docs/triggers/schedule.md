@@ -4,10 +4,13 @@
 the rule and the next matching time for an enabled trigger. No scheduler
 tick checks for due triggers.
 
-A schedule has no principal to run as. If the dispatcher receives a valid
-slot for an enabled schedule, it refuses the start. It records one denial
-with the reason `trigger.run-as-denied`. The passage of time alone produces
-no such entry. [Firing a trigger by hand](../guides/run-triggers.md#fire-a-trigger)
+The daily example in [Run triggers](../guides/run-triggers.md#save-a-trigger)
+names no principal to run the plan. The dispatcher currently refuses
+automatic starts for schedules. If it receives a valid slot for this
+enabled trigger, it records one denial per attempt with the reason
+`trigger.run-as-denied`.
+The passage of time alone produces no such entry.
+[Firing a trigger by hand](../guides/run-triggers.md#fire-a-trigger)
 tests a separate path.
 
 ## Check the time of a saved schedule
