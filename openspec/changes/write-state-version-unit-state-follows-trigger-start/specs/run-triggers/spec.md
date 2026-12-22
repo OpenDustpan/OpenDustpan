@@ -112,17 +112,13 @@ When a rule refuses the plan of one follower, the server SHALL end that delivery
 - **WHEN** the run-as principal is missing, disabled or holds no grant for the start
 - **THEN** the delivery is refused with `trigger.run-as-denied` and one denied audit entry.
 
-#### Scenario: Limit of open jobs
-- **WHEN** the unit has the most open jobs that it can have
-- **THEN** the delivery is refused with `job.limit`.
-
 #### Scenario: Corrupt delivery
 - **WHEN** a delivery row names another namespace, target or malformed ID
 - **THEN** the server starts no job, ends the row as refused with one entry that holds no value of the row, and tries the next delivery.
 
-### Requirement: An outage waits
+### Requirement: An outage and a full job limit wait
 
-While an outage stops a delivery, the server SHALL try again 1, 5, 15 and 60 minutes after each failure and then each 60 minutes. The server SHALL end the delivery as expired 24 hours after the publication.
+While an outage or a full limit of open jobs stops a delivery, the server SHALL try again 1, 5, 15 and 60 minutes after each failure and then each 60 minutes. The server SHALL end the delivery as expired 24 hours after the publication.
 
 #### Scenario: Recovery
 - **WHEN** a dependency fails three times and then works
@@ -131,6 +127,14 @@ While an outage stops a delivery, the server SHALL try again 1, 5, 15 and 60 min
 #### Scenario: Maximum age
 - **WHEN** the dependency fails for 24 hours
 - **THEN** the delivery is expired with the code of the last try, there is one audit entry, and no later try runs.
+
+#### Scenario: Full job limit
+- **WHEN** the namespace has the most open jobs that it can have and one of them ends before the next try
+- **THEN** the trigger shows `pending` with the reason `job.limit` and the limit, the next try starts one plan, and there is no denied audit entry.
+
+#### Scenario: Job limit stays full
+- **WHEN** the limit is full for 24 hours after the publication
+- **THEN** the delivery is expired with the reason `job.limit` and one audit entry.
 
 #### Scenario: Worker stops
 - **WHEN** a worker stops after its claim

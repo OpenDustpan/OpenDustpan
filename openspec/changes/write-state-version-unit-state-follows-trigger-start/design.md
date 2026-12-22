@@ -9,7 +9,7 @@ This design adds the durable link from a final OpenTofu version to one plan for 
 1. **The delivery is the event, one row for each follower.** The transaction that makes a state version final also writes one `pending` delivery for each enabled follows trigger of the source. Both are stored, or none is. There is no separate event that a worker must expand later, so no crash can leave half of the followers. When nobody follows, there is no row.
 2. **Newer version wins.** The same transaction ends each older pending delivery of the source as `superseded` and names the newer version. So a trigger has at most one pending delivery, and that delivery names the last final version. A direct `Dispatcher.Upstream` call with an older version still returns `ErrVersionMismatch`.
 3. **One transaction decides the outcome.** The job, its audit entry and the outcome `started` commit together. A refusal and its audit entry commit together. A lost answer of the commit needs no repair: the next claim finds the outcome in the row.
-4. **A rule refuses, an outage waits.** A refusal by a rule ends the delivery with its reason and one audit entry. Only an outage gets another try. The table "Results of one try" is the full list.
+4. **A rule refuses. An outage and a full job limit wait.** A refusal by a rule or a missing right ends the delivery with its reason and one audit entry. Only an outage or a full limit of open jobs gets another try. Both are temporary. The table "Results of one try" is the full list.
 5. **A try can wait for at most 24 hours.** The waits after a failed try are 1, 5, 15 and 60 minutes, and then 60 minutes each time. After 24 hours from the publication the delivery ends as `expired`. The person sees the outcome on the trigger and fires the version by hand.
 6. **Only a change that matters cancels.** A save that changes the source, the run-as principal or `enabled` cancels the pending delivery of the trigger. Any other save keeps it. The answer of the save gives the count. Each canceled delivery has an audit entry with the reason.
 7. **A person can fire a version by hand.** The fire route takes an optional `version`. The server never replays a version on its own.
@@ -22,7 +22,7 @@ These points are answers of the lead for task 2.4, given on 22 December 2026: 4,
 
 - **No event without its deliveries.** One `INSERT ... SELECT` in `publishUnitState` writes the rows. `publishUnitState` is the only writer of `unit_state` in each store, and a test proves it (`internal/store/sqlite/unit_state_queries_test.go`). So no path can publish a final version and skip its followers.
 - **No outcome without its record.** The unexported type `claimedDelivery` in `pkg/trigger` comes only from `DeliveryStore.Claim`. Each method that ends a delivery takes it, together with the audit entry. A pending row has no other exit.
-- **One place for the class of an error.** The function `classify` returns the unexported type `tryResult`, whose only constructors are `refused(code)`, `canceled(reason)` and `retry(code)`. An error that `classify` does not know gives `retry` with the code `internal`. It ends at 24 hours, so an unknown error cannot retry forever.
+- **One place for the class of an error.** The function `classify` returns the unexported type `tryResult`, whose only constructors are `refused(code)`, `canceled(reason)` and `retry(reason)`. An error that `classify` does not know gives `retry` with the code `internal`. It ends at 24 hours, so an unknown error cannot retry forever.
 - `followsKey` takes the trigger ID and the checked version ID and gives the idempotency key (`trigger.UpstreamKey`). The key names a job for 24 hours only (`pkg/job/store.go`, `Create`). So the delivery row, and not the key, is the proof that a version was used. The key stays as a second layer.
 
 ## Publication
@@ -77,21 +77,21 @@ The delivery worker is the only writer of the audit entry of an automatic start.
 | `job.ErrFrozen` | `refused` | `job.frozen` | none |
 | `job.ErrFreezeDamaged`, `job.ErrTooManyFreezes`, `job.ErrNoFreezeStore` | `refused` | `job.freeze-unreadable` | none |
 | `job.ErrPolicyDenied`, `job.ErrGateEnforced` | `refused` | `job.policy-denied`, `job.gate-enforced` | none |
-| `job.ErrLimit` | `refused` | `job.limit` | none |
 | `job.ErrUnsupported`, `job.ErrInvalid` | `refused` | `job.unsupported`, `job.invalid` | none |
 | `job.ErrKeyConflict` | `refused` | `job.key-conflict` | none |
 | The row or the trigger is corrupt | `refused` | `trigger.delivery-corrupt` | none |
 | `job.ErrUnitGone`, `job.ErrUnitOutsideFence`, `trigger.ErrUnitGone`, `trigger.ErrNotFound` | `canceled` | `unit-gone`, `trigger-gone` | none |
 | `trigger.ErrDisabled`, or another source, target or run-as principal | `canceled` | `trigger-changed` | none |
 | A newer final version at the commit | `superseded` | none, the row names the newer version | none |
-| A failed read or write of a store, a timeout, a failed read of the freezes, a failed write of the audit entry | stays `pending` | `unavailable` | after the wait |
-| An error that the table does not name | stays `pending` | `internal` | after the wait |
+| `job.ErrLimit` | stays `pending` | `job.limit` in the row, no entry | after the wait |
+| A failed read or write of a store, a timeout, a failed read of the freezes, a failed write of the audit entry | stays `pending` | `unavailable` in the row, no entry | after the wait |
+| An error that the table does not name | stays `pending` | `internal` in the row, no entry | after the wait |
 | 24 hours after the publication | `expired` | the code of the last try, or `not-tried` | none |
 | `namespace.ErrFenced` | no change | none | the installation that holds the namespace tries |
 
 A manual lock or a busy unit is not in the table. The job service stores the job, and the job waits (`job.WaitLocked`, `job.WaitUnitBusy`).
 
-The unit limit is 16 open jobs and the namespace limit is 1000 (`pkg/job/gate.go`). A limit is a rule, so it refuses. The person fires the version after the open jobs end.
+The unit limit is 16 open jobs and the namespace limit is 1000 (`pkg/job/gate.go`). A full limit ends when open jobs end, and the backlog of other units can fill the namespace limit. So the delivery waits, with the same waits and the same end after 24 hours as in an outage. The row stores which limit is full and its value, and the trigger shows both.
 
 **The actor of the entry.** `started`, `refused` and `expired` name the run-as principal as the actor and the trigger as the cause. When the server cannot resolve that principal, the entry names the same actor as the refusal of the dispatcher does today, and no value from the row. A cancel names the person who saved, deleted or restored. An entry holds the trigger ID, the version ID, the target unit and the reason code. It never holds a name, an error text or a value of the state.
 
@@ -137,6 +137,7 @@ A `started` row stays as long as its job. No code deletes a job today. A change 
 
 ## Notification of an outage
 
+- A full job limit counts as an outage here. The summary says "waits: job limit reached" with the limit for that reason.
 - A failed try that ends 20 minutes or more after the first failure of the outage appends one notification of the new type `trigger.delivery-delayed`, in the transaction that stores the wait. A delivery that expires with no notification appends it at the expiry.
 - The dedupe key is the trigger ID and the start of the outage. A newer version takes over the start of the outage and the mark of the notification from the row that it supersedes. So there is one notification for each trigger and outage, also when the source applies many times. There is none after the recovery.
 - The present subscriptions route it. The object is the target unit. The summary names the target and the trigger ID. It never says that a source exists by name or by ID.
@@ -150,7 +151,7 @@ The state write publishes deliveries only when the worker runs, and the worker r
 ## Risks
 
 - A state write takes longer with many followers. The round-trip budget of the state write in `internal/servertest/roundtrips_test.go` shows the change.
-- An outage of more than 24 hours ends deliveries. The trigger shows `expired`, and the notification comes before that.
+- An outage or a full job limit of more than 24 hours ends deliveries. The trigger shows `expired`, and the notification comes before that.
 - A freeze refuses the plan, and the end of the freeze does not start it. The trigger shows the reason.
 - A stored row that no longer validates must start nothing.
 
@@ -168,10 +169,10 @@ type DeliveryStore interface {
 	// Claim takes the oldest due delivery. It returns ErrNotFound when none is
 	// due, and namespace.ErrFenced.
 	Claim(ctx context.Context, fence namespace.Fence) (ClaimedDelivery, error)
-	// Wait stores the code of a failed try and the time of the next one, and
+	// Wait stores the reason of a failed try and the time of the next one, and
 	// appends the notification when it is due. It returns ErrDeliveryLost and
 	// namespace.ErrFenced.
-	Wait(ctx context.Context, d ClaimedDelivery, code string, fence namespace.Fence) error
+	Wait(ctx context.Context, d ClaimedDelivery, reason WaitReason, fence namespace.Fence) error
 	// End stores a final outcome with its audit entry. It returns
 	// ErrDeliveryLost, namespace.ErrFenced and audit.ErrInvalidEntry.
 	End(ctx context.Context, d ClaimedDelivery, end DeliveryEnd, fence namespace.Fence, e audit.Entry) error
@@ -180,7 +181,7 @@ type DeliveryStore interface {
 }
 ```
 
-`ClaimedDelivery` has unexported fields and read methods. New sentinels in `pkg/trigger/trigger.go`: `ErrDeliveryLost` (the claim is not live or the row is not pending), `ErrDeliveryPending` and `ErrVersionProcessed` (a fire by hand). `Writer.Put`, `Writer.PutBound` and the delete return the number of canceled deliveries.
+`ClaimedDelivery` has unexported fields and read methods. For `job.limit`, `Wait` also stores the limit: the argument `reason` is a value of the type `WaitReason`, which holds the code, the scope and the value. New sentinels in `pkg/trigger/trigger.go`: `ErrDeliveryLost` (the claim is not live or the row is not pending), `ErrDeliveryPending` and `ErrVersionProcessed` (a fire by hand). `Writer.Put`, `Writer.PutBound` and the delete return the number of canceled deliveries.
 
 **Port in `pkg/job`.** `Store.CreateForDelivery` has the rules and the errors of `Store.Create`, and one more argument:
 
@@ -189,7 +190,7 @@ CreateForDelivery(ctx context.Context, j Job, dispatch *durable.StartRequest, fe
 	e []audit.Entry, d DeliveryRef) (stored Job, created bool, err error)
 ```
 
-`DeliveryRef` names the trigger ID, the version ID and the claim ID, and says whether a person fires. It returns the new sentinels `job.ErrDeliveryLost`, `job.ErrDeliveryChanged` (the trigger changed) and `job.ErrDeliverySuperseded` (a newer final version). On each error it stores nothing.
+`DeliveryRef` names the trigger ID, the version ID and the claim ID, and says whether a person fires. It returns the new sentinels `job.ErrDeliveryLost`, `job.ErrDeliveryChanged` (the trigger changed) and `job.ErrDeliverySuperseded` (a newer final version). On each error it stores nothing. The new type `*job.LimitError` wraps `job.ErrLimit` and names the limit that is full (`unit` or `namespace`) and its value. Today `ErrLimit` does not tell them apart.
 
 **Tables.** IDs, outcomes and codes are `TEXT`. Times and counts are `INTEGER` on SQLite and `BIGINT` on PostgreSQL.
 
@@ -201,6 +202,7 @@ CreateForDelivery(ctx context.Context, j Job, dispatch *durable.StartRequest, fe
 | `target_unit_id`, `run_as_id` | the values of the trigger at the publication, `run_as_id` can be empty |
 | `outcome` | `pending`, `started`, `refused`, `canceled`, `superseded` or `expired` |
 | `reason` | a code of the table above, or empty |
+| `limit_scope`, `limit_value` | for `job.limit`: `unit` or `namespace`, and the most open jobs. Else empty and 0 |
 | `job_id` | only for `started` |
 | `newer_version_id` | only for `superseded` |
 | `published_at_ms`, `ended_at_ms` | `ended_at_ms` is 0 while pending |
@@ -219,7 +221,7 @@ Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, and (`namespa
   "expiresAt": "2026-12-23T08:00:00Z"}}
 ```
 
-An ended delivery has `endedAt` in place of `nextAttemptAt` and `expiresAt`. `started` adds `job.id`, and `superseded` adds `newerVersion`. A trigger with no delivery has no field `delivery`. A caller that cannot read the source gets `"deliveryHidden": true` and no other field, and the server reads no delivery. The list route does not return deliveries.
+With the reason `job.limit`, `limit` holds the full limit, for example `{"scope": "namespace", "maxOpenJobs": 1000}`. An ended delivery has `endedAt` in place of `nextAttemptAt` and `expiresAt`. `started` adds `job.id`, and `superseded` adds `newerVersion`. A trigger with no delivery has no field `delivery`. A caller that cannot read the source gets `"deliveryHidden": true` and no other field, and the server reads no delivery. The list route does not return deliveries.
 
 **`PUT .../triggers/{trigger_id}`** answers with `canceledDeliveries`, a number, 0 or 1.
 
@@ -271,7 +273,7 @@ The states of a delivery:
 ```mermaid
 stateDiagram-v2
 [*] --> pending: final version
-pending --> pending: outage, wait
+pending --> pending: outage or full job limit
 pending --> started: job stored
 pending --> refused: rule
 pending --> canceled: save, delete, restore
@@ -324,7 +326,7 @@ Each row names the guard of one layer. The hostile test sends its input straight
 | Delivery table | T | Two workers or a repeated release start two plans. | limit | The primary key and the outcome. | Publish the same version twice after the key of the job is 25 hours old. |
 | State write | D | A corrupt trigger row stops every state write of the source. | limit | The statement decodes nothing. | Store a row with bad values for one follower. The state write passes and the other followers start. |
 | Worker | D | One namespace takes all the tries. | limit | One delivery for each namespace in a round. | 1000 due rows in one namespace and 1 in another. |
-| Worker | D | An outage makes endless tries. | limit | 24 hours, and the listed waits. | Fail each try with a controlled clock and count the tries. |
+| Worker | D | An outage or a full limit makes endless tries. | limit | 24 hours, and the listed waits. | Fail each try with a controlled clock and count the tries. |
 | Worker | R | A refusal has no record, or one for each try. | fail closed and record | The outcome and the entry are one transaction, with one writer. | Fail the audit write. The row stays pending. Then recover and count one entry. |
 | Notification | I | A person who cannot read the source learns of it. | authorize at point of use | The reader checks both units. | Read as a person with a grant on the target only. |
 | Notification | I | The text shows the source although the check of the reader fails. | contain at point of use | The summary and the JSON leave the source out. | Look for a canary ID in the summary and in the JSON of each sink. |
@@ -340,7 +342,7 @@ Each row names the guard of one layer. The hostile test sends its input straight
 | State write | The insert of the deliveries fails because the database fails. | The client repeats the state write. | No version and no delivery. |
 | Claim | The worker stops after the claim. | The row is due again after 60 seconds and the wait. | One more count. |
 | Commit | The answer of the commit is lost. | The next claim finds no pending row. | One job. |
-| Try | A dependency is down. | After 1, 5, 15 and 60 minutes, then each 60 minutes. | `pending`, then `started` or `expired`. |
+| Try | A dependency is down, or a job limit is full. | After 1, 5, 15 and 60 minutes, then each 60 minutes. | `pending`, then `started` or `expired`. |
 | Try | A rule refuses. | None. A person fires the version. | `refused` with one entry. |
 | Source output read | The principal is missing or disabled. | No retry. Deny and audit. | The plan has no source output. |
 

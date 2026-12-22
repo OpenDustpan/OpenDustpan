@@ -21,7 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Fire of a version that is not the last final version of the source. | 409 `trigger.version-mismatch`. Read the trigger to see the newest version. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | A rule refuses the plan of one follower, for example a freeze or a missing pool. | The trigger shows `refused` and the reason code. The other followers continue. Remove the reason, then fire the version. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}/fire` |
-| An outage stops the plan. | The trigger shows `pending` and the time of the next try, or `expired` after 24 hours. Then fire the version. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
+| An outage or a full job limit stops the plan. | The trigger shows `pending` and the time of the next try, or `expired` after 24 hours. Then fire the version. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | A plan that a person fired reads a source output, and the caller or the last saver lacks the grant. | The server denies the read and writes an audit entry. Ask a namespace administrator to change the grants. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A fire fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no follows trigger can start a plan. Make a pool, then fire again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
@@ -34,7 +34,7 @@ Evidence for the claims above:
 ## What Changes
 
 - The transaction that makes an OpenTofu version final also stores one delivery for each enabled follower. Pulumi sends nothing in this slice.
-- A worker starts one plan for each delivery. The job, its audit entry and the outcome commit together. A rule ends the delivery. An outage gets more tries for at most 24 hours.
+- A worker starts one plan for each delivery. The job, its audit entry and the outcome commit together. A rule ends the delivery. An outage or a full job limit gets more tries for at most 24 hours.
 - The trigger read route shows the newest delivery. A save that cancels a delivery says so.
 - One notification for each trigger and outage, through the present subscriptions.
 - A restore cancels pending deliveries and starts no follower for a restored version.
@@ -89,7 +89,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "The gates, the approval rules, the change freezes, the manual locks and the limits of open jobs apply to the job as to any job."
 - Quote: "For OpenTofu over the state backend, any final state version counts."
 - Quote: "A trigger starts a plan and nothing else. The acceptance criteria name a plan for each kind."
-- Effect: The delivery starts a plan through the job service. A freeze and a limit refuse it. Nothing crosses a namespace.
+- Effect: The delivery starts a plan through the job service. A freeze refuses it. A full job limit holds it back until open jobs end. Nothing crosses a namespace.
 - Conflict: none.
 
 **ADR 369: The actor of a job** (owner).
@@ -179,7 +179,7 @@ Questions considered and answered:
 - When does a follows trigger fire? ADR 267 decision 13: when applied by default; outputs-changed is out of scope.
 - Whose grants govern source output reads? ADR 273 decision 5 and ADR 267 decision 14: the last saver, checked at each read. ADR 369 decision 7 changes this for an automatic plan: the run-as principal.
 - How does a delivery survive a crash? It commits with the state version, and its outcome commits with the job or with the audit entry of the refusal.
-- What gets another try? Only an outage, for at most 24 hours. design.md, "Results of one try", lists each result.
+- What gets another try? Only an outage or a full job limit, for at most 24 hours. design.md, "Results of one try", lists each result.
 - Does a version start again on its own after a refusal, a cancel or the maximum age? No. A person fires it.
 - Which save cancels a delivery? One that changes the source, the run-as principal or enabled.
 - What does a restore do? It cancels pending deliveries, and a restored version starts no follower on its own.
