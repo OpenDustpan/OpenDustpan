@@ -2,6 +2,7 @@ package trigger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/access"
@@ -37,25 +38,41 @@ func (b Binding) Check(ctx context.Context, r access.ReachReads, t Trigger) erro
 	if err != nil || author.ID != t.LastSaverID || author.Subject != t.LastSaver || !author.DisabledAt.IsZero() {
 		return ErrRunAs
 	}
-	_, err = serviceActor(ctx, r, t.Unit.Namespace, t.RunAsID)
-	return err
+	if _, err = serviceActor(ctx, r, t.Unit.Namespace, t.RunAsID); err != nil {
+		return ErrRunAs
+	}
+	return nil
 }
 
 // serviceActor resolves only an enabled, stored service of this namespace.
 // Built-in housekeeping identities cannot be selected by a configurer.
+// It returns ErrRunAs for a principal that cannot run the trigger, and the
+// error of the store when the record cannot be read. Each error denies.
 func serviceActor(ctx context.Context, r runAsRecords, ns namespace.Name, id string) (identity.Principal, error) {
 	var actor identity.Principal
 	if _, err := identity.ParsePrincipalObject(id); err != nil || r == nil {
 		return actor, ErrRunAs
 	}
 	p, err := r.GetPrincipal(ctx, id)
-	if err != nil || p.ID != id || p.Namespace != ns || ns == "" || p.Kind != principal.KindService ||
-		p.Source == principal.SourceBuiltin || !p.DisabledAt.IsZero() || p.Validate() != nil {
+	if errors.Is(err, principal.ErrNotFound) {
+		return actor, ErrRunAs
+	}
+	if err != nil {
+		// The record is unknown, not wrong: a caller can name the difference.
+		return actor, fmt.Errorf("read the run-as principal: %w", err)
+	}
+	if !runsAs(&p, ns, id) {
 		return actor, ErrRunAs
 	}
 	actor.Subject, actor.DisplayName = p.Subject, p.DisplayName
 	actor.Kind, actor.Credential = identity.KindService, identity.CredentialServer
 	return actor, nil
+}
+
+// runsAs reports whether p is the enabled service id of namespace ns.
+func runsAs(p *principal.Principal, ns namespace.Name, id string) bool {
+	return p.ID == id && p.Namespace == ns && ns != "" && p.Kind == principal.KindService &&
+		p.Source != principal.SourceBuiltin && p.DisabledAt.IsZero() && p.Validate() == nil
 }
 
 // MayBind checks the action before any lookup of the target principal. The
