@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
@@ -100,11 +99,6 @@ func (s *Server) sourceSweepKind() []durable.KindSpec {
 
 	run := func(ctx context.Context, _ durable.StepContext) ([]byte, error) {
 		res, err := s.sourceSweeper.Sweep(ctx)
-		if errors.Is(err, identity.ErrDenied) {
-			// The next tick asks again. A retry would only write one more denied entry.
-			return nil, durable.Permanent(err)
-		}
-
 		if err != nil {
 			return nil, fmt.Errorf("source sweep: %w", err)
 		}

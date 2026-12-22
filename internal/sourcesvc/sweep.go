@@ -42,6 +42,11 @@ const (
 	MaxSweptIDs = 1000
 	// releaseTimeout is the longest time that the release of a lease takes.
 	releaseTimeout = 5 * time.Second
+	// snapshotShare is the part of a run that the snapshots can use: 1 / snapshotShare.
+	snapshotShare = 2
+	// maxBroken is the number of deletes in a row that the blob store can refuse before
+	// a part of the run ends. Each one writes two audit entries.
+	maxBroken = 3
 	// sweepPage is the number of snapshots that one query gives.
 	sweepPage = 100
 )
@@ -49,6 +54,9 @@ const (
 // errSweepHeld stops a run while a backup or a restore runs, or when the guard cannot
 // tell.
 var errSweepHeld = errors.New("a backup or a restore runs, or the read of the backups registry failed")
+
+// errSweepBroken stops a part of a run when the blob store refuses each delete.
+var errSweepBroken = errors.New("the blob store refused several deletes in a row")
 
 // errUndecided reports an authorizer that could not decide.
 var errUndecided = errors.New("the authorizer could not decide")
@@ -148,26 +156,36 @@ func NewSweeper(cfg SweepConfig) (*Sweeper, error) {
 		return nil, fmt.Errorf("%w: the limit of the sweep is less than zero", ErrMissingDependency)
 	}
 
-	if cfg.Limit == 0 {
-		cfg.Limit = SweepLimit
-	}
+	cfg.Limit = orDefault(cfg.Limit)
 
 	return &Sweeper{cfg: cfg}, nil
+}
+
+// orDefault returns limit, or SweepLimit for zero.
+func orDefault(limit time.Duration) time.Duration {
+	if limit == 0 {
+		return SweepLimit
+	}
+
+	return limit
 }
 
 // Sweep runs one time. It first deletes each snapshot that no job used in the
 // Retention, and then each directory of blobs that no snapshot names and that is older
 // than the Retention. It counts and logs what it cannot delete, and goes on.
 //
-// A run ends after the limit of its time. It starts at a random ID, so that the deletes
-// that fail at each run do not stop the others for ever.
+// A run ends after the limit of its time. The snapshots have the first half of it at most,
+// and each part starts at a random ID. So the deletes that fail at each run do not stop
+// the others for ever. A part also ends when the blob store refuses maxBroken deletes in a
+// row.
 //
 // Each run first asks the authorizer for identity.ActionServerSweepSource on the
 // installation. A run that is refused deletes nothing, writes a denied entry and returns
-// an error that wraps identity.ErrDenied. In maintenance mode it returns
-// maintenance.ErrInMaintenance and writes nothing. A run also deletes nothing when the
-// clocks do not agree, and it stops when a backup or a restore runs. Each run writes one
-// entry with its counts, and each delete has an entry of its own in its namespace.
+// an error that wraps identity.ErrDenied. The error is durable.Permanent when the
+// authorizer decided and the entry is stored. In maintenance mode, and when the read of
+// the state fails, a run returns an error and writes nothing. A run also deletes nothing
+// when the clocks do not agree. It stops when maintenance mode, a backup or a restore
+// starts. Each other run writes one entry with its counts, and each delete has an entry of its own in its namespace.
 func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	res := SweepResult{
 		Skipped: "", Principal: s.cfg.Principal.Subject, SnapshotIDs: []string{}, Snapshots: 0, Orphans: 0, Blobs: 0,
@@ -188,12 +206,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	at := s.cfg.Now()
 
 	if err = s.authorize(ctx); err != nil {
-		res.Skipped = "denied: " + res.Principal + " may not " + string(identity.ActionServerSweepSource)
-		if errors.Is(err, errUndecided) {
-			res.Skipped = "denied: " + errUndecided.Error() + " for " + res.Principal
-		}
-
-		err = errors.Join(err, s.record(ctx, at, &res, audit.OutcomeDenied))
+		err = s.denied(ctx, at, &res, err)
 
 		return res, err
 	}
@@ -220,21 +233,43 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	return res, err
 }
 
+// denied writes the entry of a run that the authorizer refused with err. The error that it
+// returns is final only when another try has nothing to add: the authorizer decided, and
+// the entry is stored.
+func (s *Sweeper) denied(ctx context.Context, at time.Time, res *SweepResult, err error) error {
+	undecided := errors.Is(err, errUndecided)
+
+	res.Skipped = "denied: " + res.Principal + " may not " + string(identity.ActionServerSweepSource)
+	if undecided {
+		res.Skipped = "denied: " + errUndecided.Error() + " for " + res.Principal
+	}
+
+	if recordErr := s.record(ctx, at, res, audit.OutcomeDenied); recordErr != nil {
+		return errors.Join(err, recordErr)
+	}
+
+	if undecided {
+		return err
+	}
+
+	return durable.Permanent(err)
+}
+
 // limited runs the deletes for at most the limit of a run.
 func (s *Sweeper) limited(ctx context.Context, now time.Time, res *SweepResult) error {
 	limited, cancel := context.WithTimeout(ctx, s.cfg.Limit)
 	defer cancel()
 
-	r := &sweepRun{Sweeper: s, now: now, before: now.Add(-Retention), res: res}
+	r := &sweepRun{Sweeper: s, now: now, before: now.Add(-Retention), res: res, broken: 0}
 	err := r.run(limited)
 
 	switch {
 	case errors.Is(err, errSweepHeld):
-		res.Skipped = errSweepHeld.Error()
+		r.stopped(errSweepHeld.Error())
 
 		return nil
 	case err != nil && ctx.Err() == nil && limited.Err() != nil:
-		res.Skipped = fmt.Sprintf("the run reached its limit of %s, the next run goes on", s.cfg.Limit)
+		r.stopped(fmt.Sprintf("the run reached its limit of %s, the next run goes on", s.cfg.Limit))
 
 		return nil
 	default:
@@ -266,6 +301,42 @@ type sweepRun struct {
 	// now is the time of the database, and before is what is older than the retention.
 	now, before time.Time
 	res         *SweepResult
+	// broken is the number of deletes in a row that the blob store refused.
+	broken int
+}
+
+// stopped adds a reason why the run did not do all its work.
+func (r *sweepRun) stopped(reason string) {
+	if r.res.Skipped != "" {
+		r.res.Skipped += "; "
+	}
+
+	r.res.Skipped += reason
+}
+
+// part runs fn, one part of the run, for at most limit. A part that needs more time, or
+// that the blob store refuses, ends with no error, so that the next part still runs.
+func (r *sweepRun) part(ctx context.Context, name string, limit time.Duration, fn func(context.Context) error) error {
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	r.broken = 0
+	err := fn(limited)
+
+	switch {
+	case errors.Is(err, errSweepHeld), errors.Is(err, maintenance.ErrInMaintenance):
+		return err
+	case errors.Is(err, errSweepBroken):
+		r.stopped(name + ": " + errSweepBroken.Error() + ", the next run tries again")
+
+		return nil
+	case err != nil && ctx.Err() == nil && limited.Err() != nil:
+		r.stopped(fmt.Sprintf("%s: the work reached its limit of %s, the next run goes on", name, limit))
+
+		return nil
+	default:
+		return err
+	}
 }
 
 // run deletes what is older than the retention.
@@ -280,17 +351,27 @@ func (r *sweepRun) run(ctx context.Context) error {
 		byID[list[i].ID] = &list[i]
 	}
 
-	// A run goes from a random ID to the last one, and then from the first one.
-	start := ident.NewID(source.SnapshotIDPrefix)
+	err = r.part(ctx, "snapshots", r.cfg.Limit/snapshotShare, func(ctx context.Context) error {
+		// The part goes from a random ID to the last one, and then from the first one.
+		start := ident.NewID(source.SnapshotIDPrefix)
 
-	if err := r.snapshots(ctx, byID, start, ""); err != nil {
+		if first := r.snapshots(ctx, byID, start, ""); first != nil {
+			return first
+		}
+
+		return r.snapshots(ctx, byID, "", start)
+	})
+	if err != nil {
 		return err
 	}
 
-	if err := r.snapshots(ctx, byID, "", start); err != nil {
-		return err
-	}
+	return r.part(ctx, "blobs with no snapshot", r.cfg.Limit, func(ctx context.Context) error {
+		return r.allOrphans(ctx, list)
+	})
+}
 
+// allOrphans calls orphans for each namespace, from a random one.
+func (r *sweepRun) allOrphans(ctx context.Context, list []namespace.Namespace) error {
 	from := ident.NewID("ns-")
 
 	slices.SortFunc(list, func(a, b namespace.Namespace) int {
@@ -394,7 +475,8 @@ func (r *sweepRun) expired(ctx context.Context, ns *namespace.Namespace, id stri
 // failed counts the delete of id, a snapshot or a namespace, that ended with err. It
 // returns the error of a run that must stop.
 func (r *sweepRun) failed(ctx context.Context, id string, err error) error {
-	if errors.Is(err, errSweepHeld) || errors.Is(err, maintenance.ErrInMaintenance) || ctx.Err() != nil {
+	if errors.Is(err, errSweepHeld) || errors.Is(err, errSweepBroken) ||
+		errors.Is(err, maintenance.ErrInMaintenance) || ctx.Err() != nil {
 		return err
 	}
 
@@ -402,6 +484,10 @@ func (r *sweepRun) failed(ctx context.Context, id string, err error) error {
 
 	r.cfg.Logger.WarnContext(ctx, "cannot delete old code of runner jobs, the next sweep tries again",
 		slog.String("object", id), slog.String("error", durable.ErrorClass(err)))
+
+	if r.broken >= maxBroken {
+		return errSweepBroken
+	}
 
 	return nil
 }
@@ -475,6 +561,7 @@ func (r *sweepRun) blobs(ctx context.Context, ns *namespace.Namespace, id, reaso
 
 			n++
 			r.res.Blobs++
+			r.broken = 0
 
 			return nil
 		})
@@ -482,6 +569,8 @@ func (r *sweepRun) blobs(ctx context.Context, ns *namespace.Namespace, id, reaso
 	if err == nil || !told {
 		return n, err
 	}
+
+	r.broken++
 
 	// The time of the run can be at its end, and the entry must still say what happened.
 	late, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
@@ -505,7 +594,18 @@ func (r *sweepRun) underLease(ctx context.Context, id string, fn func(held conte
 		return fmt.Errorf("%w: %w", errSweepHeld, err)
 	}
 
-	err = fn(held)
+	// Defense in depth: the start of a restore waits for the lease too; this check stays
+	// so that no delete starts in maintenance mode, whatever changed the state.
+	state, err := r.cfg.Modes.GetState(held)
+
+	switch {
+	case err != nil:
+		err = fmt.Errorf("read the state of the installation: %w", err)
+	case state != maintenance.StateNormal:
+		err = fmt.Errorf("source sweep: %w", maintenance.ErrInMaintenance)
+	default:
+		err = fn(held)
+	}
 
 	// A lease that stays makes a backup or a restore wait.
 	late, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
@@ -583,8 +683,35 @@ func (b *Blobs) directories(ctx context.Context, ns namespace.ID, fn func(direct
 // restore leaves no snapshot. The order is safe: the walk lists the blobs before it asks
 // for the record. The record comes before the first blob, and an ID is never used again,
 // so a directory with no record never gets one.
+//
+// It starts at a random ID too, so it reads the list two times: first the directories
+// after the ID, and then the others.
 func (r *sweepRun) orphans(ctx context.Context, ns *namespace.Namespace) error {
-	other, err := r.cfg.Blobs.directories(ctx, ns.ID, func(dir directory) error {
+	from := ident.NewID(source.SnapshotIDPrefix)
+
+	other, err := r.someOrphans(ctx, ns, func(id string) bool { return id > from })
+	// The sweep deletes only the keys that it knows.
+	r.res.Unknown += other
+
+	if err != nil {
+		return err
+	}
+
+	_, err = r.someOrphans(ctx, ns, func(id string) bool { return id <= from })
+
+	return err
+}
+
+// someOrphans does the work of orphans for the directories that match takes. It returns
+// the number of blobs whose key names no snapshot.
+func (r *sweepRun) someOrphans(
+	ctx context.Context, ns *namespace.Namespace, match func(id string) bool,
+) (int, error) {
+	return r.cfg.Blobs.directories(ctx, ns.ID, func(dir directory) error {
+		if !match(dir.id) {
+			return nil
+		}
+
 		r.res.Unknown += dir.unknown
 
 		if dir.unknown != 0 || !dir.newest.Before(r.before) {
@@ -612,11 +739,6 @@ func (r *sweepRun) orphans(ctx context.Context, ns *namespace.Namespace) error {
 
 		return nil
 	})
-
-	// The sweep deletes only the keys that it knows.
-	r.res.Unknown += other
-
-	return err
 }
 
 // entry writes an audit entry of the delete of the snapshot id.

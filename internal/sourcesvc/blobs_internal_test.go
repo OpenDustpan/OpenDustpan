@@ -68,3 +68,12 @@ func TestSweptIDs(t *testing.T) {
 		t.Errorf("the list has %d IDs, truncated %v", len(res.SnapshotIDs), res.Truncated)
 	}
 }
+
+// TestSweeperLimit proves that a run has the limit SweepLimit when the caller gives none.
+func TestSweeperLimit(t *testing.T) {
+	t.Parallel()
+
+	if got := orDefault(0); got != SweepLimit {
+		t.Errorf("the limit is %s, want %s", got, SweepLimit)
+	}
+}

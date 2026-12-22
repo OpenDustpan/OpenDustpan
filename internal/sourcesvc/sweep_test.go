@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/housekeepingtest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -46,14 +48,17 @@ type sweepWorld struct {
 	// work is the backup that runs, and leases the number of leases that a run took.
 	work   blobguard.Work
 	leases int
+	// hungLease makes each take of a lease wait for the end of its context.
+	hungLease bool
 	// held is the number of leases that the run did not release, and waits the number of
 	// refused ones.
 	held, waits int
 	// released is the number of releases with a context that is not at its end.
 	released int
 	// state is the state of the installation, and limit the limit of a run.
-	state maintenance.State
-	limit time.Duration
+	state    maintenance.State
+	stateErr error
+	limit    time.Duration
 	// list has the namespaces.
 	list []namespace.Namespace
 	// befores has the time of each call of Retire.
@@ -90,10 +95,12 @@ func newSweepWorld(t *testing.T) *sweepWorld {
 			ID:   "",
 		},
 		leases:     0,
+		hungLease:  false,
 		held:       0,
 		waits:      0,
 		released:   0,
 		state:      maintenance.StateNormal,
+		stateErr:   nil,
 		limit:      0,
 		list:       []namespace.Namespace{w.ns},
 		befores:    nil,
@@ -107,7 +114,7 @@ func (w *sweepWorld) List(context.Context) ([]namespace.Namespace, error) {
 }
 
 // GetState implements sourcesvc.SweepModes.
-func (w *sweepWorld) GetState(context.Context) (maintenance.State, error) { return w.state, nil }
+func (w *sweepWorld) GetState(context.Context) (maintenance.State, error) { return w.state, w.stateErr }
 
 // Retire implements source.SweepStore.
 func (w *sweepWorld) Retire(ctx context.Context, id string, before time.Time, fence namespace.Fence) error {
@@ -130,7 +137,11 @@ func (w *sweepWorld) Delete(ctx context.Context, id string, fence namespace.Fenc
 }
 
 // Append implements sourcesvc.SweepAudit.
-func (w *sweepWorld) Append(_ context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+func (w *sweepWorld) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
 	if err := w.appendErr(e.Object); err != nil {
 		return audit.Entry{}, err
 	}
@@ -157,7 +168,11 @@ func (w *sweepWorld) AppendServer(ctx context.Context, e audit.Entry) (audit.Ent
 func (w *sweepWorld) DatabaseNow(context.Context) (time.Time, error) { return w.at.Add(w.skew), nil }
 
 // TakeLease implements blobguard.Leases.
-func (w *sweepWorld) TakeLease(context.Context, string, time.Duration) (blobguard.Work, bool, error) {
+func (w *sweepWorld) TakeLease(ctx context.Context, _ string, _ time.Duration) (blobguard.Work, bool, error) {
+	if w.hungLease {
+		return w.work, false, hung(ctx)
+	}
+
 	if w.work.ID != "" {
 		return w.work, true, nil
 	}
@@ -315,7 +330,7 @@ func TestSnapshotSweep(t *testing.T) {
 	w.put(t, w.snapshot.ID, "submodules/0/pack")
 	// The ID of the neighbor starts with the ID of the snapshot. It is too young to go.
 	neighbor := w.put(t, w.snapshot.ID+"x", "pack-1")
-	w.files = &aged{Store: w.files, change: func(o *blob.Object) {
+	w.files = &aged{Store: w.files, list: nil, change: func(o *blob.Object) {
 		if o.Key == neighbor {
 			o.ModifiedAt = w.at
 		}
@@ -522,7 +537,7 @@ func TestSweepOrphans(t *testing.T) {
 	w.put(t, late, "pack-1")
 	w.put(t, late, "submodules/0/pack")
 
-	w.files = &aged{Store: w.files, change: func(o *blob.Object) {
+	w.files = &aged{Store: w.files, list: nil, change: func(o *blob.Object) {
 		switch {
 		case strings.HasSuffix(o.Key.String(), young+"/pack-2"):
 			o.ModifiedAt = w.at.Add(-sourcesvc.Retention + time.Second)
@@ -547,9 +562,15 @@ type aged struct {
 	blob.Store
 
 	change func(o *blob.Object)
+	// list gets the prefix of each listing. It can be nil.
+	list func(prefix string)
 }
 
 func (a *aged) ListPage(ctx context.Context, req blob.PageRequest) (blob.Page, error) {
+	if a.list != nil {
+		a.list(req.Prefix)
+	}
+
 	page, err := a.Store.ListPage(ctx, req)
 	for i := range page.Objects {
 		a.change(&page.Objects[i])
@@ -591,7 +612,7 @@ func TestSweepForeignKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w.files = &aged{Store: w.files, change: func(o *blob.Object) { o.Key = victim }}
+	w.files = &aged{Store: w.files, change: func(o *blob.Object) { o.Key = victim }, list: nil}
 
 	if res := w.must(t); res.Failed != 2 || res.Blobs != 0 || res.Snapshots != 0 {
 		t.Errorf("the result = %+v, want a failed snapshot and a failed namespace", res)
@@ -641,8 +662,9 @@ func TestSweepWithoutGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err = s.Sweep(t.Context()); !errors.Is(err, identity.ErrDenied) {
-				t.Errorf("Sweep = %v, want ErrDenied", err)
+			res, err := s.Sweep(t.Context())
+			if !errors.Is(err, identity.ErrDenied) || !strings.HasPrefix(res.Skipped, "denied: ") {
+				t.Errorf("Sweep = %+v, %v; want ErrDenied and the reason", res, err)
 			}
 
 			if !slices.Equal(w.keys(t), []blob.Key{key}) || len(w.deletes) != 0 {
@@ -795,6 +817,186 @@ func TestSweepDeletesUnderLease(t *testing.T) {
 	}
 }
 
+// hung is a delete that ends only with its context.
+func hung(ctx context.Context) error {
+	<-ctx.Done()
+
+	return fmt.Errorf("delete: %w", ctx.Err())
+}
+
+// TestSweepHungSnapshot proves that a snapshot whose delete hangs does not stop the delete of
+// the blobs with no snapshot, and that its failure has an entry and its lease a release
+// after the end of its time.
+func TestSweepHungSnapshot(t *testing.T) {
+	t.Parallel()
+
+	const orphan = "src-aaaaaaaaaaaaaaaaaaaa"
+
+	w := newSweepWorld(t)
+	w.limit = 2 * time.Second
+	stays := w.put(t, w.snapshot.ID, "pack-1")
+	w.put(t, orphan, "pack-1")
+
+	files, calls := w.files, 0
+	w.files = &broken{Store: files, prefix: "", remove: func(ctx context.Context) error {
+		calls++
+		if calls == 1 {
+			return hung(ctx)
+		}
+
+		return nil
+	}}
+
+	res := w.must(t)
+	if res.Orphans != 1 || res.Snapshots != 0 ||
+		!strings.Contains(res.Skipped, "snapshots: the work reached its limit") {
+		t.Errorf("the result = %+v, want the orphan deleted and a part that ended", res)
+	}
+
+	w.wantBlobs(t, stays)
+
+	if len(w.deletes) < 2 || w.deletes[1].Object != w.snapshot.ID || w.deletes[1].Outcome != audit.OutcomeFailure {
+		t.Errorf("the entries of the namespace = %+v, want the failure of the snapshot", w.deletes)
+	}
+}
+
+// TestSweepBrokenStore proves that each part of a run ends after three deletes in a row that
+// the blob store refuses.
+func TestSweepBrokenStore(t *testing.T) {
+	t.Parallel()
+
+	w := newSweepWorld(t)
+	w.retire = func(string) error { return source.ErrConflict }
+
+	for i := range 9 {
+		w.put(t, fmt.Sprintf("src-aaaaaaaaaaaaaaaaaaa%c", 'b'+i), fmt.Sprintf("pack-%d", i))
+	}
+
+	w.files = &broken{Store: w.files, prefix: "", remove: func(context.Context) error { return errBroken }}
+
+	res := w.must(t)
+	if res.Failed != 3 || len(w.deletes) != 6 ||
+		!strings.Contains(res.Skipped, "blobs with no snapshot: the blob store") {
+		t.Errorf("the result = %+v with %d entries, want three failures", res, len(w.deletes))
+	}
+}
+
+// TestSweepSomeBroken proves that refused deletes with others between them do not end a part
+// of a run.
+func TestSweepSomeBroken(t *testing.T) {
+	t.Parallel()
+
+	w := newSweepWorld(t)
+	w.retire = func(string) error { return source.ErrConflict }
+
+	for i := range 8 {
+		w.put(t, fmt.Sprintf("src-%caaaaaaaaaaaaaaaaaaa", 'b'+i*2), fmt.Sprintf("pack-%d", i%2))
+	}
+
+	w.files = &refusing{Store: w.files, suffix: "/pack-1"}
+
+	if res := w.must(t); res.Failed != 4 || res.Orphans != 4 || res.Skipped != "" {
+		t.Errorf("the result = %+v, want four failures and four deletes", res)
+	}
+}
+
+// refusing is a blob store that does not delete the keys with suffix.
+type refusing struct {
+	blob.Store
+
+	suffix string
+}
+
+func (r *refusing) Delete(ctx context.Context, key blob.Key) error {
+	if strings.HasSuffix(key.String(), r.suffix) {
+		return errBroken
+	}
+
+	if err := r.Store.Delete(ctx, key); err != nil {
+		return fmt.Errorf("delete: %w", err)
+	}
+
+	return nil
+}
+
+// TestSweepHungLease proves that a run whose time ends during the take of a lease does not
+// say that a backup runs.
+func TestSweepHungLease(t *testing.T) {
+	t.Parallel()
+
+	w := newSweepWorld(t)
+	w.limit = 50 * time.Millisecond
+	w.put(t, w.snapshot.ID, "pack-1")
+	w.hungLease = true
+
+	if res := w.must(t); !strings.Contains(res.Skipped, "limit") || strings.Contains(res.Skipped, "backup") ||
+		w.waits != 0 {
+		t.Errorf("the result = %+v with %d refused leases, want a run at its limit", res, w.waits)
+	}
+}
+
+// TestSweepStartsAnywhere proves that the snapshots, the namespaces and the directories have
+// another order in another run. With a random order, 40 equal runs are very improbable.
+func TestSweepStartsAnywhere(t *testing.T) {
+	t.Parallel()
+
+	first := map[string]map[string]bool{"snapshot": {}, "directory": {}, "namespace": {}}
+
+	w := newSweepWorld(t)
+
+	// The IDs of the snapshots are random, so a few of them can be close together.
+	for i := range 10 {
+		r := sourcetest.Request(acme)
+		r.Commit = fmt.Sprintf("%040x", i+1)
+		w.begin(t, r)
+	}
+
+	for _, id := range []namespace.ID{"ns-baaaaaaaaaaaaaaaaaaa", "ns-paaaaaaaaaaaaaaaaaaa"} {
+		other := w.ns
+		other.ID, other.Name = id, namespace.Name(id)
+		w.list = append(w.list, other)
+	}
+
+	w.put(t, "src-baaaaaaaaaaaaaaaaaaa", "pack-1")
+	w.put(t, "src-paaaaaaaaaaaaaaaaaaa", "pack-1")
+
+	var seen map[string]bool
+
+	note := func(kind, id string) {
+		if !seen[kind] {
+			seen[kind], first[kind][id] = true, true
+		}
+	}
+
+	w.retire = func(id string) error {
+		note("snapshot", id)
+
+		return source.ErrConflict
+	}
+	w.appendErr = func(id string) error {
+		note("directory", id)
+
+		return errBroken
+	}
+	w.files = &aged{
+		Store:  w.files,
+		change: func(*blob.Object) {},
+		list:   func(prefix string) { note("namespace", prefix) },
+	}
+
+	for range 40 {
+		seen = map[string]bool{}
+
+		w.must(t)
+	}
+
+	for kind, ids := range first {
+		if len(ids) < 2 {
+			t.Errorf("each run starts at the same %s: %v", kind, ids)
+		}
+	}
+}
+
 // TestSweepNoNamespace proves that a snapshot with no namespace is a failure.
 func TestSweepNoNamespace(t *testing.T) {
 	t.Parallel()
@@ -920,6 +1122,70 @@ func TestSweepMaintenanceStarts(t *testing.T) {
 	if res, err := w.sweep(t); !errors.Is(err, maintenance.ErrInMaintenance) || res.Failed != 0 {
 		t.Errorf("Sweep = %+v, %v; want ErrInMaintenance", res, err)
 	}
+}
+
+// TestSweepMaintenanceUnderLease proves that no delete starts after the start of maintenance
+// mode, also when the store of the snapshots and the audit log do not check it.
+func TestSweepMaintenanceUnderLease(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(w *sweepWorld){
+		"maintenance": func(w *sweepWorld) { w.state = maintenance.StateMaintenance },
+		"no answer":   func(w *sweepWorld) { w.stateErr = errBroken },
+	} {
+		w := newSweepWorld(t)
+		w.retire = func(string) error { return source.ErrConflict }
+		key := w.put(t, "src-aaaaaaaaaaaaaaaaaaaa", "pack-1")
+		w.afterLease = func() { change(w) }
+
+		res, err := w.sweep(t)
+		if errors.Is(err, maintenance.ErrInMaintenance) != (name == "maintenance") || res.Orphans != 0 ||
+			len(w.deletes) != 0 || w.held != 0 {
+			t.Errorf("%s: Sweep = %+v, %v with the entries %+v; want no delete", name, res, err, w.deletes)
+		}
+
+		w.wantBlobs(t, key)
+	}
+}
+
+// TestSweepDeniedAgain proves that a denial is final only when the authorizer decided and the
+// entry is stored.
+func TestSweepDeniedAgain(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		change func(cfg *sourcesvc.SweepConfig)
+		final  bool
+	}{
+		{"a denial", func(*sourcesvc.SweepConfig) {}, true},
+		{"no answer", func(cfg *sourcesvc.SweepConfig) { cfg.Authorizer = undecided{Authorizer: nil} }, false},
+		{"no entry", func(cfg *sourcesvc.SweepConfig) { cfg.Audit = noServerLog{SweepAudit: cfg.Audit} }, false},
+	} {
+		w := newSweepWorld(t)
+		w.grants.Revoke(sweeper, identity.ActionServerSweepSource, identity.ServerObject())
+
+		cfg := w.config(t)
+		tc.change(&cfg)
+
+		s, err := sourcesvc.NewSweeper(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = s.Sweep(t.Context())
+		if final := reflect.TypeOf(err) == reflect.TypeOf(durable.Permanent(errBroken)); final != tc.final ||
+			!errors.Is(err, identity.ErrDenied) {
+			t.Errorf("%s: Sweep = %v, final %v; want ErrDenied and final %v", tc.name, err, final, tc.final)
+		}
+	}
+}
+
+// noServerLog is an audit log that cannot store the entry of a run.
+type noServerLog struct{ sourcesvc.SweepAudit }
+
+func (noServerLog) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, errBroken
 }
 
 // TestNewSweeper proves that each dependency is required.
