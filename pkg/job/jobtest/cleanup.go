@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -249,10 +248,9 @@ func (tc *canceledPush) cancel(t *testing.T, h RecorderHarness, f fixture) job.J
 	if tc.lost {
 		expired(t, a.Claim)
 
-		_, err = claimAgainOf(t, h.Harness, runnerTwo, job.KindWriteBack)
-		if !errors.Is(err, durable.ErrNoWork) {
-			t.Fatalf("%s: claim after the cancel = %v, want ErrNoWork", tc.name, err)
-		}
+		// One claim ends the canceled phase. A poll until a deadline can return
+		// the error of the deadline.
+		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of "+tc.name+" after the cancel")
 	} else if err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
 		t.Fatalf("%s: Release = %v", tc.name, err)
 	}
