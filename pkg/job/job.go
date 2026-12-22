@@ -347,6 +347,9 @@ type Spec struct {
 	// of a runner job. WithRequiredLabels checks and sets them, and
 	// RequiredLabels reads them.
 	requiredLabels map[string]string
+	// revisionSource tells how the server got Location.Revision. The service
+	// sets it at the start, and WithRevisionSource checks it.
+	revisionSource RevisionSource
 }
 
 // The names that Spec.Defaulted holds.

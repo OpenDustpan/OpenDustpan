@@ -25,7 +25,8 @@ import (
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
 	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0
+		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0 ||
+		c.Source.missingPort()
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -578,6 +579,15 @@ func (s *service) create(
 		return Job{}, false, err
 	}
 
+	code, err := s.fixCommit(ctx, a, source, req, &spec)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	if code.replayed {
+		return code.replay, false, nil
+	}
+
 	j := s.newJob(a, &decided{
 		source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg, starterID: starterID,
 	})
@@ -587,7 +597,11 @@ func (s *service) create(
 		return Job{}, false, err
 	}
 
-	return s.persist(ctx, &j, fence, e, func() error { return s.checkStartWrite(ctx, a, req, &j, origin) })
+	e.Changes = append(e.Changes, code.changes...)
+
+	return s.persist(ctx, &j, &startWrite{
+		fence: fence, check: func() error { return s.checkStartWrite(ctx, a, req, &j, origin) }, fetch: code.fetch,
+	}, e)
 }
 
 // checkGates refuses a set of approval gates of one phase that the matching
@@ -963,10 +977,11 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 func (s *service) persist(
 	ctx context.Context,
 	j *Job,
-	fence namespace.Fence,
+	w *startWrite,
 	e audit.Entry,
-	checkWrite func() error,
 ) (Job, bool, error) {
+	fence, checkWrite := w.fence, w.check
+
 	// Defense in depth: the store refuses a clear of an expired key with no
 	// audit entry too, and it validates the entry of the start; this check
 	// stays so that a new caller cannot create a job with no record.
@@ -997,14 +1012,14 @@ func (s *service) persist(
 		return Job{}, false, err
 	}
 
-	stored, isNew, err := s.store.Create(ctx, *j, dispatch, fence, entries)
+	stored, isNew, err := s.storeStart(ctx, j, dispatch, w, entries)
 	if wait := waitOf(dispatch, err); wait != WaitNone {
 		j.Wait = wait
 		if checkErr := checkWrite(); checkErr != nil {
 			return Job{}, false, checkErr
 		}
 
-		stored, isNew, err = s.store.Create(ctx, *j, nil, fence, entries)
+		stored, isNew, err = s.storeStart(ctx, j, nil, w, entries)
 	}
 
 	if err == nil {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -221,6 +222,10 @@ type Tx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// BeginSource applies the rules of source.Store.Begin in this transaction,
+	// so that a job, its link and the fetch commit together. The isolation of a
+	// PostgreSQL transaction must be READ COMMITTED.
+	BeginSource(ctx context.Context, r *source.Request, job string, fence namespace.Fence) (source.Snapshot, bool, error)
 	// CancelOperation applies the rules of durable.Store.Cancel to the
 	// operation id.
 	CancelOperation(ctx context.Context, id durable.ID) error

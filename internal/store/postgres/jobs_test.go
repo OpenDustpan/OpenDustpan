@@ -571,6 +571,48 @@ func allowApplyClaimer(
 	return c
 }
 
+// jobHarness returns the harness of the suite of job.Store over s.
+func jobHarness(t *testing.T, s *postgres.Store) jobtest.Harness {
+	t.Helper()
+
+	j := s.Jobs()
+	setFreshSettingOff(t, j)
+
+	ops := s.DurableOperationsPort()
+	d := &jobDomain{s: s}
+
+	return jobtest.Harness{
+		Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+		Claimer: allowApplyClaimer(t, j, ops, s),
+		Domain:  d, WriteState: d.WriteState(), Claims: s,
+		FailAudit: func(t *testing.T) {
+			t.Helper()
+
+			// The trigger fails each insert into the audit log, so the append
+			// of a create fails after the insert of the job.
+			for _, q := range []string{
+				`CREATE FUNCTION fail_audit() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`,
+				`CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
+FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
+			} {
+				if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+					t.Fatalf("create the audit fault: %v", err)
+				}
+			}
+		},
+		AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
+			t.Helper()
+
+			_, err := postgres.Pool(s).Exec(t.Context(),
+				`UPDATE jobs SET created_at_ms = created_at_ms - $1 WHERE id = $2`, by.Milliseconds(), string(id))
+			if err != nil {
+				t.Fatalf("age job %s: %v", id, err)
+			}
+		},
+	}
+}
+
 func TestJobConformance(t *testing.T) {
 	t.Parallel()
 
@@ -583,42 +625,7 @@ func TestJobConformance(t *testing.T) {
 		t.Helper()
 
 		s := open(t, base)
-		j := s.Jobs()
-		setFreshSettingOff(t, j)
-
-		ops := s.DurableOperationsPort()
-		d := &jobDomain{s: s}
-
-		return jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
-			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(), Claims: s,
-			FailAudit: func(t *testing.T) {
-				t.Helper()
-
-				// The trigger fails each insert into the audit log, so the append
-				// of a create fails after the insert of the job.
-				for _, q := range []string{
-					`CREATE FUNCTION fail_audit() RETURNS trigger LANGUAGE plpgsql AS
-$$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`,
-					`CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
-FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
-				} {
-					if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
-						t.Fatalf("create the audit fault: %v", err)
-					}
-				}
-			},
-			AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
-				t.Helper()
-
-				_, err := postgres.Pool(s).Exec(t.Context(),
-					`UPDATE jobs SET created_at_ms = created_at_ms - $1 WHERE id = $2`, by.Milliseconds(), string(id))
-				if err != nil {
-					t.Fatalf("age job %s: %v", id, err)
-				}
-			},
-		}
+		return jobHarness(t, s)
 	})
 }
 

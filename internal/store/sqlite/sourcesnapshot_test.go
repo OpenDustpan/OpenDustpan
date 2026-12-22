@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -166,4 +167,30 @@ func TestSourceSnapshotOrderOfLinks(t *testing.T) {
 			t.Fatalf("move the links: %v", err)
 		}
 	}
+}
+
+// TestJobStartWithSourceConformance proves job.SourceStore over SQLite.
+func TestJobStartWithSourceConformance(t *testing.T) {
+	t.Parallel()
+
+	sourcetest.RunJobStart(t, func(t *testing.T) sourcetest.JobStartHarness {
+		t.Helper()
+
+		s := open(t)
+
+		return sourcetest.JobStartHarness{
+			Jobs: jobHarness(t, s), Starts: s.Jobs(), Snapshots: s.SourceSnapshots(),
+			Count: func(t *testing.T) (snapshots, links int) {
+				t.Helper()
+
+				err := sqlite.DB(s).QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM source_snapshots),
+					(SELECT COUNT(*) FROM source_snapshot_jobs)`).Scan(&snapshots, &links)
+				if err != nil {
+					t.Fatalf("count the snapshots: %v", err)
+				}
+
+				return snapshots, links
+			},
+		}
+	})
 }

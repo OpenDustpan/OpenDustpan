@@ -194,8 +194,11 @@ type ServiceConfig struct {
 	// RefProtected tells whether the ref of a start is protected. Nil keeps
 	// Spec.RefProtected false for every start.
 	RefProtected RefProtected
-	Executors    []Executor
-	Decider      Decider
+	// Source resolves the ref of a location with a connection to a Git host
+	// and starts the fetch of its code. Nil keeps the location as planned.
+	Source    *SourceConfig
+	Executors []Executor
+	Decider   Decider
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
@@ -277,6 +280,7 @@ type service struct {
 	units        UnitResolver
 	planner      Planner
 	refProtected RefProtected
+	source       *SourceConfig
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
@@ -327,6 +331,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		units:        cfg.Units,
 		planner:      cfg.Planner,
 		refProtected: cfg.RefProtected,
+		source:       cfg.Source,
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,

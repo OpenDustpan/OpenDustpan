@@ -576,6 +576,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
+		Source:       nil,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
 		Authorizer:   r.authz,
@@ -1212,6 +1213,7 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
+		Source:       nil,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
 		Authorizer:   r.authz,
@@ -1939,6 +1941,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Freezes:      nil,
 			Switches:     nil,
 			RefProtected: r.refProtected,
+			Source:       nil,
 			Now:          nil,
 			NewID:        nil,
 			Log:          slog.New(slog.DiscardHandler),

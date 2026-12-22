@@ -1054,6 +1054,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Denials:      redactDenials{},
 		Freezes:      nil,
 		RefProtected: nil,
+		Source:       nil,
 		Switches:     nil,
 		Now:          nil,
 		NewID:        nil,

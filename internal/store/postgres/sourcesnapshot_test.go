@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -375,4 +377,35 @@ func TestSourceSnapshotFetchCannotEndInComplete(t *testing.T) {
 	if err = <-done; err != nil {
 		t.Errorf("Complete: %v", err)
 	}
+}
+
+// TestJobStartWithSourceConformance proves job.SourceStore over PostgreSQL.
+func TestJobStartWithSourceConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	sourcetest.RunJobStart(t, func(t *testing.T) sourcetest.JobStartHarness {
+		t.Helper()
+
+		s := open(t, base)
+
+		return sourcetest.JobStartHarness{
+			Jobs: jobHarness(t, s), Starts: s.Jobs(), Snapshots: s.SourceSnapshots(),
+			Count: func(t *testing.T) (snapshots, links int) {
+				t.Helper()
+
+				err := postgres.Pool(s).QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM source_snapshots),
+					(SELECT COUNT(*) FROM source_snapshot_jobs)`).Scan(&snapshots, &links)
+				if err != nil {
+					t.Fatalf("count the snapshots: %v", err)
+				}
+
+				return snapshots, links
+			},
+		}
+	})
 }

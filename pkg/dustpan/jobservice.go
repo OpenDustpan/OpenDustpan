@@ -89,6 +89,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
 		RefProtected: nil,
+		Source:       nil,
 		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
@@ -99,6 +100,10 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	setJobRefProtected(&svcCfg, cfg)
+
+	if err := setJobSource(&svcCfg, svc, cfg); err != nil {
+		return nil, fmt.Errorf("job service: %w", err)
+	}
 
 	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
