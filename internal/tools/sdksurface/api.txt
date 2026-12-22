@@ -191,6 +191,7 @@ const pkg/backup.ActionDroppedRunnerCredentials untyped string = "restore:drop-r
 const pkg/backup.ActionDroppedTOTPAttempts untyped string = "restore:drop-totp-attempts"
 const pkg/backup.ActionEndedTOTPDisable untyped string = "restore:end-totp-disable"
 const pkg/backup.ActionEndedTOTPLocks untyped string = "restore:end-totp-locks"
+const pkg/backup.AfterSwapCommand untyped string = "run opendustpan restore --backup "
 const pkg/backup.AfterSwapText untyped string = "the database is restored, and blobs that it names can be missing"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
@@ -216,6 +217,7 @@ const pkg/backup.KindInteger pkg/backup.Kind = 2
 const pkg/backup.KindJSON pkg/backup.Kind = 6
 const pkg/backup.KindText pkg/backup.Kind = 1
 const pkg/backup.KindTime pkg/backup.Kind = 4
+const pkg/backup.LiveBlobDiffersText untyped string = "the restore does not overwrite it"
 const pkg/backup.MaxAuditedPrincipals untyped int = 100
 const pkg/backup.MaxCleanupDeferrals untyped int = 10
 const pkg/backup.MaxRegistryFileBytes int64 = 536870912
@@ -2643,6 +2645,8 @@ func (*pkg/backup.DamagedJobError).JobID() string
 func (*pkg/backup.DamagedJobError).Reason() string
 func (*pkg/backup.DamagedJobError).UnitID() string
 func (*pkg/backup.DamagedJobError).Unwrap() error
+func (*pkg/backup.LiveBlobDiffersError).Error() string
+func (*pkg/backup.LiveBlobDiffersError).Is(target error) bool
 func (*pkg/backup.LiveBlobsError).Error() string
 func (*pkg/backup.LiveBlobsError).Is(target error) bool
 func (*pkg/backup.Manifest).UnmarshalJSON(data []byte) error
@@ -4311,6 +4315,7 @@ func pkg/audit/audittest.RunEntryReader(t *testing.T, newStore pkg/audit/auditte
 func pkg/audit/audittest.RunFeed(t *testing.T, newStore pkg/audit/audittest.FeedFactory)
 func pkg/audit/audittest.RunFeedInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/audit/audittest.FeedMaintenanceStore)
 func pkg/backup.AddRestoreEvent(stored string, object string) (string, bool, error)
+func pkg/backup.AfterSwapErrorText(restored pkg/backup.ID, before pkg/backup.ID, cause error) string
 func pkg/backup.AttemptOf(token int64) string
 func pkg/backup.Check(ctx context.Context, target pkg/blob.Store, id pkg/backup.ID) error
 func pkg/backup.CheckColumns(table string, listed []string, live []string) error
@@ -5992,6 +5997,7 @@ type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
 type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
+type pkg/backup.LiveBlobDiffersError struct{Key string; Backup pkg/backup.ID}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
 type pkg/backup.MFARestore struct{Carried pkg/backup.CarriedTOTPLocks; Ended pkg/backup.EndedTOTPLocks; Dropped pkg/backup.DroppedTOTPAttempts; Cleared pkg/backup.ClearedRecoveryCodes; CarriedDisables []pkg/backup.CarriedTOTPDisable; EndedDisables []pkg/backup.EndedTOTPDisable}
 type pkg/backup.Manifest struct{CreatedAt time.Time "json:\"createdAt\""; ID pkg/backup.ID "json:\"id\""; Dialect pkg/backup.Dialect "json:\"dialect\""; PrimaryInstallations []string "json:\"primaryInstallations\""; WrapperIDs []string "json:\"wrapperIds\""; Blobs []pkg/backup.ManifestBlob "json:\"blobs\""; Version string "json:\"version\""; SQLSHA256 string "json:\"sqlSha256\""; Format int "json:\"format\""; SchemaVersion int "json:\"schemaVersion\""; SQLSize int64 "json:\"sqlSize\""; Attempt string "json:\"attempt\""; RowCounts map[string]int64 "json:\"rowCounts\""; SQLFormat string "json:\"sqlFormat\""; SQLFiles []pkg/backup.PortableFile "json:\"sqlFiles\""; InstallationKind pkg/installation.Kind "json:\"installationKind\""; Unverified []string "json:\"unverified,omitempty\""; Damaged []pkg/backup.DamagedBlob "json:\"damaged,omitempty\""; RegistryFiles map[string]pkg/backup.RegistryFileSection "json:\"registryFiles\""}

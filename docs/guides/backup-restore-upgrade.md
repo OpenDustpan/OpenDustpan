@@ -188,7 +188,7 @@ For each blob of the backup, the restore does one of these:
 
 - The key is absent from the blob store of the server: the restore writes the blob.
 - The key holds the bytes of the manifest: the blob stays as it is.
-- The key holds other bytes: the restore stops and writes nothing over them. These bytes matched their live row, so they are live data that is newer or different. The restore then fails with the text `backup data is corrupt`, and the audit log holds an entry that names the key. `--force` does not change this.
+- The key holds other bytes: the restore stops and writes nothing over them. These bytes matched their live row, so they are live data that is newer or different. The restore then fails with the text `live blob "<key>" has other bytes than backup bkp-<id>, and the restore does not overwrite it`, and the audit log holds an entry that names the key. `--force` does not change this.
 
 Each registry release file of the backup goes through the same write-once rule, keyed by its SHA-256 content key. The restore reads every named file from the backup target and checks each copy against its SHA-256 key before any registry file becomes visible. A file that the backup does not hold, or whose bytes do not match its key, stops the restore before it writes any registry file. The error names the SHA-256 key and the command `opendustpan backup`. A live blob that already holds the key with other bytes stops the restore, as for every other blob.
 
@@ -382,26 +382,44 @@ writes the blob into the blob store of the server.
 When the manifest or a blob changes before the swap, the restore ends `failed`
 and the live data stays as it was. After the swap, the server copies each blob
 that the restored data names and that is missing in its blob store. When the
-manifest or such a blob changed, the server writes no blob from it, and the
-restore ends `failed` with this text:
+manifest or such a blob changed, the server writes no changed bytes, and the
+restore ends `failed` with a text like this one:
 
 ```text
-backup data is corrupt: the database is restored, and blobs that it names can be missing: run opendustpan restore --backup bkp-<id> to restore the data from before this restore
+object "blobs/<key>" of the backup has other bytes than the manifest names: backup data is corrupt: the database is restored, and blobs that it names can be missing: make sure that nobody else can write to the backup target, then run opendustpan restore --backup bkp-<id> to restore the data from before this restore
 ```
 
 The restored database is then live, and the server leaves the maintenance mode
-that it entered. Do these steps:
+that it entered. Keep users out of the installation, because a stack or a
+workspace whose blob is missing cannot be read. Then do these steps in this
+order:
 
-1. Keep users out of the installation, because a stack or a workspace whose
-   blob is missing cannot be read.
-2. Run the command in the text. It restores the backup that the server made
-   before the restore. You can also restore another backup.
-   The backups in one target share the objects under `blobs/`. If such an object
-   changed, this restore ends `failed` before its swap and names the problem.
-   Then put the object back, for example from an earlier object version of the
-   store, and run the command again.
-3. Find out who can write to the backup target, before you use its backups
-   again.
+1. Find out who can write to the backup target, and take the write access away
+   from everybody but the server. A backup has no signature. So a backup in a
+   target that somebody else can write to is not safe to restore, also when the
+   check of step 2 finds nothing: a person who changes a blob can change the
+   manifest to match it.
+2. Run `opendustpan backup check` for the backup that the text names. It is the
+   backup that the server made before the restore. The backups in one target
+   share the objects under `blobs/`, so a changed object can be a part of this
+   backup too. The check names such an object. Put the object back, for example
+   from an earlier object version of the store.
+3. Run the restore command in the text. You can also restore another backup from
+   a target that nobody else could write to.
+   When more live blobs are missing than the bound allows, this restore stops
+   before its swap and says so, also with `--force`. Then copy the missing
+   objects from `blobs/<key>` of the backup target to `<key>` in the blob store of
+   the server, after the check of step 2, and run the command again.
+
+Two other texts can follow a swap. Each one says that the database is restored:
+
+- `live blob "<key>" has other bytes than backup bkp-<id>`: the backup is good,
+  and the blob store of the server has other bytes at this key. The restore does
+  not overwrite them. Copy the object `blobs/<key>` of the backup target to
+  `<key>` in the blob store of the server. Then run the command in the text.
+- `restore failed`: a check did not end after 5 tries, for example because the
+  backup target did not answer. The server log has the cause. Remove the cause,
+  then run the command in the text.
 
 ### Staging areas and temporary blobs
 

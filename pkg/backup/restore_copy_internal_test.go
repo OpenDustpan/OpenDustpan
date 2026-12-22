@@ -246,10 +246,10 @@ func TestCopyBlobsCopiesNothingForAConflictingManifest(t *testing.T) {
 	live := &eventLive{RestoreLive: nil, events: nil, err: nil}
 	s := keyService(live)
 
-	err := s.copyBlobs(t.Context(), keyInput(), noFence(), []ManifestBlob{
+	err := s.copyBlobs(t.Context(), keyInput(), noFence(), checkedBlobs([]ManifestBlob{
 		{Key: key, Size: 5, MD5: "abc", Sealed: false},
 		{Key: key, Size: 6, MD5: "abc", Sealed: false},
-	})
+	}))
 	if !errors.Is(err, ErrConflictingBlob) {
 		t.Fatalf("copyBlobs: err = %v, want ErrConflictingBlob", err)
 	}
@@ -264,9 +264,9 @@ func TestCopyBlobsRefusesAProtectedKeyInTheParallelPath(t *testing.T) {
 	live := &eventLive{RestoreLive: nil, events: nil, err: nil}
 	s := keyService(live)
 
-	err := s.copyBlobs(t.Context(), keyInput(), noFence(), []ManifestBlob{
+	err := s.copyBlobs(t.Context(), keyInput(), noFence(), checkedBlobs([]ManifestBlob{
 		{Key: "audit-checkpoints/epochs/0001/6163/abc", Size: 1, MD5: "", Sealed: false},
-	})
+	}))
 	if !errors.Is(err, ErrProtectedKey) {
 		t.Fatalf("copyBlobs: err = %v, want ErrProtectedKey", err)
 	}
@@ -274,4 +274,13 @@ func TestCopyBlobsRefusesAProtectedKeyInTheParallelPath(t *testing.T) {
 	if len(live.events) != 1 || !strings.Contains(live.events[0], "refused blob key") {
 		t.Errorf("events = %v, want one refusal", live.events)
 	}
+}
+
+// checkedBlobs returns a checked manifest that names blobs only.
+func checkedBlobs(blobs []ManifestBlob) checkedManifest {
+	var manifest checkedManifest
+
+	manifest.Blobs = blobs
+
+	return manifest
 }

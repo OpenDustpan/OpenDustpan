@@ -3,6 +3,7 @@ package client_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,12 +13,57 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
-// TestRestoreRefusedAfterTheSwapNamesTheBackupBeforeIt proves that a restore
-// that refused its backup after the swap tells the operator to restore the
-// backup from before it, and not to run the same restore again. The test sets
-// the admin token, so it cannot run in parallel.
-func TestRestoreRefusedAfterTheSwapNamesTheBackupBeforeIt(t *testing.T) {
+// errTargetDown is an error that the backup package does not know.
+var errTargetDown = errors.New("the backup target does not answer")
+
+// TestRestoreFailedAfterTheSwapShowsOneCommand proves that the error of a
+// restore that failed after its swap has one command, with the server address,
+// for the texts that the server stores. The test sets the admin token, so it
+// cannot run in parallel.
+func TestRestoreFailedAfterTheSwapShowsOneCommand(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
+
+	for name, tc := range map[string]struct {
+		cause error
+		args  string
+	}{
+		"corrupt backup": {cause: backup.ErrCorrupt, args: "bkp-before to restore the data from before this restore"},
+		"unknown kind":   {cause: backup.ErrManifestKindInvalid, args: "bkp-before to restore the data"},
+		"live blob": {
+			cause: &backup.LiveBlobDiffersError{Key: "namespaces/ns-a/x", Backup: "bkp-aaa"}, args: "bkp-aaa again",
+		},
+		"target down": {cause: errTargetDown, args: "bkp-aaa again"},
+	} {
+		text := backup.AfterSwapErrorText("bkp-aaa", "bkp-before", tc.cause)
+		got, server := failedRestoreLine(t, text)
+
+		if want := ", then run opendustpan restore --server " + server + " --backup " + tc.args; !strings.Contains(got, want) {
+			t.Errorf("%s: restore = %q, want it to hold %q", name, got, want)
+		}
+
+		if n := strings.Count(got, "run opendustpan "); n != 1 {
+			t.Errorf("%s: restore = %q has %d commands, want 1", name, got, n)
+		}
+	}
+}
+
+// TestRestoreStoppedAtALiveBlobNamesTheBackupCheck proves the help of a
+// restore that stopped before its swap at a live blob that differs.
+func TestRestoreStoppedAtALiveBlobNamesTheBackupCheck(t *testing.T) {
+	t.Setenv(client.AdminTokenEnvVar, "test-token")
+
+	differs := &backup.LiveBlobDiffersError{Key: "namespaces/ns-a/x", Backup: "bkp-aaa"}
+	got, server := failedRestoreLine(t, differs.Error())
+
+	if want := "run opendustpan backup check --server " + server + " --backup bkp-aaa "; !strings.Contains(got, want) {
+		t.Errorf("restore = %q, want it to hold %q", got, want)
+	}
+}
+
+// failedRestoreLine runs a restore of the backup bkp-aaa whose row fails with
+// text, and returns the error of the command and the server address.
+func failedRestoreLine(t *testing.T, text string) (line, server string) {
+	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		doc := map[string]string{"id": "rst-test"}
@@ -25,8 +71,7 @@ func TestRestoreRefusedAfterTheSwapNamesTheBackupBeforeIt(t *testing.T) {
 		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusAccepted)
 		} else {
-			doc["state"], doc["preBackupID"] = "failed", "bkp-before"
-			doc["error"] = backup.ErrCorrupt.Error() + ": " + backup.AfterSwapText
+			doc["state"], doc["preBackupID"], doc["error"] = "failed", "bkp-before", text
 		}
 
 		if err := json.NewEncoder(w).Encode(doc); err != nil {
@@ -42,8 +87,5 @@ func TestRestoreRefusedAfterTheSwapNamesTheBackupBeforeIt(t *testing.T) {
 		t.Fatal("restore = nil, want the failure")
 	}
 
-	got, want := err.Error(), "run opendustpan restore --server "+srv.URL+" --backup bkp-before "
-	if !strings.Contains(got, want) || strings.Contains(got, "--backup bkp-aaa again") {
-		t.Fatalf("restore = %q, want it to hold %q and no hint to run the same restore again", got, want)
-	}
+	return err.Error(), srv.URL
 }

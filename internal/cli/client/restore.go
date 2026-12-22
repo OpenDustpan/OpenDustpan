@@ -68,12 +68,6 @@ const restoreActiveWorkText = "cannot enter maintenance mode while work is activ
 // run the same restore with --force, which cancels it.
 const restoreForceHelp = "end that work, or run opendustpan restore --server %s --backup %s --force to cancel it"
 
-// restoreAfterSwapHelp names the one command that helps after a restore that
-// refused the backup after its swap: a restore of the backup of the data from
-// before it.
-const restoreAfterSwapHelp = "run opendustpan restore --server %s --backup %s to restore the data from before " +
-	"this restore"
-
 // restoreCorruptHelp names the one command that helps after a restore of a
 // backup with corrupt data: the check of the backup, which names each missing
 // or bad object. A second run of the same restore fails in the same way.
@@ -267,13 +261,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 
 	if doc.State != stateSucceeded {
-		return fmt.Errorf(
-			"%w %s: %s: %s",
-			ErrRestoreFailed,
-			started.ID,
-			restoreFailureText(doc),
-			restoreFailureHelp(doc, f, server, id),
-		)
+		return fmt.Errorf("%w %s: %s", ErrRestoreFailed, started.ID, restoreFailureLine(doc, f, server, id))
 	}
 
 	return nil
@@ -610,6 +598,21 @@ func waitRestoreMissing(ctx context.Context, timer *time.Timer, params restoreRe
 	}
 }
 
+// restoreFailureLine answers the error text of a failed restore and the one
+// command that helps. The text of a restore that failed after its swap ends
+// with its command already, so the line adds only the server address to it.
+func restoreFailureLine(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
+	text := restoreFailureText(doc)
+
+	if state, next, ok := strings.Cut(text, backup.AfterSwapText); ok {
+		if step, args, found := strings.Cut(next, backup.AfterSwapCommand); found {
+			return state + backup.AfterSwapText + step + "run opendustpan restore --server " + server + " --backup " + args
+		}
+	}
+
+	return text + ": " + restoreFailureHelp(doc, f, server, id)
+}
+
 // restoreFailureText answers the error text of a failed restore row, or a
 // fallback when the row holds none.
 func restoreFailureText(doc RestoreStatusResponse) string {
@@ -624,8 +627,7 @@ func restoreFailureText(doc RestoreStatusResponse) string {
 // restore. A restore without --force that active work stopped gets the
 // --force command. A restore that damaged or missing live blobs stopped gets
 // the repair or the check of the blob store first. A restore of a backup with
-// corrupt data gets the backup check command. A restore that refused the backup
-// after its swap gets the restore of the backup before it. A restore that would leave too
+// corrupt data gets the backup check command. A restore that would leave too
 // few working break-glass accounts, or with a break-glass account that has a
 // local password, gets the request to restore another backup. Every other failure gets the same restore command again.
 func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
@@ -656,15 +658,12 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 // restoreTextHelp answers the command that helps after a failed restore whose
 // error code names no help. The error text chooses it.
 func restoreTextHelp(doc RestoreStatusResponse, server, id string) string {
-	if strings.Contains(doc.Error, backup.AfterSwapText) && strings.TrimSpace(doc.PreBackupID) != "" {
-		return fmt.Sprintf(restoreAfterSwapHelp, server, doc.PreBackupID)
-	}
-
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {
 		return restoreDamagedJobHelp
 	}
 
-	if strings.HasSuffix(strings.TrimSpace(doc.Error), backup.ErrCorrupt.Error()) {
+	if strings.HasSuffix(strings.TrimSpace(doc.Error), backup.ErrCorrupt.Error()) ||
+		strings.HasSuffix(strings.TrimSpace(doc.Error), backup.LiveBlobDiffersText) {
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
 	}
 

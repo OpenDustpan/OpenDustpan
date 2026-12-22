@@ -270,8 +270,11 @@ func verifyTargetBlob(ctx context.Context, target blob.Store, ref ManifestBlob) 
 	}
 
 	if counter.size != ref.Size || !bytes.Equal(counter.hash.Sum(nil), wantMD5) {
-		return fmt.Errorf("%w: blob %q holds %d bytes, the manifest names %d",
-			ErrCorrupt, ref.Key, counter.size, ref.Size)
+		return &objectDiffersError{
+			detail: fmt.Errorf("%w: blob %q holds %d bytes, the manifest names %d",
+				ErrCorrupt, ref.Key, counter.size, ref.Size),
+			key: source,
+		}
 	}
 
 	return nil
