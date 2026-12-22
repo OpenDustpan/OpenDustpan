@@ -48,6 +48,8 @@ func (f startFixture) create(t *testing.T, kind stack.UpdateKind, dryRun bool) s
 		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}}, ID: stack.UpdateID(ident.NewID("")),
 		Kind: kind, Status: stack.StatusNotStarted, Ref: f.ref, DryRun: dryRun, Version: 0, Revision: 1,
 		CreatedBy: "", JobID: "", GitHead: "", CLIVersion: "", RestoredFrom: 0, CheckpointBytes: 0,
+		GateBasis: "",
+		EndReason: "",
 	}
 
 	key := stack.UpdateKey{NewKey: noItemKey}

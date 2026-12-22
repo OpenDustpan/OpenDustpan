@@ -1793,6 +1793,8 @@ type Update struct {
 	JobID                 string
 	GitHead               string
 	CliVersion            string
+	GateBasis             string
+	EndReason             string
 }
 
 type UpdateEvent struct {

@@ -127,6 +127,7 @@ func openLargeCheckpointFixture(t *testing.T) *largeCheckpointFixture {
 
 	u, err := svc.Create(t.Context(), ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create update: %v", err)

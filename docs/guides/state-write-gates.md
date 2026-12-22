@@ -212,10 +212,22 @@ The Pulumi CLI marks such a preview with the option `dryRun`. The server keeps
 the option with the update and refuses each save of state of that update with
 `409`, so the option does not go around a gate.
 
-A new gate does not stop a Pulumi update that a client created before you saved
-the gate. An update that no client started has no time limit, and each person
-who can write the stack and knows the ID of the update can start it. A start with
-the token of a job meets the gates again.
+The Pulumi CLI creates an update first and starts it with a second request. The
+start gives the lease that saves state. The server checks the gates again at the
+start when something that they read at the create changed: a gate, a path set, an
+approval rule, the collection or the labels of the stack, or the person and
+their groups. When nothing changed, the start writes no second decision record.
+A start with the token of a job always meets the gates again.
+
+A gate that refuses the start ends the update as canceled. The Pulumi CLI shows
+the message of the gate, and the stack is free for the next command. The access
+limits hold at each start too. A refusal of an access limit is about the person,
+so it leaves the update as it is. A refused start with the token of a job leaves
+the update too, because a job must not end the update of a person.
+
+When the gates change while the server checks the start, the server checks again.
+After three such changes, it answers `503` with the code `gate.unavailable`, and
+the update did not start. Run the command again.
 
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass

@@ -73,6 +73,9 @@ type UpdateStore interface {
 	// ErrUpdateConflict and manuallock.ErrLocked, and stores nothing. The store
 	// reads the lock in the transaction of the start. A job phase that started
 	// before the lock passes it: LockPassFrom gives the start of the phase.
+	// A mutating u fails with ErrGatesChanged, and stores nothing, when
+	// GateRevisionFrom gives a revision and the gate configuration of the stack
+	// has another one in the transaction of the start.
 	// Any u fails with ErrConcurrentModification unless the store holds
 	// u.Revision-1. It keeps the CreatedBy and RestoredFrom of u.
 	StartUpdate(ctx context.Context, u Update, fence namespace.Fence) (Update, error)
@@ -504,7 +507,9 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		JobID: "",
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
-		GitHead: plan.GitHead,
+		GitHead:   plan.GitHead,
+		GateBasis: plan.GateBasis,
+		EndReason: "",
 		// The CLI version comes with the start, not with the create.
 		CLIVersion:      "",
 		RestoredFrom:    plan.RestoredFrom,
@@ -535,12 +540,16 @@ func (s *Updates) Start(ctx context.Context, ref Ref, id UpdateID) (Started, err
 func (s *Updates) StartWithJournalVersion(
 	ctx context.Context, ref Ref, id UpdateID, journalVersion int64,
 ) (Started, error) {
-	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: "", CLIVersion: ""}, journalVersion)
+	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: "", CLIVersion: "", GateRevision: ""}, journalVersion)
 }
 
 // ErrInvalidCLIVersion reports a StartedBy.CLIVersion that is neither a CLI
 // release version nor empty.
 var ErrInvalidCLIVersion = errors.New("invalid CLI version")
+
+// ErrGatesChanged reports a start whose gate configuration is not the one that
+// the check before the start read. The caller checks the gates again.
+var ErrGatesChanged = errors.New("the gates changed before the start")
 
 // maxCLIVersionBytes bounds the CLI version that a start stores.
 const maxCLIVersionBytes = 32
@@ -593,6 +602,10 @@ type StartedBy struct {
 	// StartBy stores it on the update and refuses a value that ValidCLIVersion
 	// refuses.
 	CLIVersion string
+	// GateRevision is the revision of the gate configuration that the check of
+	// the gates before this start read. StartBy fails with ErrGatesChanged when
+	// the store holds another one. It is empty for a start with no such check.
+	GateRevision string
 }
 
 // StartBy starts the update like StartWithJournalVersion, for the caller by.
@@ -655,9 +668,9 @@ func (s *Updates) StartBy(
 	u.JobID = by.JobID
 	u.CLIVersion = by.CLIVersion
 
-	// The pass always comes from this service: it replaces a pass that the
-	// caller put in the context.
-	u, err = s.updates.StartUpdate(WithLockPass(ctx, pass), u, fence)
+	// The pass and the gate revision always come from this service: they
+	// replace the values that the caller put in the context.
+	u, err = s.updates.StartUpdate(WithGateRevision(WithLockPass(ctx, pass), by.GateRevision), u, fence)
 	if err != nil {
 		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, err)
 	}
@@ -665,6 +678,32 @@ func (s *Updates) StartBy(
 	s.sweepStackOnStart(ctx, ns.ID, ref)
 
 	return Started{Token: tok, Update: u}, nil
+}
+
+// EndUnstarted ends an update that did not start as canceled and stores the
+// reason. It holds no lock, so nothing is freed. It returns ErrUpdateNotFound,
+// ErrWrongUpdateState for an update that started or ended, and
+// ErrConcurrentModification when another request changed the update.
+func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason string) (Update, error) {
+	fence, err := s.fence(ctx, ref)
+	if err != nil {
+		return Update{}, err
+	}
+
+	u, err := s.Get(ctx, ref, id)
+	if err != nil {
+		return Update{}, err
+	}
+
+	if u, err = u.endUnstarted(s.clock(), reason); err != nil {
+		return Update{}, err
+	}
+
+	if err = s.updates.SaveUpdate(ctx, u, fence); err != nil {
+		return Update{}, fmt.Errorf("end update %s of %s before its start: %w", id, ref, err)
+	}
+
+	return u, nil
 }
 
 // Renew extends the update's lease to d from now.
@@ -979,7 +1018,7 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 	u, err := s.Create(
 		ctx,
 		ref,
-		Plan{Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: ""},
+		Plan{Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		return Update{}, err
@@ -1037,7 +1076,7 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 	u, err := s.Create(
 		ctx,
 		ref,
-		Plan{Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: ""},
+		Plan{Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		return Update{}, err

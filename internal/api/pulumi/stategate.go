@@ -2,6 +2,8 @@ package pulumi
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -78,50 +80,168 @@ func claimsJobToken(p identity.Principal) bool {
 	return p.JobID != "" || p.Credential == identity.CredentialJobToken
 }
 
-// guardJobStart asks the state guard before the update of the path starts with
-// a job token. It returns true when the start may go on. When it returns false,
-// the answer is written.
+// maxStartChecks is how many times one start checks the gates while their
+// configuration changes between the check and the start.
+const maxStartChecks = 3
+
+// gatesMovedText is the message of a start whose gates changed after each of
+// its checks.
+const gatesMovedText = "The gates changed while the server checked this start, so the update did not start. " +
+	"Run the command again. (error " + errcode.GateUnavailable + ")"
+
+// guardStart asks the state guard before the update u starts, and returns the
+// revision of the gates that the check read, for the store. When it returns
+// false, the answer is written.
 //
-// Another principal can have created the update, and the start gives the lease
-// that saves state. So this check does not rely on the check of the create:
-// without it, a job that may only plan could save state through the update of a
-// person. Any other credential starts an update that met the gates at its create.
-func (h *Handler) guardJobStart(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
-) bool {
-	if !claimsJobToken(p) {
-		return true
+// Time can pass between the create and the start, and another principal can
+// start the update. So this check does not rely on the check of the create.
+// The gates run again when something that they read at the create changed. A
+// job token always meets them: without that, a job that may only plan could
+// save state through the update of a person.
+func (h *Handler) guardStart(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, u stack.Update,
+) (string, bool) {
+	check, answer := h.checkPlan(w, r, p, obj, plannedWrite{kind: u.Kind, dryRun: u.DryRun})
+	if answer != planAsks {
+		return "", answer == planPasses
 	}
 
-	ref, id, ok := h.updateTarget(w, r)
-	if !ok {
-		return false
+	ctx := r.Context()
+
+	out := h.admit.AdmitStart(ctx, stateWriteOf(p, obj, check), u.GateBasis, h.denialOf(r, p, obj, check))
+	if !h.writeOutcome(ctx, w, out) {
+		h.endRefusedUpdate(ctx, p, u, out)
+
+		return "", false
 	}
 
-	u, err := h.updates.Get(r.Context(), ref, id)
-	if err != nil {
-		h.writeStateError(w, r, p, obj, err)
-
-		return false
-	}
-
-	return h.guardUpdate(w, r, p, obj, stack.Plan{
-		Kind: u.Kind, DryRun: u.DryRun, CreatedBy: u.CreatedBy, RestoredFrom: u.RestoredFrom, GitHead: u.GitHead,
-	})
+	return out.Revision, true
 }
 
-// guardUpdate asks the state guard about the update of plan, before its
-// create or its start with a job token. It returns true when the request may go
-// on. When it returns false, the answer is written, as guardStateWrite does.
+// endRefusedUpdate ends the update u when the gates refused its start, so that
+// nobody starts it later. A refusal that is about the caller (an access limit
+// or the job model) leaves the update to its creator. A job token never ends an
+// update, because the update can be the one of a person. The refusal is answered
+// already: a failed end is logged, and the next start meets the gates again.
+func (h *Handler) endRefusedUpdate(ctx context.Context, p identity.Principal, u stack.Update, out stategate.Outcome) {
+	if !out.GatesRefused() || claimsJobToken(p) || u.Status != stack.StatusNotStarted {
+		return
+	}
+
+	reason := "state.write refused the start with " + out.Code + ", decision record " + string(out.Refusal.Record)
+	if _, err := h.updates.EndUnstarted(ctx, u.Ref, u.ID, reason); err != nil {
+		h.logger.WarnContext(ctx, "refused update not ended",
+			slog.String("update", u.ID.String()), slog.Any("error", err))
+	}
+}
+
+// startChecked checks the gates and starts the update id. The store refuses the
+// start when the gates changed after the check, and the check runs again then.
+// When it returns false, the answer is written.
+func (h *Handler) startChecked(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, s updateStart,
+) (stack.Started, bool) {
+	var none stack.Started
+
+	ctx := r.Context()
+
+	for range maxStartChecks {
+		u, err := h.updates.Get(ctx, s.ref, s.id)
+		if err != nil {
+			h.writeStateError(w, r, p, obj, err)
+
+			return none, false
+		}
+
+		// An update that started or ended cannot start again: StartBy refuses
+		// it, and the gates write no record for it. A job token meets the
+		// check of its job for each update.
+		if u.Status == stack.StatusNotStarted || claimsJobToken(p) {
+			revision, ok := h.guardStart(w, r, p, obj, u)
+			if !ok {
+				return none, false
+			}
+
+			s.by.GateRevision = revision
+		}
+
+		started, err := h.updates.StartBy(ctx, s.ref, s.id, s.by, s.journal)
+		if err == nil {
+			return started, true
+		}
+
+		if !errors.Is(err, stack.ErrGatesChanged) {
+			h.writeStateError(w, r, p, obj, err)
+
+			return none, false
+		}
+	}
+
+	h.guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj,
+		Reason:       "state.write refused with " + errcode.GateUnavailable + ": the gates changed during each check",
+		ReasonWithin: nil, Window: 0,
+	})
+	h.writeFailure(ctx, w, coded(http.StatusServiceUnavailable, gatesMovedText, errcode.GateUnavailable))
+
+	return none, false
+}
+
+// updateStart is one start request of an update: the update, who starts it and
+// the journal version.
+type updateStart struct {
+	ref     stack.Ref
+	id      stack.UpdateID
+	by      stack.StartedBy
+	journal int64
+}
+
+// guardUpdate asks the state guard about the update of plan before its create.
+// It returns the basis of the decision, to store with the update. When it
+// returns false, the answer is written, as guardStateWrite does.
+func (h *Handler) guardUpdate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
+) (string, bool) {
+	check, answer := h.checkPlan(w, r, p, obj, plannedWrite{kind: plan.Kind, dryRun: plan.DryRun})
+	if answer != planAsks {
+		return "", answer == planPasses
+	}
+
+	out, ok := h.admitStateWrite(w, r, p, obj, check)
+
+	return out.Basis, ok
+}
+
+// plannedWrite is what checkPlan reads of an update.
+type plannedWrite struct {
+	kind   stack.UpdateKind
+	dryRun bool
+}
+
+// planAnswer is what checkPlan decides for an update.
+type planAnswer int
+
+const (
+	// planRefused means that the update is refused, and the answer is written.
+	// It is the zero value, so an answer that nobody set refuses.
+	planRefused planAnswer = iota
+	// planPasses means that the update writes no state and meets no gate.
+	planPasses
+	// planAsks means that the update meets the gates.
+	planAsks
+)
+
+// checkPlan returns what the update plan writes, and whether its create and its
+// start ask the gates.
 //
 // A preview and a dry run meet no gate, because they write no state. The
 // client chooses the dry run, but the choice also holds for each later save:
 // the server stores it with the update, and the update service and the store
 // each refuse a checkpoint, a delta and a journal batch of a dry run.
-func (h *Handler) guardUpdate(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
-) bool {
-	check, known := checkUpdate(plan.Kind)
+func (h *Handler) checkPlan(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan plannedWrite,
+) (stateCheck, planAnswer) {
+	check, known := checkUpdate(plan.kind)
 
 	// Defense in depth: the job token service sets the job and the credential
 	// together, and the authorization rule of the job token refuses a principal
@@ -132,11 +252,11 @@ func (h *Handler) guardUpdate(
 			action: check.action, code: errcode.GateDenied, why: "inconsistent job token", text: mixedJobTokenText,
 		})
 
-		return false
+		return check, planRefused
 	}
 
-	if plan.Kind == stack.KindPreview {
-		return true
+	if plan.kind == stack.KindPreview {
+		return check, planPasses
 	}
 
 	// Defense in depth: the route table creates only the kinds that
@@ -148,14 +268,14 @@ func (h *Handler) guardUpdate(
 			action: check.action, code: errcode.GateUnavailable, why: "unknown update kind", text: unknownKindText,
 		})
 
-		return false
+		return check, planRefused
 	}
 
-	if plan.DryRun {
-		return true
+	if plan.dryRun {
+		return check, planPasses
 	}
 
-	return h.guardStateWrite(w, r, p, obj, check)
+	return check, planAsks
 }
 
 // updateRefusal is a refusal of an update that this adapter makes itself: the
@@ -196,32 +316,47 @@ func (h *Handler) guardStateWrite(
 	return ok
 }
 
-// admitStateWrite is guardStateWrite that also returns the ID of the decision
-// record of an allowed write, or an empty ID when no gate wrote a record. A
-// write that keeps the record in its own audit entry uses it.
+// admitStateWrite is guardStateWrite that also returns the outcome. The outcome
+// of an allowed write holds the ID of the decision record, or an empty ID when
+// no gate wrote a record, and the basis of the decision.
 func (h *Handler) admitStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
-) (gate.RecordID, bool) {
-	ctx := r.Context()
+) (stategate.Outcome, bool) {
+	out := h.admit.Admit(r.Context(), stateWriteOf(p, obj, check), h.denialOf(r, p, obj, check))
 
-	// The facts of the group state stay not available: State is nil. The
-	// server gives no fact that it did not read.
-	out := h.admit.Admit(ctx, stategate.Write{
+	return out, h.writeOutcome(r.Context(), w, out)
+}
+
+// stateWriteOf returns the question for the gates. The facts of the group state
+// stay not available: the server gives no fact that it did not read.
+func stateWriteOf(p identity.Principal, obj identity.Object, check stateCheck) stategate.Write {
+	return stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
-	}, func(ctx context.Context, reason string) {
+	}
+}
+
+// denialOf returns the recorder of the audit entry of a refused write.
+func (h *Handler) denialOf(
+	r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
+) stategate.Recorder {
+	return func(ctx context.Context, reason string) {
 		h.guard.Record(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
 		})
-	})
+	}
+}
 
+// writeOutcome writes the answer of a write that out does not allow, and
+// returns out.Allowed.
+func (h *Handler) writeOutcome(ctx context.Context, w http.ResponseWriter, out stategate.Outcome) bool {
 	switch {
 	case out.Allowed:
-		return out.Record, true
+		return true
 	case out.Unavailable != nil:
 		h.writeError(ctx, w, out.Unavailable)
 
-		return "", false
+		return false
 	}
 
 	// Each refusal answers 403, whatever its code: the write did not happen,
@@ -231,5 +366,5 @@ func (h *Handler) admitStateWrite(
 	// it, so the write stays refused.
 	h.writeFailure(ctx, w, coded(http.StatusForbidden, out.Detail, out.Code))
 
-	return "", false
+	return false
 }

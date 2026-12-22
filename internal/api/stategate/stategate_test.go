@@ -50,6 +50,13 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	return g.decision, g.err
 }
 
+// GuardStateStart answers as GuardStateWrite does.
+func (g *fakeGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
+}
+
 // asked returns the questions that the guard got.
 func (g *fakeGuard) asked() []gate.StateWrite {
 	g.mu.Lock()
@@ -82,7 +89,15 @@ func (r *recorder) entries() []string {
 
 // decision returns a decision with the result and the record ID.
 func decision(result gate.Result, rec gate.RecordID) gate.Decision {
-	return gate.Decision{Record: rec, Result: result, Requirements: nil, Warnings: nil, AutoApply: false}
+	return gate.Decision{
+		Record:       rec,
+		Result:       result,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Basis:        "",
+		Revision:     "",
+	}
 }
 
 // principal returns a principal with the credential and the job ID.
@@ -261,6 +276,7 @@ func TestAdmitAdmitsAPassedBreakGlass(t *testing.T) {
 	d := gate.Decision{
 		Record: "rec-bg", Result: gate.ResultWarn, Requirements: nil, AutoApply: false,
 		Warnings: []string{"a break-glass pass let the write through a gate in error"},
+		Basis:    "", Revision: "",
 	}
 	guard := &fakeGuard{mu: sync.Mutex{}, decision: d, err: nil, got: nil}
 	rec := &recorder{mu: sync.Mutex{}, reasons: nil}

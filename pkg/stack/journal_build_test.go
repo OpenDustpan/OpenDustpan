@@ -500,7 +500,14 @@ func newBuildFixtureGuarded(
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	first, createErr := svc.Create(ctx, ref, plan)
 	if createErr != nil {
@@ -549,7 +556,14 @@ func (f *buildFixture) startJournaled(t *testing.T) stack.Started {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
@@ -722,14 +736,27 @@ func TestJournalBuildNamesTheCLIVersion(t *testing.T) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
 		t.Fatalf("create journaled update: %v", err)
 	}
 
-	s, err := f.svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0"}, 1)
+	s, err := f.svc.StartBy(
+		ctx,
+		f.ref,
+		u.ID,
+		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0", GateRevision: ""},
+		1,
+	)
 	if err != nil {
 		t.Fatalf("start journaled update: %v", err)
 	}
@@ -804,14 +831,27 @@ func checkBuildRefusesStoredCLIVersion(t *testing.T, stored string) {
 	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
 		t.Fatalf("create journaled update: %v", err)
 	}
 
-	s, err := f.svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0"}, 1)
+	s, err := f.svc.StartBy(
+		ctx,
+		f.ref,
+		u.ID,
+		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0", GateRevision: ""},
+		1,
+	)
 	if err != nil {
 		t.Fatalf("start journaled update: %v", err)
 	}

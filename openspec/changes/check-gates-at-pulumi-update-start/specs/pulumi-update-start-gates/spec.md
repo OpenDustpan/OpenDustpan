@@ -30,7 +30,7 @@ When a client starts a Pulumi update that changes state, the server SHALL check 
 
 #### Scenario: Access limit
 - **WHEN** an access limit refuses `unit:write` for the person who starts the update
-- **THEN** the server answers 403 and gives no lease
+- **THEN** the server answers 403 and gives no lease, and the update stays not started
 
 ### Requirement: The store sees a gate that commits before the start
 
@@ -46,11 +46,15 @@ The store SHALL compare the gate configuration of the stack in the transaction o
 
 ### Requirement: A refused start ends the update
 
-When the gates or the access limits refuse the start of an update, the server SHALL end the update as canceled with the reason and write a denied audit entry.
+When the gates refuse the start of an update by a person, the server SHALL end the update as canceled with the reason. Each refusal of a start SHALL write a denied audit entry. A refusal by an access limit, a refusal by the job model and a refused start with a job token SHALL leave the update as it is.
 
 #### Scenario: The stack is not blocked
 - **WHEN** the start of an update is refused, and the person removes the gate and runs `pulumi up`
 - **THEN** the new update starts
+
+#### Scenario: A job starts the update of a person
+- **WHEN** a gate refuses the start of an update with the token of a job
+- **THEN** the server answers 403, and the update stays not started
 
 #### Scenario: The gates cannot record
 - **WHEN** the store cannot take the decision record at the start

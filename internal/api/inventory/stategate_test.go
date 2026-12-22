@@ -53,7 +53,15 @@ func (g *recordingGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (
 
 	return gate.Decision{
 		Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false,
+		Basis: "", Revision: "",
 	}, g.err
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g *recordingGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 // guardRoute is one write route and what the guard must see for it.
@@ -401,7 +409,15 @@ type resultGuard struct {
 func (g resultGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decision, error) {
 	return gate.Decision{
 		Record: "gdr-ffffffffffffffffffff", Result: g.result, Requirements: nil, Warnings: nil, AutoApply: false,
+		Basis: "", Revision: "",
 	}, nil
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g resultGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 // auditedFixture is guardedFixture with the audit store entries.

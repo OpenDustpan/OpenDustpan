@@ -33,6 +33,10 @@ import (
 // answer refuses it.
 type Guard interface {
 	GuardStateWrite(ctx context.Context, w gate.StateWrite) (gate.Decision, error)
+	// GuardStateStart checks the start of a write that GuardStateWrite allowed
+	// before. basis is the Basis of that decision, or empty.
+	// The gates run again only when the basis of this moment is another one.
+	GuardStateStart(ctx context.Context, w gate.StateWrite, basis string) (gate.Decision, error)
 }
 
 // ErrNoGuard means that an adapter got no guard. A server whose store keeps
@@ -134,6 +138,10 @@ type OffGuard struct {
 // errOffNoReason means that an OffGuard is nil or has no reason.
 var errOffNoReason = errors.New("state.write gates off with no reason")
 
+// errNoRevision means that a guard allowed a start with no revision of the
+// gates that it read.
+var errNoRevision = errors.New("state guard gave no revision of the gates")
+
 // GuardStateWrite implements Guard. It allows the write, and refuses it when
 // the guard is nil or has no reason.
 func (o *OffGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decision, error) {
@@ -142,10 +150,32 @@ func (o *OffGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decis
 	// with no call of Off or New, never lets a write through. It does not
 	// rely on New.
 	if !o.valid() {
-		return gate.Decision{Record: "", Result: "", Requirements: nil, Warnings: nil, AutoApply: false}, errOffNoReason
+		return gate.Decision{
+			Record:       "",
+			Result:       "",
+			Requirements: nil,
+			Warnings:     nil,
+			AutoApply:    false,
+			Basis:        "",
+			Revision:     "",
+		}, errOffNoReason
 	}
 
-	return gate.Decision{Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false}, nil
+	return gate.Decision{
+		Record:       "",
+		Result:       gate.ResultAllow,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Basis:        "",
+		Revision:     "",
+	}, nil
+}
+
+// GuardStateStart implements Guard. With the gates off, a start is allowed as
+// a new write is.
+func (o *OffGuard) GuardStateStart(ctx context.Context, w gate.StateWrite, _ string) (gate.Decision, error) {
+	return o.GuardStateWrite(ctx, w)
 }
 
 // Reason returns the reason why the gates are off.
@@ -218,6 +248,10 @@ type Recorder func(ctx context.Context, reason string)
 // no gate wrote a record (for example, while the gates are off). The audit
 // entry of the write can name it.
 //
+// Basis and Revision are the ones of the gate.Decision of an allowed write, or
+// empty while the gates are off. A write in two steps keeps the basis for
+// AdmitStart, and gives the revision to the store.
+//
 // The audit entry of each refusal is written before Admit returns.
 type Outcome struct {
 	Allowed     bool
@@ -226,6 +260,17 @@ type Outcome struct {
 	Code        string
 	Detail      string
 	Record      gate.RecordID
+	Basis       string
+	Revision    string
+}
+
+// GatesRefused reports whether the gates of state.write decided against the
+// write, and their decision record names it. It is false for a refusal of an
+// access limit or of the job model, which are about the caller, and for a write
+// that the gates could not decide.
+func (o Outcome) GatesRefused() bool {
+	return o.Refusal != nil && o.Refusal.Record != "" &&
+		!errors.Is(o.Refusal, gate.ErrLimited) && !errors.Is(o.Refusal, gate.ErrUnavailable)
 }
 
 // The messages of the refusals that the Admitter makes. Each one is the
@@ -303,6 +348,36 @@ func StateWrite(w Write) gate.StateWrite {
 // nil guard, a nil record, a guard error and a result that is not allow or
 // warn all refuse the write.
 func (a *Admitter) Admit(ctx context.Context, w Write, record Recorder) Outcome {
+	return a.decide(ctx, w, record, func(ctx context.Context) (gate.Decision, error) {
+		return a.guard.GuardStateWrite(ctx, StateWrite(w))
+	})
+}
+
+// AdmitStart asks the guard about the start of w, which Admit allowed before
+// with the given basis. It works as Admit, but the gates run again only when
+// something that they read changed. The access limits hold for each start.
+func (a *Admitter) AdmitStart(ctx context.Context, w Write, basis string, record Recorder) Outcome {
+	return a.decide(ctx, w, record, func(ctx context.Context) (gate.Decision, error) {
+		d, err := a.guard.GuardStateStart(ctx, StateWrite(w), basis)
+
+		// Defense in depth: the store compares the revision in the transaction
+		// of the start, and it compares nothing for an empty one. The gate
+		// service always gives a revision. This check does not rely on that: it
+		// stays so that a guard with no revision refuses the start, and never
+		// turns the check of the store off. Only the guard of a server with no
+		// gates gives none.
+		if _, off := a.guard.(*OffGuard); err == nil && !off && d.Revision == "" {
+			return d, errNoRevision
+		}
+
+		return d, err
+	})
+}
+
+// decide runs the checks of Admit around the question ask.
+func (a *Admitter) decide(
+	ctx context.Context, w Write, record Recorder, ask func(context.Context) (gate.Decision, error),
+) Outcome {
 	log := slog.Default()
 	if a != nil && a.log != nil {
 		log = a.log
@@ -312,7 +387,7 @@ func (a *Admitter) Admit(ctx context.Context, w Write, record Recorder) Outcome 
 		return out
 	}
 
-	decision, err := a.guard.GuardStateWrite(ctx, StateWrite(w))
+	decision, err := ask(ctx)
 	if err == nil {
 		return a.admitDecision(ctx, log, w, record, decision)
 	}
@@ -369,7 +444,16 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 		return refuse(ctx, log, w, record, stateUnreadable(w.StateErr)), true
 	}
 
-	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
+	return Outcome{
+		Allowed:     false,
+		Unavailable: nil,
+		Refusal:     nil,
+		Code:        "",
+		Detail:      "",
+		Record:      "",
+		Basis:       "",
+		Revision:    "",
+	}, false
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could
@@ -419,7 +503,16 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
 		record(ctx, "the store cannot take the decision record")
 
-		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
+		return Outcome{
+			Allowed:     false,
+			Unavailable: err,
+			Refusal:     nil,
+			Code:        "",
+			Detail:      "",
+			Record:      "",
+			Basis:       "",
+			Revision:    "",
+		}
 	}
 
 	refused, ok := errors.AsType[*gate.RefusalError](err)
@@ -456,7 +549,16 @@ func (a *Admitter) admitDecision(
 	// guard, cannot let a write through with no error. It does not rely on
 	// the gate service.
 	if d.Result == gate.ResultAllow || d.Result == gate.ResultWarn {
-		return Outcome{Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: d.Record}
+		return Outcome{
+			Allowed:     true,
+			Unavailable: nil,
+			Refusal:     nil,
+			Code:        "",
+			Detail:      "",
+			Record:      d.Record,
+			Basis:       d.Basis,
+			Revision:    d.Revision,
+		}
 	}
 
 	faultlog.LogFault(
@@ -524,7 +626,7 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 
 	return Outcome{
 		Allowed: false, Unavailable: nil, Refusal: refused, Code: code,
-		Detail: Detail(refused, code, w.Unit.Namespace().String()), Record: "",
+		Detail: Detail(refused, code, w.Unit.Namespace().String()), Record: "", Basis: "", Revision: "",
 	}
 }
 

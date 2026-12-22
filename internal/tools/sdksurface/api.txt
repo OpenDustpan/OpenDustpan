@@ -2832,6 +2832,7 @@ func (*pkg/gate.SchemaVersion).UnmarshalText(text []byte) error
 func (*pkg/gate.Scope).UnmarshalText(text []byte) error
 func (*pkg/gate.Service).CheckAccess(ctx context.Context, call pkg/gate.AccessCall) error
 func (*pkg/gate.Service).Evaluate(ctx context.Context, c pkg/gate.Change) (pkg/gate.Decision, error)
+func (*pkg/gate.Service).GuardStateStart(ctx context.Context, w pkg/gate.StateWrite, stored string) (pkg/gate.Decision, error)
 func (*pkg/gate.Service).GuardStateWrite(ctx context.Context, w pkg/gate.StateWrite) (pkg/gate.Decision, error)
 func (*pkg/gate.UnitRef).UnmarshalText(text []byte) error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
@@ -3338,6 +3339,7 @@ func (*pkg/stack.Updates).CheckLease(ctx context.Context, ref pkg/stack.Ref, id 
 func (*pkg/stack.Updates).Complete(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, status pkg/stack.UpdateStatus) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).Create(ctx context.Context, ref pkg/stack.Ref, plan pkg/stack.Plan) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).DeleteStackBlobs(ctx context.Context, ns pkg/namespace.ID, stackID pkg/stack.ID) error
+func (*pkg/stack.Updates).EndUnstarted(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, reason string) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).Events(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)
 func (*pkg/stack.Updates).Export(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Checkpoint, error)
 func (*pkg/stack.Updates).ExportAt(ctx context.Context, ref pkg/stack.Ref, at time.Time) (pkg/stack.Checkpoint, pkg/stack.StateAt, error)
@@ -4692,6 +4694,7 @@ func pkg/gate.ResolveGroups(ctx context.Context, dir pkg/gate.GroupResolver, nam
 func pkg/gate.RetentionCheck(value string) error
 func pkg/gate.RetentionPeriod(value string) (time.Duration, bool, error)
 func pkg/gate.RetentionReducesSecurity(old string, next string) bool
+func pkg/gate.RevisionOf(coll pkg/collection.Name, cfg pkg/gate.Config) (string, error)
 func pkg/gate.RuleApprovers(a pkg/gate.Approvers) pkg/gate.Approvers
 func pkg/gate.RuleRequirement(id pkg/gate.ID) pkg/gate.RequirementName
 func pkg/gate.RunTestFile(ctx context.Context, engine pkg/gate.Engine, rule pkg/gate.Gate, cases iter.Seq2[pkg/gate.Facts, bool]) error
@@ -5512,6 +5515,7 @@ func pkg/stack.CursorOf(st pkg/stack.Stack) pkg/stack.PageCursor
 func pkg/stack.DiffStates(ctx context.Context, from []byte, to []byte, cursor string, limit int) (pkg/stack.StateDiff, error)
 func pkg/stack.EmptyGuard() pkg/stack.DeleteGuard
 func pkg/stack.EscapePointerToken(s string) string
+func pkg/stack.GateRevisionFrom(ctx context.Context) string
 func pkg/stack.KnownOperationIDs(stored []string) ([]int64, error)
 func pkg/stack.ListPage(ctx context.Context, list func(context.Context, pkg/stack.Filter) ([]pkg/stack.Stack, error), q pkg/stack.PageQuery) ([]pkg/stack.Stack, error)
 func pkg/stack.ListStateResources(ctx context.Context, current []byte, previous []byte, q pkg/stack.StateListQuery) (pkg/stack.StatePage, error)
@@ -5547,6 +5551,7 @@ func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/a
 func pkg/stack.TooLargeMessage(err error) (string, bool)
 func pkg/stack.UpdateItem(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
 func pkg/stack.ValidCLIVersion(s string) bool
+func pkg/stack.WithGateRevision(ctx context.Context, revision string) context.Context
 func pkg/stack.WithLockPass(ctx context.Context, startedAt time.Time) context.Context
 func pkg/stack/batchreadertest.Run(t *testing.T, r pkg/stack.BatchReader)
 func pkg/stack/replayertest.Equal(t *testing.T, what string, got []byte, want []byte)
@@ -6357,7 +6362,7 @@ type pkg/gate.ConfigService struct{}
 type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
-type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
+type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool; Basis string; Revision string}
 type pkg/gate.DecisionPoint string
 type pkg/gate.DependentFacts struct{Available bool "json:\"available\""; Count int64 "json:\"count\""; Units []string "json:\"units\""}
 type pkg/gate.DevSubjectMatcher func(subject string) bool
@@ -7754,7 +7759,7 @@ type pkg/stack.PageCursor struct{Namespace pkg/namespace.Name; Project pkg/stack
 type pkg/stack.PageQuery struct{After *pkg/stack.PageCursor; Project pkg/stack.ProjectName; Tag *pkg/stack.TagFilter; Namespaces []pkg/namespace.Name; Limit int}
 type pkg/stack.PlacedStore interface{CreateStackPlaced(ctx context.Context, st pkg/stack.Stack, p pkg/stack.Placement, fence pkg/namespace.Fence) error}
 type pkg/stack.Placement struct{Collection pkg/collection.Ref; CollectionID string; Entry pkg/audit.Entry}
-type pkg/stack.Plan struct{Kind pkg/stack.UpdateKind; DryRun bool; CreatedBy string; GitHead string; RestoredFrom int64}
+type pkg/stack.Plan struct{Kind pkg/stack.UpdateKind; DryRun bool; CreatedBy string; GitHead string; RestoredFrom int64; GateBasis string}
 type pkg/stack.ProjectName string
 type pkg/stack.ReadMaskedArgs struct{Ref pkg/stack.Ref; Object pkg/identity.Object; Selector pkg/stack.StateSelector; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Key []byte; Sink pkg/stack.RefusalSink; Cursor string}
 type pkg/stack.Ref struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName; Stack pkg/stack.Name}
@@ -7767,7 +7772,7 @@ type pkg/stack.SelectedState struct{Checkpoint pkg/stack.Checkpoint; Version int
 type pkg/stack.Service struct{}
 type pkg/stack.Stack struct{CreatedAt time.Time; UpdatedAt time.Time; Tags map[string]string; Ref pkg/stack.Ref; ID pkg/stack.ID; NamespaceID pkg/namespace.ID; Version int64}
 type pkg/stack.Started struct{Token internal/token.Token; Update pkg/stack.Update}
-type pkg/stack.StartedBy struct{TokenID string; JobID string; CLIVersion string}
+type pkg/stack.StartedBy struct{TokenID string; JobID string; CLIVersion string; GateRevision string}
 type pkg/stack.StateAt struct{EndedAt time.Time; CreatedBy string; Names pkg/inventory.Names; Version int; Running int}
 type pkg/stack.StateAtReader interface{StateAt(ctx context.Context, id pkg/stack.ID, at time.Time) (pkg/stack.StateAt, error)}
 type pkg/stack.StateDetail struct{URN string; Type string; Provider string; Parent string; Inputs any; Outputs any; Masked []string}
@@ -7788,7 +7793,7 @@ type pkg/stack.TagFilter struct{Name string; Value string; HasValue bool}
 type pkg/stack.TagUpdate struct{Tags map[string]string; UpdatedAt time.Time; Entry pkg/audit.Entry}
 type pkg/stack.TokenChecker interface{CheckActive(ctx context.Context, id string) error}
 type pkg/stack.UnitCollections interface{UnitCollection(ctx context.Context, unit pkg/collection.UnitRef) (pkg/collection.Ref, error)}
-type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; GitHead string; RestoredFrom int64; JournalVersion int64; CLIVersion string; CheckpointBytes int64}
+type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; GitHead string; RestoredFrom int64; JournalVersion int64; CLIVersion string; GateBasis string; EndReason string; CheckpointBytes int64}
 type pkg/stack.UpdateConflictError struct{Active pkg/stack.UpdateID}
 type pkg/stack.UpdateID string
 type pkg/stack.UpdateKey struct{NewKey pkg/stack.NewItemKeyFunc}
@@ -8949,6 +8954,7 @@ var pkg/stack.ErrCheckpointNoKey error
 var pkg/stack.ErrCheckpointUnavailable error
 var pkg/stack.ErrConcurrentModification error
 var pkg/stack.ErrDeleteOverride error
+var pkg/stack.ErrGatesChanged error
 var pkg/stack.ErrHasResources error
 var pkg/stack.ErrInvalidCLIVersion error
 var pkg/stack.ErrInvalidDelta error

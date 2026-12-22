@@ -81,7 +81,13 @@ func TestAStartGivesTheStoreThePhaseOfItsJob(t *testing.T) {
 
 			ctx := stack.WithLockPass(t.Context(), hostile)
 
-			_, err = svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: tc.jobID, CLIVersion: ""}, 0)
+			_, err = svc.StartBy(
+				ctx,
+				f.ref,
+				u.ID,
+				stack.StartedBy{TokenID: "", JobID: tc.jobID, CLIVersion: "", GateRevision: ""},
+				0,
+			)
 			if err != nil {
 				t.Fatalf("start = %v, want it to reach the store", err)
 			}

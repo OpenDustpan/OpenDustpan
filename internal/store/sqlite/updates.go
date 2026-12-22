@@ -14,10 +14,12 @@ import (
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -82,6 +84,8 @@ func (s *Store) CreateUpdate(
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
 			CliVersion:       row.CLIVersion,
+			GateBasis:        row.GateBasis,
+			EndReason:        row.EndReason,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -173,6 +177,10 @@ func startVersion(ctx context.Context, q *db.Queries, u stack.Update, stackID st
 			return 0, err
 		}
 
+		if err := refuseStartAfterGateChange(ctx, q, u.Ref); err != nil {
+			return 0, err
+		}
+
 		return allocateVersion(ctx, q, stackID)
 	}
 
@@ -186,6 +194,33 @@ func startVersion(ctx context.Context, q *db.Queries, u stack.Update, stackID st
 	}
 
 	return version, err
+}
+
+// refuseStartAfterGateChange returns stack.ErrGatesChanged when the gate
+// configuration of the stack ref is not the one that the check before the start
+// read. The read runs in the transaction of the start, so it sees a gate that
+// commits after that check. A start with no check gives no revision and passes.
+func refuseStartAfterGateChange(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	want := stack.GateRevisionFrom(ctx)
+	if want == "" {
+		return nil
+	}
+
+	unit, err := identity.UnitObject(stack.InventoryTool, ref.Namespace, stackUnitName(ref))
+	if err != nil {
+		return fmt.Errorf("gate revision of stack: %w", err)
+	}
+
+	same, err := gatestore.SameRevision(ctx, newGateTx(q), unit, want)
+	if err != nil {
+		return fmt.Errorf("gate revision of stack: %w", err)
+	}
+
+	if !same {
+		return stack.ErrGatesChanged
+	}
+
+	return nil
 }
 
 // refuseStartUnderManualLock returns an error that matches
@@ -389,6 +424,8 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
 			CLIVersion:       row.CliVersion,
+			GateBasis:        row.GateBasis,
+			EndReason:        row.EndReason,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
 		}, ref)
@@ -1215,6 +1252,8 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
 		CliVersion:       row.CLIVersion,
+
+		EndReason:        row.EndReason,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,
@@ -1379,6 +1418,8 @@ func fromUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 		GitHead:          row.GitHead,
 		JournalVersion:   row.JournalVersion,
 		CLIVersion:       row.CliVersion,
+		GateBasis:        row.GateBasis,
+		EndReason:        row.EndReason,
 		CheckpointBytes:  row.CheckpointBytes,
 	}
 }

@@ -79,7 +79,14 @@ func newAuthenticateHarness(t *testing.T) authenticateHarness {
 		manual: nil, checker: svc, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil, placement: nil,
 	})
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.updates.Create(t.Context(), f.ref, plan)
 	if err != nil {

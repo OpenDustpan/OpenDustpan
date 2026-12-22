@@ -1,0 +1,156 @@
+package storetest
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+)
+
+// updateGates is the part of the gate store that the start of an update
+// reads.
+type updateGates interface {
+	Gates() gate.Objects[gate.Gate]
+	Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config, error)
+	UnitCollection(ctx context.Context, unit collection.UnitRef) (collection.Ref, error)
+}
+
+// heldGates is the gate store that updateGatesOf found.
+type heldGates struct{ updateGates }
+
+// updateGatesOf returns the gate store of s or of a store that s wraps.
+func updateGatesOf(t *testing.T, s any) heldGates {
+	t.Helper()
+
+	for range 8 {
+		if got, ok := s.(updateGates); ok {
+			return heldGates{updateGates: got}
+		}
+
+		w, ok := s.(Unwrapper)
+		if !ok {
+			break
+		}
+
+		s = w.Unwrap()
+	}
+
+	t.Fatal("the store keeps no gates")
+
+	return heldGates{updateGates: nil}
+}
+
+// testUpdateStartGateRevision saves a gate in each scope of the stack after the
+// check before the start. The start with the revision of that check fails with
+// stack.ErrGatesChanged and changes nothing. A start with the revision of the
+// configuration of this moment succeeds.
+func testUpdateStartGateRevision(t *testing.T, f fixture) {
+	t.Helper()
+
+	gates := updateGatesOf(t, f.s)
+	unit := collection.UnitRef{
+		Namespace: f.ref.Namespace, Tool: stack.InventoryTool,
+		Name: f.ref.Project.String() + "/" + f.ref.Stack.String(),
+	}
+
+	held, err := gates.UnitCollection(t.Context(), unit)
+	if err != nil {
+		t.Fatalf("collection of the stack: %v", err)
+	}
+
+	unitScope, err := gate.UnitScope(unit.Namespace, unit.Tool, unit.Name)
+	if err != nil {
+		t.Fatalf("unit scope: %v", err)
+	}
+
+	chain := []gate.Scope{
+		gate.InstallationScope(), gate.NamespaceScope(unit.Namespace),
+		gate.CollectionScope(unit.Namespace, held.Name), unitScope,
+	}
+
+	revision := func() string {
+		t.Helper()
+
+		cfg, snapErr := gates.Snapshot(t.Context(), chain)
+		if snapErr != nil {
+			t.Fatalf("snapshot: %v", snapErr)
+		}
+
+		rev, revErr := gate.RevisionOf(held.Name, cfg)
+		if revErr != nil {
+			t.Fatalf("revision: %v", revErr)
+		}
+
+		return rev
+	}
+
+	u := f.create(t, f.ref, "u1", mutating())
+	next := started(t, u)
+
+	for _, scope := range chain {
+		before := revision()
+
+		fence := f.fence
+		if scope.Level() == gate.LevelInstallation {
+			fence = namespace.Fence{Namespace: "", FailoverVersion: 0}
+		}
+
+		putStartGate(t, gates.Gates(), scope, fence)
+
+		_, err = f.s.StartUpdate(stack.WithGateRevision(t.Context(), before), next, f.fence)
+		if !errors.Is(err, stack.ErrGatesChanged) {
+			t.Fatalf("start after a new gate in the scope %s: err = %v, want stack.ErrGatesChanged", scope, err)
+		}
+
+		assertUpdate(t, f, u)
+	}
+
+	if _, err = f.s.StartUpdate(stack.WithGateRevision(t.Context(), revision()), next, f.fence); err != nil {
+		t.Fatalf("start with the revision of this moment: %v", err)
+	}
+}
+
+// putStartGate saves a deny gate of state.write in scope.
+func putStartGate(t *testing.T, gates gate.Objects[gate.Gate], scope gate.Scope, fence namespace.Fence) {
+	t.Helper()
+
+	g := gate.Gate{
+		Scope: scope, ID: "freeze", Version: 0, DecisionPoint: gate.PointStateWrite, Condition: "", Unless: "",
+		Outcome: gate.OutcomeDeny, Message: "Frozen.", Mode: gate.ModeEnforce, OnError: gate.OnErrorFail, Final: false,
+		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
+		State:       "", Reads: nil,
+	}
+
+	ns := fence.Namespace
+	if ns == "" {
+		ns = audit.ServerScope
+	}
+
+	if _, err := gates.Put(t.Context(), g, 0, fence, gateEntry(ns, "namespace:manage-gates")); err != nil {
+		t.Fatalf("put the gate in the scope %s: %v", scope, err)
+	}
+}
+
+// testUpdateGateFieldsRoundTrip checks that the basis of the create and the
+// reason of the end survive.
+func testUpdateGateFieldsRoundTrip(t *testing.T, f fixture) {
+	t.Helper()
+
+	plan := mutating()
+	plan.GateBasis = "basis-of-the-create"
+
+	u := f.create(t, f.ref, "u1", plan)
+	assertUpdate(t, f, u)
+
+	u.Status, u.EndedAt, u.EndReason, u.Revision = stack.StatusCanceled, now(), "refused by a gate", u.Revision+1
+	if err := f.s.SaveUpdate(t.Context(), u, f.fence); err != nil {
+		t.Fatalf("save update: %v", err)
+	}
+
+	assertUpdate(t, f, u)
+}

@@ -1282,9 +1282,14 @@ func requestFlows() []requestFlow {
 		// attempt deadline with one set_config: one more round trip. The start
 		// reads the stack one time, so that the manual lock check matches the
 		// lock by the stable ID of the stack, not by its name.
+		// The start checks the gates again, which holds 22 round trips. The
+		// handler reads the update, the principal, the unit facts and the gate
+		// configuration (15). The transaction of the start reads the collection
+		// and the gate configuration again (7), to refuse a gate that changed
+		// after the check.
 		{
 			"pulumi update cycle",
-			91 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			113 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {

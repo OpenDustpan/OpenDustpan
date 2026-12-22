@@ -256,6 +256,7 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 		DryRun:       false,
 		CreatedBy:    "alice@example.com",
 		RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	checkpoint := f.checkpoint(t, running, 0, resourcedDeployment)
 
@@ -274,6 +275,7 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 		DryRun:       false,
 		CreatedBy:    "bob@example.com",
 		RestoredFrom: finished.Version, GitHead: "",
+		GateBasis: "",
 	})
 
 	scopes := []secret.Scope{

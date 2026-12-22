@@ -42,6 +42,7 @@ func newFakeGuard(result gate.Result, err error) *fakeGuard {
 		mu: sync.Mutex{},
 		decision: gate.Decision{
 			Record: "gdr-test", Result: result, Requirements: nil, Warnings: nil, AutoApply: false,
+			Basis: "", Revision: "",
 		},
 		err:  err,
 		seen: nil,
@@ -55,6 +56,13 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	g.seen = append(g.seen, w)
 
 	return g.decision, g.err
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g *fakeGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 func (g *fakeGuard) checks() []gate.StateWrite {

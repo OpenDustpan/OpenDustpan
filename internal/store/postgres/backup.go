@@ -46,6 +46,7 @@ const (
 	pgColSourceKind  = "source_kind"
 	pgColDigest      = "digest"
 	pgColEndedAtMs   = "ended_at_ms"
+	pgColEndReason   = "end_reason"
 	pgColError       = "error"
 	pgColName        = "name"
 	pgColDescription = "description"
@@ -195,7 +196,7 @@ func pgCopyStackTables() []pgCopyTable {
 				pgColStackID, "id", pgColKind, "dry_run", pgColStatus, pgColVersion, pgColRevision,
 				"lease_digest", "lease_expires_at_ms", pgColCreatedAtMs, pgColStartedAtMs, pgColEndedAtMs,
 				pgColCreatedBy, "restored_from", "journal_version", "journal_closed", "token_id",
-				"journal_records_changed", pgColJobID, "git_head", "cli_version",
+				"journal_records_changed", pgColJobID, "git_head", "cli_version", "gate_basis", pgColEndReason,
 			},
 			orderBy: []string{pgColStackID, "id"},
 		},
@@ -539,7 +540,7 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableMaintenanceRevocations,
-			columns: []string{"id", pgColKind, pgColTarget, "end_reason", "actor", pgColObject, pgColAtMs},
+			columns: []string{"id", pgColKind, pgColTarget, pgColEndReason, "actor", pgColObject, pgColAtMs},
 			orderBy: []string{"id"},
 		},
 		{
@@ -798,7 +799,7 @@ func pgCopySessionTables() []pgCopyTable {
 			table: "sessions",
 			columns: []string{
 				"id", pgColPrincipalID, pgColDigest, "provider", pgColCreatedAtMs, "last_seen_at_ms", "auth_time_ms",
-				"ended_at_ms", "end_reason", "source_ip", "user_agent", "generation",
+				"ended_at_ms", pgColEndReason, "source_ip", "user_agent", "generation",
 			},
 			orderBy: []string{"id"},
 		},

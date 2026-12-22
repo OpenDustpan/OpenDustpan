@@ -288,12 +288,19 @@ func startBenchLease(b *testing.B, updates *stack.Updates, stackName, tokenID st
 
 	u, err := updates.Create(ctx, ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		b.Fatalf("create update: %v", err)
 	}
 
-	started, err := updates.StartBy(ctx, ref, u.ID, stack.StartedBy{TokenID: tokenID, JobID: "", CLIVersion: ""}, 0)
+	started, err := updates.StartBy(
+		ctx,
+		ref,
+		u.ID,
+		stack.StartedBy{TokenID: tokenID, JobID: "", CLIVersion: "", GateRevision: ""},
+		0,
+	)
 	if err != nil {
 		b.Fatalf("start update: %v", err)
 	}

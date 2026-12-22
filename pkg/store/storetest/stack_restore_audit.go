@@ -36,6 +36,7 @@ func stackRestoreFixture(t *testing.T, f fixture) (stack.Update, stack.ID) {
 
 	restore := f.run(t, f.ref, "r1", stack.Plan{
 		Kind: stack.KindRestore, DryRun: false, CreatedBy: "alice@example.com", RestoredFrom: 1, GitHead: "",
+		GateBasis: "",
 	})
 
 	st, err := f.s.GetStack(t.Context(), f.ref)

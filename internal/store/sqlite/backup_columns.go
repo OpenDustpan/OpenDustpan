@@ -18,6 +18,7 @@ const (
 	backupColDigest      = "digest"
 	backupColPrincipalID = "principal_id"
 	backupColEndedAtMs   = "ended_at_ms"
+	backupColEndReason   = "end_reason"
 	backupColError       = "error"
 	colAttempt           = "attempt"
 	backupColProbeID     = "probe_id"
@@ -148,6 +149,8 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColJobID,
 				"git_head",
 				"cli_version",
+				"gate_basis",
+				backupColEndReason,
 			},
 		},
 		{
@@ -699,7 +702,7 @@ func sqliteRevocationControlTables() []sqliteBackupTable {
 				"id",
 				backupColKind,
 				backupColTarget,
-				"end_reason",
+				backupColEndReason,
 				"actor",
 				backupColObject,
 				backupColAtMs,
@@ -914,7 +917,7 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"last_seen_at_ms",
 				"auth_time_ms",
 				"ended_at_ms",
-				"end_reason",
+				backupColEndReason,
 				"source_ip",
 				"user_agent",
 				"generation",

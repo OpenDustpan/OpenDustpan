@@ -229,6 +229,7 @@ func sendStart(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, strin
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

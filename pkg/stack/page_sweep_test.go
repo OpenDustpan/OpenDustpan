@@ -152,6 +152,7 @@ func TestStartSweepDeletesPageByPage(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -295,6 +296,7 @@ func TestStartSweepRefreshesReferencesBetweenPages(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)

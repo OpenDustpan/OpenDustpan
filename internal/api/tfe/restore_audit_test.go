@@ -21,7 +21,15 @@ type recordGuard struct {
 func (g recordGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decision, error) {
 	return gate.Decision{
 		Record: g.record, Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false,
+		Basis: "", Revision: "",
 	}, nil
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g recordGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 // entryWorkspaces keeps the template of the audit entry that each restore

@@ -39,8 +39,12 @@ type UpdateRow struct {
 	RestoredFrom     int64
 	JournalVersion   int64
 	CLIVersion       string
-	CheckpointBytes  int64
-	TokenID          string
+	// GateBasis is the digest of what the gates read at the create, or empty.
+	GateBasis string
+	// EndReason says why the server ended an update that did not start.
+	EndReason       string
+	CheckpointBytes int64
+	TokenID         string
 	// JobID is the job whose job token started the update, or empty. GitHead
 	// is the commit the client reported with the update, or empty.
 	JobID   string
@@ -121,6 +125,8 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
 		RestoredFrom:     u.RestoredFrom,
 		JournalVersion:   u.JournalVersion,
 		CLIVersion:       u.CLIVersion,
+		GateBasis:        u.GateBasis,
+		EndReason:        u.EndReason,
 		CheckpointBytes:  u.CheckpointBytes,
 		TokenID:          u.TokenID,
 		JobID:            u.JobID,
@@ -170,6 +176,8 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		RestoredFrom:    row.RestoredFrom,
 		JournalVersion:  row.JournalVersion,
 		CLIVersion:      row.CLIVersion,
+		GateBasis:       row.GateBasis,
+		EndReason:       row.EndReason,
 		CheckpointBytes: row.CheckpointBytes,
 		TokenID:         row.TokenID,
 		JobID:           row.JobID,

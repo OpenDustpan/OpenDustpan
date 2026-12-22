@@ -47,7 +47,7 @@ func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy Approver
 
 	return Decision{
 		Record: rec.ID, Result: rec.Result, Requirements: slices.Clone(rec.Requirements), Warnings: run.warnings,
-		AutoApply: false,
+		AutoApply: false, Basis: "", Revision: "",
 	}, nil
 }
 
@@ -148,7 +148,7 @@ func (s *Service) newPlannedRun(ctx context.Context, c Change, policy ApproverPo
 		engine:   engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates:    slices.DeleteFunc(slices.Clone(cfg.Gates), func(g Gate) bool { return g.DecisionPoint != c.Point }),
 		requires: nil, ruleScopes: nil, warnings: nil, result: ResultAllow, refusal: nil, policy: policy,
-		onlyErrors: false,
+		onlyErrors: false, basis: "", revision: "",
 	}
 
 	for i := range run.units {

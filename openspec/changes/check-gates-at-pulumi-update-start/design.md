@@ -9,31 +9,26 @@ A Pulumi CLI makes two requests: the create and the start. The start gives the l
 3. **The content counts.** The digest covers each object in full. A gate that a person deletes and makes again starts at version 1, so an ID and a version alone can repeat.
 4. **The access limits always run.** The start route has no other check of the access limits, and a limit writes no record when it allows.
 5. **The store checks the configuration again.** The start gives the store the revision of the gate configuration that the check read. The store reads the configuration of the unit in the transaction of the start and refuses another revision. The handler then checks again, at most three times.
-6. **A refusal ends the update.** The service sets the status canceled and the reason. An update that did not start holds no lock, so nothing is freed. A second start answers with the wrong-state error.
+6. **A refusal ends the update.** The service sets the status canceled and the reason. An update that did not start holds no lock, so nothing is freed. A second start answers with the wrong-state error. Two refusals leave the update: an access limit or the job model, because they are about the caller, and a start with a job token, because a job must not end the update of a person. An update that nobody started blocks nothing.
 7. **A job token is always evaluated.** Its start keeps the rule of today. The store check of decision 5 holds for it too.
 8. **The lifetime.** The start refuses an update whose create is 24 hours old or older, and ends it. The rule holds for each kind, also for a preview. The clock is the clock of the service.
 
 ## Structure
 
-`gate.Basis` and `gate.Revision` have an unexported field. Only the gate package makes a value, so an adapter cannot build one from a header or a string of its own. The zero value never equals a stored value. The type of the start request needs a `gate.Revision`-derived string, and the store refuses an empty one for an update that changes state and comes from the CLI.
+The basis and the revision are texts, because the list of public types that no caller reaches may not grow. Only the gate package computes them, and no route reads one from a request. The comparison in the gate package returns false for an empty value on either side. The admission of a start refuses a decision of a guard with an empty revision, because the store compares nothing for an empty one. Only the guard of a server whose store keeps no gates gives none.
 
 ## Contract
 
 **Package gate**
 
 ```go
-type Basis struct{ /* unexported */ }
-func (b Basis) String() string
-func (b Basis) Matches(stored string) bool // false for an empty value on either side
-
-type Revision struct{ /* unexported */ }
-func (r Revision) String() string
-func RevisionOf(coll collection.Name, cfg Config) (Revision, error)
+// RevisionOf returns the revision of cfg for a unit in the collection coll.
+func RevisionOf(coll collection.Name, cfg Config) (string, error)
 
 type Decision struct {
     // ... the fields of today
-    Basis    Basis
-    Revision Revision
+    Basis    string // digest of everything that the gates read, or empty
+    Revision string // digest of the gate configuration of the unit, or empty
 }
 
 // GuardStateStart checks the access limits of w, then compares the basis of
@@ -46,7 +41,7 @@ func (s *Service) GuardStateStart(ctx context.Context, w StateWrite, stored stri
 
 ```go
 type Plan struct      { /* ... */ GateBasis string }
-type Update struct    { /* ... */ GateBasis, GateRevision, EndReason string }
+type Update struct    { /* ... */ GateBasis, EndReason string }
 type StartedBy struct { /* ... */ GateRevision string }
 
 var ErrGatesChanged  = errors.New("the gates changed before the start")
@@ -59,13 +54,18 @@ const StartLifetime = 24 * time.Hour
 func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason string) (Update, error)
 ```
 
-`UpdateStore.StartUpdate` also returns `ErrGatesChanged`, and then it stores nothing. `GateRevision` is an input of the start and is not stored.
+`UpdateStore.StartUpdate` also returns `ErrGatesChanged`, and then it stores nothing. The revision is an input of the start and is not stored. The service gives it to the store in the context, as it gives the lock pass:
+
+```go
+func WithGateRevision(ctx context.Context, revision string) context.Context
+func GateRevisionFrom(ctx context.Context) string
+```
 
 **API**
 
 | Route | New answer |
 | --- | --- |
-| `POST /api/stacks/{namespace}/{project}/{stack}/{kind}/{updateID}` | 403 `gate.denied`, `gate.rule-failed` or `gate.unavailable`, as at the create |
+| `POST /api/stacks/{namespace}/{project}/{stack}/update/{updateID}` | 403 `gate.denied`, `gate.rule-failed` or `gate.unavailable`, as at the create |
 | the same | 409 `update.expired` |
 | the same | 503 `gate.unavailable` after three changed revisions |
 
@@ -99,5 +99,5 @@ Each refusal writes an audit entry with the outcome denied.
 
 ## Risks
 
-- The start of each CLI update reads the gate configuration two times. Each read is one query for each scope of the unit.
+- The start of each CLI update reads the gate configuration two times: in the check, and in the transaction of the start. An update cycle on PostgreSQL makes 22 more round trips (104 before, 126 now): 15 in the check and 7 in the transaction.
 - The digest does not cover a rule that depends on the time of day. The facts of `state.write` hold no time.

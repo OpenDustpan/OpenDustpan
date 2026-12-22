@@ -14,10 +14,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -85,6 +87,8 @@ func (s *Store) CreateUpdate(
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
 			CliVersion:       row.CLIVersion,
+			GateBasis:        row.GateBasis,
+			EndReason:        row.EndReason,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -137,6 +141,11 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		return stack.Update{}, fmt.Errorf("select update: %w", readConflict(err))
 	}
 
+	return fromUpdateRow(row, ref)
+}
+
+// fromUpdateRow returns the update of row, which belongs to the stack ref.
+func fromUpdateRow(row db.GetUpdateRow, ref stack.Ref) (stack.Update, error) {
 	return codec.FromUpdateRow(codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -156,6 +165,8 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
 		CLIVersion:       row.CliVersion,
+		GateBasis:        row.GateBasis,
+		EndReason:        row.EndReason,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}, ref)
@@ -180,11 +191,7 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 
 		u.Version = locked.Version
 		if u.Mutates() {
-			if lockErr := refuseStartUnderManualLock(ctx, q, u.Ref); lockErr != nil {
-				return lockErr
-			}
-
-			if u.Version, err = allocateVersion(ctx, q, locked.ID); err != nil {
+			if u.Version, err = startVersion(ctx, q, u.Ref, locked.ID); err != nil {
 				return err
 			}
 		}
@@ -202,6 +209,47 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	}
 
 	return u, nil
+}
+
+// startVersion returns the state version of a mutating update that starts now,
+// or the refusal of a manual lock, of changed gates or of a running update.
+func startVersion(ctx context.Context, q *db.Queries, ref stack.Ref, stackID string) (int64, error) {
+	if err := refuseStartUnderManualLock(ctx, q, ref); err != nil {
+		return 0, err
+	}
+
+	if err := refuseStartAfterGateChange(ctx, q, ref); err != nil {
+		return 0, err
+	}
+
+	return allocateVersion(ctx, q, stackID)
+}
+
+// refuseStartAfterGateChange returns stack.ErrGatesChanged when the gate
+// configuration of the stack ref is not the one that the check before the start
+// read. The read runs in the transaction of the start, so it sees a gate that
+// commits after that check. A start with no check gives no revision and passes.
+func refuseStartAfterGateChange(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	want := stack.GateRevisionFrom(ctx)
+	if want == "" {
+		return nil
+	}
+
+	unit, err := identity.UnitObject(stack.InventoryTool, ref.Namespace, stackUnitName(ref))
+	if err != nil {
+		return fmt.Errorf("gate revision of stack: %w", err)
+	}
+
+	same, err := gatestore.SameRevision(ctx, newGateTx(q), unit, want)
+	if err != nil {
+		return fmt.Errorf("gate revision of stack: %w", err)
+	}
+
+	if !same {
+		return stack.ErrGatesChanged
+	}
+
+	return nil
 }
 
 // refuseStartUnderManualLock returns an error that matches
@@ -350,28 +398,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", readConflict(err))
 	}
 
-	return codec.FromUpdateRow(codec.UpdateRow{
-		StackID:          row.StackID,
-		ID:               row.ID,
-		Kind:             row.Kind,
-		Status:           row.Status,
-		LeaseDigest:      row.LeaseDigest,
-		Version:          row.Version,
-		Revision:         row.Revision,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-		CreatedAtMs:      row.CreatedAtMs,
-		StartedAtMs:      row.StartedAtMs,
-		EndedAtMs:        row.EndedAtMs,
-		DryRun:           row.DryRun,
-		CreatedBy:        row.CreatedBy,
-		RestoredFrom:     row.RestoredFrom,
-		TokenID:          row.TokenID,
-		JobID:            row.JobID,
-		GitHead:          row.GitHead,
-		CLIVersion:       row.CliVersion,
-		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
-	}, ref)
+	return fromUpdateRow(db.GetUpdateRow(row), ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -411,6 +438,8 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
 			CLIVersion:       row.CliVersion,
+			GateBasis:        row.GateBasis,
+			EndReason:        row.EndReason,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
 		}, ref)
@@ -496,6 +525,8 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 			JobID:            rows[i].JobID,
 			GitHead:          rows[i].GitHead,
 			CLIVersion:       rows[i].CliVersion,
+			GateBasis:        rows[i].GateBasis,
+			EndReason:        rows[i].EndReason,
 			JournalVersion:   rows[i].JournalVersion,
 			CheckpointBytes:  rows[i].CheckpointBytes,
 		})
@@ -1293,6 +1324,8 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
 		CliVersion:       row.CLIVersion,
+
+		EndReason:        row.EndReason,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,

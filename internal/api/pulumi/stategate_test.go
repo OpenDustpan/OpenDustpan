@@ -31,14 +31,32 @@ type stateGuard struct {
 	decision gate.Decision
 	err      error
 	seen     []gate.StateWrite
+	// bases holds the stored basis of each start check.
+	bases []string
 }
 
 func newStateGuard(result gate.Result, err error) *stateGuard {
+	revision, revErr := gate.RevisionOf("default", gate.Config{
+		Gates: nil, AccessLimits: nil, ApprovalRules: nil, OwnershipRules: nil, PathSets: nil,
+		ApprovalDefaults: nil, CarryOver: nil,
+	})
+	if revErr != nil {
+		panic(revErr)
+	}
+
 	return &stateGuard{
-		mu:       sync.Mutex{},
-		decision: gate.Decision{Record: "", Result: result, Requirements: nil, Warnings: nil, AutoApply: false},
-		err:      err,
-		seen:     nil,
+		mu: sync.Mutex{},
+		decision: gate.Decision{
+			Record:       "",
+			Result:       result,
+			Requirements: nil,
+			Warnings:     nil,
+			AutoApply:    false,
+			Basis:        "",
+			Revision:     revision,
+		},
+		err:  err,
+		seen: nil, bases: nil,
 	}
 }
 
@@ -49,6 +67,17 @@ func (g *stateGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate
 	g.seen = append(g.seen, w)
 
 	return g.decision, g.err
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g *stateGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, basis string,
+) (gate.Decision, error) {
+	g.mu.Lock()
+	g.bases = append(g.bases, basis)
+	g.mu.Unlock()
+
+	return g.GuardStateWrite(ctx, w)
 }
 
 func (g *stateGuard) checks() []gate.StateWrite {
@@ -183,7 +212,7 @@ func runCancel(t *testing.T, guard stategate.Guard) routeRun {
 	f := guardedFixture(t, guard)
 
 	u, err := f.updates.Create(t.Context(), f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -584,6 +613,7 @@ func TestJobTokenStartFailsClosedOnAFailedRead(t *testing.T) {
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

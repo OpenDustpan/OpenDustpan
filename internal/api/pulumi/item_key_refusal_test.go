@@ -21,6 +21,7 @@ func startedBy(t *testing.T, f updateFixture, subject string) (stack.UpdateID, s
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindPreview, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

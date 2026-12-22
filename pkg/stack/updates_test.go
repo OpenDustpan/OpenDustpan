@@ -1041,7 +1041,10 @@ func newUpdatesFull(
 func (f updatesFixture) started(t *testing.T, kind stack.UpdateKind) stack.Started {
 	t.Helper()
 
-	return f.startedPlan(t, stack.Plan{Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+	return f.startedPlan(
+		t,
+		stack.Plan{Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
+	)
 }
 
 func (f updatesFixture) startedPlan(t *testing.T, plan stack.Plan) stack.Started {
@@ -1189,6 +1192,7 @@ func TestOneMutatingUpdateAtATime(t *testing.T) {
 
 	second, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindDestroy, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -1256,6 +1260,45 @@ func TestCancelTwiceWritesOnce(t *testing.T) {
 	}
 }
 
+// TestEndUnstarted ends an update that nobody started, with its reason. An
+// update that runs or ended keeps its state.
+func TestEndUnstarted(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	ctx := t.Context()
+
+	u, err := f.svc.Create(ctx, f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	done, err := f.svc.EndUnstarted(ctx, f.ref, u.ID, "refused by a gate")
+	if err != nil || done.Status != stack.StatusCanceled || done.EndReason != "refused by a gate" ||
+		done.EndedAt.IsZero() || !done.StartedAt.IsZero() {
+		t.Fatalf("end = %+v, %v, want canceled with the reason and never started", done, err)
+	}
+
+	if stored, getErr := f.svc.Get(ctx, f.ref, u.ID); getErr != nil || stored.EndReason != done.EndReason {
+		t.Fatalf("stored update = %+v, %v, want the reason", stored, getErr)
+	}
+
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, u.ID, "again"); !errors.Is(err, stack.ErrWrongUpdateState) {
+		t.Errorf("second end: err = %v, want stack.ErrWrongUpdateState", err)
+	}
+
+	running := f.started(t, stack.KindUpdate)
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, running.Update.ID, "x"); !errors.Is(err, stack.ErrWrongUpdateState) {
+		t.Errorf("end of a running update: err = %v, want stack.ErrWrongUpdateState", err)
+	}
+
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, "missing", "x"); !errors.Is(err, stack.ErrUpdateNotFound) {
+		t.Errorf("end of a missing update: err = %v, want stack.ErrUpdateNotFound", err)
+	}
+}
+
 // The CLI renews its lease from a background loop; a renewal that wins the
 // race must not make a valid completion fail.
 func TestCompleteSurvivesAConcurrentRenewal(t *testing.T) {
@@ -1284,7 +1327,7 @@ func TestDryRunsDoNotMutate(t *testing.T) {
 
 	dry := f.startedPlan(
 		t,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if dry.Update.Mutates() || dry.Update.Version != 0 {
 		t.Errorf("dry run: mutates %t version %d, want false 0", dry.Update.Mutates(), dry.Update.Version)
@@ -1554,7 +1597,14 @@ func TestCreateRecordsRequester(t *testing.T) {
 	u, err := f.svc.Create(
 		ctx,
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "alice@example.com", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{
+			Kind:         stack.KindUpdate,
+			DryRun:       false,
+			CreatedBy:    "alice@example.com",
+			RestoredFrom: 0,
+			GitHead:      "",
+			GateBasis:    "",
+		},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -1947,6 +1997,7 @@ func TestStartSweepsOldOrphanBlobs(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -1990,6 +2041,7 @@ func TestStartKeepsYoungBlobs(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2037,6 +2089,7 @@ func TestStartKeepsReferencedBlobs(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2086,6 +2139,7 @@ func TestStartSucceedsWhenSweepDeleteFails(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2621,6 +2675,7 @@ func TestStartSweepKeepsBlobsWhenTheStackChanges(t *testing.T) {
 
 			preview, createErr := f.svc.Create(t.Context(), f.ref, stack.Plan{
 				Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+				GateBasis: "",
 			})
 			if createErr != nil {
 				t.Fatalf("create preview: %v", createErr)

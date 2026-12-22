@@ -3,12 +3,19 @@
 package e2e_test
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -55,19 +62,27 @@ func (g *pulumiGateRun) put(name, op string, outcome gate.Outcome) gate.ID {
 func (g *pulumiGateRun) putMode(name, op string, outcome gate.Outcome, mode gate.Mode) gate.ID {
 	g.t.Helper()
 
-	id := gate.ID("pulumi-" + op + "-" + string(outcome) + "-e2e")
+	saved := g.gateOf(name, op, outcome, mode)
 	// The gate on a cancel is saved while an update holds the lock of the
 	// stack, so each save of this run accepts the held locks. A save with no
 	// held lock ignores the flag.
-	must(g.t, g.env.PutGateAcceptingHeldLocks(g.t.Context(), g.t, gate.Gate{
-		Scope: g.scope(name), ID: id, Version: 0, DecisionPoint: gate.PointStateWrite,
-		Condition: `context.operation.kind == "` + op + `"`, Unless: "", Outcome: outcome,
+	must(g.t, g.env.PutGateAcceptingHeldLocks(g.t.Context(), g.t, saved))
+
+	return saved.ID
+}
+
+// gateOf returns the gate that putMode saves.
+func (g *pulumiGateRun) gateOf(name, op string, outcome gate.Outcome, mode gate.Mode) gate.Gate {
+	g.t.Helper()
+
+	return gate.Gate{
+		Scope: g.scope(name), ID: gate.ID("pulumi-" + op + "-" + string(outcome) + "-e2e"), Version: 0,
+		DecisionPoint: gate.PointStateWrite,
+		Condition:     `context.operation.kind == "` + op + `"`, Unless: "", Outcome: outcome,
 		Message: freezeMessage, Mode: mode, OnError: gate.OnErrorFail, Final: false,
 		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
 		State:       "", Reads: nil,
-	}))
-
-	return id
+	}
 }
 
 // remove removes the gate id of the stack name.
@@ -124,6 +139,7 @@ func pulumiStateWriteGateScenario(t *testing.T, env *e2e.Env, org string) {
 			e2e.Gap{Route: "POST " + stack + "/update", Status: http.StatusForbidden},
 			e2e.Gap{Route: "POST " + stack + "/refresh", Status: http.StatusForbidden},
 			e2e.Gap{Route: "POST " + stack + "/destroy", Status: http.StatusForbidden},
+			e2e.Gap{Route: "POST " + stack + "/update/{update}", Status: http.StatusForbidden},
 			e2e.Gap{Route: "POST " + stack + "/update/{update}/cancel", Status: http.StatusForbidden})
 
 		return
@@ -132,6 +148,7 @@ func pulumiStateWriteGateScenario(t *testing.T, env *e2e.Env, org string) {
 	g := &pulumiGateRun{t: t, env: env, org: org}
 
 	g.updateGate()
+	g.startGate()
 	g.importGate()
 	g.restoreGate()
 	g.cancelGate()
@@ -181,6 +198,86 @@ func (g *pulumiGateRun) updateGate() {
 	if got := latestHistoryVersion(g.t, g.env, g.org); got != latest+1 {
 		g.t.Fatalf("latest version = %d after the up, want %d", got, latest+1)
 	}
+}
+
+// startGate proves the check at the start of an update. A proxy between the
+// Pulumi CLI and the server holds the start request until a deny gate is saved.
+// The CLI created the update before that, so only the start can refuse it. The
+// refused update does not block the stack.
+func (g *pulumiGateRun) startGate() {
+	g.t.Helper()
+
+	target, err := url.Parse(g.env.URL)
+	if err != nil {
+		g.t.Fatalf("parse the server URL: %v", err)
+	}
+
+	renamed := g.qualified("renamed")
+	latest := latestHistoryVersion(g.t, g.env, g.org)
+	before := len(g.updateRecords(gate.OperationApply))
+	start := fmt.Sprintf("/api/stacks/%s/%s/renamed/update/", g.org, e2e.Project)
+	forward := httputil.NewSingleHostReverseProxy(target)
+	forward.Transport = g.trustingTransport()
+
+	var held atomic.Int32
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, isUpdate := strings.CutPrefix(r.URL.Path, start)
+		if r.Method == http.MethodPost && isUpdate && !strings.Contains(id, "/") && held.Add(1) == 1 {
+			freeze := g.gateOf("renamed", string(gate.OperationApply), gate.OutcomeDeny, gate.ModeEnforce)
+			if putErr := g.env.PutGateAcceptingHeldLocks(r.Context(), g.t, freeze); putErr != nil {
+				g.t.Errorf("save the gate before the start: %v", putErr)
+			}
+		}
+
+		forward.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	// The preview of the command is an update of its own with a start of its
+	// own, so the step skips it.
+	refused := failStep("gate: up stops at a gate that a person saved after the create", cliRefused(),
+		"up", "--yes", "--skip-preview", "--non-interactive", "--stack", renamed)
+	refused.Env = []string{"PULUMI_BACKEND_URL=" + proxy.URL}
+	g.step(refused)
+
+	if held.Load() != 1 {
+		g.t.Fatalf("start requests through the proxy = %d, want one", held.Load())
+	}
+
+	g.remove("renamed", g.gateOf("renamed", string(gate.OperationApply), gate.OutcomeDeny, gate.ModeEnforce).ID)
+
+	// The create wrote a record with the result allow, and the start one with
+	// the result deny.
+	if recs := g.updateRecords(gate.OperationApply); len(recs) != before+2 || recs[0].Result != gate.ResultDeny ||
+		recs[1].Result != gate.ResultAllow {
+		g.t.Fatalf("decision records = %+v, want %d with a deny after an allow", recs, before+2)
+	}
+
+	g.step(step("gate: up works after the refused start", nil,
+		"up", "--yes", "--non-interactive", "--stack", renamed))
+
+	if got := latestHistoryVersion(g.t, g.env, g.org); got != latest+1 {
+		g.t.Fatalf("latest version = %d after one refused start and one up, want %d", got, latest+1)
+	}
+}
+
+// trustingTransport returns a transport that trusts the certificate of the test
+// server.
+func (g *pulumiGateRun) trustingTransport() *http.Transport {
+	g.t.Helper()
+
+	bundle, err := os.ReadFile(g.env.CABundle())
+	if err != nil {
+		g.t.Fatalf("read the CA bundle: %v", err)
+	}
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(bundle) {
+		g.t.Fatal("the CA bundle holds no certificate")
+	}
+
+	return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 }
 
 // updateRecords returns the decision records of the renamed stack for the

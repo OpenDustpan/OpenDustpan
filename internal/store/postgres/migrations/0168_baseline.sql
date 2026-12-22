@@ -2032,7 +2032,9 @@ CREATE TABLE updates (
     journal_records_changed boolean DEFAULT false NOT NULL,
     job_id text DEFAULT ''::text NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
-    cli_version text DEFAULT ''::text NOT NULL
+    cli_version text DEFAULT ''::text NOT NULL,
+    gate_basis text DEFAULT ''::text NOT NULL,
+    end_reason text DEFAULT ''::text NOT NULL
 );
 
 CREATE TABLE used_tickets (

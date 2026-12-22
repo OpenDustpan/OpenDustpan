@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // webProd is the path of the stack that the tests of this file use.
@@ -383,7 +384,8 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 			env := setupJobTokenStateGate(t)
 			env.bindJobToStack(t)
 
-			start := pulumiReq(http.MethodPost, "/update/"+env.createByPerson(t, tc.kind, tc.create), `{}`)
+			id := env.createByPerson(t, tc.kind, tc.create)
+			start := pulumiReq(http.MethodPost, "/update/"+id, `{}`)
 			env.putStackGateOn(t, tc.mode, gateOperationOf(tc.kind))
 
 			if tc.apply {
@@ -397,10 +399,7 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 
 			if tc.status != http.StatusOK {
 				checkGateDeniedEntry(t, env, "job-1", "pulumi:acme/web/prod")
-
-				if status, body = env.send(t, adminToken, start); status != http.StatusOK {
-					t.Fatalf("start by the person = %d %s, want the update not started before", status, body)
-				}
+				env.checkNotStarted(t, stack.UpdateID(id))
 			}
 		})
 	}
@@ -413,6 +412,16 @@ func gateOperationOf(kind string) string {
 	}
 
 	return kind
+}
+
+// checkNotStarted checks that the update id did not start and did not end.
+func (e gateEnv) checkNotStarted(t *testing.T, id stack.UpdateID) {
+	t.Helper()
+
+	u, err := e.f.store.GetUpdate(t.Context(), stack.Ref{Namespace: "acme", Project: "web", Stack: "prod"}, id)
+	if err != nil || u.Status != stack.StatusNotStarted || u.EndReason != "" {
+		t.Fatalf("update = %+v, %v, want the update of the person not started and not ended", u, err)
+	}
 }
 
 // createByPerson creates an update of kind with the token of a person and

@@ -305,12 +305,12 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	record, ok := h.admitStateWrite(w, r, p, obj, checkRestore())
+	admitted, ok := h.admitStateWrite(w, r, p, obj, checkRestore())
 	if !ok {
 		return
 	}
 
-	u, err := h.updates.Restore(ctx, ref, version, p.Subject, restoreEntry(r, p, obj, record))
+	u, err := h.updates.Restore(ctx, ref, version, p.Subject, restoreEntry(r, p, obj, admitted.Record))
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -439,10 +439,11 @@ func (h *Handler) createUpdate(
 		// The commit is what the tool reported. It is never an authenticated
 		// claim, and no decision may trust it. The check at the boundary keeps
 		// a value that is not a commit ID out of the stored state.
-		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
+		GitHead:   acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
+		GateBasis: "",
 	}
 
-	if !h.guardUpdate(w, r, p, obj, plan) {
+	if plan.GateBasis, ok = h.guardUpdate(w, r, p, obj, plan); !ok {
 		return
 	}
 
@@ -472,30 +473,21 @@ func (h *Handler) startUpdate(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	if !h.guardJobStart(w, r, p, obj) {
-		return
-	}
-
 	journal := h.journalVersionFor(r.UserAgent(), offer)
 
 	// The parser checks the release length before it removes leading zeros.
 	// Defense in depth: check the value to store even though StartBy checks
 	// it too. An invalid version lets the update start without a CLI version.
 	cliVersion := ""
-	if v, ok := cliVersionOf(r.UserAgent()); ok && stack.ValidCLIVersion(v.String()) {
+	if v, known := cliVersionOf(r.UserAgent()); known && stack.ValidCLIVersion(v.String()) {
 		cliVersion = v.String()
 	}
 
-	started, err := h.updates.StartBy(
-		ctx,
-		ref,
-		id,
-		stack.StartedBy{TokenID: p.TokenID, JobID: p.JobTokenID(), CLIVersion: cliVersion},
-		int64(journal),
-	)
-	if err != nil {
-		h.writeStateError(w, r, p, obj, err)
-
+	started, ok := h.startChecked(w, r, p, obj, updateStart{
+		ref: ref, id: id, journal: int64(journal),
+		by: stack.StartedBy{TokenID: p.TokenID, JobID: p.JobTokenID(), CLIVersion: cliVersion, GateRevision: ""},
+	})
+	if !ok {
 		return
 	}
 

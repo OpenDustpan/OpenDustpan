@@ -156,7 +156,7 @@ func failing(err error) *fakeManualLocks {
 
 // planOf returns a plan of the kind, as a dry run or not.
 func planOf(kind stack.UpdateKind, dryRun bool) stack.Plan {
-	return stack.Plan{Kind: kind, DryRun: dryRun, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	return stack.Plan{Kind: kind, DryRun: dryRun, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""}
 }
 
 // withManualLocks returns the update service of f with the manual lock port locks.
@@ -385,7 +385,7 @@ func TestStartOfAnEarlierJobPhasePasses(t *testing.T) {
 				t.Context(),
 				f.ref,
 				u.ID,
-				stack.StartedBy{TokenID: "", JobID: tc.jobID, CLIVersion: ""},
+				stack.StartedBy{TokenID: "", JobID: tc.jobID, CLIVersion: "", GateRevision: ""},
 				0,
 			)
 			if tc.wantError {
@@ -424,7 +424,13 @@ func TestStartAfterARenamePassesTheLock(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	_, err = svc.StartBy(t.Context(), renamed, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: ""}, 0)
+	_, err = svc.StartBy(
+		t.Context(),
+		renamed,
+		u.ID,
+		stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: "", GateRevision: ""},
+		0,
+	)
 	if err != nil {
 		t.Fatalf("start after a rename = %v, want it to pass", err)
 	}

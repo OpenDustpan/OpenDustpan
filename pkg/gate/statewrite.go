@@ -124,12 +124,8 @@ func withJobClaim(err error, job *JobClaim) error {
 // guardSubjectWrite checks the access limits and evaluates the gates of w
 // for subject.
 func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject Subject) (Decision, error) {
-	if !subject.BreakGlassAccount {
-		call := AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit}
-
-		if limitErr := s.checkLimits(ctx, subject, call); limitErr != nil {
-			return Decision{}, limitErr
-		}
+	if err := s.checkWriteLimits(ctx, w, subject); err != nil {
+		return Decision{}, err
 	}
 
 	// The fence is read for each credential: a write with a job token that the
@@ -139,7 +135,26 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 		return Decision{}, fmt.Errorf("state.write: fence: %w", err)
 	}
 
-	return s.Evaluate(ctx, Change{
+	c := stateWriteChange(w, subject)
+	c.Fence = fence
+
+	return s.Evaluate(ctx, c)
+}
+
+// checkWriteLimits checks the access limits of the action of w. A session of a
+// break-glass account is outside the limits.
+func (s *Service) checkWriteLimits(ctx context.Context, w StateWrite, subject Subject) error {
+	if subject.BreakGlassAccount {
+		return nil
+	}
+
+	return s.checkLimits(ctx, subject, AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit})
+}
+
+// stateWriteChange returns the change of w at state.write, with no fence. The
+// caller sets the fence before the evaluation writes a record.
+func stateWriteChange(w StateWrite, subject Subject) Change {
+	return Change{
 		Point:      PointStateWrite,
 		Namespace:  w.Unit.Namespace(),
 		Ref:        ChangeRef{Kind: ChangeStateWrite, ID: ""},
@@ -151,10 +166,10 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 		Holders:    nil,
 		PlanLock:   w.PlanLock,
 		BreakGlass: w.BreakGlass,
-		Fence:      fence,
+		Fence:      namespace.Fence{Namespace: "", FailoverVersion: 0},
 		State:      w.State,
 		PathSets:   nil,
-	})
+	}
 }
 
 // unitEval holds what the evaluation of one unit needs.
@@ -190,6 +205,10 @@ type gateRun struct {
 	// refusal: no deny, no approval and no engine failure that
 	// stops the change.
 	onlyErrors bool
+	// basis and revision describe what the gates of state.write read. They
+	// are the zero value at each other point.
+	basis    string
+	revision string
 }
 
 // unitEffect collects what the enforced gates say about one unit.
@@ -295,6 +314,8 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 		Requirements: nil,
 		Warnings:     run.warnings,
 		AutoApply:    false,
+		Basis:        run.basis,
+		Revision:     run.revision,
 	}, nil
 }
 
@@ -318,25 +339,20 @@ func (r *gateRun) store(ctx context.Context, rec Record) error {
 
 // newStateWriteRun reads the configuration and asks the engine.
 func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy ApproverPolicy) (*gateRun, error) {
-	units, scopes, err := s.stateWriteUnits(ctx, c)
+	in, err := s.readWriteInputs(ctx, c)
 	if err != nil {
 		return nil, err
-	}
-
-	cfg, err := s.snapshot(ctx, scopes)
-	if err != nil {
-		return nil, fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err)
 	}
 
 	run := &gateRun{
 		svc:     s,
 		change:  c,
-		units:   units,
-		cfg:     cfg,
+		units:   in.units,
+		cfg:     in.cfg,
 		invalid: nil,
 		engine:  engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates: slices.DeleteFunc(
-			slices.Clone(cfg.Gates),
+			slices.Clone(in.cfg.Gates),
 			func(g Gate) bool { return g.DecisionPoint != PointStateWrite },
 		),
 		requires:   nil,
@@ -347,6 +363,8 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 		policy:     policy,
 
 		onlyErrors: false,
+		basis:      in.basis,
+		revision:   in.revision,
 	}
 
 	schema := Schema{Version: stateWriteSchema(), PathSets: nil}

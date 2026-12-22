@@ -191,6 +191,8 @@ func (f *benchSaveFixture) startBenchUpdate(b *testing.B, id string) stack.Updat
 		CreatedBy:       "",
 		RestoredFrom:    0,
 		CheckpointBytes: 0, JobID: "", GitHead: "",
+		GateBasis: "",
+		EndReason: "",
 	}
 
 	if err := f.store.CreateUpdate(ctx, u, storetest.UnrecordedKey(), f.fence); err != nil {

@@ -22,11 +22,25 @@ func TestPreviewAndDryRunWriteNoJournalOrCheckpoint(t *testing.T) {
 	}{
 		{
 			name: "a preview",
-			plan: stack.Plan{Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+			plan: stack.Plan{
+				Kind:         stack.KindPreview,
+				DryRun:       false,
+				CreatedBy:    "",
+				RestoredFrom: 0,
+				GitHead:      "",
+				GateBasis:    "",
+			},
 		},
 		{
 			name: "a dry run update",
-			plan: stack.Plan{Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+			plan: stack.Plan{
+				Kind:         stack.KindUpdate,
+				DryRun:       true,
+				CreatedBy:    "",
+				RestoredFrom: 0,
+				GitHead:      "",
+				GateBasis:    "",
+			},
 		},
 	}
 
@@ -125,7 +139,14 @@ func TestMutatingUpdateWritesJournalControl(t *testing.T) {
 	clk := newClock()
 	f := newBuildFixture(t, clk, pulumijournal.NewReplayer(clk.Now, ""))
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 	s := startJournalPlan(t, f, plan)
 
 	batch := journalBatch(beginEntry(1, 1))

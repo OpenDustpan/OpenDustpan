@@ -169,6 +169,10 @@ type Decision struct {
 	Requirements []Requirement
 	Warnings     []string
 	AutoApply    bool
+	// Basis and Revision describe what the gates of state.write read for an
+	// allowed write of one unit. They are the zero value at each other point.
+	Basis    string
+	Revision string
 }
 
 // AccessCall is one call that the grants allowed, for the access limits.

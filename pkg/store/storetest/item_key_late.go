@@ -169,6 +169,7 @@ func createLateUpdate(t *testing.T, r LateKeyRig, before, after time.Duration) (
 
 	u := newUpdate(f.ref, "u-late", stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	}, "", 0)
 	err := r.Store.CreateUpdate(t.Context(), u, stack.UpdateKey{NewKey: keyFunc(before, after, &ref)}, f.fence)
 

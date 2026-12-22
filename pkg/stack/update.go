@@ -120,6 +120,9 @@ type Plan struct {
 	CreatedBy    string
 	GitHead      string
 	RestoredFrom int64
+	// GateBasis is the digest of what the gates read when they allowed the
+	// create, or empty when no gate decided.
+	GateBasis string
 }
 
 // UpdateStatus is where an update is in its lifecycle.
@@ -295,6 +298,14 @@ type Update struct {
 	// journaled update gives it to the replayer, so the manifest of the built
 	// checkpoint names the CLI that ran the update.
 	CLIVersion string
+	// GateBasis is the digest of everything that the gates read for the
+	// decision at the create, or empty when no gate decided. The start gives it
+	// to the gates again, which compare it with the values of that moment. The
+	// create sets it, and no later write changes it.
+	GateBasis string
+	// EndReason says why the server ended an update that did not start. It is
+	// empty for each other update.
+	EndReason string
 	// CheckpointBytes is the size in bytes of the checkpoint the update
 	// saved. It is 0 when the update saved no checkpoint. ListUpdates and
 	// GetUpdate fill it from the update's checkpoint row; it is not stored
@@ -396,6 +407,18 @@ func (u Update) cancel(now time.Time) (Update, error) {
 	}
 
 	return u.end(now, StatusCanceled), nil
+}
+
+// endUnstarted ends an update that did not start as canceled, with the reason.
+func (u Update) endUnstarted(now time.Time, reason string) (Update, error) {
+	if u.Status != StatusNotStarted {
+		return Update{}, fmt.Errorf("%w: end %s update that must not have started", ErrWrongUpdateState, u.Status)
+	}
+
+	u = u.end(now, StatusCanceled)
+	u.EndReason = reason
+
+	return u, nil
 }
 
 func (u Update) end(now time.Time, status UpdateStatus) Update {

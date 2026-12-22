@@ -552,6 +552,19 @@
           ]
         },
         {
+          "status": 403,
+          "responseKeys": [
+            "code",
+            "errorCode",
+            "message"
+          ],
+          "headers": [
+            "Content-Type: application/json",
+            "Vary",
+            "X-Request-Id"
+          ]
+        },
+        {
           "status": 409,
           "responseKeys": [
             "code",

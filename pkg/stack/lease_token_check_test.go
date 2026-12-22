@@ -118,12 +118,19 @@ func (f updatesFixture) startByToken(t *testing.T, svc *stack.Updates) stack.Sta
 
 	u, err := svc.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
-	s, err := svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "tok-svc", JobID: "", CLIVersion: ""}, 0)
+	s, err := svc.StartBy(
+		t.Context(),
+		f.ref,
+		u.ID,
+		stack.StartedBy{TokenID: "tok-svc", JobID: "", CLIVersion: "", GateRevision: ""},
+		0,
+	)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
