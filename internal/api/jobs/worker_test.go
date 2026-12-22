@@ -38,9 +38,9 @@ func TestStartNeedsAWorker(t *testing.T) {
 				units:     nil,
 				starter:   starter,
 				entries:   nil,
-				artifacts: nil,
-				logs:      nil,
-				cursors:   nil,
+				artifacts: nil, planReaders: nil,
+				logs:    nil,
+				cursors: nil,
 			}
 			h := newWorkerHandler(t, newAuthorizer(startsPlan()...), deps, tc.workers)
 
@@ -84,9 +84,9 @@ func TestReplayNeedsAWorker(t *testing.T) {
 		units:     nil,
 		starter:   starter,
 		entries:   nil,
-		artifacts: nil,
-		logs:      nil,
-		cursors:   nil,
+		artifacts: nil, planReaders: nil,
+		logs:    nil,
+		cursors: nil,
 	}
 	h := newWorkerHandler(t, newAuthorizer(startsPlan()...), deps, workers)
 
