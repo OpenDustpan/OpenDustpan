@@ -159,7 +159,8 @@ func trustRuleSignInCheck(cfg *settings) trustrulesvc.Option {
 			}
 
 			return cfg.sessionCookies.CheckSignIn(ctx, in, window)
-		})
+		},
+	)
 }
 
 // newTrustRuleHandler builds the trust rule API. The caller builds it only
