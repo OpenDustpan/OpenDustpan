@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
@@ -150,4 +151,131 @@ func mustTimedGrant(t *testing.T, s Store, id string, subject access.Subject, en
 	if err := s.CreateGrant(t.Context(), g, fence, entry(access.GrantRef(g)), nil); err != nil {
 		t.Fatalf("grant %s: %v", id, err)
 	}
+}
+
+// noAccessCase makes one more person or service that holds the role of a site
+// administrator in a row, and no access by it.
+type noAccessCase struct {
+	seed func(t *testing.T, s Store)
+	name string
+}
+
+// testLastAdministratorNoAccess proves that a row that gives no access does not
+// hide the expiry of alice, the last site administrator.
+func testLastAdministratorNoAccess(t *testing.T, s Store) {
+	t.Helper()
+
+	mustPrincipal(t, s, alicePrincipalID, "alice")
+	mustRecord(t, s, alicePrincipalID, "alice", minuteBase)
+	mustGrant(t, s, "grt-alice", alicePrincipalID)
+
+	zero := namespace.Fence{Namespace: "", FailoverVersion: 0}
+
+	for _, tc := range []noAccessCase{
+		{name: "a service", seed: func(t *testing.T, s Store) {
+			t.Helper()
+
+			p := principal.Principal{
+				BreakGlass: false, CreatedAt: at(0), UpdatedAt: at(0), DisabledAt: time.Time{}, ID: "prn-service",
+				Subject: "service", DisplayName: "Service", Kind: principal.KindService, Source: principal.SourceLocal,
+				Namespace: "", GroupCount: 0,
+			}
+			if err := s.CreatePrincipal(t.Context(), p, entry(principal.Ref(p.ID))); err != nil {
+				t.Fatalf("create the service: %v", err)
+			}
+
+			mustGrant(t, s, "grt-service", p.ID)
+		}},
+		{name: "a grant that somebody revoked", seed: func(t *testing.T, s Store) {
+			t.Helper()
+			mustPrincipal(t, s, "prn-revoked", "revoked")
+			mustGrant(t, s, "grt-revoked", "prn-revoked")
+
+			if err := s.RevokeGrant(t.Context(), "grt-revoked", zero, entry("grant:grt-revoked"), nil); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+		}},
+		{name: "a deleted person", seed: func(t *testing.T, s Store) {
+			t.Helper()
+			mustPrincipal(t, s, "prn-deleted", "deleted")
+			mustGrant(t, s, "grt-deleted", "prn-deleted")
+
+			if err := s.DeletePrincipal(t.Context(), "prn-deleted", entry(principal.Ref("prn-deleted"))); err != nil {
+				t.Fatalf("delete the person: %v", err)
+			}
+		}},
+		{name: "a member that left the group", seed: func(t *testing.T, s Store) {
+			t.Helper()
+			mustAdminGroup(t, s, "left")
+
+			err := s.RemoveMember(t.Context(), "grp-left", "prn-left", entry(principal.GroupRef("grp-left")))
+			if err != nil {
+				t.Fatalf("remove the member: %v", err)
+			}
+		}},
+		{name: "a deleted group", seed: func(t *testing.T, s Store) {
+			t.Helper()
+			mustAdminGroup(t, s, "gone")
+
+			if err := s.DeleteGroup(t.Context(), "grp-gone", entry(principal.GroupRef("grp-gone"))); err != nil {
+				t.Fatalf("delete the group: %v", err)
+			}
+		}},
+		{name: "a grant on a namespace", seed: seedNamespaceGrant},
+	} {
+		tc.seed(t, s)
+		checkLast(t, s, tc.name, window{now: at(minuteBase), until: at(minuteBase).Add(tempadmin.Lifetime)},
+			[]string{alicePrincipalID})
+	}
+}
+
+// seedNamespaceGrant gives a person the role of a site administrator on one
+// namespace. The grant gives nothing on the installation.
+func seedNamespaceGrant(t *testing.T, s Store) {
+	t.Helper()
+	mustPrincipal(t, s, "prn-narrow", "narrow")
+
+	var ns namespace.Namespace
+
+	ns.CreatedAt, ns.ID, ns.Name = at(0), namespace.NewID(), "acme"
+	ns.PrimaryInstallation, ns.FailoverVersion = "local", 1
+
+	g := access.Grant{
+		ExpiresAt: nil, CreatedAt: at(0), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: "grt-narrow",
+		Role: access.RoleSiteAdministrator, CreatedBy: tempadmin.HostSubject, Subject: principalSubject("prn-narrow"),
+	}
+
+	// The entry of @server names the namespace: the store builds the entry of
+	// the grant.
+	e := entry("namespace:acme")
+
+	if err := s.CreateNamespaceWithGrants(t.Context(), ns, []access.Grant{g}, nil, e); err != nil {
+		t.Fatalf("create the namespace with a grant: %v", err)
+	}
+}
+
+// mustAdminGroup makes the person prn-<name> a member of the group grp-<name>,
+// and gives the group the role of a site administrator.
+func mustAdminGroup(t *testing.T, s Store, name string) {
+	t.Helper()
+	mustPrincipal(t, s, "prn-"+name, name)
+	mustGroupMember(t, s, "grp-"+name, "prn-"+name)
+	mustTimedGrant(t, s, "grt-"+name, access.Subject{Kind: access.SubjectGroup, ID: "grp-" + name}, nil)
+}
+
+// testLastAdministratorOwnGrant proves that the record of a person whose own
+// grant ended is not listed.
+func testLastAdministratorOwnGrant(t *testing.T, s Store) {
+	t.Helper()
+
+	end := at(minuteBase).Add(tempadmin.Lifetime)
+	grantEnd := at(minuteLater)
+
+	mustPrincipal(t, s, alicePrincipalID, "alice")
+	mustRecord(t, s, alicePrincipalID, "alice", minuteBase)
+	mustTimedGrant(t, s, "grt-alice", principalSubject(alicePrincipalID), &grantEnd)
+
+	alice := []string{alicePrincipalID}
+	checkLast(t, s, "the grant runs", window{now: grantEnd.Add(-time.Millisecond), until: end}, alice)
+	checkLast(t, s, "the grant ended", window{now: grantEnd, until: end}, nil)
 }

@@ -1,7 +1,10 @@
 package dustpan
 
 import (
+	"context"
+	"errors"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
@@ -149,4 +152,57 @@ func seedLastAdministrator(t *testing.T, cfg *settings, st *sqlite.Store) *tempa
 	}
 
 	return records
+}
+
+// TestLastAdministratorWarningDenialGetsNoRetry proves that a server whose
+// housekeeping principal lost its grant writes one denied entry for one run of
+// the schedule: the runner does not try the denied step again.
+func TestLastAdministratorWarningDenialGetsNoRetry(t *testing.T) {
+	t.Parallel()
+
+	st := openScheduleChainStore(t)
+	cfg := defaultSettings()
+	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
+	cfg.logger, cfg.authorizer = slog.New(slog.DiscardHandler), denyAllAuthorizer{}
+
+	var workers assembleWorkersOut
+	if err := workers.configureLastAdminWarnings(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	s := testServer(cfg.durableStore, "one")
+	s.lastAdminWarnings = workers.adminWarnings
+
+	var step durable.StepContext
+
+	_, err := lastAdminWarningStep(t, s)(t.Context(), step)
+	if !errors.Is(err, identity.ErrDenied) || !isPermanent(err) {
+		t.Fatalf("denied run = %v, want a denial with no retry", err)
+	}
+}
+
+// isPermanent reports whether err is an error of durable.Permanent.
+func isPermanent(err error) bool {
+	want := reflect.TypeOf(durable.Permanent(identity.ErrDenied))
+
+	for ; err != nil; err = errors.Unwrap(err) {
+		if reflect.TypeOf(err) == want {
+			return true
+		}
+	}
+
+	return false
+}
+
+// denyAllAuthorizer refuses each action.
+type denyAllAuthorizer struct{}
+
+func (denyAllAuthorizer) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return identity.ErrDenied
+}
+
+func (denyAllAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	var none identity.Scope
+
+	return none, identity.ErrDenied
 }

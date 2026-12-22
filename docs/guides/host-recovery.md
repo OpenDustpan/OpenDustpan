@@ -149,13 +149,18 @@ The expiry also ends the last site administrator. The server does not extend
 the time. Before the expiry, make another person a site administrator.
 
 From 30 minutes before the expiry, the server looks each 5 minutes for another
-site administrator. When it finds none, it writes one warning to its log and one
-notification `site-administrator.last-expiring` with the severity `critical`.
+site administrator. Each time that it finds none, it writes one warning to its
+log and one audit entry in the scope `@server` with the action
+`temp-admin:expiry-warning`. A site administrator can read the entry in the
+audit log. The first time, the server also records one notification
+`site-administrator.last-expiring` in its outbox. The server does not send it:
+an installation has no notification destinations yet.
+
 A temporary administrator that ends at the same time or earlier does not count,
-and neither does a person whose grant ends by then. To receive the
-notification, create a subscription of the installation before you need it: see
-[Notification destinations API](../reference/notification-destinations-api.md).
-A session limit below 5 minutes can end before the first check.
+and neither does a person whose grant ends by then. The check looks only at the
+time of the expiry, so a grant that ends a minute later still counts.
+A session limit below 5 minutes can end before the first check. During
+maintenance the check does not run.
 
 If no site administrator is left, run the host command again.
 

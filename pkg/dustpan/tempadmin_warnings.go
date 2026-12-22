@@ -2,10 +2,12 @@ package dustpan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/tempadminwarnsvc"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -59,14 +61,20 @@ func (out *assembleWorkersOut) configureLastAdminWarnings(cfg *settings) error {
 }
 
 // lastAdminWarningKind returns the runner kind of the warning job. A failure
-// goes to the durable runner. A retry uses the same dedupe keys.
+// goes to the durable runner. A retry uses the same dedupe keys. A denial gets
+// no retry, so one run writes one denied entry.
 func (s *Server) lastAdminWarningKind() durable.KindSpec {
 	return durable.KindSpec{
 		Kind: kindLastAdminWarning, Version: jobScheduleVersion, MinVersion: jobScheduleVersion,
 		Steps: []durable.Step{
 			{Name: jobStepName, Run: func(ctx context.Context, _ durable.StepContext) ([]byte, error) {
 				if _, err := s.lastAdminWarnings.Run(ctx); err != nil {
-					return nil, fmt.Errorf("run temporary administrator warnings: %w", err)
+					err = fmt.Errorf("run temporary administrator warnings: %w", err)
+					if errors.Is(err, identity.ErrDenied) {
+						return nil, durable.Permanent(err)
+					}
+
+					return nil, err
 				}
 
 				return nil, nil

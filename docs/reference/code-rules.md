@@ -181,8 +181,9 @@ suffix" for each reason that gets this text.
     same transaction.
   - The server warns before a temporary administrator expires as the last site
     administrator. A job on a schedule looks for such an expiry each 5 minutes,
-    from 30 minutes before it. It writes one notification
-    `site-administrator.last-expiring` for each record. The job runs as the
+    from 30 minutes before it. Each time, it writes one audit entry
+    `temp-admin:expiry-warning`. The first time, it also records one
+    notification `site-administrator.last-expiring`. The job runs as the
     service principal `housekeeping:temp-admin-expiry`, with its stored grant.
 
 ## Grants and roles

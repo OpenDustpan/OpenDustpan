@@ -23,8 +23,8 @@ import (
 )
 
 // Action is the action that the principal of the job must hold on the
-// installation. AuditAction and AuditObject name the audit entry of a denied
-// run.
+// installation. AuditAction names the audit entry of a warning and of a denied
+// run. AuditObject is the object of the entry of a denied run.
 const (
 	Action      = tempadmin.ExpiryAction
 	AuditAction = "temp-admin:expiry-warning"
@@ -36,7 +36,7 @@ const summary = "A temporary administrator expires soon, and no other site admin
 	"Make another person a site administrator before the expiry."
 
 // Config holds the dependencies of the job. The outbox must also implement
-// notify.Fetcher, so that the job logs and counts only a new warning.
+// notify.Fetcher, so that the job counts only a new notification.
 // Principal is the housekeeping principal of the job. The job has no default
 // principal: Authorizer must allow it Action on the installation.
 type Config struct {
@@ -49,7 +49,8 @@ type Config struct {
 	Logger     *slog.Logger
 }
 
-// Service writes the warnings to the server outbox.
+// Service writes the warnings to the server log, the audit log and the server
+// outbox.
 type Service struct {
 	cfg     Config
 	fetcher notify.Fetcher
@@ -77,14 +78,17 @@ func New(cfg Config) (*Service, error) {
 	return &Service{cfg: cfg, fetcher: fetcher}, nil
 }
 
-// Run writes one warning for each temporary administrator that expires in
+// Run warns about each temporary administrator that expires in
 // tempadmin.LastAdministratorWarning or less as the last site administrator.
-// It returns the count of new warnings: a repeated run writes no second one.
+// Each run writes one line to the server log and one audit entry for it. The
+// first run also writes one notification. It returns the count of new
+// notifications: a repeated run writes no second one.
 // Before it reads a record, the run asks the authorizer whether its principal
 // may do Action on the installation. A denial, or an authorizer that cannot
 // decide, reads and writes nothing: the run appends one audit entry with the
 // outcome denied and returns an error that wraps identity.ErrDenied. A record
-// that is not valid does not stop the warnings of the others.
+// that is not valid, or a warning that cannot be written, does not stop the
+// warnings of the others.
 func (s *Service) Run(ctx context.Context) (int, error) {
 	if err := s.authorize(ctx); err != nil {
 		return 0, err
@@ -102,26 +106,27 @@ func (s *Service) Run(ctx context.Context) (int, error) {
 	}
 
 	var (
-		count   int
-		invalid error
+		count  int
+		failed error
 	)
 
 	for i := range records {
 		if !due(&records[i], now) {
-			invalid = errRecord
+			failed = errors.Join(failed, errRecord)
 
 			continue
 		}
 
 		added, warnErr := s.warn(ctx, &records[i], now)
-		if warnErr != nil {
+		if errors.Is(warnErr, identity.ErrDenied) {
 			return count, warnErr
 		}
 
+		failed = errors.Join(failed, warnErr)
 		count += added
 	}
 
-	return count, invalid
+	return count, failed
 }
 
 // due reports whether r is a running record in the warning period with a valid
@@ -135,7 +140,9 @@ func due(r *tempadmin.TempAdmin, now time.Time) bool {
 		!r.ExpiresAt.After(now.Add(tempadmin.LastAdministratorWarning))
 }
 
-// warn appends the warning of r and returns 1 when it is new.
+// warn writes the warning of r and returns 1 when its notification is new. The
+// log, the audit log and the outbox do not depend on each other: a failure of
+// one does not stop the others.
 func (s *Service) warn(ctx context.Context, r *tempadmin.TempAdmin, now time.Time) (int, error) {
 	// Defense in depth: Run authorizes before the read too. This check stays
 	// at the point of use, so a grant revoked during the run stops the next
@@ -144,8 +151,23 @@ func (s *Service) warn(ctx context.Context, r *tempadmin.TempAdmin, now time.Tim
 		return 0, err
 	}
 
-	n := warning(r, now)
+	s.cfg.Logger.WarnContext(ctx, "a temporary administrator expires soon as the last site administrator",
+		slog.String("principal", r.PrincipalID), slog.Time("expires_at", r.ExpiresAt.UTC()))
 
+	var auditErr error
+
+	e := s.entry(ctx, tempadmin.Ref(r.PrincipalID), audit.OutcomeSuccess, summary)
+	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
+		auditErr = errAudit
+	}
+
+	added, err := s.notify(ctx, warning(r, now))
+
+	return added, errors.Join(auditErr, err)
+}
+
+// notify appends n to the outbox and returns 1 when it is new.
+func (s *Service) notify(ctx context.Context, n notify.Notification) (int, error) {
 	// The server scope has the zero fence: it is not a namespace.
 	var fence namespace.Fence
 	if err := s.cfg.Outbox.Append(ctx, fence, []notify.Notification{n}); err != nil {
@@ -165,9 +187,6 @@ func (s *Service) warn(ctx context.Context, r *tempadmin.TempAdmin, now time.Tim
 	if err != nil {
 		return 0, errCount
 	}
-
-	s.cfg.Logger.WarnContext(ctx, "a temporary administrator expires soon as the last site administrator",
-		slog.String("principal", r.PrincipalID), slog.Time("expires_at", r.ExpiresAt.UTC()))
 
 	return 1, nil
 }
@@ -207,18 +226,22 @@ func (s *Service) authorize(ctx context.Context) error {
 
 	denied := fmt.Errorf("temporary administrator warnings: %s: %w", reason, identity.ErrDenied)
 
-	entry := audit.Entry{
-		At: s.cfg.Now().UTC(), Namespace: audit.ServerScope, Subject: s.cfg.Principal.Subject, IDPSubject: "",
-		TokenID: "", Action: AuditAction, Object: AuditObject, Version: "", ValuePath: "",
-		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelFrom(ctx),
-		Kind: audit.KindChange, Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: "", PrevHash: "",
-		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: "",
-		Reason: reason, Origin: nil,
-	}
-
+	entry := s.entry(ctx, AuditObject, audit.OutcomeDenied, reason)
 	if _, auditErr := s.cfg.Audit.AppendServer(ctx, entry); auditErr != nil {
 		return errors.Join(denied, errAudit)
 	}
 
 	return denied
+}
+
+// entry returns an audit entry of the job in the installation scope.
+func (s *Service) entry(ctx context.Context, object string, outcome audit.Outcome, reason string) audit.Entry {
+	return audit.Entry{
+		At: s.cfg.Now().UTC(), Namespace: audit.ServerScope, Subject: s.cfg.Principal.Subject, IDPSubject: "",
+		TokenID: "", Action: AuditAction, Object: object, Version: "", ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelFrom(ctx),
+		Kind: audit.KindChange, Outcome: outcome, RequestID: "", ObjectID: "", PrevHash: "",
+		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: "",
+		Reason: reason, Origin: nil,
+	}
 }

@@ -308,3 +308,66 @@ func TestPortErrors(t *testing.T) {
 		t.Errorf("maintenance: error = %v, want %v", err, maintenance.ErrInMaintenance)
 	}
 }
+
+// TestWarningDoesNotNeedTheOutbox proves that each run writes the warning to the
+// server log and to the audit log, also when the outbox fails or has the
+// notification already, and that a failed audit log does not stop the others.
+func TestWarningDoesNotNeedTheOutbox(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		fail          string
+		appends       error
+		entries, rows int
+	}{
+		{name: "each port works", fail: "", appends: nil, entries: 4, rows: 2},
+		{name: "the outbox fails", fail: "", appends: errPort, entries: 4, rows: 0},
+		{name: "the outbox is in maintenance", fail: "", appends: maintenance.ErrInMaintenance, entries: 4, rows: 0},
+		{name: "the count fails", fail: "count", appends: nil, entries: 4, rows: 2},
+		{name: "the audit log fails", fail: "audit", appends: nil, entries: 0, rows: 2},
+	} {
+		var log strings.Builder
+
+		f := newPorts(expiring("prn-alice", 20*time.Minute), expiring("prn-bob", 20*time.Minute))
+		f.fail, f.appends = tc.fail, tc.appends
+		cfg := f.config()
+		cfg.Logger = slog.New(slog.NewTextHandler(&log, nil))
+
+		s, err := tempadminwarnsvc.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 2 {
+			if _, err := s.Run(t.Context()); (err == nil) != (tc.fail == "" && tc.appends == nil) {
+				t.Errorf("%s: run error = %v", tc.name, err)
+			}
+		}
+
+		text := log.String()
+		if strings.Count(text, "principal=prn-") != 4 || strings.Contains(text, "canary") {
+			t.Errorf("%s: log = %q, want 4 warnings and no text of a person", tc.name, text)
+		}
+
+		if len(f.entries) != tc.entries || len(f.rows) != tc.rows {
+			t.Errorf("%s: entries = %d, notifications = %d, want %d and %d",
+				tc.name, len(f.entries), len(f.rows), tc.entries, tc.rows)
+		}
+
+		checkEntries(t, tc.name, f.entries)
+	}
+}
+
+// checkEntries fails unless each entry is the warning about one record.
+func checkEntries(t *testing.T, name string, entries []audit.Entry) {
+	t.Helper()
+
+	for i := range entries {
+		e := entries[i]
+		if e.Outcome != audit.OutcomeSuccess || e.Action != tempadminwarnsvc.AuditAction || e.Subject != subject ||
+			!strings.HasPrefix(e.Object, "temp-admin:prn-") || strings.Contains(e.Reason, "canary") {
+			t.Errorf("%s: entry = %+v, want a warning about one record", name, e)
+		}
+	}
+}
