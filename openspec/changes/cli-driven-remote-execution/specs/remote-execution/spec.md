@@ -48,6 +48,26 @@ When the workspace sets `execution-mode` `agent` but the namespace has no runner
 - **WHEN** the namespace has no runner pool for jobs
 - **THEN** the server refuses the run with 409 and a JSON:API error with the code `runner.pool-required` and the meta args `purpose` with the value `jobs` and `feature` with the value `remote-plans`, and starts no job.
 
+### Requirement: Keep the last pool of an agent workspace
+
+While a workspace of a namespace has `execution-mode` `agent`, the server SHALL refuse each change that takes the last runner pool for jobs from that namespace, with 409 and the error code `runner.pool-needed`. The answer SHALL give the number of these workspaces and say to set them to `local` first. The server SHALL refuse `execution-mode` `agent` with 409 `runner.pool-required` while the namespace has no runner pool for jobs.
+
+#### Scenario: Last pool kept
+- **WHEN** a person deletes the last runner pool for jobs of a namespace with two `agent` workspaces
+- **THEN** the server answers 409 `runner.pool-needed` with the number 2, and the pool stays.
+
+#### Scenario: Pool removed after the workspaces are local
+- **WHEN** each workspace of the namespace is `local` and a person deletes the last pool
+- **THEN** the server deletes the pool.
+
+#### Scenario: Both changes at the same time
+- **WHEN** one request deletes the last pool and another sets a workspace to `agent` at the same time
+- **THEN** the server refuses one of the two.
+
+#### Scenario: Agent mode with no pool
+- **WHEN** a person sets `execution-mode` `agent` in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 `runner.pool-required` and the workspace stays `local`.
+
 ### Requirement: Gate refusal ends errored
 
 When the gates of change propose refuse the remote plan, the server SHALL end the run as errored and name the decision record in the log.

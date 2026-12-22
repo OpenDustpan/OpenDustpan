@@ -2,6 +2,8 @@
 
 Each part is one pull request with its own security review. They land in this order: 1, 2, 3, 4, 5, 6. Parts 1 and 2 have no caller until part 5. Part 6 needs #5659 and the namespace read of the job token.
 
+Another pull request builds the first refusals of a configuration version (`speculative` `false` and the like). Read it before part 5, and do not build them again.
+
 ## 0. Confirm against the code first
 
 - [x] 0.1 Read each fact of "What main already does" on main. The section "What main does not have" of the proposal lists what the first version of this change missed.
@@ -37,6 +39,8 @@ Each part is one pull request with its own security review. They land in this or
 ## 5. The TFE routes
 
 - [ ] 5.1 `execution-mode` of a workspace, stored by the ID of the workspace. Check: `local` by default, and 409 `runner.pool-required` for `agent` with no pool.
+- [ ] 5.1a The removal of the last pool for jobs. Conformance first, in `runnertest`: `ErrPoolNeeded` with the number of the workspaces, and success for a pool that is not the last one, for a pool of the purpose `sweeps`, and after each workspace is `local`. Check: `TestLastPoolRace` runs the removal and the set to `agent` at the same time, in both orders, on SQLite and PostgreSQL, and never ends with an `agent` workspace and no pool. Removal test: remove the count, and then the lock, and a test fails each time.
+- [ ] 5.1b The check of the server names each `agent` workspace of a namespace with no pool. Check: a test restores such a backup, reads the check, and starts a run that answers 409 `runner.pool-required`.
 - [ ] 5.2 The routes of the Contract, in NEW file `internal/api/tfe/remoteplan.go`. Check: `go test ./internal/api/tfe/ -run TestRemotePlan` with one test for each scenario of the spec. `TestRemotePlanMissingPoolCode` has a row for a caller without the action, who gets the existing denial and never 409.
 - [ ] 5.3 SECURITY. The allowlist of the arguments of a run. Test: `TestRemotePlanArgumentsHostile`. Removal test: remove a rule, and its row fails. Denial entry: none, a value that is not valid is a 422.
 - [ ] 5.4 SECURITY. The signed log URL (`internal/logurl`) of ADR 452 decision 8, with a purpose key of its own in the session key ring. Test: `TestLogURLHostile`: another job, phase, principal, expiry or MAC, a phase that ended more than 15 minutes ago, a URL past its limit, and a principal that lost `job:read-logs` or that is disabled. Removal test: remove each check, and its row fails. Denial entry test: each refusal writes a denied entry with no part of the URL.
