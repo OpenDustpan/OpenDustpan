@@ -20,6 +20,11 @@ When a grant gives a role with principal:manage-tokens on a principal, the serve
 - **WHEN** an administrator grants a role with principal:manage-tokens, or any caller grants such a role on an object that is not a service principal, so that the cover check gives no proof
 - **THEN** the server stores the reach of the target principal for a service principal, or else the reach that the role gives on its object, computed in the write transaction, and never the empty set
 
+#### Scenario: Grant on a disabled principal stores its reach once enabled
+- **WHEN** an administrator, or a caller whose reach covers the target reach, grants a role with principal:manage-tokens on a disabled service principal
+- **THEN** the server allows the grant and stores the reach that the principal has once it is enabled, computed in the write transaction from the stored grants as if the principal were enabled
+- **AND** after an enable with no other change, the reach of the principal is not larger than the approved reach
+
 #### Scenario: Same role and object store the same reach on each path
 - **WHEN** the server grants site-administrator on the installation to the first administrator, and an administrator grants the same role on the same object through the grant API
 - **THEN** both grants store the same approved reach
