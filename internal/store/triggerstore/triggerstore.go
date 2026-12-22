@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -402,9 +403,46 @@ type PutTx interface {
 	SourceLive(ctx context.Context, source graph.Unit) (bool, error)
 }
 
+// WriteChecks selects the checks for a manager write.
+type WriteChecks struct {
+	Binding      *trigger.Binding
+	SchedulePool bool
+}
+
+var errSchedulePools = errors.New("cannot read runner pools for schedule")
+
+// CheckSchedulePool checks the pool read made under the namespace fence.
+func CheckSchedulePool(ns namespace.Name, pools []runner.Pool, readErr error) error {
+	if readErr != nil {
+		return errSchedulePools
+	}
+	for i := range pools {
+		// Defense in depth: never trust the namespace of a restored row.
+		if runner.CheckJobPool(&pools[i], ns) == nil {
+			return nil
+		}
+	}
+	return runner.ErrPoolRequired
+}
+
+func checkCycle(ctx context.Context, tx PutTx, t trigger.Trigger, onSkip func(Row)) error {
+	rows, err := tx.EnabledFollows(ctx, t.Unit.Namespace)
+	if err != nil {
+		return err
+	}
+
+	existing := Usable(rows, onSkip)
+
+	if cycleErr := trigger.CheckCycle(existing, t); cycleErr != nil {
+		return fmt.Errorf("put trigger: %w", cycleErr)
+	}
+
+	return nil
+}
+
 // ApplyPut writes t in tx, stamped with at. It refuses a replace that changes
-// the unit or the kind, reads the enabled follows triggers of the namespace in
-// tx, applies trigger.CheckCycle, and writes the row. A follows trigger needs a
+// the unit or the kind. It checks for cycles before the write except for a
+// schedule, which cannot add a follows edge. A follows trigger needs a
 // live source unit in tx: a source that a delete removed after the caller found
 // it gives trigger.ErrUnitGone. It returns trigger.ErrInvalid,
 // trigger.ErrUnitGone, a *trigger.CycleError, or an error of tx.
@@ -433,15 +471,10 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 		return checkErr
 	}
 
-	rows, err := tx.EnabledFollows(ctx, t.Unit.Namespace)
-	if err != nil {
-		return err
-	}
-
-	existing := Usable(rows, onSkip)
-
-	if cycleErr := trigger.CheckCycle(existing, t); cycleErr != nil {
-		return fmt.Errorf("put trigger: %w", cycleErr)
+	if t.Kind != trigger.KindSchedule {
+		if cycleErr := checkCycle(ctx, tx, t, onSkip); cycleErr != nil {
+			return cycleErr
+		}
 	}
 
 	// The first slot comes from the clock of the store, and not from the time of

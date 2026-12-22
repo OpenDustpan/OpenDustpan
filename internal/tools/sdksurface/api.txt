@@ -5693,6 +5693,7 @@ func pkg/trigger.ScheduleKey(id pkg/trigger.ID, slot time.Time) string
 func pkg/trigger.UpstreamKey(id pkg/trigger.ID, version string) string
 func pkg/trigger/jobstarter.New(jobs pkg/trigger/jobstarter.Jobs, units pkg/trigger.Units) (*pkg/trigger/jobstarter.Starter, error)
 func pkg/trigger/triggertest.ActorOf(subject string) pkg/job.Actor
+func pkg/trigger/triggertest.CheckSchedulePoolDeletion(t *testing.T, h pkg/trigger/triggertest.Harness, store pkg/runner.PoolStore)
 func pkg/trigger/triggertest.NewDoubles() *pkg/trigger/triggertest.Doubles
 func pkg/trigger/triggertest.NewRecorder() *pkg/trigger/triggertest.Recorder
 func pkg/trigger/triggertest.Run(t *testing.T, newHarness pkg/trigger/triggertest.Factory)
@@ -7995,7 +7996,7 @@ type pkg/trigger.Store interface{ClaimDue(ctx context.Context, c pkg/trigger.Cla
 type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Enabled bool; LastSaver string; LastSaverID string; RunAsID string}
 type pkg/trigger.Units interface{Find(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error); Object(ctx context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)}
 type pkg/trigger.Versions interface{LastFinal(ctx context.Context, unit pkg/graph.Unit) (string, bool, error)}
-type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error}
+type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error; PutSchedule(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry) error}
 type pkg/trigger/jobstarter.Jobs interface{Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
 type pkg/trigger/jobstarter.Starter struct{}
 type pkg/trigger/triggertest.Doubles struct{}

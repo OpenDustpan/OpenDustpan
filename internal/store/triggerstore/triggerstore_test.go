@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -1147,5 +1148,22 @@ func TestApplyPutPresetClockFailure(t *testing.T) {
 	err := triggerstore.ApplyPut(t.Context(), tx, tr, tx.clock, nil)
 	if !errors.Is(err, errTxRead) || tx.upserts != 0 {
 		t.Fatalf("re-enable = %v, writes = %d, want clock error and no write", err, tx.upserts)
+	}
+}
+
+var errPoolCanary = errors.New("private-canary")
+
+func TestCheckSchedulePool(t *testing.T) {
+	t.Parallel()
+	var pool runner.Pool
+	pool.Namespace, pool.Purpose = "other", runner.PurposeJobs
+	err := triggerstore.CheckSchedulePool("acme", []runner.Pool{pool}, nil)
+	if !errors.Is(err, runner.ErrPoolRequired) {
+		t.Fatal("accepted jobs pool from another namespace")
+	}
+	pool.Namespace = "acme"
+	err = triggerstore.CheckSchedulePool("acme", []runner.Pool{pool}, errPoolCanary)
+	if err == nil || errors.Is(err, runner.ErrPoolRequired) || strings.Contains(err.Error(), "private-canary") {
+		t.Fatal("partial read must fail without disclosing the cause")
 	}
 }
