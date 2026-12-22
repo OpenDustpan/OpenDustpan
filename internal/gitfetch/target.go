@@ -105,10 +105,16 @@ func (*Fetcher) withToken(ctx context.Context, conn forge.Forge, name, address s
 	return target{url: address, credential: &cred, secrets: []string{string(tok.Value), basic}}, nil
 }
 
-// leaks reports whether text holds the token of the target in one of its
-// forms.
+// secretStart is the number of bytes at the start of a token that make a text a leak.
+const secretStart = 8
+
+// leaks reports whether text holds the start of the token of the target in one
+// of its forms. The start is enough, because the git client cuts the message of
+// a Git host, and the cut can be in the middle of the token.
 func (t target) leaks(text string) bool {
-	return slices.ContainsFunc(t.secrets, func(secret string) bool { return strings.Contains(text, secret) })
+	return slices.ContainsFunc(t.secrets, func(secret string) bool {
+		return strings.Contains(text, secret[:min(len(secret), secretStart)])
+	})
 }
 
 // isGitAddress reports whether u is the git address that conn gives for the

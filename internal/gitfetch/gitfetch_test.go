@@ -453,6 +453,56 @@ func wantText(t *testing.T, err error) {
 	}
 }
 
+// TestFailedText checks that the text for the job names the cause that a person can
+// repair, and the message of the Git host.
+func TestFailedText(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		host http.Handler
+		open error
+		want string
+	}{
+		{
+			"a key that does not open", nil, fmt.Errorf("%w: %w", forge.ErrAuth, forge.ErrKeyNotOpened),
+			forge.ErrKeyNotOpened.Error(),
+		},
+		{
+			"no registration", nil, fmt.Errorf("%w: %w", forge.ErrAuth, forge.ErrNoRegistration),
+			forge.ErrNoRegistration.Error(),
+		},
+		{"an installation of another namespace", nil, fmt.Errorf("%w: %w", forge.ErrAuth,
+			forge.ErrInstallationNotAssigned), forge.ErrInstallationNotAssigned.Error()},
+		{
+			"a refused address", nil, fmt.Errorf("%w: %w", forge.ErrAuth, forge.ErrAddressRefused),
+			forge.ErrAddressRefused.Error(),
+		},
+		{"a message of the Git host", goodScript().withAnswer(http.StatusOK, typeResult,
+			pkt("ERR the repository is archived\n")), nil, ": the repository is archived"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var handler http.Handler = goodScript()
+			if tt.host != nil {
+				handler = tt.host
+			}
+
+			host := serve(t, "example.com", handler).givesToken()
+			h := newHarness(t, local(host), host)
+			h.conns.err = tt.open
+
+			res := h.fetch(t.Context(), request(testRepository, scriptedCommit()))
+
+			var failed *source.FailedError
+			if !errors.As(res.err, &failed) || !strings.HasSuffix(failed.Text(), tt.want) {
+				t.Errorf("Fetch = %v, want a text for the job that ends with %q", res.err, tt.want)
+			}
+		})
+	}
+}
+
 // wantErrors fails the test when err does not match each error of is, or
 // does not hold the HTTP status status.
 func wantErrors(t *testing.T, err error, is []error, status int) {
