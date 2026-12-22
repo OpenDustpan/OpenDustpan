@@ -36,7 +36,7 @@ Give each instance the same key. The server makes no key, so an instance with a 
 
 The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
 
-A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet.
+A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. For a new installation, start one instance first. Start the others when it is ready. Two first starts at the same time with different keys can each store a session key, and then neither key opens all of them.
 
 ## Bootstrap admin tokens
 
@@ -123,7 +123,7 @@ When an instance gets SIGTERM, it does these steps in this order:
 3. The instance keeps serving all requests that do not start a durable operation for a drain of 10 seconds. A load balancer with a health check on `/health/ready` takes the instance out of its pool in this time. The drain has a fixed length and no flag.
 4. The instance closes the listener and waits at most 30 seconds for the requests in flight. A request that began before the signal gets its answer.
 
-During the drain, a request that starts a backup, a restore, a job, a drift check or a trigger answers 503. The answer holds the error code `instance.draining` and a `Retry-After` header. The client retries on another instance.
+During the drain, a request that starts a durable operation answers 503. These requests start a backup, a restore, a store check, a job or a drift check, fire a trigger or approve an audit chain change. The answer holds the error code `instance.draining` and a `Retry-After` header. The client retries on another instance.
 
 The drain and the wait together are at most 40 seconds. The Helm chart waits 15 seconds in `preStop` before the signal, and it gives the pod 60 seconds. If you run the instance in another way, give it at least 50 seconds between SIGTERM and SIGKILL. The drain and the wait take 40 seconds, and 10 seconds are margin.
 
@@ -370,7 +370,7 @@ During the failover, the instances answer 503 on the readiness probe. They also 
 Some targets write to the disk of the host that runs the instance. Each instance then holds a part of the data.
 
 - A `dir:` backup target. Each instance writes its backups to its own disk. A restore on another instance does not find them. Use an S3-compatible backup target.
-- A `file:` audit sink. One `worker` process at a time ships a sink, and it writes the entries of all instances to its own disk. When another process takes the sink, the next entries go to the disk of that host. The entries are then in several files. Use a `blob:`, `syslog+tls://` or `webhook:` sink.
+- A `file:` audit sink. One `worker` process at a time ships a sink, and it writes the entries of all instances to its own disk. When another process takes the sink, the next entries go to the disk of that host. The entries are then in several files, and one entry can be in two files. The server does not write the entries of a lost disk again. Use a `blob:`, `syslog+tls://` or `webhook:` sink.
 - A `file:` log sink. Each instance writes only its own log lines. Collect the files from each host, or use a `syslog+tls://` sink.
 
 ## Behind a load balancer
@@ -383,6 +383,8 @@ Set the proxy timeouts to more than the drain timeout and the shutdown wait: at 
 
 Send health checks to the readiness probe. The [observe guide](observe.md) gives the probe paths.
 
+A page cursor of a state read is valid only on the instance that made it. Another instance answers 400. Use session affinity, or read again from the first page.
+
 ## Limits that count in each instance
 
 These limits count in the memory of one instance. The limit of the installation is the limit of one instance times the number of instances.
@@ -393,15 +395,22 @@ These limits count in the memory of one instance. The limit of the installation 
 | Audit entries of refused requests | One audit entry for each refused action, object kind and scope in each minute, with a count of the others. | Each instance writes its own first entry for a key in a minute. The entries of the same denial can be as many as the instances. |
 | Checks of a Git host connection, and calls that the key of the app signs | One check of a connection in 10 seconds. 30 checks of an installation of the Git host in 1 minute. 80 signed calls of the app in 1 minute, for all its installations. | Each instance applies the limits. The checks that the Git host receives can be as many as the instances times the limit. The sum of the signed calls of the app can pass the GitHub limit of 5,000 in an hour. |
 | Memory of password hashes, `--password-hash-memory-budget-kib` | The memory that password hashes use at one time. | Each instance keeps its own budget. This is the intended effect: the limit protects the memory of one process. |
-| Requests that wait after too many failed sign-ins | 4 waiting requests at one time for each source address. | The count of the failures is in the database, so it holds for all instances. Each instance counts its own waiting requests. |
+| Requests that wait after too many failed sign-ins | 4 waiting requests at one time for each source address (the /64 for IPv6) and each kind of sign-in. A passkey sign-in over its budget gets a refusal at once and does not wait. | Each instance counts its own waiting requests. The failures of all instances count in the database. An instance applies a spent budget after the next failed sign-in that it gets from that address. When an instance cannot write the count, only its own budget applies. |
 | Start of a passkey registration | 10 in 5 minutes for each person. | Each instance counts the requests that it gets. |
-| Exchange of a client certificate | 30 in 1 minute for each client address, and 600 in 1 minute for all addresses. | Each instance counts the requests that it gets. |
-| Requests of runners | 10 polls in 1 second for each runner, and 50 calls in 1 second for each session. One open poll for each runner. | Each instance counts the requests that it gets. A phase still goes to one runner only, because the claim is in the database. |
+| Exchange of a client certificate | 30 in 1 minute for each client address, and 600 in 1 minute for all addresses. Refused requests count too. | Each instance counts the requests that it gets. |
+| Requests of runners | 10 polls in 1 second for each runner, and 50 calls in 1 second for each job session of a launcher. One open poll for each runner. | Each instance counts the requests that it gets. A phase still goes to one runner only, because the claim is in the database. |
 | Open log streams of jobs | 8 for each principal, and 256 for all principals. | Each instance counts its own streams. |
-| Plugin and provider downloads that use a temporary file | 2 for each principal, and 8 for all principals. | Each instance counts its own downloads. This is the intended effect: the limit protects the disk of one host. |
-| Reads of a new signing key of an AWS load balancer | 3 in 30 seconds. | Each instance reads the keys for itself. |
+| Plugin and provider downloads that use a temporary file, `--max-plugin-spools` and `--max-plugin-spools-per-principal` | By default, 8 at one time in total, and 2 plugin downloads for each principal. A provider download counts against the total only. | Each instance counts its own downloads. This is the intended effect: the limit protects the disk of one host. |
+| Denied reads of outputs with a job token | One denied read in 1 minute gets the full answer. The next ones answer 429. | Each instance counts the denials that it gets. |
+| `--blob-cache-bytes` | The memory of the blob cache. | Each instance keeps its own cache. |
 
-Three limits count in the database, so they hold for all instances. They are the sign-in failure budget, the limit of pending state versions of a workspace, and the limits of the test of a notification destination.
+These limits count in the database, so they hold for all instances:
+
+- The sign-in failure budget, as the table says.
+- The lockouts by user name.
+- The limits of open jobs of a stack or workspace, and of a namespace.
+- The limit of pending state versions of a workspace.
+- The limits of the test of a notification destination.
 
 ## Limits
 
