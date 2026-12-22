@@ -142,3 +142,40 @@ func TestJobWriteAuditsTheRefusalOfTheService(t *testing.T) {
 
 	checkOneJobDenial(t, entries)
 }
+
+// TestJobUnlocksOnlyItsOwnLock sends an UNLOCK with a job token. The workspace
+// port releases each lock of the subject, so the handler is the only check. The
+// unlock of a lock that the job did not take is a force-unlock, which the guard
+// refuses here. It fails when the handler compares the subject alone.
+func TestJobUnlocksOnlyItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, lockJob string
+		status        int
+	}{
+		{"the lock of the job", "job-a", http.StatusOK},
+		{"the lock of another job", "job-b", http.StatusForbidden},
+		{"the lock of the person", "", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: tc.lockJob,
+			}
+			guard := newFakeGuard(gate.ResultAllow, fmt.Errorf("%w: plan phase", identity.ErrDenied))
+
+			rec := do(newBindingHandler(t, units, guard, newTestAudit()), "UNLOCK", unitPath,
+				lockBody(lockOne, "alice"), bearer("bind-job-a"))
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+
+			if held := units.ws.Lock.Locked(); held != (tc.status != http.StatusOK) {
+				t.Fatalf("lock held = %t after status %d", held, rec.Code)
+			}
+		})
+	}
+}
