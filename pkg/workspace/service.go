@@ -957,7 +957,9 @@ type LockRequest struct {
 }
 
 // LockWithIDForJob is LockWithID for a request that can carry the job token of
-// a job. A job whose phase started before a manual lock passes that lock.
+// a job. A job whose phase started before a manual lock passes that lock. The
+// lock stores the job, so a state write of another job or of an access token of
+// the same holder is refused (see Workspace.refuseOtherBinding).
 func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) (Workspace, error) {
 	holder, reason, lockID, jobID := req.Holder, req.Reason, req.LockID, req.JobID
 
@@ -987,7 +989,14 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 			return w, errRepeated
 		}
 
-		return w.lockAs(now, holder, reason, lockID)
+		next, lockErr := w.lockAs(now, holder, reason, lockID)
+		if lockErr != nil {
+			return Workspace{}, lockErr
+		}
+
+		next.Lock.JobID = jobID
+
+		return next, nil
 	})
 }
 

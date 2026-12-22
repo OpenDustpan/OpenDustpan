@@ -233,3 +233,66 @@ func TestRestoreOfAFreeWorkspaceReleasesItsOwnLock(t *testing.T) {
 		t.Fatalf("the workspace is locked by %+v after the restore, want free", got.Lock)
 	}
 }
+
+// TestLockWithIDForJobBindsTheJob takes the lock as the HTTP backend does for
+// the job token of job-a. The lock names the job, so job-a writes, and another
+// job or an access token of the same subject does not write, through either
+// API. It fails when the lock does not store the job.
+func TestLockWithIDForJobBindsTheJob(t *testing.T) {
+	t.Parallel()
+
+	jobA := [2]string{"", "job-a"}
+	mismatch := workspace.ErrLockTokenMismatch
+
+	for _, tc := range []bindingCase{
+		bindRow("the job that took the lock", jobA, jobA, "alice", nil),
+		bindRow("another job of the same subject", jobA, [2]string{"", "job-b"}, "alice", mismatch),
+		bindRow("an access token of the same subject", jobA, [2]string{"tok-a", ""}, "alice", mismatch),
+		// A lock that no job took keeps the subject and lock ID rules.
+		bindRow("another job under a lock of no job", [2]string{"", ""}, jobA, "alice", nil),
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			const lockID = "lock-of-the-client"
+
+			lock := func(t *testing.T) fixture {
+				t.Helper()
+
+				f := newFixture(t)
+				putInCollection(f)
+
+				locked, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID, workspace.LockRequest{
+					Holder: tc.lockHolder, Reason: "apply", LockID: lockID, JobID: tc.lockJob,
+				})
+				if err != nil {
+					t.Fatalf("lock: %v", err)
+				}
+
+				if locked.Lock.JobID != tc.lockJob || locked.Lock.ID != lockID || locked.Lock.TokenID != "" {
+					t.Errorf("lock = %+v, want the ID %q, the job %q and no token", locked.Lock, lockID, tc.lockJob)
+				}
+
+				return f
+			}
+
+			allow := namespace.Overrides{Forced: true, Unlocked: true}
+
+			f := lock(t)
+			_, err := f.svc.BeginStateInCollection(
+				callerContext(t, tc), f.ws.ID, "alice", newState("lin-bind", 1, "{}"),
+				authority(allow, func(workspace.Override) error { return nil }),
+			)
+			checkBindingErr(t, tc, err)
+
+			f = lock(t)
+			_, err = f.svc.WriteState(
+				callerContext(t, tc), f.ws.ID,
+				workspace.StreamInput{Holder: "alice", LockID: lockID, MD5: "", ExpectCurrent: nil},
+				streamAuthority(allow, func(workspace.Override, int64) error { return nil }),
+				strings.NewReader(`{"serial":1,"lineage":"lin-bind"}`),
+			)
+			checkBindingErr(t, tc, err)
+		})
+	}
+}
