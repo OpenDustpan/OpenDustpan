@@ -22,9 +22,38 @@ var (
 // Reads of Evaluator does.
 type readsOf = func(source string) ([][]string, error)
 
+// readOnce returns reads with a memory: it parses each expression one time, also
+// when many blocks read it.
+func readOnce(reads readsOf) readsOf {
+	type answer struct {
+		paths [][]string
+		err   error
+	}
+
+	known := map[string]answer{}
+
+	return func(source string) ([][]string, error) {
+		got, ok := known[source]
+		if !ok {
+			got.paths, got.err = reads(source)
+			known[source] = got
+		}
+
+		return got.paths, got.err
+	}
+}
+
 // refsIn returns the paths under values that the expressions in n read. A
-// computed index stops the path, so the path then names the whole subtree.
-func refsIn(n *yaml.Node, reads readsOf) [][]string {
+// computed index stops the path, so the path then names the whole subtree. It
+// skips each node in seen, and adds the nodes that it reads: many paths can lead to
+// one node, and a document must not make this work grow.
+func refsIn(n *yaml.Node, reads readsOf, seen map[*yaml.Node]bool) [][]string {
+	if seen[n] {
+		return nil
+	}
+
+	seen[n] = true
+
 	var out [][]string
 
 	if n.Kind == yaml.ScalarNode {
@@ -32,7 +61,7 @@ func refsIn(n *yaml.Node, reads readsOf) [][]string {
 	}
 
 	for _, c := range n.Content {
-		out = append(out, refsIn(c, reads)...)
+		out = append(out, refsIn(c, reads, seen)...)
 	}
 
 	return out

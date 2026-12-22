@@ -567,3 +567,41 @@ func TestRoutingChangesSeeTheDepth(t *testing.T) {
 		}
 	}
 }
+
+// TestRoutingChangesReadsEachExpressionOnce counts the work for a document whose
+// blocks all read one expression through many paths.
+func TestRoutingChangesReadsEachExpressionOnce(t *testing.T) {
+	t.Parallel()
+
+	var doc strings.Builder
+
+	doc.WriteString("schemaVersion: 1\nvalues:\n  g: one\n  x: \"${ values.g }\"\nproviders:\n")
+
+	for i := range 20 {
+		doc.WriteString("  p" + strconv.Itoa(i) + ": { use: login/x, with: ")
+		doc.WriteString("{ a: \"${ [values.x.a, values.x.b] }\" } }\n")
+	}
+
+	calls := map[string]int{}
+	parsed := mustDoc(t, doc.String())
+
+	profile.RoutingChanges(nil, parsed, func(source string) ([][]string, error) {
+		calls[source]++
+
+		if strings.Contains(source, "values.g") {
+			return [][]string{{"g"}}, nil
+		}
+
+		return [][]string{{"x", "a"}, {"x", "b"}}, nil
+	})
+
+	if len(calls) != 2 {
+		t.Errorf("expressions = %v, want 2", calls)
+	}
+
+	for source, n := range calls {
+		if n != 1 {
+			t.Errorf("%q was read %d times, want 1", source, n)
+		}
+	}
+}
