@@ -384,7 +384,10 @@ again, also after a new sign-in.
 
 A session of the password sign-in has no start route. Its `reauthenticate`
 field is `/api/dustpan/v1/sign-in/password`: the person signs in again with
-the password, through a `POST` to that path.
+the password, through a `POST` to that path. For an LDAP provider, the field is
+`/api/dustpan/v1/sign-in/providers/{id}/password`. When the change needs a factor
+and the person has none, no new sign-in helps: the answer has no
+`reauthenticate` field, and the message says how to enroll a passkey.
 
 A person with a passkey, who did not sign in through an OpenID, SAML or CAS
 provider, gets the `reauthenticate` field

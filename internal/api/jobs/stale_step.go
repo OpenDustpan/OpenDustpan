@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -8,15 +9,13 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // The refusals of a verdict with no fresh step. Each one names the steps that
 // the route accepts and the ways to enroll a first factor. It contains no
 // request data or authentication detail.
 const (
-	destroyFreshMessage = "Destroy approval needs a fresh step. Sign in again with a passkey, or with a password " +
-		"and a second factor. " + enrollFactorText
+	destroyFreshMessage = "Destroy approval needs a fresh step. Sign in again with a passkey. " + enrollFactorText
 	confirmFreshMessage = "This confirmation needs a fresh step. Sign in again at the identity provider, or with a " +
 		"passkey. " + enrollFactorText
 	enrollFactorText = "With no factor, open the factor enrollment page. Use an email code, a Git host key, or an " +
@@ -59,30 +58,24 @@ func approvalStepError(err error, t *target) error {
 	}
 
 	stale := staleStepError{message: destroyFreshMessage, path: ""}
-	if t.sessionOwner != nil {
+	if t.signIn != nil {
 		stale.path = sessionauth.FactorSignInPath
 	}
 
 	return stale
 }
 
-// confirmStepError adds the path of the step to the refusal of a confirmation.
-// A new sign-in at the identity provider of the session counts here. A
-// password alone does not, so a local user gets the passkey sign-in.
-func confirmStepError(err error, t *target) error {
+// confirmStepError adds the path of the step to the refusal of a confirmation. A
+// new sign-in counts here only when the identity provider of the session gives
+// the time of the authentication. Every other session gets the passkey sign-in.
+func confirmStepError(ctx context.Context, err error, t *target) error {
 	if !errors.Is(err, job.ErrAuthStale) {
 		return err
 	}
 
 	stale := staleStepError{message: confirmFreshMessage, path: ""}
-
-	switch {
-	case t.sessionOwner == nil:
-		// No console session: the refusal names no path.
-	case t.provider == localuser.ProviderID:
-		stale.path = sessionauth.FactorSignInPath
-	default:
-		stale.path = sessionauth.FreshSignInPath(t.provider)
+	if t.signIn != nil {
+		stale.path = t.signIn.StepPath(ctx)
 	}
 
 	return stale

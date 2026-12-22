@@ -512,24 +512,7 @@ func documentOf(rule *trustrule.Rule) ruleDocument {
 // writeError answers err through the shared error module of the tool-neutral
 // APIs, with the classes of the trust rules.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
-	problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classifyFor(ctx)}.Write(ctx, w, err)
-}
-
-// classifyFor returns classify for the request of ctx. The refusal of an old
-// sign-in also names the path of a new sign-in for the provider of the session.
-func classifyFor(ctx context.Context) problem.Classifier {
-	return func(err error) (problem.Problem, bool) {
-		p, ok := classify(err)
-		if !ok || !errors.Is(err, trustrulesvc.ErrStaleToken) {
-			return p, ok
-		}
-
-		if in, signedIn := sessionauth.SignInFrom(ctx); signedIn {
-			p.Reauthenticate = sessionauth.FreshSignInPath(in.Provider)
-		}
-
-		return p, true
-	}
+	problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classify}.Write(ctx, w, err)
 }
 
 // keepDenied maps the classes of a denial that keep their own text, as

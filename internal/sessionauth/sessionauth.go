@@ -63,6 +63,8 @@ type Checker struct {
 	onRefused func(ctx context.Context, subject string)
 	// sealer opens the access cookie. Nil gives no fresh fact.
 	sealer session.Sealer
+	// methods finds the sign-in method of a session. See WithStepMethods.
+	methods StepMethods
 }
 
 // Option changes a Checker.
@@ -96,7 +98,10 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 		return nil, errNoSessions
 	}
 
-	c := &Checker{sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil}
+	c := &Checker{
+		sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil,
+		methods: nil,
+	}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -113,6 +118,13 @@ type Caller struct {
 	Match  session.Match
 	Secret session.Secret
 	Fresh  FreshFact
+	// checker is the Checker that authenticated the session.
+	checker *Checker
+}
+
+// SignIn returns the sign-in of the session of c.
+func (c *Caller) SignIn() SignIn {
+	return SignIn{At: c.Match.Session.AuthTime, Provider: c.Match.Session.Provider, checker: c.checker}
 }
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
@@ -171,7 +183,7 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 
 	access, fresh := c.freshFact(r, &m)
 
-	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
+	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh, checker: c}, nil
 }
 
 // Now returns the time of the clock of the session service, or the system
@@ -333,6 +345,9 @@ func AuditChannel(r *http.Request, header string) audit.Channel {
 type SignIn struct {
 	At       time.Time
 	Provider string
+	// checker finds the sign-in method of Provider. A SignIn that no Checker
+	// made has none.
+	checker *Checker
 }
 
 // signInKey carries the SignIn of the session of a request.

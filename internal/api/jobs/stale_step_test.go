@@ -1,7 +1,9 @@
 package jobs_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,25 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
+
+// errNoProviders is the failure of the lookup of a provider.
+var errNoProviders = errors.New("the providers do not answer")
+
+// stepMethodOfTest is the sign-in method of each provider of the tests.
+func stepMethodOfTest(_ context.Context, id string) (sessionauth.StepMethod, error) {
+	switch id {
+	case "corp/eu":
+		return sessionauth.StepMethodSSO, nil
+	case "git":
+		return sessionauth.StepMethodOwnFactor, nil
+	case "ldap":
+		return sessionauth.StepMethodDirectory, nil
+	case "down":
+		return sessionauth.StepMethodSSO, errNoProviders
+	default:
+		return sessionauth.StepMethodUnknown, nil
+	}
+}
 
 // TestStaleVerdictNamesTheSignIn proves that the refusal of a verdict with an
 // old step names a sign-in that gives a step that the route accepts, and that a
@@ -39,6 +60,10 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 		{"approval, access token", "token", "corp/eu", approvalsURL(testJob), goodApprove, ""},
 		{"confirmation, identity provider", "stale", "corp/eu", confirmURL(testJob), goodConfirm, provider},
 		{"confirmation, local user", "stale", "local", confirmURL(testJob), goodConfirm, factor},
+		{"confirmation, plain OAuth 2.0", "stale", "git", confirmURL(testJob), goodConfirm, factor},
+		{"confirmation, directory", "stale", "ldap", confirmURL(testJob), goodConfirm, factor},
+		{"confirmation, deleted provider", "stale", "gone", confirmURL(testJob), goodConfirm, factor},
+		{"confirmation, providers down", "stale", "down", confirmURL(testJob), goodConfirm, factor},
 		{"confirmation, access token", "token", "corp/eu", confirmURL(testJob), goodConfirm, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,5 +102,26 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 				t.Errorf("the message holds a path template: %s", got.Message)
 			}
 		})
+	}
+}
+
+// TestStaleApprovalOfTheServiceNamesTheSignIn proves that the refusal names the
+// passkey sign-in also when only the job service refuses the step.
+func TestStaleApprovalOfTheServiceNamesTheSignIn(t *testing.T) {
+	t.Parallel()
+
+	proof := proofCase{name: "fresh", method: sessionauth.SignInPasskey, age: time.Minute, want: ""}
+	req, v, checker := signedVerdictOf(t, proof, "corp/eu", approvalsURL(testJob), goodApprove)
+
+	r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) { cfg.Sessions, cfg.Now = checker, v.Now })
+	r.svc.err = job.ErrAuthStale
+
+	rec := httptest.NewRecorder()
+	r.h.ServeHTTP(rec, req)
+
+	if len(r.svc.called()) != 1 || rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), `"reauthenticate":"/api/dustpan/v1/sign-in/passkey/begin"`) {
+		t.Fatalf("answer = %d %s after %d calls, want 403 with the passkey sign-in after one call",
+			rec.Code, rec.Body.String(), len(r.svc.called()))
 	}
 }

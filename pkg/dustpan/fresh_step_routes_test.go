@@ -98,6 +98,7 @@ func newStaleServer(t *testing.T) staleServer {
 	opts := append(fullServerOptions(t, p.st, p.blobs, p.authn), moduleOptions(t, p.st)...)
 	opts = append(opts, signInOptions(t, p.st)...)
 	opts = append(opts,
+		dustpan.WithLDAPProvider(describedLDAPProvider()),
 		dustpan.WithJobStore(waitingJobStore{Store: jobs, waiting: waiting}),
 		dustpan.WithSettings(p.st.SettingStore(), access.SettingDeclarations(),
 			settingtest.StaticMap{setting.SettingFreshAuthEnabled: settingtest.File("true")}),
@@ -301,6 +302,11 @@ type refusedStep struct {
 	Errors         []tfeRefusal `json:"errors"`
 }
 
+// noFactorText is in the refusal of a person who has no step that counts. No
+// sign-in helps this person before the enrollment of a factor, so the refusal
+// names no path.
+const noFactorText = "this person has no factor"
+
 // signInPathOf returns the sign-in path that body names, and false for a body
 // that does not refuse a missing fresh step.
 func signInPathOf(body []byte) (string, bool) {
@@ -316,50 +322,92 @@ func signInPathOf(body []byte) (string, bool) {
 	return got.Reauthenticate, got.ErrorCode == errcode.MFAFreshStepRequired
 }
 
-// freshStepProbes returns one route for each place in the code that refuses a
+// staleSession is a kind of console session of the sweep.
+type staleSession struct {
+	provider string
+	// signIn is the path of a new sign-in of the session.
+	signIn string
+	// confirm is the path that the refusal of a job confirmation names.
+	confirm string
+	// step is the path that a route names that needs a step that counts, or ""
+	// when the person has none.
+	step string
+}
+
+const factorSignIn = "/api/dustpan/v1/sign-in/passkey/begin"
+
+func staleSessions() []staleSession {
+	const corp = "/api/server/sign-in/corp?fresh=1"
+
+	return []staleSession{
+		{provider: "corp", signIn: corp, confirm: corp, step: corp},
+		{provider: "local", signIn: "/api/dustpan/v1/sign-in/password", confirm: factorSignIn, step: ""},
+		{
+			provider: "corp-ldap", signIn: "/api/dustpan/v1/sign-in/providers/corp-ldap/password",
+			confirm: factorSignIn, step: "",
+		},
+	}
+}
+
+// probes returns at least one route for each place in the code that refuses a
 // missing fresh step, with the sign-in path that its answer names. The sweep
 // must reach each of them, so that it cannot pass on answers of other kinds.
-func freshStepProbes() map[string]string {
-	const (
-		namespaced = "/api/dustpan/v1/namespaces/{namespace}"
-		provider   = "/api/server/sign-in/corp?fresh=1"
-	)
+func (c staleSession) probes() map[string]string {
+	const namespaced = "/api/dustpan/v1/namespaces/{namespace}"
 
 	return map[string]string{
 		// Only a factor counts for the approval of a destroy.
-		approvalsPattern:                                                        "/api/dustpan/v1/sign-in/passkey/begin",
-		confirmationsPattern:                                                    provider,
-		"POST " + namespaced + "/trust-rules":                                   provider,
-		"PATCH " + namespaced + "/trust-rules/{rule_id}":                        provider,
-		"POST " + namespaced + "/trust-bundles":                                 provider,
-		"PATCH " + namespaced + "/issuer":                                       provider,
-		"GET " + namespaced + "/profiles/{profile}/diff":                        provider,
-		"GET " + namespaced + "/profiles/{profile}/revisions/{revision}":        provider,
-		"POST /api/stacks/{namespace}/{project}/{stack}/state/{version}/reveal": provider,
-		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":         provider,
-		"PATCH /api/dustpan/v1/settings":                                        provider,
-		"PUT /api/dustpan/v1/gates/{id}":                                        provider,
-		"POST /api/dustpan/v1/audit/chain":                                      provider,
-		"POST /api/dustpan/v1/break-glass/accounts":                             provider,
-		"POST /api/dustpan/v1/me/passkeys/register/begin":                       provider,
-		"POST /api/dustpan/v1/me/tokens":                                        provider,
-		"POST /api/server/first-administrator/redeem":                           provider,
+		approvalsPattern:     factorSignIn,
+		confirmationsPattern: c.confirm,
+
+		// These routes read the time of the sign-in only.
+		"POST " + namespaced + "/trust-rules":                                   c.signIn,
+		"PATCH " + namespaced + "/trust-rules/{rule_id}":                        c.signIn,
+		"POST " + namespaced + "/trust-bundles":                                 c.signIn,
+		"PATCH " + namespaced + "/issuer":                                       c.signIn,
+		"GET " + namespaced + "/profiles/{profile}/diff":                        c.signIn,
+		"GET " + namespaced + "/profiles/{profile}/revisions/{revision}":        c.signIn,
+		"POST /api/stacks/{namespace}/{project}/{stack}/state/{version}/reveal": c.signIn,
+		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":         c.signIn,
+		"POST /api/server/first-administrator/redeem":                           c.signIn,
+
+		"PATCH /api/dustpan/v1/settings":                  c.step,
+		"PUT /api/dustpan/v1/gates/{id}":                  c.step,
+		"POST /api/dustpan/v1/audit/chain":                c.step,
+		"POST /api/dustpan/v1/break-glass/accounts":       c.step,
+		"POST /api/dustpan/v1/me/passkeys/register/begin": c.step,
+		"POST /api/dustpan/v1/me/tokens":                  c.step,
 	}
 }
 
 // TestEveryFreshStepRefusalNamesTheSignIn sends a request with an old sign-in
-// to every route of a server that has every module. Each answer that asks for a
-// fresh step must name the path of the sign-in in the field reauthenticate, so
-// that a client can offer it.
+// to every route of a server that has every module, for each kind of session.
+// Each answer that asks for a fresh step must name the path of a sign-in in the
+// field reauthenticate, so that a client can offer it.
+//
+// A route that refuses the input of the sweep before it asks for the step is
+// not proved here. The writer of the tool-neutral APIs adds the path to each
+// such refusal, and each other adapter has one place that builds it.
 func TestEveryFreshStepRefusalNamesTheSignIn(t *testing.T) {
 	t.Parallel()
+
+	for _, c := range staleSessions() {
+		t.Run(c.provider, func(t *testing.T) {
+			t.Parallel()
+			c.sweep(t)
+		})
+	}
+}
+
+func (c staleSession) sweep(t *testing.T) {
+	t.Helper()
 
 	s := newStaleServer(t)
 	reached := map[string]string{}
 
 	for _, pattern := range s.patterns {
 		for _, q := range staleRequests(pattern) {
-			rec := s.send(t, pattern, q)
+			rec := s.send(t, c.provider, pattern, q)
 
 			path, refused := signInPathOf(rec.Body.Bytes())
 			if !refused {
@@ -368,27 +416,28 @@ func TestEveryFreshStepRefusalNamesTheSignIn(t *testing.T) {
 
 			reached[pattern] = path
 
-			if path == "" {
-				t.Errorf("%s = %d %s, want the field reauthenticate", pattern, rec.Code, rec.Body.String())
+			if noStep := c.step == "" && strings.Contains(rec.Body.String(), noFactorText); (path == "") != noStep {
+				t.Errorf("%s = %d %s, want the field reauthenticate: %t", pattern, rec.Code, rec.Body.String(), !noStep)
 			}
 		}
 	}
 
-	for pattern, want := range freshStepProbes() {
+	for pattern, want := range c.probes() {
 		if got, ok := reached[pattern]; !ok || got != want {
 			t.Errorf("%s: asked for a fresh step = %t with the path %q, want true with %q", pattern, ok, got, want)
 		}
 	}
 }
 
-// send sends q to pattern from a new console session with an old sign-in.
-func (s staleServer) send(t *testing.T, pattern string, q staleRequest) *httptest.ResponseRecorder {
+// send sends q to pattern from a new console session with an old sign-in at
+// provider.
+func (s staleServer) send(t *testing.T, provider, pattern string, q staleRequest) *httptest.ResponseRecorder {
 	t.Helper()
 
 	entry := auditSessionStart(s.sessions.Now())
 
 	_, secret, err := s.sessions.Start(t.Context(), entry, session.Start{
-		AuthTime: entry.At.Add(-staleSignInAge), PrincipalID: consolePerson, Provider: "corp",
+		AuthTime: entry.At.Add(-staleSignInAge), PrincipalID: consolePerson, Provider: provider,
 		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
 	})
 	if err != nil {
@@ -408,8 +457,7 @@ func (s staleServer) send(t *testing.T, pattern string, q staleRequest) *httptes
 	defer cancel()
 
 	req := httptest.NewRequestWithContext(ctx, method, path+q.query, strings.NewReader(q.body))
-	//nolint:gosec // G124: a request cookie of a test.
-	req.AddCookie(&http.Cookie{Name: dustpanSessionCookie, Value: secret.Reveal()})
+	req.Header.Set("Cookie", dustpanSessionCookie+"="+secret.Reveal())
 	req.Header.Set(dustpanCSRFHeader, session.CSRFValue(secret))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("Content-Type", "application/json")

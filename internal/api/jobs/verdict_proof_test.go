@@ -78,7 +78,8 @@ func signedVerdictOf(
 		t.Fatal("seal access")
 	}
 	v := verdictSession{match: m, now: now}
-	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(ring.Ring.Sealer()))
+	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(ring.Ring.Sealer()),
+		sessionauth.WithStepMethods(stepMethodOfTest))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -94,5 +94,5 @@ func (h *Handler) freshCheck(ctx context.Context, _ string) error {
 		return nil
 	}
 
-	return reauthenticateError{path: sessionauth.FreshSignInPath(in.Provider)}
+	return reauthenticateError{path: in.FreshPath(ctx)}
 }

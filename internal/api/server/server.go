@@ -697,7 +697,10 @@ func problemFor(err error) (problem.Problem, bool) {
 		// The catalog checks the code and the arguments. When it refuses, the
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
-		return problem.New(coded.status, coded.code, coded.message, coded.args...), true
+		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.NoSignIn = errors.Is(err, errNoFactorStep)
+
+		return p, true
 	}
 
 	f := classify(err)
