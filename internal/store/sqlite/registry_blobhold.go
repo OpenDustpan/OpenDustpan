@@ -28,7 +28,9 @@ func (r registryStore) HoldBlobs(ctx context.Context, hold registry.BlobHold, fe
 		}
 
 		for _, hash := range hold.Hashes() {
-			held, heldErr := registryBlobHeld(ctx, q, fence.Namespace, hash, registrystore.HoldDelete, now)
+			held, heldErr := registryBlobHeld(ctx, q, db.CountRegistryBlobHoldsParams{
+				Namespace: fence.Namespace.String(), Sha256: hash, Purpose: registrystore.HoldDelete, NowMs: now,
+			})
 			if heldErr != nil {
 				return heldErr
 			}
@@ -152,7 +154,9 @@ func holdBlobDelete(ctx context.Context, q *db.Queries, ns namespace.Name, hash,
 		return err
 	}
 
-	held, err := registryBlobHeld(ctx, q, ns, hash, registrystore.HoldPublish, now)
+	held, err := registryBlobHeld(ctx, q, db.CountRegistryBlobHoldsParams{
+		Namespace: ns.String(), Sha256: hash, Purpose: registrystore.HoldPublish, NowMs: now,
+	})
 	if err != nil {
 		return err
 	}
@@ -268,13 +272,9 @@ func endRegistryBlobHolds(ctx context.Context, q *db.Queries, ns namespace.Name)
 	return now, nil
 }
 
-// registryBlobHeld reports whether a live hold of purpose is on the hash.
-func registryBlobHeld(
-	ctx context.Context, q *db.Queries, ns namespace.Name, hash, purpose string, now int64,
-) (bool, error) {
-	n, err := q.CountRegistryBlobHolds(ctx, db.CountRegistryBlobHoldsParams{
-		Namespace: ns.String(), Sha256: hash, Purpose: purpose, NowMs: now,
-	})
+// registryBlobHeld reports whether a live hold matches want.
+func registryBlobHeld(ctx context.Context, q *db.Queries, want db.CountRegistryBlobHoldsParams) (bool, error) {
+	n, err := q.CountRegistryBlobHolds(ctx, want)
 	if err != nil {
 		return false, fmt.Errorf("select registry blob holds: %w", err)
 	}

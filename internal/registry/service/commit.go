@@ -33,7 +33,7 @@ func (s *Service) commit(
 		return registry.Release{}, fmt.Errorf("hold the files of the release: %w", err)
 	}
 
-	if err = s.holdBlobs(ctx, p.rec, hold); err != nil {
+	if err := s.holdBlobs(ctx, p.rec, hold); err != nil {
 		return registry.Release{}, err
 	}
 

@@ -226,30 +226,28 @@ func newMem() registrytest.HoldHarness {
 	}
 
 	return registrytest.HoldHarness{
-		Harness: registrytest.Harness{
-			Store: m,
-			Keys:  trust,
-			Namespace: func(_ *testing.T, name namespace.Name) namespace.Fence {
-				m.mu.Lock()
-				defer m.mu.Unlock()
+		Store: m,
+		Keys:  trust,
+		Namespace: func(_ *testing.T, name namespace.Name) namespace.Fence {
+			m.mu.Lock()
+			defer m.mu.Unlock()
 
-				m.fences[name] = 1
+			m.fences[name] = 1
 
-				trust.mu.Lock()
-				trust.fences[name] = 1
-				trust.mu.Unlock()
+			trust.mu.Lock()
+			trust.fences[name] = 1
+			trust.mu.Unlock()
 
-				return namespace.Fence{Namespace: name, FailoverVersion: 1}
-			},
-			Entries: func(_ *testing.T, name namespace.Name) []audit.Entry {
-				m.mu.Lock()
-				defer m.mu.Unlock()
+			return namespace.Fence{Namespace: name, FailoverVersion: 1}
+		},
+		Entries: func(_ *testing.T, name namespace.Name) []audit.Entry {
+			m.mu.Lock()
+			defer m.mu.Unlock()
 
-				trust.mu.Lock()
-				defer trust.mu.Unlock()
+			trust.mu.Lock()
+			defer trust.mu.Unlock()
 
-				return append(slices.Clone(trust.entries[name]), m.entries[name]...)
-			},
+			return append(slices.Clone(trust.entries[name]), m.entries[name]...)
 		},
 		ID:             func(_ *testing.T, name namespace.Name) namespace.ID { return memID(name) },
 		Operations:     ops,
@@ -262,17 +260,6 @@ func newMem() registrytest.HoldHarness {
 
 // memID returns the ID of the namespace name in the store in memory.
 func memID(name namespace.Name) namespace.ID { return namespace.ID("ns-" + name.String()) }
-
-// named reports whether a release of the namespace id names the hash.
-func (m *mem) named(id namespace.ID, hash string) bool {
-	for k := range m.releases {
-		if memID(k.addr.Namespace) == id && slices.Contains(m.releases[k].FileHashes(), hash) {
-			return true
-		}
-	}
-
-	return false
-}
 
 func TestMemStore(t *testing.T) {
 	t.Parallel()
@@ -533,4 +520,15 @@ func (m *mem) ListUnflagged(ctx context.Context, addr registry.Address) ([]regis
 		version := rel.Version
 		return len(m.flagged[key{addr, version}]) > 0
 	}), nil
+}
+
+// named reports whether a release of the namespace id names the hash.
+func (m *mem) named(id namespace.ID, hash string) bool {
+	for k := range m.releases {
+		if memID(k.addr.Namespace) == id && slices.Contains(m.releases[k].FileHashes(), hash) {
+			return true
+		}
+	}
+
+	return false
 }

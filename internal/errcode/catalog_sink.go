@@ -92,7 +92,7 @@ func sinkSpecs() []Spec {
 		{
 			Code:    SinkTestRateLimited,
 			Meaning: "the request is over the limit of tests of the notification destination or of the namespace",
-			Args:    []Arg{{Name: "retryAfterSeconds", Kind: KindQuantity}},
+			Args:    []Arg{{Name: argRetryAfterSeconds, Kind: KindQuantity}},
 		},
 	}
 }

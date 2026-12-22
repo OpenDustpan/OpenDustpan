@@ -18,7 +18,7 @@ func sqliteRunnerBackupTables() []sqliteBackupTable {
 				"id",
 				backupColNamespaceID,
 				backupColName,
-				"purpose",
+				backupColPurpose,
 				"lease_ms",
 				"concurrency",
 				"isolation",

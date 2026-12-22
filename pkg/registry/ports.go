@@ -10,7 +10,14 @@ import (
 // MaxAddressPage is the largest limit of Store.Addresses.
 const MaxAddressPage = 1000
 
-// Store keeps the releases of the private registry. A SQL adapter serves it
+// Store is the store of the private registry: the releases, and the holds on the
+// blobs that they name.
+type Store interface {
+	Releases
+	BlobHolds
+}
+
+// Releases keeps the releases of the private registry. A SQL adapter serves it
 // from the database of the namespace. Every write carries the fence of the
 // namespace, and the store checks it in the transaction of the write. The
 // bytes of the archives are blobs in the blob port, under BlobKey. The blob
@@ -25,8 +32,7 @@ const MaxAddressPage = 1000
 // Only then does it move the blobs to their BlobKey and call Publish. A blob
 // under a BlobKey is readable only through a published release. The server
 // removes staging blobs that no publish moved.
-type Store interface {
-	BlobHolds
+type Releases interface {
 	// FlagProviderFile records a failed integrity check of the file ref of a
 	// provider release, and appends the audit entry e in the same transaction.
 	// A repeat of a flag that the release holds changes nothing and writes no

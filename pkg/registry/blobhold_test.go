@@ -104,9 +104,11 @@ func TestParseSweepKey(t *testing.T) {
 func TestBlobDeleteValidate(t *testing.T) {
 	t.Parallel()
 
+	var none durable.Claim
+
 	for name, d := range map[string]registry.BlobDelete{
 		"the zero value": {},
-		"a zero key":     registry.NewBlobDelete(registry.SweepKey{}, durable.Claim{}),
+		"a zero key":     registry.NewBlobDelete(registry.SweepKey{}, none),
 	} {
 		if err := d.Validate(); !errors.Is(err, registry.ErrInvalid) {
 			t.Errorf("%s: Validate = %v, want ErrInvalid", name, err)

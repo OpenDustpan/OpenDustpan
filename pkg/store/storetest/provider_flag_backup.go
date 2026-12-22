@@ -92,7 +92,8 @@ func seedFlaggedProvider(t *testing.T, rig *StoredBlobBackupRig, ns namespace.Na
 	healthy := rel
 	healthy.Version = "2.0.0"
 	for _, release := range []*registry.Release{&rel, &healthy} {
-		if err := registrytest.PublishHeld(ctx, rig.Registry, *release, ns.Fence(), gateEntry(ns.Name, "registry:publish")); err != nil {
+		entry := gateEntry(ns.Name, "registry:publish")
+		if err := registrytest.PublishHeld(ctx, rig.Registry, *release, ns.Fence(), entry); err != nil {
 			t.Fatal(err)
 		}
 	}

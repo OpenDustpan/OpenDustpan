@@ -20,6 +20,7 @@ const (
 	backupColEndedAtMs   = "ended_at_ms"
 	backupColError       = "error"
 	backupColName        = "name"
+	backupColPurpose     = "purpose"
 	backupColDescription = "description"
 	backupColIssuer      = "issuer"
 	backupColNameKey     = "name_key"
@@ -740,7 +741,7 @@ func sqliteSweepTables() []sqliteBackupTable {
 		},
 		{
 			table:   backup.TableRegistryBlobHolds,
-			columns: []string{backupColNamespaceID, "sha256", backupColHolder, "purpose", backupColExpiresAtMs},
+			columns: []string{backupColNamespaceID, "sha256", backupColHolder, backupColPurpose, backupColExpiresAtMs},
 		},
 	}
 }

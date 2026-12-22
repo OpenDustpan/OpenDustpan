@@ -642,8 +642,8 @@ func pgSweepTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableRegistryBlobHolds,
-			columns: []string{pgColNamespaceID, "sha256", pgColHolder, "purpose", pgColExpiresAtMs},
-			orderBy: []string{pgColNamespaceID, "sha256", pgColHolder},
+			columns: []string{pgColNamespaceID, pgColSHA256, pgColHolder, pgColPurpose, pgColExpiresAtMs},
+			orderBy: []string{pgColNamespaceID, pgColSHA256, pgColHolder},
 		},
 	}
 }

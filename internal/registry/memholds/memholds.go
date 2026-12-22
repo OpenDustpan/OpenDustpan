@@ -46,18 +46,6 @@ type row struct {
 	del    bool
 }
 
-// held reports whether a live hold matches. An empty holder is any holder.
-func (m *Holds) held(ns namespace.Name, hash, holder string, del bool) bool {
-	return slices.ContainsFunc(m.rows, func(r row) bool {
-		return r.ns == ns && r.hash == hash && r.del == del && (holder == "" || r.holder == holder) &&
-			time.Now().Before(r.ends)
-	})
-}
-
-func (m *Holds) drop(ns namespace.Name, holder string) {
-	m.rows = slices.DeleteFunc(m.rows, func(r row) bool { return r.ns == ns && r.holder == holder })
-}
-
 // HoldBlobs implements registry.BlobHolds.
 func (m *Holds) HoldBlobs(_ context.Context, hold registry.BlobHold, fence namespace.Fence) error {
 	m.Lock.Lock()
@@ -207,4 +195,16 @@ func (m *Holds) Expire() {
 	for i := range m.rows {
 		m.rows[i].ends = time.Time{}
 	}
+}
+
+// held reports whether a live hold matches. An empty holder is any holder.
+func (m *Holds) held(ns namespace.Name, hash, holder string, del bool) bool {
+	return slices.ContainsFunc(m.rows, func(r row) bool {
+		return r.ns == ns && r.hash == hash && r.del == del && (holder == "" || r.holder == holder) &&
+			time.Now().Before(r.ends)
+	})
+}
+
+func (m *Holds) drop(ns namespace.Name, holder string) {
+	m.rows = slices.DeleteFunc(m.rows, func(r row) bool { return r.ns == ns && r.holder == holder })
 }

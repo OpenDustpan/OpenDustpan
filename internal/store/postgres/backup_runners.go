@@ -3,6 +3,7 @@ package postgres
 // Columns that more than one runner table holds.
 const (
 	pgColSHA256      = "sha256"
+	pgColPurpose     = "purpose"
 	pgColRevokedAtMs = "revoked_at_ms"
 	pgColOperationID = "operation_id"
 	pgColNonce       = "nonce"
@@ -37,7 +38,7 @@ func pgCopyRunnerTables() []pgCopyTable {
 				"id",
 				pgColNamespaceID,
 				"name",
-				"purpose",
+				pgColPurpose,
 				"lease_ms",
 				"concurrency",
 				"isolation",

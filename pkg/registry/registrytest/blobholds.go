@@ -29,7 +29,7 @@ func PublishHeld(
 	}
 
 	if err := s.Publish(ctx, r, hold, fence, e); err != nil {
-		return fmt.Errorf("publish after a hold that answered %v: %w", holdErr, err)
+		return fmt.Errorf("publish after a hold that answered %q: %w", fmt.Sprint(holdErr), err)
 	}
 
 	return nil
@@ -64,6 +64,8 @@ const (
 	sweepAction = "registry:sweep-suite"
 	stagedToken = "abcdefghij0123456789"
 	raceRounds  = 25
+	// md5Length is the length of an MD5 hash in hex.
+	md5Length = 32
 )
 
 type holdCase struct {
@@ -100,8 +102,8 @@ func RunBlobHolds(t *testing.T, newHarness func(t *testing.T) HoldHarness) {
 	}
 }
 
-// claim starts an operation and claims it for lease.
-func (h *HoldHarness) claim(t *testing.T, lease time.Duration) durable.Claim {
+// claim starts an operation and claims it for sweepLease.
+func (h *HoldHarness) claim(t *testing.T) durable.Claim {
 	t.Helper()
 
 	_, _, err := h.Operations.Start(t.Context(), durable.StartRequest{
@@ -111,14 +113,14 @@ func (h *HoldHarness) claim(t *testing.T, lease time.Duration) durable.Claim {
 		t.Fatalf("start the operation: %v", err)
 	}
 
-	return h.take(t, "one", lease)
+	return h.take(t, "one")
 }
 
-func (h *HoldHarness) take(t *testing.T, owner string, lease time.Duration) durable.Claim {
+func (h *HoldHarness) take(t *testing.T, owner string) durable.Claim {
 	t.Helper()
 
 	op, err := h.Operations.Claim(t.Context(), durable.ClaimRequest{
-		MaxVersions: nil, Owner: owner, Kinds: []durable.Kind{sweepKind}, Lease: lease, TakeCanceled: false,
+		MaxVersions: nil, Owner: owner, Kinds: []durable.Kind{sweepKind}, Lease: sweepLease, TakeCanceled: false,
 	})
 	if err != nil {
 		t.Fatalf("claim the operation: %v", err)
@@ -276,14 +278,14 @@ func testDeleteRefusesNamed(t *testing.T, h *HoldHarness) {
 	t.Helper()
 
 	f, other := homed(t, h.Harness, acme), homed(t, h.Harness, beta)
-	c := h.claim(t, sweepLease)
+	c := h.claim(t)
 
 	r := provider("payments", v100)
 	r.Archives[0].SHA256 = sumC
 	r.Files = []registry.StoredFile{
-		{SHA256: sumA, Size: archiveSize, MD5: strings.Repeat("a", 32)},
-		{SHA256: sumB, Size: archiveSize, MD5: strings.Repeat("b", 32)},
-		{SHA256: sumC, Size: archiveSize, MD5: strings.Repeat("c", 32)},
+		{SHA256: sumA, Size: archiveSize, MD5: strings.Repeat("a", md5Length)},
+		{SHA256: sumB, Size: archiveSize, MD5: strings.Repeat("b", md5Length)},
+		{SHA256: sumC, Size: archiveSize, MD5: strings.Repeat("c", md5Length)},
 	}
 	mustPublish(t, h.Harness, r, f)
 
@@ -314,7 +316,7 @@ func testDeleteRefusesDamaged(t *testing.T, h *HoldHarness) {
 		t.Fatalf("Get of a damaged release = %v, want ErrNotFound", err)
 	}
 
-	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumC, h.claim(t, sweepLease)), f, registry.ErrBlobInUse)
+	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumC, h.claim(t)), f, registry.ErrBlobInUse)
 
 	left, err := h.Store.UnnamedBlobs(t.Context(), h.ID(t, acme), []string{sumC, sumD})
 	if err != nil || !slices.Equal(left, []string{sumD}) {
@@ -326,7 +328,7 @@ func testDeleteRefusesHeld(t *testing.T, h *HoldHarness) {
 	t.Helper()
 
 	f := homed(t, h.Harness, acme)
-	c := h.claim(t, sweepLease)
+	c := h.claim(t)
 	first, second := holdOf(t, sumA), holdOf(t, sumA, sumB)
 	h.mustHold(t, first, f)
 	h.mustHold(t, second, f)
@@ -349,7 +351,7 @@ func testDeleteKeepsPublishBack(t *testing.T, h *HoldHarness) {
 	t.Helper()
 
 	f := homed(t, h.Harness, acme)
-	c := h.claim(t, sweepLease)
+	c := h.claim(t)
 	one, two := h.deleteOf(t, acme, sumA, c), h.deleteOf(t, acme, sumA, c)
 	h.mustTake(t, one, f)
 	h.mustTake(t, two, f)
@@ -396,7 +398,7 @@ func testPublishDeleteRace(t *testing.T, h *HoldHarness) {
 	t.Helper()
 
 	f := homed(t, h.Harness, acme)
-	c := h.claim(t, sweepLease)
+	c := h.claim(t)
 
 	for i := range raceRounds {
 		hash := h1Hash(i)
@@ -424,7 +426,9 @@ func testPublishDeleteRace(t *testing.T, h *HoldHarness) {
 func h1Hash(i int) string {
 	const digits = "0123456789abcdef"
 
-	return strings.Repeat("e", registry.SHA256Length-2) + string(digits[i/16]) + string(digits[i%16])
+	tail := string(digits[i/len(digits)]) + string(digits[i%len(digits)])
+
+	return strings.Repeat("e", registry.SHA256Length-len(tail)) + tail
 }
 
 // testDeleteStaleClaim sends a delete under a claim that another instance took
@@ -434,12 +438,12 @@ func testDeleteStaleClaim(t *testing.T, h *HoldHarness) {
 	t.Helper()
 
 	f := homed(t, h.Harness, acme)
-	old := h.claim(t, sweepLease)
+	old := h.claim(t)
 
 	h.ExpireClaims(t)
 	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, old), f, durable.ErrClaimLost)
 
-	fresh := h.take(t, "two", sweepLease)
+	fresh := h.take(t, "two")
 	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, old), f, durable.ErrClaimLost)
 
 	forged := fresh
@@ -449,7 +453,9 @@ func testDeleteStaleClaim(t *testing.T, h *HoldHarness) {
 	forged = fresh
 	forged.Owner = "one"
 	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, forged), f, durable.ErrClaimLost)
-	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, durable.Claim{}), f, durable.ErrClaimLost)
+	var none durable.Claim
+
+	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, none), f, durable.ErrClaimLost)
 
 	h.mustTake(t, h.deleteOf(t, acme, sumA, fresh), f)
 }
@@ -459,7 +465,7 @@ func testDeleteOtherNamespace(t *testing.T, h *HoldHarness) {
 
 	f := homed(t, h.Harness, acme)
 	homed(t, h.Harness, beta)
-	c := h.claim(t, sweepLease)
+	c := h.claim(t)
 
 	h.expectRefusedDelete(t, h.deleteOf(t, beta, sumA, c), f, namespace.ErrFenced)
 	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, c), stale(f), namespace.ErrFenced)
@@ -470,7 +476,7 @@ func testDeleteInvalid(t *testing.T, h *HoldHarness) {
 
 	f := homed(t, h.Harness, acme)
 	homed(t, h.Harness, beta)
-	c := h.claim(t, sweepLease)
+	c := h.claim(t)
 
 	h.expectRefusedDelete(t, registry.BlobDelete{}, f, registry.ErrInvalid)
 	h.expectRefusedDelete(t, registry.NewBlobDelete(registry.SweepKey{}, c), f, registry.ErrInvalid)
@@ -482,8 +488,10 @@ func testDeleteInvalid(t *testing.T, h *HoldHarness) {
 	noSubject := deleteEntry(acme)
 	noSubject.Subject = ""
 
-	for name, e := range map[string]audit.Entry{"another namespace": deleteEntry(beta), "no subject": noSubject} {
-		err := h.Store.TakeBlobDelete(t.Context(), h.deleteOf(t, acme, sumA, c), f, e)
+	other := deleteEntry(beta)
+
+	for name, e := range map[string]*audit.Entry{"another namespace": &other, "no subject": &noSubject} {
+		err := h.Store.TakeBlobDelete(t.Context(), h.deleteOf(t, acme, sumA, c), f, *e)
 		if !errors.Is(err, audit.ErrInvalidEntry) {
 			t.Fatalf("TakeBlobDelete with an entry of %s = %v, want ErrInvalidEntry", name, err)
 		}
@@ -509,7 +517,7 @@ func testHoldInvalid(t *testing.T, h *HoldHarness) {
 		t.Fatalf("HoldBlobs with a stale fence = %v, want ErrFenced", err)
 	}
 
-	h.mustTake(t, h.deleteOf(t, acme, sumA, h.claim(t, sweepLease)), f)
+	h.mustTake(t, h.deleteOf(t, acme, sumA, h.claim(t)), f)
 }
 
 func testDeleteStaged(t *testing.T, h *HoldHarness) {
@@ -528,8 +536,10 @@ func testDeleteStaged(t *testing.T, h *HoldHarness) {
 		t.Fatalf("sweep key: %v", err)
 	}
 
-	h.expectRefusedDelete(t, registry.NewBlobDelete(sweep, durable.Claim{}), f, durable.ErrClaimLost)
-	h.mustTake(t, registry.NewBlobDelete(sweep, h.claim(t, sweepLease)), f)
+	var none durable.Claim
+
+	h.expectRefusedDelete(t, registry.NewBlobDelete(sweep, none), f, durable.ErrClaimLost)
+	h.mustTake(t, registry.NewBlobDelete(sweep, h.claim(t)), f)
 
 	if n := h.deleteEntries(t, acme); n != 1 {
 		t.Fatalf("%d delete entries, want 1", n)
@@ -562,7 +572,8 @@ func testUnnamedBlobs(t *testing.T, h *HoldHarness) {
 	}
 
 	for _, bad := range []string{"", "%", sumA + "a", strings.ToUpper(sumA)} {
-		if _, err := h.Store.UnnamedBlobs(t.Context(), h.ID(t, acme), []string{bad}); !errors.Is(err, registry.ErrInvalid) {
+		_, err := h.Store.UnnamedBlobs(t.Context(), h.ID(t, acme), []string{bad})
+		if !errors.Is(err, registry.ErrInvalid) {
 			t.Fatalf("UnnamedBlobs(%q) = %v, want ErrInvalid", bad, err)
 		}
 	}
@@ -576,7 +587,7 @@ func testHoldsMaintenance(t *testing.T, h *HoldHarness) {
 	}
 
 	f := homed(t, h.Harness, acme)
-	d := h.deleteOf(t, acme, sumA, h.claim(t, sweepLease))
+	d := h.deleteOf(t, acme, sumA, h.claim(t))
 	h.Maintenance(t)
 
 	h.expectRefusedDelete(t, d, f, maintenance.ErrInMaintenance)

@@ -88,11 +88,7 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 		}
 	}()
 
-	f := measured{
-		Role: RoleArchive, Name: addr.Name, Token: req.Upload,
-		key: key, sum: "", size: 0, md5: "", bytes: nil,
-		facts: unpackFacts{h1: ""}, unpackErr: nil,
-	}
+	f := moduleFile(addr, req.Upload, key)
 
 	if measureErr := s.measureModule(ctx, view, &f); measureErr != nil {
 		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, measureErr)
@@ -105,12 +101,9 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 
 	f.Name = moduleArchiveName(addr, req.Version, format)
 
-	rel := s.stagedModuleRelease(c, addr, req.Version, f)
-
-	if err = rel.Validate(); err != nil {
-		return registry.Release{}, s.refusal(
-			ctx, c, rec, req.Version, fmt.Errorf("check the release: %w: %w", errReleaseRefused, err),
-		)
+	rel, err := s.stagedModuleRelease(c, addr, req.Version, f)
+	if err != nil {
+		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, err)
 	}
 
 	p := modulePublishing(view, req, addr, rec)
@@ -130,6 +123,15 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 	}
 
 	return rel, nil
+}
+
+// moduleFile returns the staged archive of a module before its measure.
+func moduleFile(addr registry.Address, token string, key blob.Key) measured {
+	return measured{
+		Role: RoleArchive, Name: addr.Name, Token: token,
+		key: key, sum: "", size: 0, md5: "", bytes: nil,
+		facts: unpackFacts{h1: ""}, unpackErr: nil,
+	}
 }
 
 // modulePublishing returns what the publish of a module needs after its checks:
@@ -168,17 +170,25 @@ func checkModuleRequest(req ModulePublishRequest) (registry.Address, error) {
 	return addr, nil
 }
 
-// stagedModuleRelease returns the release of the staged archive f, before the
-// checks of the release. The H1 of its archive stays empty: h1 is the install
+// stagedModuleRelease returns the release of the staged archive f. It returns
+// errReleaseRefused, wrapped, for a release that fails its checks. The H1 of its archive stays empty: h1 is the install
 // hash of a provider, and OpenTofu does not read it for a module.
-func (s *Service) stagedModuleRelease(c *Caller, addr registry.Address, version string, f measured) registry.Release {
-	return registry.Release{
+func (s *Service) stagedModuleRelease(
+	c *Caller, addr registry.Address, version string, f measured,
+) (registry.Release, error) {
+	rel := registry.Release{
 		State:       registry.Published,
 		PublishedAt: s.now().UTC(), Address: addr, Version: version, SumsFile: "", SumsSHA256: "",
 		SignatureFile: "", SignatureSHA256: "", KeyFingerprint: "", PublishedBy: c.Principal.Subject, Protocols: nil,
 		Archives: []registry.Archive{{Platform: "", FileName: f.Name, SHA256: f.sum, Size: f.size, H1: ""}},
 		Files:    storedFiles([]measured{f}),
 	}
+
+	if err := rel.Validate(); err != nil {
+		return registry.Release{}, fmt.Errorf("check the release: %w: %w", errReleaseRefused, err)
+	}
+
+	return rel, nil
 }
 
 // measureModule reads the staged archive of a module into memory, up to the
