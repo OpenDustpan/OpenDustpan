@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -241,4 +243,140 @@ func TestOpenRemovesAMapThatHoldsAComputedMap(t *testing.T) {
 	if err := openRootAsAdmin(t.Context(), fx.svc, fx.ns); err != nil {
 		t.Fatalf("open: %v", err)
 	}
+}
+
+// slowDenial grants the first calls and then waits and denies.
+type slowDenial struct {
+	grantsFunc
+
+	calls *atomic.Int64
+	after int64
+	wait  time.Duration
+}
+
+// Authorize implements identity.Authorizer.
+func (a slowDenial) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, o identity.Object,
+) error {
+	if a.calls.Add(1) <= a.after {
+		return a.grantsFunc.Authorize(ctx, p, action, o)
+	}
+
+	time.Sleep(a.wait)
+
+	return fmt.Errorf("%w: %s on %s", identity.ErrDenied, action, o)
+}
+
+// TestOpenDeniedAfterTheTimeLimitIsADenial ends the grant during an open, and
+// the denial comes after the time limit. The entry must say denied.
+func TestOpenDeniedAfterTheTimeLimitIsADenial(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		fx := newOpenFixture(t)
+		createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  a: 1\n")
+
+		svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
+			cfg.Authorizer = slowDenial{
+				grantsFunc: grantsFunc(fx.grants), calls: &atomic.Int64{}, after: 1, wait: profile.MaxOpenTime + time.Second,
+			}
+		})
+
+		err := openRootAsAdmin(t.Context(), svc, fx.ns)
+		if !errors.Is(err, identity.ErrDenied) || errors.Is(err, profile.ErrLimit) {
+			t.Fatalf("open error = %v, want ErrDenied and not ErrLimit", err)
+		}
+
+		if denied, failed := entriesWithOutcome(fx, audit.OutcomeDenied),
+			entriesWithOutcome(fx, audit.OutcomeFailure); denied != 1 || failed != 0 {
+			t.Errorf("entries: %d denied and %d failure, want 1 and 0", denied, failed)
+		}
+	})
+}
+
+// waitingEvaluator waits for the end of the context, and then fails with an
+// error of its own, as the real engine does.
+type waitingEvaluator struct {
+	profile.Evaluator
+}
+
+// Eval implements profile.Evaluator.
+func (waitingEvaluator) Eval(ctx context.Context, _ string, _ map[string]any) (profile.Evaluation, error) {
+	<-ctx.Done()
+
+	return profile.Evaluation{}, errors.New("the engine stopped")
+}
+
+// strictNamespaces refuses a read whose request ended, as a database does.
+type strictNamespaces struct {
+	namespace.Store
+}
+
+// GetNamespace implements namespace.Store.
+func (n strictNamespaces) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	if err := ctx.Err(); err != nil {
+		return namespace.Namespace{}, fmt.Errorf("read namespace: %w", err)
+	}
+
+	return n.Store.GetNamespace(ctx, name)
+}
+
+// TestOpenThatEndsDuringAnExpression ends the request, or the time of the open,
+// while the engine computes. The error names the end and not a wrong
+// expression, and the entry of the refusal is written.
+func TestOpenThatEndsDuringAnExpression(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		request time.Duration
+		want    error
+	}{
+		"end of the request": {5 * time.Second, context.DeadlineExceeded},
+		"time limit":         {2 * profile.MaxOpenTime, profile.ErrLimit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				fx := newOpenFixture(t)
+				createOpenProfile(t, fx, "root", expressionsDoc(1))
+
+				svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
+					cfg.Evaluator = waitingEvaluator{Evaluator: cfg.Evaluator}
+					cfg.Namespaces = strictNamespaces{Store: cfg.Namespaces}
+				})
+
+				ctx, cancel := context.WithTimeout(t.Context(), tc.request)
+				defer cancel()
+
+				err := openRootAsAdmin(ctx, svc, fx.ns)
+				if !errors.Is(err, tc.want) || errors.Is(err, profile.ErrReference) {
+					t.Fatalf("open error = %v, want %v and not ErrReference", err, tc.want)
+				}
+
+				if got := entriesWithOutcome(fx, audit.OutcomeFailure); got != 1 {
+					t.Errorf("failure entries = %d, want 1", got)
+				}
+			})
+		})
+	}
+}
+
+// TestOpenChecksTheTimeAfterTheLastStep makes the last expression pass the time
+// limit. The open must not succeed.
+func TestOpenChecksTheTimeAfterTheLastStep(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		fx := newOpenFixture(t)
+		createOpenProfile(t, fx, "root", expressionsDoc(1))
+
+		svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
+			cfg.Evaluator = slowEvaluator{Evaluator: cfg.Evaluator, each: profile.MaxOpenTime + time.Second}
+		})
+
+		if err := openRootAsAdmin(t.Context(), svc, fx.ns); !errors.Is(err, profile.ErrLimit) {
+			t.Fatalf("open error = %v, want ErrLimit", err)
+		}
+	})
 }

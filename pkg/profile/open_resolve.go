@@ -41,6 +41,8 @@ type openResolver struct {
 	// budget is the bytes that the computed values of the open can still
 	// take.
 	budget int
+	// paths is the budget for the paths that the trees of the open store.
+	paths pathBudget
 	// reads names each profile and revision that the open read, for the audit
 	// entry.
 	reads []profileRead
@@ -115,7 +117,7 @@ func (s *Service) newOpenResolver(a *Actor, in OpenInput) (*openResolver, error)
 		svc: s, actor: a, ns: in.Namespace, ref: in.Ref, consumer: consumer,
 		asked: nilIfEmpty(asked), duration: duration,
 		revisions: 0, visiting: nil, names: nil, cache: map[profileRevision]*profileTree{},
-		budget: MaxResultBytes, reads: nil,
+		budget: MaxResultBytes, paths: pathBudget{left: MaxOpenPaths}, reads: nil,
 	}, nil
 }
 
@@ -255,18 +257,32 @@ func (s *Service) accessRefusedEntry(
 // not silent.
 func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e audit.Entry) {
 	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
-			slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(e.Outcome)))
+		s.warnNoRefusalEntry(ctx, e.Outcome)
 	}
 }
 
+// warnNoRefusalEntry logs that the entry of a refusal is missing.
+func (s *Service) warnNoRefusalEntry(ctx context.Context, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
+		slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(outcome)))
+}
+
+// refusalEntryTime is the longest time for the write of the entry of a refusal.
+const refusalEntryTime = 10 * time.Second
+
 // recordAccessRefused writes the audit entry of a denied or refused open:
-// the kind access with the outcome and no value.
+// the kind access with the outcome and no value. The end of the request does not
+// stop the write: the refusal happened.
 func (s *Service) recordAccessRefused(
 	ctx context.Context, a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome,
 ) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
+	defer cancel()
+
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
+		s.warnNoRefusalEntry(ctx, outcome)
+
 		return
 	}
 
@@ -286,11 +302,21 @@ func (r *openResolver) resolveInTime(ctx context.Context, root Profile) (*profil
 	defer cancel()
 
 	tree, err := r.resolveRoot(ctx, root)
-	if err != nil && errors.Is(context.Cause(ctx), errOpenTime) {
+	if err == nil {
+		// The last step can pass the time without a check of its own.
+		err = ctx.Err()
+	}
+
+	// A denial stays a denial: its audit entry has another outcome.
+	if err != nil && !errors.Is(err, identity.ErrDenied) && errors.Is(context.Cause(ctx), errOpenTime) {
 		return nil, fmt.Errorf("%w: open of %s takes more than %s", ErrLimit, root.Name, MaxOpenTime)
 	}
 
-	return tree, err
+	if err != nil {
+		return nil, fmt.Errorf("open of %s: %w", root.Name, err)
+	}
+
+	return tree, nil
 }
 
 // resolveRoot resolves the root profile and its imports.
@@ -397,7 +423,7 @@ func (r *openResolver) resolveDoc(
 		r.names = r.names[:len(r.names)-1]
 	}()
 
-	merged := newProfileTree()
+	merged := newProfileTree(&r.paths)
 
 	imports, err := importsOf(doc)
 	if err != nil {
@@ -556,7 +582,7 @@ func (r *openResolver) ownLeaves(
 		return nil, nil, err
 	}
 
-	own, templates := newProfileTree(), []templateLeaf{}
+	own, templates := newProfileTree(&r.paths), []templateLeaf{}
 
 	for _, l := range doc.leaves {
 		leaf := mergeLeaf{
@@ -566,7 +592,10 @@ func (r *openResolver) ownLeaves(
 
 		if l.entry.Secret {
 			leaf.value = plain[l.entry.Path]
-			own.set(&leaf)
+
+			if _, err := own.set(&leaf); err != nil {
+				return nil, nil, err
+			}
 
 			continue
 		}
@@ -579,7 +608,10 @@ func (r *openResolver) ownLeaves(
 		}
 
 		leaf.value = l.entry.Value
-		own.set(&leaf)
+
+		if _, err := own.set(&leaf); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return own, templates, nil

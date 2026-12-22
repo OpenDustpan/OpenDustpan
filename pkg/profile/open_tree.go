@@ -14,6 +14,8 @@ import (
 // trees can hold the same one.
 type profileTree struct {
 	root *treeNode
+	// paths is the budget that all trees of one open share.
+	paths *pathBudget
 	// sets counts the leaves that the tree stored.
 	sets int
 }
@@ -27,9 +29,28 @@ type treeNode struct {
 	children map[string]*treeNode
 }
 
-// newProfileTree returns an empty open tree.
-func newProfileTree() *profileTree {
-	return &profileTree{root: newTreeNode(), sets: 0}
+// newProfileTree returns an empty tree that takes its paths from paths.
+func newProfileTree(paths *pathBudget) *profileTree {
+	return &profileTree{root: newTreeNode(), paths: paths, sets: 0}
+}
+
+// pathBudget counts the paths that the trees of one open can still store. An
+// open keeps the tree of each profile that it reads, so a chain of imports
+// stores each path of the first profile once for each level.
+type pathBudget struct {
+	left int
+}
+
+// take takes one path from b, and returns ErrLimit when none is left.
+func (b *pathBudget) take() error {
+	if b.left <= 0 {
+		return fmt.Errorf("%w: the profiles of an open store at most %d paths, with the paths of their imports",
+			ErrLimit, MaxOpenPaths)
+	}
+
+	b.left--
+
+	return nil
 }
 
 // newTreeNode returns a node with no leaf and no path under it.
@@ -61,23 +82,32 @@ func (n *treeNode) appendLeaves(nodes []*treeNode) []*treeNode {
 	return nodes
 }
 
-// set stores leaf at its path, and keeps the leaves above and under it.
-func (t *profileTree) set(leaf *mergeLeaf) *treeNode {
-	t.sets++
+// set stores leaf at its path, and keeps the leaves above and under it. It
+// returns ErrLimit when the open has no path left.
+func (t *profileTree) set(leaf *mergeLeaf) (*treeNode, error) {
+	n, err := t.node(leaf.segments)
+	if err != nil {
+		return nil, err
+	}
 
-	n := t.node(leaf.segments)
+	t.sets++
 	n.leaf, n.order = leaf, t.sets
 
-	return n
+	return n, nil
 }
 
-// node returns the node at segments, and makes it when the tree has none.
-func (t *profileTree) node(segments []string) *treeNode {
+// node returns the node at segments, and makes it when the tree has none. Each
+// node that it makes takes one path from the budget of the open.
+func (t *profileTree) node(segments []string) (*treeNode, error) {
 	at := t.root
 
 	for _, seg := range segments {
 		next := at.children[seg]
 		if next == nil {
+			if err := t.paths.take(); err != nil {
+				return nil, err
+			}
+
 			next = newTreeNode()
 
 			if at.children == nil {
@@ -90,7 +120,7 @@ func (t *profileTree) node(segments []string) *treeNode {
 		at = next
 	}
 
-	return at
+	return at, nil
 }
 
 // find returns the node at segments, or nil, and the leaves above it.
@@ -174,7 +204,12 @@ func (t *profileTree) mergeLeaf(leaf *mergeLeaf, current Profile) error {
 		t.clearAbove(leaf.segments)
 	}
 
-	t.set(leaf).children = nil
+	n, err := t.set(leaf)
+	if err != nil {
+		return err
+	}
+
+	n.children = nil
 
 	return nil
 }

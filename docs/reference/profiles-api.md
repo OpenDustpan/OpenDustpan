@@ -271,7 +271,10 @@ outcome `denied`.
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
 same limit of 4 MiB in total. Each computed value also counts 24 bytes of
-overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
+overhead, so many small values reach the limit earlier. The profiles that one
+open reads store at most 500,000 paths together, and each profile also stores
+the paths of its imports. An open takes at most 60 seconds. After that, it
+answers 422 with the code `profile.limit`. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -616,7 +619,7 @@ errors, `errorCode`.
 | 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
-| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
+| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |
 | 428 | A write with no `If-Match` |
 
 ## Backups and deletes

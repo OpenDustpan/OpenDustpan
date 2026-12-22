@@ -79,6 +79,10 @@ func (r *openResolver) computeTemplate(
 		secret, never = secret || got.marks.secret, never || got.marks.never
 
 		out, err := r.svc.evaluator.Eval(ctx, inner, got.values)
+		if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+			return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, ctxErr)
+		}
+
 		if err != nil {
 			// The error of the engine may quote a value of the environment,
 			// so the open never carries it: it names the profile and the
