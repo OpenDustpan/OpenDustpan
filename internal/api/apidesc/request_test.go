@@ -32,7 +32,7 @@ func TestRequestHeadersAreTheListed(t *testing.T) {
 		"Sec-Fetch-Site":             "not described: set by the browser; the server refuses a cross-site request with a session",
 		"Forwarded":                  "not described: set by the proxy that the server trusts, for the address of the client",
 		"X-Forwarded-For":            "not described: set by the proxy that the server trusts, for the address of the client",
-		"X-Dustpan-Break-Glass-Pass": "not described: only state writes outside the description read it",
+		"X-Dustpan-Break-Glass-Pass": "not described: the guide of the state write gates describes it",
 	}
 	if got := apidesc.RequestHeaders(); !maps.Equal(got, wantHeaders) {
 		t.Errorf("RequestHeaders() = %v, want %v", got, wantHeaders)

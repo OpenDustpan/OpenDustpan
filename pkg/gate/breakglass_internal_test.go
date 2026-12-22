@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -165,5 +166,55 @@ func TestPassedRecordKeepsTheInput(t *testing.T) {
 	if out.Result != ResultWarn || out.BreakGlass != "bgp-aaaaaaaaaaaaaaaaaaaa" || g[0].BrokenBy == "" ||
 		g[1].BrokenBy != "" || g[2].BrokenBy != "" {
 		t.Errorf("passedRecord = %+v, want warn, the pass, and BrokenBy on the gate in error that is not skipped", out)
+	}
+}
+
+// noIDUnits is a unit source that knows each unit and gives no stable ID.
+type noIDUnits struct{ err error }
+
+func (u noIDUnits) Unit(context.Context, identity.Object) (UnitInfo, error) {
+	return UnitInfo{ID: "", Collection: "", Labels: nil}, u.err
+}
+
+// TestStableUnitNeedsAnID proves that a unit with no stable ID and an unknown
+// unit get no key of a pass, before the constructor of the key checks it.
+func TestStableUnitNeedsAnID(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sourceErr := range []error{nil, ErrNotFound} {
+		var s Service
+
+		s.units = noIDUnits{err: sourceErr}
+
+		var refusal *RefusalError
+		if _, err = s.stableUnit(t.Context(), unit); !errors.As(err, &refusal) || !errors.Is(err, ErrInvalid) {
+			t.Errorf("source error %v: stableUnit = %v, want a refusal of the kind ErrInvalid", sourceErr, err)
+		}
+	}
+}
+
+// TestUnknownGateInErrorReadsAsFinal proves that a gate of the installation in
+// error that the run does not hold needs the stricter pass.
+func TestUnknownGateInErrorReadsAsFinal(t *testing.T) {
+	t.Parallel()
+
+	var (
+		run    stateWriteRun
+		rec    Record
+		result PolicyResult
+		unit   UnitResult
+	)
+
+	result.Policy, result.Mode, result.Error = PolicyID{Scope: InstallationScope(), ID: "gone"}, ModeEnforce, true
+	unit.Gates = []PolicyResult{result}
+	rec.Units = []UnitResult{unit}
+
+	if !run.finalInError(&rec) {
+		t.Error("finalInError = false for a gate that the run does not hold, want true")
 	}
 }

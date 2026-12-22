@@ -967,7 +967,8 @@ func (s *Service) stableUnit(ctx context.Context, unit identity.Object) (identit
 		return identity.Object{}, fmt.Errorf("stable ID of %s: %w", unit, err)
 	}
 
-	if !read.known || read.info.ID == "" {
+	// An unknown unit has no ID in the read.
+	if read.info.ID == "" {
 		return identity.Object{}, breakGlassRefusal(fmt.Errorf(
 			"%w: a break-glass pass is for a unit with a stable ID, and %s has none", ErrInvalid, unit,
 		))

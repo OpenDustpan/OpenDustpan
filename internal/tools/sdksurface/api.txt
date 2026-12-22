@@ -624,8 +624,9 @@ const pkg/gate.AuditSetAccessLimit untyped string = "namespace:set-access-limit"
 const pkg/gate.AuditSetApprovalDefault untyped string = "namespace:set-approval-default"
 const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rule"
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
-const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
+const pkg/gate.BreakGateErrorAction string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
+const pkg/gate.BreakInstallationGateErrorAction string = "installation:break-gate-error"
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
 const pkg/gate.BudgetOK pkg/gate.BudgetLevel = "ok"
 const pkg/gate.BudgetWarning pkg/gate.BudgetLevel = "warning"
@@ -829,6 +830,7 @@ const pkg/identity.ActionCollectionRead pkg/identity.Action = "collection:read"
 const pkg/identity.ActionCollectionReadAccess pkg/identity.Action = "collection:read-access"
 const pkg/identity.ActionCollectionSetContext pkg/identity.Action = "collection:set-context"
 const pkg/identity.ActionCollectionUpdate pkg/identity.Action = "collection:update"
+const pkg/identity.ActionInstallationBreakGateError pkg/identity.Action = "installation:break-gate-error"
 const pkg/identity.ActionInstallationManageGates pkg/identity.Action = "installation:manage-gates"
 const pkg/identity.ActionInstallationReadGates pkg/identity.Action = "installation:read-gates"
 const pkg/identity.ActionInstallationStoreCheck pkg/identity.Action = "installation:store-check"
@@ -840,6 +842,7 @@ const pkg/identity.ActionJobReadPlans pkg/identity.Action = "job:read-plans"
 const pkg/identity.ActionJobReconcile pkg/identity.Action = "job:reconcile"
 const pkg/identity.ActionNamespaceAdmin pkg/identity.Action = "namespace:admin"
 const pkg/identity.ActionNamespaceBreakFreeze pkg/identity.Action = "namespace:break-freeze"
+const pkg/identity.ActionNamespaceBreakGateError pkg/identity.Action = "namespace:break-gate-error"
 const pkg/identity.ActionNamespaceManageAccess pkg/identity.Action = "namespace:manage-access"
 const pkg/identity.ActionNamespaceManageAgent pkg/identity.Action = "namespace:manage-agent"
 const pkg/identity.ActionNamespaceManageAgentRuns pkg/identity.Action = "namespace:manage-agent-runs"
@@ -2812,6 +2815,7 @@ func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.A
 func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
+func (*pkg/gate.Record).GatesInError() []pkg/gate.PolicyID
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
 func (*pkg/gate.RefusalError).Error() string
 func (*pkg/gate.RefusalError).Unwrap() error
@@ -3701,10 +3705,12 @@ func (pkg/gate.BreakGlassPass).ExpiresAt() time.Time
 func (pkg/gate.BreakGlassPass).ID() string
 func (pkg/gate.BreakGlassPass).IssuedAt() time.Time
 func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
+func (pkg/gate.BreakGlassPass).PassesFinal() bool
 func (pkg/gate.BreakGlassPass).Reason() string
 func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
 func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
+func (pkg/gate.BreakGlassPass).WithFinalGates() pkg/gate.BreakGlassPass
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
@@ -4625,6 +4631,7 @@ func pkg/gate.ApprovalOutcome(id pkg/gate.ID) pkg/gate.Outcome
 func pkg/gate.BlueprintScope(name string, version int) (pkg/gate.Scope, error)
 func pkg/gate.BreakGlassUseEntry(rec pkg/gate.Record, key pkg/gate.BreakGlassKey) pkg/audit.Entry
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
+func pkg/gate.CheckBreakGlassReason(reason string) error
 func pkg/gate.CheckPassID(s string) error
 func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
@@ -4661,6 +4668,7 @@ func pkg/gate.ParseRequirementName(s string) (pkg/gate.RequirementName, error)
 func pkg/gate.ParseRuleID(s string) (pkg/gate.ID, error)
 func pkg/gate.ParseSchemaVersion(s string) (pkg/gate.SchemaVersion, error)
 func pkg/gate.ParseScopeKey(s string) (pkg/gate.Scope, error)
+func pkg/gate.PolicyIDsText(ids []pkg/gate.PolicyID) string
 func pkg/gate.ProfileScope(ns pkg/namespace.Name, id string) (pkg/gate.Scope, error)
 func pkg/gate.PrunedChange(n int64) pkg/audit.Change
 func pkg/gate.Reason(e pkg/audit.Entry) string
@@ -6404,7 +6412,7 @@ type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLim
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
-type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
+type pkg/gate.UnitInfo struct{ID string; Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}

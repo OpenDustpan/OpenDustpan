@@ -37,7 +37,9 @@ type fakes struct {
 	issueErr   error
 
 	// asked holds the object of each authorization check, by its action.
-	asked  map[identity.Action]identity.Object
+	asked map[identity.Action]identity.Object
+	// reads counts the reads of a decision record.
+	reads  int
 	issued []gate.BreakGlassPass
 	entry  audit.Entry
 }
@@ -58,6 +60,8 @@ type (
 )
 
 func (p recordPort) Get(context.Context, namespace.Name, gate.RecordID) (gate.Record, error) {
+	p.f.reads++
+
 	return p.f.record, p.f.recordErr
 }
 
@@ -375,8 +379,8 @@ func TestIssueRefusesHostileText(t *testing.T) {
 		r := f.request()
 		r.Record, f.record.ID = id, gate.RecordID(id)
 
-		if _, err := f.issue(t, &r); !errors.Is(err, gate.ErrInvalid) || len(f.issued) != 0 {
-			t.Errorf("record %q: Issue = %v, want ErrInvalid and no pass", id, err)
+		if _, err := f.issue(t, &r); !errors.Is(err, gate.ErrInvalid) || len(f.issued) != 0 || f.reads != 0 {
+			t.Errorf("record %q: Issue = %v with %d reads, want ErrInvalid, no read and no pass", id, err, f.reads)
 		}
 	}
 
