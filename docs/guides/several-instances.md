@@ -36,7 +36,7 @@ Give each instance the same key. The server makes no key, so an instance with a 
 
 The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
 
-When the database holds secrets, a start with a different key stops with an error. The error names the wrapper IDs of the database and of the server. Start the instance with the key that wrapped the database. No command rewraps a database yet. When the database holds no secrets yet, the start cannot compare the keys. Two keys then stay in use without an error.
+A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet.
 
 ## Bootstrap admin tokens
 
@@ -136,7 +136,7 @@ With `api` processes only, nobody runs the background work. Four signs show that
 - The metric `dustpan_oldest_unclaimed_operation_age_seconds` shows how long the oldest unclaimed operation or due schedule waits. It is 0 when none waits. It does not decide the refusal below. A long job, or a schedule that an older worker does not know, leaves work unclaimed while the workers run.
 - `GET /api/dustpan/v1/worker` of the installation API shows `silentSeconds` and lists each due schedule and each operation that no worker claimed for more than 2 lease periods. It needs the action `server:observe`.
 
-Each worker records a heartbeat in the store when it claims work or renews a claim. The heartbeat holds the lease period of the worker. The `api` process reads the time of the store, not its own clock. It also reads the lease period of the worker, not its own lease period. Suppose no worker claimed or renewed a claim for 2 lease periods of the worker. Then the `api` process refuses each request that inserts a durable operation. It answers 503 with the error code `worker.absent`. These requests start a backup, start a restore, start a job, start a drift check, fire a trigger or approve an audit chain change. The error says: `start a worker with opendustpan serve --components worker`. Other requests stay as they are. A process that runs `all` or `worker` never refuses a start for this reason. An `api` process counts the 2 lease periods from the time it began to watch. So it never refuses a start right after it began. A start of a process never fails a restore that another instance runs. A start that sends an existing Idempotency-Key also needs a worker. When no worker runs, the server answers 503 with `worker.absent` and does not replay the first answer.
+Each worker records a heartbeat in the store when it claims work or renews a claim. The heartbeat holds the lease period of the worker. The `api` process reads the time of the store, not its own clock. It also reads the lease period of the worker, not its own lease period. Suppose no worker claimed or renewed a claim for 2 lease periods of the worker. Then the `api` process refuses each request that inserts a durable operation. It answers 503 with the error code `worker.absent`. These requests start a backup, a restore, a store check, a job or a drift check, fire a trigger or approve an audit chain change. The error says: `start a worker with opendustpan serve --components worker`. Other requests stay as they are. A process that runs `all` or `worker` never refuses a start for this reason. An `api` process counts the 2 lease periods from the time it began to watch. So it never refuses a start right after it began. A start of a process never fails a restore that another instance runs. A start that sends an existing Idempotency-Key also needs a worker. When no worker runs, the server answers 503 with `worker.absent` and does not replay the first answer.
 
 `GET /api/dustpan/v1/components` lists the components of the process that answers.
 
@@ -370,7 +370,7 @@ During the failover, the instances answer 503 on the readiness probe. They also 
 Some targets write to the disk of the host that runs the instance. Each instance then holds a part of the data.
 
 - A `dir:` backup target. Each instance writes its backups to its own disk. A restore on another instance does not find them. Use an S3-compatible backup target.
-- A `file:` audit sink. Each instance writes only its own audit entries. Use a `blob:`, `syslog+tls://` or `webhook:` sink.
+- A `file:` audit sink. One `worker` process at a time ships a sink, and it writes the entries of all instances to its own disk. When another process takes the sink, the next entries go to the disk of that host. The entries are then in several files. Use a `blob:`, `syslog+tls://` or `webhook:` sink.
 - A `file:` log sink. Each instance writes only its own log lines. Collect the files from each host, or use a `syslog+tls://` sink.
 
 ## Behind a load balancer
@@ -392,6 +392,14 @@ These limits count in the memory of one instance. The limit of the installation 
 | `--max-body-bytes-in-flight` | The memory that large request bodies hold at one time. | Each instance keeps its own budget. This is the intended effect: the limit protects the memory of one process. |
 | Audit entries of refused requests | One audit entry for each refused action, object kind and scope in each minute, with a count of the others. | Each instance writes its own first entry for a key in a minute. The entries of the same denial can be as many as the instances. |
 | Checks of a Git host connection, and calls that the key of the app signs | One check of a connection in 10 seconds. 30 checks of an installation of the Git host in 1 minute. 80 signed calls of the app in 1 minute, for all its installations. | Each instance applies the limits. The checks that the Git host receives can be as many as the instances times the limit. The sum of the signed calls of the app can pass the GitHub limit of 5,000 in an hour. |
+| Memory of password hashes, `--password-hash-memory-budget-kib` | The memory that password hashes use at one time. | Each instance keeps its own budget. This is the intended effect: the limit protects the memory of one process. |
+| Requests that wait after too many failed sign-ins | 4 waiting requests at one time for each source address. | The count of the failures is in the database, so it holds for all instances. Each instance counts its own waiting requests. |
+| Start of a passkey registration | 10 in 5 minutes for each person. | Each instance counts the requests that it gets. |
+| Exchange of a client certificate | 30 in 1 minute for each client address, and 600 in 1 minute for all addresses. | Each instance counts the requests that it gets. |
+| Requests of runners | 10 polls in 1 second for each runner, and 50 calls in 1 second for each session. One open poll for each runner. | Each instance counts the requests that it gets. A phase still goes to one runner only, because the claim is in the database. |
+| Open log streams of jobs | 8 for each principal, and 256 for all principals. | Each instance counts its own streams. |
+| Plugin and provider downloads that use a temporary file | 2 for each principal, and 8 for all principals. | Each instance counts its own downloads. This is the intended effect: the limit protects the disk of one host. |
+| Reads of a new signing key of an AWS load balancer | 3 in 30 seconds. | Each instance reads the keys for itself. |
 
 Three limits count in the database, so they hold for all instances. They are the sign-in failure budget, the limit of pending state versions of a workspace, and the limits of the test of a notification destination.
 
