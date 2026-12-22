@@ -11,7 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	driftapi "opendustpan.org/opendustpan/internal/api/drift"
-	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/refusal/refusaltest"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/drift"
@@ -372,87 +372,29 @@ func (a *recordingAudit) AppendServer(_ context.Context, e audit.Entry) (audit.E
 	return e, nil
 }
 
-// TestStartWritesADenialForEachRefusal proves that every refusal of the start
-// writes an audit entry with a fixed reason, and never the text of the error.
-func TestStartWritesADenialForEachRefusal(t *testing.T) {
+// TestStartRecordsEachRefusedStart proves that a refused check writes the entry
+// that the other routes write for the same refusal.
+func TestStartRecordsEachRefusedStart(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		err        error
-		wantReason string
-	}{
-		{"denied by the service", fmt.Errorf("%w: hunter2", identity.ErrDenied), "policy"},
-		{"policy", fmt.Errorf("%w: hunter2", job.ErrPolicyDenied), "policy denied the job"},
-		{"agent mode", fmt.Errorf("%w: hunter2", job.ErrAgentDenied), "an agent cannot do this"},
-		{"freeze", job.ErrFrozen, "a change freeze is active"},
-		{"limit", job.ErrLimit, "too many open jobs"},
-		{"gate", &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}, "no-plans"},
-		{"no pool", runner.ErrPoolRequired, "runner.pool-required"},
-		{"unsupported", fmt.Errorf("%w: hunter2", job.ErrUnsupported), "the server cannot start this job"},
-		{
-			"policy that also wraps denied",
-			fmt.Errorf("%w: %w: hunter2", identity.ErrDenied, job.ErrPolicyDenied),
-			refusal.ReasonPolicy,
-		},
-		{
-			"gate that also wraps denied",
-			fmt.Errorf("%w: %w", identity.ErrDenied,
-				&job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}),
-			refusal.ReasonPolicy,
-		},
+	unit, err := identity.UnitObject("opentofu", "acme", "net")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	refusaltest.RunStart(t, unit, func(t *testing.T, err error) []audit.Entry {
+		t.Helper()
 
-			entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-			r := newRig(t, newAuthorizer(holdsAll()...), func(cfg *driftapi.Config) { cfg.Audit = entries })
-			r.checker.err = tt.err
+		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+		r := newRig(t, newAuthorizer(holdsAll()...), func(cfg *driftapi.Config) { cfg.Audit = entries })
+		r.checker.err = err
 
-			if rec := r.serve(t, startRequest("")); rec.Code < 400 {
-				t.Fatalf("POST = %d, want a refusal", rec.Code)
-			}
+		if rec := r.serve(t, startRequest("")); rec.Code < http.StatusBadRequest {
+			t.Fatalf("POST = %d, want a refusal", rec.Code)
+		}
 
-			if len(entries.entries) != 1 {
-				t.Fatalf("audit entries = %d, want 1", len(entries.entries))
-			}
-
-			e := entries.entries[0]
-			if e.Subject != "ada" || e.Action != string(identity.ActionUnitRunPlan) ||
-				e.Object != "opentofu:acme/net" ||
-				e.Outcome != audit.OutcomeDenied ||
-				!strings.Contains(e.Reason, tt.wantReason) {
-				t.Errorf("entry = %+v, want a refusal of unit:run-plan for ada with the reason %q", e, tt.wantReason)
-			}
-
-			if strings.Contains(e.Reason, "hunter2") {
-				t.Errorf("reason %q holds the text of the error", e.Reason)
-			}
-		})
-	}
-}
-
-// TestStartDenialNamesTheRefusedAction proves that the entry names the action
-// and the object that the job service refused, as in the jobs API.
-func TestStartDenialNamesTheRefusedAction(t *testing.T) {
-	t.Parallel()
-
-	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-	r := newRig(t, newAuthorizer(holdsAll()...), func(cfg *driftapi.Config) { cfg.Audit = entries })
-	r.checker.err = fmt.Errorf("start: %w", &job.DeniedError{
-		Action: job.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject("acme"), Err: nil,
+		return entries.entries
 	})
-
-	if rec := r.serve(t, startRequest("")); rec.Code != http.StatusForbidden {
-		t.Fatalf("POST = %d, want 403", rec.Code)
-	}
-
-	if len(entries.entries) != 1 || entries.entries[0].Object != "acme" ||
-		entries.entries[0].Action != string(job.ActionNamespaceUseGitHostConnection) {
-		t.Fatalf("entries = %+v, want one of the action on the connection of acme", entries.entries)
-	}
 }
 
 // TestStartWritesNoDenialForOtherErrors proves that a request that is not valid
