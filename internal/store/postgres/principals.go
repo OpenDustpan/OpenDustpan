@@ -536,7 +536,7 @@ func (s *Store) UpdateGroup(
 		default:
 		}
 
-		if err := checkGroupOpen(ctx, q, g, check); err != nil {
+		if err = checkGroupOpen(ctx, q, g, check); err != nil {
 			return err
 		}
 

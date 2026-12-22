@@ -325,30 +325,39 @@ func testRestoreSwapKeepsFullSync(t *testing.T, newStore RestoreFactory) {
 
 	replaces, keeps := backup.PlainSwap(false), backup.PlainSwap(true)
 
-	for _, tc := range []struct {
+	tests := []struct {
 		name, backup, live, want string
 		decision                 backup.SwapDecision
 	}{
 		{name: "the backup has it on", backup: "true", live: "false", want: "false", decision: replaces},
-		{name: "the backup has it on and the live row is absent", backup: "true", live: "", want: "false", decision: replaces},
+		{
+			name:     "the backup has it on and the live row is absent",
+			backup:   "true",
+			live:     "",
+			want:     "false",
+			decision: replaces,
+		},
 		{name: "the backup has it off", backup: "false", live: "true", want: "true", decision: replaces},
 		{name: "a caller that keeps the access tables", backup: "true", live: "false", want: "false", decision: keeps},
-	} {
+	}
+
+	for i := range tests {
+		tc := &tests[i]
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			r := newStagedRestoreWith(t, newStore, func(t *testing.T, s BackupStore) {
 				t.Helper()
-				setInstallationSetting(t, settingsOf(t, s), principal.SettingFullSync, tc.backup)
+				setInstallationSetting(t, settingsOf(t, s).SettingPorts().Store, principal.SettingFullSync, tc.backup)
 			})
 
 			if tc.live != "" {
-				setInstallationSetting(t, settingsOf(t, r.dst), principal.SettingFullSync, tc.live)
+				setInstallationSetting(t, settingsOf(t, r.dst).SettingPorts().Store, principal.SettingFullSync, tc.live)
 			}
 
 			swapStaged(t, r, tc.decision)
 
-			item, err := settingServiceOf(t, settingsOf(t, r.dst)).Effective(
+			item, err := settingServiceOf(t, settingsOf(t, r.dst).SettingPorts().Store).Effective(
 				t.Context(), setting.InstallationScope(), principal.SettingFullSync,
 			)
 			if err != nil || item.Value != tc.want {
@@ -358,9 +367,9 @@ func testRestoreSwapKeepsFullSync(t *testing.T, newStore RestoreFactory) {
 	}
 }
 
-// settingsOf returns the settings port of s. It skips the case for a store that
-// keeps no installation settings.
-func settingsOf(t *testing.T, s any) setting.Store {
+// settingsOf returns the store of s with its settings port. It skips the case
+// for a store that keeps no installation settings.
+func settingsOf(t *testing.T, s any) settingKeepStore {
 	t.Helper()
 
 	kept, ok := s.(settingKeepStore)
@@ -368,7 +377,7 @@ func settingsOf(t *testing.T, s any) setting.Store {
 		t.Skip("the store keeps no installation settings")
 	}
 
-	return kept.SettingPorts().Store
+	return kept
 }
 
 // swapStaged stages r and swaps it in with the decision of the caller.

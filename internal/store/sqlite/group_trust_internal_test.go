@@ -88,15 +88,16 @@ func TestFullSyncReadsOnlyTheExactText(t *testing.T) {
 	s := openInternalTemplated(t)
 	tx := claimTx{claimReads{q: s.queries}}
 
-	for value, want := range map[string]bool{
-		"true": true, "false": false, "": false, "TRUE": false, "1": false, "true ": false, "on": false,
-	} {
+	for _, value := range []string{"true", "false", "", "TRUE", "1", "true ", "on"} {
+		want := value == "true"
+
 		if err := s.ExecForTest(t.Context(), `DELETE FROM settings`); err != nil {
 			t.Fatalf("clear the row: %v", err)
 		}
 
-		if err := s.ExecForTest(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
-			VALUES ('`+serverScopeID+`', 'principal.fullSync', '`+value+`', 1)`); err != nil {
+		err := s.ExecForTest(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
+			VALUES ('`+serverScopeID+`', 'principal.fullSync', '`+value+`', 1)`)
+		if err != nil {
 			t.Fatalf("store the row %q: %v", value, err)
 		}
 

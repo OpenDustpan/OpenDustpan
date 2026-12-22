@@ -44,7 +44,7 @@ func (s *Service) GroupOpenCheck(
 			return err
 		}
 
-		if err := w.reachReady(); err != nil {
+		if err = w.reachReady(); err != nil {
 			return groupReachRefusal(groupID, nil, err)
 		}
 
