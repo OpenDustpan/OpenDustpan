@@ -94,7 +94,7 @@ none
 | 5. The pod UID and the limits of the helper | This change owns them (lead). The change that creates the pod for a claim records the UID of the Job and of the pod on the claim. The coordinator refuses a Job under the claim name with another owner, another UID, or other values of `parallelism`, `completions` and `backoffLimit`. The design rules 4 to 6 give the limits of the helper and the entry of a refusal outside a session. |
 | 6. The start of the wait | The wait starts when the lease of the claim expires. The server stores the deadline on the job (ADR 439 decision 6). |
 | 7. The authentication of the result | Main has the protocol: the session key of the operation signs the finish request, and the server binds the key to the operation and the claim token. The server accepts one finish. This change adds the recorded pod UID to that binding. |
-| 8. The release of the lock | OpenTofu: the force-unlock with `unit:write-forced` (ADR 239). Pulumi: the cancel of the update, with the action that main asks for. Each writes the audited event that clears both banners. |
+| 8. The release of the lock | OpenTofu: the force-unlock with `unit:write-forced` (ADR 239). Pulumi: the cancel of the update. Main asks for `unit:write` and writes only a log line for it. This change adds the audit entry. The action for an unknown outcome waits for an answer. The audited event of each tool clears both banners. |
 | 9. The order after a failed plan | End the claim, release its lock, then allow a new run (ADR 439 decision 8). |
 | 10. The limits of the grace | Exactly 30 seconds and exactly 30 minutes are valid (ADR 439 decision 10). |
 

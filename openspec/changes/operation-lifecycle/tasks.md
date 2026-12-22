@@ -51,7 +51,7 @@
 - [ ] 1.15 Failure before the start maps to `TestOperationBeforeStart`. Show failure on main. Check that the job fails, that the state lock is released and that the job can run again.
 - [ ] 1.16 SECURITY. Late message maps to `TestOperationLateMessage`. Show failure on main. Send a late result, log and state write. Remove each check and show the test fails. Check one denied audit entry for each in `TestOperationLateMessageDeniedAudit`.
 - [ ] 1.17 SECURITY. Foreign Job maps to `TestOperationForeignJob`. Show failure on main. Remove the comparison and show that the UID precondition refuses alone, then the reverse. Check the audit record in `TestOperationForeignJobDeniedAudit`.
-- [ ] 1.18 Alert maps to `TestOperationUnknownAlert`. Show failure on main. Check the separate event with a high severity, both banners, and that the audited force-unlock clears both.
+- [ ] 1.18 Alert maps to `TestOperationUnknownAlert`. Show failure on main. Check the separate event with a high severity, both banners, and that the audited force-unlock clears both. For Pulumi, check that a successful cancel of the update writes an audit entry and clears both.
 - [ ] 1.19 SECURITY. Helper limits maps to `TestHelperLimits`. Show failure on main. Check the number and the total size of the reads, the rate of refused connections and the size of the checkout volume. Remove each limit and show the test fails. Check the audit record in `TestHelperLimitsDeniedAudit`.
 - [ ] 1.20 SECURITY. Refusal outside a session maps to `TestOperationRefusalNoSession`. Show failure on main. Check the entry at the release of the claim, and at the expiry of the lease when the coordinator does not answer.
 
