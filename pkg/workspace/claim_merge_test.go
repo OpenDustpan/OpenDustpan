@@ -278,9 +278,10 @@ func tryRegister(
 }
 
 // pushPairBase pushes baseContent as the state of f, then registers one apply
-// claim for each of null_resource.a and null_resource.b on that state. The
+// claim for each of null_resource.a and null_resource.b on that state. The claim
+// of null_resource.b also names moreOfB. The
 // workspace is left locked by alice, as an apply holds it. It returns the base.
-func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVersion {
+func pushPairBase(t *testing.T, f fixture, baseContent string, moreOfB ...string) workspace.StateVersion {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
@@ -297,7 +298,7 @@ func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVe
 		t.Fatalf("unlock: %v", err)
 	}
 	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
-	registerClaim(t, f, "job-b", base.ID, "null_resource.b")
+	registerClaim(t, f, "job-b", base.ID, append([]string{"null_resource.b"}, moreOfB...)...)
 	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
 		t.Fatalf("lock again: %v", err)
 	}

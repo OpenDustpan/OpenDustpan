@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -137,49 +138,128 @@ func TestMergeStateUpload_RemovedConfiguredMember(t *testing.T) {
 
 // TestMergeStateUpload_TwoJobsWriteMembers proves that the configured members that
 // one job writes on the instance of another job never refuse the upload of that
-// job, and that its upload wins for its own instance. The attributes of the
-// other instance keep the form of its own job.
+// job. A member that the later job changed takes its form, and a member that the
+// later job left alone keeps the form of the first job.
 func TestMergeStateUpload_TwoJobsWriteMembers(t *testing.T) {
 	t.Parallel()
+
+	flaggedB := withMember(t, "b0", `"skip_destroy":true,"dependencies":["null_resource.a"]`)
+	flaggedA := withMember(t, "a0", `"skip_destroy":true`)
+	body := uploadPair(t,
+		mergeInput{job: "job-a", content: deposedState(instanceObject("a1", ""), flaggedB), serial: 0},
+		mergeInput{
+			job:     "job-b",
+			content: deposedState(flaggedA, withMember(t, "b1", `"dependencies":["null_resource.c"]`)),
+			serial:  0,
+		})
+
+	for name, want := range map[string]string{
+		"a": withMember(t, "a1", `"skip_destroy":true`),
+		"b": withMember(t, "b1", `"skip_destroy":true,"dependencies":["null_resource.c"]`),
+	} {
+		if got := instanceOf(t, body, name); !reflect.DeepEqual(got, decodeObject(t, want)) {
+			t.Errorf("instance %s = %v, want %s", name, got, want)
+		}
+	}
+}
+
+// TestMergeStateUpload_UnchangedClaimAfterMember proves that a job can upload with
+// no change to one of its claimed instances after another job wrote a configured
+// member on that instance. The member stays.
+func TestMergeStateUpload_UnchangedClaimAfterMember(t *testing.T) {
+	t.Parallel()
+
+	state := func(a, b, c, serial string) string {
+		third := strings.Replace(deposedState(c, b), `"name":"a"`, `"name":"c"`, 1)
+		third = third[strings.Index(third, `"resources":[`)+len(`"resources":[`) : strings.Index(third, `,{"mode":"managed"`)]
+
+		return strings.Replace(strings.TrimSuffix(deposedState(a, b), `]}`)+`,`+third+`]}`,
+			`"serial":1`, `"serial":`+serial, 1)
+	}
+
+	a, b, c := instanceObject("a0", ""), instanceObject("b0", ""), instanceObject("c0", "")
+	flagged := withMember(t, "b0", `"skip_destroy":true`)
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	pushPairBase(t, f, state(a, b, c, "1"), "null_resource.c")
+
+	for _, step := range []struct{ job, content string }{
+		{"job-a", state(instanceObject("a1", ""), flagged, c, "2")},
+		{"job-b", state(a, b, instanceObject("c1", ""), "3")},
+	} {
+		var in mergeInput
+
+		in.job, in.content = step.job, step.content
+
+		sv, err := mergeUpload(t.Context(), t, f, in)
+		if err != nil {
+			t.Fatalf("upload of %s: %v", step.job, err)
+		}
+
+		if got := instanceOf(t, readBody(t, f, sv), "b"); !reflect.DeepEqual(got, decodeObject(t, flagged)) {
+			t.Errorf("instance after %s = %v, want %s", step.job, got, flagged)
+		}
+	}
+}
+
+// TestMergeStateUpload_RemovedInstanceStaysRemoved proves that a new configured
+// member of an instance does not bring back an instance that another job removed.
+func TestMergeStateUpload_RemovedInstanceStaysRemoved(t *testing.T) {
+	t.Parallel()
+
+	onlyA := deposedState(instanceObject("a0", ""), instanceObject("b0", ""))
+	onlyA = onlyA[:strings.LastIndex(onlyA, `,{"mode":"managed"`)] + `]}`
+
+	body := uploadPair(t,
+		mergeInput{job: "job-b", content: onlyA, serial: 0},
+		mergeInput{
+			job:     "job-a",
+			content: deposedState(instanceObject("a1", ""), withMember(t, "b0", `"skip_destroy":true`)),
+			serial:  0,
+		})
+	if strings.Contains(body, `"b0"`) {
+		t.Errorf("state = %s, want no instance of b", body)
+	}
+}
+
+// TestMergeStateUpload_SecondUploadWithNewPrivateData proves that a job can upload
+// again when only the private data of its claimed instance differs. The state takes
+// the private data of the second upload.
+func TestMergeStateUpload_SecondUploadWithNewPrivateData(t *testing.T) {
+	t.Parallel()
+
+	second := withMember(t, "a1", `"private":"new"`)
+
+	body := uploadPair(t,
+		mergeInput{job: "job-a", content: deposedState(instanceObject("a1", ""), instanceObject("b0", "")), serial: 0},
+		mergeInput{job: "job-a", content: deposedState(second, instanceObject("b0", "")), serial: 0})
+	if got := instanceOf(t, body, "a"); !reflect.DeepEqual(got, decodeObject(t, second)) {
+		t.Errorf("claimed instance = %v, want %s", got, second)
+	}
+}
+
+// uploadPair stores a base with one instance of null_resource.a and one of
+// null_resource.b, uploads first and then second, and returns the last state.
+func uploadPair(t *testing.T, first, second mergeInput) string {
+	t.Helper()
 
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	pushPairBase(t, f, deposedState(instanceObject("a0", ""), instanceObject("b0", "")))
 
-	upload := func(job, a, b, serial string) string {
-		var in mergeInput
+	body := ""
 
-		in.job = job
-		in.content = strings.Replace(deposedState(a, b), `"serial":1`, `"serial":`+serial, 1)
+	for i, in := range []mergeInput{first, second} {
+		in.content = strings.Replace(in.content, `"serial":1`, `"serial":`+strconv.Itoa(i+2), 1)
 
 		sv, err := mergeUpload(t.Context(), t, f, in)
 		if err != nil {
-			t.Fatalf("upload of %s: %v", job, err)
+			t.Fatalf("upload %d of %s: %v", i+1, in.job, err)
 		}
 
-		return readBody(t, f, sv)
+		body = readBody(t, f, sv)
 	}
 
-	dependsOnA := withMember(t, "b0", `"dependencies":["null_resource.a"]`)
-	if got := instanceOf(
-		t,
-		upload("job-a", instanceObject("a1", ""), dependsOnA, "2"),
-		"b",
-	); got["dependencies"] == nil {
-		t.Fatalf("instance after job-a = %v, want its dependencies", got)
-	}
-
-	newer := withMember(t, "b1", `"dependencies":["null_resource.c"]`)
-	staleA := withMember(t, "a0", `"skip_destroy":true`)
-
-	body := upload("job-b", staleA, newer, "3")
-	if got, want := instanceOf(t, body, "b"), decodeObject(t, newer); !reflect.DeepEqual(got, want) {
-		t.Errorf("instance of job-b = %v, want %v", got, want)
-	}
-
-	wantA := decodeObject(t, withMember(t, "a1", `"skip_destroy":true`))
-	if got := instanceOf(t, body, "a"); !reflect.DeepEqual(got, wantA) {
-		t.Errorf("instance of job-a = %v, want %v", got, wantA)
-	}
+	return body
 }
 
 // TestMergeStateUpload_MemberChangesBack proves that no taint stays with no error

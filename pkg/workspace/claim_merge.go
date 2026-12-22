@@ -613,17 +613,12 @@ func (v mergeViews) checkCurrent(r baseResource, instChanges map[string]struct{}
 	return checkInstanceConflicts(instChanges, curChanges, instanceMap(r.upload), instanceMap(r.cur))
 }
 
-// configuredChanges returns the instances outside the claim whose configured
-// members differ between the base and the upload, and that the current state still
-// holds.
-func (v mergeViews) configuredChanges(r baseResource) map[string]struct{} {
-	upload, cur := instanceMap(r.upload), instanceMap(r.cur)
+// configuredChanges returns the instances whose configured members differ between
+// the base and the upload.
+func configuredChanges(r baseResource) map[string]struct{} {
+	upload := instanceMap(r.upload)
 	out := map[string]struct{}{}
 	for addr, objects := range instanceMap(r.base) {
-		_, claimed := v.allowed[addr]
-		if claimed || len(cur[addr]) == 0 {
-			continue
-		}
 		same := slices.EqualFunc(objects, upload[addr], func(a, b map[string]any) bool {
 			return !slices.ContainsFunc(configuredMembers(), func(name string) bool {
 				return !reflect.DeepEqual(a[name], b[name])
@@ -637,35 +632,43 @@ func (v mergeViews) configuredChanges(r baseResource) map[string]struct{} {
 }
 
 // takeConfigured sets the configured members of the objects of one instance to
-// the ones of the upload. A member that a later version changed after the base
-// keeps its current form, and so does an object that the base or the upload does
-// not hold.
-func takeConfigured(merged, base, upload []map[string]any) {
-	byKey := func(objects []map[string]any, key string) map[string]any {
-		for _, object := range objects {
-			if tofuField(object, deposedFieldName) == key {
-				return object
-			}
-		}
-		return nil
-	}
-	for _, object := range merged {
+// the ones of from. A member of an object that differs from the base keeps its
+// form, and so does an object that base or from does not hold.
+func takeConfigured(objects, base, from []map[string]any) {
+	for _, object := range objects {
 		key := tofuField(object, deposedFieldName)
-		from, to := byKey(base, key), byKey(upload, key)
-		if from == nil || to == nil {
+		before, after := objectWithKey(base, key), objectWithKey(from, key)
+		if before != nil && after != nil {
+			copyConfigured(object, before, after)
+		}
+	}
+}
+
+// copyConfigured copies the configured members of after into object. A member of
+// object that differs from the one of before keeps its form.
+func copyConfigured(object, before, after map[string]any) {
+	for _, name := range configuredMembers() {
+		if !reflect.DeepEqual(object[name], before[name]) {
 			continue
 		}
-		for _, name := range configuredMembers() {
-			if !reflect.DeepEqual(object[name], from[name]) {
-				continue
-			}
-			if value, ok := to[name]; ok {
-				object[name] = value
-			} else {
-				delete(object, name)
-			}
+		value, ok := after[name]
+		if !ok {
+			delete(object, name)
+			continue
+		}
+		object[name] = value
+	}
+}
+
+// objectWithKey returns the object with the deposed key, or nil. An empty key
+// names the current object.
+func objectWithKey(objects []map[string]any, key string) map[string]any {
+	for _, object := range objects {
+		if tofuField(object, deposedFieldName) == key {
+			return object
 		}
 	}
+	return nil
 }
 
 func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]struct{}) error {
@@ -674,9 +677,9 @@ func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]s
 	if err != nil {
 		return err
 	}
-	mergedInst := instanceMap(mergedObj)
+	mergedInst, curInst := instanceMap(mergedObj), instanceMap(r.cur)
 	baseInst := instanceMap(r.base)
-	for addr := range v.configuredChanges(r) {
+	for addr := range configuredChanges(r) {
 		takeConfigured(mergedInst[addr], baseInst[addr], upInst[addr])
 	}
 	for addr := range instChanges {
@@ -693,6 +696,9 @@ func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]s
 			}
 			objects = append(objects, copied)
 		}
+		// A configured member that this job left alone keeps the form that another
+		// job wrote after the base.
+		takeConfigured(objects, baseInst[addr], curInst[addr])
 		mergedInst[addr] = objects
 	}
 	mergedObj[instancesMemberName] = sortedInstances(mergedInst)
@@ -710,7 +716,7 @@ func (v mergeViews) mergeBase(b string) error {
 	if err != nil {
 		return err
 	}
-	if len(instChanges) == 0 && len(v.configuredChanges(r)) == 0 {
+	if len(instChanges) == 0 && len(configuredChanges(r)) == 0 {
 		return nil
 	}
 	if err := v.checkCurrent(r, instChanges); err != nil {
