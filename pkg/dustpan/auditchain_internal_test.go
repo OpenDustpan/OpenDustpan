@@ -857,12 +857,12 @@ func migrationChange(t *testing.T, chain *auditChain) audit.ChainChange {
 		t.Fatalf("migration operations = %d, want 1", len(ops))
 	}
 
-	change, err := decodeMigrationChange(ops[0])
+	approved, err := decodeMigration(ops[0])
 	if err != nil {
 		t.Fatalf("decode migration change: %v", err)
 	}
 
-	return change
+	return approved.Change
 }
 
 // newTestCheckpointSigner returns a signer whose seed repeats 7.

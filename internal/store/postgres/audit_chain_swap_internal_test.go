@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -18,8 +19,8 @@ import (
 func TestRestoreSwapLosesNoChainRecordWrite(t *testing.T) {
 	t.Parallel()
 
-	url := membershipURL(t)
-	s, other := openAt(t, url, ""), openAt(t, url, "")
+	base := membershipURL(t)
+	s, other := openAt(t, base, ""), openAt(t, namedURL(t, base, swapWriterName), "")
 	staged := storetest.StageRestoreArea(t, s)
 
 	old, err := other.ChainRecord(t.Context())
@@ -44,7 +45,7 @@ func TestRestoreSwapLosesNoChainRecordWrite(t *testing.T) {
 			writeErr = other.SwapChainRecord(ctx, old, next)
 		}()
 
-		early = endsWithoutLockWait(t, other, ended)
+		early = endsWithoutLockWait(ctx, t, other, ended)
 	}
 
 	if _, err = s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
@@ -71,16 +72,37 @@ func TestRestoreSwapLosesNoChainRecordWrite(t *testing.T) {
 	}
 }
 
-// endsWithoutLockWait returns false when a session of the database of s waits
-// for a lock, and true when ended closes first. So the caller goes on only
+// swapWriterName is the application name of the sessions that write the record
+// during the swap.
+const swapWriterName = "chain-record-writer"
+
+// namedURL returns raw with name as the application name of its sessions.
+func namedURL(t *testing.T, raw, name string) string {
+	t.Helper()
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal("the URL of the test database does not parse")
+	}
+
+	query := u.Query()
+	query.Set("application_name", name)
+	u.RawQuery = query.Encode()
+
+	return u.String()
+}
+
+// endsWithoutLockWait returns false when another session of s, the store with
+// the sessions of swapWriterName, waits for a lock, and true when ended closes first. So the caller goes on only
 // after the write reached the lock or finished. Each round trip is the pause
 // between two asks, so the test reads no clock; the test timeout ends a wait
 // that never comes.
-func endsWithoutLockWait(t *testing.T, s *Store, ended <-chan struct{}) bool {
+func endsWithoutLockWait(ctx context.Context, t *testing.T, s *Store, ended <-chan struct{}) bool {
 	t.Helper()
 
 	const waiters = "SELECT count(*) FROM pg_stat_activity" +
-		" WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"
+		" WHERE datname = current_database() AND application_name = $1" +
+		" AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"
 
 	for {
 		select {
@@ -91,7 +113,7 @@ func endsWithoutLockWait(t *testing.T, s *Store, ended <-chan struct{}) bool {
 
 		var waiting int
 
-		if err := s.pool.QueryRow(t.Context(), waiters).Scan(&waiting); err != nil {
+		if err := s.pool.QueryRow(ctx, waiters, swapWriterName).Scan(&waiting); err != nil {
 			t.Fatalf("ask for the lock waiters: %v", err)
 		}
 

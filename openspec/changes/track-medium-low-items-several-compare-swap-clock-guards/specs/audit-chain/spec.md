@@ -36,6 +36,10 @@ When another instance changed the audit chain record after the read of a start, 
 - **WHEN** the worker of a migration stops before its last write, and a later approved change ends before the worker continues
 - **THEN** the migration ends with `audit.ErrChainRecordChanged`, and the record holds the later change
 
+#### Scenario: A worker that starts late keeps the wait of another instance
+- **WHEN** a migration worker stops before its first read or before its last write, another worker ends the same change, and an instance then waits for another change
+- **THEN** the first worker writes nothing, and the wait and its maintenance mode stay
+
 #### Scenario: The swap of a restore and a write
 - **WHEN** an instance writes the record while the swap of a restore runs
 - **THEN** the write is in the record after the swap, or it returns `audit.ErrChainRecordChanged`

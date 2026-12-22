@@ -290,6 +290,20 @@ func (x *hostFixture) ForkReview(_ context.Context, branch, target string) (stri
 	return strconv.Itoa(n), nil
 }
 
+// PersonReview opens the pull request with the account that owns the fork of the
+// other cases, from the repository itself.
+func (x *hostFixture) PersonReview(_ context.Context, branch, target string) (string, error) {
+	n, err := x.host.OpenPull(githubfake.PullSpec{
+		Base: x.repo, BaseRef: target, Head: x.repo, HeadRef: branch, Title: "Change of a person", Body: "",
+		Author: forkOwner(),
+	})
+	if err != nil {
+		return "", fmt.Errorf("open the pull request of a person: %w", err)
+	}
+
+	return strconv.Itoa(n), nil
+}
+
 func (x *hostFixture) SetMergeState(_ context.Context, id, state string) error {
 	n, err := reviewNumber(id)
 	if err != nil {
