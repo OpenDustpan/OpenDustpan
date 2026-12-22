@@ -29,11 +29,11 @@ const (
 	// realRunLimit is the longest wait for a state of a job. The takeover
 	// needs the end of the lease of the pool, which is 30 seconds.
 	realRunLimit = 3 * time.Minute
-	// realRunLeaseLeft is the least time between the loss of a runner and the
-	// next claim. The runner renews its claim after a third of the lease of 30
-	// seconds, so at least 20 seconds of the lease are left. The rest is a
-	// margin for a renewal that is late on a slow machine.
-	realRunLeaseLeft = 10 * time.Second
+	// realRunLeaseGap is the least time between the first steps of two claims of
+	// one phase, when the runner of the first claim dies. The claim holds for
+	// one lease of 30 seconds from its start at least. The rest is a margin for
+	// the start of the first launcher.
+	realRunLeaseGap = 25 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
 )
@@ -118,8 +118,6 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 		t.Fatalf("state while the log streams = %q, want running", doc.State)
 	}
 
-	lost := time.Now()
-
 	first.Kill()
 	modules.release()
 
@@ -127,12 +125,6 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 	second := env.StartMachineRunner(ctx, t, cfg)
 
 	realRunWait(t, env, jobID, "succeeded")
-
-	// The second runner polls from its start, so an early end means that the
-	// server gave away a claim whose lease did not end.
-	if took := time.Since(lost); took < realRunLeaseLeft {
-		t.Fatalf("the second runner ended the job %v after the loss of the first, inside the lease", took)
-	}
 
 	if err := second.Stop(); err != nil {
 		t.Fatalf("the second runner ended with %v", err)
@@ -143,6 +135,14 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 	if len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" || doc.Phases[0].Claims != 2 ||
 		doc.Phases[0].Executor != second.ID() {
 		t.Fatalf("phases = %+v, want one plan phase with two claims, the last of runner %s", doc.Phases, second.ID())
+	}
+
+	// The second runner polls from its start, so a short gap means that the
+	// server gave away a claim whose lease did not end. Both times come from the
+	// record of the server.
+	inits := realRunInits(&doc.Phases[0])
+	if len(inits) != 2 || inits[1].Sub(inits[0]) < realRunLeaseGap {
+		t.Fatalf("the init steps of the two claims began at %v, want a gap of %v", inits, realRunLeaseGap)
 	}
 
 	realRunWaitsForLabel(t, env, unmatched)
@@ -255,6 +255,30 @@ type realRunPhase struct {
 	Kind     string `json:"kind"`
 	Claims   int    `json:"claims"`
 	Executor string `json:"executor"`
+
+	Steps []realRunStep `json:"steps"`
+}
+
+// realRunStep is the record of one step of a realRunPhase.
+type realRunStep struct {
+	Name      string    `json:"name"`
+	StartedAt time.Time `json:"startedAt"`
+}
+
+// realRunInits returns the start of each init step of the phase, the oldest
+// first.
+func realRunInits(phase *realRunPhase) []time.Time {
+	var out []time.Time
+
+	for _, step := range phase.Steps {
+		if step.Name == "init" {
+			out = append(out, step.StartedAt)
+		}
+	}
+
+	slices.SortFunc(out, time.Time.Compare)
+
+	return out
 }
 
 // realRunRead reads the job id.
