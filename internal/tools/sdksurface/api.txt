@@ -2786,6 +2786,8 @@ func (*pkg/forge.Service).UnassignInstallation(ctx context.Context, e pkg/audit.
 func (*pkg/forge.Service).ViewOf(reg *pkg/forge.Registration) pkg/forge.RegistrationView
 func (*pkg/forge.UnavailableError).Error() string
 func (*pkg/forge.UnavailableError).Unwrap() error
+func (*pkg/forge.UntrustedCommitError).Error() string
+func (*pkg/forge.UntrustedCommitError).Unwrap() error
 func (*pkg/forge/github.Opener).CloseIdleConnections()
 func (*pkg/forge/github.Opener).Kind() pkg/forge.Kind
 func (*pkg/forge/github.Opener).Open(_ context.Context, c pkg/forge.Connection, cred pkg/forge.Credential) (pkg/forge.Forge, error)
@@ -6283,6 +6285,7 @@ type pkg/forge.Tokens interface{GitURL(repo string) (string, error); RepoToken(c
 type pkg/forge.TreeEntry struct{Path string; Name string; Kind pkg/forge.TreeKind; ID string; Size int64}
 type pkg/forge.TreeKind string
 type pkg/forge.UnavailableError struct{After time.Duration; Reason string}
+type pkg/forge.UntrustedCommitError struct{Commit string; Check string}
 type pkg/forge/connectiontest.Factory func(t *testing.T) pkg/forge/connectiontest.Harness
 type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T)}
 type pkg/forge/forgetest.Access struct{Read bool; Write bool}

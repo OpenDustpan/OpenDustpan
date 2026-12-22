@@ -100,6 +100,7 @@ func (l *look) noCommit(ctx context.Context, err error) error {
 
 	e := l.entry("the cleanup changed nothing: " + reasonUntrusted)
 	e.Kind, e.Outcome = audit.KindSecurity, audit.OutcomeDenied
+	e.Changes = append(e.Changes, untrustedChanges(err)...)
 
 	return l.keep(ctx, reasonUntrusted, e)
 }

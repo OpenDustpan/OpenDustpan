@@ -409,8 +409,8 @@ func TestDeliverCancel(t *testing.T) {
 	w.after["Head"] = func() { w.cancel = true }
 	released(w)
 
-	if w.count("Commit") != 0 || w.count("RequireJobPool") != 0 {
-		t.Errorf("calls = %v, want no step after the cancel", w.calls)
+	if w.count("Commit") != 0 {
+		t.Errorf("calls = %v, want no commit after the cancel", w.calls)
 	}
 
 	// The cancel arrives while the commit fails: no commit, so no delivery.

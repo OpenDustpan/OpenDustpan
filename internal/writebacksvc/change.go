@@ -32,6 +32,9 @@ type fileEdit struct {
 	path   string
 	format configedit.Format
 	keys   map[string][]byte
+	// old is the content at the base commit, or nil for a file that is not
+	// there. The function changes sets it.
+	old []byte
 }
 
 // edits are the checked edits of a job and the commit that they start from.
@@ -81,7 +84,7 @@ func newEdits(spec *job.Spec) (*edits, error) {
 		}
 
 		e.files = append(e.files, fileEdit{
-			path: path.Join(spec.Location.Directory, f.Path), format: format, keys: f.Keys,
+			path: path.Join(spec.Location.Directory, f.Path), format: format, keys: f.Keys, old: nil,
 		})
 	}
 
@@ -121,10 +124,10 @@ func startError(err error) error {
 }
 
 // read returns the file at commit, or nil when the commit does not have it.
-func read(ctx context.Context, host Host, repo, commit, file string) ([]byte, error) {
+func read(ctx context.Context, host contents, repo, commit, file string) ([]byte, error) {
 	f, err := host.ReadFile(ctx, repo, commit, file, configedit.MaxFileBytes)
 	if errors.Is(err, forge.ErrNotFound) {
-		return nil, nil
+		return nil, checkMissing(ctx, host, repo, commit, file)
 	}
 
 	if err != nil {
@@ -135,19 +138,65 @@ func read(ctx context.Context, host Host, repo, commit, file string) ([]byte, er
 	return append([]byte{}, f.Content...), nil
 }
 
+// checkMissing returns nil only when a directory of the commit does not have
+// file. A Git host answers "not found" also for a repository that the credential
+// cannot see. An edit of a file that is there would then replace all of it.
+func checkMissing(ctx context.Context, host contents, repo, commit, file string) error {
+	want := forge.TreeFile
+
+	for child := file; ; child, want = path.Dir(child), forge.TreeDir {
+		dir := path.Dir(child)
+		if dir == "." {
+			dir = ""
+		}
+
+		entries, err := host.Tree(ctx, repo, commit, dir, forge.MaxTreeEntries)
+
+		switch {
+		case errors.Is(err, forge.ErrNotFound) && dir != "":
+			continue
+		case errors.Is(err, forge.ErrTooLarge):
+			return fmt.Errorf("%w: the directory %q has more than %d entries, so the server cannot make the file %q",
+				job.ErrInvalid, dir, forge.MaxTreeEntries, file)
+		case err != nil:
+			return fmt.Errorf("look for the file %q: %w", file, err)
+		default:
+			return checkAbsent(entries, path.Base(child), want, file)
+		}
+	}
+}
+
+// checkAbsent returns nil when entries does not have name.
+func checkAbsent(entries []forge.TreeEntry, name string, want forge.TreeKind, file string) error {
+	i := slices.IndexFunc(entries, func(e forge.TreeEntry) bool { return e.Name == name })
+
+	switch {
+	case i < 0:
+		return nil
+	case entries[i].Kind != want:
+		return fmt.Errorf("%w: %q is not a regular file in directories", job.ErrInvalid, file)
+	default:
+		return forge.Unavailable(0, "the Git host lists a file that it does not give")
+	}
+}
+
 // changes returns the new content of each file that the edits change, from the
 // files at the base commit. It returns errNoChange when they change none.
-func (e *edits) changes(ctx context.Context, host Host) ([]forge.FileChange, error) {
+func (e *edits) changes(ctx context.Context, host contents) ([]forge.FileChange, error) {
 	var (
 		out   []forge.FileChange
 		total int
 	)
 
-	for _, f := range e.files {
+	for i := range e.files {
+		f := &e.files[i]
+
 		old, err := read(ctx, host, e.repo, e.base, f.path)
 		if err != nil {
 			return nil, err
 		}
+
+		f.old = old
 
 		// Each file has a limit too. This limit bounds the work of one start.
 		total += len(old)
@@ -172,25 +221,24 @@ func (e *edits) changes(ctx context.Context, host Host) ([]forge.FileChange, err
 	return out, nil
 }
 
-// checkStale returns a failure that names the file and the key when the value
-// of an edited key at the commit head is not its value at the base commit.
-func (e *edits) checkStale(ctx context.Context, host Host, head string) error {
+// checkStale compares the files at the commit head with the files that the
+// function changes read. It returns a failure that names the file and the key
+// when the value of an edited key is different. A direct push has no review, so
+// for it each difference of a file is a failure.
+func (e *edits) checkStale(ctx context.Context, host contents, head string, d job.Delivery) error {
 	if head == e.base {
 		return nil
 	}
 
-	for _, f := range e.files {
-		old, err := read(ctx, host, e.repo, e.base, f.path)
-		if err != nil {
-			return err
-		}
+	for i := range e.files {
+		f := &e.files[i]
 
 		now, err := read(ctx, host, e.repo, head, f.path)
 		if err != nil {
 			return err
 		}
 
-		changed, err := configedit.Changed(f.format, old, now, slices.Collect(maps.Keys(f.keys)))
+		changed, err := configedit.Changed(f.format, f.old, now, slices.Collect(maps.Keys(f.keys)))
 		if err != nil {
 			return fmt.Errorf("file %q at the head of the branch: %w", f.path, err)
 		}
@@ -200,6 +248,12 @@ func (e *edits) checkStale(ctx context.Context, host Host, head string) error {
 				"the key %q in the file %q changed on the branch after the job started. Send the edit again.",
 				changed[0], f.path,
 			)}
+		}
+
+		if d == job.DeliveryDirectPush && !bytes.Equal(f.old, now) {
+			return failure{
+				fmt.Sprintf("the file %q changed on the branch after the job started. Send the edit again.", f.path),
+			}
 		}
 	}
 
@@ -215,7 +269,7 @@ type change struct {
 }
 
 // newChange returns the delivery of j.
-func newChange(ctx context.Context, host Host, j *job.Job, starter Starter) (*change, error) {
+func newChange(ctx context.Context, host contents, j *job.Job, starter Starter) (*change, error) {
 	ed, err := newEdits(&j.Spec)
 	if err != nil {
 		return nil, err
