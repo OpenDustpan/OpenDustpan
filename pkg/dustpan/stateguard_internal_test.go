@@ -501,7 +501,12 @@ func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) 
 			ctx := t.Context()
 			if tc.signedIn {
 				ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-					At: at, Provider: "corp", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+					At: at, Provider: "corp",
+					Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+					Owner: session.Owner{
+						ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+						Kind: "", BreakGlass: false,
+					},
 				})
 			}
 

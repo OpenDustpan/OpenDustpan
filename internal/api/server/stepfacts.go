@@ -25,8 +25,9 @@ var errNoFactorStep = &codedError{
 		"enroll a passkey with POST " + passkeyBeginPath + ", then do the step",
 }
 
-// stepVerdict checks the fresh fact of the sign-in in at now under window. It reads the factors of the person and the providers of the
-// installation only when the fact does not pass without them: those facts
+// stepVerdict checks the fresh fact of the sign-in in at now under window. It
+// reads the factors of the person and the providers of the installation only when the fact does not pass without them:
+// those facts
 // change only whether a password counts, and which refusal a stale fact gets.
 // It also returns the facts that it read. An error of a lookup returns the
 // error: the caller refuses the step.
@@ -41,14 +42,14 @@ func (h *Handler) stepVerdict(
 		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
 
-	requireForAll, err := h.requiresFactor(ctx)
+	policy, err := h.mfaPolicy(ctx)
 	if err != nil {
 		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
 
 	facts := sessionauth.StepFacts{
 		Owner: in.Owner.Kind, Method: method, HasFactor: true, SSOProviderExists: true,
-		RequireForAll: requireForAll,
+		RequireForAll: policy.Enabled && policy.RequireForAll, MFAOn: policy.Enabled,
 	}
 
 	// With a factor and an SSO provider, a password never counts. So a fact
@@ -86,29 +87,34 @@ var errNoFactorGate = errors.New("the server has an MFA policy and no gate of th
 // sessionauth.ErrMFAOff while built-in MFA is off. An error refuses the step.
 func (h *Handler) StepRule(
 	ctx context.Context, in sessionauth.SignIn, window time.Duration,
-) (sessionauth.StepVerdict, error) {
+) (sessionauth.StepAnswer, error) {
+	refused := sessionauth.StepAnswer{Path: "", Verdict: sessionauth.StepRefused}
+
 	if h.signIn == nil || h.signIn.mfa == nil {
-		return sessionauth.StepRefused, sessionauth.ErrMFAOff
+		return refused, sessionauth.ErrMFAOff
 	}
 
 	policy, err := h.signIn.mfa.Policy(ctx)
 	if err != nil {
-		return sessionauth.StepRefused, fmt.Errorf("read the MFA policy: %w", err)
+		return refused, fmt.Errorf("read the MFA policy: %w", err)
 	}
 
 	if !policy.Enabled {
-		return sessionauth.StepRefused, sessionauth.ErrMFAOff
+		return refused, sessionauth.ErrMFAOff
 	}
 
-	verdict, _, err := h.stepVerdict(ctx, in, h.signIn.sessions.Now(), window, func() (bool, error) {
+	verdict, facts, err := h.stepVerdict(ctx, in, h.signIn.sessions.Now(), window, func() (bool, error) {
 		if h.signIn.secondFactor == nil {
 			return false, errNoFactorGate
 		}
 
 		return h.signIn.secondFactor.HasFactor(ctx, in.Owner.ID)
 	})
+	if err != nil {
+		return refused, err
+	}
 
-	return verdict, err
+	return sessionauth.StepAnswer{Path: sessionauth.NewSignInPath(facts, in.Provider), Verdict: verdict}, nil
 }
 
 // stepMethod returns the group of the sign-in method of the provider id of a
@@ -149,21 +155,21 @@ func (h *Handler) stepMethod(ctx context.Context, id string) (sessionauth.StepMe
 	return sessionauth.StepMethodOwnFactor, nil
 }
 
-// requiresFactor reports whether each person needs a factor: mfa.enabled and
-// mfa.requireForAll are both on. While built-in MFA is off, requireForAll asks
-// for nothing, else nobody could enroll the first factor. An error of the read
-// refuses the step.
-func (h *Handler) requiresFactor(ctx context.Context) (bool, error) {
+// mfaPolicy returns the effective MFA policy, and the default without the
+// settings. While built-in MFA is off, the caller must ignore RequireForAll,
+// else nobody could enroll the first factor. An error of the read refuses the
+// step.
+func (h *Handler) mfaPolicy(ctx context.Context) (mfa.Policy, error) {
 	if h.signIn.mfa == nil {
-		return mfa.DefaultPolicy().RequireForAll, nil
+		return mfa.DefaultPolicy(), nil
 	}
 
 	p, err := h.signIn.mfa.Policy(ctx)
 	if err != nil {
-		return true, fmt.Errorf("read the MFA policy: %w", err)
+		return p, fmt.Errorf("read the MFA policy: %w", err)
 	}
 
-	return p.Enabled && p.RequireForAll, nil
+	return p, nil
 }
 
 // hasFactor reports whether the person of caller has a factor. The gate of the

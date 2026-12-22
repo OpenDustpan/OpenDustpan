@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"time"
-
-	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // Errors of the check of a sign-in for a fresh step.
@@ -23,7 +21,14 @@ var (
 // StepRule gives the verdict on the fresh fact of the sign-in in while
 // built-in MFA is on, and ErrMFAOff while it is off. Any other error refuses
 // the step.
-type StepRule func(ctx context.Context, in SignIn, window time.Duration) (StepVerdict, error)
+type StepRule func(ctx context.Context, in SignIn, window time.Duration) (StepAnswer, error)
+
+// StepAnswer is the answer of a StepRule. Path starts a new sign-in that gives
+// the step (NewSignInPath).
+type StepAnswer struct {
+	Path    string
+	Verdict StepVerdict
+}
 
 // FactorStepError is the refusal of a sign-in whose fresh fact does not count
 // while built-in MFA is on, for example a sign-in with a password only of a
@@ -55,7 +60,7 @@ func (c *Checker) SetStepRule(rule StepRule) { c.stepRule = rule }
 // its error, which refuses the step.
 func (c *Checker) CheckSignIn(ctx context.Context, in SignIn, window time.Duration) error {
 	if c.stepRule != nil {
-		verdict, err := c.stepRule(ctx, in, window)
+		answer, err := c.stepRule(ctx, in, window)
 
 		switch {
 		case errors.Is(err, ErrMFAOff):
@@ -63,7 +68,7 @@ func (c *Checker) CheckSignIn(ctx context.Context, in SignIn, window time.Durati
 		case err != nil:
 			return fmt.Errorf("check the fresh step: %w", err)
 		default:
-			return stepRefusal(in, verdict)
+			return stepRefusal(answer)
 		}
 	}
 
@@ -75,27 +80,51 @@ func (c *Checker) CheckSignIn(ctx context.Context, in SignIn, window time.Durati
 	return ErrSignInStale
 }
 
-// stepRefusal returns the error of verdict. Only StepPassed gives nil.
-func stepRefusal(in SignIn, verdict StepVerdict) error {
-	switch verdict {
+// stepRefusal returns the error of answer. Only StepPassed gives nil.
+func stepRefusal(answer StepAnswer) error {
+	switch answer.Verdict {
 	case StepPassed:
 		return nil
 	case StepStale:
-		return &FactorStepError{Path: signInPathOf(in.Provider)}
+		return &FactorStepError{Path: answer.Path}
 	case StepRefused, StepNoFactor:
-		return &FactorStepError{Path: ""}
+		fallthrough
 	default:
 		// An unknown verdict gives no step (fail closed).
 		return &FactorStepError{Path: ""}
 	}
 }
 
-// signInPathOf returns the path of a new sign-in at provider. The password
-// sign-in of a local user has no start route, so it gives the password route.
-func signInPathOf(provider string) string {
-	if provider == localuser.ProviderID {
-		return LocalSignInPath
-	}
+// NewSignInPath returns the path of a new sign-in at provider that gives a
+// fresh step to the person of facts, or "" when no sign-in gives one.
+//
+// A password sign-in asks for the second factor while built-in MFA is on, and
+// it takes each kind of factor. While built-in MFA is off, a password of a
+// person with a factor gives no step, so the person signs in with a passkey. A
+// plain OAuth 2.0 sign-in never gives a step.
+func NewSignInPath(facts StepFacts, provider string) string {
+	password := facts.MFAOn || !facts.HasFactor
 
-	return SignInStartPrefix + url.PathEscape(provider) + "?fresh=1"
+	switch facts.Method {
+	case StepMethodSSO:
+		return SignInStartPrefix + url.PathEscape(provider) + "?fresh=1"
+	case StepMethodLocal:
+		if password {
+			return LocalSignInPath
+		}
+
+		return PasskeySignInPath
+	case StepMethodDirectory:
+		if password {
+			return directorySignInPrefix + url.PathEscape(provider) + "/password"
+		}
+
+		return PasskeySignInPath
+	case StepMethodOwnFactor:
+		return PasskeySignInPath
+	case StepMethodUnknown:
+		fallthrough
+	default:
+		return ""
+	}
 }

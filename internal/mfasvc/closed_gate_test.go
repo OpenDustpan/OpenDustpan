@@ -47,17 +47,25 @@ func TestClosedGate(t *testing.T) {
 				t.Fatalf("needed %t, %v; want refused %t", got.Needed, err, tc.refused)
 			}
 
-			denials := 0
-
-			for _, e := range g.entries(t, mfasvc.ActionSecondFactorRefused) {
-				if e.Outcome == audit.OutcomeDenied {
-					denials++
-				}
-			}
-
+			denials := g.deniedFactors(t)
 			if (denials == 1) != tc.refused {
 				t.Errorf("%d denials, want one for a refusal and none else", denials)
 			}
 		})
 	}
+}
+
+// deniedFactors counts the denials of a second factor in the audit log.
+func (g *gateFixture) deniedFactors(t *testing.T) int {
+	t.Helper()
+
+	n := 0
+
+	for _, e := range g.entries(t, mfasvc.ActionSecondFactorRefused) {
+		if e.Outcome == audit.OutcomeDenied {
+			n++
+		}
+	}
+
+	return n
 }

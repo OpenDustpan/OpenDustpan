@@ -98,7 +98,14 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 		return nil, errNoSessions
 	}
 
-	c := &Checker{sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil, stepRule: nil}
+	c := &Checker{
+		sessions:  sessions,
+		origins:   slices.Clone(origins),
+		refuse:    false,
+		onRefused: nil,
+		sealer:    nil,
+		stepRule:  nil,
+	}
 	for _, opt := range opts {
 		opt(c)
 	}

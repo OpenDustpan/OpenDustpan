@@ -14,8 +14,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -425,12 +425,10 @@ func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
 // of a refused change.
 func RefusalReasonForTest(err error) string { return refusalReason(err) }
 
-// SetMFAForTest replaces the MFA policy of h, and removes the gate of the
-// second factor when gate is false. Call it before h serves a request.
-func SetMFAForTest(h *Handler, policy mfa.PolicySource, gate bool) {
-	h.signIn.mfa = policy
+// SetMFAForTest replaces the MFA policy of h. Call it before h serves a
+// request.
+func SetMFAForTest(h *Handler, policy mfa.PolicySource) { h.signIn.mfa = policy }
 
-	if !gate {
-		h.signIn.secondFactor = nil
-	}
-}
+// RemoveSecondFactorForTest removes the gate of the second factor of h. Call
+// it before h serves a request.
+func RemoveSecondFactorForTest(h *Handler) { h.signIn.secondFactor = nil }
