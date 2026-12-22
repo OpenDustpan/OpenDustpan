@@ -67,6 +67,8 @@ decision 9, and changes ADR 133 decision 5.
 
 ## Open questions
 
-none. Considered: whether the launcher can learn that another token replaced its
-token. The server deletes the replaced token, so it cannot know. ADR 450 records
+none
+
+Considered and answered: whether the launcher can learn that another token
+replaced its token. The server deletes the replaced token, so it cannot know. ADR 450 records
 this.
