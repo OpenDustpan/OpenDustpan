@@ -120,3 +120,44 @@ func TestHasIDForm(t *testing.T) {
 		}
 	}
 }
+
+// TestNewNameRefusesIDForm proves that a new namespace cannot take a name with
+// the form of an ID, in the name rule and in the service, and that the rule
+// for a stored name still accepts it.
+func TestNewNameRefusesIDForm(t *testing.T) {
+	t.Parallel()
+
+	const taken = "ns-abcdefghij234567klmn"
+
+	if _, err := namespace.ParseNewName(taken); !errors.Is(err, namespace.ErrInvalidName) ||
+		!strings.Contains(err.Error(), "has the form of a namespace ID") {
+		t.Errorf("ParseNewName(%q) = %v, want ErrInvalidName that gives the rule", taken, err)
+	}
+
+	for _, s := range []string{"", "../x", ".acme"} {
+		if _, err := namespace.ParseNewName(s); !errors.Is(err, namespace.ErrInvalidName) {
+			t.Errorf("ParseNewName(%q) = %v, want ErrInvalidName", s, err)
+		}
+	}
+
+	for _, s := range []string{"acme", "ns-acme", "Acme_1.x"} {
+		if name, err := namespace.ParseNewName(s); err != nil || name.String() != s {
+			t.Errorf("ParseNewName(%q) = %q, %v, want the name", s, name, err)
+		}
+	}
+
+	if _, err := namespace.ParseName(taken); err != nil {
+		t.Errorf("ParseName of a stored name with the form of an ID = %v, want no error", err)
+	}
+
+	store := &idFake{storeOnly: storeOnly{}, created: nil}
+	svc := openService(t, store)
+
+	if _, err := svc.New(taken); !errors.Is(err, namespace.ErrInvalidName) {
+		t.Errorf("New(%q) = %v, want ErrInvalidName", taken, err)
+	}
+
+	if _, err := svc.Create(t.Context(), taken); !errors.Is(err, namespace.ErrInvalidName) || len(store.created) != 0 {
+		t.Errorf("Create(%q) = %v and stored %d, want ErrInvalidName and 0", taken, err, len(store.created))
+	}
+}

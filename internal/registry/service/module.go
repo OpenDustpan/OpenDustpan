@@ -212,8 +212,11 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 // IndexedModuleReleases returns the releases of the module at addr that the
 // module protocol lists: published and deprecated versions, from the lowest
 // version to the highest. It returns registry.ErrNotFound when no such release
-// is left, and the errors of ModuleReleases.
-func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+// is left, and the errors of ModuleReleases. With an ID that is not empty, it
+// returns ErrNamespaceMoved when the namespace of addr no longer has this ID.
+func (s *Service) IndexedModuleReleases(
+	ctx context.Context, addr registry.Address, id namespace.ID,
+) ([]registry.Release, error) {
 	out, err := s.ModuleReleases(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -222,6 +225,10 @@ func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Addre
 	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
 	if len(out) == 0 {
 		return nil, registry.ErrNotFound
+	}
+
+	if err = s.checkNamespaceID(ctx, addr.Namespace, id); err != nil {
+		return nil, err
 	}
 
 	return out, nil
@@ -258,15 +265,25 @@ func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]
 }
 
 // ModuleRelease returns the release of version of the module name/system in ns,
-// or registry.ErrNotFound.
+// or registry.ErrNotFound. With an ID that is not empty, it returns
+// ErrNamespaceMoved when the namespace ns no longer has this ID.
 func (s *Service) ModuleRelease(
-	ctx context.Context, ns namespace.Name, name, system, version string,
+	ctx context.Context, ns namespace.Name, name, system, version string, id namespace.ID,
 ) (registry.Release, error) {
-	return s.releaseAt(
+	rel, err := s.releaseAt(
 		ctx,
 		registry.Address{Namespace: ns, Kind: registry.KindModule, Name: name, System: system},
 		version,
 	)
+	if err != nil {
+		return registry.Release{}, err
+	}
+
+	if err = s.checkNamespaceID(ctx, ns, id); err != nil {
+		return registry.Release{}, err
+	}
+
+	return rel, nil
 }
 
 // OpenModuleFile opens the archive of the published release of version at addr

@@ -86,6 +86,26 @@ func ParseName(s string) (Name, error) {
 	return Name(s), nil
 }
 
+// ParseNewName validates s as the name of a new namespace: the rule of
+// ParseName, and not the form of a namespace ID. An address can hold a name or
+// an ID, so a name with the form of an ID could reach another namespace. A
+// namespace that already has such a name stays readable: a read uses ParseName.
+func ParseNewName(s string) (Name, error) {
+	name, err := ParseName(s)
+	if err != nil {
+		return "", err
+	}
+
+	if HasIDForm(s) {
+		return "", fmt.Errorf(
+			"%w: %q has the form of a namespace ID (%q and 20 lowercase letters or digits): use another name",
+			ErrInvalidName, s, idPrefix,
+		)
+	}
+
+	return name, nil
+}
+
 // String returns the name as a plain string.
 func (n Name) String() string {
 	return string(n)
@@ -355,8 +375,16 @@ func NewService(cfg Config) (*Service, error) {
 // service's installation as primary installation, at failover version 1,
 // created now. The create time is in UTC at millisecond precision, the precision that the store keeps, so the
 // answer of a create equals a later read. It stores nothing, so a caller can
-// store it with other rows in one transaction.
-func (s *Service) New(name Name) Namespace {
+// store it with other rows in one transaction. It returns ErrInvalidName for a
+// name that ParseNewName refuses.
+func (s *Service) New(name Name) (Namespace, error) {
+	// Defense in depth: the HTTP handler and the access service check the name
+	// too. This check stays so that a new caller cannot make a namespace whose
+	// name has the form of an ID. It does not rely on them.
+	if _, err := ParseNewName(name.String()); err != nil {
+		return Namespace{}, err
+	}
+
 	return Namespace{
 		CreatedAt:           s.now().UTC().Truncate(time.Millisecond),
 		ID:                  NewID(),
@@ -364,14 +392,17 @@ func (s *Service) New(name Name) Namespace {
 		PrimaryInstallation: s.installation,
 		FailoverVersion:     1,
 		Overrides:           Overrides{Forced: false, Unlocked: false},
-	}
+	}, nil
 }
 
 // Create creates a namespace whose primary installation is the service's installation, at failover version 1.
 func (s *Service) Create(ctx context.Context, name Name) (Namespace, error) {
-	ns := s.New(name)
+	ns, err := s.New(name)
+	if err != nil {
+		return Namespace{}, fmt.Errorf("create namespace: %w", err)
+	}
 
-	if err := s.store.CreateNamespace(ctx, ns); err != nil {
+	if err = s.store.CreateNamespace(ctx, ns); err != nil {
 		return Namespace{}, fmt.Errorf("create namespace %q: %w", name, err)
 	}
 

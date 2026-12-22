@@ -350,7 +350,7 @@ func TestOpenModuleFileRefusesAProviderAddress(t *testing.T) {
 		t.Fatalf("PublishModule: %v", err)
 	}
 
-	rel, err := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "1.2.0")
+	rel, err := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "1.2.0", "")
 	if err != nil {
 		t.Fatalf("ModuleRelease: %v", err)
 	}
@@ -406,7 +406,7 @@ func (e *env) checkNothingKept(t *testing.T) {
 		t.Fatalf("a refusal wrote %d audit entries", len(e.store.audits))
 	}
 
-	_, err := e.svc.ModuleRelease(context.Background(), acme, "vpc", "aws", "1.0.0")
+	_, err := e.svc.ModuleRelease(context.Background(), acme, "vpc", "aws", "1.0.0", "")
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("ModuleRelease after a refusal = %v, want ErrNotFound", err)
 	}
@@ -544,15 +544,15 @@ func TestModuleReadsRefuseWhatIsNotPublished(t *testing.T) {
 		}},
 		{
 			"unknown system",
-			func() error { _, err := e.svc.ModuleRelease(ctx, acme, "vpc", "gcp", "1.0.0"); return err },
+			func() error { _, err := e.svc.ModuleRelease(ctx, acme, "vpc", "gcp", "1.0.0", ""); return err },
 		},
 		{
 			"unknown version",
-			func() error { _, err := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "2.0.0"); return err },
+			func() error { _, err := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "2.0.0", ""); return err },
 		},
 		{
 			"another namespace",
-			func() error { _, err := e.svc.ModuleRelease(ctx, beta, "vpc", "aws", "1.0.0"); return err },
+			func() error { _, err := e.svc.ModuleRelease(ctx, beta, "vpc", "aws", "1.0.0", ""); return err },
 		},
 		{"unknown namespace", func() error { _, err := e.svc.ModuleReleases(ctx, moduleAddr("gamma")); return err }},
 		{"hash of no file", func() error {

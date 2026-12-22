@@ -19,3 +19,19 @@ The install routes of the registry SHALL accept the namespace ID in the place of
 #### Scenario: The namespace read fails
 - **WHEN** the store cannot read the namespace of an ID
 - **THEN** the server answers 500 with the code `server.internal` and serves nothing
+
+#### Scenario: Hostile value
+- **WHEN** a client requests a value that is neither an ID nor a namespace name, for example a path or a line break
+- **THEN** the server answers 404 with the code `registry.not-found` and reads nothing
+
+#### Scenario: The name belongs to another namespace
+- **WHEN** the namespace that has the name of the ID at the read has another ID
+- **THEN** the server answers 404 with the code `registry.not-found`, serves nothing and writes one denied audit entry in the installation scope
+
+### Requirement: New namespace name is not an ID
+
+The server SHALL refuse a new namespace whose name has the form of a namespace ID. A stored namespace with such a name SHALL stay readable.
+
+#### Scenario: Create with a name that has the form of an ID
+- **WHEN** a caller creates a namespace with the name `ns-` and 20 lowercase letters or digits
+- **THEN** the server answers 400 with the code `namespace.invalid-name` and a text that gives the rule, and stores nothing

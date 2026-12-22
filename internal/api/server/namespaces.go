@@ -94,7 +94,7 @@ func decodeNamespaceCreate(body []byte) (namespace.Name, bool, error) {
 		return "", false, errInvalidNamespaceBody
 	}
 
-	name, err := namespace.ParseName(req.Name)
+	name, err := namespace.ParseNewName(req.Name)
 	if err != nil {
 		return "", false, err
 	}
@@ -173,7 +173,10 @@ func (h *Handler) storeNamespace(
 	if !locked && h.access == nil {
 		return h.namespaces.Create(ctx, name)
 	}
-	ns := h.namespaces.New(name)
+	ns, nameErr := h.namespaces.New(name)
+	if nameErr != nil {
+		return namespace.Namespace{}, nameErr
+	}
 	opts := access.CreateOptions{DefaultPlacement: defaultPlacement}
 	if err == nil {
 		switch {

@@ -19,5 +19,5 @@ import (
 // adapter read the same set through ServableReleases, which this method pins
 // with the tests of the mirror.
 func (s *Service) MirrorIndex(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
-	return s.ServableReleases(ctx, ns, name)
+	return s.ServableReleases(ctx, ns, name, "")
 }

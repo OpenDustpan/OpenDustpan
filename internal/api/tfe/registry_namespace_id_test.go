@@ -6,11 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -88,7 +91,8 @@ func TestRegistryAddressWithNamespaceID(t *testing.T) {
 
 	for _, target := range protocolPaths() {
 		byName, byID := f.get(t, target), f.get(t, withNamespace(target, acmeID))
-		if byID.Code != byName.Code || byID.Code >= http.StatusBadRequest || byID.Body.String() != byName.Body.String() {
+		if byID.Code != byName.Code || byID.Code >= http.StatusBadRequest ||
+			byID.Body.String() != byName.Body.String() {
 			t.Errorf("GET %s with the ID = %d %s, want the answer of the name: %d %s",
 				target, byID.Code, byID.Body, byName.Code, byName.Body)
 		}
@@ -100,7 +104,10 @@ func TestRegistryAddressWithNamespaceID(t *testing.T) {
 	}
 
 	file := f.serve(t, regReq{
-		host: registryHost, target: strings.TrimPrefix(doc.DownloadURL, "https://"+registryHost), token: "", headers: nil,
+		host:    registryHost,
+		target:  strings.TrimPrefix(doc.DownloadURL, "https://"+registryHost),
+		token:   "",
+		headers: nil,
 	})
 	if file.Code != http.StatusOK {
 		t.Errorf("file URL of a document read with the ID = %d %s, want 200", file.Code, file.Body)
@@ -121,7 +128,6 @@ func TestRegistryAddressWithNamespaceIDHostile(t *testing.T) {
 	}{
 		{"an ID that no namespace has", acmeByID(), unknownID, http.StatusNotFound},
 		{"an ID in capital letters", acmeByID(), strings.ToUpper(acmeID), http.StatusNotFound},
-		{"dot segments in an ID", acmeByID(), "ns-..%2Facme", http.StatusNotFound},
 		{
 			"a store that answers with another namespace",
 			registryNamespaces{err: nil, found: map[namespace.ID]namespace.Namespace{
@@ -130,7 +136,8 @@ func TestRegistryAddressWithNamespaceIDHostile(t *testing.T) {
 			unknownID, http.StatusNotFound,
 		},
 		{
-			"a store that fails", registryNamespaces{err: errNamespaceRead, found: nil},
+			"a store that fails",
+			registryNamespaces{err: errNamespaceRead, found: nil},
 			acmeID, http.StatusInternalServerError,
 		},
 	}
@@ -155,29 +162,137 @@ func TestRegistryAddressWithNamespaceIDHostile(t *testing.T) {
 	}
 }
 
-// TestRegistryNameWithIDFormIsNoAddress proves that a namespace whose name has
-// the form of an ID is not served under that name: the address of a purged
-// namespace must not reach a new namespace that takes the ID as its name. The
-// resolver of the route answers, before any other layer.
-func TestRegistryNameWithIDFormIsNoAddress(t *testing.T) {
+// resolveAddress returns the answer of the namespace resolver of f for a path
+// with value in the place of the namespace. No other layer runs.
+func resolveAddress(t *testing.T, f registryFixture, value string) (identity.Object, error) {
+	t.Helper()
+
+	resolve := resolverFor(t, f.handler, "GET /v1/providers/{namespace}/{type}/versions")
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, versionsPath, http.NoBody)
+	req.SetPathValue("namespace", value)
+
+	return resolve(nil, req)
+}
+
+// TestRegistryAddressRefusesHostileValues proves that the resolver itself
+// refuses a value that is neither an ID nor a name.
+func TestRegistryAddressRefusesHostileValues(t *testing.T) {
 	t.Parallel()
 
-	f := fixtureWithNamespaces(t, allowAll(), registryNamespaces{
-		err: nil, found: map[namespace.ID]namespace.Namespace{acmeID: namespaceOf(unknownID, acmeID)},
-	})
-	resolve := resolverFor(t, f.handler, "GET /v1/providers/{namespace}/{type}/versions")
+	f := fixtureWithNamespaces(t, allowAll(), acmeByID())
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, versionsPath, http.NoBody)
-	req.SetPathValue("namespace", unknownID)
+	for _, value := range []string{"", "..", "ns-../acme", acmeID + "/..", acmeID + "\n", "ns-' OR '1'='1", "ns-\x00"} {
+		if obj, err := resolveAddress(t, f, value); !errors.Is(err, namespace.ErrInvalidName) {
+			t.Errorf("resolve of %q = %q, %v, want ErrInvalidName", value, obj.String(), err)
+		}
+	}
+}
 
-	if obj, err := resolve(nil, req); !errors.Is(err, namespace.ErrNotFound) {
-		t.Errorf("resolve of a name with the form of an ID = %q, %v, want ErrNotFound", obj.String(), err)
+// TestRegistryStoredNameWithIDForm proves the lookup against a database that
+// holds namespaces whose names have the form of an ID, as an older server could
+// write them. Such a name does not resolve, and it does not hide the namespace
+// that has this ID. The test fails when the resolver falls back to the name.
+func TestRegistryStoredNameWithIDForm(t *testing.T) {
+	t.Parallel()
+
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
 	}
 
-	req.SetPathValue("namespace", acmeID)
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
 
-	if obj, err := resolve(nil, req); err != nil || obj.Namespace() != unknownID {
-		t.Errorf("resolve of the ID = %q, %v, want the namespace that has it", obj.String(), err)
+	const (
+		shadowID = "ns-cccccccccccccccccccc"
+		orphanID = "ns-dddddddddddddddddddd"
+	)
+
+	for _, ns := range []namespace.Namespace{
+		namespaceOf("acme", acmeID), namespaceOf(acmeID, shadowID), namespaceOf(unknownID, orphanID),
+	} {
+		if err = store.CreateNamespace(t.Context(), ns); err != nil {
+			t.Fatalf("store namespace %s: %v", ns.Name, err)
+		}
+	}
+
+	f := fixtureWithNamespaces(t, allowAll(), store.Issuer())
+
+	if obj, resolveErr := resolveAddress(t, f, unknownID); !errors.Is(resolveErr, namespace.ErrNotFound) {
+		t.Errorf("resolve of a stored name with the form of an ID = %q, %v, want ErrNotFound", obj.String(), resolveErr)
+	}
+
+	for id, want := range map[string]namespace.Name{acmeID: "acme", shadowID: acmeID, orphanID: unknownID} {
+		if obj, resolveErr := resolveAddress(t, f, id); resolveErr != nil || obj.Namespace() != want {
+			t.Errorf("resolve of the ID %s = %q, %v, want the namespace %s", id, obj.String(), resolveErr, want)
+		}
+	}
+}
+
+// TestRegistryAddressWithMovedNamespace proves that each route gives the ID of
+// the address to the read of the service, and that a namespace that has the
+// name and another ID is not served: 404 and one denied entry in the
+// installation scope.
+func TestRegistryAddressWithMovedNamespace(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range protocolPaths() {
+		f := fixtureWithNamespaces(t, allowAll(), acmeByID())
+		f.reg.owner = unknownID
+
+		if rec := f.get(t, target); rec.Code >= http.StatusBadRequest {
+			t.Errorf("GET %s with the name = %d %s, want success", target, rec.Code, rec.Body)
+		}
+
+		if rec := f.get(t, withNamespace(target, acmeID)); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s with the ID of another namespace = %d %s, want 404", target, rec.Code, rec.Body)
+		}
+
+		if len(f.audits.entries) != 1 || f.audits.entries[0].Outcome != "denied" ||
+			f.audits.entries[0].Namespace != audit.ServerScope ||
+			!strings.Contains(f.audits.entries[0].Reason, "another namespace") {
+			t.Errorf("GET %s wrote %+v, want one denied entry of the server", target, f.audits.entries)
+		}
+	}
+}
+
+// TestRegistryHostGateWithNamespaceID proves the object of the denied entry of
+// a request for another host. The check before sign-in reads no store, so an
+// ID gives an entry of the server and never of a namespace with this name. The
+// check of a mirror path runs after the lookup, so its entry names the
+// namespace that has the ID.
+func TestRegistryHostGateWithNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	const evil = "evil.example.com"
+
+	mirror := func(target string) string {
+		return withNamespace(strings.Replace(target, registryHost, evil, 1), acmeID)
+	}
+
+	for _, tt := range []struct {
+		host, target string
+		want         identity.Object
+	}{
+		{evil, withNamespace(versionsPath, acmeID), identity.ServerObject()},
+		{evil, versionsPath, identity.NamespaceObject("acme")},
+		{registryHost, mirror(mirrorIndexPath), identity.NamespaceObject("acme")},
+		{registryHost, mirror(mirrorVersionPath), identity.NamespaceObject("acme")},
+	} {
+		f := fixtureWithNamespaces(t, allowAll(), acmeByID())
+
+		rec := f.serve(t, regReq{host: tt.host, target: tt.target, token: "test-token", headers: nil})
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s on %s = %d, want 404", tt.target, tt.host, rec.Code)
+		}
+
+		if len(f.audits.entries) != 1 || f.audits.entries[0].Object != tt.want.String() {
+			t.Errorf("GET %s on %s wrote %+v, want one entry for %q", tt.target, tt.host, f.audits.entries,
+				tt.want.String())
+		}
 	}
 }
 

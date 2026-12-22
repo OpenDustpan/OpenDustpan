@@ -211,10 +211,9 @@ the time in the `Retry-After` header of the HTTP 503 response.
 
 ## Use an address that never changes
 
-An address can hold the ID of the namespace in place of its name. The ID never
-changes. After the purge of a namespace, a new namespace with the same name has
-another ID, so an address with the old ID never installs from the new
-namespace.
+Write the ID of the namespace in the address, in place of the name. The ID
+belongs to one namespace for ever. A name does not promise that, so an address
+with the ID is the safer choice for a configuration that many teams keep.
 
 List the namespaces to read the `id`:
 
@@ -241,9 +240,15 @@ treats the address with the name and the address with the ID as two providers,
 so use one of them in a configuration and in its state. The ID does not change
 who can read: the token needs `registry:read` on the namespace.
 
+The ID works only in the addresses of OpenTofu: the provider address, the
+module address and the provider mirror. The package lookup of the Pulumi CLI
+and the management API under `/api/dustpan/v1/namespaces/{namespace}/registry`
+accept only the name.
+
 A value of `ns-` and 20 lowercase letters and digits is always an ID here,
 never a name. An ID that no namespace has gets 404 with the code
 `registry.not-found`. Run the command above to read the ID.
+The server refuses a new namespace with a name of this form.
 
 ## Install through the provider mirror
 
@@ -284,9 +289,9 @@ When the mirror answers an error, the one command that helps is:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| An input that the address rule does not allow. | The server answers 400 with a body that names the input. List the published providers with `GET /api/dustpan/v1/namespaces/{id}/registry/providers`. | `GET /api/dustpan/v1/namespaces/{id}/registry/providers` |
-| A bad checksum, a missing signature, or a bad signature at publish. | The server answers 422 with a body that names the bad file or key. List the signing keys with `GET /api/dustpan/v1/namespaces/{id}/registry/keys`. | `GET /api/dustpan/v1/namespaces/{id}/registry/keys` |
-| An unknown address or version. | The server answers 404 with a body that names the address and version. List the versions with `GET /api/dustpan/v1/namespaces/{id}/registry/providers/{addr}/versions`. | `GET /api/dustpan/v1/namespaces/{id}/registry/providers/{addr}/versions` |
+| An input that the address rule does not allow. | The server answers 400 with a body that names the input. List the published providers with `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers`. | `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers` |
+| A bad checksum, a missing signature, or a bad signature at publish. | The server answers 422 with a body that names the bad file or key. List the signing keys with `GET /api/dustpan/v1/namespaces/{namespace}/registry/keys`. | `GET /api/dustpan/v1/namespaces/{namespace}/registry/keys` |
+| An unknown address or version. | The server answers 404 with a body that names the address and version. List the versions with `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers/{addr}/versions`. | `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers/{addr}/versions` |
 
 ## List the providers of a namespace
 

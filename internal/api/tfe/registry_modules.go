@@ -97,13 +97,13 @@ type moduleVersions struct {
 }
 
 // moduleVersions serves GET /v1/modules/{namespace}/{name}/{system}/versions.
-func (h *Handler) moduleVersions(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) moduleVersions(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 	addr := moduleOf(r, obj.Namespace())
 
-	releases, err := h.registry.service.IndexedModuleReleases(ctx, addr.address())
+	releases, err := h.registry.service.IndexedModuleReleases(ctx, addr.address(), addressID(r))
 	if err != nil {
-		h.registryServiceError(ctx, w, err)
+		h.registryReadError(w, r, p, err)
 
 		return
 	}
@@ -123,9 +123,9 @@ func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, p ident
 	ctx := r.Context()
 	addr := moduleOf(r, obj.Namespace())
 
-	rel, err := h.registry.service.ModuleRelease(ctx, addr.ns, addr.name, addr.system, addr.version)
+	rel, err := h.registry.service.ModuleRelease(ctx, addr.ns, addr.name, addr.system, addr.version, addressID(r))
 	if err != nil {
-		h.registryServiceError(ctx, w, err)
+		h.registryReadError(w, r, p, err)
 
 		return
 	}

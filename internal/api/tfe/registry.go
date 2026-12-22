@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -43,11 +44,20 @@ type RegistryService interface {
 	// from the lowest version to the highest: a release whose signing key the
 	// namespace removed is left out. It returns registry.ErrNotFound when none
 	// is left.
-	ServableReleases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error)
+	//
+	// ServableReleases, ServableRelease, IndexedModuleReleases and
+	// ModuleRelease take the ID of an address that holds one. They return
+	// service.ErrNamespaceMoved when the namespace no longer has this ID. An
+	// empty ID is an address with a name.
+	ServableReleases(
+		ctx context.Context, ns namespace.Name, name string, id namespace.ID,
+	) ([]registry.Release, error)
 	// ServableRelease returns one release, registry.ErrNotFound, or
 	// registry.ErrFileCorrupt for a release with a file that failed its
 	// integrity check.
-	ServableRelease(ctx context.Context, ns namespace.Name, name, version string) (registry.Release, error)
+	ServableRelease(
+		ctx context.Context, ns namespace.Name, name, version string, id namespace.ID,
+	) (registry.Release, error)
 	// SigningKey returns the trusted key that signed rel, or
 	// registry.ErrKeyNotFound when the namespace no longer trusts it.
 	SigningKey(ctx context.Context, rel registry.Release) (registry.TrustedKey, error)
@@ -57,9 +67,11 @@ type RegistryService interface {
 	// IndexedModuleReleases returns the published and deprecated releases of a
 	// module, from the lowest version to the highest, or registry.ErrNotFound
 	// when it has none.
-	IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error)
+	IndexedModuleReleases(ctx context.Context, addr registry.Address, id namespace.ID) ([]registry.Release, error)
 	// ModuleRelease returns one release of a module, or registry.ErrNotFound.
-	ModuleRelease(ctx context.Context, ns namespace.Name, name, system, version string) (registry.Release, error)
+	ModuleRelease(
+		ctx context.Context, ns namespace.Name, name, system, version string, id namespace.ID,
+	) (registry.Release, error)
 	// OpenModuleFile opens the archive of a published module release by its
 	// SHA-256, or returns registry.ErrNotFound. The caller closes the reader.
 	OpenModuleFile(
@@ -227,8 +239,8 @@ func (h *Handler) registryRoutes() []Route {
 // resolveRegistryNamespace returns the namespace in the path. A value with the
 // form of a namespace ID is an ID, and each other value is a name. An ID that
 // no namespace has is namespace.ErrNotFound, also when a namespace has that
-// value as its name: an address with the ID of a purged namespace must never
-// reach another namespace.
+// value as its name: an ID belongs to one namespace for ever, so an address with
+// an ID must never reach another namespace.
 func (h *Handler) resolveRegistryNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
 	value := r.PathValue("namespace")
 
@@ -254,6 +266,16 @@ func (h *Handler) resolveRegistryNamespace(_ http.ResponseWriter, r *http.Reques
 	}
 
 	return identity.NamespaceObject(rec.Name), nil
+}
+
+// addressID returns the namespace ID that the address of r holds, or "" for an
+// address with a name.
+func addressID(r *http.Request) namespace.ID {
+	if value := r.PathValue("namespace"); namespace.HasIDForm(value) {
+		return namespace.ID(value)
+	}
+
+	return ""
 }
 
 // registryMediaType is the media type of every answer of the registry
@@ -316,16 +338,24 @@ func (h *Handler) registryNotFound(ctx context.Context, w http.ResponseWriter) {
 	h.writeRegistryError(ctx, w, http.StatusNotFound, notFoundDetail, errcode.RegistryNotFound)
 }
 
-// denyHost answers a request for another host: it writes an audit entry for the
-// namespace of the path, within the bound of the limiter, and answers 404 as
-// for a missing address.
-func (h *Handler) denyHost(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	obj := identity.ServerObject()
-	if ns, err := namespace.ParseName(r.PathValue("namespace")); err == nil {
-		obj = identity.NamespaceObject(ns)
+// hostGateObject returns the object of the audit entry of the host check, which
+// runs before sign-in and reads no store: the namespace that the path names, or
+// the server for an ID and for a value that is not a name. An ID is never taken
+// as a name, because a namespace can have it as its name.
+func hostGateObject(r *http.Request) identity.Object {
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil || addressID(r) != "" {
+		return identity.ServerObject()
 	}
+
+	return identity.NamespaceObject(ns)
+}
+
+// denyHost answers a request for another host: it writes an audit entry for
+// obj, within the bound of the limiter, and answers 404 as for a missing
+// address.
+func (h *Handler) denyHost(w http.ResponseWriter, r *http.Request, obj identity.Object) {
+	ctx := r.Context()
 
 	// The gate runs before sign-in, so the entry names the gate as its subject.
 	var gate identity.Principal
@@ -351,7 +381,7 @@ func (h *Handler) enforceRegistry(route Route) http.HandlerFunc {
 		ctx := r.Context()
 
 		if !h.registry.hostAllowed(r) {
-			h.denyHost(w, r)
+			h.denyHost(w, r, hostGateObject(r))
 
 			return
 		}
@@ -436,7 +466,7 @@ func (h *Handler) writeRegistryDenial(ctx context.Context, w http.ResponseWriter
 func (h *Handler) enforceSigned(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.registry.hostAllowed(r) {
-			h.denyHost(w, r)
+			h.denyHost(w, r, hostGateObject(r))
 
 			return
 		}
@@ -476,12 +506,12 @@ func splitPlatform(platform string) [2]string {
 }
 
 // registryVersions serves GET /v1/providers/{namespace}/{type}/versions.
-func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
-	releases, err := h.registry.service.ServableReleases(ctx, obj.Namespace(), r.PathValue("type"))
+	releases, err := h.registry.service.ServableReleases(ctx, obj.Namespace(), r.PathValue("type"), addressID(r))
 	if err != nil {
-		h.registryServiceError(ctx, w, err)
+		h.registryReadError(w, r, p, err)
 
 		return
 	}
@@ -507,6 +537,28 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 	}
 
 	h.writeRegistryJSON(ctx, w, out)
+}
+
+// registryNamespaceMovedCode is the code of the limiter key of a refused read
+// under an ID whose name now belongs to another namespace.
+const registryNamespaceMovedCode = "namespace-moved"
+
+// registryReadError answers an error of a read of the registry service for p.
+// It writes a denied audit entry when the name of the namespace now belongs to
+// another namespace than the ID of the address. The entry is in the
+// installation scope, because the name does not lead to the namespace of the ID.
+func (h *Handler) registryReadError(w http.ResponseWriter, r *http.Request, p identity.Principal, err error) {
+	ctx := r.Context()
+
+	if errors.Is(err, service.ErrNamespaceMoved) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+			Action: identity.ActionRegistryRead, Object: identity.ServerObject(),
+			Reason:       "the name of the namespace now belongs to another namespace",
+			ReasonWithin: nil, Window: 0,
+		}, refusal.KeyHint{Code: registryNamespaceMovedCode, ByClient: false})
+	}
+
+	h.registryServiceError(ctx, w, err)
 }
 
 // registryServiceError answers an error of the registry service. Everything
@@ -581,14 +633,14 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, p ide
 	// leaves the release out. This check stays so that no signed URL of such a
 	// release is issued to a client with a pinned version or a lock file. It
 	// does not rely on the file route or on the version list.
-	rel, err := h.registry.service.ServableRelease(ctx, ns, name, version)
+	rel, err := h.registry.service.ServableRelease(ctx, ns, name, version, addressID(r))
 	if errors.Is(err, registry.ErrFileCorrupt) {
 		h.refuseFlagged(w, r, p, obj, version)
 
 		return
 	}
 	if err != nil {
-		h.registryServiceError(ctx, w, err)
+		h.registryReadError(w, r, p, err)
 
 		return
 	}

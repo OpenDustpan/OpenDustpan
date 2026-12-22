@@ -20,12 +20,14 @@ import (
 // for its route table.
 type coverageRegistryService struct{}
 
-func (coverageRegistryService) ServableReleases(context.Context, namespace.Name, string) ([]registry.Release, error) {
+func (coverageRegistryService) ServableReleases(
+	context.Context, namespace.Name, string, namespace.ID,
+) ([]registry.Release, error) {
 	return nil, registry.ErrNotFound
 }
 
 func (coverageRegistryService) ServableRelease(
-	context.Context, namespace.Name, string, string,
+	context.Context, namespace.Name, string, string, namespace.ID,
 ) (registry.Release, error) {
 	return registry.Release{}, registry.ErrNotFound
 }
@@ -41,13 +43,13 @@ func (coverageRegistryService) OpenFile(
 }
 
 func (coverageRegistryService) IndexedModuleReleases(
-	context.Context, registry.Address,
+	context.Context, registry.Address, namespace.ID,
 ) ([]registry.Release, error) {
 	return nil, registry.ErrNotFound
 }
 
 func (coverageRegistryService) ModuleRelease(
-	context.Context, namespace.Name, string, string, string,
+	context.Context, namespace.Name, string, string, string, namespace.ID,
 ) (registry.Release, error) {
 	return registry.Release{}, registry.ErrNotFound
 }

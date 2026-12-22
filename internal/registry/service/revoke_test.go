@@ -56,7 +56,7 @@ func TestRegistryModuleLifecycle(t *testing.T) {
 		if err = e.svc.ChangeState(ctx, e.caller, move, "unsafe"); err != nil {
 			t.Fatal(err)
 		}
-		_, indexErr := e.svc.IndexedModuleReleases(ctx, rel.Address)
+		_, indexErr := e.svc.IndexedModuleReleases(ctx, rel.Address, "")
 		if (state == registry.Deprecated) != (indexErr == nil) {
 			t.Fatalf("module index after %s: %v", state, indexErr)
 		}

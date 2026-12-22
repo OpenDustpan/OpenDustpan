@@ -46,7 +46,12 @@ func TestNewTruncatesTheCreateTime(t *testing.T) {
 				t.Fatalf("new service: %v", err)
 			}
 
-			got := svc.New(namespace.Name("acme")).CreatedAt
+			ns, err := svc.New(namespace.Name("acme"))
+			if err != nil {
+				t.Fatalf("new namespace: %v", err)
+			}
+
+			got := ns.CreatedAt
 			if !got.Equal(tc.want) || got.Location() != time.UTC {
 				t.Fatalf("CreatedAt = %s, want %s in UTC",
 					got.Format(time.RFC3339Nano), tc.want.Format(time.RFC3339Nano))

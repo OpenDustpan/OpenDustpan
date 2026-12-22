@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -154,7 +155,7 @@ func TestRegistrySignedURLKeyRefusals(t *testing.T) {
 // requireSignatureRefused fetches target from f and wants 403 with the code
 // registry.signature-invalid, no file bytes, and one denied audit entry that
 // holds no part of the query. A path of a namespace that does not exist has
-// its entry in the installation log, which the fixture does not keep.
+// its entry in the installation log.
 func requireSignatureRefused(t *testing.T, f registryFixture, target string) {
 	t.Helper()
 
@@ -167,15 +168,16 @@ func requireSignatureRefused(t *testing.T, f registryFixture, target string) {
 	}
 
 	entries := auditEntries(f)[before:]
-	if strings.Contains(target, "/beta/") {
-		if len(entries) != 0 {
-			t.Fatalf("audit = %+v, want no entry in the log of acme", entries)
-		}
+	requireOneSignedURLDenial(t, entries, target)
 
-		return
+	scope := namespace.Name("acme")
+	if strings.Contains(target, "/beta/") {
+		scope = audit.ServerScope
 	}
 
-	requireOneSignedURLDenial(t, entries, target)
+	if entries[0].Namespace != scope {
+		t.Fatalf("audit = %+v, want the entry in the log of %s", entries, scope)
+	}
 }
 
 // requireOneSignedURLDenial wants one denied entry of the signed URL check

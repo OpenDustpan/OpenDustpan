@@ -44,7 +44,7 @@ func requireFlaggedRelease(t *testing.T, e *dlEnv, rel registry.Release, sum str
 	for _, file := range []string{"archive", "sums", "sig"} {
 		requireFlaggedFile(t, e, rel, hashOf([]byte(file)))
 	}
-	_, err := e.svc.ServableRelease(t.Context(), acme, rel.Address.Name, rel.Version)
+	_, err := e.svc.ServableRelease(t.Context(), acme, rel.Address.Name, rel.Version, "")
 	if !errors.Is(err, registry.ErrFileCorrupt) {
 		t.Fatalf("servable release of a flagged version: %v", err)
 	}
@@ -81,7 +81,7 @@ func requireListedProvider(t *testing.T, e *dlEnv, rel registry.Release) {
 
 func requireExcludedProvider(t *testing.T, e *dlEnv, rel registry.Release) {
 	t.Helper()
-	rows, err := e.svc.ServableReleases(t.Context(), acme, rel.Address.Name)
+	rows, err := e.svc.ServableReleases(t.Context(), acme, rel.Address.Name, "")
 	if !errors.Is(err, registry.ErrNotFound) || len(rows) != 0 {
 		t.Fatalf("provider index: %v, %v", rows, err)
 	}
@@ -268,7 +268,7 @@ func TestProviderFlagsUnreadable(t *testing.T) {
 	if err == nil || errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("open: %v, want an internal error", err)
 	}
-	if _, err = e.svc.ServableRelease(t.Context(), acme, rel.Address.Name, rel.Version); err == nil {
+	if _, err = e.svc.ServableRelease(t.Context(), acme, rel.Address.Name, rel.Version, ""); err == nil {
 		t.Fatal("servable release with unreadable flags")
 	}
 	entries := namespaceEntries(e.aud)

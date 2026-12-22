@@ -341,6 +341,18 @@ func (sc *registryScenario) publishGood(ctx context.Context, t *testing.T) {
 	sc.env.StepIn(ctx, t, dir, step(name, sc.checkInit(name, dir, good), "init", "-input=false", "-no-color"))
 }
 
+// listedNamespace is the part of a namespace of the namespace list that
+// installByID reads.
+type listedNamespace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// listedNamespaces is one page of the namespace list.
+type listedNamespaces struct {
+	Namespaces []listedNamespace `json:"namespaces"`
+}
+
 // installByID reads the ID of the namespace from the namespace list and installs
 // the published version with the real CLI from the address that holds the ID.
 func (sc *registryScenario) installByID(ctx context.Context, t *testing.T) {
@@ -351,12 +363,7 @@ func (sc *registryScenario) installByID(ctx context.Context, t *testing.T) {
 		t.Fatalf("list namespaces = %d %s, %v", status, body, err)
 	}
 
-	var page struct {
-		Namespaces []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"namespaces"`
-	}
+	var page listedNamespaces
 
 	if err = json.Unmarshal([]byte(body), &page); err != nil {
 		t.Fatalf("list namespaces: %v", err)

@@ -30,7 +30,10 @@ type memAuditStore struct {
 	mu      sync.Mutex
 }
 
-var _ audit.Store = (*memAuditStore)(nil)
+var (
+	_ audit.Store       = (*memAuditStore)(nil)
+	_ audit.ServerStore = (*memAuditStore)(nil)
+)
 
 func (m *memAuditStore) Append(
 	_ context.Context, fence namespace.Fence, e audit.Entry,
@@ -62,6 +65,10 @@ func (m *memAuditStore) Append(
 	m.entries = append(m.entries, e)
 
 	return e, nil
+}
+
+func (m *memAuditStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	return m.Append(ctx, namespace.Fence{Namespace: audit.ServerScope, FailoverVersion: 0}, e)
 }
 
 func (m *memAuditStore) List(

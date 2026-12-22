@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -47,11 +48,26 @@ type fakeRegistry struct {
 	// flagged makes ServableRelease answer registry.ErrFileCorrupt, as the
 	// service does for a release with a file that failed its integrity check.
 	flagged bool
+	// owner is the ID of the namespace acme. A read with another ID answers
+	// service.ErrNamespaceMoved, as the service does. An empty owner compares
+	// nothing.
+	owner namespace.ID
 }
 
-func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
+// moved reports whether a read with id asks for another namespace than acme.
+func (f *fakeRegistry) moved(id namespace.ID) bool {
+	return f.owner != "" && id != "" && id != f.owner
+}
+
+func (f *fakeRegistry) ServableReleases(
+	_ context.Context, ns namespace.Name, name string, id namespace.ID,
+) ([]registry.Release, error) {
 	if ns != "acme" || name != "payments" {
 		return nil, registry.ErrNotFound
+	}
+
+	if f.moved(id) {
+		return nil, service.ErrNamespaceMoved
 	}
 
 	// The contract of the port: a release of a removed key is left out.
@@ -69,7 +85,7 @@ func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, na
 }
 
 func (f *fakeRegistry) ServableRelease(
-	_ context.Context, ns namespace.Name, name, version string,
+	_ context.Context, ns namespace.Name, name, version string, id namespace.ID,
 ) (registry.Release, error) {
 	f.mu.Lock()
 	f.releaseReads++
@@ -78,6 +94,10 @@ func (f *fakeRegistry) ServableRelease(
 
 	if ns != "acme" || name != "payments" || version != "1.0.0" {
 		return registry.Release{}, registry.ErrNotFound
+	}
+
+	if f.moved(id) {
+		return registry.Release{}, service.ErrNamespaceMoved
 	}
 
 	if flagged {
@@ -108,19 +128,29 @@ func fixtureModule() registry.Release {
 	}
 }
 
-func (f *fakeRegistry) IndexedModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
+func (f *fakeRegistry) IndexedModuleReleases(
+	_ context.Context, addr registry.Address, id namespace.ID,
+) ([]registry.Release, error) {
 	if addr != fixtureModule().Address {
 		return nil, registry.ErrNotFound
+	}
+
+	if f.moved(id) {
+		return nil, service.ErrNamespaceMoved
 	}
 
 	return []registry.Release{fixtureModule()}, nil
 }
 
 func (f *fakeRegistry) ModuleRelease(
-	_ context.Context, ns namespace.Name, name, system, version string,
+	_ context.Context, ns namespace.Name, name, system, version string, id namespace.ID,
 ) (registry.Release, error) {
 	if ns != "acme" || name != "vpc" || system != "aws" || version != "1.0.0" {
 		return registry.Release{}, registry.ErrNotFound
+	}
+
+	if f.moved(id) {
+		return registry.Release{}, service.ErrNamespaceMoved
 	}
 
 	return f.withState(fixtureModule()), nil
@@ -234,7 +264,13 @@ func (f *fakeRegistry) reads() int {
 // newFakeRegistry returns the fake registry of acme/payments with its files.
 func newFakeRegistry() *fakeRegistry {
 	return &fakeRegistry{
-		openErr: nil, mu: sync.Mutex{}, keyGone: false, flagged: false, releaseReads: 0, state: registry.Published,
+		openErr:      nil,
+		mu:           sync.Mutex{},
+		keyGone:      false,
+		flagged:      false,
+		owner:        "",
+		releaseReads: 0,
+		state:        registry.Published,
 		files: map[string][]byte{
 			zipHash: []byte("zip"), sumsHash: []byte("sums"), sigHash: []byte("sig"), moduleHash: []byte("tgz!"),
 		},
@@ -259,7 +295,10 @@ func buildRegistryFixture(
 ) registryFixture {
 	t.Helper()
 
-	return buildRegistryFixtureKeys(t, registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil, namespaces: nil})
+	return buildRegistryFixtureKeys(
+		t,
+		registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil, namespaces: nil},
+	)
 }
 
 // registryParts are the parts of a registry fixture. A nil svc is the fake
@@ -901,6 +940,27 @@ func (shortURLKeys) SealToRetire() time.Duration {
 func requireRegistryKeysRefused(t *testing.T, keys tfe.URLKeys) {
 	t.Helper()
 
+	if err := newRegistryHandlerError(t, keys, registryNamespaces{found: nil, err: nil}); err == nil {
+		t.Fatal("NewHandler accepted the URL keys")
+	}
+}
+
+// TestNewHandlerNeedsRegistryNamespaces proves that NewHandler refuses a
+// registry with no store that finds the namespace of an ID.
+func TestNewHandlerNeedsRegistryNamespaces(t *testing.T) {
+	t.Parallel()
+
+	err := newRegistryHandlerError(t, newURLKeys(t), nil)
+	if !errors.Is(err, tfe.ErrMissingDependency) || !strings.Contains(err.Error(), "namespaces of the registry") {
+		t.Fatalf("NewHandler with no registry namespaces = %v, want ErrMissingDependency", err)
+	}
+}
+
+// newRegistryHandlerError returns the error of NewHandler for a registry with
+// keys and namespaces.
+func newRegistryHandlerError(t *testing.T, keys tfe.URLKeys, namespaces tfe.RegistryNamespaces) error {
+	t.Helper()
+
 	_, err := tfe.NewHandler(tfe.Config{
 		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
 		Pools:         nil,
@@ -925,20 +985,20 @@ func requireRegistryKeysRefused(t *testing.T, keys tfe.URLKeys) {
 				mu:           sync.Mutex{},
 				keyGone:      false,
 				flagged:      false,
+				owner:        "",
 				releaseReads: 0,
 				files:        nil,
 				state:        registry.Published,
 			},
-			Namespaces:  registryNamespaces{found: nil, err: nil},
+			Namespaces:  namespaces,
 			Host:        registryHost,
 			DefaultPort: "443",
 			URLKeys:     keys,
 			Now:         nil,
 		},
 	})
-	if err == nil {
-		t.Fatal("NewHandler accepted the URL keys")
-	}
+
+	return err
 }
 
 func TestRegistryFileRefusal(t *testing.T) {
