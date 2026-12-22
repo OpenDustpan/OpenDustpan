@@ -148,9 +148,9 @@ func TestBackupFailureWhoseAnswerIsLost(t *testing.T) {
 type stuckOps struct {
 	storefault.StuckStore
 
-	reg *fakeRegistry
-	id  backup.ID
-	row backup.Record
+	reg   *fakeRegistry
+	id    backup.ID
+	state backup.State
 }
 
 func (s *stuckOps) FailStuck(ctx context.Context, c durable.Claim, stuck durable.StuckStepError) error {
@@ -159,7 +159,7 @@ func (s *stuckOps) FailStuck(ctx context.Context, c durable.Claim, stuck durable
 		return err
 	}
 
-	s.row = row
+	s.state = row.State
 
 	return s.StuckStore.FailStuck(ctx, c, stuck)
 }
@@ -173,9 +173,10 @@ func TestStuckBackupEndsFailed(t *testing.T) {
 		setup := newDurableSetup()
 		id := backup.ID("bkp-stuck")
 		exporter := &stubExporter{sum: testSummary(), data: tableData, err: nil}
-		ops := &stuckOps{StuckStore: storefault.StuckStore{
+		ops := &stuckOps{
 			Store: setup.reg.ops, Canceler: nil, Stuck: func(durable.Operation) bool { return true },
-		}, reg: setup.reg, id: id, row: backup.Record{}}
+			reg: setup.reg, id: id, state: "",
+		}
 
 		svc := setup.service(t, exporter, ops, time.Minute, "")
 		if _, err := svc.Run(t.Context(), id); err == nil {
@@ -186,10 +187,12 @@ func TestStuckBackupEndsFailed(t *testing.T) {
 		op, ok := findOperation(t, setup.reg.ops, id)
 
 		row, err := setup.reg.GetBackup(t.Context(), id)
-		if err != nil || row.State != backup.StateFailed || row.Error != want || !ok || op.State != durable.StateFailed ||
-			op.LastError != want ||
-			ops.row.State != backup.StateFailed {
-			t.Fatalf("backup = %+v, %v and operation = %+v, want both failed with %q", row, err, op, want)
+		if err != nil || row.State != backup.StateFailed || row.Error != want || ops.state != backup.StateFailed {
+			t.Fatalf("backup = %+v, %v, want failed with %q before its operation", row, err, want)
+		}
+
+		if !ok || op.State != durable.StateFailed || op.LastError != want {
+			t.Fatalf("operation = %+v, want failed with %q", op, want)
 		}
 	})
 }

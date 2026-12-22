@@ -348,7 +348,7 @@ type fakeRegistry struct {
 	// state and the attempt of the call. A test sets it to hold the holder
 	// between two steps of the finish flow. It runs with no lock held.
 	beforeFinish func(state backup.State, attempt string)
-	// afterFinish, when it is not nil, gives the answer of a finish write that
+	// afterFinish gives the answer of a finish write that
 	// committed.
 	afterFinish func() error
 }
@@ -379,7 +379,7 @@ func newFakeRegistry() *fakeRegistry {
 		lostFinishes: atomic.Int64{},
 
 		beforeFinish: nil,
-		afterFinish:  nil,
+		afterFinish:  func() error { return nil },
 	}
 }
 
@@ -501,10 +501,8 @@ func (f *fakeRegistry) FinishBackup(
 		return backup.Record{}, fmt.Errorf("finish backup %s: %w", id, err)
 	}
 
-	if f.afterFinish != nil {
-		if err := f.afterFinish(); err != nil {
-			return backup.Record{}, err
-		}
+	if err := f.afterFinish(); err != nil {
+		return backup.Record{}, err
 	}
 
 	return finished, nil
