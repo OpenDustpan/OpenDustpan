@@ -77,7 +77,8 @@ func FinishEvent(k PhaseKind, last bool, o Outcome) Event {
 	}
 }
 
-// exitNone is the exit code of a step that did not start or ended on a signal.
+// exitNone is the exit code of a step that did not start, or whose process the
+// launcher lost. A step that a signal ended has 128 plus the signal number.
 const exitNone = -1
 
 // CheckSuccess returns an error that wraps ErrUnprovenSuccess when the records of the

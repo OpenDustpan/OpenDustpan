@@ -248,9 +248,16 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 func (r *launched) endsTheOtherSteps(ctx context.Context, t *testing.T) {
 	t.Helper()
 
+	r.endsTheSteps(ctx, t, r.launcher.Assignment.Steps[1:])
+}
+
+// endsTheSteps begins and ends each of the steps, with no log.
+func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []protocol.Step) {
+	t.Helper()
+
 	now := time.Now().UTC()
 
-	for _, step := range r.launcher.Assignment.Steps[1:] {
+	for _, step := range steps {
 		wantNoContent(t, "begin the step "+step.Name, func() (int, []byte) {
 			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepBegin, step.Name, 0), nil)
 		})

@@ -462,3 +462,31 @@ func TestCheckSuccessNeedsAStep(t *testing.T) {
 		t.Errorf("CheckSuccess of the deliver phase = %v, want nil", err)
 	}
 }
+
+// TestCheckSuccessCountsEachChangingStep checks that a step that changes nothing
+// after the step that changes resources does not hide the change.
+func TestCheckSuccessCountsEachChangingStep(t *testing.T) {
+	t.Parallel()
+
+	var j job.Job
+
+	j.Phases = make([]job.Phase, 1)
+	j.Phases[0].Kind = job.PhaseApply
+
+	for i, name := range []string{"apply", "read"} {
+		var (
+			s job.Step
+			r job.StepRecord
+		)
+
+		s.Name, s.Phase, s.ChangesResources = name, job.PhaseApply, i == 0
+		r.Name, r.Token, r.StartedAt, r.FinishedAt = name, 1, time.Unix(1, 0), time.Unix(2, 0)
+
+		j.Spec.Steps = append(j.Spec.Steps, s)
+		j.Phases[0].Steps = append(j.Phases[0].Steps, r)
+	}
+
+	if err := job.CheckSuccess(&j, 0, 1); err != nil {
+		t.Errorf("CheckSuccess with a last step that changes nothing = %v, want nil", err)
+	}
+}
