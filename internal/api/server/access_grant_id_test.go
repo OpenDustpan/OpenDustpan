@@ -30,15 +30,25 @@ func grantServerEntries(t *testing.T, f accessFixture) []audit.Entry {
 	return listing.Entries
 }
 
-// hasFailureEntry reports whether entries holds a failure entry of object.
-func hasFailureEntry(entries []audit.Entry, object string) bool {
+// hasFailureEntry reports whether entries holds the denied entry of a refused
+// revoke of the grant ref, as access.GrantIDRef names it.
+func hasFailureEntry(entries []audit.Entry, ref string) bool {
+	return countRefusalEntries(entries, ref) > 0
+}
+
+// countRefusalEntries returns the number of denied entries of a refused
+// revoke of the grant ref.
+func countRefusalEntries(entries []audit.Entry, ref string) int {
+	n := 0
+
 	for i := range entries {
-		if entries[i].Object == object && entries[i].Outcome == audit.OutcomeFailure {
-			return true
+		if entries[i].Outcome == audit.OutcomeDenied &&
+			strings.Contains(entries[i].Reason, "revoke of "+ref+" refused") {
+			n++
 		}
 	}
 
-	return false
+	return n
 }
 
 // holdsText reports whether text holds id. A short id matches by chance in
@@ -93,6 +103,10 @@ func checkRefusalEntries(t *testing.T, f accessFixture, path, id string) {
 	for i := range entries {
 		if holdsText(entries[i].Object, id) {
 			t.Fatalf("an audit entry holds the ID: %.80q", entries[i].Object)
+		}
+
+		if holdsText(entries[i].Reason, id) {
+			t.Fatalf("the reason of an audit entry holds the ID: %.80q", entries[i].Reason)
 		}
 	}
 
@@ -312,9 +326,9 @@ func TestRevokeGrantReadFailureDoesNotEchoTheID(t *testing.T) {
 			f := newAccessFixtureAll(t, accessFixtureParts{
 				entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 				links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
-				now: nil, logger: nil, noSignIn: false,
+				now: nil, logger: nil, noSignIn: "",
 				getGrantErr: readErr, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-				groupCountFails:  false,
+				groupCountFails: false, testPeriod: nil,
 				beforeTokenWrite: nil,
 			})
 
@@ -334,5 +348,86 @@ func TestRevokeGrantReadFailureDoesNotEchoTheID(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRevokeGrantRefusalsGoThroughTheDenialLimiter sends many refused revokes
+// of each cause in one window. Each cause writes one denied entry, so the
+// count of entries does not grow with the count of refusals. The test fails
+// when a refusal appends an entry of its own outside the limiter.
+func TestRevokeGrantRefusalsGoThroughTheDenialLimiter(t *testing.T) {
+	t.Parallel()
+
+	const refusals = 25
+
+	cases := []struct {
+		name string
+		id   string
+		ref  string
+	}{
+		{name: "an ID that is not a grant ID", id: "not%20a%20grant", ref: "grant:invalid"},
+		{name: "a grant ID that names no grant", id: "grt-unknown-id", ref: "grant:grt-unknown-id"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAccessFixture(t)
+
+			for range refusals {
+				sendRefusedRevoke(t, f, tc.id)
+			}
+
+			entries := grantServerEntries(t, f)
+			if n := countRefusalEntries(entries, tc.ref); n != 1 {
+				t.Fatalf("%d refusals wrote %d denied entries of %s, want 1", refusals, n, tc.ref)
+			}
+
+			for i := range entries {
+				if entries[i].Outcome == audit.OutcomeFailure &&
+					entries[i].Action == string(identity.ActionServerManageAccess) {
+					t.Fatalf("a refusal wrote a failure entry outside the limiter: %+v", entries[i])
+				}
+			}
+		})
+	}
+}
+
+// sendRefusedRevoke sends DELETE /api/server/grants/{id} as alice and
+// requires the 404 of a refused revoke.
+func sendRefusedRevoke(t *testing.T, f accessFixture, id string) {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/server/grants/"+id, http.NoBody)
+	req.Header.Set("Authorization", "Bearer alice")
+
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("revoke of %q answers %d, want 404", id, rec.Code)
+	}
+}
+
+// TestRevokeGrantRefusalCausesKeepTheirOwnEntry sends a flood of refusals of
+// one cause, then one refusal of another cause, in one window. The second
+// cause still writes its own entry. The test fails when the causes share one
+// key of the denial limiter.
+func TestRevokeGrantRefusalCausesKeepTheirOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+
+	for _, id := range []string{"not%20a%20grant", "not%20a%20grant", "not%20a%20grant", "grt-unknown-id"} {
+		sendRefusedRevoke(t, f, id)
+	}
+
+	entries := grantServerEntries(t, f)
+
+	for _, ref := range []string{"grant:invalid", "grant:grt-unknown-id"} {
+		if n := countRefusalEntries(entries, ref); n != 1 {
+			t.Fatalf("denied entries of %s = %d, want 1", ref, n)
+		}
 	}
 }

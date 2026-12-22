@@ -119,6 +119,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"create stores a pool and get returns it", testCreatePool},
 		{"a pool of one namespace with the fence of another is refused", testCreatePoolNamespaceMismatch},
 		{"a pool name is unique in its namespace", testPoolNameUnique},
+		{"a pool keeps its pod check, and an empty one is designed", testPoolPodCheck},
 		{"the purpose of a pool never changes", testPurposeImmutable},
 		{"a namespace has at most 50 pools", testPoolLimit},
 		{"a stale fence changes nothing and appends nothing", testStaleFence},
@@ -210,7 +211,8 @@ func setUp(t *testing.T, h Harness) fixture {
 // newPool returns a pool with no ID, which the store sets.
 func newPool(ns namespace.Name, name string, purpose runner.Purpose) runner.Pool {
 	return runner.Pool{
-		ID: "", Namespace: ns, Name: name, Purpose: purpose, Lease: 0, Concurrency: 0, Isolation: nil,
+		PodCheck: "",
+		ID:       "", Namespace: ns, Name: name, Purpose: purpose, Lease: 0, Concurrency: 0, Isolation: nil,
 		GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: now, UpdatedAt: now,
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -62,7 +63,7 @@ func TestMoveOutOfLockedCollectionWithUnitLock(t *testing.T) {
 			t.Errorf("unit collection = %q after a refused move, want old", got)
 		}
 
-		f.wantOneMoveOutRefusal(t)
+		f.wantOneRefusal(t, "unit:manage: move out of a locked collection needs unit:manage")
 	})
 
 	t.Run("caller with unit:manage", func(t *testing.T) {
@@ -81,10 +82,41 @@ func TestMoveOutOfLockedCollectionWithUnitLock(t *testing.T) {
 	})
 }
 
-// wantOneMoveOutRefusal checks that the namespace audit log holds one denied
-// entry of unit:manage on the unit, with the reason of the move-out refusal and
-// not the generic policy reason.
-func (f storeMoveFixture) wantOneMoveOutRefusal(t *testing.T) {
+// TestMoveWithGateConflictIsAudited moves a unit into a collection that has a
+// path set with the ID of a path set of the unit. The unit stays where it is, and
+// the audit log holds one denied entry.
+func TestMoveWithGateConflictIsAudited(t *testing.T) {
+	t.Parallel()
+
+	f := newStoreMoveFixture(t)
+
+	unit, err := gate.UnitScope(f.ns.Name, f.unit.Tool, f.unit.Name)
+	if err != nil {
+		t.Fatalf("unit scope: %v", err)
+	}
+
+	for _, scope := range []gate.Scope{unit, gate.CollectionScope(f.ns.Name, "new")} {
+		set := gate.PathSet{Scope: scope, ID: "network", Version: 0, Globs: []string{"net/**"}}
+		if _, err = f.store.PathSets().Put(t.Context(), set, 0, f.ns.Fence(), storeAudit(f.ns)); err != nil {
+			t.Fatalf("put path set at %s: %v", scope, err)
+		}
+	}
+
+	rec := f.move(t, objectDenier{action: "", object: ""})
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "collection.gate-conflict") {
+		t.Fatalf("status = %d, body = %s; want 409 with collection.gate-conflict", rec.Code, rec.Body.String())
+	}
+
+	if got := f.collectionOfUnit(t); got != "old" {
+		t.Errorf("unit collection = %q after a refused move, want old", got)
+	}
+
+	f.wantOneRefusal(t, "unit:move: the gate configuration of the unit conflicts with the target collection")
+}
+
+// wantOneRefusal checks that the namespace audit log holds one denied entry,
+// whose action and reason start with want, and not the generic policy reason.
+func (f storeMoveFixture) wantOneRefusal(t *testing.T, want string) {
 	t.Helper()
 
 	l, err := f.store.List(t.Context(), f.ns.Name, audit.Page{Size: 100, Before: 0})
@@ -100,7 +132,6 @@ func (f storeMoveFixture) wantOneMoveOutRefusal(t *testing.T) {
 		}
 	}
 
-	const want = "unit:manage: move out of a locked collection needs unit:manage"
 	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], want) {
 		t.Errorf("denied audit entries = %q, want one that starts with %q", reasons, want)
 	}
@@ -253,6 +284,7 @@ func (f storeMoveFixture) move(t *testing.T, authz identity.Authorizer) *httptes
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Placements:    nil,
 		OutputSharing: nil,
 		Outputs:       nil,

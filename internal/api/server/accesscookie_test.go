@@ -225,7 +225,7 @@ func TestSSOAuthTimeHostile(t *testing.T) {
 
 	var faults oauthtest.Faults
 
-	faults.AuthTime = e.clock.Now().Add(-session.MaxTokenFreshness - time.Minute)
+	faults.AuthTime = e.clock.Now().Add(-session.MaxFreshAuth - time.Minute)
 	faults.IgnoreMaxAge = true
 	e.idp.SetFaults(faults)
 

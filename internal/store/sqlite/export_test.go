@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/driver"
+
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -353,4 +356,35 @@ func RegistryFileFlagsText(ctx context.Context, s *Store, addr registry.Address,
 		Namespace: addr.Namespace.String(), Kind: string(addr.Kind), Name: addr.Name, System: addr.System,
 		Version: version,
 	})
+}
+
+var errTraceConnection = errors.New("unexpected connection for statement trace")
+
+// TraceStatements records the SQL that the store runs on its single connection.
+func TraceStatements(t *testing.T, s *Store, statements *[]string) {
+	t.Helper()
+	s.conn.SetMaxOpenConns(1)
+	conn, err := s.conn.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = conn.Raw(func(raw any) error {
+		guarded, ok := raw.(*guardedConn)
+		if !ok {
+			return fmt.Errorf("%w: %T", errTraceConnection, raw)
+		}
+		inner, ok := guarded.inner.(driver.Conn)
+		if !ok {
+			return fmt.Errorf("%w: %T", errTraceConnection, guarded.inner)
+		}
+		return inner.Raw().Trace(sqlite3.TRACE_STMT, func(_ sqlite3.TraceEvent, _, detail any) error {
+			if stmt, ok := detail.(string); ok {
+				*statements = append(*statements, stmt)
+			}
+			return nil
+		})
+	})
+	if err = errors.Join(err, conn.Close()); err != nil {
+		t.Fatal(err)
+	}
 }

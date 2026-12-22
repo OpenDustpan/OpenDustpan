@@ -29,7 +29,7 @@ func portableUnmanagedTables() []PortableTable {
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColSeq, Kind: KindInteger},
 				{Name: portColTarget, Kind: KindText},
-				{Name: "target_id", Kind: KindText},
+				{Name: portColTargetID, Kind: KindText},
 				{Name: portColKind, Kind: KindText},
 				{Name: portColStatus, Kind: KindText},
 				{Name: "started_by", Kind: KindText},

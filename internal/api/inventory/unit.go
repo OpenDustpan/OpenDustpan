@@ -69,7 +69,9 @@ func (h *Handler) getUnit(
 ) {
 	ctx := r.Context()
 
-	e, err := h.units.GetUnit(ctx, r.PathValue("unitID"))
+	unitID := r.PathValue("unitID")
+
+	e, err := h.units.GetUnit(ctx, unitID)
 	if err != nil {
 		if errors.Is(err, coreinventory.ErrUnitNotFound) {
 			h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
@@ -82,7 +84,12 @@ func (h *Handler) getUnit(
 		return
 	}
 
-	if got, err := unitObject(e); err != nil || got.String() != obj.String() {
+	// Defense in depth: a row that changed or was replaced after the resolver
+	// read must not answer. The authorized object holds the name, tool and
+	// namespace but no stable ID, so the ID is checked here again. This check
+	// does not rely on the resolver check, the store lookup by ID or the
+	// authorization of the route wrapper.
+	if got, err := unitObject(e); e.UnitID != unitID || err != nil || got.String() != obj.String() {
 		h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
 
 		return

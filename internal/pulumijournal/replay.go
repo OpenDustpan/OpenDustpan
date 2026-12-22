@@ -53,6 +53,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -94,6 +95,49 @@ func NewReplayer(now func() time.Time, cliVersion string) *Replayer {
 	return &Replayer{now: now, cliVersion: cliVersion}
 }
 
+// ErrCLIVersion reports a replayer whose CLI version is neither empty nor a
+// release version such as v3.268.0. The replay writes nothing.
+var ErrCLIVersion = errors.New("pulumijournal: the CLI version of the manifest is not a release version")
+
+// maxManifestCLIVersionBytes bounds the CLI version of the manifest: a leading
+// v and the 32 bytes that the update store allows.
+const maxManifestCLIVersionBytes = 33
+
+// manifestCLIVersionParts is the number of dot-separated parts of a release
+// version: major, minor and patch.
+const manifestCLIVersionParts = 3
+
+// validManifestCLIVersion reports whether version is empty or a release
+// version of three dot-separated numbers of digits with an optional leading v.
+func validManifestCLIVersion(version string) bool {
+	if version == "" {
+		return true
+	}
+	if len(version) > maxManifestCLIVersionBytes {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(version, "v"), ".")
+	if len(parts) != manifestCLIVersionParts {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// WithCLIVersion returns a copy of the replayer that writes version in the
+// manifest of each deployment it builds, in place of the version that the
+// constructor got. It does not change the receiver.
+func (r *Replayer) WithCLIVersion(version string) *Replayer {
+	copied := *r
+	copied.cliVersion = version
+
+	return &copied
+}
+
 // Replay applies the entries of batches to the base deployment and writes the
 // deployment that results to out. Each batch is a batch body (DecodeEntries),
 // in the order the update sent them; the entries are applied in that order,
@@ -108,6 +152,14 @@ func NewReplayer(now func() time.Time, cliVersion string) *Replayer {
 // update are held in memory, because they are the replay state. The base
 // resources are held one at a time.
 func (r *Replayer) Replay(ctx context.Context, openBase OpenBase, batches [][]byte, out io.Writer) error {
+	// Defense in depth: the update service stores and builds with only a
+	// version that its own check allows, and the HTTP handler stores only a
+	// version that its allowlist parsed. This check stays so that a new caller
+	// cannot write another value into the manifest.
+	if !validManifestCLIVersion(r.cliVersion) {
+		return ErrCLIVersion
+	}
+
 	state := newReplayState(openBase, r)
 	decode := func(entry JournalEntry) error {
 		if err := state.countEntry(entry); err != nil {
@@ -1158,10 +1210,13 @@ func (s *replayState) writeTail(enc *jsontext.Encoder, scan *baseScan) error {
 	if merr != nil {
 		return merr
 	}
-	if present(metadata) {
-		if err := writeKeyRaw(enc, "metadata", metadata); err != nil {
-			return err
-		}
+	if !present(metadata) {
+		// The CLI writes an empty object when the base holds no metadata, so
+		// the built deployment has the member too.
+		metadata = jsontext.Value("{}")
+	}
+	if err := writeKeyRaw(enc, "metadata", metadata); err != nil {
+		return err
 	}
 	snippets, serr := s.snippetsOut(scan)
 	if serr != nil {
@@ -1185,7 +1240,7 @@ func (s *replayState) writeTail(enc *jsontext.Encoder, scan *baseScan) error {
 // metadataOut returns the metadata member of the output. The other members of the
 // base metadata are kept. The integrity_error member is dropped when the integrity
 // check passed, and set with the schema version and the error text when it failed.
-// An empty metadata is omitted.
+// An absent metadata gives an empty object, as the CLI writes it.
 func (s *replayState) metadataOut(scan *baseScan) (jsontext.Value, error) {
 	var members map[string]jsontext.Value
 	if raw := scan.members["metadata"]; present(raw) {

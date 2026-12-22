@@ -207,8 +207,9 @@ const EventReceiptMemory = 24 * time.Hour
 const bodyDigestLength = 64
 
 // CheckEventReceipt returns an error that wraps forge.ErrInvalid for a receipt
-// that a store must not keep: no known kind, no delivery ID, no time, or a body
-// digest that is not 64 lowercase hex digits.
+// that a store must not keep: no known kind, no delivery ID, no time, a body
+// digest that is not 64 lowercase hex digits, or an operation that is not a
+// valid start request or whose input is above forge.MaxEventInputBytes.
 //
 // Defense in depth: the service checks the same values before it calls the
 // store, and the verifier checks the delivery ID before that. This check stays
@@ -223,6 +224,22 @@ func CheckEventReceipt(r *forge.EventReceipt) error {
 		return fmt.Errorf("%w: the body digest is %d lowercase hex digits", forge.ErrInvalid, bodyDigestLength)
 	case r.ReceivedAt.IsZero():
 		return fmt.Errorf("%w: the receipt has no time", forge.ErrInvalid)
+	}
+
+	if r.Start == nil {
+		return nil
+	}
+
+	if err := r.Start.Validate(); err != nil {
+		return fmt.Errorf("%w: the operation of the receipt: %w", forge.ErrInvalid, err)
+	}
+
+	if len(r.Start.Input) > forge.MaxEventInputBytes {
+		return fmt.Errorf(
+			"%w: the input of the operation has more than %d bytes",
+			forge.ErrInvalid,
+			forge.MaxEventInputBytes,
+		)
 	}
 
 	return nil

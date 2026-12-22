@@ -257,8 +257,11 @@ type Pool struct {
 	// GitCredentials tells what a step gets when its tool runs git, for
 	// example to get an OpenTofu module.
 	GitCredentials GitCredentials
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// PodCheck tells which parts of the admitted pod of an operation the
+	// coordinator checks. Empty takes PodCheckDesigned.
+	PodCheck  PodCheck
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // ReadOnly reports whether the runners of p run with a read-only identity:
@@ -286,6 +289,37 @@ func (p *Pool) EffectiveConcurrency() int {
 	}
 
 	return p.Concurrency
+}
+
+// EffectivePodCheck returns the pod check of p, with PodCheckDesigned for
+// empty.
+func (p *Pool) EffectivePodCheck() PodCheck {
+	if p.PodCheck == "" {
+		return PodCheckDesigned
+	}
+
+	return p.PodCheck
+}
+
+// PodCheck tells which parts of the admitted pod of an operation the
+// coordinator checks.
+type PodCheck string
+
+// The pod checks.
+const (
+	// PodCheckDesigned checks each container, volume and mount that the
+	// design of the pod names, and ignores a container or a volume that the
+	// cluster added. It is the default.
+	PodCheckDesigned PodCheck = "designed"
+	// PodCheckStrict also refuses each container and each volume that the
+	// design of the pod does not name.
+	PodCheckStrict PodCheck = "strict"
+)
+
+// Valid reports whether c is PodCheckDesigned or PodCheckStrict. Empty is not
+// valid: the caller takes the effective value first.
+func (c PodCheck) Valid() bool {
+	return c == PodCheckDesigned || c == PodCheckStrict
 }
 
 // Allows reports whether a runner of p may use the isolation kind k.
@@ -354,8 +388,8 @@ func (e *FieldError) Unwrap() error { return ErrInvalid }
 // Validate checks the fields of p that a caller sets. It returns a
 // *FieldError, which wraps ErrInvalid, for a name that is not valid, a
 // purpose that is missing or unknown, a lease outside MinLease to MaxLease, a
-// concurrency outside 1 to MaxConcurrency, an unknown isolation kind, or an
-// unknown git credential mode. It returns an error that wraps
+// concurrency outside 1 to MaxConcurrency, an unknown isolation kind, an
+// unknown pod check, or an unknown git credential mode. It returns an error that wraps
 // ErrInvalidHelper for a custom git credential helper that is not a bare
 // git-credential- name or a clean absolute path. No error holds the value
 // that the caller sent.
@@ -371,6 +405,8 @@ func (p *Pool) Validate() error {
 			MinLease.Milliseconds(), MaxLease.Milliseconds())
 	case p.Concurrency < 0 || p.Concurrency > MaxConcurrency:
 		return NewFieldRangeError("concurrency", "phases", 0, MaxConcurrency)
+	case !p.EffectivePodCheck().Valid():
+		return newFieldErrorf("podCheck", "use %s or %s.", PodCheckDesigned, PodCheckStrict)
 	}
 
 	for _, k := range p.Isolation {
@@ -407,8 +443,9 @@ const (
 	// runs git reaches only public repositories. It is the default.
 	GitCredentialsNone GitCredentialMode = "none"
 	// GitCredentialsForge makes the launcher the git credential helper of
-	// the step. It answers a short-lived read-only token of the forge
-	// connection of the job, for the hosts of that connection only.
+	// the step. It answers a short-lived token of the forge connection of
+	// the job that reads only the repository of the code location of the
+	// job, for the host of that repository only.
 	GitCredentialsForge GitCredentialMode = "forge"
 	// GitCredentialsCustom names a credential helper program of the team,
 	// in the image of the step. Git starts it with no shell.

@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // postgresEnv names the variable with the URL of a PostgreSQL server for the
@@ -77,6 +78,7 @@ func openPostgresAt(t *testing.T, schemaURL string) stores {
 	return stores{
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelPostgres(schemaURL),
+		expireClaim: func(c durable.Claim) { expireLease(t, "pgx", schemaURL, c) },
 	}
 }
 

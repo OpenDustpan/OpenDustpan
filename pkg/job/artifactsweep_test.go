@@ -176,6 +176,16 @@ func (s sweepNames) ArtifactNames(context.Context, namespace.Name, job.ID) (job.
 	return s.names, s.err
 }
 
+// ArtifactSweepCursor reads no place, so each walk starts at the newest job.
+func (sweepNames) ArtifactSweepCursor(context.Context) (job.ID, error) {
+	return "", nil
+}
+
+// SetArtifactSweepCursor keeps no place.
+func (sweepNames) SetArtifactSweepCursor(context.Context, job.ID) error {
+	return nil
+}
+
 // storedPlanNames returns the names of a job with the stored plan pln-1,
 // which names both parts, and no chunk.
 func storedPlanNames() job.ArtifactNames {
@@ -450,9 +460,17 @@ func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz
 	}
 
 	r.s, err = job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: jobStore, Names: setup.names, Blobs: b, Namespaces: sweepNamespaces{}, Guard: guard,
-		Clock: clock, Operations: ops, Audit: r.audit, Principal: p,
-		Authorizer: authz, Logger: nil,
+		Jobs:         jobStore,
+		Names:        setup.names,
+		Blobs:        b,
+		Namespaces:   sweepNamespaces{},
+		Guard:        guard,
+		Clock:        clock,
+		Operations:   ops,
+		Audit:        r.audit,
+		Principal:    p,
+		Authorizer:   authz,
+		Logger:       nil,
 		Now:          now,
 		OnDeleteWait: setup.wait,
 	})
@@ -716,8 +734,9 @@ func TestSweepKeepsNamedAndYoungBlobs(t *testing.T) {
 	}
 }
 
-// TestSweepPasses shows the two passes of a run: the jobs that have not ended,
-// then the jobs whose state changed in the window.
+// TestSweepPasses shows the three passes of a run: the jobs that have not
+// ended, then the jobs whose state changed in the window, then the walk of all
+// jobs from the stored place.
 func TestSweepPasses(t *testing.T) {
 	t.Parallel()
 
@@ -731,8 +750,8 @@ func TestSweepPasses(t *testing.T) {
 		t.Fatalf("Sweep = %v", err)
 	}
 
-	if len(jobs.filters) != 2 {
-		t.Fatalf("Sweep made %d lists, want 2", len(jobs.filters))
+	if len(jobs.filters) != 3 {
+		t.Fatalf("Sweep made %d lists, want 3", len(jobs.filters))
 	}
 
 	live := jobs.filters[0]
@@ -751,6 +770,18 @@ func TestSweepPasses(t *testing.T) {
 		time.Since(window.StateChangedAfter) < job.ArtifactSweepWindow-time.Minute {
 		t.Errorf("second pass = %+v, want every state changed in the window", window)
 	}
+
+	requireWalkFilter(t, jobs.filters[2])
+}
+
+// requireWalkFilter checks that the filter of the walk selects every job from
+// the newest.
+func requireWalkFilter(t *testing.T, walk job.Filter) {
+	t.Helper()
+
+	if len(walk.States) != 0 || !walk.StateChangedAfter.IsZero() || walk.After != "" {
+		t.Errorf("walk = %+v, want every job from the newest", walk)
+	}
 }
 
 func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
@@ -758,13 +789,19 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 
 	b, _, _ := newArtifactBlobs(t)
 	full := job.ArtifactSweeperConfig{
-		Jobs:  &listedJobs{Store: nil, j: sweepJobOf(t), mu: sync.Mutex{}, filters: nil, full: false},
-		Names: sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
-		Blobs: b, Namespaces: sweepNamespaces{}, Guard: blobguardtest.NewLeases(leaseNow), Clock: aheadClock{ahead: 0},
-		Operations: sweepOps{id: "", op: noOperation(), err: nil},
-		Audit:      &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil},
-		Principal:  principal.Housekeeping(artifactSweepPurpose()),
-		Authorizer: allowAll{}, Logger: nil, Now: nil, OnDeleteWait: nil,
+		Jobs:         &listedJobs{Store: nil, j: sweepJobOf(t), mu: sync.Mutex{}, filters: nil, full: false},
+		Names:        sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
+		Blobs:        b,
+		Namespaces:   sweepNamespaces{},
+		Guard:        blobguardtest.NewLeases(leaseNow),
+		Clock:        aheadClock{ahead: 0},
+		Operations:   sweepOps{id: "", op: noOperation(), err: nil},
+		Audit:        &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil},
+		Principal:    principal.Housekeeping(artifactSweepPurpose()),
+		Authorizer:   allowAll{},
+		Logger:       nil,
+		Now:          nil,
+		OnDeleteWait: nil,
 	}
 
 	for name, edit := range map[string]func(c *job.ArtifactSweeperConfig){
@@ -1000,8 +1037,10 @@ func TestSweepKeepsABlobWithNoModificationTime(t *testing.T) {
 }
 
 // TestSweepCapsOnlyWhenJobsRemain shows that a pass reports the cap only when
-// a job is left after its last page. The page size is 200 and the pass reads
-// 10 pages, the values of artifactSweepBatch and maxArtifactSweepPages.
+// a job is left after its last page, and that the walk then stores the last
+// job of its last page as its place. The page size is 200 and the pass reads
+// 10 pages, the values of artifactSweepBatch and maxArtifactSweepPages. The
+// fake store lists no job for the pass of the window.
 func TestSweepCapsOnlyWhenJobsRemain(t *testing.T) {
 	t.Parallel()
 
@@ -1012,11 +1051,14 @@ func TestSweepCapsOnlyWhenJobsRemain(t *testing.T) {
 		jobs       int
 		wantJobs   int
 		wantCapped bool
+		// wantNext is the place that the walk stores: the last job of its
+		// last page when jobs are left after the cap.
+		wantNext job.ID
 	}{
-		{name: "no job", jobs: 0, wantJobs: 0, wantCapped: false},
-		{name: "one job", jobs: 1, wantJobs: 1, wantCapped: false},
-		{name: "exact fit", jobs: pageCap, wantJobs: pageCap, wantCapped: false},
-		{name: "one more", jobs: pageCap + 1, wantJobs: pageCap, wantCapped: true},
+		{name: "no job", jobs: 0, wantJobs: 0, wantCapped: false, wantNext: ""},
+		{name: "one job", jobs: 1, wantJobs: 2, wantCapped: false, wantNext: ""},
+		{name: "exact fit", jobs: pageCap, wantJobs: 2 * pageCap, wantCapped: false, wantNext: ""},
+		{name: "one more", jobs: pageCap + 1, wantJobs: 2 * pageCap, wantCapped: true, wantNext: "job-01999"},
 	}
 
 	for _, tc := range cases {
@@ -1052,6 +1094,10 @@ func TestSweepCapsOnlyWhenJobsRemain(t *testing.T) {
 		if res.Capped != tc.wantCapped {
 			t.Errorf("%s: Capped = %t, want %t", tc.name, res.Capped, tc.wantCapped)
 		}
+
+		if res.WalkNext != tc.wantNext {
+			t.Errorf("%s: WalkNext = %q, want %q", tc.name, res.WalkNext, tc.wantNext)
+		}
 	}
 }
 
@@ -1067,8 +1113,8 @@ func TestSweepReportsACappedPass(t *testing.T) {
 		wantCapped  bool
 		wantFilters int
 	}{
-		{name: "short page", full: false, wantCapped: false, wantFilters: 2},
-		{name: "full pages", full: true, wantCapped: true, wantFilters: 20},
+		{name: "short page", full: false, wantCapped: false, wantFilters: 3},
+		{name: "full pages", full: true, wantCapped: true, wantFilters: 30},
 	}
 
 	for _, tc := range cases {

@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -67,6 +68,11 @@ type UpdateStore interface {
 	// u.Mutates(), else the stack's current version. A mutating u fails with
 	// ErrUpdateConflict while another mutating update of the stack is running:
 	// a *UpdateConflictError that names the running update.
+	// While a manual lock covers the stack, on the stack, on its collection or
+	// on its namespace, a mutating u fails with an error that matches
+	// ErrUpdateConflict and manuallock.ErrLocked, and stores nothing. The store
+	// reads the lock in the transaction of the start. A job phase that started
+	// before the lock passes it: LockPassFrom gives the start of the phase.
 	// Any u fails with ErrConcurrentModification unless the store holds
 	// u.Revision-1. It keeps the CreatedBy and RestoredFrom of u.
 	StartUpdate(ctx context.Context, u Update, fence namespace.Fence) (Update, error)
@@ -75,6 +81,13 @@ type UpdateStore interface {
 	// ends, the stack's Version becomes u.Version in the same transaction.
 	// It keeps the CreatedBy and RestoredFrom of u.
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
+	// SaveUpdateWithEntry works as SaveUpdate for the succeeded restore u, and
+	// appends the audit entry e of the restore in the same transaction. It
+	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
+	// validation, names another namespace than fence, or is not the entry of
+	// the restore u (CheckRestoreEntry) of the stack that the transaction
+	// resolves. Every error of SaveUpdate keeps its meaning.
+	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
 	// ActiveUpdate returns the stack's running update that Mutates, or ErrUpdateNotFound.
 	ActiveUpdate(ctx context.Context, ref Ref) (Update, error)
 	// ActiveUpdatesInNamespace returns the running updates that Mutate of
@@ -290,6 +303,12 @@ type UpdatesConfig struct {
 	// authorizer or no audit log is a construction error, and the sweep has no
 	// default principal.
 	CheckpointSweep SweepAccess
+	// SupersededGrace reads the grace period of the sweep of superseded
+	// checkpoint blobs at each run, the setting
+	// SettingSupersededGraceMinutes. Nil applies
+	// DefaultSupersededGraceMinutes. An error stops the sweep before it
+	// reads a mark.
+	SupersededGrace func(ctx context.Context) (time.Duration, error)
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. The
@@ -307,6 +326,9 @@ type ManualLocks interface {
 	// unit has no inventory entry, so CoveringFor cannot find the lock of its
 	// namespace.
 	NamespaceLock(ctx context.Context, ns namespace.Name) (manuallock.Lock, error)
+	// PhaseStart returns when the current phase of the job jobID on the unit
+	// started, or the zero time, which passes no lock, when it cannot tell.
+	PhaseStart(ctx context.Context, unit manuallock.Unit, jobID string) time.Time
 }
 
 // Updates implements the update cycle of the Pulumi CLI: create and start an
@@ -332,6 +354,7 @@ type Updates struct {
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
 	sweep          SweepAccess
+	grace          func(ctx context.Context) (time.Duration, error)
 	skipMu         sync.Mutex
 	skipLogged     string
 	stateAt        StateAtReader
@@ -408,6 +431,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
 		sweep:          cfg.CheckpointSweep,
+		grace:          cfg.SupersededGrace,
 		skipMu:         sync.Mutex{},
 		skipLogged:     "",
 		stateAt:        nil,
@@ -480,7 +504,9 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		JobID: "",
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
-		GitHead:         plan.GitHead,
+		GitHead: plan.GitHead,
+		// The CLI version comes with the start, not with the create.
+		CLIVersion:      "",
 		RestoredFrom:    plan.RestoredFrom,
 		CheckpointBytes: 0,
 	}
@@ -509,7 +535,46 @@ func (s *Updates) Start(ctx context.Context, ref Ref, id UpdateID) (Started, err
 func (s *Updates) StartWithJournalVersion(
 	ctx context.Context, ref Ref, id UpdateID, journalVersion int64,
 ) (Started, error) {
-	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: ""}, journalVersion)
+	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: "", CLIVersion: ""}, journalVersion)
+}
+
+// ErrInvalidCLIVersion reports a StartedBy.CLIVersion that is neither a CLI
+// release version nor empty.
+var ErrInvalidCLIVersion = errors.New("invalid CLI version")
+
+// maxCLIVersionBytes bounds the CLI version that a start stores.
+const maxCLIVersionBytes = 32
+
+// cliVersionPartCount is the number of dot-separated parts of a CLI version:
+// major, minor and patch.
+const cliVersionPartCount = 3
+
+// ValidCLIVersion reports whether s is a CLI version that a start may store:
+// three dot-separated numbers of digits, at most 32 bytes, or the empty
+// string for a start that offered none. The HTTP handler holds an allowlist
+// of its own, so this check stays even when every current caller sends a
+// parsed value.
+func ValidCLIVersion(s string) bool {
+	if s == "" {
+		return true
+	}
+
+	if len(s) > maxCLIVersionBytes {
+		return false
+	}
+
+	parts := strings.Split(s, ".")
+	if len(parts) != cliVersionPartCount {
+		return false
+	}
+
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			return false
+		}
+	}
+
+	return true
 }
 
 // StartedBy names who starts an update: the access token, and the job whose job
@@ -523,6 +588,11 @@ type StartedBy struct {
 	// update that a job starts from a phase that began before a manual lock
 	// passes that lock.
 	JobID string
+	// CLIVersion is the CLI release that started the update, without the
+	// leading v, for example "3.268.0", or empty when the start offered none.
+	// StartBy stores it on the update and refuses a value that ValidCLIVersion
+	// refuses.
+	CLIVersion string
 }
 
 // StartBy starts the update like StartWithJournalVersion, for the caller by.
@@ -552,13 +622,14 @@ func (s *Updates) StartBy(
 
 	now := s.clock()
 
-	// The manual lock check and the start of the update below run in separate
-	// transactions. A manual lock that commits between them is missed by this
-	// one request, the same as a job phase that started before the lock. The
-	// update that started keeps running, and the next start meets the lock.
+	// Defense in depth: the store refuses the start under a manual lock in the
+	// transaction of the start, and sees a lock that commits after this check.
+	// This check stays so that the refusal does not rely on the store.
+	pass := time.Time{}
+
 	if u.Mutates() {
-		if lockErr := s.checkManualLock(ctx, ref, by.JobID); lockErr != nil {
-			return Started{}, lockErr
+		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
+			return Started{}, err
 		}
 	}
 
@@ -567,11 +638,26 @@ func (s *Updates) StartBy(
 		return Started{}, err
 	}
 
+	// Previews and dry runs never journal, so they keep journal version 0.
+	if !u.Mutates() {
+		journalVersion = 0
+	}
+
+	// The CLI version carries into the row and the built checkpoint, so the
+	// check runs here, where every caller of the port passes: a value that no
+	// release version allows cannot reach the store.
+	if !ValidCLIVersion(by.CLIVersion) {
+		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, ErrInvalidCLIVersion)
+	}
+
 	u.JournalVersion = journalVersion
 	u.TokenID = by.TokenID
 	u.JobID = by.JobID
+	u.CLIVersion = by.CLIVersion
 
-	u, err = s.updates.StartUpdate(ctx, u, fence)
+	// The pass always comes from this service: it replaces a pass that the
+	// caller put in the context.
+	u, err = s.updates.StartUpdate(WithLockPass(ctx, pass), u, fence)
 	if err != nil {
 		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, err)
 	}
@@ -929,10 +1015,23 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // fails with ErrNoState before any update exists. A restore changes no
 // infrastructure; it writes old state as a new version. The deployment stays
 // opaque: the service never reads secret content.
-func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string) (Update, error) {
-	in, err := s.restoreInput(ctx, ref, version)
+//
+// The end of a restore that saved its checkpoint and the audit entry of the
+// restore commit in one transaction. e is the template of that entry: an
+// entry of the kind change with the outcome success in the namespace of the
+// stack, which the caller fills with the facts of the request. The service
+// adds the time, the stack ID, the new version, and the changes restored-from,
+// state-version and update. A template that does not fit gives
+// audit.ErrInvalidEntry before any update exists. A restore that ends failed
+// writes no entry.
+func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
+	in, stackID, err := s.restoreInput(ctx, ref, version)
 	if err != nil {
 		return Update{}, err
+	}
+
+	if entryErr := checkRestoreTemplate(e, ref.Namespace, stackID, s.clock()); entryErr != nil {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, entryErr)
 	}
 
 	u, err := s.Create(
@@ -955,16 +1054,16 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 		return Update{}, errors.Join(err, cancelErr)
 	}
 
-	status := StatusSucceeded
-
 	saveErr := s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
 	if saveErr != nil {
-		status = StatusFailed
+		done, err := s.Complete(closing, ref, u.ID, started.Token, StatusFailed)
+
+		return done, errors.Join(saveErr, err)
 	}
 
-	done, err := s.Complete(closing, ref, u.ID, started.Token, status)
-
-	return done, errors.Join(saveErr, err)
+	return s.completeAudited(closing, ref, u.ID, started.Token, func(done Update) audit.Entry {
+		return restoreEntry(e, stackID, done)
+	})
 }
 
 // Export returns the stack's latest checkpoint, or ErrNoState. While a
@@ -1779,20 +1878,20 @@ func (s *Updates) validate(in CheckpointInput) error {
 // has no checkpoint, before any update exists. A sequenced save keeps the
 // versioned bytes the CLI sent, so the copy holds the inner deployment they
 // wrap, as a new unsequenced save.
-func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, error) {
+func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, ID, error) {
 	src, err := s.checkpoints.CheckpointByVersion(ctx, ref, version)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	bl, err := s.blobs.scope(src.NamespaceID, src.StackID)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	resolved, err := s.resolveCheckpoint(ctx, bl, src)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	inner := innerDeployment(resolved)
@@ -1805,7 +1904,7 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 		Invalid:       inner.Invalid,
 	}
 
-	return in, s.validate(in)
+	return in, src.StackID, s.validate(in)
 }
 
 // transition applies change to the stored update and saves the result. The
@@ -1818,12 +1917,15 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 type transitionOp struct {
 	read   func(context.Context, Ref, UpdateID) (Update, error)
 	change func(Update, time.Time) (Update, error)
+	// entry, when set, builds the audit entry that the save of the changed
+	// update appends in its transaction.
+	entry func(Update) audit.Entry
 }
 
 func (s *Updates) transition(
 	ctx context.Context, ref Ref, id UpdateID, change func(Update, time.Time) (Update, error),
 ) (Update, error) {
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change})
+	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, entry: nil})
 }
 
 // leaseTransition is transition for a lease request: the update it changes
@@ -1835,7 +1937,7 @@ func (s *Updates) leaseTransition(
 		return s.leaseGet(ctx, ref, id, tok)
 	}
 
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: read, change: change})
+	return s.transitionFrom(ctx, ref, id, transitionOp{read: read, change: change, entry: nil})
 }
 
 func (s *Updates) transitionFrom(ctx context.Context, ref Ref, id UpdateID, op transitionOp) (Update, error) {
@@ -1872,11 +1974,23 @@ func (s *Updates) applyOnce(
 		return u, nil
 	}
 
-	if err := s.updates.SaveUpdate(ctx, u, fence); err != nil {
+	if err := s.saveTransition(ctx, u, fence, op.entry); err != nil {
 		return Update{}, fmt.Errorf("save update %s of %s: %w", id, ref, err)
 	}
 
 	return u, nil
+}
+
+// saveTransition saves the changed update u, with the audit entry that entry
+// builds when entry is set.
+func (s *Updates) saveTransition(
+	ctx context.Context, u Update, fence namespace.Fence, entry func(Update) audit.Entry,
+) error {
+	if entry == nil {
+		return s.updates.SaveUpdate(ctx, u, fence)
+	}
+
+	return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
 }
 
 // authorized loads a running update and checks tok against its lease.
@@ -2079,6 +2193,46 @@ func (s *Updates) completeJournaled(
 	})
 }
 
+// completeAudited ends the update with the status succeeded, as Complete does,
+// and appends the audit entry that entry builds from the ended update in the
+// transaction of the end. A retried end that changes nothing writes no entry.
+func (s *Updates) completeAudited(
+	ctx context.Context, ref Ref, id UpdateID, tok token.Token, entry func(Update) audit.Entry,
+) (Update, error) {
+	if _, err := s.fence(ctx, ref); err != nil {
+		return Update{}, err
+	}
+
+	u, err := s.leaseGet(ctx, ref, id, tok)
+	if err != nil {
+		return Update{}, err
+	}
+
+	if _, err := u.complete(tok, s.clock(), StatusSucceeded); err != nil {
+		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
+	}
+
+	if err := s.checkJournalComplete(ctx, ref, id, u); err != nil {
+		return Update{}, err
+	}
+
+	if err := s.buildBeforeEnd(ctx, ref, id, u); err != nil {
+		return Update{}, err
+	}
+
+	read := func(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+		return s.leaseGet(ctx, ref, id, tok)
+	}
+
+	return s.transitionFrom(ctx, ref, id, transitionOp{
+		read: read,
+		change: func(u Update, now time.Time) (Update, error) {
+			return u.complete(tok, now, StatusSucceeded)
+		},
+		entry: entry,
+	})
+}
+
 // cancelJournaled ends the update without its lease, building the checkpoint
 // of a journaled update first. A missing update fails here, like the
 // transition would.
@@ -2100,17 +2254,39 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 // checkManualLock refuses the start of a mutating update on the stack ref while
 // a manual lock covers it. The error matches ErrUpdateConflict and
 // manuallock.ErrLocked, and names the holder and the reason of the manual lock.
-func (s *Updates) checkManualLock(ctx context.Context, ref Ref, jobID string) error {
+// It returns the start of the phase of the job jobID for the check of the
+// store, or the zero time, which passes no lock, when there is no job.
+func (s *Updates) checkManualLock(ctx context.Context, ref Ref, jobID string) (time.Time, error) {
 	if s.manual == nil {
-		return nil
+		return time.Time{}, nil
 	}
 
 	st, err := s.stacks.GetStack(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("read stack %s: %w", ref, err)
+		return time.Time{}, fmt.Errorf("read stack %s: %w", ref, err)
 	}
 
-	return refuseManualLock(ctx, s.manual, st, jobID)
+	if err := refuseManualLock(ctx, s.manual, st, jobID); err != nil {
+		return time.Time{}, err
+	}
+
+	if jobID == "" {
+		return time.Time{}, nil
+	}
+
+	return s.manual.PhaseStart(ctx, lockUnitOf(st), jobID), nil
+}
+
+// lockUnitOf returns the stack st as the manual locks name it.
+func lockUnitOf(st Stack) manuallock.Unit {
+	return manuallock.Unit{
+		Ref: collection.UnitRef{
+			Namespace: st.Ref.Namespace, Tool: InventoryTool,
+			Name: st.Ref.Project.String() + "/" + st.Ref.Stack.String(),
+		},
+		NamespaceID: st.NamespaceID,
+		UnitID:      st.ID.String(),
+	}
 }
 
 // refuseManualLock returns an error that matches ErrUpdateConflict and
@@ -2122,14 +2298,7 @@ func refuseManualLock(ctx context.Context, locks ManualLocks, st Stack, jobID st
 		return nil
 	}
 
-	unit := manuallock.Unit{
-		Ref: collection.UnitRef{
-			Namespace: st.Ref.Namespace, Tool: InventoryTool,
-			Name: st.Ref.Project.String() + "/" + st.Ref.Stack.String(),
-		},
-		NamespaceID: st.NamespaceID,
-		UnitID:      st.ID.String(),
-	}
+	unit := lockUnitOf(st)
 
 	l, err := locks.CoveringFor(ctx, unit, jobID)
 	if errors.Is(err, manuallock.ErrNotLocked) {

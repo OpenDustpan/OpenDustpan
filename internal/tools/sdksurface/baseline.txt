@@ -106,11 +106,9 @@ pkg/audit: ConditionalAppender is not reachable
 pkg/audit: Digest is not reachable
 pkg/audit: EntryReader is not reachable
 pkg/audit: Feed is not reachable
-pkg/audit: Listing is not reachable
 pkg/audit: NamespaceLister is not reachable
 pkg/audit: NamespaceRecorder is not reachable
 pkg/audit: OriginArgs is not reachable
-pkg/audit: Page is not reachable
 pkg/audit: ScopesChecker is not reachable
 pkg/audit: Shipper is not reachable
 pkg/audit: ShipperConfig is not reachable
@@ -433,7 +431,6 @@ pkg/identity: SelfAllowed is not reachable
 pkg/identity: StaticToken is not reachable
 pkg/identity: StaticTokens is not reachable
 pkg/identity: UnitIDReader is not reachable
-pkg/installation: MinimumChecker is not reachable
 pkg/inventory/inventorytest: Fixture is not reachable
 pkg/inventory: BlobPurge is not reachable
 pkg/inventory: BlobPurgeBacklog is not reachable
@@ -988,7 +985,6 @@ pkg/setting: Namespaces is not reachable
 pkg/setting: NoStatic is not reachable
 pkg/setting: PatchRequest is not reachable
 pkg/setting: Service is not reachable
-pkg/setting: Tx is not reachable
 pkg/source/sourcetest: Factory is not reachable
 pkg/source/sourcetest: Harness is not reachable
 pkg/source: HTTPSURL is not reachable
@@ -1052,8 +1048,6 @@ pkg/stack: StateDetail is not reachable
 pkg/stack: StateDiff is not reachable
 pkg/stack: StateDiffChanged is not reachable
 pkg/stack: StateOutputs is not reachable
-pkg/stack: StatePage is not reachable
-pkg/stack: StateResource is not reachable
 pkg/stack: StateSelector is not reachable
 pkg/stack: SupersededSweepResult is not reachable
 pkg/stack: SweepAccess is not reachable

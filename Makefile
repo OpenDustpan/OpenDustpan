@@ -13,7 +13,7 @@
 
 .PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
-check: lint sdk-surface subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
+check: lint sdk-surface subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
 fmt: ## Format Go code (gofumpt, gci, golines).
 	golangci-lint fmt ./...
@@ -63,18 +63,12 @@ BASE ?= origin/main
 nolint-check: ## Fail when the lines added since BASE (default origin/main) carry a suppression marker. Not part of check: CI skips it for the label nolint-approved.
 	./scripts/check-nolint.sh '$(BASE)'
 
-# Extra flags for golangci-lint, for example LINT_FLAGS=--timeout=15m in CI.
-LINT_FLAGS ?=
-# The packages of lint-journal-build; test-changed sets only the changed ones.
-LINT_PKGS ?= ./...
-
-lint-journal-build: ## Lint the journal recording build: some files are left out of it, so it needs its own run.
-	golangci-lint run $(LINT_FLAGS) --build-tags e2e,journalrecording $(LINT_PKGS)
-
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
 # soak and launcherpid1 check the soak run and the launcher PID 1 steps; make check runs neither.
 ANALYSIS_TAGS := e2e,upgrade,soak,launcherpid1
-NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
+# A version before 2026-12-02 can drop an internal crash of nilaway without a
+# report, and the run then passes. Do not go back to one.
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261207123437-be94db5d41cc
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to
@@ -228,6 +222,7 @@ trufflehog: ## TruffleHog: verified secrets in the commits after the base branch
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 licenses: ## Each module linked into the binary has a license file to ship, on each release platform.
+	./scripts/third-party-licenses.sh --selftest
 	./scripts/third-party-licenses.sh --check $(RELEASE_PLATFORMS)
 
 # Prose that ADR 14 holds to ASD-STE100. Accepted ADRs before ADR 14 are exempt:
@@ -344,7 +339,7 @@ chart-lint: ## Lint and render the Helm chart (helm lint, helm template, kubecon
 GO_TEST_TIMEOUT := 20m
 
 # TEST_TIMEOUT is the limit for each package in test, test-nocache,
-# test-postgres, journal-test, bench and test-s3: each target that runs whole
+# test-postgres, bench and test-s3: each target that runs whole
 # packages. A target that runs one named test keeps the go test default. The
 # first three targets run the store packages together with all other
 # packages. In a session container with 4 CPUs and 15 GB, pkg/dustpan took
@@ -417,8 +412,8 @@ cover: ## Fast coverage pass for the packages of test-ci-other, without -race: w
 # with a Go file that names a path under docs/ must be in DOCS_TEST_PKGS, and
 # each name in DOCS_TEST_RUN must be a test of one of these packages
 # (TestDocsReadersRunInTestDocs in cmd/opendustpan checks both).
-DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/agent/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/accesstoken/
-DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide|TestModelFormatsGuide_ExamplesParse)$$
+DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/agent/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/access/ ./pkg/accesstoken/
+DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide|TestModelFormatsGuide_ExamplesParse|TestGuideListsEachSensitiveAction)$$
 
 test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
 	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
@@ -554,8 +549,8 @@ faults: ## Run Toxiproxy network fault tests against a self-started server (down
 	if [ -z "$$TOXIPROXY_URL" ]; then TOXIPROXY_BIN="$$(./scripts/toxiproxy.sh)" && export TOXIPROXY_BIN; fi && \
 	go test -tags faults $(RACE_TEST_FLAGS) -count=1 -timeout 20m ./e2e/faults/...
 
-e2e-journal: ## Drive the real Pulumi CLI through the journal route on the recording build (ADR 43, work item 9). Not part of check.
-	E2E_PULUMI_VERSIONS=3.268.0 go test -tags "e2e journalrecording" $(RACE_TEST_FLAGS) -count=1 -run 'TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalingOnVersion|TestPulumiJournalStateMigration' -timeout 60m ./e2e/...
+e2e-journal: ## Drive each verified Pulumi CLI through the journal route, with journaling on and off. Not part of check.
+	E2E_PULUMI_VERSIONS=journal go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -run 'TestPulumiJournalingBothModes|TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalStateMigration' -timeout 60m ./e2e/...
 
 upgrade-test: ## Restart the current binary on the same database and check data, secrets and the held lock survive (downloads CLIs; empty-database case without a v* tag, previous-tag case with one). Not part of check.
 	E2E_SERVER=binary go test -tags "e2e upgrade" $(RACE_TEST_FLAGS) -count=1 -v -timeout 20m ./e2e/ -run TestUpgrade
@@ -586,6 +581,7 @@ pin-frozen: ## Fail when DocumentVersion, info.version or the version line of op
 FILES_BASE ?= origin/main
 
 files-check: ## Refuse a branch that adds a file over 1 MiB or a binary file outside testdata/ without an allowlist line (base FILES_BASE, default origin/main).
+	./scripts/check-files.sh --selftest
 	./scripts/check-files.sh $(FILES_BASE)
 
 ignored-check: ## Fail when a tracked file matches a rule of a .gitignore file.
@@ -602,15 +598,6 @@ generate: zones-generate ## Regenerate sqlc query code after editing queries.sql
 	$(CLIENTGEN)
 	go test ./internal/cli/ -run TestConfigurationReference -update -count=1
 	go test ./internal/pulumijournal/internal/gen/ -run TestGenerateMatchesCommittedFile -update -count=1
-
-journal-test: ## Journal route tests of the recording build. No CLI download; part of check.
-	go test -tags journalrecording $(RACE_TEST_FLAGS) -count=1 -timeout $(TEST_TIMEOUT) ./internal/api/pulumi/ ./pkg/dustpan/
-
-journal-guard: ## Refuse a release build that uses the journalrecording tag (ADR 43, work item 9).
-	@if grep -rq journalrecording Dockerfile .github/workflows scripts 2>/dev/null || \
-		sed -n '/^build:/,/^[a-z-]*:/p' Makefile | grep -q journalrecording; then \
-		echo "journal-guard: a release path uses the journalrecording tag. Remove it."; exit 1; \
-	fi
 
 build: ## Build the server binary.
 	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o bin/opendustpan ./cmd/opendustpan

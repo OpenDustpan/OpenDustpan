@@ -842,7 +842,7 @@ func (p pagingWorkspaces) ReadState(
 }
 
 func (p pagingWorkspaces) ReadResources(
-	_ context.Context, _ workspace.StateVersionID, _ string, _ int, _ string,
+	_ context.Context, _ workspace.StateVersionID, _ workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	return workspace.StatePage{}, workspace.ErrStateVersionNotFound
 }
@@ -874,7 +874,7 @@ func (p pagingWorkspaces) Open(_ context.Context, _ workspace.StateVersion) (io.
 }
 
 func (p pagingWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
@@ -886,7 +886,7 @@ func (p pagingWorkspaces) ReadRollbackChange(
 }
 
 func (p pagingWorkspaces) RestoreExpecting(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.StateVersionID,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }

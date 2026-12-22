@@ -360,18 +360,28 @@ type GrantInput struct {
 // "<principal ID>: <holder>, <holder>", with the lines sorted by principal
 // ID.
 func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput) (Grant, error) {
+	g, _, err := grantWithReference(ctx, s, e, granter, in)
+
+	return g, err
+}
+
+// grantWithReference returns the reference from the write transaction
+// only after the store accepts the grant.
+func grantWithReference(
+	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in GrantInput,
+) (Grant, *grantReference, error) {
 	role, err := s.GetRole(ctx, in.Role)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	if in.Object, err = s.existingObject(ctx, in.Object); err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	fence, err := s.checkGrant(ctx, in, role)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	// Defense in depth: this reach check runs before the write transaction.
@@ -382,24 +392,24 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// write: the reach reads the grants, the roles, the callers and the
 	// principals of the whole installation.
 	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
-		return Grant{}, reachErr
+		return Grant{}, nil, reachErr
 	}
 
 	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
-		return Grant{}, escErr
+		return Grant{}, nil, escErr
 	}
 
 	if agentErr := s.checkGranteeNotAgent(ctx, e, in.Subject, role); agentErr != nil {
-		return Grant{}, agentErr
+		return Grant{}, nil, agentErr
 	}
 
 	s, chain, err := s.prepareGrantWrite(ctx, in.Object)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	if e, err = s.withTokenManagers(ctx, e, in.Subject); err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	// Defense in depth: the HTTP handler checks the same bound of the expiry;
@@ -408,7 +418,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	expiresAt := normalizeGrantExpiry(in.ExpiresAt)
 	now := s.Now()
 	if err := validateGrantExpiry(expiresAt, now); err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 	g := Grant{
 		ExpiresAt: expiresAt,
@@ -419,13 +429,21 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// The store checks the role and the actions of granter again in the
 	// transaction of the write, so a revoke, a membership change or a role
 	// update that commits first is visible to the check.
-	check := s.grantCheck(granter, in.Object, chain, role.ID)
+	compare := s.grantCheck(granter, in.Object, chain, role.ID)
 
-	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
-		return Grant{}, fmt.Errorf("create grant: %w", err)
+	var ref *grantReference
+	check := func(ctx context.Context, reads GrantReads) error {
+		var checkErr error
+		ref, checkErr = compare(ctx, reads)
+
+		return checkErr
 	}
 
-	return g, nil
+	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
+		return Grant{}, nil, fmt.Errorf("create grant: %w", err)
+	}
+
+	return g, ref, nil
 }
 
 // ConnectGrantCheck returns the check that the connect store runs for the
@@ -952,7 +970,7 @@ func (s *Service) CheckGroupGrants(
 	limit, lifted, err := s.limits.LimitLiftedBy(ctx, groupID, newName, change)
 	if err != nil {
 		return fmt.Errorf(
-			"%w: read the access limits, gates and approval rules that name the group %q: %w",
+			"%w: read the access limits, gates, approval rules and approval defaults that name the group %q: %w",
 			ErrEscalation, groupID, err,
 		)
 	}
@@ -970,6 +988,14 @@ func (s *Service) CheckGroupGrants(
 		)
 	}
 
+	// A scope holds one approval default, so its ref has no ID.
+	if limit.ID == "" {
+		return fmt.Errorf(
+			"%w: %s of %s names the group %q: only a site administrator can %s",
+			ErrEscalation, kind, limit.Scope, groupID, groupChangeText(change),
+		)
+	}
+
 	return fmt.Errorf(
 		"%w: %s %q of %s names the group %q: only a site administrator can %s",
 		ErrEscalation, kind, limit.ID, limit.Scope, groupID, groupChangeText(change),
@@ -984,7 +1010,7 @@ func limitKindText(kind LimitKind) string {
 		kind = LimitKindAccessLimit
 	}
 
-	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule {
+	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule || kind == LimitKindApprovalDefault {
 		return "an " + string(kind)
 	}
 
@@ -1413,7 +1439,7 @@ func (s *Service) checkGrant(ctx context.Context, in GrantInput, role Role) (nam
 		return none, fmt.Errorf("%w: object %q takes no grant", ErrInvalid, in.Object.String())
 	}
 
-	if err := s.checkSubject(ctx, in.Subject); err != nil {
+	if err := s.checkSubject(ctx, in.Subject, role); err != nil {
 		return none, err
 	}
 
@@ -1533,7 +1559,7 @@ func (s *Service) checkDelegationGranter(ctx context.Context, granter identity.P
 // delegationAction reports whether role holds an action of the delegation
 // family, for example principal:manage-tokens.
 func delegationAction(role Role) bool {
-	return slices.ContainsFunc(role.Actions, func(a identity.Action) bool { return families[a] == FamilyDelegation })
+	return slices.ContainsFunc(role.Actions, isDelegationAction)
 }
 
 // servicePrincipalsOfGroup returns the sorted IDs of the service
@@ -1914,20 +1940,34 @@ func (e *escalationError) MissingActions() []HeldAction {
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {
+	_, err := s.checkedPrincipalReach(ctx, granter, obj, role)
+
+	return err
+}
+
+func (s *Service) checkedPrincipalReach(
+	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
+) (reachCheck, error) {
+	var empty reachCheck
+
 	if granter.Admin {
-		return nil
+		return empty, nil
 	}
 
 	kind, ok := KindOf(obj)
 	if !ok || kind != ObjectPrincipal || !delegationAction(role) {
-		return nil
+		return empty, nil
 	}
 
 	principalID := obj.PrincipalID()
 
 	check, err := s.missingReachActions(ctx, granter, principalID)
 
-	return refuseReach(ctx, principalID, check, err)
+	if refusal := refuseReach(ctx, principalID, check, err); refusal != nil {
+		return empty, refusal
+	}
+
+	return check, nil
 }
 
 // refuseReach turns the result of the reach compare into the answer of
@@ -2060,8 +2100,9 @@ func (r *principalReachError) Unwrap() []error {
 // checkSubject returns principal.ErrNotFound when the subject does not
 // exist, and ErrInvalid for an unknown subject kind. It returns ErrInvalid,
 // wrapped with principal.ErrReservedSubject, for a principal record with the
-// subject of the namespace service principal.
-func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
+// subject of the namespace service principal, and an *OutOfPurposeError for
+// a grant of role to a housekeeping principal out of its purpose.
+func (s *Service) checkSubject(ctx context.Context, subject Subject, role Role) error {
 	switch subject.Kind {
 	case SubjectPrincipal:
 		p, err := s.directory.GetPrincipal(ctx, subject.ID)
@@ -2077,6 +2118,13 @@ func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
 		if identity.IsNamespaceServiceSubject(p.Subject) {
 			return fmt.Errorf("%w: %s is the namespace service principal, which takes no grant: %w",
 				ErrInvalid, subject.String(), principal.ErrReservedSubject)
+		}
+
+		// Defense in depth: the authorizer honors no grant of a housekeeping
+		// principal out of its purpose. This check stays so that such a grant
+		// is never stored, and an access review never lists one.
+		if err := refuseHousekeepingRole(p, role); err != nil {
+			return err
 		}
 	case SubjectGroup:
 		if _, err := s.directory.GetGroup(ctx, subject.ID); err != nil {

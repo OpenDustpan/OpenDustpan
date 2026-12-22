@@ -1,8 +1,8 @@
 # Set and read context
 
 This guide shows how to set the owners, the on-call text and the other
-context of a namespace and of a unit, and how to read the context of a unit
-with the values that it inherits.
+context of a namespace, of a collection and of a unit, and how to read the
+context of a unit with the values that it inherits.
 
 Context is the facts that describe an object for people and for agents. Each
 object has five fields:
@@ -76,15 +76,34 @@ The routes need the action `unit:set-context` on the unit. The `writer`,
 A soft-deleted unit refuses a `PATCH` with 409. It accepts a `DELETE`. A
 restore of the unit brings its context back.
 
-## Context of a collection
+## Set the context of a collection
 
-This version has no route that sets the context of a collection. A request
-such as this one answers 404 with the code `server.route-not-found`:
+A collection groups units of a namespace. The routes name the collection by its
+name, as the other collection routes do:
 
-`PATCH /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/context` (not available yet)
+- `GET /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/context`
+- `PATCH /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/context`
+- `DELETE /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/context`
 
-So the collection step of the chain below holds no value, until a route that
-sets it exists.
+```sh
+curl -X PATCH -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"owners":["group:payments"],"onCall":"pager:payments"}' \
+  "https://dustpan.example/api/dustpan/v1/namespaces/acme/collections/payments/context"
+```
+
+The `GET` needs the action `collection:read` on the collection. It answers the
+`context` section of the collection, as the route of a namespace does. The `PATCH` and the `DELETE` need the action
+`collection:set-context` on the collection. The `maintainer` and `admin` roles
+hold it. The body and the answers are the same as for a namespace. Each write
+appends an audit entry with the action `collection:set-context`.
+
+The server keeps the context of a collection under the stable ID of the
+collection. A collection that you delete and make again with the same name is a
+new collection, and it starts with no context.
+
+Each unit in the collection reads the owners, the on-call text and the links of
+the collection, see the chain below. A unit that moves to another collection
+reads the context of the new collection.
 
 ## Read the context of a unit
 
@@ -138,6 +157,7 @@ A route answers 404 in each of these cases, with the same body:
 
 - The namespace does not exist.
 - The unit does not exist, or it is in another namespace.
+- The collection does not exist, or its name is not a valid collection name.
 - The caller does not hold `namespace:read` on the namespace.
 - The caller does not hold the read action of the object.
 

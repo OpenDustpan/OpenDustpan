@@ -29,7 +29,10 @@ func TestNotificationConformance(t *testing.T) {
 		s := open(t, base)
 		st := s.Notifications()
 
-		return notifytest.Harness{Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -73,7 +76,10 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 			t.Fatal("the wired sink store is not a notify.Subscriptions")
 		}
 
-		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -118,6 +124,45 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 			t.Parallel()
 			s := open(t, base)
 			principaltest.RunBreakGlassNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
+func TestBreakGlassDeleteNoticeStore(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	principaltest.RunBreakGlassDeleteNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t, base)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassDeleteNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
+ $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
+ CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ FOR EACH ROW EXECUTE FUNCTION fail_disable()`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t, base)
+			principaltest.RunBreakGlassDeleteNoticeRollback(t, s, s.Notifications(), func() {
 				if err := s.ExecForTest(t.Context(), ddl); err != nil {
 					t.Fatal("create the failure trigger")
 				}
@@ -179,6 +224,28 @@ func TestBreakGlassNamespaceNoticeEmptyID(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("disable notices = %d, %v; want 0", count, err)
 	}
+}
+
+// TestNotificationFilterObjectsConformance runs the suite of the reads of the
+// units and the collections that a notification filter names.
+func TestNotificationFilterObjectsConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.Harness {
+		t.Helper()
+
+		s := open(t, base)
+		st := s.Notifications()
+
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
+		}
+	})
 }
 
 func TestBreakGlassDisableNamespace(t *testing.T) {

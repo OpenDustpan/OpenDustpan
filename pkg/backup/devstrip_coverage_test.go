@@ -114,9 +114,12 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "a flag of the group; it names no principal",
 	},
-	"profile_revisions.author":   {strip: false, reason: "history text of who wrote the revision"},
-	"profiles.created_by":        {strip: false, reason: "history text of who made the profile"},
-	"issuer_settings.updated_by": {strip: false, reason: "history text of who changed the settings"},
+	"principal_groups.trusted_by":      {strip: false, reason: "history text of who set the trust of the group"},
+	"profile_revisions.author":         {strip: false, reason: "history text of who wrote the revision"},
+	"profile_retractions.retracted_by": {strip: false, reason: "history text of who retracted the revision"},
+	"profile_tags.updated_by":          {strip: false, reason: "history text of who moved the tag"},
+	"profiles.created_by":              {strip: false, reason: "history text of who made the profile"},
+	"issuer_settings.updated_by":       {strip: false, reason: "history text of who changed the settings"},
 	"issuer_settings.subject_template": {
 		strip: false, reason: "a list of subject key names, such as namespace and unit; it names no principal",
 	},
@@ -223,6 +226,22 @@ var devColumnDecisions = map[string]devDecision{
 	"redactions.actor_job_id": {
 		strip:  false,
 		reason: "ID of the job that redacted the item, as history; a record grants no authority",
+	},
+	"change_orders.creator_id": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.creator_subject": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.creator_kind": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.closed_by_subject": {
+		strip:  false,
+		reason: "record of who closed the change order; the record grants no action on a unit or a namespace",
 	},
 	"unmanaged_scans.started_by": {
 		strip:  false,

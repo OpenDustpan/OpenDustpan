@@ -253,6 +253,7 @@ const (
 	refusalBadRequest   = 400
 	refusalUnauthorized = 401
 	refusalConflict     = 409
+	refusalTooLarge     = 413
 	refusalStoreError   = 500
 	refusalUnavailable  = 503
 )
@@ -367,6 +368,14 @@ func (j *JournalEntries) Batches(
 	refs, err := j.rows.JournalBatches(ctx, stackID, update)
 	if err != nil {
 		return nil, fmt.Errorf("read journal batches: %w", err)
+	}
+
+	// Defense in depth: Append refuses a batch that takes the journal past the
+	// total bound. This check stays because two appends can pass that check at
+	// the same time, and because rows can come from a restored backup, so the
+	// build never reads more than the bound into memory.
+	if err := j.checkJournalTotal(refs, 0); err != nil {
+		return nil, fmt.Errorf("read journal batches of update %s: %w", update, err)
 	}
 
 	out := make([][]byte, 0, len(refs))
@@ -489,6 +498,41 @@ func (e *batchLimitError) Message() string {
 	)
 }
 
+// JournalTotalFactor is the number of checkpoint bounds that the stored
+// journal of one update may hold. A journal holds the new states of the
+// update and, in a write entry, a snapshot of the deployment, which fits the
+// checkpoint bound. The factor leaves room for a few such snapshots and for
+// the JSON of the entries.
+const JournalTotalFactor = 4
+
+// journalTotalError reports a journal whose stored batches, with the new batch
+// when there is one, hold more bytes than the total bound of one update. Its
+// Error text keeps the update wrapper for the log, and Message is the one
+// sentence the server answers. It wraps ErrTooLarge.
+type journalTotalError struct {
+	total int64
+	limit int64
+}
+
+// Error returns the refusal with the total size and the total bound.
+func (e *journalTotalError) Error() string {
+	return fmt.Sprintf(
+		"%v: journal of the update holds %d bytes, more than the limit of %d bytes: %s",
+		ErrTooLarge, e.total, e.limit, tooLargeRemedy,
+	)
+}
+
+// Unwrap returns ErrTooLarge.
+func (e *journalTotalError) Unwrap() error { return ErrTooLarge }
+
+// Message returns the one-sentence answer for the total refusal.
+func (e *journalTotalError) Message() string {
+	return fmt.Sprintf(
+		"The journal of this update has %d bytes, more than the limit of %d bytes: %s.",
+		e.total, e.limit, tooLargeRemedy,
+	)
+}
+
 // Append stores one batch. It returns nil when the batch is stored, or when it is
 // a retry of batch content that is already stored (ADR 43, decisions 6.2 and 6.3).
 // It returns ErrJournalConflict when the batch differs from what is stored, and
@@ -518,12 +562,24 @@ func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence n
 		return nil
 	}
 
+	// The journal of one update has a total bound, so a client cannot fill the
+	// blob store or make the build read an unbounded journal into memory.
+	stored, err := j.rows.JournalBatches(ctx, batch.StackID, batch.Update)
+	if err != nil {
+		return fmt.Errorf("append journal batch: read journal batches: %w", err)
+	}
+
+	sum := sha256.Sum256(batch.Content)
+
+	if err = j.checkJournalTotal(stored, newBatchBytes(stored, sum, len(batch.Content))); err != nil {
+		return j.recorded(ctx, batch, fence, summary.SequenceIDs, err)
+	}
+
 	bl, err := j.blobs.scope(batch.Namespace, batch.StackID)
 	if err != nil {
 		return fmt.Errorf("append journal batch: %w", err)
 	}
 
-	sum := sha256.Sum256(batch.Content)
 	sumMD5 := blob.DigestBytes(batch.Content).MD5
 
 	key, err := journalKey(bl, batch.StackID, batch.Update, lowest(summary.SequenceIDs))
@@ -553,6 +609,46 @@ func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence n
 
 	if err = j.storeRow(ctx, bl, row, fence); err != nil {
 		return j.recorded(ctx, batch, fence, summary.SequenceIDs, err)
+	}
+
+	return nil
+}
+
+// newBatchBytes returns the bytes that a batch with SHA-256 sum and size bytes
+// adds to the stored journal. A retry of content that a row already holds adds
+// none, because the store keeps the first write, so it does not count twice.
+func newBatchBytes(stored []JournalBatchRef, sum [sha256.Size]byte, size int) int64 {
+	for i := range stored {
+		if stored[i].SHA256 == sum {
+			return 0
+		}
+	}
+
+	return int64(size)
+}
+
+// maxJournalTotal returns the total bound of the stored journal of one update.
+func (j *JournalEntries) maxJournalTotal() int64 {
+	return int64(JournalTotalFactor) * int64(j.maxCheckpointBytes)
+}
+
+// checkJournalTotal refuses a journal whose refs, with extra more bytes, hold
+// more than the total bound of one update. It reads only the sizes of the
+// rows, never a body.
+func (j *JournalEntries) checkJournalTotal(refs []JournalBatchRef, extra int64) error {
+	limit := j.maxJournalTotal()
+	// The new batch alone fits the checkpoint bound, which readBatch checks,
+	// so extra is never more than limit.
+	total := extra
+
+	for i := range refs {
+		// The compare is written so that a size from a corrupt row cannot
+		// overflow the sum and pass the bound.
+		if refs[i].Size > limit-total {
+			return &journalTotalError{total: total + min(refs[i].Size, limit), limit: limit}
+		}
+
+		total += refs[i].Size
 	}
 
 	return nil
@@ -722,6 +818,8 @@ func refusalStatus(err error) int {
 		return refusalConflict
 	case errors.Is(err, ErrJournalBatch):
 		return refusalBadRequest
+	case errors.Is(err, ErrTooLarge):
+		return refusalTooLarge
 	case errors.Is(err, blob.ErrAttemptExpired):
 		// The client sends the batch again, and the new attempt has a new
 		// start time.

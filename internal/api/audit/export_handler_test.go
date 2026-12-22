@@ -211,10 +211,12 @@ func newExportHandler(
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    reader,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     &recordingAuthorizer{calls: nil},
 		Sessions:       nil,

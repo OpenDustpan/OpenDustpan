@@ -1,0 +1,10 @@
+changeorder.agent-denied
+changeorder.applying
+changeorder.conflict
+changeorder.finished
+changeorder.invalid
+changeorder.limit
+changeorder.not-author
+changeorder.not-found
+changeorder.reason-required
+changeorder.transition

@@ -37,6 +37,7 @@ type fakeStore struct {
 	readCalls   int
 	added       []string
 	ended       []string
+	suspended   []string
 	appended    []audit.Entry
 }
 
@@ -53,6 +54,7 @@ func newFakeStore() *fakeStore {
 		readCalls:   0,
 		added:       nil,
 		ended:       nil,
+		suspended:   nil,
 		appended:    nil,
 	}
 }
@@ -80,10 +82,10 @@ func (f *fakeStore) Mappings(
 func (f *fakeStore) Group(_ context.Context, id string) (groupclaims.GroupInfo, bool, error) {
 	source, ok := f.groupSource[id]
 	if !ok {
-		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
+		return groupclaims.GroupInfo{Source: "", TrustedBy: "", ClosedToIdentityProvider: false}, false, nil
 	}
 
-	return groupclaims.GroupInfo{Source: source, ClosedToIdentityProvider: false}, true, nil
+	return groupclaims.GroupInfo{Source: source, TrustedBy: "", ClosedToIdentityProvider: false}, true, nil
 }
 
 func (f *fakeStore) Memberships(context.Context, string) ([]groupclaims.Membership, error) {
@@ -98,6 +100,12 @@ func (f *fakeStore) AddMember(_ context.Context, m principal.Membership) (bool, 
 
 func (f *fakeStore) EndMember(_ context.Context, groupID, _ string, _ time.Time) (bool, error) {
 	f.ended = append(f.ended, groupID)
+
+	return true, nil
+}
+
+func (f *fakeStore) SuspendMember(_ context.Context, groupID, _ string, _ time.Time) (bool, error) {
+	f.suspended = append(f.suspended, groupID)
 
 	return true, nil
 }
@@ -345,7 +353,7 @@ func TestApplierEndsOnlyItsOwnMemberships(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{}, err: nil}
 
-	res, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
+	res, err := groupclaims.NewApplier(f, mapper, notProtected, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
@@ -386,7 +394,7 @@ func TestApplierKeepsAMembershipThatTheStoreWillNotEnd(t *testing.T) {
 	store := endRefusingStore{fakeStore: f}
 	mapper := fakeMapper{out: map[string][]string{}, err: nil}
 
-	res, err := groupclaims.NewApplier(store, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
+	res, err := groupclaims.NewApplier(store, mapper, notProtected, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
@@ -414,7 +422,7 @@ func TestApplierChecksThePrincipalAgainInTheTransaction(t *testing.T) {
 	runner := splitRunner{Reads: outside, tx: inside}
 	mapper := fakeMapper{out: map[string][]string{"v": {"g1"}}, err: nil}
 
-	_, err := groupclaims.NewApplier(runner, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
+	_, err := groupclaims.NewApplier(runner, mapper, notProtected, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if !errors.Is(err, principal.ErrDisabled) {
 		t.Fatalf("ApplyGroupClaims error = %v, want ErrDisabled", err)
@@ -448,9 +456,199 @@ func TestApplierReturnsAnAuditFailure(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{"v": {"g1"}}, err: nil}
 
-	_, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
+	_, err := groupclaims.NewApplier(f, mapper, notProtected, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if !errors.Is(err, namespace.ErrUnavailable) {
 		t.Fatalf("ApplyGroupClaims error = %v, want the error of the audit append", err)
+	}
+}
+
+// notProtected answers false for each group of ids: no group is protected.
+func notProtected(_ context.Context, ids []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = false
+	}
+
+	return out, nil
+}
+
+// errCheckDown is the error of a protected check that fails.
+var errCheckDown = errors.New("protected check is down")
+
+// TestApplierSuspendsARemovalFromAProtectedGroup sends the applier a removal
+// of a membership in a group that is protected, or whose check cannot answer,
+// as if every other layer had failed. Each case suspends the membership, ends
+// none and writes one suspend entry. A group that is not protected ends.
+func TestApplierSuspendsARemovalFromAProtectedGroup(t *testing.T) {
+	t.Parallel()
+
+	const (
+		isProtected = "the group is protected"
+		checkFailed = "the group is protected (the protection check failed)"
+	)
+
+	cases := []struct {
+		name      string
+		protected groupclaims.ProtectedGroups
+		reason    string
+	}{
+		{"a protected group", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"g-own": true}, nil
+		}, isProtected},
+		{"a check that fails", func(context.Context, []string) (map[string]bool, error) {
+			return nil, errCheckDown
+		}, checkFailed},
+		{"a check that fails with an answer", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"g-own": true}, errCheckDown
+		}, checkFailed},
+		{"a check that fails with an answer of false", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"g-own": false}, errCheckDown
+		}, checkFailed},
+		{"a check with no answer for the group", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"g-other": false}, nil
+		}, checkFailed},
+		{"no check", nil, checkFailed},
+		{"a group that is not protected", notProtected, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeStore()
+			f.current = []groupclaims.Membership{{
+				GroupID: "g-own", Source: principal.MembershipSourceClaim, SourceID: testSourceID,
+				State: principal.MembershipStateActive, Pinned: false,
+			}}
+
+			mapper := fakeMapper{out: map[string][]string{}, err: nil}
+
+			res, err := groupclaims.NewApplier(f, mapper, tc.protected, allowCover).
+				ApplyGroupClaims(t.Context(), testEntry(), testClaims())
+			if err != nil {
+				t.Fatalf("ApplyGroupClaims: %v", err)
+			}
+
+			if tc.reason == "" {
+				checkEffect(t, f.appended, res.Removed, [2][]string{f.ended, f.suspended},
+					principal.AuditActionClaimRemove)
+
+				return
+			}
+
+			checkEffect(t, f.appended, res.Suspended, [2][]string{f.suspended, f.ended},
+				principal.AuditActionClaimSuspend)
+			checkSuspendReason(t, f.appended, tc.reason)
+		})
+	}
+}
+
+// checkSuspendReason checks that the one suspension entry of appended names
+// the reason want.
+func checkSuspendReason(t *testing.T, appended []audit.Entry, want string) {
+	t.Helper()
+
+	for i := range appended {
+		if appended[i].Action != principal.AuditActionClaimSuspend {
+			continue
+		}
+
+		for _, c := range appended[i].Changes {
+			if c.Key == "reason" && c.New == want {
+				return
+			}
+		}
+
+		t.Fatalf("suspension entry changes = %+v, want the reason %q", appended[i].Changes, want)
+	}
+
+	t.Fatal("no suspension entry")
+}
+
+// TestApplierLeavesASuspendedMembership proves that the claims never end or
+// suspend again a membership that is suspended, also when they no longer name
+// its group.
+func TestApplierLeavesASuspendedMembership(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeStore()
+	f.current = []groupclaims.Membership{{
+		GroupID: "g-own", Source: principal.MembershipSourceClaim, SourceID: testSourceID,
+		State: principal.MembershipStateSuspended, Pinned: false,
+	}}
+
+	mapper := fakeMapper{out: map[string][]string{}, err: nil}
+
+	res, err := groupclaims.NewApplier(f, mapper, notProtected, allowCover).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	if len(f.ended) != 0 || len(f.suspended) != 0 || len(res.Removed) != 0 || len(res.Suspended) != 0 ||
+		len(f.appended) != 0 {
+		t.Fatalf("ended %v, suspended %v, result %+v, entries %d, want no change", f.ended, f.suspended, res,
+			len(f.appended))
+	}
+}
+
+// suspendRefusingStore is a fakeStore whose SuspendMember refuses the
+// suspension of the last site administrator.
+type suspendRefusingStore struct {
+	*fakeStore
+}
+
+func (s suspendRefusingStore) SuspendMember(context.Context, string, string, time.Time) (bool, error) {
+	return false, access.ErrLastSiteAdministrator
+}
+
+func (s suspendRefusingStore) InTx(_ context.Context, _ audit.Entry, fn func(groupclaims.Tx) error) error {
+	return fn(s)
+}
+
+// TestApplierKeepsAMembershipThatTheStoreWillNotSuspend proves that a refused
+// suspension is a refusal with a denied entry.
+func TestApplierKeepsAMembershipThatTheStoreWillNotSuspend(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeStore()
+	f.current = []groupclaims.Membership{{
+		GroupID: "g-admin", Source: principal.MembershipSourceClaim, SourceID: testSourceID,
+		State: principal.MembershipStateActive, Pinned: false,
+	}}
+
+	store := suspendRefusingStore{fakeStore: f}
+	mapper := fakeMapper{out: map[string][]string{}, err: nil}
+
+	res, err := groupclaims.NewApplier(store, mapper, nil, allowCover).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	if len(res.Suspended) != 0 || !slices.Equal(res.Refused, []string{"g-admin"}) {
+		t.Fatalf("result = %+v, want the group refused and not suspended", res)
+	}
+
+	if len(f.appended) != 1 || f.appended[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denied entry", f.appended)
+	}
+}
+
+// checkEffect fails unless the call listed g-own in listed, changed it in
+// changed[0], changed nothing in changed[1], and wrote one audit entry of
+// action.
+func checkEffect(t *testing.T, appended []audit.Entry, listed []string, changed [2][]string, action string) {
+	t.Helper()
+
+	want, got, other := []string{"g-own"}, changed[0], changed[1]
+
+	if !slices.Equal(got, want) || len(other) != 0 || !slices.Equal(listed, want) {
+		t.Fatalf("changed %v, other %v, listed %v, want only g-own for %s", got, other, listed, action)
+	}
+
+	if len(appended) != 1 || appended[0].Action != action || appended[0].Object != "group:g-own" {
+		t.Fatalf("entries = %+v, want one %s entry for g-own", appended, action)
 	}
 }

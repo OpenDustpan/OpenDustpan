@@ -163,7 +163,7 @@ func (r *Runners) CreatePool(
 		err = q.InsertRunnerPool(ctx, db.InsertRunnerPoolParams{
 			ID: row.ID, NamespaceID: nsID, Name: row.Name, Purpose: row.Purpose, LeaseMs: row.LeaseMs,
 			Concurrency: row.Concurrency, Isolation: row.Isolation, GitMode: row.GitMode, GitHelper: row.GitHelper,
-			CreatedAtMs: row.CreatedAtMs, UpdatedAtMs: row.UpdatedAtMs,
+			PodCheck: row.PodCheck, CreatedAtMs: row.CreatedAtMs, UpdatedAtMs: row.UpdatedAtMs,
 		})
 		if err != nil {
 			return fmt.Errorf("insert runner pool: %w", err)
@@ -211,7 +211,7 @@ func (r *Runners) UpdatePool(
 
 		err = q.UpdateRunnerPool(ctx, db.UpdateRunnerPoolParams{
 			ID: p.ID, Name: row.Name, LeaseMs: row.LeaseMs, Concurrency: row.Concurrency, Isolation: row.Isolation,
-			GitMode: row.GitMode, GitHelper: row.GitHelper, UpdatedAtMs: row.UpdatedAtMs,
+			GitMode: row.GitMode, GitHelper: row.GitHelper, PodCheck: row.PodCheck, UpdatedAtMs: row.UpdatedAtMs,
 		})
 		if err != nil {
 			return fmt.Errorf("update runner pool: %w", err)

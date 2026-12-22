@@ -1,4 +1,4 @@
-//go:build e2e && journalrecording
+//go:build e2e
 
 package e2e_test
 
@@ -10,7 +10,7 @@ import (
 )
 
 // TestPulumiJournalingOnVersion runs one journaled update with journaling on
-// in the recording build and asserts that checkJournalingOn sees a nonzero
+// and asserts that checkJournalingOn sees a nonzero
 // journal version.
 func TestPulumiJournalingOnVersion(t *testing.T) {
 	t.Parallel()
@@ -59,5 +59,5 @@ func runPulumiJournalingOnVersion(t *testing.T, fetcher *e2e.Fetcher, pulumiLabe
 	ctx := t.Context()
 
 	pairedUp(ctx, t, env)
-	checkJournalingOn(t, env)
+	checkJournalingOn(t, env, pulumiCLI.Version)
 }

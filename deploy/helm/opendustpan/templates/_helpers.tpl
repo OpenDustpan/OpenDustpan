@@ -114,6 +114,11 @@ app.kubernetes.io/part-of: opendustpan
 {{- $tls := .Values.server.tls.existingSecret -}}
 - name: DUSTPAN_LISTEN
   value: ":8080"
+{{- /* The pod name keeps the version row of a pod stable across container restarts. */}}
+- name: DUSTPAN_INSTANCE_NAME
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.name
 - name: DUSTPAN_DATABASE
   valueFrom:
     secretKeyRef:

@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // countingClaimStore counts the transactions that reach the store. A hostile
@@ -207,4 +208,86 @@ func noTarget() manuallock.Target {
 	var t manuallock.Target
 
 	return t
+}
+
+// claimLayerNow returns the fixed time of the release layer tests.
+func claimLayerNow() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }
+
+// endCountingClaimStore records each call of EndClaimsByJob and ends nothing:
+// it holds no check of the cause, so a test sees the guard of the registry
+// alone.
+type endCountingClaimStore struct {
+	workspace.ClaimStore
+
+	ends atomic.Int32
+}
+
+func (s *endCountingClaimStore) EndClaimsByJob(
+	context.Context, namespace.Fence, string, string, time.Time,
+) (int, error) {
+	s.ends.Add(1)
+
+	return 1, nil
+}
+
+// TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore sends a cause that the
+// code did not write to the registry over a store that accepts every cause.
+// The registry refuses it with ErrClaimInvalid and never calls the store.
+func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
+	t.Parallel()
+
+	backend := workspacetest.NewMemoryClaimBackend()
+	store := &endCountingClaimStore{ClaimStore: backend, ends: atomic.Int32{}}
+
+	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+		Workspaces: backend, Versions: backend, Deleted: nil, Manual: nil, Store: store, Now: nil, Lease: 0,
+	})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	for _, cause := range []string{"", "operator said so", "the job ended\nforged"} {
+		n, relErr := registry.ReleaseByJob(t.Context(), fence, "job-1", cause, claimLayerNow())
+		if !errors.Is(relErr, workspace.ErrClaimInvalid) || n != 0 {
+			t.Errorf("release with cause %q = %d, %v, want 0 and ErrClaimInvalid", cause, n, relErr)
+		}
+	}
+
+	if got := store.ends.Load(); got != 0 {
+		t.Fatalf("store ends = %d, want 0", got)
+	}
+
+	n, relErr := registry.ReleaseByJob(t.Context(), fence, "job-1", workspace.ClaimEndedByLostRun, claimLayerNow())
+	if relErr != nil || n != 1 {
+		t.Fatalf("release with a known cause = %d, %v, want the store answer", n, relErr)
+	}
+}
+
+// TestClaimEndEntryRefusesAnUnknownCause sends each cause straight to the
+// builder of the audit entry. Only a cause of the code builds an entry, and
+// its reason names that cause.
+func TestClaimEndEntryRefusesAnUnknownCause(t *testing.T) {
+	t.Parallel()
+
+	end := workspace.ClaimEnd{
+		Namespace: "acme", Workspace: "network", ClaimID: "clm-1", JobID: "job-1", Cause: "", At: claimLayerNow(),
+	}
+
+	for _, cause := range []string{"", "operator said so", "the job ended\nforged", "THE JOB ENDED"} {
+		end.Cause = cause
+		if _, err := workspace.ClaimEndEntry(&end); !errors.Is(err, workspace.ErrClaimInvalid) {
+			t.Errorf("entry with cause %q: error = %v, want ErrClaimInvalid", cause, err)
+		}
+	}
+
+	for _, cause := range []string{workspace.ClaimEndedByJob, workspace.ClaimEndedByExpiry, workspace.ClaimEndedByLostRun} {
+		end.Cause = cause
+
+		e, err := workspace.ClaimEndEntry(&end)
+		if err != nil || e.Reason != "claim ended: "+cause {
+			t.Errorf("entry with cause %q = %q, %v, want the reason of the cause", cause, e.Reason, err)
+		}
+	}
 }

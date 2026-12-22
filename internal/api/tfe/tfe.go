@@ -164,13 +164,13 @@ type StateReader interface {
 	History(ctx context.Context, id workspace.ID, page workspace.Page) ([]workspace.StateVersion, int, error)
 	// ReadResources returns one page of the masked resource list of the
 	// finalized state version id. A state the client encrypted fails with
-	// workspace.ErrClientEncrypted. Size is the page size, or zero for the
-	// default page; cursor is "" or the NextCursor of an earlier page.
-	// Filter is a substring of the address or of the resource type, or ""
-	// for no filter: it never matches attribute values. Paging applies after
-	// the filter, so a page holds only matching resources.
+	// workspace.ErrClientEncrypted. The size of q is the page size, or zero
+	// for the default page; its cursor is "" or the NextCursor of an earlier
+	// page. Its filter is a substring of the address or of the resource type,
+	// or "" for no filter: it never matches attribute values. Paging applies
+	// after the filter, so a page holds only matching resources.
 	ReadResources(
-		ctx context.Context, id workspace.StateVersionID, cursor string, size int, filter string,
+		ctx context.Context, id workspace.StateVersionID, q workspace.StateListQuery,
 	) (workspace.StatePage, error)
 	// ReadResource returns one resource of the finalized state version id
 	// with its instances masked. The address matches verbatim. A state the
@@ -258,23 +258,27 @@ type StateWriter interface {
 	ReadRollbackChange(
 		ctx context.Context, id workspace.ID, to workspace.StateVersionID,
 	) (workspace.RollbackChange, error)
-	// RestoreExpecting works as Restore, and writes only if expectCurrent is
+	// RestoreExpecting works as Restore, and writes only if want.Current is
 	// still the current version; otherwise it fails with
-	// workspace.ErrConcurrentModification.
+	// workspace.ErrConcurrentModification. want.Entry is the template of the
+	// audit entry of the restore.
 	RestoreExpecting(
 		ctx context.Context,
 		id workspace.ID,
 		from workspace.StateVersionID,
 		holder string,
-		expectCurrent workspace.StateVersionID,
+		want workspace.ExpectedRestore,
 	) (workspace.StateVersion, error)
 	// Restore makes the finalized state version from current again as a new,
-	// forced version. The workspace must be unlocked or locked by holder.
+	// forced version. The workspace must be unlocked or locked by holder. The
+	// new version and the audit entry of the restore, built from the template
+	// e, commit in one transaction.
 	Restore(
 		ctx context.Context,
 		id workspace.ID,
 		from workspace.StateVersionID,
 		holder string,
+		e audit.Entry,
 	) (workspace.StateVersion, error)
 }
 
@@ -327,8 +331,8 @@ type Config struct {
 	// access tokens only, so a route that needs a fresh authentication refuses
 	// every request.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window of the session policy.
-	// Nil means session.DefaultTokenFreshness.
+	// SessionPolicy gives the fresh-authentication window of the session policy.
+	// Nil means session.DefaultFreshAuth.
 	SessionPolicy SessionPolicy
 	// StateGuard checks each write of state against the access limits and
 	// the gates of state.write. It is required. A server whose store keeps
@@ -446,6 +450,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		mux:            newPatternMux(),
 		routes:         nil,
 	}
+
+	reg.setGuard(h.guard, cfg.Registry)
 
 	// A handler with no SetFreshPolicy call requires the fresh step.
 	h.SetFreshPolicy(nil)

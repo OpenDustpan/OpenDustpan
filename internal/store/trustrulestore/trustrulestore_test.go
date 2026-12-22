@@ -8,10 +8,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/trustrulestore"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
@@ -297,4 +299,69 @@ func TestCheckBundleOfNamespace(t *testing.T) {
 	if err := trustrulestore.CheckBundleOfNamespace(b, "other"); err != nil {
 		t.Errorf("check of the bundle of its own namespace = %v, want nil", err)
 	}
+}
+
+// TestPlanChangesNameEachVersion checks the changes of the audit entry of a
+// bundle write: the version made, the change of the active version, and each
+// retired version, oldest first.
+func TestPlanChangesNameEachVersion(t *testing.T) {
+	t.Parallel()
+
+	stored := trustrulestore.BundleRow{ID: "tbd-1", Namespace: "acme", Active: 1, Revision: 5, CreatedAtMs: 0}
+
+	cases := []struct {
+		name   string
+		stored trustrulestore.BundleRow
+		plan   trustrulestore.BundlePlan
+		want   string
+	}{
+		{
+			name:   "the first save",
+			stored: trustrulestore.BundleRow{ID: "", Namespace: "", Active: 0, Revision: 0, CreatedAtMs: 0},
+			plan:   trustrulestore.BundlePlan{Next: 1, Active: 1, Retired: nil, OverlapEndsAtMs: 0, NowMs: 0},
+			want:   "version:-:1 active:-:1",
+		},
+		{
+			name:   "a save that keeps the active version",
+			stored: stored,
+			plan:   trustrulestore.BundlePlan{Next: 3, Active: 1, Retired: nil, OverlapEndsAtMs: 0, NowMs: 0},
+			want:   "version:-:3",
+		},
+		{
+			name:   "a rotate that retires two versions",
+			stored: stored,
+			plan:   trustrulestore.BundlePlan{Next: 8, Active: 8, Retired: []int64{3, 1}, OverlapEndsAtMs: 0, NowMs: 0},
+			want:   "version:-:8 active:1:8 retired:1,3:",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := changeText(trustrulestore.PlanChanges(tc.stored, tc.plan)); got != tc.want {
+				t.Errorf("changes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if got := changeText(trustrulestore.DeleteChanges(4)); got != "version:4:" {
+		t.Errorf("delete changes = %q, want %q", got, "version:4:")
+	}
+}
+
+// changeText writes each change as key:old:new, with "-" for no old value.
+func changeText(changes []audit.Change) string {
+	parts := make([]string, 0, len(changes))
+
+	for _, c := range changes {
+		old := "-"
+		if c.Old != nil {
+			old = *c.Old
+		}
+
+		parts = append(parts, c.Key+":"+old+":"+c.New)
+	}
+
+	return strings.Join(parts, " ")
 }

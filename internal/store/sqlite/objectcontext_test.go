@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -293,4 +294,22 @@ func ownerRows(t *testing.T, conn *sql.DB) []string {
 	}
 
 	return out
+}
+
+func TestObjectContextQueries(t *testing.T) {
+	t.Parallel()
+	var statements []string
+	s := open(t)
+	sqlite.TraceStatements(t, s, &statements)
+	storetest.CheckContextQueries(t.Context(), t, contextHarness(s), &statements)
+}
+
+func TestObjectContextLookupScope(t *testing.T) {
+	t.Parallel()
+	storetest.CheckContextLookupScope(t.Context(), t, contextHarness(open(t)))
+}
+
+func TestGraphOwners(t *testing.T) {
+	t.Parallel()
+	storetest.CheckGraphOwners(t, contextHarness(open(t)))
 }

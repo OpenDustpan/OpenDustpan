@@ -135,7 +135,7 @@ func checkStagedSubscriptionRows(ctx context.Context, conn *sql.DB) error {
 		ctx,
 		conn,
 		"subscription",
-		`SELECT s.id, s.scope, COALESCE(n.name, ''), s.sink_id, s.types, s.objects, s.min_severity, s.state,
+		`SELECT s.id, s.scope, COALESCE(n.name, ''), s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope`,

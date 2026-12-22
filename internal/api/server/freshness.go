@@ -15,10 +15,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // errReauthenticate reports a console session whose sign-in is older than
-// the token freshness window of the session policy.
+// the fresh-authentication window of the session policy.
 var errReauthenticate = errors.New("the sign-in of this console session is too old for this change")
 
 // reauthenticateError is the refusal of a token change from a console
@@ -75,6 +76,17 @@ var errFreshStepRequired = &codedError{
 	message: sessionauth.FreshStepRequiredMessage,
 }
 
+// errFreshAuthOffNoSignIn is the refusal of a change that turns
+// freshAuthEnabled off on an installation with no console sign-in. The
+// installation cannot ask for the fresh authentication that the change needs.
+// The text names the option that turns the setting off at a start.
+var errFreshAuthOffNoSignIn = &codedError{
+	status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
+	message: "a change that turns " + setting.SettingFreshAuthEnabled + " off needs a fresh authentication, and " +
+		"this installation has no console sign-in to ask for one: start the server with " +
+		"--fresh-auth-enabled=false or DUSTPAN_FRESH_AUTH_ENABLED=false",
+}
+
 // freshStepRequiredCode is the errorCode of a change that has no fresh
 // authentication.
 const freshStepRequiredCode = sessionauth.FreshStepRequiredCode
@@ -96,26 +108,26 @@ func (h *Handler) withFreshness(ctx context.Context) context.Context {
 		})
 	}
 
-	ctx = context.WithValue(ctx, freshnessKey{}, h.checkTokenFreshness)
+	ctx = context.WithValue(ctx, freshnessKey{}, h.checkFreshAuth)
 
 	return context.WithValue(ctx, freshGuardKey{}, h.freshGuard)
 }
 
-// freshWindow is the token freshness window that a check may compare: 0,
-// or a whole count of seconds from session.MinTokenFreshness to
-// session.MaxTokenFreshness. newFreshWindow is the only constructor, so no
+// freshWindow is the fresh-authentication window that a check may compare: 0,
+// or a whole count of seconds from session.MinFreshAuth to
+// session.MaxFreshAuth. newFreshWindow is the only constructor, so no
 // raw duration of the store reaches a comparison.
 type freshWindow time.Duration
 
 // newFreshWindow returns the window d when it is 0, or a whole count of
-// seconds from session.MinTokenFreshness to session.MaxTokenFreshness. It
+// seconds from session.MinFreshAuth to session.MaxFreshAuth. It
 // reports false for each other value.
 func newFreshWindow(d time.Duration) (freshWindow, bool) {
 	if d == 0 {
 		return freshWindow(0), true
 	}
 
-	if d < session.MinTokenFreshness || d > session.MaxTokenFreshness || d%time.Second != 0 {
+	if d < session.MinFreshAuth || d > session.MaxFreshAuth || d%time.Second != 0 {
 		return 0, false
 	}
 
@@ -187,11 +199,11 @@ func freshParam(r *http.Request) (bool, error) {
 	}
 }
 
-// freshnessWindow returns the token freshness window of the session policy.
-// With no session policy service, it is session.DefaultTokenFreshness. It
+// freshnessWindow returns the fresh-authentication window of the session policy.
+// With no session policy service, it is session.DefaultFreshAuth. It
 // asks no setting, so each check of a sign-in reads the same window.
 func (h *Handler) freshnessWindow(ctx context.Context) freshWindow {
-	set := session.DefaultTokenFreshness
+	set := session.DefaultFreshAuth
 
 	if h.sessions != nil {
 		policy, err := h.sessions.Policy(ctx)
@@ -203,13 +215,13 @@ func (h *Handler) freshnessWindow(ctx context.Context) freshWindow {
 			// or turn the check off: an unknown window is 0.
 			set = 0
 		} else {
-			set = policy.TokenFreshness
+			set = policy.FreshAuth
 		}
 	}
 
 	window, ok := newFreshWindow(set)
 	if !ok {
-		// Defense in depth: ValidTokenFreshness refuses an out-of-range
+		// Defense in depth: ValidFreshAuth refuses an out-of-range
 		// window at the write of the session policy (internal/api/server/
 		// sessionpolicy.go), and sessionauth.Fresh refuses a window of 0.
 		// This check stays, so that a row that another version wrote cannot
@@ -221,16 +233,16 @@ func (h *Handler) freshnessWindow(ctx context.Context) freshWindow {
 	return window
 }
 
-// checkTokenFreshness refuses a token change, or a change of the session
+// checkFreshAuth refuses a token change, or a change of the session
 // policy, from a console session whose sign-in is older than the token
 // freshness window of the session policy. A request with no console
 // session, for example one with an access token, returns
 // errFreshStepRequired. A sign-in after now is too old. A window of 0 asks
 // at each step, so no sign-in passes. With no session policy
-// service, the window is session.DefaultTokenFreshness.
+// service, the window is session.DefaultFreshAuth.
 //
 // With the setting freshAuthEnabled off, it returns nil: nothing is asked.
-func (h *Handler) checkTokenFreshness(r *http.Request) error {
+func (h *Handler) checkFreshAuth(r *http.Request) error {
 	// Defense in depth: requireFresh asks the guard too. This guard stays, so
 	// that a caller of this check, for example a service through the context,
 	// cannot skip the setting. It does not rely on the services or the store.
@@ -276,7 +288,7 @@ func (h *Handler) freshRequired(ctx context.Context) bool {
 	return h.freshGuard.Require(ctx, "") != nil
 }
 
-// checkSignInFreshness runs the fresh step check of checkTokenFreshness with
+// checkSignInFreshness runs the fresh step check of checkFreshAuth with
 // no policy. It is the proof of a person, and the setting does not turn it
 // off. A caller that uses it for a step asks the policy first.
 //

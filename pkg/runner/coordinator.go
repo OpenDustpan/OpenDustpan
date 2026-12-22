@@ -36,6 +36,10 @@ type Work struct {
 	// sweep: the coordinator of a pool for sweeps uses its own read-only
 	// service account (ServiceAccountFor).
 	ServiceAccount string
+	// UntrustedPreview is true for a preview of an untrusted ref. Such a
+	// claim runs only as a service account in ServiceAccounts.Previews, and
+	// never as ServiceAccounts.Default (ServiceAccountForOperation).
+	UntrustedPreview bool
 	// Deadline is the longest time that the launcher may run: the sum of
 	// the timeouts of the steps or the timeout of the sweep, plus the grace
 	// periods and the allowances (LimitsFor).
@@ -60,6 +64,9 @@ type ServiceAccounts struct {
 	// Allowed lists the service accounts that a Job of a pool for jobs may
 	// run as.
 	Allowed []string
+	// Previews lists the service accounts that carry the flag "allowed for
+	// untrusted previews". Each one must also be in Allowed.
+	Previews []string
 }
 
 // ServiceAccountFor returns the service account of the Job of w for a
@@ -100,6 +107,38 @@ func ServiceAccountFor(p Purpose, w *Work, sa *ServiceAccounts) (string, error) 
 	}
 
 	return name, nil
+}
+
+// ErrPreviewIdentity reports an untrusted preview with no service account, or
+// with a service account that ServiceAccounts.Previews does not list. It wraps
+// ErrInvalid.
+var ErrPreviewIdentity = fmt.Errorf("%w: the identity is not allowed for an untrusted preview", ErrInvalid)
+
+// ServiceAccountForOperation returns the service account of the pod of an
+// operation. For a claim that is not an untrusted preview, it returns
+// ServiceAccountFor. For an untrusted preview, it returns w.ServiceAccount only
+// when sa.Previews lists it and ServiceAccountFor accepts it. It never uses
+// sa.Default for an untrusted preview: an empty w.ServiceAccount returns
+// ErrPreviewIdentity, and the coordinator starts no Job.
+func ServiceAccountForOperation(p Purpose, w *Work, sa *ServiceAccounts) (string, error) {
+	if w == nil || sa == nil {
+		return "", fmt.Errorf("%w: no work or no service accounts", ErrInvalid)
+	}
+
+	if !w.UntrustedPreview {
+		return ServiceAccountFor(p, w, sa)
+	}
+
+	if w.ServiceAccount == "" {
+		return "", fmt.Errorf("%w: the preview names no service account, and the default is never used",
+			ErrPreviewIdentity)
+	}
+
+	if !slices.Contains(sa.Previews, w.ServiceAccount) {
+		return "", fmt.Errorf("%w: service account %q", ErrPreviewIdentity, w.ServiceAccount)
+	}
+
+	return ServiceAccountFor(p, w, sa)
 }
 
 // The time from a claim to the job session. A Job or a sandbox can wait

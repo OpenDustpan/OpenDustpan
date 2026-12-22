@@ -19,7 +19,10 @@ const (
 	backupColPrincipalID = "principal_id"
 	backupColEndedAtMs   = "ended_at_ms"
 	backupColError       = "error"
+	colAttempt           = "attempt"
+	backupColProbeID     = "probe_id"
 	backupColName        = "name"
+	backupColDescription = "description"
 	backupColIssuer      = "issuer"
 	backupColNameKey     = "name_key"
 	backupColNamespace   = "namespace"
@@ -144,6 +147,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"journal_records_changed",
 				backupColJobID,
 				"git_head",
+				"cli_version",
 			},
 		},
 		{
@@ -477,6 +481,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
 		sqliteDriftBackupTables(),
+		sqliteChangeOrderBackupTables(),
 		sqliteUnitSettingsBackupTables(),
 		sqliteGitHostBackupTables(),
 		sqliteRegistryBackupTables(),
@@ -594,7 +599,7 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableDurableOperations,
 			columns: []string{
-				"id", "start_key", backupColKind, "input", backupColVersion, "state", "attempt", "expiries",
+				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
@@ -623,7 +628,7 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableBackups,
 			columns: []string{
-				"id", backupColState, backupColStartedAtMs, backupColEndedAtMs, backupColTarget, "error", "attempt",
+				"id", backupColState, backupColStartedAtMs, backupColEndedAtMs, backupColTarget, "error", colAttempt,
 			},
 		},
 		{
@@ -642,6 +647,7 @@ func sqliteControlTables() []sqliteBackupTable {
 				"audit_events",
 				"cleanup_deferrals",
 				"cleanup_wait",
+				"swap_tries",
 			},
 		},
 		{
@@ -725,11 +731,23 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 	}
 }
 
+// sqliteJobSweepTables lists the table of the place of the walk of the job
+// artifact sweep: a backup leaves it out, and a restore empties it.
+func sqliteJobSweepTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table:   backup.TableJobArtifactSweepCursor,
+			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
+		},
+	}
+}
+
 // sqliteEmptiedTables lists the column list of every table of
 // backup.EmptiedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
+		sqliteJobSweepTables(),
 		sqliteSessionKeyTables(),
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
@@ -846,11 +864,11 @@ func sqliteAgentEmptiedTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   "agent_connection_pending",
-			columns: []string{"probe_id", sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs},
+			columns: []string{backupColProbeID, sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs},
 		},
 		{
 			table:   "agent_probes",
-			columns: []string{"probe_id", "started_at_ms", "document_hash", backupColState},
+			columns: []string{backupColProbeID, "started_at_ms", "document_hash", backupColState},
 		},
 	}
 }
@@ -988,6 +1006,8 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColUpdatedAtMs,
 				backupColDeletedAtMs,
 				"closed_to_identity_provider",
+				"trusted_by",
+				"trusted_at_ms",
 			},
 		},
 		{
@@ -1133,6 +1153,13 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 		{
 			table:   "session_policy",
 			columns: []string{"id", "idle_ms", "max_length_ms", backupColUpdatedAtMs, "token_freshness_ms"},
+		},
+		{
+			table: "agent_probe_usage",
+			columns: []string{
+				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
+				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
+			},
 		},
 		{
 			table: "agent_secret_items",

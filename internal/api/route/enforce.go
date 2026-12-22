@@ -92,9 +92,11 @@ var errNoStep = errors.New(
 //  1. a public route serves with no principal and the zero target;
 //  2. the Guard authenticates the credential, and the context gets the
 //     session of a console request;
-//  3. Resolve reads the target;
-//  4. Authorize checks the principal on the target;
-//  5. Serve handles the request.
+//  3. the Guard checks the client address against the IP allowlist of the
+//     namespace in the path, before any read of the target;
+//  4. Resolve reads the target;
+//  5. Authorize checks the principal on the target;
+//  6. Serve handles the request.
 //
 // The first error stops the request, and write answers it. A route with an
 // unknown scope, a missing step, or an authorized route that declares no
@@ -154,6 +156,12 @@ func authorized[T any](g Guard, write ErrorWriter, s Steps[T]) http.HandlerFunc 
 			ctx = context.WithValue(ctx, jobCallerKey{}, p)
 		}
 		r = r.WithContext(ctx)
+
+		if err = g.CheckAddress(ctx, r, p); err != nil {
+			write(ctx, w, err)
+
+			return
+		}
 
 		target, err := s.Resolve(w, r)
 		if err != nil {

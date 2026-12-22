@@ -195,10 +195,10 @@ func (a *Authorizer) Authorize(
 	action identity.Action,
 	obj identity.Object,
 ) error {
-	// The namespace service principal is decided before every other rule,
-	// also before the administrator shortcut, and reads no store.
+	// A reserved subject is denied before every other rule, also before the
+	// administrator shortcut, and reads no store.
 	if identity.IsNamespaceServiceSubject(p.Subject) {
-		return authorizeNamespaceService(p, action, obj)
+		return denyReservedSubject(p, action, obj)
 	}
 
 	if p.Admin {
@@ -226,27 +226,15 @@ func (a *Authorizer) Authorize(
 	return nil
 }
 
-// authorizeNamespaceService decides an action of a principal with the subject
-// of a namespace service principal. The principal holds one action,
-// identity.ActionUnitRunPlan, on the units of its own namespace. Every other
-// case is denied: another credential, the administrator flag, a malformed
-// subject, another action, another namespace and an object that is not a
-// unit.
-func authorizeNamespaceService(p identity.Principal, action identity.Action, obj identity.Object) error {
-	ns, valid := identity.NamespaceServiceOf(p.Subject)
-
-	// Defense in depth: the principal API and the token services refuse this
-	// subject too; this rule stays so that a principal that came from
-	// another path never gets an action, also with Admin set.
-	allowed := valid && p.IsNamespaceService() &&
-		action == identity.ActionUnitRunPlan &&
-		obj.IsUnit() && obj.Namespace() == ns
-
-	if !allowed {
-		return deny(p, action, obj)
-	}
-
-	return nil
+// denyReservedSubject denies every action of a principal with a reserved
+// subject. Code gives no principal an action: every permission is a stored
+// grant.
+//
+// Defense in depth: the principal API and the token services refuse this
+// subject too; this rule stays so that a principal that came from another
+// path never gets an action, also with Admin set.
+func denyReservedSubject(p identity.Principal, action identity.Action, obj identity.Object) error {
+	return deny(p, action, obj)
 }
 
 // deny returns the error of a refused action.
@@ -727,6 +715,7 @@ func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj 
 	}
 
 	grants = confineInstallationGrants(grants, chain)
+	grants = confineHousekeepingGrants(p.Subject, grants)
 
 	roles, err := a.rolesOf(ctx, grants)
 	if err != nil {
@@ -968,7 +957,7 @@ func (a *Authorizer) subjectsOf(ctx context.Context, p identity.Principal) ([]Su
 
 	// Defense in depth: the callers above handle this subject before they
 	// call here; this check stays so that a new caller never reads the
-	// stores for a namespace service principal, which has no record.
+	// stores for a reserved subject, which has no record.
 	if identity.IsNamespaceServiceSubject(p.Subject) {
 		return nil, nil
 	}

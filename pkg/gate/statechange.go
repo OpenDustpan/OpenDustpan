@@ -25,8 +25,9 @@ const (
 
 // StateChange is what a write changes in the state of its unit, as the server
 // read it from the current state and the new state. It is tool-neutral: the
-// adapter of a tool computes it from its own state format. Only a rollback
-// holds both states in the server, so only a rollback gives a StateChange.
+// adapter of a tool computes it from its own state format. The server holds
+// both states only for a rollback and for an unlocked write of the OpenTofu
+// HTTP backend, so only these two give a StateChange.
 // The facts state.resources and state.removed come from it, and from nothing
 // else.
 type StateChange struct {
@@ -70,12 +71,17 @@ func (sc *StateChange) validate(op OperationKind) error {
 	// store gives valid values. This check stays so that a new adapter, or a
 	// bug in one, cannot put an invented fact into a decision. It does not
 	// rely on the adapter.
-	if op != OperationRollback {
-		return fmt.Errorf("%w: a state change is valid for the operation %q only, not %q",
-			ErrInvalid, OperationRollback, op)
+	if op != OperationRollback && op != OperationUnlockedWrite {
+		return fmt.Errorf("%w: a state change is valid for the operations %q and %q only, not %q",
+			ErrInvalid, OperationRollback, OperationUnlockedWrite, op)
 	}
 
-	if sc.Current == "" || len(sc.Current) > MaxVersionIDBytes || hasControl(sc.Current) {
+	// A rollback restores a version over the current one, so a current
+	// version exists. An unlocked write can be the first state of its unit:
+	// then the change names no current version, and the adapter writes only
+	// if the unit still has no state.
+	if (sc.Current == "" && op != OperationUnlockedWrite) || len(sc.Current) > MaxVersionIDBytes ||
+		hasControl(sc.Current) {
 		return fmt.Errorf("%w: the state change names no valid current state version", ErrInvalid)
 	}
 

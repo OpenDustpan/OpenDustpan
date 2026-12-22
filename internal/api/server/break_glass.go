@@ -87,6 +87,12 @@ var errBreakGlassOutsideReach = &codedError{
 // not on each account: it also depends on the grants and the passkeys of the
 // account.
 //
+// LastTestAt is the time of the last sign-in of the account, its last test,
+// or null when it never signed in. TestDueAt is the time at which the next
+// test is due: the last sign-in, or the creation when the account never
+// signed in, plus the test period of the list. TestDue is true when the time
+// of the answer is at or after TestDueAt.
+//
 // Contract: never remove or rename these fields.
 type breakGlassAccountResponse struct {
 	ID          string        `json:"id"`
@@ -96,19 +102,24 @@ type breakGlassAccountResponse struct {
 	CreatedAt   string        `json:"createdAt"`
 	DisabledAt  *string       `json:"disabledAt"`
 	Passkeys    []passkeyBody `json:"passkeys"`
+	LastTestAt  *string       `json:"lastTestAt"`
+	TestDueAt   string        `json:"testDueAt"`
+	TestDue     bool          `json:"testDue"`
 }
 
 // breakGlassListResponse is the list of the break-glass accounts with the
 // live count. Working is the count of the accounts that the floor rule
 // counts at the request time. Missing is the count that the installation
-// needs to reach the floor, 0 at or above it.
+// needs to reach the floor, 0 at or above it. TestPeriod is the effective
+// value of the setting principal.breakGlassTestPeriod, as a Go duration.
 //
 // Contract: never remove or rename these fields.
 type breakGlassListResponse struct {
-	Accounts []breakGlassAccountResponse `json:"accounts"`
-	Working  int64                       `json:"working"`
-	Missing  int64                       `json:"missing"`
-	Floor    int                         `json:"floor"`
+	Accounts   []breakGlassAccountResponse `json:"accounts"`
+	Working    int64                       `json:"working"`
+	Missing    int64                       `json:"missing"`
+	Floor      int                         `json:"floor"`
+	TestPeriod string                      `json:"testPeriod"`
 }
 
 // addBreakGlassRequest is the body of a break-glass add: the person and the
@@ -282,11 +293,32 @@ func (h *Handler) listBreakGlass(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
+	now := h.now()
+
+	// A list that cannot read the test period answers the error: it never
+	// shows a default period in place of the stored one.
+	period, err := h.principals.BreakGlassTestPeriodNow(ctx)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A list that cannot read the sign-ins answers the error: it never shows
+	// an account as tested, or as not due, without the read.
+	tests, err := h.principals.LastBreakGlassTests(ctx, accounts)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	out := breakGlassListResponse{
-		Accounts: make([]breakGlassAccountResponse, 0, len(accounts)),
-		Working:  working,
-		Missing:  0,
-		Floor:    principal.FloorWorkingPaths,
+		Accounts:   make([]breakGlassAccountResponse, 0, len(accounts)),
+		Working:    working,
+		Missing:    0,
+		Floor:      principal.FloorWorkingPaths,
+		TestPeriod: period.String(),
 	}
 
 	if working < principal.FloorWorkingPaths {
@@ -307,7 +339,14 @@ func (h *Handler) listBreakGlass(w http.ResponseWriter, r *http.Request, p ident
 			return
 		}
 
-		out.Accounts = append(out.Accounts, breakGlassAccountOf(*account, keys))
+		item, testErr := breakGlassAccountOf(*account, keys, tests[account.ID], now, period)
+		if testErr != nil {
+			h.writeError(ctx, w, testErr)
+
+			return
+		}
+
+		out.Accounts = append(out.Accounts, item)
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
@@ -376,6 +415,14 @@ func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
+	// The answer of the add shows the first test of the account. A test
+	// period that the server cannot read stops the add before it stores
+	// anything.
+	period, ok := h.addBreakGlassTestPeriod(w, r, p)
+	if !ok {
+		return
+	}
+
 	entry := callerEntry(r, p, identity.ActionServerManagePrincipals)
 
 	// One call stores the person and its passkey in one transaction, so a
@@ -393,7 +440,43 @@ func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusCreated, breakGlassAccountOf(account, []mfa.Passkey{stored}))
+	h.writeNewBreakGlassAccount(ctx, w, account, stored, period)
+}
+
+// addBreakGlassTestPeriod reads the test period for an add. On an error it
+// writes the failure entry and the error answer, and returns false.
+func (h *Handler) addBreakGlassTestPeriod(
+	w http.ResponseWriter, r *http.Request, p identity.Principal,
+) (time.Duration, bool) {
+	period, err := h.principals.BreakGlassTestPeriodNow(r.Context())
+	if err != nil {
+		h.appendServerChangeReason(r, p, serverChange{
+			at: h.now(), action: identity.ActionServerManagePrincipals, object: tagBreakGlass,
+			outcome: audit.OutcomeFailure,
+		}, refusalReason(err))
+		h.writeError(r.Context(), w, err)
+
+		return 0, false
+	}
+
+	return period, true
+}
+
+// writeNewBreakGlassAccount answers 201 with the account that an add stored.
+// A new account never signed in: its first test is due one test period after
+// its creation.
+func (h *Handler) writeNewBreakGlassAccount(
+	ctx context.Context, w http.ResponseWriter, account principal.Principal, stored mfa.Passkey,
+	period time.Duration,
+) {
+	item, err := breakGlassAccountOf(account, []mfa.Passkey{stored}, time.Time{}, h.now(), period)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusCreated, item)
 }
 
 // rotateBreakGlass serves POST /api/dustpan/v1/break-glass/accounts/{id}/rotate:
@@ -813,13 +896,29 @@ func decodePasskeyValue(field, value string, maxLen int) ([]byte, error) {
 	return b, nil
 }
 
-// breakGlassAccountOf returns the wire form of account with its passkeys.
-func breakGlassAccountOf(account principal.Principal, keys []mfa.Passkey) breakGlassAccountResponse {
+// breakGlassAccountOf returns the wire form of account with its passkeys and
+// the state of its regular test at now under period. last is the time of its
+// last test, or zero when it never signed in. It returns ErrInvalid for a
+// period outside the bounds of the setting.
+func breakGlassAccountOf(
+	account principal.Principal, keys []mfa.Passkey, last, now time.Time, period time.Duration,
+) (breakGlassAccountResponse, error) {
+	dueAt, due, err := principal.BreakGlassTestDue(account.CreatedAt, last, now, period)
+	if err != nil {
+		return breakGlassAccountResponse{}, fmt.Errorf("the test state of break-glass account %s: %w", account.ID, err)
+	}
+
 	out := breakGlassAccountResponse{
 		ID: account.ID, Subject: account.Subject, DisplayName: account.DisplayName,
 		Enabled:   account.DisabledAt.IsZero(),
 		CreatedAt: wireTime(account.CreatedAt), DisabledAt: nil,
-		Passkeys: make([]passkeyBody, 0, len(keys)),
+		Passkeys:   make([]passkeyBody, 0, len(keys)),
+		LastTestAt: nil, TestDueAt: wireTime(dueAt), TestDue: due,
+	}
+
+	if !last.IsZero() {
+		at := wireTime(last)
+		out.LastTestAt = &at
 	}
 
 	if !account.DisabledAt.IsZero() {
@@ -831,5 +930,5 @@ func breakGlassAccountOf(account principal.Principal, keys []mfa.Passkey) breakG
 		out.Passkeys = append(out.Passkeys, passkeyBodyOf(keys[i]))
 	}
 
-	return out
+	return out, nil
 }

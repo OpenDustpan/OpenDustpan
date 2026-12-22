@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/reducingroute"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
@@ -81,7 +82,7 @@ func TestReducingRunnerRoutesFollowTheList(t *testing.T) {
 	fill := strings.NewReplacer("{namespace}", "acme", "{runner}", "rn-1", "{pool}", "pool-1", "{id}", "rjt-1",
 		"{principal}", "p-1", "{collection}", "c-1")
 
-	for _, entry := range maintenance.ReducingRoutes() {
+	for _, entry := range reducingroute.Routes() {
 		want := strings.HasPrefix(entry.Pattern, runnerAPIPrefix)
 
 		t.Run(entry.Method+" "+entry.Pattern, func(t *testing.T) {

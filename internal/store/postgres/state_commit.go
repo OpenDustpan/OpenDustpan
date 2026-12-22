@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -140,6 +141,25 @@ func (c stateCommit) commitFinalize(
 	}
 
 	return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+		return finalizeInTx(ctx, unitStateTx{q: q, logger: c.store.logger}, sv, row, expect)
+	})
+}
+
+// finalizeRestore finalizes the restored version sv as commitFinalize does and
+// appends the audit entry e of the restore in the same transaction.
+func (c stateCommit) finalizeRestore(
+	ctx context.Context, sv workspace.StateVersion, expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	if err := workspace.CheckRestoreEntry(sv, e); err != nil {
+		return err
+	}
+
+	row, err := codec.FinalizeStateVersionRow(sv)
+	if err != nil {
+		return err
+	}
+
+	return c.store.inFencedAuditedTx(ctx, c.fence, &e, func(q *db.Queries) error {
 		return finalizeInTx(ctx, unitStateTx{q: q, logger: c.store.logger}, sv, row, expect)
 	})
 }

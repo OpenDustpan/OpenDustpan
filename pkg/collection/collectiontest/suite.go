@@ -12,6 +12,7 @@
 package collectiontest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -83,6 +84,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "the unit IDs of a missing collection are not found", test: testListCollectionUnitIDsMissing},
 		{name: "the unit IDs of a re-created collection need its new ID", test: testListCollectionUnitIDsRecreated},
 		{name: "a placed stack is made in its collection", test: testCreateStackPlaced},
+		{name: "a placed stack create appends one entry and a refused one none", test: testCreateStackPlacedAudit},
 		{name: "a placed stack that cannot join makes no stack", test: testCreateStackPlacedRefused},
 		{name: "a placed duplicate leaves the old stack as it was", test: testCreateStackPlacedDuplicate},
 		{name: "a placed workspace is made in its collection", test: testCreateWorkspacePlaced},
@@ -1058,6 +1060,88 @@ func testCreateStackPlaced(t *testing.T, s Store) {
 	entries, err := s.ListUnits(t.Context(), ns.Name)
 	if err != nil || len(entries) != 1 || entries[0].Collection != c.Ref.Name.String() {
 		t.Errorf("inventory after a placed create = %+v, %v; want the collection shown", entries, err)
+	}
+}
+
+// auditLister lists the audit entries of a namespace. A store that does not
+// list them skips the audit case.
+type auditLister interface {
+	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
+}
+
+// createUnitEntries returns the entries of ns with the action
+// collection:create-unit, the action of the entry of a placed create.
+func createUnitEntries(t *testing.T, s Store, ns namespace.Name) []audit.Entry {
+	t.Helper()
+
+	lister, ok := s.(auditLister)
+	if !ok {
+		t.Skip("store does not list audit entries")
+	}
+
+	listing, err := lister.List(t.Context(), ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit entries: %v", err)
+	}
+
+	var out []audit.Entry
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Action == string(identity.ActionCollectionCreateUnit) {
+			out = append(out, listing.Entries[i])
+		}
+	}
+
+	return out
+}
+
+// testCreateStackPlacedAudit checks that a placed stack create appends its
+// placement entry, the entry of the create, in its transaction: one entry for
+// a create, with the stable ID of the stack, and no entry for a create that
+// the store refuses.
+func testCreateStackPlacedAudit(t *testing.T, s Store) {
+	t.Helper()
+
+	ns := newNamespace(t, s, "acme")
+	c := newCollection(t, ns.Name, "payments")
+
+	if err := createColl(t, s, c, ns.Fence()); err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+
+	entry := auditFor(ns.Fence())
+	entry.Action = string(identity.ActionCollectionCreateUnit)
+	entry.Object = "stack:acme/web/prod"
+
+	st := newPulumiStack(ns.Name, "web", "prod")
+	p := stack.Placement{Collection: c.Ref, CollectionID: c.ID, Entry: entry}
+
+	if err := s.CreateStackPlaced(t.Context(), st, p, ns.Fence()); err != nil {
+		t.Fatalf("CreateStackPlaced: %v", err)
+	}
+
+	entries := createUnitEntries(t, s, ns.Name)
+	if len(entries) != 1 || entries[0].Kind != audit.KindChange || entries[0].Outcome != audit.OutcomeSuccess ||
+		entries[0].ObjectID != st.ID.String() || entries[0].Subject != testSubject {
+		t.Fatalf("entries after a placed create = %+v, want one change entry of stack %s", entries, st.ID)
+	}
+
+	// A second create of the same stack name, and a create into a collection
+	// ID that is not stored, are refused and append nothing.
+	again := newPulumiStack(ns.Name, "web", "prod")
+	if err := s.CreateStackPlaced(t.Context(), again, p, ns.Fence()); err == nil {
+		t.Fatal("a second create of web/prod was not refused")
+	}
+
+	other := newPulumiStack(ns.Name, "web", "dev")
+	wrong := stack.Placement{Collection: c.Ref, CollectionID: "col-not-stored", Entry: entry}
+
+	if err := s.CreateStackPlaced(t.Context(), other, wrong, ns.Fence()); err == nil {
+		t.Fatal("a create into a collection ID that is not stored was not refused")
+	}
+
+	if n := len(createUnitEntries(t, s, ns.Name)); n != 1 {
+		t.Fatalf("entries after the refused creates = %d, want 1", n)
 	}
 }
 

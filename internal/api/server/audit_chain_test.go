@@ -14,6 +14,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -89,6 +90,7 @@ func newAuditChainHandlerWorkers(
 	sessions := newStoreSessions(t, openRouteTestStore(t))
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -126,8 +128,10 @@ func newAuditChainHandlerWorkers(
 		AuditChain:         chain,
 		AuditSinks:         nil,
 		SignIn:             sessions.signIn(),
+		ConsoleSignIn:      consolesignin.Stored,
 		Journal:            nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,

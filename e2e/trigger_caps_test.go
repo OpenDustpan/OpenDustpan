@@ -52,6 +52,12 @@ func checkTriggerCaps(t *testing.T, env *e2e.Env) {
 			`{"data":{"type":"workspaces","attributes":{"name":"`+name+`"}}}`, http.StatusCreated, nil)
 		ids[name] = unitIDOf(ctx, t, env, admin.token.Secret, name)
 	}
+	// A trigger save needs a runner pool for jobs in the namespace.
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: triggersAgent, Name: "create the runner pool", Method: http.MethodPost,
+		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/runner-pools",
+		Body: `{"name":"ci","purpose":"jobs"}`, Want: http.StatusCreated, Scheme: "token", Check: nil,
+	})
 	path := func(name string) string {
 		return "/api/dustpan/v1/namespaces/" + refusalNamespace + "/units/" + ids[name] + "/triggers"
 	}

@@ -44,6 +44,7 @@ func portableRunnerTables() []PortableTable {
 				{Name: "isolation", Kind: KindText},
 				{Name: "git_mode", Kind: KindText},
 				{Name: "git_helper", Kind: KindText},
+				{Name: "pod_check", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 			},

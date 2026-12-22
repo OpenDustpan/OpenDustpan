@@ -293,6 +293,7 @@ func (r *workerRig) service(t *testing.T, w workerService) *backup.RestoreServic
 		CleanupLockWait: w.lockWait, RetryBase: time.Millisecond, Now: nil, Logger: nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("restore service of %s: %v", w.owner, err)

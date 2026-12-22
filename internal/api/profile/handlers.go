@@ -1,9 +1,7 @@
 package profile
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,6 +32,10 @@ const (
 	maxBodyBytes = 1 << 20
 	// noStore is the Cache-Control of an answer that can hold a secret.
 	noStore = "no-store"
+	// headerContentType and contentTypeJSON make the Content-Type header of
+	// an answer that a write keeps for a replay.
+	headerContentType = "Content-Type"
+	contentTypeJSON   = "application/json"
 )
 
 // profileEntry is one profile as the API answers it. Revision is the number
@@ -62,6 +64,17 @@ type revisionEntry struct {
 	Reason    string       `json:"reason,omitempty"`
 	Document  *string      `json:"document,omitempty"`
 	Entries   []entryValue `json:"entries,omitempty"`
+	// Retracted is set for a retracted revision: nobody opens, imports,
+	// tags or rolls back to it.
+	Retracted *retractionEntry `json:"retracted,omitempty"`
+}
+
+// retractionEntry is the record of a retracted revision.
+type retractionEntry struct {
+	Replacement int    `json:"replacement"`
+	Reason      string `json:"reason"`
+	RetractedBy string `json:"retractedBy"`
+	RetractedAt string `json:"retractedAt"`
 }
 
 // jsonValue is a value of any JSON type. It has its own type so that the
@@ -91,10 +104,19 @@ func toProfile(p profile.Profile) profileEntry {
 }
 
 func toRevision(r profile.Revision) revisionEntry {
-	return revisionEntry{
+	out := revisionEntry{
 		Profile: string(r.Profile), Revision: r.Number, SHA256: r.SHA256, Author: r.Author,
-		CreatedAt: formatTime(r.CreatedAt), Reason: r.Reason, Document: nil, Entries: nil,
+		CreatedAt: formatTime(r.CreatedAt), Reason: r.Reason, Document: nil, Entries: nil, Retracted: nil,
 	}
+
+	if r.Retracted != nil {
+		out.Retracted = &retractionEntry{
+			Replacement: r.Retracted.Replacement, Reason: r.Retracted.Reason, RetractedBy: r.Retracted.By,
+			RetractedAt: formatTime(r.Retracted.At),
+		}
+	}
+
+	return out
 }
 
 func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue {
@@ -179,7 +201,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, p identity.Prin
 		return
 	}
 
-	h.send(ctx, w, createdAnswer(obj), profile.Written{Profile: created, Revision: &rev})
+	h.send(ctx, w, createdAnswer(obj), profile.Written{Profile: created, Revision: &rev, Tag: nil, Labels: nil})
 }
 
 // answerFunc makes the answer of a write from the result that the store
@@ -236,16 +258,7 @@ func profileAnswer(status int, p profile.Profile, rev *profile.Revision) (idempo
 	r := toRevision(*rev)
 	entry.LatestRevision = &r
 
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(entry); err != nil {
-		return idempotency.Answer{}, fmt.Errorf("encode profile: %w", err)
-	}
-
-	return idempotency.Answer{
-		Headers: map[string]string{"Content-Type": "application/json", "ETag": p.ETag()},
-		Body:    buf.Bytes(),
-		Status:  status,
-	}, nil
+	return jsonAnswer(status, p.ETag(), entry)
 }
 
 // send writes the answer that build makes for the result of a write.
@@ -364,8 +377,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, p identity.Princi
 	}
 
 	resp := listResponse{Profiles: make([]profileEntry, 0, len(page.Profiles)), NextPageToken: ""}
-	for _, pr := range page.Profiles {
-		resp.Profiles = append(resp.Profiles, toProfile(pr))
+	for i := range page.Profiles {
+		resp.Profiles = append(resp.Profiles, toProfile(page.Profiles[i]))
 	}
 
 	if page.Next != "" {
@@ -533,14 +546,14 @@ func (h *Handler) listRevisions(w http.ResponseWriter, r *http.Request, p identi
 
 	resp := listRevisionsResponse{Revisions: make([]revisionEntry, 0, len(revs)), NextPageToken: ""}
 
-	for i, rev := range revs {
+	for i := range revs {
 		if i == size {
 			resp.NextPageToken = strconv.Itoa(revs[i-1].Number)
 
 			break
 		}
 
-		resp.Revisions = append(resp.Revisions, toRevision(rev))
+		resp.Revisions = append(resp.Revisions, toRevision(revs[i]))
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, resp)
@@ -627,12 +640,12 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, p identity.Princ
 		return
 	}
 
-	h.send(ctx, w, savedAnswer(op.status), profile.Written{Profile: updated, Revision: &rev})
+	h.send(ctx, w, savedAnswer(op.status), profile.Written{Profile: updated, Revision: &rev, Tag: nil, Labels: nil})
 }
 
 // readOptions reads the revision path value and the showSecrets query value.
 func readOptions(r *http.Request, revision string) (profile.ReadOptions, error) {
-	opts := profile.ReadOptions{Fresh: nil, Revision: 0, Reveal: false}
+	opts := profile.ReadOptions{Fresh: nil, Revision: 0, Tag: "", Reveal: false}
 
 	if raw := queryOf(r).Get("showSecrets"); raw != "" {
 		b, err := strconv.ParseBool(raw)
@@ -643,17 +656,25 @@ func readOptions(r *http.Request, revision string) (profile.ReadOptions, error) 
 		opts.Reveal = b
 	}
 
-	if revision != "" && revision != "latest" {
-		n, err := strconv.Atoi(revision)
-		if err != nil || n < 1 {
-			return opts, problem.BadRequest(
-				errcode.RequestInvalidPath,
-				"revision must be a number of 1 or more, or latest",
-			)
-		}
-
-		opts.Revision = n
+	if revision == "" || revision == string(profile.TagLatest) {
+		return opts, nil
 	}
+
+	if n, err := strconv.Atoi(revision); err == nil && n >= 1 {
+		opts.Revision = n
+
+		return opts, nil
+	}
+
+	tag, err := profile.ParseTagName(revision)
+	if err != nil {
+		return opts, problem.BadRequest(
+			errcode.RequestInvalidPath,
+			"revision must be a number of 1 or more, latest or a tag name",
+		)
+	}
+
+	opts.Tag = tag
 
 	return opts, nil
 }

@@ -6,16 +6,16 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
+// serviceActor returns an actor with the reserved subject of acme, in the form
+// that the removed namespace service principal had.
 func serviceActor(t *testing.T) job.Actor {
 	t.Helper()
 
-	p, err := identity.NamespaceService("acme")
-	if err != nil {
-		t.Fatalf("NamespaceService(acme) = %v", err)
-	}
+	p := identitytest.ReservedPrincipal("acme")
 
 	return job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: actorOf("x").AuthAt}
 }
@@ -104,29 +104,41 @@ func TestStartTrigger(t *testing.T) {
 			&job.TriggerRef{ID: "Bad ID", Saver: "x"}, job.ErrInvalid,
 		},
 		{
-			"the service principal with the source trigger", serviceActor, job.SourceTrigger, ref, nil,
+			"the removed service principal with the source trigger",
+			serviceActor,
+			job.SourceTrigger,
+			ref,
+			identity.ErrDenied,
 		},
 		{
-			"the service principal with the source schedule", serviceActor, job.SourceSchedule, ref, nil,
+			"the removed service principal with the source schedule",
+			serviceActor,
+			job.SourceSchedule,
+			ref,
+			identity.ErrDenied,
 		},
 		{
-			"the service principal with the source forge", serviceActor, job.SourceForge, ref, nil,
+			"the removed service principal with the source forge",
+			serviceActor,
+			job.SourceForge,
+			ref,
+			identity.ErrDenied,
 		},
 		{
-			"the service principal with the source api", serviceActor, job.SourceAPI, ref, job.ErrInvalid,
+			"the removed service principal with the source api", serviceActor, job.SourceAPI, ref, identity.ErrDenied,
 		},
 		{
-			"the service principal with no source", serviceActor, "", ref, job.ErrInvalid,
+			"the removed service principal with no source", serviceActor, "", ref, identity.ErrDenied,
 		},
 		{
-			"the service principal with the source self-service",
+			"the removed service principal with the source self-service",
 			serviceActor,
 			job.SourceSelfService,
 			ref,
-			job.ErrInvalid,
+			identity.ErrDenied,
 		},
 		{
-			"the service principal with no trigger", serviceActor, job.SourceTrigger, nil, job.ErrInvalid,
+			"the removed service principal with no trigger", serviceActor, job.SourceTrigger, nil, identity.ErrDenied,
 		},
 		{
 			"a person with the service subject and no server credential", func(*testing.T) job.Actor {
@@ -217,10 +229,10 @@ func TestStartTriggerAuditAndCopy(t *testing.T) {
 	ref := &job.TriggerRef{ID: "trg-1", Saver: "user:grace"}
 
 	req := r.plan("")
-	req.Source = job.SourceTrigger
+	req.Source = job.SourceAPI
 	req.Trigger = ref
 
-	j, err := r.svc.Start(t.Context(), serviceActor(t), req)
+	j, err := r.svc.Start(t.Context(), adaActor(t), req)
 	if err != nil {
 		t.Fatalf("Start = %v", err)
 	}
@@ -237,8 +249,8 @@ func TestStartTriggerAuditAndCopy(t *testing.T) {
 	}
 
 	e := r.store.creates[0].entries[0]
-	if e.Subject != identity.NamespaceServiceSubject("acme") {
-		t.Errorf("audit subject = %q, want the namespace service principal", e.Subject)
+	if e.Subject != adaActor(t).Principal.Subject {
+		t.Errorf("audit subject = %q, want the caller of the manual fire", e.Subject)
 	}
 
 	got := map[string]string{}
@@ -246,7 +258,7 @@ func TestStartTriggerAuditAndCopy(t *testing.T) {
 		got[ch.Key] = ch.New
 	}
 
-	if got["trigger"] != "trg-1" || got["trigger-saver"] != "user:grace" || got["source"] != "trigger" {
+	if got["trigger"] != "trg-1" || got["trigger-saver"] != "user:grace" || got["source"] != "api" {
 		t.Errorf("audit changes = %v, want the trigger, its saver and the source", got)
 	}
 }

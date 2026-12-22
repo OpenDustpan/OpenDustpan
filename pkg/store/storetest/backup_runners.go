@@ -140,7 +140,8 @@ func joinBackupRunner(t *testing.T, ports RunnerPorts, acme namespace.Namespace,
 	entries := []audit.Entry{lifecycleEntry(acme.Name, "namespace:manage-runners")}
 
 	pool, err := ports.Pools.CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: acme.Name, Name: "builds", Purpose: runner.PurposeJobs,
+		PodCheck: "",
+		ID:       "", Namespace: acme.Name, Name: "builds", Purpose: runner.PurposeJobs,
 		Lease: runner.DefaultLease, Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      now(), UpdatedAt: now(),

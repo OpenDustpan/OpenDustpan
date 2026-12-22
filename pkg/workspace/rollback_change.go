@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"opendustpan.org/opendustpan/internal/ctxread"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // MaxRollbackInstances is the largest count of resource instances that the
@@ -78,13 +81,19 @@ func (s *Service) ReadRollbackChange(ctx context.Context, id ID, to StateVersion
 		return RollbackChange{}, err
 	}
 
-	return rollbackChangeOf(next, to, cur, current.ID)
+	return rollbackChangeOf(ctx, next, to, cur, current.ID)
 }
 
 // rollbackChangeOf computes the change from the two plain states. It reads no
 // store. The time and the memory of the computation grow with the size of the
 // states, not with its square, and MaxRollbackInstances bounds both.
-func rollbackChangeOf(next []byte, nextID StateVersionID, cur []byte, curID StateVersionID) (RollbackChange, error) {
+func rollbackChangeOf(
+	ctx context.Context,
+	next []byte,
+	nextID StateVersionID,
+	cur []byte,
+	curID StateVersionID,
+) (RollbackChange, error) {
 	nextEnc, err := IsClientEncrypted(next)
 	if err != nil {
 		return RollbackChange{}, fmt.Errorf("read the restored state %s: %w", nextID, err)
@@ -99,12 +108,12 @@ func rollbackChangeOf(next []byte, nextID StateVersionID, cur []byte, curID Stat
 		return RollbackChange{Current: curID, Resources: 0, Removed: nil, Encrypted: true}, nil
 	}
 
-	nextSet, err := stateInstances(next, nextID)
+	nextSet, err := stateInstances(ctx, next, nextID)
 	if err != nil {
 		return RollbackChange{}, err
 	}
 
-	curSet, err := stateInstances(cur, curID)
+	curSet, err := stateInstances(ctx, cur, curID)
 	if err != nil {
 		return RollbackChange{}, err
 	}
@@ -122,16 +131,38 @@ func rollbackChangeOf(next []byte, nextID StateVersionID, cur []byte, curID Stat
 	return RollbackChange{Current: curID, Resources: int64(len(nextSet)), Removed: removed, Encrypted: false}, nil
 }
 
-// stateInstances returns the set of the resource instance addresses of a
-// plaintext state. It fails closed on a document that is not a state, on a
-// resource entry or an instance entry that the server cannot read, and on a
-// state with more than MaxRollbackInstances instances.
-func stateInstances(state []byte, id StateVersionID) (map[string]struct{}, error) {
-	doc, err := decodeState(state)
+// decodeRollbackState decodes the state id of a rollback change. A document
+// that does not decode is ErrInvalidState. A read that stops because ctx ended
+// returns the error of ctx: the state is not invalid.
+func decodeRollbackState(ctx context.Context, state []byte, id StateVersionID) (any, error) {
+	doc, err := decodeState(ctx, state)
+	if ctxread.Ended(err) {
+		return nil, fmt.Errorf("read state %s: %w", id, err)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("%w: state %s: %w", ErrInvalidState, id, err)
 	}
 
+	return doc, nil
+}
+
+// stateInstances returns the set of the resource instance addresses of a
+// plaintext state. It fails closed on a document that is not a state, on a
+// resource entry or an instance entry that the server cannot read, and on a
+// state with more than MaxRollbackInstances instances.
+func stateInstances(ctx context.Context, state []byte, id StateVersionID) (map[string]struct{}, error) {
+	doc, err := decodeRollbackState(ctx, state, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return stateInstancesOf(doc, id)
+}
+
+// stateInstancesOf returns the set of the resource instance addresses of the
+// decoded plaintext state doc, as stateInstances does.
+func stateInstancesOf(doc any, id StateVersionID) (map[string]struct{}, error) {
 	entries, skipped := tofuStateResources(doc)
 	if skipped {
 		return nil, fmt.Errorf("%w: state %s holds a resource entry that the server cannot read", ErrInvalidState, id)
@@ -177,20 +208,33 @@ func stateInstances(state []byte, id StateVersionID) (map[string]struct{}, error
 }
 
 // RestoreExpecting works as Restore, and also finalizes the restored version
-// only if the current state version is expectCurrent. The store checks it in
+// only if the current state version is want.Current. The store checks it in
 // the finalize transaction, under the lock of the workspace row, so a write by
 // the same holder under the same lock cannot slip in between the read of the
-// current version and the finalize. An empty expectCurrent is an error: the
+// current version and the finalize. An empty want.Current is an error: the
 // caller must name the version that its gate decision read. A mismatch fails
 // with ErrConcurrentModification, and the service writes nothing. A retried
 // restore answers the version the first call made current before it checks, as
-// Restore does.
+// Restore does. want.Entry is the template of the audit entry of the restore,
+// as for Restore.
 func (s *Service) RestoreExpecting(
-	ctx context.Context, id ID, from StateVersionID, holder string, expectCurrent StateVersionID,
+	ctx context.Context, id ID, from StateVersionID, holder string, want ExpectedRestore,
 ) (StateVersion, error) {
-	if expectCurrent == "" {
+	if want.Current == "" {
 		return StateVersion{}, fmt.Errorf("%w: restore %s without the expected current version", ErrInvalidState, id)
 	}
 
-	return s.restoreChecked(ctx, id, from, holder, &expectCurrent)
+	expect := want.Current
+
+	return s.restoreChecked(ctx, id, from, holder, restoreWrite{expect: &expect, entry: want.Entry})
+}
+
+// ExpectedRestore is what RestoreExpecting needs beyond the source version and
+// the holder.
+type ExpectedRestore struct {
+	// Current is the state version that must still be current when the
+	// restore commits.
+	Current StateVersionID
+	// Entry is the template of the audit entry of the restore.
+	Entry audit.Entry
 }

@@ -211,6 +211,40 @@ func (b *ItemKeyBlobs) Key(ns namespace.ID, id ItemKeyID, version int, attempt s
 	return key, nil
 }
 
+// KeyOfRecord returns the blob key that the stored record id names with
+// info, in the namespace ns. A record that names no valid blob, for example a
+// record with no attempt part or with a version out of range, returns an error
+// that matches ErrInvalidItemRef and writes one refusal to the
+// IntegrityRecorder. The answer to the caller does not change: the read fails
+// closed.
+func (b *ItemKeyBlobs) KeyOfRecord(
+	ctx context.Context, ns namespace.ID, id ItemKeyID, info ItemKeyBlobInfo,
+) (blob.Key, error) {
+	key, err := b.Key(ns, id, info.Version, info.Attempt)
+	if errors.Is(err, ErrInvalidItemRef) {
+		return "", b.RefuseInvalidRecord(ctx, ns, err)
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return key, nil
+}
+
+// RefuseInvalidRecord writes one refusal of a read whose stored record names
+// no valid blob, in the namespace ns, and returns err. When the record of the
+// refusal fails, it returns err joined with that failure, so the caller still
+// sees the refusal. The record survives a canceled request: such a record
+// shows a fault of the store or an attack.
+func (b *ItemKeyBlobs) RefuseInvalidRecord(ctx context.Context, ns namespace.ID, err error) error {
+	if recErr := b.mismatches.RecordInvalidRecord(context.WithoutCancel(ctx), ns, "get"); recErr != nil {
+		return errors.Join(err, fmt.Errorf("record the refusal: %w", recErr))
+	}
+
+	return err
+}
+
 // NewKey returns a new blob key for one write of version of the item key id,
 // in the namespace ns, and its attempt part. Each call makes a new random
 // attempt part, so two writes never share a key: the first write of an item
@@ -273,10 +307,16 @@ func (b *ItemKeyBlobs) Get(ctx context.Context, ns namespace.ID, key blob.Key, w
 	// The record must name the key that the call reads, so that the size and
 	// the MD5 of one blob never check the bytes of another blob. A size out of
 	// range is a record that no writer made, so the read fails closed.
+	//
+	// Defense in depth: the store adapter refuses a stored record with no
+	// valid blob, and KeyOfRecord refuses one too. This check stays so that a
+	// caller that builds the key in another way still never reads a blob that
+	// its record does not name, and the refusal still has its audit entry.
 	parsed, err := ParseItemKeyBlobKey(key)
 	if err != nil || parsed.Version != want.Version || parsed.Attempt != want.Attempt ||
 		want.Size < 1 || want.Size > MaxWrappedItemKeyBytes {
-		return nil, fmt.Errorf("%w: the blob info does not name the item key blob key", ErrInvalidItemRef)
+		return nil, b.RefuseInvalidRecord(ctx, ns,
+			fmt.Errorf("%w: the blob info does not name the item key blob key", ErrInvalidItemRef))
 	}
 
 	rc, err := v.Get(ctx, key)

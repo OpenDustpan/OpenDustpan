@@ -227,7 +227,17 @@ func updatePrincipalRow(ctx context.Context, q *db.Queries, p principal.Principa
 // record, in the transaction of the entry.
 func (s *Store) DeletePrincipal(ctx context.Context, id string, e audit.Entry) error {
 	return s.endRecord(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
-		record:  func(q *db.Queries, at int64) (int64, error) { return endInstallationPrincipal(ctx, q, id, at) },
+		record: func(q *db.Queries, at int64) (int64, error) {
+			// Defense in depth: the service and the HTTP handler send a
+			// break-glass account to DeleteBreakGlassWithNotice. This check
+			// stays so that a caller of the store cannot delete one without
+			// its notice. It does not rely on those layers.
+			if err := refusePlainBreakGlassDelete(ctx, q, id); err != nil {
+				return 0, err
+			}
+
+			return endInstallationPrincipal(ctx, q, id, at)
+		},
 		members: func(q *db.Queries, at int64) error { return endPrincipalMemberships(ctx, q, id, at) },
 	})
 }

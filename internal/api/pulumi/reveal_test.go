@@ -106,6 +106,7 @@ func newRevealFixtureWithSessions(
 	mem := newMemUpdateStore()
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -148,6 +149,7 @@ func newRevealFixtureWithSessions(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,

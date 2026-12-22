@@ -128,7 +128,7 @@ func (i *Idempotency) Begin(
 	}
 
 	// Defense in depth: the route decides Reducing. The routes of
-	// maintenance.ReducingRoutes pass the runner maintenance gate
+	// reducingroute.Routes pass the runner maintenance gate
 	// (withRunnerMaintenance in pkg/dustpan), and the installation API has no
 	// maintenance gate. This store does not check the route. The HTTP
 	// middleware (HandleReducing in internal/api/idempotent) refuses Reducing

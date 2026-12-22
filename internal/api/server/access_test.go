@@ -16,6 +16,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -150,9 +151,9 @@ type accessFixtureParts struct {
 	ports    accessPorts
 	now      func() time.Time
 	logger   *slog.Logger
-	// noSignIn builds the handler with no console sign-in, as a server with
-	// no public URL does.
-	noSignIn bool
+	// noSignIn builds the handler with no console sign-in for this cause.
+	// Empty builds the console sign-in.
+	noSignIn consolesignin.Condition
 	// getGrantErr is the error of each read of a grant by the access service.
 	// With nil, the read goes to the store.
 	getGrantErr error
@@ -170,10 +171,25 @@ type accessFixtureParts struct {
 	// principal.ErrBreakGlassUnavailable, as the store answers a floor count
 	// that cannot run.
 	groupCountFails bool
+	// testPeriod, when not nil, is the read of the break-glass test period
+	// of the principal service.
+	testPeriod func(ctx context.Context) (time.Duration, error)
 	// beforeTokenWrite, when not nil, runs before each create and each
 	// rotation of a token reaches the store: after every check before the
 	// write, and before the check in the write transaction.
 	beforeTokenWrite func()
+}
+
+// withTestPeriod returns principals with read as the read of the
+// break-glass test period, or principals when read is nil.
+func withTestPeriod(
+	principals *principal.Service, read func(ctx context.Context) (time.Duration, error),
+) *principal.Service {
+	if read == nil {
+		return principals
+	}
+
+	return principals.WithBreakGlassTestPeriod(read)
 }
 
 // newAccessFixturePorts is newAccessFixture with the collection port and the
@@ -184,8 +200,8 @@ func newAccessFixturePorts(t *testing.T, ports accessPorts) accessFixture {
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: ports, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -202,8 +218,8 @@ func newAccessFixtureSignIn(
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: entries, passkeys: passkeys, tweak: tweak, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -227,8 +243,8 @@ func newAccessFixtureLinks(
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: entries, passkeys: nil, tweak: nil, links: links,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -244,8 +260,8 @@ func newAccessFixtureClock(
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: entries, passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: now, logger: logger,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -272,6 +288,12 @@ func withReachSettingPort(authz *access.Authorizer, settings access.Settings) *a
 
 // newAccessFixtureAll builds the fixture with the parts of a fixture.
 func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
+	t.Helper()
+
+	return newAccessFixtureStore(t, parts, func(s access.Store) access.Store { return s })
+}
+
+func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "dustpan.db")
@@ -303,10 +325,10 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	// The reach setting decides the chain of a namespace object. A test that
 	// sets it gives the authorizer its port here; without the port the
 	// default true applies.
-	authz = withReachSettingPort(authz, parts.ports.authzSettings)
+	authz = withReachSettingPort(authz, parts.ports.authzSettings).WithProfiles(stubProfiles{})
 
 	grants, err := access.NewService(access.ServiceConfig{
-		Store:      readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke},
+		Store:      wrap(readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke}),
 		Directory:  st,
 		Namespaces: st,
 		Authorizer: authz,
@@ -314,7 +336,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Now: parts.now, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: parts.ports.settings, LimitGroups: nil,
 	})
@@ -349,7 +371,8 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		})
 	}
 
-	principals = principals.WithInstallationReach(authz)
+	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
+		WithGroupTrust(grants, noFreshStepGuard(t))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
@@ -412,6 +435,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -447,9 +471,11 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             consoleOf(parts, signIn),
+		ConsoleSignIn:      conditionOf(parts),
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1524,11 +1550,20 @@ func TestEscalationRefusalIsAudited(t *testing.T) {
 // consoleOf returns the console sign-in of the fixture, or nil for a fixture
 // of a server with no public URL.
 func consoleOf(parts accessFixtureParts, in *apiserver.SignIn) *apiserver.SignIn {
-	if parts.noSignIn {
+	if parts.noSignIn != "" {
 		return nil
 	}
 
 	return in
+}
+
+// conditionOf returns the console sign-in condition of the fixture.
+func conditionOf(parts accessFixtureParts) consolesignin.Condition {
+	if parts.noSignIn != "" {
+		return parts.noSignIn
+	}
+
+	return consolesignin.Stored
 }
 
 // readFailStore is the store of the access service. A non-nil err fails each

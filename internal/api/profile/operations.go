@@ -53,10 +53,77 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithQuery(showSecretsQuery).
 		WithBodies(apidesc.NoBody, apidesc.Typed[revisionEntry]("ProfileRevision", profileNames...)),
+	apidesc.Pattern(http.MethodGet, tagsPath): apidesc.Name("listProfileTags", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listTagsResponse]("ListProfileTagsResponse", tagNames()...)),
+	apidesc.Pattern(http.MethodGet, tagPath): apidesc.Name("getProfileTag", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, tagBodyOut),
+	apidesc.Pattern(http.MethodPut, tagPath): apidesc.Name("putProfileTag", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[tagBody]("PutProfileTagRequest"), tagBodyOut),
+	apidesc.Pattern(http.MethodDelete, tagPath): apidesc.Name("deleteProfileTag", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the tag is deleted. The audit record holds it.")).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodGet, labelsPath): apidesc.Name("getProfileLabels", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, labelsBodyOut),
+	apidesc.Pattern(http.MethodPatch, labelsPath): apidesc.Name("updateProfileLabels", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the labels change. The audit record holds it.")).
+		WithBodies(apidesc.Typed[labelsPatch]("UpdateProfileLabelsRequest"), labelsBodyOut),
+	apidesc.Pattern(http.MethodGet, labelKeysPath): apidesc.Name("listProfileLabelKeys", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listLabelKeysResponse]("ListProfileLabelKeysResponse",
+			apidesc.Named[labelKeyEntry]("ProfileLabelKey"))),
+	apidesc.Pattern(http.MethodPost, rollbackPath): apidesc.Name("rollbackProfile", tagProfiles).
+		WithStatus(http.StatusCreated).
+		WithIfMatchRequired().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[rollbackBody]("RollbackProfileRequest"), profileBody),
+	apidesc.Pattern(http.MethodPost, retractPath): apidesc.Name("retractProfileRevision", tagProfiles).
+		WithIfMatch().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[retractBody]("RetractProfileRevisionRequest"),
+			apidesc.Typed[revisionEntry]("ProfileRevision", profileNames...)),
+	apidesc.Pattern(http.MethodGet, diffPath): apidesc.Name("diffProfileRevisions", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(
+			apidesc.StringParam("from", "The revision to compare from: a number, latest or a tag."),
+			apidesc.StringParam("to", "The revision to compare to: a number, latest or a tag. The default is latest."),
+			apidesc.StringParam("toProfile", "Another profile of the namespace, by name or ID, for the side to."),
+			showSecretsQuery,
+		).
+		WithBodies(apidesc.NoBody, apidesc.Typed[diffResponse]("ProfileDiff",
+			apidesc.Named[diffSide]("ProfileDiffSide"), apidesc.Named[diffSecret]("ProfileDiffSecret"))),
 	apidesc.Pattern(http.MethodPost, openPath): apidesc.Name("openProfile", tagProfiles).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.Typed[openBody]("OpenProfileRequest"), apidesc.Typed[openResponse]("OpenProfileResponse")),
+	apidesc.Pattern(http.MethodGet, deletedPath): apidesc.Name("listDeletedProfiles", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(
+			apidesc.IntegerParam("pageSize", "The largest number of deleted profiles on the page."),
+			apidesc.StringParam("pageToken", "The nextPageToken of the page before."),
+		).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listDeletedResponse](
+			"ListDeletedProfilesResponse", apidesc.Named[deletedProfileEntry]("DeletedProfile"),
+		)),
+	apidesc.Pattern(http.MethodPost, restorePath): apidesc.Name("restoreProfile", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the profile is restored. The audit record holds it.")).
+		WithBodies(apidesc.NoBody, profileBody),
+	apidesc.Pattern(http.MethodGet, settingsPath): apidesc.Name("getProfileSettings", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[settingsBody]("ProfileSettings")),
+	apidesc.Pattern(http.MethodPatch, settingsPath): apidesc.Name("updateProfileSettings", tagProfiles).
+		WithIfMatch().WithETag().
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the settings change. The audit record holds it.")).
+		WithBodies(apidesc.Typed[settingsPatch]("UpdateProfileSettingsRequest"), apidesc.Typed[settingsBody]("ProfileSettings")),
 	apidesc.Pattern(http.MethodGet, sessionPath): apidesc.Name("readProfileSession", tagProfiles).
 		On(apidesc.KindNamespace).
 		WithQuery(
@@ -89,12 +156,20 @@ func queryOf(r *http.Request) apidesc.Query {
 	return apidesc.QueryOf(r, operationLabels)
 }
 
+// tagNames returns the declaration of the tag inside the list of tags. A
+// function keeps the fixed values out of package state.
+func tagNames() []apidesc.Declaration {
+	return []apidesc.Declaration{apidesc.Named[tagEntry]("ProfileTag")}
+}
+
 // The bodies that several routes share.
 //
 //nolint:gochecknoglobals // Fixed values; Go has no constant structs.
 var (
-	profileBody  = apidesc.Typed[profileEntry]("Profile", profileNames...)
-	profileNames = []apidesc.Declaration{
+	profileBody   = apidesc.Typed[profileEntry]("Profile", profileNames...)
+	tagBodyOut    = apidesc.Typed[tagEntry]("ProfileTag")
+	labelsBodyOut = apidesc.Typed[labelsBody]("ProfileLabels")
+	profileNames  = []apidesc.Declaration{
 		apidesc.Named[revisionEntry]("ProfileRevision"),
 		apidesc.Named[entryValue]("ProfileEntry"),
 		apidesc.Declare[jsonValue](map[string]any{"description": "Any JSON value."}),

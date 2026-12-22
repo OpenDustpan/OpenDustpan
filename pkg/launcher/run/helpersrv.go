@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -50,6 +51,28 @@ type helperConfig struct {
 	deadline func(wait time.Duration) time.Time
 	// peer returns the user ID of the peer of a connection.
 	peer func(*net.UnixConn) (uint32, error)
+	// git is the git credential of the step. The zero value is no credential.
+	git gitCredential
+	// now reads the clock for the expiry of the git credential. A test
+	// replaces it, so that no test reads the clock.
+	now func() time.Time
+}
+
+// gitCredential is the git credential of one step: the token of the forge
+// connection of the job, for one host. The zero value is no credential.
+type gitCredential struct {
+	// host is the one host that gets the token, with its port when the git
+	// address has one.
+	host     string
+	username string
+	token    string
+	// expires is the time after which the helper server gives no token.
+	expires time.Time
+}
+
+// held reports whether g is a credential.
+func (g gitCredential) held() bool {
+	return g.token != ""
 }
 
 // helperServer answers the helpers of a tool step on the socket helper.sock.
@@ -63,6 +86,8 @@ type helperServer struct {
 	timeout  time.Duration
 	deadline func(wait time.Duration) time.Time
 	peer     func(*net.UnixConn) (uint32, error)
+	git      gitCredential
+	now      func() time.Time
 
 	// slots holds one value for each open connection: at most
 	// launcher.MaxHelperConns connections are served at once.
@@ -81,8 +106,11 @@ type helperServer struct {
 
 // startHelper starts the helper server on listener for the step user id. It
 // answers the requests with token for the host of server. It refuses an empty
-// token, and it closes listener then.
-func startHelper(listener *net.UnixListener, id stepIdentity, server *url.URL, token string) (*helperServer, error) {
+// token, and it closes listener then. It answers the git requests with git,
+// for the host of git only; the zero value of git gives no git credential.
+func startHelper(
+	listener *net.UnixListener, id stepIdentity, server *url.URL, token string, git gitCredential,
+) (*helperServer, error) {
 	return startHelperWith(listener, helperConfig{
 		uid:     id.owner().UID,
 		server:  server,
@@ -92,6 +120,8 @@ func startHelper(listener *net.UnixListener, id stepIdentity, server *url.URL, t
 			return time.Now().Add(wait)
 		},
 		peer: peerUID,
+		git:  git,
+		now:  time.Now,
 	})
 }
 
@@ -117,6 +147,8 @@ func startHelperWith(listener *net.UnixListener, cfg helperConfig) (*helperServe
 		timeout:  cfg.timeout,
 		deadline: cfg.deadline,
 		peer:     cfg.peer,
+		git:      cfg.git,
+		now:      cfg.now,
 		slots:    make(chan struct{}, launcher.MaxHelperConns),
 		wg:       sync.WaitGroup{},
 		done:     make(chan struct{}),
@@ -161,6 +193,10 @@ func checkHelperConfig(listener *net.UnixListener, cfg helperConfig) error {
 		return fmt.Errorf("%w: no peer check", errHelperConfig)
 	case cfg.deadline == nil:
 		return fmt.Errorf("%w: no deadline function", errHelperConfig)
+	case cfg.now == nil:
+		// Fail closed: without a clock the server cannot tell that the git
+		// credential expired.
+		return fmt.Errorf("%w: no clock", errHelperConfig)
 	case cfg.timeout <= 0:
 		return fmt.Errorf("%w: the timeout is not positive", errHelperConfig)
 	default:
@@ -349,14 +385,53 @@ func parseRequest(line []byte) (helper.Request, error) {
 	return req, nil
 }
 
-// answer returns the line that answers req. Only the OpenTofu kind gets the
-// token, and only for the host of the server; every other request gets {}.
+// answer returns the line that answers req. The OpenTofu kind gets the job
+// token, and only for the host of the server. The git kind gets the git
+// credential of the step, and only for the host of that credential. Every
+// other request gets {}.
 func (s *helperServer) answer(req helper.Request) ([]byte, error) {
-	if req.Kind != helper.KindOpenTofu {
-		return []byte("{}\n"), nil
+	switch req.Kind {
+	case helper.KindOpenTofu:
+		return launcher.OpenTofuAnswer(req.Host, s.server.String(), s.token)
+	case helper.KindGit:
+		return s.gitAnswer(req.Host)
+	default:
+		return []byte(noCredential), nil
+	}
+}
+
+// noCredential is the answer line that holds no credential.
+const noCredential = "{}\n"
+
+// gitAnswer returns the line that answers a git request for host. It holds
+// the git credential only when the server has one, host is the host of the
+// credential, and the credential did not expire. The host comparison takes
+// the full host with its port and ignores only the case of ASCII letters: a
+// subdomain, a parent domain, another port or a trailing dot is another host.
+// The job token never goes to git.
+func (s *helperServer) gitAnswer(host string) ([]byte, error) {
+	if !s.git.held() {
+		return []byte(noCredential), nil
 	}
 
-	return launcher.OpenTofuAnswer(req.Host, s.server.String(), s.token)
+	if !strings.EqualFold(host, s.git.host) {
+		return []byte(noCredential), nil
+	}
+
+	// Defense in depth: the server gives a token that the Git host refuses
+	// after its expiry, and the launcher drops an expired credential before the
+	// step starts. This check stays so that a long step never gets a token
+	// after its expiry.
+	if !s.now().Before(s.git.expires) {
+		return []byte(noCredential), nil
+	}
+
+	line, err := json.Marshal(helper.Answer{Token: s.git.token, Username: s.git.username})
+	if err != nil {
+		return nil, fmt.Errorf("encode the git answer: %w", err)
+	}
+
+	return append(line, '\n'), nil
 }
 
 // deny counts one denial under reason. A count stops at

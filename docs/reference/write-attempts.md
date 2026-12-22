@@ -72,13 +72,27 @@ did:
 A run that stops with an error logs the counts of what it did before the
 error.
 
-The schedule `job.artifact-sweep` sweeps each job that has not ended, and
-each job whose state changed in the last 25 hours. One run reads at most 2,000
-jobs in each of the two passes (10 pages of 200). When a pass stops at this
-bound, the audit entry of the run says `capped at the page limit`, and the
-next run starts again from the newest jobs. Only a job that runs
-writes plan and log blobs, so an ended job gets about 24 runs after its last
-blob. The sweep keeps these blobs:
+The schedule `job.artifact-sweep` sweeps in three passes: each job that has
+not ended, each job whose state changed in the last 25 hours, and a walk over
+all jobs, newest first. One run reads at most 2,000 jobs in each pass (10
+pages of 200). When one of the first two passes stops at this bound, the audit
+entry of the run says `capped at the page limit`, and the next run starts that
+pass again from the newest jobs. Only a job that runs writes plan and log
+blobs, so an ended job gets about 24 runs after its last blob.
+
+The walk continues where the walk of the run before stopped. The server
+stores the ID of the last job that the walk read, and the next walk starts
+after it. When the walk reaches the oldest job, the next walk starts at the
+newest job again. So the walk reaches each job over a number of runs, also a
+job that the first two passes do not reach: a job after the bound of a pass,
+or a job that ended before the first run of the sweep. A backup does not hold
+the place of the walk, and a restore deletes it, so the next walk starts at
+the newest job. When the stored place is not a job ID, the walk starts at the
+newest job and the audit entry gives the reason. When the stored place names
+a job that no longer exists, the walk ends and the next walk starts at the
+newest job.
+
+The sweep keeps these blobs:
 
 - each part of a plan whose row exists, also a plan that a replan cleared and
   a reserved plan with no part yet,
@@ -94,8 +108,8 @@ Each run of `job.artifact-sweep` keeps a record of what it did:
 
 | Record | Content |
 | --- | --- |
-| The output of the step of its durable operation | The number of jobs, of deleted blobs, of unknown blobs and of failed jobs. The full key of each deleted blob, at most 1,000 keys. `truncated` is `true` when the run deleted more. `skipped` gives the reason when the run deleted nothing. |
-| One audit entry in the scope `@server` | The action `job:artifact-sweep`, the object `job.artifact-sweep` and the counts. The reason is `unnamed job artifact older than the grace period: N jobs swept, N blobs deleted, N kept unknown, N jobs failed`, where each N is a count. A run that reached the page limit adds `, capped at the page limit`. A run that deleted nothing has the reason `deleted nothing:` with the reason of that run. The entry names no blob key. |
+| The output of the step of its durable operation | The number of jobs, of deleted blobs, of unknown blobs and of failed jobs. The full key of each deleted blob, at most 1,000 keys. `truncated` is `true` when the run deleted more. `skipped` gives the reason when the run deleted nothing. `walkFrom` is the place where the walk started and `walkNext` is the place that the run stored. An empty value means the newest job. `walkRestarted` gives the reason when the walk could not use the stored place. |
+| One audit entry in the scope `@server` | The action `job:artifact-sweep`, the object `job.artifact-sweep` and the counts. The reason is `unnamed job artifact older than the grace period: N jobs swept, N blobs deleted, N kept unknown, N jobs failed`, where each N is a count. A run that reached the page limit adds `, capped at the page limit`. A run that swept adds `, walk from P, next place Q`. P is a job ID or `the newest job`. Q is a job ID or `none, the next walk starts at the newest job`. When the walk could not use the stored place, the run also adds `, walk started again:` with the reason. A run that deleted nothing has the reason `deleted nothing:` with the reason of that run. The entry names no blob key. |
 | One log line, `job artifact sweep` | The same counts. |
 
 A blob that the sweep keeps because its key is not a plan part or a chunk

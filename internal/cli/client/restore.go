@@ -121,13 +121,17 @@ type restoreFlags struct {
 	force      bool
 }
 
-func (f *restoreFlags) register(fs *flag.FlagSet) {
+// register registers the flags of the command. It returns the error of a
+// bool variable that holds a value that is not a bool, before any request.
+func (f *restoreFlags) register(fs *flag.FlagSet) error {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
-	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	allowTLS12Err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("backup").String(fs, &f.backup)
-	cli.ByFlag("check-only").Bool(fs, &f.checkOnly)
-	cli.ByFlag("force").Bool(fs, &f.force)
+	checkOnlyErr := cli.ByFlag("check-only").Bool(fs, &f.checkOnly)
+	forceErr := cli.ByFlag("force").Bool(fs, &f.force)
+
+	return errors.Join(allowTLS12Err, checkOnlyErr, forceErr)
 }
 
 // RestoreStartRequest asks the server for one restore: the backup ID from
@@ -285,7 +289,10 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return restoreRun{}, fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return restoreRun{}, fmt.Errorf("parse flags: %w", err)

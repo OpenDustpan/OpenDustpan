@@ -73,6 +73,7 @@ func pgCopyOutboxTables() []pgCopyTable {
 				sinkColSinkID,
 				"types",
 				"objects",
+				"tools",
 				"min_severity",
 				pgColState,
 				"reason",

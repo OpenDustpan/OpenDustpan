@@ -59,7 +59,7 @@ func TestStartRequiredLabelsHostile(t *testing.T) {
 			t.Parallel()
 
 			starter := newFakeStarter(t)
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, withLabels(tt.raw))
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"errorCode":"job.invalid"`) {
@@ -84,7 +84,7 @@ func TestStartRequiredLabels(t *testing.T) {
 	t.Parallel()
 
 	starter := newFakeStarter(t)
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, withLabels(`{"gpu":"A100","zone":"eu-west.b_1"}`))
 	if rec.Code != http.StatusCreated {

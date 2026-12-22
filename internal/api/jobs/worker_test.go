@@ -42,7 +42,7 @@ func TestStartNeedsAWorker(t *testing.T) {
 				logs:      nil,
 				cursors:   nil,
 			}
-			h := newWorkerHandler(t, newAuthorizer(readsNamespace()...), deps, tc.workers)
+			h := newWorkerHandler(t, newAuthorizer(startsPlan()...), deps, tc.workers)
 
 			rec := post(t, h, testToken, goodBody)
 			if rec.Code != tc.wantStatus {
@@ -88,7 +88,7 @@ func TestReplayNeedsAWorker(t *testing.T) {
 		logs:      nil,
 		cursors:   nil,
 	}
-	h := newWorkerHandler(t, newAuthorizer(readsNamespace()...), deps, workers)
+	h := newWorkerHandler(t, newAuthorizer(startsPlan()...), deps, workers)
 
 	tests := []struct {
 		name       string

@@ -159,7 +159,7 @@ func seedKeeperGroup(t *testing.T, st *sqlite.Store) string {
 	}
 
 	mapping := principal.GroupMapping{
-		CreatedAt: at, Source: principal.MembershipSourceClaim, SourceID: "tls-ldap", ClaimValue: claimKeeperGroup,
+		CreatedAt: at, Source: principal.MembershipSourceLDAP, SourceID: "tls-ldap", ClaimValue: claimKeeperGroup,
 		GroupID: g.ID, CreatedBy: "admin",
 	}
 	if err := st.PutGroupMapping(t.Context(), mapping, storetest.ServerChange(at, "group-mapping:"+g.ID)); err != nil {

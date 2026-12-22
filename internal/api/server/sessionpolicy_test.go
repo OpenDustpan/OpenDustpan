@@ -12,6 +12,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -22,11 +23,11 @@ import (
 
 // sessionPolicyDoc is the session policy on the wire.
 type sessionPolicyDoc struct {
-	UpdatedAt             *string `json:"updatedAt"`
-	IdleSeconds           int64   `json:"idleSeconds"`
-	MaxLengthSeconds      int64   `json:"maxLengthSeconds"`
-	TokenFreshnessSeconds int64   `json:"tokenFreshnessSeconds"`
-	TokenFreshnessDefault bool    `json:"tokenFreshnessDefault"`
+	UpdatedAt        *string `json:"updatedAt"`
+	IdleSeconds      int64   `json:"idleSeconds"`
+	MaxLengthSeconds int64   `json:"maxLengthSeconds"`
+	FreshAuthSeconds int64   `json:"freshAuthSeconds"`
+	FreshAuthDefault bool    `json:"freshAuthDefault"`
 }
 
 // newSessionPolicyHandler builds a Handler over a fresh SQLite store whose
@@ -48,6 +49,7 @@ func newSessionPolicyHandler(t *testing.T, authz identity.Authorizer) (*sqlite.S
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -81,12 +83,14 @@ func newSessionPolicyHandler(t *testing.T, authz identity.Authorizer) (*sqlite.S
 		Audit:              st,
 		OnAuditFailure:     nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -237,7 +241,7 @@ func wantIdleChangeEntry(t *testing.T, e audit.Entry) {
 	}
 }
 
-func TestSessionPolicyTokenFreshness(t *testing.T) {
+func TestSessionPolicyFreshAuth(t *testing.T) {
 	t.Parallel()
 
 	// A session policy change needs a console session with a recent sign-in.
@@ -249,21 +253,21 @@ func TestSessionPolicyTokenFreshness(t *testing.T) {
 	}
 
 	defaults := decodeSessionPolicy(t, serve(http.MethodGet, ""))
-	if defaults.TokenFreshnessSeconds != 900 || !defaults.TokenFreshnessDefault {
-		t.Fatalf("default window = %d (default %t), want 900 from the server default", defaults.TokenFreshnessSeconds,
-			defaults.TokenFreshnessDefault)
+	if defaults.FreshAuthSeconds != 900 || !defaults.FreshAuthDefault {
+		t.Fatalf("default window = %d (default %t), want 900 from the server default", defaults.FreshAuthSeconds,
+			defaults.FreshAuthDefault)
 	}
 
-	got := decodeSessionPolicy(t, serve(http.MethodPatch, `{"tokenFreshnessSeconds":0}`))
-	if got.TokenFreshnessSeconds != 0 || got.TokenFreshnessDefault || got.IdleSeconds != 900 {
+	got := decodeSessionPolicy(t, serve(http.MethodPatch, `{"freshAuthSeconds":0}`))
+	if got.FreshAuthSeconds != 0 || got.FreshAuthDefault || got.IdleSeconds != 900 {
 		t.Fatalf("window after a change to 0 = %+v, want 0 that an administrator set", got)
 	}
 
 	entries := sessionPolicyEntries(t, e.store)
 	if len(entries) != 1 || len(withoutSessionID(entries[0].Changes)) != 1 ||
-		withoutSessionID(entries[0].Changes)[0].Key != "tokenFreshnessSeconds" ||
+		withoutSessionID(entries[0].Changes)[0].Key != "freshAuthSeconds" ||
 		withoutSessionID(entries[0].Changes)[0].New != "0" {
-		t.Fatalf("entries = %+v, want one change of tokenFreshnessSeconds to 0", entries)
+		t.Fatalf("entries = %+v, want one change of freshAuthSeconds to 0", entries)
 	}
 }
 
@@ -281,7 +285,9 @@ func TestSessionPolicyRefusesBadChanges(t *testing.T) {
 	bodies := []string{
 		`{}`, `{"other":1}`, `{"idleSeconds":-1}`, `{"idleSeconds":60}`, `{"maxLengthSeconds":600}`,
 		`{"maxLengthSeconds":604801}`, `{"maxLengthSeconds":9223372036854775807}`, `not json`,
-		`{"tokenFreshnessSeconds":30}`, `{"tokenFreshnessSeconds":604801}`, `{"tokenFreshnessSeconds":-1}`,
+		`{"freshAuthSeconds":30}`, `{"freshAuthSeconds":604801}`, `{"freshAuthSeconds":-1}`,
+		// The window has one name: the old field name is an unknown field.
+		`{"tokenFreshnessSeconds":60}`,
 	}
 
 	for _, body := range bodies {

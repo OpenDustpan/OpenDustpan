@@ -25,6 +25,7 @@ func controlOpen(t *testing.T, url, binary string) storetest.ControlStore {
 		Durable:     s.DurableOperations(),
 		Audit:       s,
 		Failures:    s,
+		StoreChecks: storetest.StoreCheckStore{Records: s, Ops: s.DurableOperations(), Witness: nil},
 		Handle:      &controlHandle{store: s, url: url},
 	}
 }
@@ -77,4 +78,12 @@ func TestControlMinimumRunner(t *testing.T) {
 	t.Parallel()
 
 	storetest.RunControlMinimumRunner(t, controlHarness())
+}
+
+// TestBinaryMinimumConformance runs the conformance suite of the check of the
+// binary minimum, which the instance store port holds.
+func TestBinaryMinimumConformance(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunBinaryMinimum(t, controlHarness())
 }

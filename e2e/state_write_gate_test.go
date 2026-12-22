@@ -211,6 +211,13 @@ func (g *gateRun) put(id, condition string, outcome gate.Outcome, mode gate.Mode
 	must(g.t, g.env.PutGate(g.t.Context(), g.t, stateWriteGate(g.t, id, condition, outcome, mode)))
 }
 
+// putWhileLocked saves a gate of the unit while a tool holds its lock, and
+// accepts the held lock.
+func (g *gateRun) putWhileLocked(id, condition string, outcome gate.Outcome, mode gate.Mode) {
+	g.t.Helper()
+	must(g.t, g.env.PutGateAcceptingHeldLocks(g.t.Context(), g.t, stateWriteGate(g.t, id, condition, outcome, mode)))
+}
+
 // remove removes a gate of the unit.
 func (g *gateRun) remove(id string) {
 	g.t.Helper()

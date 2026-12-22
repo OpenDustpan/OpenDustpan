@@ -8,6 +8,12 @@ import (
 // The journal gate of ADR 43, decisions 2 and 5. It decides which journal
 // version a start answers.
 
+// maxSupportedJournalVersion is the highest journal version the server
+// answers. The server supports version 2 with state-migration replay, so a
+// CLI that offers 2 and passes the gate journals state migrations instead of
+// failing them.
+const maxSupportedJournalVersion = 2
+
 // oldestVerifiedJournalCLI is the oldest Pulumi CLI release that the gate lets
 // through (ADR 43, decision 5.3). The value comes from the research note of RFC
 // 64.
@@ -27,12 +33,38 @@ func newestVerifiedJournalCLI() cliVersion {
 // and patch.
 const cliVersionParts = 3
 
+// maxCLIVersionBytes limits the release without the optional leading v.
+const maxCLIVersionBytes = 32
+
 // journalCLIPrefix starts the User-Agent that the Pulumi CLI sends, for
 // example "pulumi-cli/1 (v3.268.0; linux)".
 const journalCLIPrefix = "pulumi-cli/1 ("
 
 // cliVersion is a release version: major, minor and patch.
 type cliVersion [3]int
+
+// String answers the release version without the leading v, for example
+// "3.268.0".
+func (v cliVersion) String() string {
+	return strconv.Itoa(v[0]) + "." + strconv.Itoa(v[1]) + "." + strconv.Itoa(v[2])
+}
+
+// VerifiedRange holds the oldest and the newest verified CLI releases that
+// the gate lets through, without the leading v. The e2e suite runs these
+// releases. The fields keep the two versions in order at callers, so a swap
+// cannot pass.
+type VerifiedRange struct {
+	Oldest string
+	Newest string
+}
+
+// VerifiedJournalCLIRange answers the verified CLI range of the gate.
+func VerifiedJournalCLIRange() VerifiedRange {
+	return VerifiedRange{
+		Oldest: oldestVerifiedJournalCLI().String(),
+		Newest: newestVerifiedJournalCLI().String(),
+	}
+}
 
 // less reports whether v comes before w.
 func (v cliVersion) less(w cliVersion) bool {
@@ -47,8 +79,17 @@ func (v cliVersion) less(w cliVersion) bool {
 
 // parseCLIVersion parses a release version such as v3.268.0. The leading v is
 // optional. It rejects a pre-release, a build suffix and any other form.
+// Defense in depth: stack.ValidCLIVersion refuses a value that is not a
+// release version again in StartBy, without relying on this check, so this
+// check stays even when a caller passes a version that another path parsed.
 func parseCLIVersion(s string) (cliVersion, bool) {
-	parts := strings.Split(strings.TrimPrefix(s, "v"), ".")
+	release := strings.TrimPrefix(s, "v")
+	// Count leading zeros before conversion to integers removes them.
+	if len(release) > maxCLIVersionBytes {
+		return cliVersion{}, false
+	}
+
+	parts := strings.Split(release, ".")
 	if len(parts) != cliVersionParts {
 		return cliVersion{}, false
 	}

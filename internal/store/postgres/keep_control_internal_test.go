@@ -140,7 +140,7 @@ func TestKeepControlTablesKeepsTheLiveRows(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 
-	if keepErr := keepControlTables(ctx, tx, serverAuditTx{q: db.New(tx)}, live, previous); keepErr != nil {
+	if keepErr := new(Store).keepControlTables(ctx, tx, serverAuditTx{q: db.New(tx)}, live, previous); keepErr != nil {
 		_ = tx.Rollback(ctx) //nolint:errcheck // The test fails on the keep error.
 		t.Fatalf("keep control tables: %v", keepErr)
 	}

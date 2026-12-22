@@ -97,10 +97,17 @@ MUST stop the start.
 - **WHEN** a person fails the limit number of sign-ins in a row
 - **THEN** the next sign-in is refused with the same `401 sign-in.failed` and no password reaches the directory
 
-### Requirement: Groups are read and not applied
+### Requirement: Groups are applied with the source ldap
 
-The server SHALL read the groups of a person and SHALL NOT apply a membership from them.
+The server SHALL read the groups of a person and SHALL apply them through the one membership function with the membership source `ldap` and the provider ID, under the closed-group, protected-group and cover rules.
 
 #### Scenario: Groups on
-- **WHEN** `--ldap-groups` is `search` and the person has groups
-- **THEN** the sign-in succeeds and no membership changes
+- **WHEN** `--ldap-groups` is `search` and a mapping of the source `ldap` names a group of the person
+- **THEN** the sign-in succeeds and the person joins the mapped group with the source `ldap`
+### Requirement: The binary sign-in has an end-to-end test
+
+The e2e suite SHALL sign a person in through the LDAP provider of the flags of the server binary, with the directory on a private address that `--ldap-allowed-ranges` allows and the password of the service account in the file of `DUSTPAN_LDAP_BIND_PASSWORD_FILE`.
+
+#### Scenario: Good and wrong password
+- **WHEN** the binary starts with the LDAP flags and a person signs in with a good password, then with a wrong password
+- **THEN** the first sign-in starts a session, the second answers 401 with "The user name or the password is wrong.", and the start environment of the process holds no password

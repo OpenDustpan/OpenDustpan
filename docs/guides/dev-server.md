@@ -6,6 +6,9 @@ It needs no key, no token, no database and no certificate.
 Do not use it in production.
 For production, use `opendustpan serve`.
 
+For a local HTTPS server with `opendustpan serve`, see
+[Start a local server for these guides](local-server.md).
+
 ## Start the server
 
 ```sh

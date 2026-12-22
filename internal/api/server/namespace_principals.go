@@ -102,7 +102,7 @@ func (h *Handler) namespacePrincipalRoutes() []Route {
 			Resolve:      resolveNamespacePath,
 			ActionsFor:   nil,
 			OpaqueDenial: false,
-			Serve:        change(deleteNamespacePrincipal),
+			Serve:        change(h.deleteNamespacePrincipal),
 		},
 	}
 }
@@ -112,7 +112,7 @@ func (h *Handler) serveNamespacePrincipalRead(op namespacePrincipalOp) RouteHand
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 		var none audit.Entry
 
-		if res, ok := h.runNamespacePrincipalOp(w, r, op, &call{p: p, obj: obj, e: none}); ok {
+		if res, err := h.runNamespacePrincipalOp(w, r, op, &call{p: p, obj: obj, e: none}); err == nil {
 			h.writePrincipalResult(w, r, res, readResult)
 		}
 	}
@@ -126,42 +126,43 @@ func (h *Handler) serveNamespacePrincipalChange(op namespacePrincipalOp) RouteHa
 	action := identity.ActionNamespaceManagePrincipals
 
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-		res, ok := h.runNamespacePrincipalOp(w, r, op, &call{p: p, obj: obj, e: callerEntry(r, p, action)})
+		res, err := h.runNamespacePrincipalOp(w, r, op, &call{p: p, obj: obj, e: callerEntry(r, p, action)})
 
-		if !ok && res.object != "" && h.principals != nil {
-			h.appendObjectChange(r, p, obj, serverChange{
+		if err != nil && res.object != "" && h.principals != nil {
+			h.appendObjectChangeReason(r, p, obj, serverChange{
 				at: h.principals.Now(), action: action, object: res.object, outcome: audit.OutcomeFailure,
-			})
+			}, refusalReason(err))
 		}
 
-		if ok {
+		if err == nil {
 			h.revokeLostMakers(r, p, action, res.object)
 			h.writePrincipalResult(w, r, res, committedWrite)
 		}
 	}
 }
 
-// runNamespacePrincipalOp runs op and writes its error. It reports whether
-// op succeeded, with the result in both cases.
+// runNamespacePrincipalOp runs op and writes its error. It returns the
+// result in both cases, and the error of op, so that the caller can record
+// the reason of a refusal.
 func (h *Handler) runNamespacePrincipalOp(
 	w http.ResponseWriter, r *http.Request, op namespacePrincipalOp, c *call,
-) (principalResult, bool) {
+) (principalResult, error) {
 	ctx := r.Context()
 
 	if h.principals == nil {
 		h.writeError(ctx, w, errNoPrincipalStore)
 
-		return failed(""), false
+		return failed(""), errNoPrincipalStore
 	}
 
 	res, err := op(w, r, h.principals, c)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
-		return res, false
+		return res, err
 	}
 
-	return res, true
+	return res, nil
 }
 
 // createNamespacePrincipal serves POST
@@ -267,14 +268,36 @@ func changeNamespacePrincipal(
 
 // deleteNamespacePrincipal serves DELETE
 // /api/server/namespaces/{namespace}/principals/{id}: it ends the
-// principal and its grants, and answers 204.
-func deleteNamespacePrincipal(
+// principal and its grants, and answers 204. A break-glass account of the
+// namespace goes with its notice. An account of another namespace answers
+// 404.
+func (h *Handler) deleteNamespacePrincipal(
 	_ http.ResponseWriter, r *http.Request, svc *principal.Service, c *call,
 ) (principalResult, error) {
+	ctx := r.Context()
 	id := r.PathValue("id")
 	object := principal.Ref(id)
+	ns := c.obj.Namespace()
 
-	if err := svc.DeleteNamespacePrincipal(r.Context(), c.e, c.p, c.obj.Namespace(), id); err != nil {
+	// The read only selects the method, in the namespace of the route. If
+	// the flag changes after the read, the store refuses: a plain delete of
+	// a break-glass row returns ErrBreakGlassNeedsNotice, and a delete with
+	// notice of another row returns ErrNotBreakGlass.
+	target, err := svc.GetNamespacePrincipal(ctx, ns, id)
+	if err != nil {
+		return failed(object), err
+	}
+
+	run := svc.DeleteNamespacePrincipal
+	if target.BreakGlass {
+		run = svc.DeleteNamespaceBreakGlass
+	}
+
+	if err = run(ctx, c.e, c.p, ns, id); err != nil {
+		if target.BreakGlass {
+			h.warnBreakGlassDelete(ctx, id, err)
+		}
+
 		return failed(object), err
 	}
 

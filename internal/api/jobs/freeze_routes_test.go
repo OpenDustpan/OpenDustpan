@@ -297,6 +297,7 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		AddressGate:    nil,
 		Principals:     nil,
 		Namespaces:     namespaces,
 		Jobs:           newFakeJobs(),
@@ -496,6 +497,7 @@ func TestFreezeCreateThenPlanStartAccepted(t *testing.T) {
 
 	// The plain break-freeze hold is the grant on the installation.
 	f := newFreezeFixture(t,
+		planHold,
 		string(identity.ActionNamespaceRead)+" acme",
 		string(identity.ActionNamespaceManageFreezes)+" acme",
 		string(identity.ActionNamespaceBreakFreeze)+" acme",
@@ -613,38 +615,52 @@ func TestFreezeRoutes(t *testing.T) {
 			wantStatus: http.StatusNotFound, wantCode: "job.not-found", wantText: "",
 		},
 		{
-			name: "plan start during a freeze is accepted", holds: []string{read}, open: true,
+			name: "plan start during a freeze is accepted", holds: []string{read, planHold}, open: true,
 			method: http.MethodPost, url: jobsURL, body: goodBody, key: false,
 			wantStatus: http.StatusCreated, wantCode: "", wantText: "",
 		},
 		{
-			name: "break-glass start with the action is accepted", holds: []string{read, breakFreeze}, open: true,
-			method: http.MethodPost, url: jobsURL, body: fmt.Sprintf(breakBodyFormat, "hotfix"), key: false,
-			wantStatus: http.StatusCreated, wantCode: "", wantText: "",
+			name:       "break-glass start with the action is accepted",
+			holds:      []string{read, planHold, breakFreeze},
+			open:       true,
+			method:     http.MethodPost,
+			url:        jobsURL,
+			body:       fmt.Sprintf(breakBodyFormat, "hotfix"),
+			key:        false,
+			wantStatus: http.StatusCreated,
+			wantCode:   "",
+			wantText:   "",
 		},
 		{
-			name: "break-glass start without the action is refused", holds: []string{read}, open: true,
+			name: "break-glass start without the action is refused", holds: []string{read, planHold}, open: true,
 			method: http.MethodPost, url: jobsURL, body: fmt.Sprintf(breakBodyFormat, "hotfix"), key: false,
 			wantStatus: http.StatusConflict, wantCode: "job.frozen", wantText: "",
 		},
 		{
-			name: "break-glass start with an empty reason is refused", holds: []string{read, breakFreeze},
+			name: "break-glass start with an empty reason is refused", holds: []string{read, planHold, breakFreeze},
 			open: true, method: http.MethodPost, url: jobsURL, body: fmt.Sprintf(breakBodyFormat, ""), key: false,
 			wantStatus: http.StatusBadRequest, wantCode: "job.invalid", wantText: "",
 		},
 		{
-			name: "break-glass start with a reason of 501 characters is refused", holds: []string{read, breakFreeze},
-			open: true, method: http.MethodPost, url: jobsURL, body: fmt.Sprintf(breakBodyFormat, longReason),
-			key: false, wantStatus: http.StatusBadRequest, wantCode: "job.invalid", wantText: "1 to 500 characters",
+			name:       "break-glass start with a reason of 501 characters is refused",
+			holds:      []string{read, planHold, breakFreeze},
+			open:       true,
+			method:     http.MethodPost,
+			url:        jobsURL,
+			body:       fmt.Sprintf(breakBodyFormat, longReason),
+			key:        false,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "job.invalid",
+			wantText:   "1 to 500 characters",
 		},
 		{
 			// The server gives break-freeze through the installation only.
-			name: "break-glass start with a namespace grant is refused", holds: []string{read, nsBreakFreeze},
+			name: "break-glass start with a namespace grant is refused", holds: []string{read, planHold, nsBreakFreeze},
 			open: true, method: http.MethodPost, url: jobsURL, body: fmt.Sprintf(breakBodyFormat, "hotfix"), key: false,
 			wantStatus: http.StatusConflict, wantCode: "job.frozen", wantText: "",
 		},
 		{
-			name: "break-glass start with manage-freezes only is refused", holds: []string{read, manage},
+			name: "break-glass start with manage-freezes only is refused", holds: []string{read, planHold, manage},
 			open: true, method: http.MethodPost, url: jobsURL, body: fmt.Sprintf(breakBodyFormat, "hotfix"), key: false,
 			wantStatus: http.StatusConflict, wantCode: "job.frozen", wantText: "",
 		},
@@ -1410,7 +1426,7 @@ func TestBreakGlassReasonRefusalWritesAuditEntry(t *testing.T) {
 func TestBreakGlassRefusalWritesAuditEntry(t *testing.T) {
 	t.Parallel()
 
-	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme")
+	f := newFreezeFixture(t, startsPlan()...)
 	f.openFreeze(t)
 
 	rec := post(t, f.h, testToken, fmt.Sprintf(breakBodyFormat, "hotfix"))
@@ -1438,7 +1454,7 @@ const reasonFrozenText = "a change freeze is active"
 func TestFrozenRefusalTextNamesListRoute(t *testing.T) {
 	t.Parallel()
 
-	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme")
+	f := newFreezeFixture(t, startsPlan()...)
 	f.openFreeze(t)
 
 	rec := post(t, f.h, testToken, fmt.Sprintf(breakBodyFormat, "hotfix"))

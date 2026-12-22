@@ -180,9 +180,8 @@ type ListResult struct {
 }
 
 // JournalResult holds the journaled update runs. Supported is false when the
-// server answers journal version 0 for every update, as the release build
-// does: the batches are then not sent and Runs stays empty. Build the harness
-// with the journalrecording tag to measure them.
+// server answers journal version 0 for every update: the batches are then
+// not sent and Runs stays empty.
 type JournalResult struct {
 	Supported bool               `json:"supported"`
 	Runs      []JournalRunResult `json:"runs"`

@@ -205,7 +205,8 @@ func newReaderHandler(
 	}
 
 	handler, err := contextapi.NewHandler(contextapi.Config{
-		Audit: newTestAudit(), OnAuditFailure: nil, Namespaces: namespaces, Units: units, Deleted: deleted,
+		AddressGate: nil,
+		Audit:       newTestAudit(), OnAuditFailure: nil, Namespaces: namespaces, Units: units, Deleted: deleted,
 		Collections: nil, Drift: nil, Entries: store, Writer: writer, Authenticator: tokenAuthenticator{},
 		Authorizer: authz, Sessions: nil, Logger: logger, DenialLimiter: nil,
 	})

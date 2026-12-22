@@ -313,15 +313,15 @@ WHERE id = ?;
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    created_by, restored_from, token_id, job_id, git_head, cli_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetUpdate :one
 -- The checkpoint size is the stored uncompressed size: the checkpoints table
 -- holds one row for each update, so the join finds at most one row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -334,7 +334,8 @@ UPDATE updates
 SET status = @status, version = @version, revision = @revision,
     lease_digest = @lease_digest, lease_expires_at_ms = @lease_expires_at_ms,
     started_at_ms = @started_at_ms, ended_at_ms = @ended_at_ms,
-    journal_version = @journal_version, token_id = @token_id, job_id = @job_id
+    journal_version = @journal_version, token_id = @token_id, job_id = @job_id,
+    cli_version = @cli_version
 WHERE stack_id = @stack_id AND id = @id
   AND revision = @expected_revision;
 
@@ -373,7 +374,7 @@ WHERE namespace = ? AND project = ? AND name = ? AND deleted_at_ms IS NULL;
 -- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -386,7 +387,7 @@ WHERE u.stack_id = ?
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -398,7 +399,7 @@ ORDER BY st.project, st.name, u.id;
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -650,6 +651,12 @@ WHERE (namespace, stack_id) IN (
 SELECT DISTINCT wrapper_id
 FROM secret_keys
 ORDER BY wrapper_id;
+
+-- name: DeleteSecretKeyOfScope :exec
+-- The final delete of the data key of one scope: a namespace name and the ID
+-- of the scope in it.
+DELETE FROM secret_keys
+WHERE namespace = sqlc.arg(namespace) AND stack_id = sqlc.arg(stack_id);
 
 -- name: DeleteSecretKeysOfStack :exec
 DELETE FROM secret_keys
@@ -1645,6 +1652,23 @@ SELECT state, maintenance_entered
 FROM restores
 WHERE id = ?;
 
+-- name: CountRestoreSwap :one
+-- Counts one try of the swap of one applying restore. The count stops at
+-- max_tries. A restore that is not applying matches no row.
+-- Defense in depth: countSwapTry returns before this query when the count is
+-- at the limit already. The MIN cap stays so that a caller that skips that
+-- check cannot count past the limit; it does not rely on that check.
+UPDATE restores
+SET swap_tries = MIN(swap_tries + 1, CAST(sqlc.arg(max_tries) AS INTEGER))
+WHERE id = sqlc.arg(id) AND state = 'applying'
+RETURNING swap_tries;
+
+-- name: GetRestoreSwapTries :one
+-- Reads the count of the swap tries of one restore and its state.
+SELECT state, swap_tries
+FROM restores
+WHERE id = ?;
+
 -- name: DeferRestoreCleanup :one
 -- Counts one cleanup wait of one applying restore and stores the reason of the
 -- wait. The count stops at max_deferrals. A restore that is not applying
@@ -1752,6 +1776,18 @@ SELECT namespace, sequence, subject, idp_subject, token_id, action, object, vers
        fence_version, reason, principal_kind, job_id
 FROM audit_entries
 WHERE namespace = ? AND sequence < ?
+ORDER BY sequence DESC
+LIMIT ?;
+
+-- name: ListAuditEntriesOfObjectBefore :many
+-- One page of the entries of one object of a namespace below a sequence,
+-- newest first. It reads the index audit_entries_ns_object, so a page reads no
+-- entry of another object.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND object_id = ? AND sequence < ?
 ORDER BY sequence DESC
 LIMIT ?;
 
@@ -1986,6 +2022,18 @@ SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, 
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
 FROM principal_groups g WHERE g.id = ? AND g.deleted_at_ms IS NULL;
 
+-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = ? AND deleted_at_ms IS NULL;
+
+-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id IN (sqlc.slice('ids')) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL;
+
+-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = ?, trusted_at_ms = ?, updated_at_ms = ?
+WHERE id = ? AND deleted_at_ms IS NULL;
+
 -- name: GroupIDByNameKey :one
 SELECT id FROM principal_groups WHERE name_key = sqlc.arg('name_key') AND deleted_at_ms IS NULL;
 
@@ -2038,6 +2086,18 @@ WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL;
 -- last-site-administrator rule refuses.
 UPDATE group_members SET removed_at_ms = NULL
 WHERE group_id = ? AND principal_id = ? AND removed_at_ms = ?;
+
+-- name: SuspendGroupMember :execrows
+-- Suspends the active membership of the principal in the group: the member
+-- loses the rights of the group at once, and the record stays.
+UPDATE group_members SET state = 'suspended', suspended_at_ms = ?
+WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'active';
+
+-- name: UnsuspendGroupMember :execrows
+-- Undoes SuspendGroupMember in the same transaction, for a suspension that the
+-- last-site-administrator rule refuses.
+UPDATE group_members SET state = 'active', suspended_at_ms = 0
+WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'suspended' AND suspended_at_ms = ?;
 
 -- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
@@ -2700,6 +2760,17 @@ WHERE namespace = ? AND collection_key = ?;
 DELETE FROM collections
 WHERE namespace = ? AND name_key = ?;
 
+-- name: GetGraphCollections :many
+-- A deleted unit keeps its current membership until purge.
+SELECT m.namespace, CAST(json_extract(j.value, '$.tool') AS TEXT) AS tool, m.unit_id, c.name, c.name_key
+FROM json_each(CAST(sqlc.arg('units') AS TEXT)) AS j
+JOIN collection_members AS m ON m.unit_id = json_extract(j.value, '$.id') AND m.namespace = json_extract(j.value, '$.namespace')
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE EXISTS (SELECT 1 FROM inventory AS i
+              WHERE i.namespace = m.namespace AND i.tool = json_extract(j.value, '$.tool') AND i.unit_id = m.unit_id)
+   OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+              WHERE d.namespace = m.namespace AND d.tool = json_extract(j.value, '$.tool') AND d.unit_id = m.unit_id);
+
 -- name: GetInventoryUnit :one
 -- The inventory row of one unit: its ID. The collection is read by a join on
 -- the unit ID, not from the inventory.
@@ -3077,6 +3148,17 @@ SELECT p.kind, p.disabled_at_ms, CAST(COALESCE(g.generation, 1) AS INTEGER) AS g
 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = ? AND p.deleted_at_ms IS NULL;
 
+-- name: ListBreakGlassSignIns :many
+-- The last sign-in of each live break-glass person of the installation that
+-- signed in at least once. A sign-in of a break-glass account is its test.
+SELECT id, CAST(last_sign_in_at_ms AS INTEGER) AS last_sign_in_at_ms FROM principals
+WHERE break_glass = 1
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id;
+
 -- name: SetLastSignIn :exec
 UPDATE principals SET last_sign_in_at_ms = MAX(COALESCE(last_sign_in_at_ms, 0), CAST(sqlc.arg('at_ms') AS INTEGER))
 WHERE id = sqlc.arg('id');
@@ -3419,6 +3501,9 @@ SELECT ciphertext
 FROM agent_secret_items
 WHERE ref = ?;
 
+-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = ?);
+
 -- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES (?, ?);
@@ -3431,6 +3516,13 @@ VALUES (?, ?, ?, ?);
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
 VALUES (?, ?, ?, 'pending')
 ON CONFLICT (probe_id) DO NOTHING;
+
+-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES (?, ?, ?, 'probe', ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
@@ -3700,6 +3792,86 @@ SELECT id
 FROM namespaces
 WHERE name = ?;
 
+-- name: CountOpenChangeOrders :one
+-- The count of the change orders of the namespace that are not terminal.
+SELECT count(*) FROM change_orders
+WHERE namespace_id = sqlc.arg('namespace_id') AND state NOT IN ('applied', 'closed', 'expired');
+
+-- name: CountOpenChangeOrdersOfUnit :one
+-- The count of the change orders that are not terminal and whose current
+-- revision holds the unit.
+SELECT count(*) FROM change_order_units AS u
+JOIN change_orders AS o ON o.id = u.change_order_id AND o.revision = u.revision
+WHERE u.unit_id = sqlc.arg('unit_id') AND o.state NOT IN ('applied', 'closed', 'expired');
+
+-- name: GetChangeOrder :one
+-- One change order with the name of its namespace. A row of a namespace
+-- that no longer exists is not found.
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.id = sqlc.arg('id');
+
+-- name: GetChangeOrderUnitOfNamespace :many
+-- The inventory rows of the unit ID in the namespace, each with a flag
+-- that the unit is deleted.
+SELECT i.tool, i.name,
+       EXISTS (SELECT 1 FROM inventory_deleted AS d WHERE d.tool = i.tool AND d.unit_id = i.unit_id) AS deleted
+FROM inventory AS i
+WHERE i.namespace = sqlc.arg('namespace') AND i.unit_id = sqlc.arg('unit_id');
+
+-- name: InsertChangeOrder :exec
+INSERT INTO change_orders (
+    id, namespace_id, title, description, creator_id, creator_subject, creator_kind, state, version, revision,
+    created_at_ms, updated_at_ms
+) VALUES (
+    sqlc.arg('id'), sqlc.arg('namespace_id'), sqlc.arg('title'), sqlc.arg('description'), sqlc.arg('creator_id'),
+    sqlc.arg('creator_subject'), sqlc.arg('creator_kind'), sqlc.arg('state'), sqlc.arg('version'),
+    sqlc.arg('revision'), sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms')
+);
+
+-- name: InsertChangeOrderUnit :exec
+INSERT INTO change_order_units (change_order_id, revision, unit_id, tool, name, position)
+VALUES (sqlc.arg('change_order_id'), sqlc.arg('revision'), sqlc.arg('unit_id'), sqlc.arg('tool'), sqlc.arg('name'),
+        sqlc.arg('position'));
+
+-- name: ListChangeOrderUnits :many
+SELECT unit_id, tool, name
+FROM change_order_units
+WHERE change_order_id = sqlc.arg('change_order_id') AND revision = sqlc.arg('revision')
+ORDER BY position;
+
+-- name: ListChangeOrders :many
+-- One page of the change orders of the namespace, after the cursor. An
+-- empty states value keeps each state; else it holds the states as
+-- '|planning|closed|'.
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.namespace_id = sqlc.arg('namespace_id')
+  AND (CAST(sqlc.arg('states') AS TEXT) = '' OR instr(CAST(sqlc.arg('states') AS TEXT), '|' || o.state || '|') > 0)
+  AND (CAST(sqlc.arg('author') AS TEXT) = '' OR o.creator_id = CAST(sqlc.arg('author') AS TEXT))
+  AND (CAST(sqlc.arg('unit_id') AS TEXT) = '' OR EXISTS (
+      SELECT 1 FROM change_order_units AS u
+      WHERE u.change_order_id = o.id AND u.revision = o.revision AND u.unit_id = CAST(sqlc.arg('unit_id') AS TEXT)))
+  AND (o.created_at_ms > sqlc.arg('after_ms') OR (o.created_at_ms = sqlc.arg('after_ms') AND o.id > sqlc.arg('after_id')))
+ORDER BY o.created_at_ms, o.id
+LIMIT sqlc.arg('page_limit');
+
+-- name: UpdateChangeOrderEnd :execrows
+-- Writes the end of a change order when its version is the version that
+-- the transaction read.
+UPDATE change_orders
+SET state = sqlc.arg('state'), version = sqlc.arg('new_version'), closed_by_id = sqlc.arg('closed_by_id'),
+    closed_by_subject = sqlc.arg('closed_by_subject'), closed_by_kind = sqlc.arg('closed_by_kind'),
+    close_reason = sqlc.arg('close_reason'), closed_at_ms = sqlc.arg('closed_at_ms'),
+    updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND version = sqlc.arg('old_version');
+
 -- name: GetCollectionNameByID :one
 SELECT name
 FROM collections
@@ -3712,6 +3884,19 @@ SELECT tool, source, fields, warning, item_id, item_seq, updated_at_ms, updated_
 FROM object_context
 WHERE namespace_id = ? AND object_kind = ? AND object_id = ? AND resource_key = ?
 ORDER BY source;
+
+-- name: ListObjectContextBatch :many
+-- The input position keeps duplicates and the order of the references.
+SELECT CAST(json_extract(j.value, '$.idx') AS INTEGER) AS ref_index,
+       o.tool, o.source, o.fields, o.warning, o.item_id, o.item_seq, o.updated_at_ms, o.updated_by
+FROM json_each(CAST(sqlc.arg('objects') AS TEXT)) AS j
+JOIN namespaces AS n ON n.name = json_extract(j.value, '$.namespace')
+LEFT JOIN collections AS c ON json_extract(j.value, '$.kind') = 'collection'
+    AND c.namespace = n.name AND c.name_key = json_extract(j.value, '$.nameKey')
+JOIN object_context AS o ON o.namespace_id = n.id AND o.object_kind = json_extract(j.value, '$.kind')
+    AND o.object_id = CASE WHEN json_extract(j.value, '$.kind') = 'collection' THEN c.id ELSE json_extract(j.value, '$.id') END
+    AND o.resource_key = ''
+ORDER BY ref_index, o.source;
 
 -- name: UpsertObjectContext :exec
 -- Writes one entry. The deleted mark of a resource and its order stay as
@@ -4259,6 +4444,25 @@ FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;
 
+-- name: ListWorkspaceClaimJobs :many
+-- The IDs of the jobs that hold an accepted claim in a workspace of one
+-- namespace, each one time, in ascending order, only the IDs after after_job,
+-- at most max_rows. A claim of the local wrapper has no job and is not listed.
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
+ORDER BY c.job_id
+LIMIT sqlc.arg(max_rows);
+
+-- name: GetJobForClaimEnd :one
+-- The run of one job, for the check before its claims end: the namespace,
+-- the state, the current phase and the operation of that phase. The write
+-- transaction of the end holds the one write lock of the database, so no
+-- other write can change the row between the check and the end.
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id);
+
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
 
@@ -4352,14 +4556,14 @@ DELETE FROM workspace_blame_cursors WHERE workspace_id = ?;
 
 -- name: InsertRunnerPool :exec
 INSERT INTO runner_pools (id, namespace_id, name, purpose, lease_ms, concurrency, isolation, git_mode, git_helper,
-                          created_at_ms, updated_at_ms)
+                          pod_check, created_at_ms, updated_at_ms)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(name), sqlc.arg(purpose), sqlc.arg(lease_ms),
         sqlc.arg(concurrency), sqlc.arg(isolation), sqlc.arg(git_mode), sqlc.arg(git_helper),
-        sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms));
+        sqlc.arg(pod_check), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms));
 
 -- name: GetRunnerPool :one
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE p.id = sqlc.arg(id);
@@ -4372,7 +4576,7 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name);
 
 -- name: ListRunnerPools :many
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE n.name = sqlc.arg(namespace)
@@ -4388,7 +4592,7 @@ SELECT COUNT(*) FROM runner_pools WHERE namespace_id = sqlc.arg(namespace_id) AN
 UPDATE runner_pools
 SET name = sqlc.arg(name), lease_ms = sqlc.arg(lease_ms), concurrency = sqlc.arg(concurrency),
     isolation = sqlc.arg(isolation), git_mode = sqlc.arg(git_mode), git_helper = sqlc.arg(git_helper),
-    updated_at_ms = sqlc.arg(updated_at_ms)
+    pod_check = sqlc.arg(pod_check), updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE id = sqlc.arg(id);
 
 -- name: DeleteRunnerPool :exec
@@ -4620,11 +4824,17 @@ ON CONFLICT (subject, nonce) DO NOTHING;
 -- name: InsertProfile :exec
 -- A new live profile in the namespace with the stable ID namespace_id.
 INSERT INTO profiles (
-    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+    deletion_protection
 ) VALUES (
     sqlc.arg(namespace_id), sqlc.arg(id), sqlc.arg(name), sqlc.arg(latest), sqlc.arg(created_by),
-    sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms), 0
+    sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms), 0, 0, 0
 );
+
+-- name: InsertProfileReference :exec
+-- One read of a revision: the profile target_id that it imports or reads.
+INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
+VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
 
 -- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
@@ -4635,12 +4845,14 @@ INSERT INTO profile_revisions (
 );
 
 -- name: GetLiveProfileByID :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms = 0;
 
 -- name: GetLiveProfileByName :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name) AND deleted_at_ms = 0;
 
@@ -4649,10 +4861,40 @@ SELECT COUNT(*)
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id) AND deleted_at_ms = 0;
 
+-- name: ListDeletedProfiles :many
+-- The deleted profiles of a namespace after the name after_name and the ID
+-- after_id, ordered by name, then by ID.
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND deleted_at_ms <> 0
+  AND (name > sqlc.arg(after_name) OR (name = sqlc.arg(after_name) AND id > sqlc.arg(after_id)))
+ORDER BY name, id
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListExpiredProfiles :many
+-- The deleted profiles of every namespace whose recovery window ended at or
+-- before now_ms, the oldest end first, then by the name of the namespace and
+-- the ID in byte order, after the position (after_ms, after_namespace,
+-- after_id), with the name of the namespace. An after_ms of -1 reads from the
+-- start.
+SELECT p.namespace_id, p.id, p.name, p.latest, p.created_by, p.created_at_ms, p.updated_at_ms, p.deleted_at_ms,
+       p.purge_after_ms, p.deletion_protection, n.name AS namespace_name
+FROM profiles AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE p.deleted_at_ms <> 0 AND p.purge_after_ms <= sqlc.arg(now_ms)
+  AND (p.purge_after_ms > sqlc.arg(after_ms)
+    OR (p.purge_after_ms = sqlc.arg(after_ms) AND (n.name > sqlc.arg(after_namespace)
+      OR (n.name = sqlc.arg(after_namespace) AND p.id > sqlc.arg(after_id)))))
+ORDER BY p.purge_after_ms, n.name, p.id
+LIMIT sqlc.arg(page_limit);
+
 -- name: ListLiveProfiles :many
 -- The live profiles of a namespace after the name after_name, ordered by name.
 -- A folder limits the list to the names that start with folder and a slash.
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id)
   AND deleted_at_ms = 0
@@ -4661,6 +4903,43 @@ WHERE namespace_id = sqlc.arg(namespace_id)
        OR substr(name, 1, length(CAST(sqlc.arg(folder) AS TEXT)) + 1) = CAST(sqlc.arg(folder) AS TEXT) || '/')
 ORDER BY name
 LIMIT sqlc.arg(page_limit);
+
+-- name: DeleteProfileReferencesOfProfile :exec
+-- The final delete of the reads of each revision of a profile.
+DELETE FROM profile_references
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: DeleteProfileReferencesOfTarget :exec
+-- The final delete of each read of any revision that names target_id.
+DELETE FROM profile_references
+WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id);
+
+-- name: DeleteProfileRevisions :exec
+-- The final delete of the revisions of a profile.
+DELETE FROM profile_revisions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: ListProfileReferences :many
+-- The reads of one revision, in ID order.
+SELECT target_id
+FROM profile_references
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number)
+ORDER BY target_id;
+
+-- name: ListProfileReferrers :many
+-- The live profiles whose newest revision reads target_id, ordered by name.
+SELECT p.id, p.name, p.latest
+FROM profile_references r
+JOIN profiles p ON p.namespace_id = r.namespace_id AND p.id = r.profile_id AND p.latest = r.number
+WHERE r.namespace_id = sqlc.arg(namespace_id) AND r.target_id = sqlc.arg(target_id) AND p.deleted_at_ms = 0
+ORDER BY p.name;
+
+-- name: GetDeletedProfileByID :one
+-- A deleted profile that a purge has not removed.
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms <> 0;
 
 -- name: GetProfileRevision :one
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -4676,6 +4955,101 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 ORDER BY number DESC
 LIMIT sqlc.arg(page_limit);
 
+-- name: CountProfileTags :one
+-- The number of tags of a profile. latest is not a row.
+SELECT COUNT(*)
+FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: DeleteProfileTag :execrows
+-- Deletes a tag that names the revision number. It changes no row when the tag
+-- names another revision or does not exist.
+DELETE FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name)
+  AND number = sqlc.arg(number);
+
+-- name: DeleteProfileTagsOfProfile :exec
+-- The final delete of the tags of a profile.
+DELETE FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: GetProfileTag :one
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name);
+
+-- name: InsertProfileTag :exec
+INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
+VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(name), sqlc.arg(number), sqlc.arg(updated_by),
+    sqlc.arg(updated_at_ms)
+);
+
+-- name: ListProfileTags :many
+-- The tags of a profile, ordered by name.
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+ORDER BY name;
+
+-- name: MoveProfileTag :execrows
+-- Moves a tag from the revision base to the revision next. It changes no row
+-- when the tag names another revision or does not exist.
+UPDATE profile_tags
+SET number = sqlc.arg(next), updated_by = sqlc.arg(updated_by), updated_at_ms = sqlc.arg(updated_at_ms)
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name)
+  AND number = sqlc.arg(base);
+
+-- name: DeleteProfileLabels :exec
+-- Deletes each label of a profile, before the write of its new labels.
+DELETE FROM profile_labels
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: InsertProfileLabel :exec
+INSERT INTO profile_labels (namespace_id, profile_id, label_key, label_value)
+VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(label_key), sqlc.arg(label_value));
+
+-- name: ListProfileLabelValues :many
+-- Each label key and value of the live profiles of a namespace, once, in key
+-- order and value order.
+SELECT DISTINCT l.label_key, l.label_value
+FROM profile_labels l
+JOIN profiles p ON p.namespace_id = l.namespace_id AND p.id = l.profile_id
+WHERE l.namespace_id = sqlc.arg(namespace_id) AND p.deleted_at_ms = 0
+ORDER BY l.label_key, l.label_value;
+
+-- name: ListProfileLabels :many
+-- The labels of a profile, in key order.
+SELECT label_key, label_value
+FROM profile_labels
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+ORDER BY label_key;
+
+-- name: DeleteProfileRetractionsOfProfile :exec
+-- The final delete of the retractions of a profile.
+DELETE FROM profile_retractions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: GetProfileRetraction :one
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number);
+
+-- name: InsertProfileRetraction :exec
+INSERT INTO profile_retractions (
+    namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+) VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(replacement), sqlc.arg(reason),
+    sqlc.arg(retracted_by), sqlc.arg(retracted_at_ms)
+);
+
+-- name: ListProfileRetractions :many
+-- The retractions of a profile, in revision order.
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+ORDER BY number;
+
 -- name: MoveProfileLatest :execrows
 -- Moves the newest revision from base to next. It changes no row when the
 -- newest revision is another.
@@ -4685,10 +5059,32 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at
   AND latest = sqlc.arg(base);
 
 -- name: MarkProfileDeleted :execrows
--- Frees the name of a live profile. A non-zero if_latest must be the newest
--- revision.
+-- Frees the name of a live profile and sets the end of its recovery window. A
+-- non-zero if_latest must be the newest revision.
 UPDATE profiles
-SET deleted_at_ms = sqlc.arg(deleted_at_ms)
+SET deleted_at_ms = sqlc.arg(deleted_at_ms), purge_after_ms = sqlc.arg(purge_after_ms)
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms = 0
+  AND (CAST(sqlc.arg(if_latest) AS INTEGER) = 0 OR latest = CAST(sqlc.arg(if_latest) AS INTEGER));
+
+-- name: PurgeProfile :execrows
+-- The final delete of a deleted profile whose recovery window ended at or
+-- before due_by_ms. The caller deletes its child rows first.
+DELETE FROM profiles
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms <> 0
+  AND purge_after_ms <= sqlc.arg(due_by_ms);
+
+-- name: RestoreProfile :execrows
+-- Brings back a deleted profile whose recovery window ends after now_ms.
+UPDATE profiles
+SET deleted_at_ms = 0, purge_after_ms = 0
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms <> 0
+  AND purge_after_ms > sqlc.arg(now_ms);
+
+-- name: SetProfileSettings :execrows
+-- Sets the settings of a live profile. A non-zero if_latest must be the
+-- newest revision.
+UPDATE profiles
+SET deletion_protection = sqlc.arg(deletion_protection)
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms = 0
   AND (CAST(sqlc.arg(if_latest) AS INTEGER) = 0 OR latest = CAST(sqlc.arg(if_latest) AS INTEGER));
 
@@ -4703,6 +5099,11 @@ WHERE (namespace_id, id) IN (
     ORDER BY s.expires_at_ms, s.namespace_id, s.id
     LIMIT sqlc.arg(page_limit)
 );
+
+-- name: DeleteProfileOpenSessionsOfProfile :exec
+-- The final delete of the open sessions whose root is a profile.
+DELETE FROM profile_open_sessions
+WHERE namespace_id = sqlc.arg(namespace_id) AND root_profile_id = sqlc.arg(root_profile_id);
 
 -- name: DeleteProfileOpenSession :execrows
 -- Removes the session of the owner, ended or not. No row removed means that
@@ -4753,6 +5154,15 @@ VALUES (
     sqlc.arg(scope_kind), sqlc.arg(unit_id), sqlc.arg(document), sqlc.arg(digest), 1, sqlc.arg(updated_at_ms)
 )
 ON CONFLICT (namespace_id, scope_kind, unit_id) DO NOTHING;
+
+-- name: ListUnitProxyRuleSets :many
+-- The proxy rule set of each unit of the namespace, in the order of the unit
+-- ID. The set of the namespace itself is not in the result.
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND p.scope_kind = 'unit'
+ORDER BY p.unit_id;
 
 -- name: UpdateProxyRuleSet :execrows
 -- A row of another version than the one that the caller read is not written.
@@ -5693,15 +6103,35 @@ UPDATE notification_cursors
 SET sequence = sqlc.arg(to_sequence)
 WHERE name = sqlc.arg(name) AND scope = sqlc.arg(scope) AND sequence = sqlc.arg(from_sequence);
 
+-- name: GetNotificationFilterCollection :one
+-- The collection with the stable ID in the namespace with the stable ID: an
+-- object entry of a notification filter. A collection of another namespace
+-- has no row here.
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = sqlc.arg(id) AND n.id = sqlc.arg(namespace_id);
+
+-- name: GetNotificationFilterUnit :one
+-- The live unit with the stable ID in the namespace with the stable ID, with
+-- the stable ID of its collection: what a notification filter reads of a
+-- unit. A unit of another namespace has no row here.
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = sqlc.arg(unit_id) AND n.id = sqlc.arg(namespace_id);
+
 -- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 WHERE s.id = sqlc.arg(id);
 
 -- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -5709,7 +6139,7 @@ WHERE s.scope = sqlc.arg(scope)
 ORDER BY s.id;
 
 -- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -5719,9 +6149,10 @@ ORDER BY s.id;
 -- name: InsertNotificationSubscription :execrows
 -- A subscription with the same ID is not written.
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
-    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(min_severity),
+    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(tools),
+    sqlc.arg(min_severity),
     sqlc.arg(state), sqlc.arg(reason), sqlc.arg(created_by), 1
 )
 ON CONFLICT (id) DO NOTHING;
@@ -5731,6 +6162,7 @@ ON CONFLICT (id) DO NOTHING;
 -- version guards the replace.
 UPDATE notification_subscriptions
 SET sink_id = sqlc.arg(sink_id), types = sqlc.arg(types), objects = sqlc.arg(objects),
+    tools = sqlc.arg(tools),
     min_severity = sqlc.arg(min_severity), state = sqlc.arg(state), reason = sqlc.arg(reason),
     created_by = sqlc.arg(created_by), version = notification_subscriptions.version + 1
 WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscriptions.scope = sqlc.arg(scope)
@@ -5979,6 +6411,31 @@ FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id),
          (unit_tool || ':' || namespace || '/' || unit_id)
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListDeclaredFollowersOfSource :many
+-- List the dependents that CountDeclaredFollowers counts. The delete runs it
+-- under its locks. The subquery lets the planner search the triggers of one
+-- namespace instead of a scan of all of them.
+WITH ranked AS (
+    SELECT n.name AS namespace, t.*,
+        row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = sqlc.arg(namespace))
+      AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY unit_tool, unit_id
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListEnabledFollowTriggers :many
@@ -6277,6 +6734,19 @@ JOIN job_logs AS l ON l.id = c.log_id AND l.namespace_id = c.namespace_id
 JOIN namespaces AS n ON n.id = c.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id) AND c.confirmed = 1
 ORDER BY c.blob_key;
+
+-- name: GetJobArtifactSweepCursor :one
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. No row means that the next walk starts at the newest
+-- job.
+SELECT after_job_id FROM job_artifact_sweep_cursor WHERE id = 1;
+
+-- name: SetJobArtifactSweepCursor :exec
+-- Stores the place of the walk of the job artifact sweep in the one row.
+INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms)
+VALUES (1, ?, ?)
+ON CONFLICT (id) DO UPDATE
+SET after_job_id = excluded.after_job_id, updated_at_ms = excluded.updated_at_ms;
 
 -- name: InsertJobToken :exec
 INSERT INTO job_tokens (

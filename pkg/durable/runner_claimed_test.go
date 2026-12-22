@@ -334,7 +334,13 @@ func TestClaimReleaseAtJobEnd(t *testing.T) {
 		{"job-1", 1},
 		{"job-unknown", 0},
 	} {
-		n, err := f.registry.ReleaseByJob(t.Context(), f.fence, c.job, f.now.Add(time.Minute))
+		n, err := f.registry.ReleaseByJob(
+			t.Context(),
+			f.fence,
+			c.job,
+			workspace.ClaimEndedByJob,
+			f.now.Add(time.Minute),
+		)
 		if err != nil || n != c.want {
 			t.Fatalf("released claims of %s = %d, %v, want %d", c.job, n, err, c.want)
 		}

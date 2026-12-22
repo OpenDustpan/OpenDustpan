@@ -207,6 +207,7 @@ func restoreInputsOf(cfg *settings, deps installationDeps, maint *maintenance.Se
 		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger,
 		accessSetting: nil, accessSettingStatic: nil,
+		signInPath: nil,
 	}
 }
 

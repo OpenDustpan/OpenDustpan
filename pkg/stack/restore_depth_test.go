@@ -25,7 +25,7 @@ func TestRestoreAcceptsAStateDeeperThanTheMaskedReadBound(t *testing.T) {
 	finishVersion(t, f, deep)
 	finishVersion(t, f, `{"v":2}`)
 
-	if _, err := f.svc.Restore(t.Context(), f.ref, 1, "bob@example.com"); err != nil {
+	if _, err := f.svc.Restore(t.Context(), f.ref, 1, "bob@example.com", restoreTemplate(f.ref)); err != nil {
 		t.Fatalf("restore of a state deeper than %d: %v", stack.MaxStateDepth, err)
 	}
 

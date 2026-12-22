@@ -1,7 +1,7 @@
 # notifications Specification
 
 ## Purpose
-The server sends notifications about events to destinations that an operator sets. This capability covers how a refused redelivery counts against the shared denial limiter. It does not cover the senders or the destination settings.
+The server sends notifications about events to destinations that an operator sets. This capability covers which changes of a job give a notification, what a notification of a job holds and who can receive it. It also covers how a refused redelivery counts against the shared denial limiter. It does not cover the senders or the destination settings.
 
 ## Requirements
 
@@ -91,3 +91,111 @@ A write of a notification row with the fence of a namespace other than the names
 #### Scenario: Staged row keyed by a name
 - **WHEN** a staged notification or subscription has the scope `acme`, the name of a live namespace
 - **THEN** the restore check refuses the backup as corrupt
+
+### Requirement: A lock held past the namespace limit gives a lock.held-too-long notification
+
+The server SHALL check the locks of each namespace once each minute. For each tool lock and each manual lock on a stack or workspace that is older than the namespace setting `lock.heldTooLongLimit`, the server SHALL append a notification of the type `lock.held-too-long` that names the object of the lock, the holder and the age.
+
+#### Scenario: a lock held for 61 minutes with the default limit
+- **WHEN** a tool lock on a workspace is 61 minutes old and the namespace has no value for `lock.heldTooLongLimit`
+- **THEN** the outbox holds one `lock.held-too-long` notification that names the workspace, the holder, the age `1h1m0s` and the limit `1h0m0s`
+
+### Requirement: One lock gives one notification
+
+The server SHALL append at most one `lock.held-too-long` notification for one lock, on any number of runs and instances. A lock that is released and taken again SHALL start a new count.
+
+#### Scenario: later runs and other instances
+- **WHEN** two instances run the check three times each while the same lock stays
+- **THEN** the outbox still holds one notification for the lock
+
+#### Scenario: a lock released and taken again
+- **WHEN** the lock is released and taken again, and the new lock becomes older than the limit
+- **THEN** the outbox holds a second notification with another dedupe key
+
+#### Scenario: a manual lock on a collection
+- **WHEN** a manual lock on a collection that covers two stacks is older than the limit
+- **THEN** the outbox holds one notification whose object is the collection
+
+### Requirement: The limit is a namespace setting with bounds
+
+The server SHALL declare the namespace setting `lock.heldTooLongLimit`: a Go duration from `1m0s` to `720h0m0s`, default `1h0m0s`, stored in the database layer and applied at the next check. The server SHALL refuse a value outside the bounds, a value that is not a duration, and a value with spaces, and change nothing.
+
+#### Scenario: the default shows with its source
+- **WHEN** an administrator reads the settings of a namespace with no value for the key
+- **THEN** the item `lock.heldTooLongLimit` has the value `1h0m0s` and the source `default`
+
+#### Scenario: a value outside the bounds
+- **WHEN** an administrator sends `{"lock.heldTooLongLimit":"30s"}`
+- **THEN** the answer is `400` with the error code `settings.value-invalid` and the value does not change
+
+#### Scenario: a stored value that does not parse
+- **WHEN** the effective value of the namespace does not parse at the check
+- **THEN** the check sends no notification for that namespace and reports the failure
+
+### Requirement: A row of another namespace gives no notification
+
+The check SHALL refuse an inventory row of another namespace and a manual lock whose object is in another namespace, and send no notification for it in the scope of the namespace that it checks.
+
+#### Scenario: a store answers a row of another namespace
+- **WHEN** the inventory answer for namespace `dev` holds a locked unit of `prod`
+- **THEN** no notification in the scope of `dev` names the unit of `prod`, and the run reports the refusal
+
+### Requirement: A job gives a notification for each state that a person acts on
+
+When a job enters the state running, awaiting-approval or a terminal state, the server SHALL append one notification of the type of that state in the scope of the namespace of the job. The append SHALL be in the transaction of the change. A state that no person acts on SHALL give none.
+
+#### Scenario: A job starts and ends
+- **WHEN** a runner claims a job and the job succeeds
+- **THEN** the outbox holds one `job.started` and one `job.succeeded`, and each names the job and the stable ID of the workspace or stack
+
+#### Scenario: A job waits for approval
+- **WHEN** a job enters awaiting-approval, at its create or later
+- **THEN** the outbox holds one `job.awaiting-approval` with the severity `warning`
+
+#### Scenario: A default approval is added to a queued job
+- **WHEN** the server adds the default approval of a namespace to a queued job
+- **THEN** the outbox holds one `job.awaiting-approval`
+
+#### Scenario: Each other end
+- **WHEN** a job fails, is canceled, is rejected, expires or is blocked
+- **THEN** the outbox holds one notification of the type of that state
+
+#### Scenario: A final state version closes a job
+- **WHEN** the final state version of a unit closes a job that awaits it
+- **THEN** the outbox holds one `job.succeeded` with the subject `@server`
+
+#### Scenario: The change rolls back
+- **WHEN** the change of a job fails, for example on a stale fence or a failed audit append
+- **THEN** the outbox holds no notification of the change
+
+#### Scenario: The append fails
+- **WHEN** the outbox refuses the append
+- **THEN** the change of the job fails and the job keeps its state
+
+### Requirement: A job gives one start and one notification for each wait
+
+The server SHALL keep at most one `job.started` and one terminal notification for each job. It SHALL append a new `job.awaiting-approval` for each time that the job starts to wait.
+
+#### Scenario: Another runner takes over
+- **WHEN** a second runner claims a job that already ran
+- **THEN** the outbox holds no second `job.started`
+
+#### Scenario: A job waits a second time
+- **WHEN** a job that was approved needs approval again
+- **THEN** the outbox holds a second `job.awaiting-approval`
+
+### Requirement: A job notification holds no text of a tool
+
+A notification of a job SHALL hold names, IDs, the operation, the purpose and the state only. It SHALL NOT hold the reason of the state, a log, a plan or a secret value.
+
+#### Scenario: The reason holds a secret
+- **WHEN** a job fails with a reason that holds a secret
+- **THEN** no field of the notification and no webhook body holds the reason
+
+### Requirement: Access to a job notification follows the stable ID of its unit
+
+Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.
+
+#### Scenario: Another unit has the name now
+- **WHEN** a workspace is deleted, a new one gets its name, and a job of the old one ends
+- **THEN** a creator who can read only the new workspace gets no notification of the job

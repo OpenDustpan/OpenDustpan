@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	auditapi "opendustpan.org/opendustpan/internal/api/audit"
+	changeorderapi "opendustpan.org/opendustpan/internal/api/changeorders"
 	decisionrecordapi "opendustpan.org/opendustpan/internal/api/decisionrecord"
 	driftapi "opendustpan.org/opendustpan/internal/api/drift"
 	inventoryapi "opendustpan.org/opendustpan/internal/api/inventory"
@@ -123,6 +124,7 @@ func knownRowTypes() []reflect.Type {
 		reflect.TypeFor[triggersapi.Route](),
 		reflect.TypeFor[settingsapi.Route](),
 		reflect.TypeFor[driftapi.Route](),
+		reflect.TypeFor[changeorderapi.Route](),
 		reflect.TypeFor[registryapi.Route](),
 		reflect.TypeFor[notificationsapi.Route](),
 		reflect.TypeFor[pulumi.Route](),
@@ -164,6 +166,11 @@ func knownScopes() map[reflect.Type]scopeValues {
 		},
 		reflect.TypeFor[driftapi.Scope](): {
 			public: ints(int64(driftapi.ScopePublic)), signedIn: ints(int64(driftapi.ScopeAuthorized)),
+			credential: nil,
+		},
+		reflect.TypeFor[changeorderapi.Scope](): {
+			public:     ints(int64(changeorderapi.ScopePublic)),
+			signedIn:   ints(int64(changeorderapi.ScopeAuthorized)),
 			credential: nil,
 		},
 		reflect.TypeFor[runnerapi.Scope](): {

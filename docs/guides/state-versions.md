@@ -192,6 +192,21 @@ A version that is not finalized answers 404 with the code
 `state-version.not-found`. A lock that another principal holds answers 409 with
 the code `workspace.locked`.
 
+Each restore writes one entry of the kind `change` to the audit log, in the
+transaction that makes the restored version current. The entry names the
+principal, the version that the restore copied and the new version. A restore
+of a Pulumi stack with
+`POST /api/stacks/{namespace}/{project}/{stack}/restore/{version}` writes the
+same entry. To find it, run:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/audit/entries?organization=acme"
+```
+
+The [audit log guide](audit-log.md#restore-entries) lists each field of the
+entry.
+
 ## Masked reads of state
 
 The routes that read a resource, diff two states, or reveal one value open the
@@ -224,6 +239,23 @@ A refused reveal writes one audit entry of the kind `reveal` with the outcome
 `failure` and no value path. The server also writes one warning to its log with
 the state version. A refused diff logs both state versions, because the answer
 does not tell which of the two states is too deep or too large.
+
+### Cost of a resource list
+
+The server decodes the whole state for each of these routes. The list of
+resources decodes the state version and the version before it. The size cap
+of a state version (32 MiB by default) bounds the cost of one list. These
+numbers come from one measurement on one machine, with both versions near the
+size cap:
+
+| Shape of the state | Size of each version | Memory that the list allocates | Time |
+| --- | --- | --- | --- |
+| Resources with values of about 4 KB | 31.7 MB | 0.46 GiB | 0.4 to 0.5 seconds |
+| Resources with values of about 20 bytes | 27 to 29 MB | 1.1 GiB (OpenTofu), 1.5 GiB (Pulumi) | 2.9 to 3.1 seconds |
+
+When the client closes the request, the server stops the work. The decode
+checks the request each time that it reads 64 KiB of the state. The list
+checks the request again after the decode and before each resource.
 
 To get the state itself, use the routes that do not mask: the download of a
 state version for OpenTofu, and the export of a stack for Pulumi. Both need

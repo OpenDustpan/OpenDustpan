@@ -69,7 +69,9 @@ func principalIDOf(subject string) string { return "prn-id-of-" + subject }
 
 func grantsOf(subject string) []identity.Action {
 	switch subject {
-	case "admin", "norecord", "disabled":
+	case "admin":
+		return []identity.Action{read, manage, identity.ActionUnitRead, identity.ActionCollectionRead}
+	case "norecord", "disabled", "nounits":
 		return []identity.Action{read, manage}
 	case "reader":
 		return []identity.Action{read}
@@ -269,7 +271,7 @@ func noMiddleware(*testing.T, *sqlite.Store, *testClock) *idempotent.Middleware 
 func seedPrincipals(t *testing.T, store *sqlite.Store) {
 	t.Helper()
 
-	for _, subject := range []string{"admin", "manageonly", "disabled"} {
+	for _, subject := range []string{"admin", "manageonly", "disabled", "nounits"} {
 		id := principalIDOf(subject)
 
 		err := store.CreatePrincipal(t.Context(), principal.Principal{
@@ -464,7 +466,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 
 	subscriptionSvc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: subscriptions, Deliveries: store.Notifications(), Namespaces: namespaces,
-		Now: clock.Now,
+		Objects: store.Notifications(), Authorizer: testAuthz{deny: nil}, Now: clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("subscription service: %v", err)
@@ -478,6 +480,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 	logs := &logBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 
 	cfg := apinotifications.Config{
+		AddressGate:    nil,
 		Sinks:          svc,
 		Subscriptions:  subscriptionSvc,
 		Principals:     store,

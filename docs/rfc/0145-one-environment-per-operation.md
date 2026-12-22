@@ -161,7 +161,7 @@ trusted-user exceptions or emergency access. The temporary code is gone.
 
 Start with [settings](../../openspec/changes/operation-settings/proposal.md)
 and [preview decisions](../../openspec/changes/operation-preview/proposal.md).
-Develop the [Job](../../openspec/changes/operation-job/proposal.md) and
+Develop the [Job](../../openspec/changes/archive/2026-12-21-operation-job/proposal.md) and
 [lifecycle](../../openspec/changes/operation-lifecycle/proposal.md) together
 before enabling dispatch. Verify [native Terragrunt](../../openspec/changes/operation-terragrunt/proposal.md)
 against the real backend. Keep [sandbox previews](../../openspec/changes/operation-sandbox/proposal.md)
@@ -204,23 +204,43 @@ RFC as written. Each one is in the ADR that it belongs to.
 
 ## Open owner questions
 
-The owner has not decided these questions. The rules of the earlier ADRs
-stay in force until the owner decides.
+The owner answered question 1 on 2026-12-19. The owner did not decide
+questions 2 to 4. The rules of the earlier ADRs stay in force until the
+owner decides.
 
 1. **The goal and the exit test of milestone 9.** ADR 416 ends the fan-out
    method of ADR 304 decision 3. It does not supersede the goal of milestone
-   9 or the exit test of ADR 304. That exit test stays in force. Decides:
-   the owner.
+   9 or the exit test of ADR 304. Answered (owner, 2026-12-19): keep the
+   goal and rewrite the exit test. The owner: "I'd say rewrite the test."
+   [ADR 429](../adr/0429-the-exit-test-of-milestone-9-for-one-environment-per-operation.md) records the new exit test.
 2. **ADR 401 decision 3.** Which workspaces a token of a multi-workspace
    Terragrunt operation reaches, and how the server fixes that set before
-   dispatch. ADR 401 decision 3 stays in force until then. Decides: the
-   owner.
+   dispatch. ADR 401 decision 3 stays in force until then. Under research
+   (owner, 2026-12-19).
 3. **The plan, the approval and the apply of a multi-workspace invocation.**
    What a person approves for `terragrunt run --all`, and how the apply of
    each workspace binds to its approved plan. This waits for question 2.
-   Decides: the owner.
+   Under research (owner, 2026-12-19).
+
+   The note [the token reach and the approval of a multi-workspace
+   operation](../research/rfc-145-multi-workspace-token-and-approval.md)
+   gives the facts, the options and a recommendation for questions 2 and 3.
+   It decides nothing.
+
+   On 2026-12-20 the owner accepted the member set of option 2B and option
+   3B of that note. The owner did not accept that each member has the same
+   pool, identity and credential references. The note [a run-all operation
+   whose members have different
+   credentials](../research/rfc-145-credential-groups.md) gives the options
+   and a recommendation for that point. It decides nothing.
 4. **The end of a preview exemption.** Whether an exemption of ADR 418
    decision 4 has an expiry. Decides: the owner.
+
+On 2026-12-19 the owner sent questions 2 and 3 to research: "I don't
+think I can reasonably answer that. I think this needs research." The lead
+starts a research session. It reads what the project already built, the
+direction of that work, and industry precedent. It keeps the result secure
+and interoperable. The owner decides after the research.
 
 ## Outcome
 

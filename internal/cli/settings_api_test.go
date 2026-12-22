@@ -31,6 +31,7 @@ func TestSettingDeclarationsAreValidAndCoverTheFileKeys(t *testing.T) {
 		plainconn.SettingAllowPlainConnections: true,
 		providernet.SettingNetworks:            true,
 		providernet.SettingCACertificates:      true,
+		setting.SettingFreshAuthEnabled:        true,
 	}
 
 	for _, s := range cli.ServeSettings() {
@@ -144,6 +145,37 @@ func TestTLSVersionKeysAreStaticAndShowTheirSource(t *testing.T) {
 		staticWant{setting.SourceEnv, "ldap.corp.example:636", "DUSTPAN_TLS12_DESTINATIONS"})
 }
 
+// TestPasswordHashBudgetIsStaticAndShowsItsValue proves that the memory budget
+// of the password hashes is a static whole number: the database layer does
+// not hold it, so a write through the API is refused with ErrStaticOnly. The
+// resource shows the default, and a variable gives the effective value and its
+// source.
+func TestPasswordHashBudgetIsStaticAndShowsItsValue(t *testing.T) {
+	t.Parallel()
+
+	const key = "password.hashMemoryBudgetKiB"
+
+	registry, err := setting.NewRegistry(cli.SettingDeclarations())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	d, ok := registry.Lookup(setting.LevelInstallation, key)
+	if !ok || d.Database || d.Kind != setting.KindInt || d.Default != "81920" || d.Apply != setting.ApplyRestart {
+		t.Fatalf("declaration = %+v, %v; want a static whole number, 81920 by default, applied at the restart", d, ok)
+	}
+
+	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(map[string]string{
+		"DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB": "131072",
+	}), cli.ConfigFile{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	checkStatic(t, cli.NewStaticLayer(resolved), key,
+		staticWant{setting.SourceEnv, "131072", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB"})
+}
+
 // TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch proves that the flag
 // --ip-allowlists is the static lock of the switch of the IP allowlists: its
 // file key is the key of the setting, a value that a variable gives locks the
@@ -176,6 +208,62 @@ func TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch(t *testing.T) {
 
 	if _, ok := cli.NewStaticLayer(resolved).Lookup(ipallow.SettingEnabled); ok {
 		t.Fatal("a start that sets nothing locks the switch of the IP allowlists")
+	}
+}
+
+// TestFreshAuthOptionIsTheStaticLockOfTheSetting proves the static layers of
+// freshAuthEnabled: the flag wins over the variable, the variable wins over the
+// file, each gives the lock with its source, a value that is not a boolean
+// stops the start, and a start that sets nothing locks nothing.
+func TestFreshAuthOptionIsTheStaticLockOfTheSetting(t *testing.T) {
+	t.Parallel()
+
+	const variable = "DUSTPAN_FRESH_AUTH_ENABLED"
+
+	resolve := func(args []string, env map[string]string, file cli.ConfigFile) (*cli.StaticLayer, error) {
+		resolved, err := cli.Resolve(serveFlagSet(t, args...), cli.ServeSettings(), mapLookup(env), file)
+
+		return cli.NewStaticLayer(resolved), err
+	}
+
+	flagOff := []string{"--fresh-auth-enabled=false"}
+	fileOn := cli.ConfigFile{setting.SettingFreshAuthEnabled: "true"}
+
+	for name, tc := range map[string]struct {
+		args []string
+		env  map[string]string
+		file cli.ConfigFile
+		want staticWant
+	}{
+		"flag": {
+			flagOff,
+			map[string]string{variable: "true"},
+			fileOn,
+			staticWant{setting.SourceFlag, "false", "--fresh-auth-enabled"},
+		},
+		"variable": {nil, map[string]string{variable: "false"}, fileOn, staticWant{setting.SourceEnv, "false", variable}},
+		"file":     {nil, nil, fileOn, staticWant{setting.SourceFile, "true", setting.SettingFreshAuthEnabled}},
+	} {
+		layer, err := resolve(tc.args, tc.env, tc.file)
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", name, err)
+		}
+
+		checkStatic(t, layer, setting.SettingFreshAuthEnabled, tc.want)
+	}
+
+	layer, err := resolve(nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if _, ok := layer.Lookup(setting.SettingFreshAuthEnabled); ok {
+		t.Fatal("a start that sets nothing locks freshAuthEnabled")
+	}
+
+	if _, err := resolve(nil, map[string]string{variable: "maybe"}, nil); err == nil ||
+		!strings.Contains(err.Error(), variable) {
+		t.Fatalf("Resolve of a value that is not a boolean = %v, want an error that names %s", err, variable)
 	}
 }
 

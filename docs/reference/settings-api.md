@@ -16,6 +16,14 @@ The paths of the API start with `/api/dustpan/v1`.
 | `PATCH /settings` | `server:manage-settings` | The installation | Each setting after the change |
 | `GET /namespaces/{namespace}/settings` | `namespace:read-settings` | The namespace | Each setting of the namespace |
 | `PATCH /namespaces/{namespace}/settings` | `namespace:manage-settings` | The namespace | Each setting after the change |
+| `GET /namespaces/{namespace}/settings/ip-allowlist` | `namespace:read-settings` and `namespace:manage-ip-allowlist` | The namespace | The settings `ipAllowlist.*` of the namespace |
+| `PATCH /namespaces/{namespace}/settings/ip-allowlist` | `namespace:manage-settings` and `namespace:manage-ip-allowlist` | The namespace | The settings `ipAllowlist.*` after the change |
+
+The view `/namespaces/{namespace}/settings/ip-allowlist` reads and changes
+the settings resource of the namespace: the same revision, `ETag`, audit entry
+and rules. It shows and takes only the settings whose key starts with
+`ipAllowlist.`. A `PATCH` of the view that names another key answers `400`
+`settings.key-unknown` and changes nothing.
 
 The `installation-operator` role holds the two actions of the installation.
 The `admin` role holds the two actions of a namespace. The `site-administrator`
@@ -173,7 +181,10 @@ reduces security, the whole patch needs it.
   answers 403 with `mfa.fresh-step-required` and changes nothing. Make the
   change in the console.
 - An installation with no console sign-in has no step to ask for. The change
-  needs none.
+  needs none, with one exception. A change of `freshAuthEnabled` from on to off
+  answers 403 with `mfa.fresh-step-required`. The same applies to a delete of
+  its database value `true` under a lock to on. To turn the setting off, start
+  the server with `--fresh-auth-enabled=false`.
 
 A change that does not reduce security works with an access token.
 
@@ -203,7 +214,7 @@ An error has the fields `code` (the HTTP status), `message` and `errorCode`.
 | 400 | `request.if-match-invalid` | `If-Match` is not one revision in quotes |
 | 401 | | No valid token, or the sign-in of the session is too old for this change |
 | 403 | `access.denied` | The caller lacks the action |
-| 403 | `mfa.fresh-step-required` | The change reduces security and the request has an access token |
+| 403 | `mfa.fresh-step-required` | The change reduces security and the request has an access token, or the change turns `freshAuthEnabled` off and the installation has no console sign-in |
 | 404 | `namespace.not-found` | The namespace does not exist |
 | 409 | `settings.locked` | The static layer sets the key. `errorArgs.key` and `errorArgs.source` name them. |
 | 409 | `settings.static-only` | Only the static layer can set the key. `errorArgs.key` names it. |
@@ -227,6 +238,7 @@ server sets it itself.
 | `decisionRecords.retentionHours` | `int` | `0` | `live` | The hours that the server keeps decision records: `0` keeps them forever, or a whole number from 24 to 87600. The setting never deletes an audit entry. The retention sweep deletes the decision records that are older than the period, about once an hour. A change to a shorter period, or from `0` to a period, counts as a change that reduces security. See [Decision record retention](../guides/decision-record-retention.md). |
 | `egress.allowPlainConnections` | `bool` | `false` | `live` | Allow LDAP and SMTP connections with no TLS. An LDAP bind or an SMTP login then sends its password with no encryption. |
 | `server.drainPeriod` | `string` | `10s` | `restart` | The time between the stop signal and the start of the shutdown. In it, the route `/health/ready` answers 503 to a GET request. The server serves all other requests, so a load balancer takes the instance out of its pool. |
+| `stack.supersededGraceMinutes` | `int` | `60` | `live` | The minutes that a Pulumi checkpoint blob that a later save replaced stays before the sweep deletes it: a whole number from 60 to 10080. The sweep reads the value at each run, about every 15 minutes. A change to a shorter period counts as a change that reduces security. See [Superseded checkpoint grace period](../guides/superseded-checkpoint-grace.md). |
 
 The flag `--branding-preset`, the variable `DUSTPAN_BRANDING_PRESET` and the
 key `branding.preset` of the configuration file set it from the static layer
@@ -248,6 +260,20 @@ The database layer holds each setting of a namespace.
 | Key | Kind | Default | Apply | Meaning |
 | --- | --- | --- | --- | --- |
 | `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
+
+### Bounds of the state facts
+
+The server reads the state in the body of some writes to give the gates the
+facts `state.resources` and `state.removed`. It declares each bound of that
+read as a read-only setting. The source is `default`, and a `PATCH` of one
+answers 409 with `settings.static-only`.
+
+| Key | Kind | Default | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `gates.stateFacts.maxBytes` | `int` | `33554432` | `restart` | The largest state, in bytes, that the server reads to give the gates the state facts of a write. It is the bound of one state version, so `--max-state-bytes` changes it too. A larger state is refused. |
+| `gates.stateFacts.maxDepth` | `int` | `100` | `restart` | The deepest nesting of a written state that the server reads for the state facts. A deeper state is refused. |
+| `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
+| `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
 
 ### Bounds of a PostgreSQL store
 

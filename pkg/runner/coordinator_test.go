@@ -188,7 +188,7 @@ func TestServiceAccountFor(t *testing.T) {
 
 	sa := runner.ServiceAccounts{
 		Own: "dustpan-coordinator", Sweep: "dustpan-sweep-readonly", Default: "units",
-		Allowed: []string{"units", "network", "dustpan-coordinator"},
+		Allowed: []string{"units", "network", "dustpan-coordinator"}, Previews: nil,
 	}
 
 	cases := []struct {
@@ -301,7 +301,7 @@ func TestCheckSessionRenew(t *testing.T) {
 func work(sa string) runner.Work {
 	return runner.Work{
 		Operation: "op-1", Token: 1, ExpiresAt: time.Time{}, Lease: runner.DefaultLease, Job: "", Phase: 0, Sweep: "",
-		Image: "", ServiceAccount: sa, Deadline: 0, Grace: 0,
+		Image: "", ServiceAccount: sa, UntrustedPreview: false, Deadline: 0, Grace: 0,
 	}
 }
 
@@ -309,32 +309,39 @@ func work(sa string) runner.Work {
 //
 // Removal test: remove the allowlist of the isolation, and the rows
 // kubernetes and process pass; remove the maximum, and the rows of 4294967295
-// pass.
+// pass; change a reason in CheckStepUser, and its rows fail.
 func TestCheckStepUserRefuses(t *testing.T) {
 	t.Parallel()
+
+	const (
+		wrongIsolation = "a step user is for the isolation firecracker or gvisor only, not "
+		zeroID         = "the step user must have a user and a group, and neither can be 0"
+		aboveMaximum   = "the step user must have a user and a group of at most 4294967294"
+	)
 
 	tests := []struct {
 		name     string
 		iso      runner.Isolation
 		uid, gid uint32
-		ok       bool
+		// reason is the text after ErrInvalid. It is empty for a valid step user.
+		reason string
 	}{
-		{"kubernetes", runner.IsolationKubernetes, 3000, 3000, false},
-		{"process", runner.IsolationProcess, 3000, 3000, false},
-		{"unknown isolation", runner.Isolation("lxc"), 3000, 3000, false},
-		{"empty isolation", runner.Isolation(""), 3000, 3000, false},
-		{"gvisor user 0", runner.IsolationGVisor, 0, 3000, false},
-		{"gvisor group 0", runner.IsolationGVisor, 3000, 0, false},
-		{"gvisor user above the maximum", runner.IsolationGVisor, 4294967295, 1, false},
-		{"gvisor group above the maximum", runner.IsolationGVisor, 1, 4294967295, false},
-		{"firecracker group above the maximum", runner.IsolationFirecracker, 1, 4294967295, false},
-		{"kubernetes none", runner.IsolationKubernetes, 0, 0, true},
-		{"process none", runner.IsolationProcess, 0, 0, true},
-		{"firecracker none", runner.IsolationFirecracker, 0, 0, true},
-		{"gvisor none", runner.IsolationGVisor, 0, 0, true},
-		{"firecracker", runner.IsolationFirecracker, 3000, 3000, true},
-		{"gvisor", runner.IsolationGVisor, 3000, 3000, true},
-		{"gvisor maximum", runner.IsolationGVisor, 4294967294, 4294967294, true},
+		{"kubernetes", runner.IsolationKubernetes, 3000, 3000, wrongIsolation + "kubernetes"},
+		{"process", runner.IsolationProcess, 3000, 3000, wrongIsolation + "process"},
+		{"unknown isolation", runner.Isolation("lxc"), 3000, 3000, wrongIsolation + "lxc"},
+		{"empty isolation", runner.Isolation(""), 3000, 3000, wrongIsolation},
+		{"gvisor user 0", runner.IsolationGVisor, 0, 3000, zeroID},
+		{"gvisor group 0", runner.IsolationGVisor, 3000, 0, zeroID},
+		{"gvisor user above the maximum", runner.IsolationGVisor, 4294967295, 1, aboveMaximum},
+		{"gvisor group above the maximum", runner.IsolationGVisor, 1, 4294967295, aboveMaximum},
+		{"firecracker group above the maximum", runner.IsolationFirecracker, 1, 4294967295, aboveMaximum},
+		{"kubernetes none", runner.IsolationKubernetes, 0, 0, ""},
+		{"process none", runner.IsolationProcess, 0, 0, ""},
+		{"firecracker none", runner.IsolationFirecracker, 0, 0, ""},
+		{"gvisor none", runner.IsolationGVisor, 0, 0, ""},
+		{"firecracker", runner.IsolationFirecracker, 3000, 3000, ""},
+		{"gvisor", runner.IsolationGVisor, 3000, 3000, ""},
+		{"gvisor maximum", runner.IsolationGVisor, 4294967294, 4294967294, ""},
 	}
 
 	for _, tt := range tests {
@@ -342,13 +349,82 @@ func TestCheckStepUserRefuses(t *testing.T) {
 			t.Parallel()
 
 			err := runner.CheckStepUser(tt.iso, tt.uid, tt.gid)
-			if tt.ok && err != nil {
-				t.Fatalf("CheckStepUser = %v, want nil", err)
+			if tt.reason == "" {
+				if err != nil {
+					t.Fatalf("CheckStepUser = %v, want nil", err)
+				}
+
+				return
 			}
 
-			if !tt.ok && !errors.Is(err, runner.ErrInvalid) {
-				t.Fatalf("CheckStepUser = %v, want ErrInvalid", err)
+			want := runner.ErrInvalid.Error() + ": " + tt.reason
+			if !errors.Is(err, runner.ErrInvalid) || err.Error() != want {
+				t.Fatalf("CheckStepUser = %v, want ErrInvalid with the text %q", err, want)
 			}
 		})
+	}
+}
+
+// TestOperationPreviewIdentity sends an untrusted preview straight to
+// ServiceAccountForOperation, as if the decision of the preview failed: with no
+// service account, with one that has no flag, and with the default. The
+// default service account of the pool is never the fallback.
+func TestOperationPreviewIdentity(t *testing.T) {
+	t.Parallel()
+
+	sa := runner.ServiceAccounts{
+		Own: "dustpan-coordinator", Sweep: "dustpan-sweep-readonly", Default: "units",
+		Allowed:  []string{"units", "network", "preview", "dustpan-coordinator"},
+		Previews: []string{"preview", "dustpan-coordinator", "not-allowed"},
+	}
+
+	cases := []struct {
+		name       string
+		account    string
+		preview    bool
+		want       string
+		previewErr bool
+	}{
+		{"preview with no account never takes the default", "", true, "", true},
+		{"preview with an account with no flag", "network", true, "", true},
+		{"preview as the default with no flag", "units", true, "", true},
+		{"preview with a flagged account", "preview", true, "preview", false},
+		{"preview as the coordinator, also when flagged", "dustpan-coordinator", true, "", false},
+		{"preview flagged but not allowed", "not-allowed", true, "", false},
+		{"trusted claim takes the default", "", false, "units", false},
+	}
+
+	for _, tc := range cases {
+		w := work(tc.account)
+		w.UntrustedPreview = tc.preview
+
+		got, err := runner.ServiceAccountForOperation(runner.PurposeJobs, &w, &sa)
+		if got != tc.want || errors.Is(err, runner.ErrPreviewIdentity) != tc.previewErr ||
+			(tc.want == "") != (err != nil) || (err != nil && !errors.Is(err, runner.ErrInvalid)) {
+			t.Errorf("%s: ServiceAccountForOperation = %q, %v; want %q, preview error %t", tc.name, got, err,
+				tc.want, tc.previewErr)
+		}
+	}
+
+	// A hostile list of flagged accounts that holds an empty name still gives
+	// no default to a preview with no account.
+	hostile := sa
+	hostile.Previews = []string{"", "units"}
+
+	noAccount := work("")
+	noAccount.UntrustedPreview = true
+
+	got, err := runner.ServiceAccountForOperation(runner.PurposeJobs, &noAccount, &hostile)
+	if got != "" || !errors.Is(err, runner.ErrPreviewIdentity) {
+		t.Errorf("ServiceAccountForOperation(empty name in the list) = %q, %v; want ErrPreviewIdentity", got, err)
+	}
+
+	if _, err := runner.ServiceAccountForOperation(runner.PurposeJobs, nil, &sa); !errors.Is(err, runner.ErrInvalid) {
+		t.Errorf("ServiceAccountForOperation(nil work) = %v, want ErrInvalid", err)
+	}
+
+	if _, err := runner.ServiceAccountForOperation(runner.PurposeJobs, new(work("preview")), nil); !errors.Is(err,
+		runner.ErrInvalid) {
+		t.Errorf("ServiceAccountForOperation(nil accounts) = %v, want ErrInvalid", err)
 	}
 }

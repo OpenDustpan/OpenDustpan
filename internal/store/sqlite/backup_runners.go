@@ -24,6 +24,7 @@ func sqliteRunnerBackupTables() []sqliteBackupTable {
 				"isolation",
 				"git_mode",
 				"git_helper",
+				"pod_check",
 				backupColCreatedAtMs,
 				backupColUpdatedAtMs,
 			},

@@ -344,25 +344,61 @@ type Reviews interface {
 	// Mergeable MergeUnknown. ReadReview does not wait and does not retry:
 	// the caller reads the review request again later.
 	ReadReview(ctx context.Context, repo, id string) (Review, error)
+	// FindReview returns the review request whose head is the branch of a
+	// write-back in the repository itself, in every state. When there is more
+	// than one, one into target comes first, then one that merged, then the open
+	// one, then the newest one. A review request from a fork never counts. It
+	// returns ErrInvalid for a name that fails IsWriteBackBranch and for a
+	// target that is not a ref name, before any call, and ErrNotFound for a
+	// branch with no review request and for a missing repository. It returns
+	// ErrUnavailable when the forge has more of them than the adapter reads.
+	//
+	// The answer can be a review request of a person: a person with push access
+	// can open one from the branch, and it can hide the one of the write-back.
+	// own is true when the account of the connection opened it: the adapter
+	// compares the stable ID of the account. A caller changes nothing when own is
+	// false. A token connection can use the account of a person. Then a review
+	// request that this person opens by hand is also an own one. A person can also change the target of the review
+	// request of the
+	// write-back, so the caller compares Target, and finds its commit with
+	// FindReviewCommit before it relies on the answer. A takeover of a
+	// write-back calls it, because a person can merge or close the review
+	// request, and the forge can delete the branch, before the takeover.
+	FindReview(ctx context.Context, repo, branch, target string) (got Review, own bool, err error)
+	// FindReviewCommit returns the commit of the delivery d in the review
+	// request id. It searches as FindCommit does and with the same checks and
+	// errors, but from the head commit of the review request and not from the
+	// branch, which the forge can have deleted. The head branch of the review
+	// request must be d.Branch in the repository itself, as the forge answers
+	// it, so the branch in the proof is the branch that held the commit. For
+	// another branch or a fork it returns ErrRefused.
+	FindReviewCommit(ctx context.Context, repo, id string, d Delivery, since time.Time) (Commit, error)
 	// CloseReview closes the review request id with no merge. A review
 	// request that is closed already returns nil. It returns ErrNotFound
 	// for a review request that does not exist, ErrConflict for a
 	// review request that merged, and ErrRefused for a review request that
 	// is not one of the write-back. The rule is fixed: CloseReview acts on a
-	// review request only when its head branch passes IsWriteBackBranch and
-	// its head repository is the base repository (see Review.FromFork). It
+	// review request only when its head branch passes IsWriteBackBranch, its
+	// head repository is the base repository (see Review.FromFork) and the
+	// account of the connection opened it. It
 	// checks this first, for each state: a review request of a person, or from
 	// a fork, is never closed, and also gets ErrRefused when it is closed or
 	// merged already.
 	CloseReview(ctx context.Context, repo, id string) error
 	// DeleteBranch deletes the branch of a write-back after its review
-	// request closed or merged. It returns ErrInvalid for a name that
-	// fails IsWriteBackBranch, before any call, and ErrRefused for the
+	// request closed or merged, when head is the commit at the head of the
+	// branch. The forge compares head in the same step as the delete, so a
+	// commit that a person pushes at the same time is never lost: for another
+	// head it returns ErrConflict, and the branch stays. It returns ErrInvalid
+	// for a name that fails IsWriteBackBranch and for a head that is not a
+	// commit ID, before any call, and ErrRefused for the
 	// default branch of the repository, for a protected branch, for a
 	// branch that an open review request has as its head or its base, and for a missing
 	// permission. It returns ErrNotFound for a missing repository or branch,
-	// so a caller that wants an idempotent delete ignores ErrNotFound.
-	DeleteBranch(ctx context.Context, repo, branch string) error
+	// so a caller that wants an idempotent delete ignores ErrNotFound. After a
+	// delete that failed, it returns ErrNotFound only when the forge does not
+	// show the branch any more.
+	DeleteBranch(ctx context.Context, repo, branch, head string) error
 }
 
 // Statuses sets the commit status of a review request. The review request
@@ -426,6 +462,12 @@ type Tokens interface {
 	// stays in the server: a caller that gives a token to a runner refuses
 	// it.
 	RepoToken(ctx context.Context, repo string) (Token, error)
+	// GitURL returns the https address of repo for the git protocol, for
+	// example https://github.com/acme/infra.git. It makes no call to the
+	// forge. The source fetch of the server sends the token of RepoToken
+	// only to the host of this address. It returns ErrInvalid for a
+	// repository name that fails the check of the other methods.
+	GitURL(repo string) (string, error)
 }
 
 // Events checks an event that the forge sent to the server.
@@ -1340,13 +1382,15 @@ const (
 
 // Event is a forge event. DeliveryID is the ID that the forge gives to the
 // delivery, and stays the same across retries of the forge. ReviewID is set
-// for EventReview. InstallationID is set
+// for EventReview. RepoID is the stable ID of the repository, and Repo is its
+// name, which a person can change. InstallationID is set
 // when the forge sends the events of many installations of one app to one
 // address, for example a GitHub App. The server maps it to the connection.
 type Event struct {
 	DeliveryID     string
 	Kind           EventKind
 	Repo           string
+	RepoID         string
 	ReviewID       string
 	InstallationID string
 	Sender         Account

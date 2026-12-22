@@ -36,6 +36,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 
 	"opendustpan.org/opendustpan/e2e"
+	pulumiapi "opendustpan.org/opendustpan/internal/api/pulumi"
 	dbschema "opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -288,6 +289,51 @@ func checkDeltaCheckpoints(t *testing.T, cli e2e.Install, store e2e.Store) {
 		)
 	}
 
+	inRange, err := cliSavesThroughJournal(cli)
+	if err != nil {
+		t.Fatalf("compare the CLI version: %v", err)
+	}
+
+	if inRange {
+		checkJournalDeltaRoutes(t, onEnv, offEnv)
+	} else {
+		checkCheckpointDeltaRoutes(t, onEnv, offEnv)
+	}
+
+	checkDeltaMaskedState(t, onEnv)
+
+	writeReport(t, e2e.NewRun(onEnv))
+	writeReport(t, e2e.NewRun(offEnv))
+}
+
+// checkJournalDeltaRoutes asserts the route traffic of the paired up of a
+// CLI in the verified journal range: the journal route saves the state on
+// both servers and no checkpoint route is called.
+func checkJournalDeltaRoutes(t *testing.T, onEnv, offEnv *e2e.Env) {
+	t.Helper()
+
+	if !recordedPatch(onEnv, "/journalentries") {
+		t.Error("no PATCH journalentries answered 200 during up with cutoff 1")
+	}
+
+	if !recordedPatch(offEnv, "/journalentries") {
+		t.Error("no PATCH journalentries answered 200 during up with the capability off")
+	}
+
+	for _, deltaEnv := range []*e2e.Env{onEnv, offEnv} {
+		if recordedPatch(deltaEnv, "/checkpointdelta") || recordedPatch(deltaEnv, "/checkpointverbatim") ||
+			recordedPatch(deltaEnv, "/checkpoint") {
+			t.Error("checkpoint traffic recorded during up of a CLI in the verified journal range")
+		}
+	}
+}
+
+// checkCheckpointDeltaRoutes asserts the route traffic of the paired up of a
+// CLI outside the verified journal range: the cutoff server saves verbatim
+// and delta checkpoints, the off server saves whole checkpoints.
+func checkCheckpointDeltaRoutes(t *testing.T, onEnv, offEnv *e2e.Env) {
+	t.Helper()
+
 	if !recordedPatch(onEnv, "/checkpointverbatim") {
 		t.Error("no PATCH checkpointverbatim answered 200 during up with cutoff 1")
 	}
@@ -303,11 +349,6 @@ func checkDeltaCheckpoints(t *testing.T, cli e2e.Install, store e2e.Store) {
 	if recordedPatch(offEnv, "/checkpointdelta") || recordedPatch(offEnv, "/checkpointverbatim") {
 		t.Error("delta traffic recorded with the capability off")
 	}
-
-	checkDeltaMaskedState(t, onEnv)
-
-	writeReport(t, e2e.NewRun(onEnv))
-	writeReport(t, e2e.NewRun(offEnv))
 }
 
 // pairedUp logs in, creates the stack and the other stack its program
@@ -457,13 +498,13 @@ func recordedPatch(env *e2e.Env, suffix string) bool {
 	return false
 }
 
-// recordedDeltaPatchInSteps reports whether any of the named steps recorded
-// a PATCH checkpointdelta with a 200 answer.
-func recordedDeltaPatchInSteps(env *e2e.Env, steps []string) bool {
+// recordedPatchInSteps reports whether any of the named steps recorded a
+// PATCH of the path suffix with a 200 answer.
+func recordedPatchInSteps(env *e2e.Env, steps []string, suffix string) bool {
 	entries := env.Recorder.Entries()
 	for i := range entries {
 		if entries[i].Method == http.MethodPatch &&
-			strings.HasSuffix(entries[i].Path, "/checkpointdelta") &&
+			strings.HasSuffix(entries[i].Path, suffix) &&
 			entries[i].Status == http.StatusOK &&
 			slices.Contains(steps, entries[i].Step) {
 			return true
@@ -1101,6 +1142,31 @@ func createSecondNamespaceThroughAPI(t *testing.T, env *e2e.Env, name string) {
 	env.SeedCatchAllPlacement(ctx, t, name)
 }
 
+func checkPulumiPreviews(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	ctx := t.Context()
+	for _, s := range []e2e.StepSpec{
+		step("preview", nil, "preview", "--non-interactive"),
+		// A preview changes no resources, so it leaves no history.
+		step("stack history hides previews", historyHidesPreviews, "stack", "history", "--json"),
+	} {
+		env.Step(ctx, t, s)
+	}
+
+	// Previews take no lock, so two at once on one stack both work.
+	env.StepParallel(ctx, t, e2e.ParallelSpec{
+		Name:  "concurrent previews",
+		Check: nil,
+		Args: [][]string{
+			{"preview", "--non-interactive"},
+			{"preview", "--non-interactive"},
+		},
+		Env:  nil,
+		Envs: nil,
+	})
+}
+
 // pulumiScenario exercises login and stack management. A namespace is a
 // Pulumi organization, so every step that names or implies an organization
 // should resolve to the Namespace namespace.
@@ -1127,25 +1193,7 @@ func pulumiScenario(t *testing.T, env *e2e.Env) {
 		env.Step(ctx, t, s)
 	}
 
-	for _, s := range []e2e.StepSpec{
-		step("preview", nil, "preview", "--non-interactive"),
-		// A preview changes no resources, so it leaves no history.
-		step("stack history hides previews", historyHidesPreviews, "stack", "history", "--json"),
-	} {
-		env.Step(ctx, t, s)
-	}
-
-	// Previews take no lock, so two at once on one stack both work.
-	env.StepParallel(ctx, t, e2e.ParallelSpec{
-		Name:  "concurrent previews",
-		Check: nil,
-		Args: [][]string{
-			{"preview", "--non-interactive"},
-			{"preview", "--non-interactive"},
-		},
-		Env:  nil,
-		Envs: nil,
-	})
+	checkPulumiPreviews(t, env)
 
 	beforeID := stackIDBeforeRename(t, env, org)
 
@@ -1238,7 +1286,7 @@ func pulumiScenario(t *testing.T, env *e2e.Env) {
 	env.Step(
 		ctx,
 		t,
-		step("refresh", checkCheckpointSaved(env, "refresh"), "refresh", "--yes", "--non-interactive"),
+		step("refresh", checkStateSaved(env, env.Install(), "refresh"), "refresh", "--yes", "--non-interactive"),
 	)
 	env.Step(ctx, t, step("destroy", nil, "destroy", "--yes", "--non-interactive"))
 	env.Step(
@@ -1276,7 +1324,13 @@ func pulumiScenario(t *testing.T, env *e2e.Env) {
 	env.Step(
 		ctx,
 		t,
-		step("up after cancel", checkCheckpointSaved(env, "up after cancel"), "up", "--yes", "--non-interactive"),
+		step(
+			"up after cancel",
+			checkStateSaved(env, env.Install(), "up after cancel"),
+			"up",
+			"--yes",
+			"--non-interactive",
+		),
 	)
 	env.Step(ctx, t, step("stack export after cancel", exportHoldsReference, "stack", "export"))
 
@@ -3358,7 +3412,7 @@ func checkUpWritesToolOperationEntries(
 	ctx context.Context, env *e2e.Env, org string, before upAuditBaseline,
 ) func(e2e.Result) error {
 	return func(r e2e.Result) error {
-		if err := checkCheckpointSaved(env, "up")(r); err != nil {
+		if err := checkStateSaved(env, env.Install(), "up")(r); err != nil {
 			return err
 		}
 
@@ -3523,20 +3577,51 @@ func checkForeignDecrypt(ctx context.Context, env *e2e.Env) func(e2e.Result) err
 	}
 }
 
-// checkCheckpointSaved proves that the CLI stored its checkpoint through
-// PATCH .../update/{id}/checkpoint during the named step.
-func checkCheckpointSaved(env *e2e.Env, stepName string) func(e2e.Result) error {
+// checkStateSaved proves that the CLI stored its state during the named step
+// through the route that its version uses: a CLI inside the verified journal
+// range saves through PATCH .../journalentries, a CLI outside it saves
+// through PATCH .../update/{id}/checkpoint.
+func checkStateSaved(env *e2e.Env, cli e2e.Install, stepName string) func(e2e.Result) error {
 	return func(e2e.Result) error {
+		inRange, err := cliSavesThroughJournal(cli)
+		if err != nil {
+			return err
+		}
+
+		want := "/checkpoint"
+		if inRange {
+			want = "/journalentries"
+		}
+
 		entries := env.Recorder.Entries()
 		for i := range entries {
 			if entries[i].Step == stepName && entries[i].Method == http.MethodPatch &&
-				strings.HasSuffix(entries[i].Path, "/checkpoint") && entries[i].Status == http.StatusOK {
+				strings.HasSuffix(entries[i].Path, want) && entries[i].Status == http.StatusOK {
 				return nil
 			}
 		}
 
-		return fmt.Errorf("%w: no PATCH checkpoint answered 200 during %q", errUnexpected, stepName)
+		return fmt.Errorf("%w: no PATCH %s answered 200 during %q", errUnexpected, want, stepName)
 	}
+}
+
+// cliSavesThroughJournal reports whether the version of cli is inside the
+// verified journal range, so its CLI saves state through journal batches
+// instead of checkpoints.
+func cliSavesThroughJournal(cli e2e.Install) (bool, error) {
+	verified := pulumiapi.VerifiedJournalCLIRange()
+
+	belowNewest, err := e2e.VersionAtLeast(verified.Newest, cli.Version)
+	if err != nil {
+		return false, fmt.Errorf("compare the CLI version %q: %w", cli.Version, err)
+	}
+
+	aboveOldest, err := e2e.VersionAtLeast(cli.Version, verified.Oldest)
+	if err != nil {
+		return false, fmt.Errorf("compare the CLI version %q: %w", cli.Version, err)
+	}
+
+	return belowNewest && aboveOldest, nil
 }
 
 // consoleURLSteps records how the CLI derives console links from the backend
@@ -5190,6 +5275,24 @@ func checkInventoryUnitByID(ctx context.Context, t *testing.T, env *e2e.Env, ref
 	}
 
 	readInventoryUnitByID(ctx, t, env, "no-such-unit", http.StatusNotFound)
+	checkInventoryDependents(ctx, t, env, unit)
+}
+
+func checkInventoryDependents(ctx context.Context, t *testing.T, env *e2e.Env, unit inventoryUnitDoc) {
+	t.Helper()
+	path := "/api/dustpan/v1/namespaces/" + unit.Namespace + "/units/" + unit.UnitID + "/dependents"
+	got, err := env.StatusWithHeader(ctx, "token "+env.TokenA(), http.MethodGet, path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Scope    string `json:"scope"`
+		Complete *bool  `json:"complete"`
+	}
+	if got.Status != http.StatusOK || json.Unmarshal([]byte(got.Body), &result) != nil ||
+		result.Scope != "declaredFollowers" || result.Complete == nil || *result.Complete {
+		t.Fatalf("GET dependents: status %d, want an incomplete list of declared followers", got.Status)
+	}
 }
 
 // checkInventoryUnlockedByID proves the inventory entry of ref holds no lock
@@ -11727,8 +11830,9 @@ func runBackupCheckOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		)
 	}
 
-	if out := broken.Stdout + broken.Stderr; !strings.Contains(out, blobKey) {
-		t.Fatalf("backup check output lacks the key %q:\n%s", blobKey, out)
+	if out := broken.Stdout + broken.Stderr; !strings.Contains(out, blobKey) ||
+		!strings.Contains(out, "run opendustpan backup to make a new backup") {
+		t.Fatalf("backup check output lacks the key %q or the command that helps:\n%s", blobKey, out)
 	}
 }
 

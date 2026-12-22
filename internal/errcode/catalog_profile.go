@@ -27,6 +27,11 @@ const (
 	ProfileReference = "profile.reference"
 	// ProfileImportCycle means that the imports of the profile make a cycle.
 	ProfileImportCycle = "profile.import-cycle"
+	// ProfileInUse means that a live profile imports or reads the profile.
+	ProfileInUse = "profile.in-use"
+	// ProfileDeletionProtected means that the deletion protection of the
+	// profile is on.
+	ProfileDeletionProtected = "profile.deletion-protected"
 )
 
 // profileSpecs are the codes of the profiles.
@@ -51,5 +56,7 @@ func profileSpecs() []Spec {
 		{Code: ProfileFinal, Meaning: "the open replaces or removes a final value", Args: nil},
 		{Code: ProfileReference, Meaning: "an expression reads a name other than values", Args: nil},
 		{Code: ProfileImportCycle, Meaning: "the imports of the profile make a cycle", Args: nil},
+		{Code: ProfileInUse, Meaning: "a live profile imports or reads the profile", Args: nil},
+		{Code: ProfileDeletionProtected, Meaning: "the deletion protection of the profile is on", Args: nil},
 	}
 }

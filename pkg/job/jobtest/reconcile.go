@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // The pause that lets the clock of a store pass a millisecond, and the number
@@ -964,6 +965,10 @@ func testRequireDefaults(t *testing.T, h Harness) {
 		t.Fatalf("replay: %v", err)
 	}
 	checkRaisedDefault(t, h, &q)
+
+	if h.Outbox != nil {
+		assertNotices(t, h, "acme", notify.JobAwaitingApproval)
+	}
 }
 
 func checkRaisedDefault(t *testing.T, h Harness, q *job.Job) {
@@ -1082,7 +1087,7 @@ func testQueuedDefaults(t *testing.T, h Harness) {
 	var want job.ReconcileResult
 	want.Waiting = 1
 	checkDefaultRun(t, r, want)
-	checkDefaultUnchanged(t, h, &q)
+	checkDefaultHeld(t, h, &q)
 	checkDefaultDenial(t, h, f, q.ID)
 	readErr = nil
 	g := standardApprovalGates()[0]
@@ -1095,7 +1100,22 @@ func testQueuedDefaults(t *testing.T, h Harness) {
 	want.Gated = 0
 	checkDefaultRun(t, r, want)
 	assertState(t, h, q.ID, job.StateAwaitingApproval)
+	if got, err := h.Jobs.Get(t.Context(), q.ID); err != nil || got.Wait != job.WaitNone {
+		t.Fatalf("wait after the approval default = %q, %v; want none", got.Wait, err)
+	}
 	checkDefaultWaitEntry(t, h, f, q.ID)
+}
+
+// checkDefaultHeld fails t unless the job q shows the approval default wait
+// after a failed read, with no gate and no dispatch.
+func checkDefaultHeld(t *testing.T, h Harness, q *job.Job) {
+	t.Helper()
+	got, err := h.Jobs.Get(t.Context(), q.ID)
+	if err != nil || got.Version != q.Version+1 || got.State != job.StateQueued ||
+		got.Wait != job.WaitApprovalDefaults || len(got.Phases[0].Gates) != 0 || got.Phases[0].Operation != "" {
+		t.Fatalf("after a failed read: version %d, state %s, wait %q, %v; want queued with %q", got.Version,
+			got.State, got.Wait, err, job.WaitApprovalDefaults)
+	}
 }
 
 func checkDefaultDenial(t *testing.T, h Harness, f fixture, id job.ID) {

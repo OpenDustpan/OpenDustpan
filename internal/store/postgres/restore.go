@@ -402,7 +402,7 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := keepControlTables(ctx, tx, srv, live, previous); err != nil {
+	if err := s.keepControlTables(ctx, tx, srv, live, previous); err != nil {
 		return err
 	}
 
@@ -572,10 +572,27 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 // with no copy. The lock holds every durable operation write of another
 // instance out until the swap commits, so the copy has the last committed
 // rows.
-func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string) error {
+//
+// The durable operations and steps grow with the age of the installation,
+// so their copy runs in two passes. The first pass copies all their rows
+// before the lock, while the renewal of the claim of the restore can still
+// write. The second pass, under the lock, changes only the rows that differ.
+// So the time that a renewal waits for the lock does not grow with the
+// count of durable operations and steps.
+func (s *Store) keepControlTables(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string,
+) error {
 	kept, err := keptControlTables()
 	if err != nil {
 		return err
+	}
+
+	if bulkErr := execControlCopy(ctx, tx, durableBulkCopy(live, previous, kept)); bulkErr != nil {
+		return bulkErr
+	}
+
+	if s.swapBeforeLockHook != nil {
+		s.swapBeforeLockHook(ctx)
 	}
 
 	locks := make([]string, 0, len(kept))
@@ -600,28 +617,159 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		return err
 	}
 
-	stmts := make([]string, 0, len(kept))
-
-	// The deletes run children first, the copies parents first: backup.ControlTables
-	// lists the parents first.
-	for _, spec := range slices.Backward(kept) {
-		stmts = append(stmts, "DELETE FROM "+pgIdent(live)+"."+spec.table)
+	if copyErr := execControlCopy(ctx, tx, lockedControlCopy(live, previous, kept)); copyErr != nil {
+		return copyErr
 	}
 
-	for _, spec := range kept {
-		columns := strings.Join(spec.columns, ", ")
+	return appendDroppedRunnerCredentials(ctx, srv, dropped)
+}
 
-		stmts = append(stmts, "INSERT INTO "+pgIdent(live)+"."+spec.table+" ("+columns+") SELECT "+
-			keepSelect(live, spec)+" FROM "+keepFrom(live, previous, spec))
-	}
-
+// execControlCopy runs each statement of stmts in tx, in order.
+func execControlCopy(ctx context.Context, tx pgx.Tx, stmts []string) error {
 	for _, stmt := range stmts {
 		if _, execErr := statementOf(stmt).exec(ctx, tx); execErr != nil {
 			return fmt.Errorf("keep control tables: %w", execErr)
 		}
 	}
 
-	return appendDroppedRunnerCredentials(ctx, srv, dropped)
+	return nil
+}
+
+// statementsPerTable is the count of statements of the copy of one table: a
+// delete and a copy.
+const statementsPerTable = 2
+
+// durableDeltaTables is the count of the control tables that the swap
+// copies in two passes.
+const durableDeltaTables = 2
+
+// durableDeltaKey returns the key columns of the control table, and true,
+// when the swap copies it in two passes: the durable operations and their
+// steps.
+func durableDeltaKey(table string) ([]string, bool) {
+	switch table {
+	case backup.TableDurableOperations:
+		return []string{"id"}, true
+	case backup.TableDurableSteps:
+		return []string{pgColOperationID, pgColName}, true
+	default:
+		return nil, false
+	}
+}
+
+// durableBulkCopy returns the statements of the first pass of the copy of
+// the durable operations and steps of kept: delete the rows of the restored
+// schema live and copy every row of the schema previous, steps after their
+// operations. The pass takes no lock, so its rows can be older than the last
+// committed rows. The second pass of lockedControlCopy makes them equal.
+func durableBulkCopy(live, previous string, kept []pgCopyTable) []string {
+	stmts := make([]string, 0, durableDeltaTables*statementsPerTable)
+
+	for _, spec := range slices.Backward(kept) {
+		if _, ok := durableDeltaKey(spec.table); ok {
+			stmts = append(stmts, "DELETE FROM "+pgIdent(live)+"."+spec.table)
+		}
+	}
+
+	for _, spec := range kept {
+		if _, ok := durableDeltaKey(spec.table); ok {
+			columns := strings.Join(spec.columns, ", ")
+
+			stmts = append(stmts, "INSERT INTO "+pgIdent(live)+"."+spec.table+" ("+columns+") SELECT "+
+				columns+" FROM "+pgIdent(previous)+"."+spec.table+" p"+bulkStepFilter(live, spec.table))
+		}
+	}
+
+	return stmts
+}
+
+// bulkStepFilter returns the condition of the first pass of the copy of the
+// table: for the durable steps, only the steps whose operation the restored
+// schema live holds. Each statement of the first pass reads the rows that
+// committed at its start, so an operation and its step that commit after the
+// copy of the operations and before the copy of the steps would break the
+// foreign key of the step and roll back the swap. The second pass copies
+// such a step under the lock. Other tables get no condition.
+func bulkStepFilter(live, table string) string {
+	if table != backup.TableDurableSteps {
+		return ""
+	}
+
+	return " WHERE EXISTS (SELECT 1 FROM " + pgIdent(live) + "." + backup.TableDurableOperations +
+		" o WHERE o.id = p." + pgColOperationID + ")"
+}
+
+// lockedControlCopy returns the statements of the copy under the lock. Each
+// control table that durableDeltaKey does not name gets all its rows again:
+// those tables stay small. The durable operations and steps get the second
+// pass: delete each row of the restored schema live that no row of the schema
+// previous equals in all columns, and insert each row of previous whose key
+// live does not hold. A delete of an operation deletes its steps too. After
+// the pass, the rows of each table are equal in the two schemas, whatever
+// rows the first pass left. The deletes run children first, the copies
+// parents first: backup.ControlTables lists the parents first.
+func lockedControlCopy(live, previous string, kept []pgCopyTable) []string {
+	stmts := make([]string, 0, statementsPerTable*len(kept))
+
+	for _, spec := range slices.Backward(kept) {
+		target := pgIdent(live) + "." + spec.table
+
+		key, delta := durableDeltaKey(spec.table)
+		if !delta {
+			stmts = append(stmts, "DELETE FROM "+target)
+
+			continue
+		}
+
+		stmts = append(stmts, "DELETE FROM "+target+" t WHERE NOT EXISTS (SELECT 1 FROM "+
+			pgIdent(previous)+"."+spec.table+" p WHERE "+keyMatch(key, "p", "t")+" AND "+
+			rowOf(spec.columns, "p")+" IS NOT DISTINCT FROM "+rowOf(spec.columns, "t")+")")
+	}
+
+	for _, spec := range kept {
+		columns := strings.Join(spec.columns, ", ")
+		target := pgIdent(live) + "." + spec.table
+
+		key, delta := durableDeltaKey(spec.table)
+		if !delta {
+			stmts = append(stmts, "INSERT INTO "+target+" ("+columns+") SELECT "+
+				keepSelect(live, spec)+" FROM "+keepFrom(live, previous, spec))
+
+			continue
+		}
+
+		stmts = append(stmts, "INSERT INTO "+target+" ("+columns+") SELECT "+rowList(spec.columns, "p")+
+			" FROM "+pgIdent(previous)+"."+spec.table+" p WHERE NOT EXISTS (SELECT 1 FROM "+target+
+			" t WHERE "+keyMatch(key, "p", "t")+")")
+	}
+
+	return stmts
+}
+
+// keyMatch returns the SQL condition that the key columns of the rows a and b
+// are equal. The names are fixed names of this file.
+func keyMatch(key []string, a, b string) string {
+	parts := make([]string, 0, len(key))
+	for _, column := range key {
+		parts = append(parts, a+"."+column+" = "+b+"."+column)
+	}
+
+	return strings.Join(parts, " AND ")
+}
+
+// rowOf returns the row value of columns of the row alias.
+func rowOf(columns []string, alias string) string {
+	return "ROW(" + rowList(columns, alias) + ")"
+}
+
+// rowList returns columns, each qualified with alias, as a select list.
+func rowList(columns []string, alias string) string {
+	parts := make([]string, 0, len(columns))
+	for _, column := range columns {
+		parts = append(parts, alias+"."+column)
+	}
+
+	return strings.Join(parts, ", ")
 }
 
 // droppedRunnerCredentials returns the live handoff tokens and job sessions

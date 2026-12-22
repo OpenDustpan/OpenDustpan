@@ -263,6 +263,7 @@ func NewEnvWithSignInSecretInVariable(ctx context.Context, tb testing.TB, cli In
 
 	return startSignInEnvWith(ctx, tb, cli, store, signInEnvOptions{
 		issuer: nil, ldap: nil, ldapGroups: false, realTime: false, ipAllowlists: false, secretInVariable: true,
+		binary: false,
 	})
 }
 
@@ -295,6 +296,7 @@ func NewEnvWithIssuer(ctx context.Context, tb testing.TB, cli Install, store Sto
 			realTime:         true,
 			ipAllowlists:     false,
 			secretInVariable: false,
+			binary:           false,
 		},
 	)
 }
@@ -312,6 +314,7 @@ func NewEnvWithIPAllowlistsAndSignIn(ctx context.Context, tb testing.TB, cli Ins
 		store,
 		signInEnvOptions{
 			issuer: nil, ldap: nil, ldapGroups: false, realTime: true, ipAllowlists: true, secretInVariable: false,
+			binary: false,
 		},
 	)
 }
@@ -324,6 +327,8 @@ type signInEnvOptions struct {
 	realTime         bool
 	ipAllowlists     bool
 	secretInVariable bool
+	// binary runs the server binary also when E2E_SERVER does not ask for it.
+	binary bool
 }
 
 // startSignInEnv starts a sign-in env. realTime runs the in-process
@@ -343,6 +348,7 @@ func startSignInEnv(ctx context.Context, tb testing.TB, cli Install, store Store
 			realTime:         realTime,
 			ipAllowlists:     false,
 			secretInVariable: false,
+			binary:           false,
 		},
 	)
 }
@@ -381,7 +387,7 @@ func startSignInEnvWith(ctx context.Context, tb testing.TB, cli Install, store S
 
 	// The variable reaches only the server binary, so a sign-in with the
 	// secret in the variable always runs the binary.
-	if UseBinaryServer() || opts.secretInVariable {
+	if UseBinaryServer() || opts.secretInVariable || opts.binary {
 		return newBinaryEnv(ctx, in)
 	}
 

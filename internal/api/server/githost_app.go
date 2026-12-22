@@ -221,7 +221,7 @@ func (h *Handler) registerGitHostApp(
 ) (forge.RegistrationView, error) {
 	var none forge.RegistrationView
 
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return none, err
 	}
 
@@ -287,7 +287,7 @@ func (h *Handler) endGitHostRotation(r *http.Request, p identity.Principal) (for
 		return none, errGitHostIdempotencyKey
 	}
 
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return none, err
 	}
 
@@ -327,7 +327,7 @@ func (h *Handler) deleteGitHostApp(w http.ResponseWriter, r *http.Request, p ide
 }
 
 func (h *Handler) removeGitHostApp(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	err := h.checkTokenFreshness(r)
+	err := h.checkFreshAuth(r)
 
 	var (
 		kind    forge.Kind
@@ -509,7 +509,7 @@ func (h *Handler) assign(
 ) (forge.Assignment, error) {
 	var none forge.Assignment
 
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return none, err
 	}
 
@@ -553,7 +553,7 @@ func (h *Handler) deleteGitHostInstallation(
 func (h *Handler) unassignGitHostInstallation(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	id := r.PathValue("installation_id")
 
-	err := h.checkTokenFreshness(r)
+	err := h.checkFreshAuth(r)
 
 	var version int64
 

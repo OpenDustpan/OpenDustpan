@@ -60,6 +60,10 @@ type Config struct {
 	Principals    PrincipalReader
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -87,6 +91,7 @@ type Config struct {
 
 // Handler serves the sink API.
 type Handler struct {
+	addresses     route.AddressChecker
 	sinks         *sinks.Service
 	subscriptions *subscriptionsvc.Service
 	principals    PrincipalReader
@@ -132,6 +137,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:         cfg.Authenticator,
 		authz:         cfg.Authorizer,
 		guard:         recorder.WithLimiter(cfg.DenialLimiter).WithSurface("sinks"),
+		addresses:     cfg.AddressGate,
 		sessions:      cfg.Sessions,
 		idem:          cfg.Idempotency,
 		logger:        cfg.Logger,

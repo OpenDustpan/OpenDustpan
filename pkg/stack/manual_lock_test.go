@@ -35,6 +35,14 @@ type fakeManualLocks struct {
 	// passJob, when set, is the job whose request the lock does not refuse.
 	passJob string
 	jobs    []string
+	// phases is the start of the phase of each job that the port knows.
+	phases map[string]time.Time
+}
+
+// PhaseStart answers the start of the phase of a job that the port knows, and
+// the zero time for any other job.
+func (f *fakeManualLocks) PhaseStart(_ context.Context, _ manuallock.Unit, jobID string) time.Time {
+	return f.phases[jobID]
 }
 
 func (f *fakeManualLocks) CoveringFor(
@@ -138,12 +146,12 @@ func heldCollectionLock() manuallock.Lock {
 
 // answering returns a port that answers with the held lock.
 func answering() *fakeManualLocks {
-	return &fakeManualLocks{lock: heldCollectionLock(), err: nil, asked: nil, passJob: "", jobs: nil}
+	return &fakeManualLocks{lock: heldCollectionLock(), err: nil, asked: nil, passJob: "", jobs: nil, phases: nil}
 }
 
 // failing returns a port that answers with err.
 func failing(err error) *fakeManualLocks {
-	return &fakeManualLocks{lock: heldCollectionLock(), err: err, asked: nil, passJob: "", jobs: nil}
+	return &fakeManualLocks{lock: heldCollectionLock(), err: err, asked: nil, passJob: "", jobs: nil, phases: nil}
 }
 
 // planOf returns a plan of the kind, as a dry run or not.
@@ -166,6 +174,7 @@ func withManualLocksAndStacks(
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -372,7 +381,13 @@ func TestStartOfAnEarlierJobPhasePasses(t *testing.T) {
 				t.Fatalf("Create: %v", err)
 			}
 
-			_, err = svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: tc.jobID}, 0)
+			_, err = svc.StartBy(
+				t.Context(),
+				f.ref,
+				u.ID,
+				stack.StartedBy{TokenID: "", JobID: tc.jobID, CLIVersion: ""},
+				0,
+			)
 			if tc.wantError {
 				checkRefusal(t, err, locks, startUnit(f))
 			} else if err != nil {
@@ -409,7 +424,7 @@ func TestStartAfterARenamePassesTheLock(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	_, err = svc.StartBy(t.Context(), renamed, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1"}, 0)
+	_, err = svc.StartBy(t.Context(), renamed, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: ""}, 0)
 	if err != nil {
 		t.Fatalf("start after a rename = %v, want it to pass", err)
 	}
@@ -732,7 +747,7 @@ func TestImportAndRestoreMeetTheManualLock(t *testing.T) {
 			return err
 		}},
 		{"restore", func() error {
-			_, err := svc.Restore(ctx, f.ref, 1, "bob@example.com")
+			_, err := svc.Restore(ctx, f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
 
 			return err
 		}},
@@ -763,7 +778,7 @@ func TestRestoreMeetsTheNamespaceLock(t *testing.T) {
 	}{
 		{
 			"namespace locked",
-			&fakeManualLocks{lock: heldNamespaceLock(), err: nil, asked: nil, passJob: "", jobs: nil},
+			&fakeManualLocks{lock: heldNamespaceLock(), err: nil, asked: nil, passJob: "", jobs: nil, phases: nil},
 			manuallock.ErrLocked, false,
 		},
 		{"namespace not locked", failing(manuallock.ErrNotLocked), stack.ErrNotFound, true},

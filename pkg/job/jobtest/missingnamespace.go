@@ -159,6 +159,28 @@ func opOf(t *testing.T, h Harness, id job.ID) durable.Operation {
 	return op
 }
 
+// firstInQueue checks the order before either claim. When the creation
+// times are in the same millisecond, the store orders the phases by
+// operation ID. Either job can come first.
+func firstInQueue(t *testing.T, h Harness, j *job.Job) bool {
+	t.Helper()
+
+	const pending = 2
+
+	filter := durable.Filter{Kind: runnerKind(j), States: []durable.State{durable.StatePending}, Limit: 0}
+
+	ops, err := h.Durable.List(t.Context(), filter)
+	if err != nil {
+		t.Fatalf("list pending phases: %v", err)
+	}
+
+	if len(ops) != pending {
+		t.Fatalf("pending phases = %d, want 2", len(ops))
+	}
+
+	return ops[0].ID == durable.ID(j.Phases[j.Current].Operation)
+}
+
 // testMissingNamespace proves that the claim of a phase whose namespace read
 // does not give the namespace that held the job ends the phase, so that the
 // valid work of another namespace stays claimable, and that a read of the
@@ -168,18 +190,18 @@ func testMissingNamespace(t *testing.T, h Harness) {
 	t.Helper()
 
 	for i, tc := range missingCases() {
-		started := namespaceFixture(t, h, fmt.Sprintf("started-%d", i), unitName(i))
-
-		// The phase of the first job is created first, so the store hands it
-		// to a claim before the valid work.
+		started := namespaceFixture(t, h, fmt.Sprintf("a-%d", i), unitName(i))
 		startedJob := dispatched(t, h, started, missingPlan())
+		valid := namespaceFixture(t, h, fmt.Sprintf("b-%d", i), unitName(i))
+		validJob := dispatched(t, h, valid, missingPlan())
+
+		if firstInQueue(t, h, &validJob) {
+			started, startedJob, validJob = valid, validJob, startedJob
+		}
 
 		if tc.cancel {
 			cancelPhase(t, h, started, &startedJob)
 		}
-
-		valid := namespaceFixture(t, h, fmt.Sprintf("valid-%d", i), unitName(i))
-		validJob := dispatched(t, h, valid, missingPlan())
 
 		var logged bytes.Buffer
 

@@ -109,8 +109,10 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("\n")
 	out.WriteString("A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any\n")
 	out.WriteString("letter case. An empty value is the same as an unset variable. Any other value,\n")
-	out.WriteString("for example `yes` or `on`, stops the start. The error names the variable and\n")
-	out.WriteString("the accepted values.\n")
+	out.WriteString("for example `yes` or `on`, stops the start. Each other command, for example\n")
+	out.WriteString("`backup` or `host create-temp-admin`, stops too, before it sends a request or\n")
+	out.WriteString("opens a store. The error names the variable and the accepted values, never\n")
+	out.WriteString("the value.\n")
 	out.WriteString("\n")
 	writeConfigValues(out)
 
@@ -143,8 +145,10 @@ func writeConfigReload(out *strings.Builder) {
 	out.WriteString("and the rule. The server writes one INFO line for each changed value, and\n")
 	out.WriteString("one audit entry with the channel `config-file` for the reload, with each\n")
 	out.WriteString(
-		"changed key. A changed setting takes effect at the next start. The metrics `dustpan_config_reloads_total` and\n",
+		"changed key. A setting that the settings API shows with `apply: live`, for example `freshAuthEnabled`,\n",
 	)
+	out.WriteString("applies at once. Each other setting applies at the next start. The log lines and the\n")
+	out.WriteString("audit entry show which one. The metrics `dustpan_config_reloads_total` and\n")
 	out.WriteString("`dustpan_config_last_reload_success` count the reloads.\n")
 	out.WriteString("\n")
 	out.WriteString("A ConfigMap volume mounted with `subPath` never updates. Mount the whole\n")
@@ -218,6 +222,20 @@ func mustEnv(name string) *Setting {
 	return setting
 }
 
+// writeSecretFileRules writes the paragraph that gives the rules of the read
+// of a secret file: a regular file of 64 KiB or less, in the directory of its
+// name.
+func writeSecretFileRules(out *strings.Builder) {
+	out.WriteString("The server reads the files of `DUSTPAN_OIDC_CLIENT_SECRET_FILE`,\n")
+	out.WriteString("`DUSTPAN_LDAP_BIND_PASSWORD_FILE`, `DUSTPAN_AUDIT_WEBHOOK_SECRET_FILE`,\n")
+	out.WriteString("`DUSTPAN_LOG_WEBHOOK_SECRET_FILE`, `DUSTPAN_AUDIT_OTLP_HEADERS_FILE` and\n")
+	out.WriteString("`DUSTPAN_LOG_OTLP_HEADERS_FILE` with these rules. The file must be a regular\n")
+	out.WriteString("file of 64 KiB or less. A named pipe or a directory stops the start. A link in\n")
+	out.WriteString("the name of the file must point to a file in the same directory, for example\n")
+	out.WriteString("the links of a Kubernetes secret volume. A link to a file in another directory\n")
+	out.WriteString("stops the start.\n\n")
+}
+
 // writeClearedEnv writes the paragraph that says which variables serve clears.
 // The names of the external secrets come from ExternalSecretEnvs, so that the
 // text and the clear cannot differ.
@@ -255,6 +273,7 @@ func writeSecrets(out *strings.Builder) {
 	}
 
 	out.WriteString("\n")
+	writeSecretFileRules(out)
 	writeClearedEnv(out)
 	out.WriteString("\n")
 	out.WriteString("Make a key-encryption key with this command:\n")

@@ -85,7 +85,10 @@ func parseServeFlags(t *testing.T, env map[string]string, args ...string) *serve
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		t.Fatalf("register serve flags: %v", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse: %v", err)

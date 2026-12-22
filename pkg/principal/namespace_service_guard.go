@@ -17,10 +17,10 @@ var _ identity.Authenticator = NamespaceServiceGuard{next: nil}
 
 // RefuseNamespaceServiceSubjects returns an authenticator that asks next and
 // then refuses each caller whose subject starts with
-// identity.NamespaceServicePrefix, in any case, with
-// identity.ErrUnauthenticated. The server builds the namespace service
-// principal in its own process, so no credential that a client presents ever
-// resolves to it. It returns no principal when it refuses.
+// identity.NamespaceServicePrefix or with the prefix of a housekeeping
+// principal, in any case, with identity.ErrUnauthenticated. The server
+// builds these principals in its own process, so no credential that a client
+// presents ever resolves to one. It returns no principal when it refuses.
 func RefuseNamespaceServiceSubjects(next identity.Authenticator) NamespaceServiceGuard {
 	return NamespaceServiceGuard{next: next}
 }
@@ -39,6 +39,14 @@ func (g NamespaceServiceGuard) AuthenticateToken(ctx context.Context, token stri
 	if identity.IsNamespaceServiceSubject(p.Subject) || p.Credential == identity.CredentialServer {
 		return identity.Principal{}, fmt.Errorf("%w: a credential cannot act as the namespace service principal",
 			identity.ErrUnauthenticated)
+	}
+
+	// Defense in depth: the token service, the session check and the trust
+	// rule exchange refuse a housekeeping principal too. This guard stays so
+	// that a new authenticator in the chain cannot resolve a credential to one.
+	if IsHousekeepingSubject(p.Subject) {
+		return identity.Principal{}, fmt.Errorf("%w: %w", identity.ErrUnauthenticated,
+			RefuseHousekeepingCredential("", p.Subject, ""))
 	}
 
 	return p, nil

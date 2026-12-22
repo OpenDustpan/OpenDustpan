@@ -23,8 +23,9 @@ The [quickstart guide](docs/guides/quickstart.md) shows the setup with SQLite on
 loopback and a compose stack with PostgreSQL and S3-compatible storage. This
 section shows the setup from source with SQLite.
 
-No release exists yet, so build the server from source. You need Go 1.27.4 or
-later, OpenSSL, and the Pulumi CLI or OpenTofu.
+No release exists yet, so build the server from source. You need Go 1.21 or
+later, OpenSSL, and the Pulumi CLI or OpenTofu. Go reads the version that it needs from
+`go.mod` and downloads it.
 
 ```sh
 go build -o bin/opendustpan ./cmd/opendustpan
@@ -347,6 +348,8 @@ How-to guides:
   the units that a delete keeps until its retention period ends.
 - [Manual locks](docs/guides/manual-locks.md): stop OpenTofu locks and Pulumi updates on a
   stack, a workspace or a collection, with a reason, and end the lock.
+- [Long-held locks](docs/guides/long-held-locks.md): get one notification when a
+  lock or a manual lock stays on a stack or workspace past the namespace limit.
 - [Approval defaults and approval rules](docs/guides/approval-rules.md): turn on
   approval before apply for a namespace, and store named approval rules.
 - [Gates and access limits on state writes](docs/guides/state-write-gates.md):
@@ -409,6 +412,8 @@ How-to guides:
   provider.
 - [Sign-in with an LDAP directory](docs/guides/ldap-sign-in.md): the
   settings, the TLS rules, the subject and the groups of an LDAP provider.
+- [Trust the identity provider for a group](docs/guides/group-trust-identity-provider.md):
+  let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through
   a CAS server.
 
@@ -459,6 +464,9 @@ Explanation:
   protects, how, and what it does not protect.
 - [Plan conflicts](docs/explanation/plan-conflicts.md): when two OpenTofu
   plans can apply at the same time, and why an unproven closure waits.
+- [Housekeeping principals](docs/explanation/housekeeping-principals.md): the
+  principals of the tasks that the server runs on its own, their grants, and
+  how to stop one task.
 - [Concepts](#concepts) below.
 - [Roadmap](docs/roadmap.md): the planned work and the tests for each step.
 - [Architecture decisions](docs/adr/) and [open proposals](docs/rfc/).

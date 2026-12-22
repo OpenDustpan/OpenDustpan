@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,7 +48,10 @@ func (g *pulumiGateRun) put(name, op string, outcome gate.Outcome) gate.ID {
 	g.t.Helper()
 
 	id := gate.ID("pulumi-" + op + "-" + string(outcome) + "-e2e")
-	must(g.t, g.env.PutGate(g.t.Context(), g.t, gate.Gate{
+	// The gate on a cancel is saved while an update holds the lock of the
+	// stack, so each save of this run accepts the held locks. A save with no
+	// held lock ignores the flag.
+	must(g.t, g.env.PutGateAcceptingHeldLocks(g.t.Context(), g.t, gate.Gate{
 		Scope: g.scope(name), ID: id, Version: 0, DecisionPoint: gate.PointStateWrite,
 		Condition: `context.operation.kind == "` + op + `"`, Unless: "", Outcome: outcome,
 		Message: freezeMessage, Mode: gate.ModeEnforce, OnError: gate.OnErrorFail, Final: false,
@@ -186,6 +190,11 @@ func (g *pulumiGateRun) restoreGate() {
 	id = g.put("renamed", "rollback", gate.OutcomeWarn)
 	restoreStackVersion(g.t, g.env, g.org, 1, http.StatusOK)
 	g.remove("renamed", id)
+
+	// The restore wrote one audit entry with the decision record of the gate.
+	checkRestoreAudit(g.t, func(path string) (int, string, error) {
+		return g.env.APIStatus(ctx, http.MethodGet, path, "")
+	}, restoreAuditWant{org: g.org, from: "1", version: strconv.Itoa(latest + 1), gatePrefix: "gdr-"})
 	g.step(step("gate: stack history shows the restore", historyShowsKinds("restore"),
 		"stack", "history", "--json", "--stack", renamed))
 }

@@ -395,7 +395,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	unit, err := s.unitOf(ctx, req.Unit)
+	unit, err := s.unitOf(ctx, a, source, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -410,7 +410,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	err = s.authorizeFields(ctx, a, unit, &req)
+	origin, err := s.startOrigin(ctx, a, source, unit, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -443,7 +443,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, startRefusal(&spec, err)
 	}
 
-	j, created, err := s.create(ctx, a, source, &req, spec)
+	j, created, err := s.create(ctx, a, origin, &req, spec)
 	if err != nil {
 		return Job{}, false, startRefusal(&spec, err)
 	}

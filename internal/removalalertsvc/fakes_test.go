@@ -281,6 +281,22 @@ func (h *capturedLog) text() string {
 	return b.String()
 }
 
+// errorsWith returns the count of the ERROR records whose message holds text.
+func (h *capturedLog) errorsWith(text string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	n := 0
+
+	for i := range h.records {
+		if h.records[i].Level == slog.LevelError && strings.Contains(h.records[i].Message, text) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // warnings returns the WARN records whose message holds text.
 func (h *capturedLog) warnings(text string) []slog.Record {
 	h.mu.Lock()

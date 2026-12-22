@@ -109,6 +109,7 @@ func portableDeliveryTables() []PortableTable {
 				{Name: portColSinkID, Kind: KindText},
 				{Name: "types", Kind: KindText},
 				{Name: "objects", Kind: KindText},
+				{Name: "tools", Kind: KindText},
 				{Name: "min_severity", Kind: KindInteger},
 				{Name: portColState, Kind: KindText},
 				{Name: "reason", Kind: KindText},

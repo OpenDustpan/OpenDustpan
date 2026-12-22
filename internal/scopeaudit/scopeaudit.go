@@ -46,6 +46,12 @@ type IntegrityRecorder interface {
 	// operation op. Only "get" is an operation of a mismatch. It returns an
 	// error when it cannot record the refusal.
 	RecordMismatch(ctx context.Context, ns namespace.ID, op string) error
+	// RecordInvalidRecord records one refusal in the namespace ns, for the
+	// operation op, of a read whose stored record names no valid blob: for
+	// example a record with no blob key, or with a blob version, a size or a
+	// digest that no writer makes. Only "get" is an operation of such a
+	// refusal. It returns an error when it cannot record the refusal.
+	RecordInvalidRecord(ctx context.Context, ns namespace.ID, op string) error
 }
 
 // Where says where a refused key was: outside the namespace of the call,
@@ -117,6 +123,12 @@ const (
 	// ActionMismatch is the action of the audit entry of a blob that does not
 	// match its record.
 	ActionMismatch = "blob:mismatch"
+	// ActionInvalidRecord is the action of the audit entry of a read whose
+	// stored record names no valid blob.
+	ActionInvalidRecord = "blob:invalid-record"
+	// opGet is the operation of a read, the only operation of a mismatch and
+	// of an invalid record.
+	opGet = "get"
 	// subject is the subject of that entry: the server itself.
 	subject = "server"
 )
@@ -158,7 +170,7 @@ func New(entries audit.ServerStore, family Family, now func() time.Time) (*Audit
 // the call, and the reason names op. The entry never holds the refused key.
 func (a *Audit) RecordOutOfScope(ctx context.Context, ns namespace.ID, op string, where Where) error {
 	switch op {
-	case "put", "get", "delete", "list":
+	case "put", opGet, "delete", "list":
 	default:
 		return fmt.Errorf("%w: operation %q", ErrInvalidRecord, op)
 	}
@@ -189,7 +201,7 @@ func (a *Audit) RecordOutOfScope(ctx context.Context, ns namespace.ID, op string
 func (a *Audit) RecordMismatch(ctx context.Context, ns namespace.ID, op string) error {
 	// The allowlist keeps the reason to a fixed text: a read is the only
 	// operation that compares the bytes with the record.
-	if op != "get" {
+	if op != opGet {
 		return fmt.Errorf("%w: operation %q", ErrInvalidRecord, op)
 	}
 
@@ -199,6 +211,24 @@ func (a *Audit) RecordMismatch(ctx context.Context, ns namespace.ID, op string) 
 
 	return a.append(ctx, ns, ActionMismatch,
 		a.family.Blobs+" "+op+" refused: the size or the MD5 of the blob does not match its record")
+}
+
+// RecordInvalidRecord appends the entry of a read whose stored record names
+// no valid blob. The object is the ID of the namespace of the call. The entry
+// never holds the record, the key or the bytes of the blob.
+func (a *Audit) RecordInvalidRecord(ctx context.Context, ns namespace.ID, op string) error {
+	// The allowlist keeps the reason to a fixed text: only a read uses a
+	// stored record to find its blob.
+	if op != opGet {
+		return fmt.Errorf("%w: operation %q", ErrInvalidRecord, op)
+	}
+
+	if _, err := namespace.ParseID(ns.String()); err != nil {
+		return fmt.Errorf("record invalid blob record: %w", err)
+	}
+
+	return a.append(ctx, ns, ActionInvalidRecord,
+		a.family.Blobs+" "+op+" refused: the stored record names no valid blob")
 }
 
 // append writes one entry of the kind security with the outcome denied.

@@ -67,6 +67,7 @@ func settingKeepCases() []settingKeepCase {
 	unlisted := backup.SwapDecision{
 		KeepAccessTables: true, Widened: false, KeepSettingKeys: []string{"settings.freshAuthSeconds"},
 		SettingBefore: "", SettingAfter: "", SettingStatic: false,
+		Guard: nil,
 	}
 
 	// The decisions below break the rule of the decision: the swap keeps or
@@ -79,6 +80,7 @@ func settingKeepCases() []settingKeepCase {
 		SettingBefore:    "",
 		SettingAfter:     "",
 		SettingStatic:    false,
+		Guard:            nil,
 	}
 	widensNoKey := backup.SwapDecision{
 		KeepAccessTables: false,
@@ -87,10 +89,12 @@ func settingKeepCases() []settingKeepCase {
 		SettingBefore:    "",
 		SettingAfter:     "",
 		SettingStatic:    false,
+		Guard:            nil,
 	}
 	keptAndWidened := backup.SwapDecision{
 		KeepAccessTables: true, Widened: true, KeepSettingKeys: backup.KeptSettingKeys(), SettingBefore: "",
 		SettingAfter: "", SettingStatic: false,
+		Guard: nil,
 	}
 
 	return []settingKeepCase{
@@ -437,7 +441,7 @@ func setRestoreAccessSetting(t *testing.T, store setting.Store, value string) {
 
 	_, err = svc.Patch(
 		t.Context(), setting.InstallationScope(), patch,
-		setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: true},
+		setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: setting.FreshStepPassed},
 	)
 	if err != nil {
 		t.Fatalf("set the restore access setting to %q: %v", value, err)
@@ -485,8 +489,9 @@ func setRawRestoreAccessSetting(t *testing.T, store setting.Store, value string)
 			Patch:    setting.Patch{{Key: backup.SettingRestoreAccessTables, Value: value, Delete: false}},
 			Entry:    entry,
 			IfMatch:  current.Revision,
-			Fresh:    true,
+			Fresh:    setting.FreshStepPassed,
 			AtMs:     1,
+			Guards:   nil,
 		},
 	)
 	if err != nil {

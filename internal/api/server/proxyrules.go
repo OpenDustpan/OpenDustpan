@@ -34,6 +34,10 @@ const maxProxyRulesBodyBytes = 64 * 1024
 // proxyRulesJSON is the one content type of a save of a proxy rule set.
 const proxyRulesJSON = "application/json"
 
+// reasonProxyScopeConflict is the reason of the denied entry of a save that
+// the proxy session could not join with the set of another scope of a unit.
+const reasonProxyScopeConflict = "the proxy rule set conflicts with the proxy rule set of another scope"
+
 // errStoredProxyRuleSet is the answer for a stored set that no longer parses.
 var errStoredProxyRuleSet = errors.New("the stored proxy rule set is not valid")
 
@@ -430,6 +434,14 @@ func (h *Handler) saveProxyRules(
 		Scope: scope, Document: doc, IfMatch: ifMatch, Entry: entry,
 	})
 	if err != nil {
+		if errors.Is(err, rulestore.ErrScopeConflict) {
+			// The refusal rests on the stored set of another scope, not on this
+			// request alone, so it writes a denied entry before the 422.
+			h.appendObjectChangeReason(r, p, obj, serverChange{
+				at: h.now(), action: action, object: obj.String(), outcome: audit.OutcomeDenied,
+			}, reasonProxyScopeConflict)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return

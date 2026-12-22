@@ -43,11 +43,13 @@ func (scopedSealer) Decrypt(_ context.Context, sc secret.Scope, in [][]byte) ([]
 	return out, nil
 }
 
-// grants allows each subject the listed actions.
+// grants allows each subject the listed actions. The key of a grant on
+// every object is the subject. The key of a grant on one object is the
+// subject, a space and the wire form of the object.
 type grants map[string][]identity.Action
 
 func (g grants) Authorize(_ context.Context, p identity.Principal, a identity.Action, o identity.Object) error {
-	if slices.Contains(g[p.Subject], a) {
+	if slices.Contains(g[p.Subject], a) || slices.Contains(g[p.Subject+" "+o.String()], a) {
 		return nil
 	}
 
@@ -91,7 +93,7 @@ func newFixture(t *testing.T) fixture {
 			"writeonly":  {write},
 			"manageonly": {manage},
 		},
-		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Logger: nil,
+		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -146,7 +148,7 @@ func (f fixture) create(t *testing.T) profile.Profile {
 // readOf returns the options of a read. A reveal passes its fresh
 // authentication check.
 func readOf(reveal bool) profile.ReadOptions {
-	return profile.ReadOptions{Fresh: func() error { return nil }, Revision: 0, Reveal: reveal}
+	return profile.ReadOptions{Fresh: func() error { return nil }, Revision: 0, Tag: "", Reveal: reveal}
 }
 
 // errNotFresh is the refusal of the fresh authentication check of a test.
@@ -174,7 +176,7 @@ func TestRevealNeedsAFreshAuthentication(t *testing.T) {
 			before := len(f.m.entries[f.ns])
 
 			v, err := f.svc.Read(t.Context(), actor("admin"), target,
-				profile.ReadOptions{Fresh: tc.fresh, Revision: 0, Reveal: true})
+				profile.ReadOptions{Fresh: tc.fresh, Revision: 0, Tag: "", Reveal: true})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("reveal: error = %v, want %v", err, tc.want)
 			}
@@ -206,7 +208,7 @@ func TestCreateSealsSecrets(t *testing.T) {
 		t.Errorf("stored document = %s", r.Document)
 	}
 
-	stored, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1})
+	stored, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}
@@ -494,7 +496,7 @@ func TestSaveRules(t *testing.T) {
 		t.Fatalf("Create other: %v", err)
 	}
 
-	theirs, err := f.m.Revision(t.Context(), f.ns, other.ID, profile.At{Number: 1})
+	theirs, err := f.m.Revision(t.Context(), f.ns, other.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}
@@ -504,7 +506,7 @@ func TestSaveRules(t *testing.T) {
 	}
 
 	// The sealed text of this profile can be sent back.
-	mine, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1})
+	mine, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}
@@ -544,5 +546,50 @@ func TestDeleteAndRevisions(t *testing.T) {
 
 	if _, err = f.svc.Get(t.Context(), actor("reader"), target); !errors.Is(err, profile.ErrNotFound) {
 		t.Errorf("Get after delete: error = %v, want ErrNotFound", err)
+	}
+}
+
+// TestMayOpenChecksTheProfileObject shows that MayOpen answers for the
+// object of the profile: true with profile:open on that profile, false with
+// profile:open on another profile only.
+func TestMayOpenChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+	createOpenProfile(t, fx, "other", importDoc())
+
+	obj, err := profile.ObjectOf(fx.ns, mustID(t, fx, "app"))
+	if err != nil {
+		t.Fatalf("ObjectOf: %v", err)
+	}
+
+	fx.grants["opener "+obj.String()] = []identity.Action{read, open}
+
+	for name, want := range map[string]bool{"app": true, "other": false} {
+		got, err := fx.svc.MayOpen(t.Context(), openActor("opener"),
+			profile.Target{Namespace: fx.ns, Ref: profile.RefByName(profile.Name(name))})
+		if err != nil || got != want {
+			t.Errorf("MayOpen(%s) = %v, %v, want %v", name, got, err, want)
+		}
+	}
+}
+
+// TestMayOpenFailsClosed shows that an error of the authorizer that is not a
+// denial is an error of MayOpen, never a yes.
+func TestMayOpenFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Authorizer = brokenOpenAuthz{grants: grantsFunc(fx.grants)}
+	})
+
+	got, err := fx.svc.MayOpen(t.Context(), openActor("admin"),
+		profile.Target{Namespace: fx.ns, Ref: profile.RefByName("app")})
+	if got || !errors.Is(err, errAuthorizerDown) {
+		t.Errorf("MayOpen = %v, %v, want false and %v", got, err, errAuthorizerDown)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -25,6 +26,16 @@ var ErrMissingDependency = errors.New("missing dependency")
 // namespace does not hold. The text never says whether another namespace
 // holds a sink of that ID.
 var ErrSinkNotInNamespace = errors.New("the namespace holds no notification destination with this ID")
+
+// ErrObjectNotInNamespace reports a filter entry that names a unit or a
+// collection which the namespace does not hold: the ID is unknown, the entity
+// is deleted, or it is in another namespace. The text never says which.
+var ErrObjectNotInNamespace = errors.New("the namespace holds no unit or collection with this ID")
+
+// ErrObjectNotReadable reports a filter entry that names a unit or a
+// collection which the caller cannot read. The HTTP adapter answers it as
+// ErrObjectNotInNamespace, so the answer does not tell that the entity exists.
+var ErrObjectNotReadable = errors.New("the caller cannot read a unit or a collection of the filter")
 
 // ErrNotRedeliverable reports a delivery that cannot be sent again now: it is
 // pending, or its subscription no longer sends it.
@@ -66,6 +77,11 @@ type Config struct {
 	Subscriptions notify.Subscriptions
 	Deliveries    notify.Deliveries
 	Namespaces    Namespaces
+	// Objects reads the units and the collections that a filter names.
+	Objects notify.FilterObjects
+	// Authorizer decides whether a writer can name a unit or a collection in
+	// a filter, and whether a reader sees its reference.
+	Authorizer identity.Authorizer
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 }
@@ -75,14 +91,18 @@ type Service struct {
 	subs       notify.Subscriptions
 	deliveries notify.Deliveries
 	namespaces Namespaces
+	objects    notify.FilterObjects
+	authz      identity.Authorizer
 	now        func() time.Time
 }
 
 // NewService returns a Service. It returns ErrMissingDependency when a port is
 // missing.
 func NewService(cfg Config) (*Service, error) {
-	if cfg.Subscriptions == nil || cfg.Deliveries == nil || cfg.Namespaces == nil {
-		return nil, fmt.Errorf("%w: subscriptions, deliveries and namespaces", ErrMissingDependency)
+	if cfg.Subscriptions == nil || cfg.Deliveries == nil || cfg.Namespaces == nil || cfg.Objects == nil ||
+		cfg.Authorizer == nil {
+		return nil, fmt.Errorf("%w: subscriptions, deliveries, namespaces, filter objects and authorizer",
+			ErrMissingDependency)
 	}
 
 	now := cfg.Now
@@ -91,7 +111,8 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		subs: cfg.Subscriptions, deliveries: cfg.Deliveries, namespaces: cfg.Namespaces, now: now,
+		subs: cfg.Subscriptions, deliveries: cfg.Deliveries, namespaces: cfg.Namespaces, objects: cfg.Objects,
+		authz: cfg.Authorizer, now: now,
 	}, nil
 }
 
@@ -123,15 +144,22 @@ type Change struct {
 }
 
 // Create makes a subscription in ns. It returns notify.ErrInvalid,
-// ErrSinkNotInNamespace, namespace.ErrNotFound or namespace.ErrFenced.
+// ErrSinkNotInNamespace, ErrObjectNotInNamespace, ErrObjectNotReadable,
+// namespace.ErrNotFound or
+// namespace.ErrFenced.
 func (s *Service) Create(ctx context.Context, c *Caller, ns namespace.Name, in New) (notify.Subscription, error) {
 	scope, err := s.scope(ctx, ns)
 	if err != nil {
 		return notify.Subscription{}, err
 	}
 
+	filter, err := s.resolveFilter(ctx, c.Principal, scope, in.Filter)
+	if err != nil {
+		return notify.Subscription{}, fmt.Errorf("create subscription: %w", err)
+	}
+
 	sub := notify.Subscription{
-		ID: ident.NewID(notify.SubscriptionIDPrefix), Scope: scope, Sink: in.Sink, Filter: in.Filter,
+		ID: ident.NewID(notify.SubscriptionIDPrefix), Scope: scope, Sink: in.Sink, Filter: filter,
 		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: c.PrincipalID, Version: 0,
 	}
 
@@ -171,17 +199,23 @@ func (s *Service) Create(ctx context.Context, c *Caller, ns namespace.Name, in N
 
 // Replace changes the subscription id in ns. It returns notify.ErrNotFound,
 // notify.ErrInvalid, notify.ErrConflict, ErrSinkNotInNamespace,
-// namespace.ErrNotFound or namespace.ErrFenced.
+// ErrObjectNotInNamespace, ErrObjectNotReadable, namespace.ErrNotFound or
+// namespace.ErrFenced.
 func (s *Service) Replace(
 	ctx context.Context, c *Caller, ns namespace.Name, id string, ch Change,
 ) (notify.Subscription, error) {
-	old, err := s.Get(ctx, ns, id)
+	old, err := s.storedOne(ctx, ns, id)
 	if err != nil {
 		return notify.Subscription{}, err
 	}
 
+	filter, err := s.resolveFilter(ctx, c.Principal, old.Scope, ch.Filter)
+	if err != nil {
+		return notify.Subscription{}, fmt.Errorf("replace subscription: %w", err)
+	}
+
 	next := old
-	next.Version, next.Sink, next.Filter, next.State = ch.Version, ch.Sink, ch.Filter, ch.State
+	next.Version, next.Sink, next.Filter, next.State = ch.Version, ch.Sink, filter, ch.State
 	next.CreatedBy = c.PrincipalID
 
 	switch ch.State {
@@ -238,35 +272,41 @@ func (s *Service) Delete(ctx context.Context, c *Caller, ns namespace.Name, id s
 	return nil
 }
 
-// List returns the subscriptions of ns, ordered by ID.
-func (s *Service) List(ctx context.Context, ns namespace.Name) ([]notify.Subscription, error) {
-	scope, err := s.scope(ctx, ns)
+// List returns the subscriptions of ns, ordered by ID, as viewer sees them:
+// an object entry shows the current reference of its unit or collection only
+// when viewer can read that unit or collection.
+func (s *Service) List(
+	ctx context.Context, viewer identity.Principal, ns namespace.Name,
+) ([]notify.Subscription, error) {
+	subs, err := s.stored(ctx, ns)
 	if err != nil {
 		return nil, err
 	}
 
-	subs, err := s.subs.Subscriptions(ctx, scope)
-	if err != nil {
-		return nil, fmt.Errorf("list subscriptions: %w", err)
+	for i := range subs {
+		if subs[i].Filter, err = s.showFilter(ctx, viewer, subs[i].Scope, subs[i].Filter); err != nil {
+			return nil, fmt.Errorf("list subscriptions: %w", err)
+		}
 	}
 
 	return subs, nil
 }
 
-// Get returns the subscription id of ns, or notify.ErrNotFound.
-func (s *Service) Get(ctx context.Context, ns namespace.Name, id string) (notify.Subscription, error) {
-	subs, err := s.List(ctx, ns)
+// Get returns the subscription id of ns as viewer sees it (see List), or
+// notify.ErrNotFound.
+func (s *Service) Get(
+	ctx context.Context, viewer identity.Principal, ns namespace.Name, id string,
+) (notify.Subscription, error) {
+	sub, err := s.storedOne(ctx, ns, id)
 	if err != nil {
 		return notify.Subscription{}, err
 	}
 
-	for i := range subs {
-		if subs[i].ID == id {
-			return subs[i], nil
-		}
+	if sub.Filter, err = s.showFilter(ctx, viewer, sub.Scope, sub.Filter); err != nil {
+		return notify.Subscription{}, fmt.Errorf("get subscription %s: %w", id, err)
 	}
 
-	return notify.Subscription{}, fmt.Errorf("get subscription %s: %w", id, notify.ErrNotFound)
+	return sub, nil
 }
 
 // Page is one page of the history of a subscription. More says that a later
@@ -293,7 +333,7 @@ type HistoryRequest struct {
 func (s *Service) History(
 	ctx context.Context, ns namespace.Name, id string, req HistoryRequest,
 ) (Page, error) {
-	sub, err := s.Get(ctx, ns, id)
+	sub, err := s.storedOne(ctx, ns, id)
 	if err != nil {
 		return Page{}, err
 	}
@@ -352,6 +392,198 @@ func (s *Service) Redeliver(ctx context.Context, c *Caller, ns namespace.Name, i
 		return fmt.Errorf("redeliver %s: %w", id, err)
 	default:
 		return nil
+	}
+}
+
+// stored returns the stored subscriptions of ns, ordered by ID, with no
+// reference read again.
+func (s *Service) stored(ctx context.Context, ns namespace.Name) ([]notify.Subscription, error) {
+	scope, err := s.scope(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+
+	subs, err := s.subs.Subscriptions(ctx, scope)
+	if err != nil {
+		return nil, fmt.Errorf("list subscriptions: %w", err)
+	}
+
+	return subs, nil
+}
+
+// storedOne returns the stored subscription id of ns, or notify.ErrNotFound.
+func (s *Service) storedOne(ctx context.Context, ns namespace.Name, id string) (notify.Subscription, error) {
+	subs, err := s.stored(ctx, ns)
+	if err != nil {
+		return notify.Subscription{}, err
+	}
+
+	for i := range subs {
+		if subs[i].ID == id {
+			return subs[i], nil
+		}
+	}
+
+	return notify.Subscription{}, fmt.Errorf("get subscription %s: %w", id, notify.ErrNotFound)
+}
+
+// resolveFilter returns f with the reference of each unit entry and each
+// collection entry of scope, read by its stable ID. It returns notify.ErrInvalid
+// for a filter that Filter.Validate refuses, ErrObjectNotInNamespace for an
+// entry whose ID the namespace of scope does not hold, and
+// ErrObjectNotReadable for an entry whose unit or collection who cannot read.
+// The reference of the caller never stays: only the store gives it.
+//
+// Defense in depth: the handler builds each entry with notify.NewObjectEntry,
+// and the store reads each ID with the namespace ID of the scope. This check
+// stays so that a new caller cannot store an ID of another namespace, or an ID
+// of a unit that no longer exists.
+func (s *Service) resolveFilter(
+	ctx context.Context, who identity.Principal, scope notify.Scope, f notify.Filter,
+) (notify.Filter, error) {
+	if err := f.Validate(); err != nil {
+		return notify.Filter{}, err
+	}
+
+	out := f
+	out.Objects = make([]notify.ObjectEntry, 0, len(f.Objects))
+
+	for _, e := range f.Objects {
+		ref, err := s.reference(ctx, scope, e)
+		if errors.Is(err, notify.ErrNotFound) {
+			return notify.Filter{}, fmt.Errorf("filter %s entry %s: %w", e.Kind(), e.ID(), ErrObjectNotInNamespace)
+		}
+
+		if err != nil {
+			return notify.Filter{}, err
+		}
+
+		readable, err := s.canRead(ctx, who, scope, e, ref)
+		if err != nil {
+			return notify.Filter{}, err
+		}
+
+		if !readable {
+			return notify.Filter{}, fmt.Errorf("filter %s entry %s: %w", e.Kind(), e.ID(), ErrObjectNotReadable)
+		}
+
+		if e, err = e.WithReference(ref); err != nil {
+			return notify.Filter{}, err
+		}
+
+		out.Objects = append(out.Objects, e)
+	}
+
+	if len(out.Objects) == 0 {
+		out.Objects = nil
+	}
+
+	return out, nil
+}
+
+// showFilter returns f with the current reference of each entry, so a rename
+// shows the new name. An entry whose unit or collection the namespace no
+// longer holds is marked missing: it matches nothing. An entry whose unit or
+// collection viewer cannot read shows no reference, also not the stored one.
+// It writes to a copy of the entries, so the stored filter does not change.
+func (s *Service) showFilter(
+	ctx context.Context, viewer identity.Principal, scope notify.Scope, f notify.Filter,
+) (notify.Filter, error) {
+	f.Objects = slices.Clone(f.Objects)
+
+	for i, e := range f.Objects {
+		ref, err := s.reference(ctx, scope, e)
+		if err == nil {
+			var readable bool
+
+			if readable, err = s.canRead(ctx, viewer, scope, e, ref); err == nil && !readable {
+				ref = ""
+			}
+		}
+
+		switch {
+		case errors.Is(err, notify.ErrNotFound):
+			f.Objects[i] = e.AsMissing()
+		case err != nil:
+			return notify.Filter{}, err
+		default:
+			shown, refErr := e.WithReference(ref)
+			if refErr != nil {
+				return notify.Filter{}, refErr
+			}
+
+			f.Objects[i] = shown
+		}
+	}
+
+	return f, nil
+}
+
+// reference returns the reference of the entity of e in scope, or "" for a
+// settings entry. It returns notify.ErrNotFound when the namespace holds no
+// such entity.
+func (s *Service) reference(ctx context.Context, scope notify.Scope, e notify.ObjectEntry) (string, error) {
+	ref, err := s.objects.FilterReference(ctx, scope, e)
+	if err != nil {
+		return "", fmt.Errorf("read the %s entry %s: %w", e.Kind(), e.ID(), err)
+	}
+
+	return ref, nil
+}
+
+// canRead reports whether who can read the unit or the collection of the entry
+// e, whose current reference in scope is ref: ActionUnitRead on the unit, or
+// ActionCollectionRead on the collection, with the stable ID of the entry. A
+// settings entry needs no more than the action of the route. A reference that
+// does not parse as the object of the entry kind, or that names another
+// namespace, gives false: the check fails closed. An authorizer error that is
+// not a denial is returned.
+//
+// Defense in depth: the dispatcher checks that the creator can read each
+// notification before it sends it. This check stays so that a filter never
+// shows or stores the name of a unit or a collection that its writer or its
+// reader cannot read, whatever the dispatcher does.
+func (s *Service) canRead(
+	ctx context.Context, who identity.Principal, scope notify.Scope, e notify.ObjectEntry, ref string,
+) (bool, error) {
+	if e.Kind() == notify.EntrySettings {
+		return true, nil
+	}
+
+	action, obj, ok := entryObject(e, ref)
+	if !ok || obj.Namespace() != scope.Name() {
+		return false, nil
+	}
+
+	err := s.authz.Authorize(ctx, who, action, obj)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, identity.ErrDenied):
+		return false, nil
+	default:
+		return false, fmt.Errorf("authorize the %s entry %s: %w", e.Kind(), e.ID(), err)
+	}
+}
+
+// entryObject returns the read action and the object of the unit or the
+// collection entry e, whose current reference is ref, with the stable ID of
+// the entry. ok is false for a reference that does not parse as the object of
+// the entry kind, and for any other kind.
+func entryObject(e notify.ObjectEntry, ref string) (identity.Action, identity.Object, bool) {
+	parsed, err := identity.ParseObject(ref)
+	if err != nil {
+		return "", identity.Object{}, false
+	}
+
+	switch {
+	case e.Kind() == notify.EntryUnit && parsed.IsUnit():
+		return identity.ActionUnitRead, parsed.WithUnitID(e.ID()), true
+	case e.Kind() == notify.EntryCollection && parsed.IsCollection():
+		return identity.ActionCollectionRead, parsed.WithCollectionID(e.ID()), true
+	default:
+		return "", identity.Object{}, false
 	}
 }
 

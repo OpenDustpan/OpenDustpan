@@ -57,10 +57,7 @@ func TestNamespaceServiceRuleGenericSuite(t *testing.T) {
 func TestNamespaceServiceRuleNeverAsksNext(t *testing.T) {
 	t.Parallel()
 
-	svc, err := identity.NamespaceService("acme")
-	if err != nil {
-		t.Fatalf("namespace service principal: %v", err)
-	}
+	svc := identitytest.ReservedPrincipal("acme")
 
 	forged := svc
 	forged.Credential, forged.Admin = identity.CredentialAccessToken, true

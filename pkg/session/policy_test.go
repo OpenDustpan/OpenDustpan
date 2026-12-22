@@ -102,7 +102,7 @@ func TestSetPolicy(t *testing.T) {
 	unchanged := session.DefaultMaxLength
 
 	got, err := svc.SetPolicy(t.Context(), callerEntry(), session.PolicyChange{
-		Idle: &idle, MaxLength: &unchanged, TokenFreshness: nil,
+		Idle: &idle, MaxLength: &unchanged, FreshAuth: nil,
 	})
 	if err != nil {
 		t.Fatalf("set policy: %v", err)
@@ -110,7 +110,7 @@ func TestSetPolicy(t *testing.T) {
 
 	want := session.Policy{
 		UpdatedAt: now, Limits: session.Limits{Idle: idle, MaxLength: session.DefaultMaxLength},
-		TokenFreshness: session.DefaultTokenFreshness, TokenFreshnessDefault: true,
+		FreshAuth: session.DefaultFreshAuth, FreshAuthDefault: true,
 	}
 	if got != want {
 		t.Fatalf("policy = %+v, want %+v", got, want)
@@ -147,7 +147,7 @@ func TestSetPolicyRefusesInvalidLimits(t *testing.T) {
 	short := 10 * time.Minute
 
 	_, err = svc.SetPolicy(t.Context(), callerEntry(), session.PolicyChange{
-		Idle: nil, MaxLength: &short, TokenFreshness: nil,
+		Idle: nil, MaxLength: &short, FreshAuth: nil,
 	})
 	if !errors.Is(err, session.ErrInvalid) {
 		t.Fatalf("a maximum length under the idle limit = %v, want ErrInvalid", err)
@@ -158,22 +158,22 @@ func TestSetPolicyRefusesInvalidLimits(t *testing.T) {
 	}
 }
 
-// TestDefaultTokenFreshness pins the token freshness window of a policy
+// TestDefaultFreshAuth pins the fresh-authentication window of a policy
 // that no administrator set.
-func TestDefaultTokenFreshness(t *testing.T) {
+func TestDefaultFreshAuth(t *testing.T) {
 	t.Parallel()
 
-	if session.DefaultTokenFreshness != 15*time.Minute {
-		t.Fatalf("DefaultTokenFreshness = %s, want 15m0s", session.DefaultTokenFreshness)
+	if session.DefaultFreshAuth != 15*time.Minute {
+		t.Fatalf("DefaultFreshAuth = %s, want 15m0s", session.DefaultFreshAuth)
 	}
 
-	if p := session.DefaultPolicy(); p.TokenFreshness != session.DefaultTokenFreshness || !p.TokenFreshnessDefault {
-		t.Fatalf("default policy window = %s (default %t), want DefaultTokenFreshness", p.TokenFreshness,
-			p.TokenFreshnessDefault)
+	if p := session.DefaultPolicy(); p.FreshAuth != session.DefaultFreshAuth || !p.FreshAuthDefault {
+		t.Fatalf("default policy window = %s (default %t), want DefaultFreshAuth", p.FreshAuth,
+			p.FreshAuthDefault)
 	}
 }
 
-func TestValidTokenFreshness(t *testing.T) {
+func TestValidFreshAuth(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -181,23 +181,23 @@ func TestValidTokenFreshness(t *testing.T) {
 		valid bool
 	}{
 		{d: 0, valid: true},
-		{d: session.MinTokenFreshness, valid: true},
-		{d: session.MaxTokenFreshness, valid: true},
+		{d: session.MinFreshAuth, valid: true},
+		{d: session.MaxFreshAuth, valid: true},
 		{d: 30 * time.Second, valid: false},
-		{d: session.MaxTokenFreshness + time.Second, valid: false},
+		{d: session.MaxFreshAuth + time.Second, valid: false},
 		{d: 90*time.Second + time.Millisecond, valid: false},
 		{d: -time.Minute, valid: false},
 	} {
-		err := session.ValidTokenFreshness(tc.d)
+		err := session.ValidFreshAuth(tc.d)
 		if tc.valid != (err == nil) || (err != nil && !errors.Is(err, session.ErrInvalid)) {
-			t.Errorf("ValidTokenFreshness(%s) = %v, want valid %t", tc.d, err, tc.valid)
+			t.Errorf("ValidFreshAuth(%s) = %v, want valid %t", tc.d, err, tc.valid)
 		}
 	}
 }
 
 // TestFreshWindowConstructorRefusesOutOfRange proves that the check of the
 // window accepts only 0 and a whole count of seconds from
-// session.MinTokenFreshness to session.MaxTokenFreshness: 1 s, 59 s, 901 s
+// session.MinFreshAuth to session.MaxFreshAuth: 1 s, 59 s, 901 s
 // and 7 days are refused, and 0, 60 s and 900 s are accepted.
 func TestFreshWindowConstructorRefusesOutOfRange(t *testing.T) {
 	t.Parallel()
@@ -214,14 +214,14 @@ func TestFreshWindowConstructorRefusesOutOfRange(t *testing.T) {
 		{d: 60 * time.Second, valid: true},
 		{d: 900 * time.Second, valid: true},
 	} {
-		err := session.ValidTokenFreshness(tc.d)
+		err := session.ValidFreshAuth(tc.d)
 		if tc.valid != (err == nil) || (err != nil && !errors.Is(err, session.ErrInvalid)) {
-			t.Errorf("ValidTokenFreshness(%s) = %v, want valid %t", tc.d, err, tc.valid)
+			t.Errorf("ValidFreshAuth(%s) = %v, want valid %t", tc.d, err, tc.valid)
 		}
 	}
 }
 
-func TestSetPolicyTokenFreshness(t *testing.T) {
+func TestSetPolicyFreshAuth(t *testing.T) {
 	t.Parallel()
 
 	store := &memoryPolicies{policy: session.DefaultPolicy(), entries: nil}
@@ -234,27 +234,27 @@ func TestSetPolicyTokenFreshness(t *testing.T) {
 	window := 5 * time.Minute
 
 	got, err := svc.SetPolicy(t.Context(), callerEntry(), session.PolicyChange{
-		Idle: nil, MaxLength: nil, TokenFreshness: &window,
+		Idle: nil, MaxLength: nil, FreshAuth: &window,
 	})
-	if err != nil || got.TokenFreshness != window || got.TokenFreshnessDefault {
+	if err != nil || got.FreshAuth != window || got.FreshAuthDefault {
 		t.Fatalf("set the window = %+v, %v; want 5 minutes that an administrator set", got, err)
 	}
 
 	before := "900"
-	wantChanges := []audit.Change{{Key: "tokenFreshnessSeconds", Old: &before, New: "300", Layer: "", TakesEffect: ""}}
+	wantChanges := []audit.Change{{Key: "freshAuthSeconds", Old: &before, New: "300", Layer: "", TakesEffect: ""}}
 
 	if len(store.entries) != 1 || !slices.EqualFunc(store.entries[0].Changes, wantChanges, equalChange) {
-		t.Fatalf("entries = %+v, want one change of tokenFreshnessSeconds from 900 to 300", store.entries)
+		t.Fatalf("entries = %+v, want one change of freshAuthSeconds from 900 to 300", store.entries)
 	}
 
 	bad := 10 * time.Second
 
 	_, err = svc.SetPolicy(t.Context(), callerEntry(), session.PolicyChange{
-		Idle: nil, MaxLength: nil, TokenFreshness: &bad,
+		Idle: nil, MaxLength: nil, FreshAuth: &bad,
 	})
-	if !errors.Is(err, session.ErrInvalid) || store.policy.TokenFreshness != window {
+	if !errors.Is(err, session.ErrInvalid) || store.policy.FreshAuth != window {
 		t.Fatalf("a window of 10 seconds = %v, window %s; want ErrInvalid and no change", err,
-			store.policy.TokenFreshness)
+			store.policy.FreshAuth)
 	}
 }
 

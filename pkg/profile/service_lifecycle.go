@@ -1,0 +1,208 @@
+package profile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
+)
+
+// Removal is the content of a delete. A non-zero IfLatest names the
+// revision that the caller read.
+type Removal struct {
+	IfLatest int
+	Reason   string
+}
+
+// Delete is the soft delete of a profile. The profile stays restorable until
+// the end of the recovery window. A delete fails with an *InUseError
+// (ErrInUse) while the newest revision of a live profile reads it, and with
+// ErrDeletionProtected while its deletion protection is on. Each of these
+// refusals writes an audit entry with the outcome failure.
+func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) error {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
+		return err
+	}
+
+	if reasonErr := audit.ValidateReason(in.Reason); reasonErr != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
+	}
+
+	fence, err := s.fence(ctx, t.Namespace)
+	if err != nil {
+		return err
+	}
+
+	e := s.entry(a, record{
+		ns: t.Namespace, action: identity.ActionProfileManage, id: p.ID, name: p.Name, rev: 0,
+		kind: audit.KindChange, reason: in.Reason,
+	})
+
+	// Defense in depth: the store checks the protection and the referrers
+	// again in the transaction of the delete. These checks stay so that the
+	// refusal names each referrer and writes its audit entry before the store
+	// is asked, and they do not rely on the store.
+	if p.DeletionProtection {
+		return s.refuseLifecycle(ctx, fence, e, fmt.Errorf(
+			"%w: %s: turn deletion protection off in the settings of the profile, then delete it",
+			ErrDeletionProtected, p.Name,
+		))
+	}
+
+	refs, err := s.store.Referrers(ctx, t.Namespace, p.ID)
+	if err != nil {
+		return fmt.Errorf("read referrers of %s: %w", p.Name, err)
+	}
+
+	if len(refs) > 0 {
+		return s.refuseLifecycle(ctx, fence, e, &InUseError{Profile: p.Name, Referrers: refs})
+	}
+
+	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}
+	e.Changes = append(e.Changes, audit.Change{
+		Key: "purgeAfter", Old: nil, New: d.PurgeAfter.UTC().Format(time.RFC3339), Layer: "", TakesEffect: "",
+	})
+
+	if err = s.store.Delete(ctx, d, fence, []audit.Entry{e}); err != nil {
+		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
+			return s.refuseLifecycle(ctx, fence, e, err)
+		}
+
+		return fmt.Errorf("delete profile %s: %w", p.Name, err)
+	}
+
+	until := d.PurgeAfter.UTC().Format(time.RFC3339)
+	s.notifyChange(ctx, a, lifecycleNotice{
+		typ: notify.ProfileDeleted, p: p,
+		summary: "The profile " + string(p.Name) + " was deleted. A restore can bring it back until " + until + ".",
+		attrs:   map[string]string{"purge-after": until},
+	})
+
+	return nil
+}
+
+// Restore brings back the deleted profile id of the namespace ns within its
+// recovery window. It addresses the profile by its ID only: a live profile
+// can hold its name. ErrNotFound for a profile that is live, unknown, purged
+// or past its window. ErrConflict when a live profile holds the name, or when
+// the newest revision reads a profile that is not live: the error names that
+// profile. Each refusal of the store writes an audit entry with the outcome
+// failure.
+func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id ID, reason string) (Profile, error) {
+	if err := s.require(ctx, a, ns, identity.ActionProfileManage); err != nil {
+		return Profile{}, err
+	}
+
+	// Defense in depth: the handler parses the ID of the path too. This check
+	// stays so that a new caller cannot restore by a name, and it does not
+	// rely on the handler.
+	if _, err := ParseID(string(id)); err != nil {
+		return Profile{}, fmt.Errorf("%w: a restore names the profile by its ID", err)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	fence, err := s.fence(ctx, ns)
+	if err != nil {
+		return Profile{}, err
+	}
+
+	e := s.entry(a, record{
+		ns: ns, action: identity.ActionProfileManage, id: id, name: "", rev: 0, kind: audit.KindChange, reason: reason,
+	})
+	deleted := "deleted"
+	e.Changes = []audit.Change{{Key: "state", Old: &deleted, New: "live", Layer: "", TakesEffect: ""}}
+
+	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: 0}, fence, []audit.Entry{e})
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrLimit) {
+			return Profile{}, s.refuseLifecycle(ctx, fence, e, fmt.Errorf("restore profile %s: %w", id, err))
+		}
+
+		return Profile{}, fmt.Errorf("restore profile %s: %w", id, err)
+	}
+
+	s.notifyChange(ctx, a, lifecycleNotice{
+		typ: notify.ProfileRestored, p: p, summary: "The profile " + string(p.Name) + " was restored.", attrs: nil,
+	})
+
+	return p, nil
+}
+
+// ListDeleted reads one page of the deleted profiles of the namespace in q
+// that are in their recovery window or wait for the purge.
+func (s *Service) ListDeleted(ctx context.Context, a *Actor, q DeletedFilter) (DeletedPage, error) {
+	if err := s.require(ctx, a, q.Namespace, identity.ActionProfileRead); err != nil {
+		return DeletedPage{}, err
+	}
+
+	page, err := s.store.ListDeleted(ctx, q)
+	if err != nil {
+		return DeletedPage{}, fmt.Errorf("list deleted profiles: %w", err)
+	}
+
+	return page, nil
+}
+
+// SetSettings sets the settings of the profile at.ID to set and returns the
+// profile. A non-zero at.Latest names the revision that the caller read. It
+// needs profile:manage, as the delete that the deletion protection stops
+// does. reason goes to the audit entry.
+func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Settings, reason string) (Profile, error) {
+	p, err := s.findAuthorized(
+		ctx,
+		a,
+		Target{Namespace: at.Namespace, Ref: RefByID(at.ID)},
+		identity.ActionProfileManage,
+	)
+	if err != nil {
+		return Profile{}, err
+	}
+
+	if reasonErr := audit.ValidateReason(reason); reasonErr != nil {
+		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
+	}
+
+	fence, err := s.fence(ctx, at.Namespace)
+	if err != nil {
+		return Profile{}, err
+	}
+
+	e := s.entry(a, record{
+		ns: at.Namespace, action: identity.ActionProfileManage, id: p.ID, name: p.Name, rev: 0,
+		kind: audit.KindChange, reason: reason,
+	})
+	old := strconv.FormatBool(p.DeletionProtection)
+	e.Changes = append(e.Changes, audit.Change{
+		Key: "deletionProtection", Old: &old, New: strconv.FormatBool(set.DeletionProtection),
+		Layer: "", TakesEffect: "",
+	})
+
+	updated, err := s.store.SetSettings(ctx, at, set, fence, []audit.Entry{e})
+	if err != nil {
+		return Profile{}, fmt.Errorf("change settings of %s: %w", p.Name, err)
+	}
+
+	return updated, nil
+}
+
+// refuseLifecycle writes the audit entry e with the outcome failure for the
+// refusal err, and returns err. A failed write of the entry joins its error.
+func (s *Service) refuseLifecycle(ctx context.Context, fence namespace.Fence, e audit.Entry, err error) error {
+	e.Outcome = audit.OutcomeFailure
+
+	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
+		return errors.Join(err, fmt.Errorf("record refused %s: %w", e.Action, appendErr))
+	}
+
+	return err
+}

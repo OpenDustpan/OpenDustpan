@@ -16,6 +16,32 @@ the final delete have no path under `/api/dustpan/v1` yet: they use the paths
 under `/api/inventory/` that this guide shows. See
 `docs/reference/inventory-api.md`.
 
+## Delete a stack that still has resources
+
+`pulumi stack rm` without `--force` refuses a stack whose latest state still
+holds resources. The Pulumi CLI prints that the stack still has resources. Run
+`pulumi destroy` first, or delete with `--force`.
+
+`pulumi stack rm --force` of a stack that still holds resources needs the
+action `unit:delete-forced` on the stack, next to `unit:manage`. The `admin`
+role holds it. The `maintainer` and `writer` roles do not, so they cannot delete
+resources from the record of the server by mistake. A caller without the action
+gets 403, the stack stays, and the audit log gets one entry with the outcome
+`denied` and the action `unit:delete-forced`:
+
+```text
+error: [403] Forbidden: the stack still manages resources. A forced delete needs the action unit:delete-forced. Run pulumi destroy first, or ask an administrator for the action.
+```
+
+A forced delete that the server accepts writes its audit entry with the action
+`unit:delete-forced`. A forced delete of a stack with no resources needs
+`unit:manage` only, and its entry has the action `unit:manage`. The server
+counts the resources of the latest state of the stack. When it cannot read
+that state, it counts the stack as a stack with resources.
+
+The delete of an OpenTofu workspace does not check `unit:delete-forced` in this
+version.
+
 ## Set the retention period
 
 `--soft-delete-retention` (`DUSTPAN_SOFT_DELETE_RETENTION`) sets the

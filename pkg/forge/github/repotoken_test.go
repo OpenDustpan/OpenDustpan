@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/e2e/githubfake"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // canaryValue is the value of the token that the raw GitHub of the tests gives.
@@ -383,4 +386,73 @@ func TestRepoTokenMissingRepository(t *testing.T) {
 	if _, err := o.fg.RepoToken(t.Context(), "acme/no-such-repository"); !errors.Is(err, forge.ErrNotFound) {
 		t.Fatalf("RepoToken = %v, want ErrNotFound", err)
 	}
+}
+
+// TestGitURL checks the git address for each form of the API address, and
+// that a hostile repository name gives no address.
+func TestGitURL(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		base, repo, want string
+	}{
+		{"https://api.github.com", "acme/infra", "https://github.com/acme/infra.git"},
+		{"https://API.GitHub.com/", "acme/infra", "https://github.com/acme/infra.git"},
+		{"https://api.acme.ghe.com", "acme/infra", "https://acme.ghe.com/acme/infra.git"},
+		{"https://api.github.com:443", "acme/infra", "https://github.com:443/acme/infra.git"},
+		{"https://git.example.com/api/v3", "acme/infra", "https://git.example.com/acme/infra.git"},
+		{"https://git.example.com:8443/api/v3", "acme/infra", "https://git.example.com:8443/acme/infra.git"},
+		// A host whose name starts with "api." and that is not GitHub keeps
+		// its name: the adapter does not guess a web host.
+		{"https://api.example.com/api/v3", "acme/infra", "https://api.example.com/acme/infra.git"},
+		{"https://api.example.com", "acme/infra", "https://api.example.com/acme/infra.git"},
+		{"https://api.github.com.evil.example", "acme/infra", "https://api.github.com.evil.example/acme/infra.git"},
+		{"https://api.github.com", "acme/infra.git", "https://github.com/acme/infra.git.git"},
+	} {
+		got, err := gitURLAt(t, tc.base, tc.repo)
+		if err != nil || got != tc.want {
+			t.Errorf("GitURL(%q) at %q = %q, %v; want %q", tc.repo, tc.base, got, err, tc.want)
+		}
+	}
+
+	for _, repo := range []string{
+		"", "acme", "acme/", "/infra", "acme/infra/extra", "acme/..", "../infra", "acme/.", "acme/in fra",
+		"acme/infra?x", "acme/infra#x", "evil.example@acme/infra", "acme/infra%2f..", "acme/infra\r\nx", "acme/in\x00fra",
+		"https://evil.example/acme/infra", "acme\\infra", "acme/ïnfra",
+	} {
+		got, err := gitURLAt(t, "https://api.github.com", repo)
+		if !errors.Is(err, forge.ErrInvalid) || got != "" {
+			t.Errorf("GitURL(%q) = %q, %v; want no address and ErrInvalid", repo, got, err)
+		}
+	}
+}
+
+// gitURLAt opens a token connection with the API address base, and returns
+// its git address of repo. Open makes no call, so the address needs no
+// server.
+func gitURLAt(t *testing.T, base, repo string) (string, error) {
+	t.Helper()
+
+	o, err := github.NewOpener(github.Config{
+		TLS: tlspolicy.Policy{}, Rules: egress.Rules{Allow: nil, LoopbackForTests: false}, RootCAs: nil, Now: nil,
+		Prover: testProver{}, AppBudget: nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(o.CloseIdleConnections)
+
+	f, err := o.Open(
+		t.Context(),
+		forge.Connection{
+			ID: "c", Kind: forge.KindGitHub, Auth: forge.AuthToken, BaseURL: base, Params: nil, Push: false,
+		},
+		forge.Credential{SetID: "s", Secret: []byte("github_pat_x"), CreatedAt: time.Time{}},
+	)
+	if err != nil {
+		t.Fatalf("Open at %q = %v", base, err)
+	}
+
+	return f.GitURL(repo)
 }

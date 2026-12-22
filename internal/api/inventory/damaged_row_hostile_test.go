@@ -430,10 +430,21 @@ func TestUnitByIDRechecksUnitID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			reader := wrongIDReader{Reader: &memReader{entries: unitEntries(), err: nil}, row: row}
+			reader := &countingReader{
+				Reader: wrongIDReader{Reader: &memReader{entries: unitEntries(), err: nil}, row: row},
+				err:    nil, gets: atomic.Int64{},
+			}
 			handler := newUnitHandlerLogged(t, hostileCallers()[0].authz, reader, slog.New(slog.DiscardHandler))
 
 			rec := getUnitByID(t, handler, tc.id, "test-token")
+			if tc.want == http.StatusNotFound && (reader.gets.Load() != 1 || rec.Body.String() != notFoundBody) {
+				t.Errorf(
+					"got %d reads and body %q, want one read and the concealed error",
+					reader.gets.Load(),
+					rec.Body.String(),
+				)
+			}
+
 			if rec.Code != tc.want {
 				t.Errorf("status %d body %q, want %d", rec.Code, rec.Body.String(), tc.want)
 			}
@@ -480,5 +491,106 @@ func TestUnitByIDLogHoldsNoLineBreak(t *testing.T) {
 				t.Errorf("log attribute %s has %d bytes, want at most %d", key, len(value), logtext.MaxBytes+3)
 			}
 		}
+	}
+}
+
+// rereadReader changes the result only after the resolver reads the unit.
+type rereadReader struct {
+	coreinventory.Reader
+
+	second coreinventory.Entry
+	err    error
+	calls  int
+}
+
+func (r *rereadReader) GetUnit(ctx context.Context, id string) (coreinventory.Entry, error) {
+	r.calls++
+	if r.calls == 2 {
+		return r.second, r.err
+	}
+
+	return r.Reader.GetUnit(ctx, id)
+}
+
+func TestUnitByIDSecondRead(t *testing.T) {
+	t.Parallel()
+
+	const internalBody = `{"message":"internal error","code":500,"errorCode":"server.internal"}` + "\n"
+
+	acme := unitEntries()["acme"]
+	if len(acme) == 0 {
+		t.Fatal("unitEntries holds no unit of acme")
+	}
+
+	row := acme[0]
+	replaced, renamed, moved, otherTool, damaged := row, row, row, row, row
+	replaced.UnitID = "stk-replacement"
+	renamed.Name = "web/renamed"
+	moved.Namespace = "globex"
+	otherTool.Tool = "opentofu"
+	damaged.Name = damagedNameText
+
+	tests := []struct {
+		name   string
+		second coreinventory.Entry
+		err    error
+		status int
+		body   string
+	}{
+		{"same name, different ID", replaced, nil, http.StatusNotFound, notFoundBody},
+		{"same ID, renamed", renamed, nil, http.StatusNotFound, notFoundBody},
+		{"different namespace", moved, nil, http.StatusNotFound, notFoundBody},
+		{"different tool", otherTool, nil, http.StatusNotFound, notFoundBody},
+		{"invalid name", damaged, nil, http.StatusNotFound, notFoundBody},
+		{"deleted", row, coreinventory.ErrUnitNotFound, http.StatusNotFound, notFoundBody},
+		{"read failed", row, errUnitStoreDown, http.StatusInternalServerError, internalBody},
+		{"unchanged", row, nil, http.StatusOK, ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := &rereadReader{
+				Reader: &memReader{entries: unitEntries(), err: nil},
+				second: tc.second, err: tc.err, calls: 0,
+			}
+			handler := newUnitHandlerLogged(t, hostileCallers()[0].authz, reader, slog.New(slog.DiscardHandler))
+			rec := getUnitByID(t, handler, acmeUnitID, "test-token")
+			if reader.calls != 2 {
+				t.Fatalf("GetUnit calls = %d, want 2", reader.calls)
+			}
+
+			want := tc.body
+			if tc.status == http.StatusOK {
+				control := newUnitHandler(t, hostileCallers()[0].authz)
+				want = getUnitByID(t, control, acmeUnitID, "test-token").Body.String()
+			}
+
+			if rec.Code != tc.status || rec.Body.String() != want {
+				t.Errorf("got %d %q, want %d %q", rec.Code, rec.Body.String(), tc.status, want)
+			}
+		})
+	}
+}
+
+func TestUnitByIDDeniedBeforeSecondRead(t *testing.T) {
+	t.Parallel()
+
+	reader := &countingReader{
+		Reader: &memReader{entries: unitEntries(), err: nil},
+		err:    nil,
+		gets:   atomic.Int64{},
+	}
+	authz := grantAuthorizer{allow: map[string]bool{grant(identity.ActionNamespaceRead, "acme"): true}}
+	handler := newUnitHandlerLogged(t, authz, reader, slog.New(slog.DiscardHandler))
+
+	rec := getUnitByID(t, handler, acmeUnitID, "test-token")
+	if rec.Code != http.StatusNotFound || rec.Body.String() != notFoundBody {
+		t.Errorf("status %d body %q, want 404 %q", rec.Code, rec.Body.String(), notFoundBody)
+	}
+
+	if n := reader.gets.Load(); n != 1 {
+		t.Errorf("GetUnit calls = %d, want only the resolver read", n)
 	}
 }

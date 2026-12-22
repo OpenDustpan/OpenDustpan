@@ -125,6 +125,7 @@ func newIssuerHandler(
 	}
 
 	handler, err := issuerapi.NewHandler(issuerapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Issuer:         svc.issuer,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,

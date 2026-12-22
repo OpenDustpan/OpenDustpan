@@ -69,7 +69,7 @@ concurrency:
 #   scan, plus e2e for a change of a page that the e2e tests read. lint holds
 #   docs-lint (with the check of openspec/specs), the ADR index check and the
 #   Go tests that compare code with the docs (make test-docs).
-# - other pull_request: lint, semgrep, golangci-lint, golangci-lint-journal,
+# - other pull_request: lint, semgrep, golangci-lint,
 #   nilaway, go and scan, plus each suite whose own files changed.
 # A job that its condition skips reports "skipped", and a required check
 # accepts "skipped". If the changes job fails, each job runs (fail closed).
@@ -82,7 +82,6 @@ jobs:
       e2e: ${{ steps.classify.outputs.e2e }}
       store: ${{ steps.classify.outputs.store }}
       bench: ${{ steps.classify.outputs.bench }}
-      journal: ${{ steps.classify.outputs.journal }}
       chart: ${{ steps.classify.outputs.chart }}
     steps:
       # The checkout of a pull_request event is the merge commit of the pull
@@ -100,7 +99,7 @@ jobs:
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
-          outputs="code e2e store bench journal chart"
+          outputs="code e2e store bench chart"
           run_all() {
             for o in $outputs; do echo "$o=true" >> "$GITHUB_OUTPUT"; done
             echo "Every job runs: $1" >> "$GITHUB_STEP_SUMMARY"
@@ -122,7 +121,7 @@ jobs:
             *) run_all "event $EVENT_NAME" ;;
           esac
           [ -n "$files" ] || run_all "no changed path"
-          code=false e2e=false store=false bench=false journal=false chart=false
+          code=false e2e=false store=false bench=false chart=false
           while IFS= read -r f; do
             case "$f" in
               .github/*|Makefile|go.mod|go.sum) run_all "$f changed" ;;
@@ -152,9 +151,6 @@ jobs:
               pkg/stack/*|internal/store/sqlite/*) bench=true ;;
             esac
             case "$f" in
-              internal/api/pulumi/*|internal/pulumijournal/*|pkg/dustpan/*|pkg/stack/*) journal=true ;;
-            esac
-            case "$f" in
               deploy/helm/*|scripts/chart-lint.sh) chart=true ;;
             esac
           done <<< "$files"
@@ -162,15 +158,15 @@ jobs:
           # group that changes anything else runs every job, not only the
           # suites of its paths.
           if [ "$EVENT_NAME" = merge_group ]; then
-            for v in "$code" "$e2e" "$store" "$bench" "$journal" "$chart"; do
+            for v in "$code" "$e2e" "$store" "$bench" "$chart"; do
               [ "$v" = false ] || run_all "the merge group changes more than docs"
             done
           fi
           {
             echo "code=$code"; echo "e2e=$e2e"; echo "store=$store"
-            echo "bench=$bench"; echo "journal=$journal"; echo "chart=$chart"
+            echo "bench=$bench"; echo "chart=$chart"
           } >> "$GITHUB_OUTPUT"
-          echo "code=$code e2e=$e2e store=$store bench=$bench journal=$journal chart=$chart" >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code e2e=$e2e store=$store bench=$bench chart=$chart" >> "$GITHUB_STEP_SUMMARY"
 
   # The checks that need no database. They run apart from the tests.
   lint:
@@ -235,8 +231,6 @@ jobs:
             cat "$RUNNER_TEMP/sdk-added.txt"
             test ! -s "$RUNNER_TEMP/sdk-added.txt"
           fi
-      - name: No release path uses the journal recording build
-        run: make journal-guard
       - name: Known vulnerabilities
         run: make vuln
       - name: Each linked module has a license file to ship
@@ -317,35 +311,6 @@ jobs:
         with:
           version: v2.15.0
           args: --timeout=15m
-      - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() }}
-
-  # The journal recording build needs a second lint run, because some files
-  # are left out of that build and one run cannot hold both. The make target
-  # holds the build tag, so this file never names it and the release guard
-  # (make journal-guard) stays clean. The install-only step puts
-  # golangci-lint on the PATH and skips the lint cache of the action.
-  golangci-lint-journal:
-    needs: changes
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
-    env:
-      GO_CACHE_FROM: golangci-lint
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: ./.github/actions/go-cache-restore
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          install-only: true
-          skip-cache: true
-      - name: Lint the journal recording build
-        run: make lint-journal-build LINT_FLAGS=--timeout=15m
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
@@ -577,27 +542,6 @@ jobs:
       - uses: ./.github/actions/go-cache-restore
       - name: Benchmarks run once
         run: make bench
-      - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() }}
-
-  # The tests of the journal recording build. This build has its own tag, so
-  # the go job does not run these tests. The make target holds the tag.
-  journal-test:
-    needs: changes
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.journal == 'true') }}
-    runs-on: ubuntu-26.04
-    env:
-      GO_CACHE_FROM: go-shard-1
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: ./.github/actions/go-cache-restore
-      - name: Journal route tests of the recording build
-        run: make journal-test
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 

@@ -12,10 +12,14 @@ gate and no access limit lets every write go on, as before.
 
 ## What you need
 
-A change of a gate, an approval rule or an access limit needs a console
-session with a recent sign-in. An access token never gives one. A `PUT` or a
-`DELETE` with an access token answers `403` with the error code
-`mfa.fresh-step-required`. A read works with an access token.
+While the installation setting
+[`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, a
+change of a gate, an approval rule or an access limit needs a console session
+with a recent sign-in. A `PUT` or a `DELETE` with an access token then answers
+`403` with the error code `mfa.fresh-step-required`. The setting is off by
+default, and a change with an access token works. A read always works with an
+access token. The commands below use a console session, which works in both
+cases.
 
 - The bootstrap admin token, in `$TOKEN` in the commands below.
 - The URL of the server. In the commands below it is `http://127.0.0.1:8080`,
@@ -162,6 +166,15 @@ session, the bootstrap token or the HTTP backend took, binds only the
 principal. Each state version of that principal under it meets the check, with
 the access limit of the token that writes.
 
+A lock that a tool holds when you save a new gate was taken under the old
+gates. The new gate does not change it: the holder can write state versions
+under the lock until it ends. The new gate applies at the next lock. So the
+save of a gate at `state.write` answers 409 with the code `gate.held-locks`
+when tools hold locks in its scope, and the answer lists each lock with its
+holder and time. To save the gate, wait for the locks to end, or repeat the
+save with `"acceptHeldLocks": true`. The audit entry of the save names each
+held lock. See [Held locks](../reference/gate-config-api.md#held-locks).
+
 A state version with no lock on the HTTP backend holds no lock that met the
 check, so the server checks it before its write. OpenTofu sends it after the
 apply, so a refusal can leave resources that no stored state records. The
@@ -177,8 +190,9 @@ CLI sends an access token and no lease, so the server cannot tell the holder of
 the update from another person.
 
 The server does not check these writes yet: a Pulumi update (the create of an
-update, a refresh or a destroy) and a state version with no lock through the
-TFE-compatible API. They keep their earlier behavior. The
+update, a refresh or a destroy) with any credential that is not a job token, and
+a state version with no lock through the TFE-compatible API. They keep their
+earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
 
@@ -188,6 +202,14 @@ the apply decision. The second is a write to a unit of its own job by a phase
 that passed the apply decision. The access limits still hold for a job token.
 Each other write with a job token is denied, also a write to a unit that the
 job does not hold. Such a denial runs no gate and writes no decision record.
+
+These rules also hold when a job token creates a Pulumi update, a refresh or a
+destroy, or starts one. A job in its plan phase can create and start only a
+preview or a dry run. The start has its own check, because another principal
+can have created the update. A job token meets the gates at the create and at
+the start, with the operation kind `apply`, `refresh` or `destroy`. The server
+does not check the Pulumi update of a person yet, so the effective value still
+names `pulumi.update` as `unchecked`.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
@@ -238,7 +260,9 @@ never matches. The condition does not fail and the server does not warn.
 | The lock of a workspace (`lock`) | `false` | Zero value: the new state does not exist yet |
 | A force-unlock (`unlock`) | `false` | Zero value |
 | The removal of a workspace or the final delete of a deleted unit (`delete`) | `false` | Zero value |
-| A state version with no lock (`unlocked-write`) | `false` | Zero value |
+| A state version with no lock on the HTTP backend (`unlocked-write`) | `true` | Filled from the current state and from the state in the body. For the first state of a workspace, the current state is empty, so `state.removed` is empty |
+| A state version with no lock when the client encrypted the current state or the state in the body | `false` | Zero value. The decision record warns: `state.* facts are not available: state is client-encrypted`. The write goes on under the gates that apply |
+| A state version with no lock through the TFE-compatible API (`unlocked-write`) | `false` | Zero value: this version does not read the state of this write for the gates |
 | A Pulumi stack import (`state-import`) or a restore of a Pulumi checkpoint (`rollback`) | `false` | Zero value: the server does not read the resources of a Pulumi state for the gates |
 | A Pulumi stack rename (`rename`), a `pulumi stack rm` (`delete`) or a `pulumi cancel` (`unlock`) | `false` | Zero value: the write holds no new state |
 
@@ -253,6 +277,24 @@ lock holder cannot slip in between. If another version became current after the
 gate decision, the server refuses the restore with `409` and the code
 `workspace.changed-concurrently`, and writes a denied audit entry. Repeat the
 restore to decide again.
+
+A state version with no lock on the HTTP backend works the same way. The
+server reads the state in the body before it checks the gates, and writes it
+only if the current state version is still the version that the facts came
+from. Otherwise it refuses the write with `409`, and OpenTofu shows the
+conflict. The read of the body has bounds: the size of one state version, a
+depth of 100, 100000 resource instances and 30 seconds. The settings
+`gates.stateFacts.maxBytes`, `gates.stateFacts.maxDepth`,
+`gates.stateFacts.maxInstances` and `gates.stateFacts.readTimeout` show them.
+A state over a bound is refused with the code `gate.limit`. A state that the
+server cannot read is refused with the code `gate.unavailable`. OpenTofu shows
+each refusal as `403`, and the text says that resources may exist that no
+stored state records.
+The body and the current state that the server reads count against the
+memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
+body of any other write does. When that limit is full, the server answers
+`503` with a `Retry-After` time, and the push can be tried again. When one write
+needs more than the whole limit, the server answers `413`.
 
 A state that the client encrypted is a known condition, not an error: the
 restore goes on, `context.state.available` is `false`, and the warning above is
@@ -347,7 +389,10 @@ resource.owners`. The server cannot check a change of the members of a group
 against such a limit, so it refuses to store one.
 
 A limit can name a group only when its author may manage groups with
-`server:manage-groups`, or is the bootstrap administrator. The save refuses a
+`server:manage-groups`, or is the bootstrap administrator. Otherwise the save
+answers `403` with the code `gate.limit-group-reach`. When the server cannot
+decide, the save answers `503` with the code `gate.unavailable`. The server
+checks each save of a limit, whatever the route. The save refuses a
 limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
@@ -530,8 +575,16 @@ answer shows `"refProtected":true`. The second answer shows
 - A gate in `evaluate` mode is evaluated and recorded, and has no other effect.
 - A gate in error stops the write when it is in `enforce` mode. A gate with
   `onError: skip` counts as no match. A gate in `evaluate` mode stops nothing.
-- The server fails closed. An engine that does not answer, a store error and an
-  unknown value all refuse the write.
+- When the policy engine does not answer, a gate in `enforce` mode refuses the
+  write. A gate with `onError: skip` counts as no match instead. The write goes
+  on only when each gate in `enforce` mode that holds for the write has
+  `onError: skip`. The decision record then shows each of these gates with
+  `error` and `skipped`. When the engine does answer about some of the gates,
+  each of these answers decides as usual.
+- The server fails closed for each other fault, also when each gate has
+  `onError: skip`: a store error, an unknown value, a policy engine whose answer
+  is not valid, and a read of the state that fails. A state that the client
+  encrypted is a known condition and not a fault. An access limit never skips.
 
 ## The decision record
 

@@ -37,6 +37,12 @@ type StreamInput struct {
 	// MD5 is the hex MD5 the client declared with Content-MD5. It is empty when
 	// the client declared none: the MD5 the bytes produce is recorded instead.
 	MD5 string
+	// ExpectCurrent, when set, is the current state version that the write
+	// replaces, as the gates read it. The store finalizes the write only if
+	// the current version of the workspace is still this one, in the finalize
+	// transaction, and refuses it with ErrConcurrentModification otherwise.
+	// The empty version is a workspace with no state.
+	ExpectCurrent *StateVersionID
 }
 
 // StreamAuthority is the caller's side of a streamed write: the overrides it may
@@ -86,6 +92,7 @@ func (s *Service) WriteState(
 
 	sw.want = sum
 	sw.checked = hasSum
+	sw.expect = in.ExpectCurrent
 
 	return s.streamVersion(ctx, sw, body)
 }
@@ -104,6 +111,8 @@ type streamWrite struct {
 	// the body streams, once its serial is known.
 	used   []Override
 	record func(Override, int64) error
+	// expect is the current version that the finalize checks, or nil.
+	expect *StateVersionID
 }
 
 // streamAdmission is what the checks before a streamed write find: whether the
@@ -231,6 +240,7 @@ func (s *Service) admitStream(
 		checked:   false,
 		used:      used,
 		record:    auth.Record,
+		expect:    nil,
 	}, nil
 }
 
@@ -304,13 +314,21 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 // 25. A rejected finalize wrote nothing, so the write is refused. An unknown
 // outcome keeps the placeholder, because the version may point at its blob.
 func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateVersion) error {
-	finErr := s.states.FinalizeStateVersion(ctx, sv, sw.fence)
+	var finErr error
+	if sw.expect != nil {
+		finErr = s.states.FinalizeStateVersionExpecting(ctx, sv, sw.fence, *sw.expect)
+	} else {
+		finErr = s.states.FinalizeStateVersion(ctx, sv, sw.fence)
+	}
+
 	if finErr == nil {
 		return nil
 	}
 
 	wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finErr)
-	if rejected(wrapped) {
+	// A write whose current version changed after the gates read it wrote
+	// nothing, so its blob and its placeholder row go, as for a rejection.
+	if rejected(wrapped) || errors.Is(wrapped, ErrConcurrentModification) {
 		return s.refuseStream(ctx, sw, wrapped)
 	}
 

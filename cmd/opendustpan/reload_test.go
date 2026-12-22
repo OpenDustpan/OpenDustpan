@@ -114,7 +114,10 @@ func newReloadFixture(t *testing.T, text string, env map[string]string, args ...
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		t.Fatalf("register serve flags: %v", err)
+	}
 
 	args = append([]string{"--config", path}, args...)
 	if err := fs.Parse(args); err != nil {
@@ -217,7 +220,7 @@ func TestReloadAppliesAChangeWithAnAuditEntry(t *testing.T) {
 	logs := fx.logs.String()
 	for _, want := range []string{
 		`msg="setting changed" key=installation old=eu-west value=us-east layer=file takes_effect="next start"`,
-		`msg="config file reloaded" changed=1 takes_effect="next start"`,
+		`msg="config file reloaded" changed=1`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("logs do not hold %q:\n%s", want, logs)

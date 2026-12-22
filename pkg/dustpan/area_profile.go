@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,11 +11,13 @@ import (
 	profileapi "opendustpan.org/opendustpan/internal/api/profile"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/expr"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -63,6 +66,11 @@ type profileInputs struct {
 
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy, or is nil with no allowlist store.
+	addressGate interface {
+		CheckAddress(ctx context.Context, ns namespace.Name) error
+	}
 	// sessions checks the console session cookie, or is nil with no
 	// console sign-in. policies is the session policy service, or nil.
 	sessions    *sessionauth.Checker
@@ -73,8 +81,14 @@ type profileInputs struct {
 	onFailure     func()
 	logger        *slog.Logger
 	now           func() time.Time
+	// retention is the recovery window of a deleted profile: the
+	// soft-delete retention of the units. Zero means the default of 30 days.
+	retention time.Duration
 	// fresh decides whether a change asks for a fresh authentication.
 	fresh freshstep.Policy
+	// notifier receives the notifications of profile changes, or is nil:
+	// then the service sends none and logs each one.
+	notifier notify.Outbox
 }
 
 // newProfileHandler builds the profile API, or returns nil when no profile
@@ -88,32 +102,14 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("%w: profile sessions", ErrMissingOption)
 	}
 
+	profiles, err := newProfileService(in)
+	if err != nil {
+		return nil, err
+	}
+
 	entries, ok := in.entries.(audit.Store)
 	if !ok {
 		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
-	}
-
-	// The Expr engine takes its run slots from one limiter, which the
-	// server makes for the profile API: it computes the expressions of
-	// each open with it.
-	evaluator, err := expr.New(expr.NewLimiter())
-	if err != nil {
-		return nil, fmt.Errorf("profile expression engine: %w", err)
-	}
-
-	profiles, err := profile.NewService(profile.Config{
-		Store:      in.store,
-		Namespaces: in.entries,
-		Sealer:     in.sealer,
-		Audit:      entries,
-		Authorizer: in.authorizer,
-		Sessions:   in.openSessions,
-		Evaluator:  evaluator,
-		Now:        in.now,
-		Logger:     in.logger,
-	}, profile.WithFreshPolicy(in.fresh))
-	if err != nil {
-		return nil, fmt.Errorf("profile service: %w", err)
 	}
 
 	// A nil *session.Policies must not become a non-nil interface.
@@ -122,7 +118,14 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		sessionPolicy = in.policies
 	}
 
+	diffs, err := profilediff.New(profiles, in.sealer)
+	if err != nil {
+		return nil, fmt.Errorf("profile diff service: %w", err)
+	}
+
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		Diffs:         diffs,
+		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
 		SessionPolicy: sessionPolicy,
 		Profiles:      profiles,
@@ -145,4 +148,40 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 	handler.SetFreshPolicy(in.fresh)
 
 	return handler, nil
+}
+
+// newProfileService builds the profile service of the inputs in. The store and
+// the sessions are set.
+func newProfileService(in profileInputs) (*profile.Service, error) {
+	entries, ok := in.entries.(audit.Store)
+	if !ok {
+		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
+	}
+
+	// The Expr engine takes its run slots from one limiter, which the
+	// server makes for the profile API: it computes the expressions of
+	// each open with it.
+	evaluator, err := expr.New(expr.NewLimiter())
+	if err != nil {
+		return nil, fmt.Errorf("profile expression engine: %w", err)
+	}
+
+	profiles, err := profile.NewService(profile.Config{
+		Store:      in.store,
+		Namespaces: in.entries,
+		Sealer:     in.sealer,
+		Audit:      entries,
+		Authorizer: in.authorizer,
+		Sessions:   in.openSessions,
+		Evaluator:  evaluator,
+		Now:        in.now,
+		Retention:  in.retention,
+		Notifier:   in.notifier,
+		Logger:     in.logger,
+	}, profile.WithFreshPolicy(in.fresh))
+	if err != nil {
+		return nil, fmt.Errorf("profile service: %w", err)
+	}
+
+	return profiles, nil
 }

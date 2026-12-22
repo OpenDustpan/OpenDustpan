@@ -323,3 +323,84 @@ func TestAuditRecordMismatchRefuses(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditRecordInvalidRecord(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
+	store := &fakeServerStore{err: nil, entries: nil}
+
+	rec, err := scopeaudit.New(store, itemFamily(), func() time.Time { return at })
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	if recErr := rec.RecordInvalidRecord(t.Context(), nsA, "get"); recErr != nil {
+		t.Fatalf("record invalid record: %v", recErr)
+	}
+
+	if len(store.entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(store.entries))
+	}
+
+	e := store.entries[0]
+	if validErr := e.Validate(); validErr != nil {
+		t.Errorf("entry is not valid: %v", validErr)
+	}
+
+	if e.Action != scopeaudit.ActionInvalidRecord || e.Kind != audit.KindSecurity ||
+		e.Outcome != audit.OutcomeDenied || e.Namespace != audit.ServerScope || e.Object != string(nsA) ||
+		!e.At.Equal(at) || e.Reason != "item key blob get refused: the stored record names no valid blob" {
+		t.Errorf("entry = %+v", e)
+	}
+}
+
+// TestAuditRecordInvalidRecordRefuses sends hostile input straight to the
+// recorder. Each case writes no entry and returns an error. The test fails
+// when the allowlist of the operation or the check of the namespace ID is
+// removed.
+func TestAuditRecordInvalidRecordRefuses(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		storeErr error
+		wantErr  error
+		name     string
+		ns       namespace.ID
+		op       string
+	}{
+		{name: "a put", ns: nsA, op: "put", storeErr: nil, wantErr: scopeaudit.ErrInvalidRecord},
+		{
+			name:     "an operation with a line break",
+			ns:       nsA,
+			op:       "get\nx",
+			storeErr: nil,
+			wantErr:  scopeaudit.ErrInvalidRecord,
+		},
+		{name: "a bad namespace ID", ns: "../x", op: "get", storeErr: nil, wantErr: nil},
+		{name: "an empty namespace ID", ns: "", op: "get", storeErr: nil, wantErr: nil},
+		{name: "a failed append", ns: nsA, op: "get", storeErr: errAppendFailed, wantErr: errAppendFailed},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &fakeServerStore{err: tc.storeErr, entries: nil}
+
+			rec, err := scopeaudit.New(store, itemFamily(), nil)
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+
+			err = rec.RecordInvalidRecord(t.Context(), tc.ns, tc.op)
+			if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("record invalid record err = %v, want %v", err, tc.wantErr)
+			}
+
+			if len(store.entries) != 0 {
+				t.Errorf("entries = %d, want 0", len(store.entries))
+			}
+		})
+	}
+}

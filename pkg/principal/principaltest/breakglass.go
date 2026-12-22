@@ -111,7 +111,7 @@ func testNoWorkingBreakGlassRefused(t *testing.T, s principal.Store) {
 
 	wantErr(t, "disable of the last break-glass account", disableWithNotice(ctx, s, "prn-2"),
 		principal.ErrNoWorkingBreakGlass)
-	wantErr(t, "delete of the last break-glass account", s.DeletePrincipal(ctx, "prn-2", entry()),
+	wantErr(t, "delete of the last break-glass account", deleteWithNotice(ctx, s, "prn-2"),
 		principal.ErrNoWorkingBreakGlass)
 
 	// Each refused write left the account as it was.
@@ -123,7 +123,7 @@ func testNoWorkingBreakGlassRefused(t *testing.T, s principal.Store) {
 		t.Fatalf("enable: %v", err)
 	}
 
-	if err := s.DeletePrincipal(ctx, "prn-2", entry()); err != nil {
+	if err := deleteWithNotice(ctx, s, "prn-2"); err != nil {
 		t.Fatalf("delete of one of two break-glass accounts: %v", err)
 	}
 
@@ -143,7 +143,7 @@ func testBreakGlassDisabledOrEndedDoNotCount(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-2", "disabled")
 	breakGlassPerson(t, s, "prn-3", "ended")
 
-	if err := s.DeletePrincipal(ctx, "prn-3", entry()); err != nil {
+	if err := deleteWithNotice(ctx, s, "prn-3"); err != nil {
 		t.Fatalf("delete of one of three break-glass accounts: %v", err)
 	}
 
@@ -153,11 +153,11 @@ func testBreakGlassDisabledOrEndedDoNotCount(t *testing.T, s principal.Store) {
 
 	wantErr(t, "disable with a disabled and an ended account left", disableWithNotice(ctx, s, "prn-1"),
 		principal.ErrNoWorkingBreakGlass)
-	wantErr(t, "delete with a disabled and an ended account left", s.DeletePrincipal(ctx, "prn-1", entry()),
+	wantErr(t, "delete with a disabled and an ended account left", deleteWithNotice(ctx, s, "prn-1"),
 		principal.ErrNoWorkingBreakGlass)
 
 	// The delete of a disabled account takes no enabled one.
-	if err := s.DeletePrincipal(ctx, "prn-2", entry()); err != nil {
+	if err := deleteWithNotice(ctx, s, "prn-2"); err != nil {
 		t.Fatalf("delete of a disabled break-glass account: %v", err)
 	}
 
@@ -280,7 +280,7 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 
 	results := RunParallelWrites(t, s, [2]func() error{
 		func() error { return disableWithNotice(t.Context(), s, "prn-1") },
-		func() error { return s.DeletePrincipal(t.Context(), "prn-2", entry()) },
+		func() error { return deleteWithNotice(t.Context(), s, "prn-2") },
 	})
 
 	assertOneRefused(t, "a disable and a delete of the last two break-glass accounts", results)
@@ -314,7 +314,7 @@ func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
 	}
 
 	remove := func(ns namespace.Name, id string) func() error {
-		return func() error { return s.DeleteNamespacePrincipal(ctx, id, fenceOf(ns), nsEntry(ns)) }
+		return func() error { return deleteNamespaceWithNotice(ctx, s, ns, id) }
 	}
 
 	person := func(ns namespace.Name, n int) string { return fmt.Sprintf("prn-%s-%d", ns, n) }
@@ -435,4 +435,38 @@ func disableWithNotice(ctx context.Context, s principal.Store, id string) error 
 		return err
 	}
 	return st.DisableBreakGlassWithNotice(ctx, id, e, n)
+}
+
+// deleteWithNotice deletes the break-glass account id of the installation
+// with its notice, as the bootstrap actor.
+func deleteWithNotice(ctx context.Context, s principal.Store, id string) error {
+	st, ok := s.(principal.BreakGlassNoticeStore)
+	if !ok {
+		return principal.ErrBreakGlassNoticeUnavailable
+	}
+	e := entry()
+	e.Object = principal.Ref(id)
+	const actor = principal.NoticeActorBootstrap
+	n, err := principal.BreakGlassDeleteNotice(id, actor, actor, e.At)
+	if err != nil {
+		return err
+	}
+	return st.DeleteBreakGlassWithNotice(ctx, id, e, n)
+}
+
+// deleteNamespaceWithNotice deletes the break-glass account id of the
+// namespace ns with its notice and the fence of ns, as the bootstrap actor.
+func deleteNamespaceWithNotice(ctx context.Context, s principal.Store, ns namespace.Name, id string) error {
+	st, ok := s.(principal.BreakGlassNoticeStore)
+	if !ok {
+		return principal.ErrBreakGlassNoticeUnavailable
+	}
+	e := nsEntry(ns)
+	e.Object = principal.Ref(id)
+	const actor = principal.NoticeActorBootstrap
+	n, err := principal.BreakGlassDeleteNotice(id, actor, actor, e.At)
+	if err != nil {
+		return err
+	}
+	return st.DeleteNamespaceBreakGlassWithNotice(ctx, id, fenceOf(ns), e, n)
 }

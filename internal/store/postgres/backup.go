@@ -48,6 +48,7 @@ const (
 	pgColEndedAtMs   = "ended_at_ms"
 	pgColError       = "error"
 	pgColName        = "name"
+	pgColDescription = "description"
 	pgColKey         = "key"
 	pgColIssuer      = "issuer"
 	pgColNamespace   = "namespace"
@@ -85,6 +86,7 @@ const (
 	pgColObjectID    = "object_id"
 	pgColResourceKey = "resource_key"
 	pgColPrincipalID = "principal_id"
+	pgColAttempt     = "attempt"
 	pgColProbeID     = "probe_id"
 	pgColDisplayName = "display_name"
 	pgColProviderID  = "provider_id"
@@ -141,6 +143,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
 	tables = append(tables, pgCopyDriftTables()...)
+	tables = append(tables, pgCopyChangeOrderTables()...)
 	tables = append(tables, pgCopyUnitSettingsTables()...)
 	tables = append(tables, pgCopyGitHostTables()...)
 	tables = append(tables, pgCopyRegistryTables()...)
@@ -192,7 +195,7 @@ func pgCopyStackTables() []pgCopyTable {
 				pgColStackID, "id", pgColKind, "dry_run", pgColStatus, pgColVersion, pgColRevision,
 				"lease_digest", "lease_expires_at_ms", pgColCreatedAtMs, pgColStartedAtMs, pgColEndedAtMs,
 				pgColCreatedBy, "restored_from", "journal_version", "journal_closed", "token_id",
-				"journal_records_changed", pgColJobID, "git_head",
+				"journal_records_changed", pgColJobID, "git_head", "cli_version",
 			},
 			orderBy: []string{pgColStackID, "id"},
 		},
@@ -290,8 +293,8 @@ func pgCopyScopeTables() []pgCopyTable {
 		},
 		{
 			table:   "inventory_labels",
-			columns: []string{pgColNamespace, pgColUnitID, "label_key", "label_value"},
-			orderBy: []string{pgColUnitID, "label_key"},
+			columns: []string{pgColNamespace, pgColUnitID, pgColLabelKey, "label_value"},
+			orderBy: []string{pgColUnitID, pgColLabelKey},
 		},
 		{
 			table:   "inventory_deleted",
@@ -473,7 +476,7 @@ func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
 		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-		"cleanup_deferrals", "cleanup_wait",
+		"cleanup_deferrals", "cleanup_wait", "swap_tries",
 	}
 }
 
@@ -487,7 +490,7 @@ func pgControlTables() []pgCopyTable {
 		{
 			table: backup.TableDurableOperations,
 			columns: []string{
-				"id", "start_key", "kind", "input", pgColVersion, "state", "attempt", "expiries",
+				"id", "start_key", "kind", "input", pgColVersion, "state", pgColAttempt, "expiries",
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
@@ -521,7 +524,7 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableBackups,
-			columns: []string{"id", pgColState, pgColStartedAtMs, pgColEndedAtMs, pgColTarget, "error", "attempt"},
+			columns: []string{"id", pgColState, pgColStartedAtMs, pgColEndedAtMs, pgColTarget, "error", pgColAttempt},
 			orderBy: []string{"id"},
 		},
 		{
@@ -619,12 +622,25 @@ func pgProfileOpenSessionColumns() []string {
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
+		pgJobSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
 		pgBreakGlassPassTables(),
 	)
+}
+
+// pgJobSweepTables lists the table of the place of the walk of the job
+// artifact sweep: a backup leaves it out, and a restore empties it.
+func pgJobSweepTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   backup.TableJobArtifactSweepCursor,
+			columns: []string{"id", "after_job_id", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgBreakGlassPassTables lists the table of the break-glass passes of gates
@@ -844,7 +860,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TablePrincipalGroups,
 			columns: []string{
 				"id", pgColName, "name_key", "description", pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
-				pgColDeletedAtMs, "closed_to_identity_provider",
+				pgColDeletedAtMs, "closed_to_identity_provider", "trusted_by", "trusted_at_ms",
 			},
 			orderBy: []string{"id"},
 		},
@@ -942,6 +958,7 @@ func pgCopyGrantTables() []pgCopyTable {
 			columns: []string{"id", "idle_ms", "max_length_ms", pgColUpdatedAtMs, "token_freshness_ms"},
 			orderBy: []string{"id"},
 		},
+		pgProbeUsage(),
 		{
 			table: "agent_secret_items",
 			columns: []string{
@@ -2426,11 +2443,19 @@ func (s *Store) ListBackups(ctx context.Context) ([]backup.Record, error) {
 // error of the operation. Open does not call it: a reconnect must preserve
 // running rows, which the conformance suite replays.
 func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: backupEndedAt(endedAt),
-		Prefix:    backup.OperationKeyPrefix,
-		Kind:      string(backup.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: backupEndedAt(endedAt),
+			Prefix:    backup.OperationKeyPrefix,
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)
@@ -2522,11 +2547,11 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 }
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
-// of their own: the drift results, the unit settings, the registry, the Git host connections,
+// of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
 // the notification sinks, the triggers, the self-service blueprints, the trust rules, the
 // break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, restoreAt time.Time) error {
-	if err := checkStagedDriftResults(ctx, pool, staging); err != nil {
+	if err := checkStagedDriftAndChangeOrders(ctx, pool, staging); err != nil {
 		return err
 	}
 
@@ -2573,8 +2598,8 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	return checkStagedForgeLinks(ctx, pool, staging)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
-// and of the agent records and their sponsors.
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the agent records and their sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(
 	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
 ) error {
@@ -2582,7 +2607,11 @@ func checkStagedTrustAndAgentRecords(
 		return err
 	}
 
-	return checkStagedAgentRecords(ctx, pool, staging)
+	if err := checkStagedAgentRecords(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	return checkStagedProbeUsage(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass
@@ -2593,4 +2622,15 @@ func checkStagedBreakGlassAndUnmanaged(ctx context.Context, pool pgQuerier, stag
 	}
 
 	return checkStagedUnmanaged(ctx, pool, staging)
+}
+
+func pgProbeUsage() pgCopyTable {
+	return pgCopyTable{
+		table: "agent_probe_usage",
+		columns: []string{
+			pgColProbeID, "check_name", pgColAttempt, "origin", "model", "provider_request_id",
+			"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
+		},
+		orderBy: []string{pgColProbeID, "check_name", pgColAttempt},
+	}
 }

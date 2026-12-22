@@ -72,7 +72,7 @@ func testLookupAnswersPolicies(t *testing.T, s Store) {
 
 	changed := session.Policy{
 		UpdatedAt: at(5), Limits: session.Limits{Idle: 30 * time.Minute, MaxLength: 8 * time.Hour},
-		TokenFreshness: 0, TokenFreshnessDefault: false,
+		FreshAuth: 0, FreshAuthDefault: false,
 	}
 
 	_, err = s.UpdateSessionPolicy(ctx, func(session.Policy) (session.Policy, audit.Entry, error) {

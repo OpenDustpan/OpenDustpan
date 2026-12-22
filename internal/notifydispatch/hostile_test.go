@@ -104,7 +104,7 @@ func TestHostileDenialEntry(t *testing.T) {
 	sub := r.sub("sub-1", "snk-1")
 	sub.Scope = notify.NewNamespaceScope("ns-other", "other")
 	subs := []notify.Subscription{sub}
-	if _, err := notify.Route(t.Context(), r.note("ntf-1"), subs, allowAlice(), write); err != nil {
+	if _, err := notify.Route(t.Context(), r.note("ntf-1"), subs, noUnits{allowAlice()}, write); err != nil {
 		t.Fatalf("Route = %v", err)
 	}
 	if len(entries) != 1 {
@@ -119,4 +119,16 @@ func TestHostileDenialEntry(t *testing.T) {
 			t.Fatalf("denial entry holds %q", secret)
 		}
 	}
+}
+
+// noUnits is the ports of notify.Route with a reader and no unit: each unit
+// read answers notify.ErrNotFound.
+type noUnits struct{ testReader }
+
+func (noUnits) FilterUnit(context.Context, notify.Scope, string) (notify.FilterUnit, error) {
+	return notify.FilterUnit{ID: "", Tool: "", Reference: "", CollectionID: ""}, notify.ErrNotFound
+}
+
+func (noUnits) FilterReference(context.Context, notify.Scope, notify.ObjectEntry) (string, error) {
+	return "", notify.ErrNotFound
 }

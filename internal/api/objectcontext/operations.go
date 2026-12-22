@@ -16,6 +16,9 @@ const tagContext = "context"
 const (
 	namespaceContextPath = "/api/dustpan/v1/namespaces/{namespace}/context"
 	unitContextPath      = "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/context"
+	// collectionContextPath names the collection by its name. The name is the
+	// key of the collection routes of the inventory API too.
+	collectionContextPath = "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/context"
 )
 
 // operationLabels names the routes of this adapter. The key is the pattern of
@@ -42,6 +45,16 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(updateRequest, contextEntry),
 	apidesc.Pattern(http.MethodDelete, unitContextPath): apidesc.Name("deleteUnitContext", tagContext).
 		On(apidesc.KindUnit).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodGet, collectionContextPath): apidesc.Name("getCollectionContext", tagContext).
+		On(apidesc.KindCollection).
+		WithQuery(includeQuery).
+		WithBodies(apidesc.NoBody, contextDocument),
+	apidesc.Pattern(http.MethodPatch, collectionContextPath): apidesc.Name("updateCollectionContext", tagContext).
+		On(apidesc.KindCollection).
+		WithBodies(updateRequest, contextEntry),
+	apidesc.Pattern(http.MethodDelete, collectionContextPath): apidesc.Name("deleteCollectionContext", tagContext).
+		On(apidesc.KindCollection).
 		WithBodies(apidesc.NoBody, apidesc.NoBody),
 }
 

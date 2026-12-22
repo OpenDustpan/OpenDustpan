@@ -38,6 +38,7 @@ type UpdateRow struct {
 	CreatedBy        string
 	RestoredFrom     int64
 	JournalVersion   int64
+	CLIVersion       string
 	CheckpointBytes  int64
 	TokenID          string
 	// JobID is the job whose job token started the update, or empty. GitHead
@@ -93,7 +94,16 @@ func FromOptionalMillis(ms int64) time.Time {
 }
 
 // ToUpdateRow converts a domain update into a row for the stack with stackID.
-func ToUpdateRow(u stack.Update, stackID stack.ID) UpdateRow {
+// It returns stack.ErrInvalidCLIVersion for a CLI version that
+// stack.ValidCLIVersion refuses.
+func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
+	// Defense in depth: StartBy refuses such a version, and the HTTP handler
+	// stores only a version that its allowlist parsed. This check stays so
+	// that a new caller of the store cannot write such a version.
+	if !stack.ValidCLIVersion(u.CLIVersion) {
+		return UpdateRow{}, fmt.Errorf("encode update %s: %w", u.ID, stack.ErrInvalidCLIVersion)
+	}
+
 	return UpdateRow{
 		StackID:          stackID.String(),
 		ID:               u.ID.String(),
@@ -110,11 +120,12 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) UpdateRow {
 		CreatedBy:        u.CreatedBy,
 		RestoredFrom:     u.RestoredFrom,
 		JournalVersion:   u.JournalVersion,
+		CLIVersion:       u.CLIVersion,
 		CheckpointBytes:  u.CheckpointBytes,
 		TokenID:          u.TokenID,
 		JobID:            u.JobID,
 		GitHead:          u.GitHead,
-	}
+	}, nil
 }
 
 // FromUpdateRow converts a row into a domain update of ref.
@@ -134,6 +145,13 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		return stack.Update{}, fmt.Errorf("decode lease of update %s: %w", row.ID, err)
 	}
 
+	// Defense in depth: the write refuses such a version, and the build of a
+	// journaled checkpoint checks it again. A row can come from a restored
+	// backup or from a database of another version, so the read checks it too.
+	if !stack.ValidCLIVersion(row.CLIVersion) {
+		return stack.Update{}, fmt.Errorf("decode update %s: %w: invalid CLI version", row.ID, ErrCorruptRow)
+	}
+
 	return stack.Update{
 		CreatedAt: FromMillis(row.CreatedAtMs),
 		StartedAt: FromOptionalMillis(row.StartedAtMs),
@@ -151,6 +169,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		CreatedBy:       row.CreatedBy,
 		RestoredFrom:    row.RestoredFrom,
 		JournalVersion:  row.JournalVersion,
+		CLIVersion:      row.CLIVersion,
 		CheckpointBytes: row.CheckpointBytes,
 		TokenID:         row.TokenID,
 		JobID:           row.JobID,

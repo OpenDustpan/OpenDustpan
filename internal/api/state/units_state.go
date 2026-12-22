@@ -72,6 +72,10 @@ type Config struct {
 	// Authorizer.
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the server refuses.
 	Audit audit.Store
 	// OnAuditFailure, when set, runs once for each refusal whose entry could not
@@ -123,6 +127,7 @@ func (cfg Config) validate() error {
 
 // Handler serves the masked read of the state of a unit.
 type Handler struct {
+	addresses   route.AddressChecker
 	stacks      Stacks
 	stackStates StackStates
 	workspaces  Workspaces
@@ -171,6 +176,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authz:       cfg.Authorizer,
 		sessions:    cfg.Sessions,
 		guard:       recorder.WithLimiter(cfg.DenialLimiter).WithSurface("state"),
+		addresses:   cfg.AddressGate,
 		key:         slices.Clone(cfg.CursorKey),
 		timeout:     timeout,
 		logger:      cfg.Logger,
@@ -226,7 +232,7 @@ func (h *Handler) buildRoutes() []Route {
 // resolves the unit, authorizes the checks of Route, and only then runs the
 // handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
-	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 
 	return route.Enforce(guard, h.writeError, route.Steps[identity.Object]{
 		Scope:   rt.Scope,

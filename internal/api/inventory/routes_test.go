@@ -83,6 +83,7 @@ func newTestHandler(t *testing.T) testHandler {
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,
@@ -125,6 +126,7 @@ func newEnforcingHandler(t *testing.T, authz identity.Authorizer) testHandler {
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,

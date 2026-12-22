@@ -70,14 +70,10 @@ Where the installation sets the break-glass session limit, the server SHALL issu
 
 ### Requirement: Expiry bound
 
-If the expiry of a break-glass cookie is later than the limit from the server clock, then the server SHALL deny the request.
+If a break-glass session is older than the break-glass session limit, then the server SHALL deny the request.
 
-#### Scenario: Future expiry
-- **WHEN** a cookie carries an expiry beyond the limit ahead of the server clock
-- **THEN** the server answers 401 and writes an audit entry
-
-#### Scenario: Tampered cookie
-- **WHEN** a cookie is changed after the server sealed it
+#### Scenario: Session at the limit
+- **WHEN** a request of a break-glass session arrives at or after the sign-in time plus the limit
 - **THEN** the server answers 401
 
 ### Requirement: Per-request audit
@@ -116,26 +112,30 @@ When a site administrator revokes the sessions of a break-glass principal, the s
 - **WHEN** a site administrator adds 1 to the session generation of the principal
 - **THEN** the next request of the session answers 401
 
-### Requirement: 90-day test marker
+### Requirement: Regular test marker
 
-If a break-glass account has no successful sign-in for 90 days, then the server SHALL set a not-tested flag in the principal response.
+If a break-glass account has no successful sign-in for the test period, then the server SHALL mark the account as due for a test in the list of the break-glass accounts. The test period is the setting `principal.breakGlassTestPeriod`: 30 days by default, 24 hours to 45 days.
 
-#### Scenario: Fresh at 89 days
-- **WHEN** the last successful sign-in is 89 days old
-- **THEN** the flag is false
+#### Scenario: Not due at 29 days
+- **WHEN** the last successful sign-in is 29 days old and the period is the default
+- **THEN** the flag `testDue` is false
 
-#### Scenario: Stale at 91 days
-- **WHEN** the last successful sign-in is 91 days old
-- **THEN** the principal response shows the last test time and the flag true
+#### Scenario: Due at 30 days
+- **WHEN** the last successful sign-in is 30 days old and the period is the default
+- **THEN** the list shows the last test time and the flag `testDue` true
 
 #### Scenario: Refused sign-in
 - **WHEN** a sign-in is refused
 - **THEN** the last test time does not change
 
 #### Scenario: Never signed in
-- **WHEN** an account made 91 days ago has never signed in
-- **THEN** the principal response shows no test time and the flag true
+- **WHEN** an account made 31 days ago has never signed in
+- **THEN** the list shows no test time and the flag `testDue` true
 
 #### Scenario: Parallel sign-ins
-- **WHEN** two sign-ins of the account finish at the same time
+- **WHEN** two sign-ins of the account finish in either order
 - **THEN** the last test time is the later of the two
+
+#### Scenario: Read fails
+- **WHEN** the server cannot read the sign-ins
+- **THEN** the list answers an error and shows no account

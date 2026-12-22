@@ -7,6 +7,7 @@ import "slices"
 const (
 	portColIPAllowlist   = "ip_allowlist"
 	portColName          = "name"
+	portColDescription   = "description"
 	portColIssuer        = "issuer"
 	portColNameKey       = "name_key"
 	portColCreatedAtMs   = "created_at_ms"
@@ -137,6 +138,7 @@ func portableSpec() []PortableTable {
 				{Name: portColCreatedBy, Kind: KindText},
 				{Name: "restored_from", Kind: KindInteger},
 				{Name: "journal_version", Kind: KindInteger},
+				{Name: "cli_version", Kind: KindText},
 				{Name: "journal_closed", Kind: KindBool},
 				{Name: "token_id", Kind: KindText},
 				{Name: "journal_records_changed", Kind: KindBool},
@@ -259,11 +261,11 @@ func portableSpec() []PortableTable {
 		},
 		{
 			Table:   "inventory_labels",
-			OrderBy: []string{portColUnitID, "label_key"},
+			OrderBy: []string{portColUnitID, portColLabelKey},
 			Columns: []Column{
 				{Name: portColNamespace, Kind: KindText},
 				{Name: portColUnitID, Kind: KindText},
-				{Name: "label_key", Kind: KindText},
+				{Name: portColLabelKey, Kind: KindText},
 				{Name: "label_value", Kind: KindText},
 			},
 		},
@@ -585,6 +587,8 @@ func portableSpec() []PortableTable {
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: portColDeletedAtMs, Kind: KindTime},
 				{Name: "closed_to_identity_provider", Kind: KindBool},
+				{Name: "trusted_by", Kind: KindText},
+				{Name: "trusted_at_ms", Kind: KindTime},
 			},
 		},
 		{
@@ -835,6 +839,8 @@ func portableSpec() []PortableTable {
 		portableJobTables(),
 		portableJobArtifactTables(),
 		portableProfileTables(),
+		portableProfileMetaTables(),
+		portableIssuerTables(),
 		portableManualLockTables(),
 		portablePreferenceTables(),
 		portableForgeLinkTables(),
@@ -843,6 +849,7 @@ func portableSpec() []PortableTable {
 		portableMFATables(),
 		portableSavedViewTables(),
 		portableDriftTables(),
+		portableChangeOrderTables(),
 		portableUnitSettingsTables(),
 		portableGitHostTables(),
 		portableRegistryTables(),

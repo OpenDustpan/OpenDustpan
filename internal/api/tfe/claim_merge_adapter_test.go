@@ -398,7 +398,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the version: %v", err)
 				}
-				if _, err = e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", stored.CreatedAt.Add(time.Second)); err != nil {
+				if _, err = e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", workspace.ClaimEndedByJob, stored.CreatedAt.Add(time.Second)); err != nil {
 					t.Fatalf("end the claim: %v", err)
 				}
 				return e.put(t, a.Attributes.UploadURL, e.body("a"))
@@ -506,7 +506,7 @@ func TestClaimMergeAdapter_MergesAndRefusesReplay(t *testing.T) {
 	}
 	checkDeniedUpload(t, e.entries, "tester", "job-a", a.ID)
 	checkEndedClaim(t, e.svc, e.ws, func(at time.Time) {
-		n, releaseErr := e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", at)
+		n, releaseErr := e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", workspace.ClaimEndedByJob, at)
 		if releaseErr != nil || n != 1 {
 			t.Fatalf("release = %d, %v", n, releaseErr)
 		}

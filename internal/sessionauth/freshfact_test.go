@@ -94,7 +94,7 @@ func TestClaimsOf(t *testing.T) {
 		},
 		"SSO older than 15m": {
 			how:     sessionauth.SignInSSO,
-			auth:    now.Add(-session.MaxTokenFreshness - time.Millisecond),
+			auth:    now.Add(-session.MaxFreshAuth - time.Millisecond),
 			kind:    session.FreshNone,
 			freshAt: time.Time{},
 			mfaAt:   time.Time{},

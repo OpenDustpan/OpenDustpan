@@ -49,7 +49,7 @@ func TestServeCheckPlainHTTPKinds(t *testing.T) {
 
 			var f serveFlags
 
-			if err := newTestFlagSet(&f).Parse(tt.args); err != nil {
+			if err := newTestFlagSet(t, &f).Parse(tt.args); err != nil {
 				t.Fatalf("parse flags: %v", err)
 			}
 
@@ -69,7 +69,7 @@ func TestServeRefusesHostileOptInFlag(t *testing.T) {
 	for _, value := range []string{"yes", "on", "2", "tru", "true;", ""} {
 		var f serveFlags
 
-		fs := newTestFlagSet(&f)
+		fs := newTestFlagSet(t, &f)
 		fs.SetOutput(io.Discard)
 
 		if err := fs.Parse([]string{"--listen", ":8080", "--allow-plain-http=" + value}); err == nil {
@@ -111,7 +111,7 @@ func TestServeOptInVariable(t *testing.T) {
 
 			var f serveFlags
 
-			fs := newTestFlagSet(&f)
+			fs := newTestFlagSet(t, &f)
 			if err := fs.Parse([]string{"--listen", ":8080"}); err != nil {
 				t.Fatalf("parse flags: %v", err)
 			}
@@ -187,7 +187,7 @@ func resolveWithConfig(t *testing.T, path string) (*serveFlags, error) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse([]string{"--config", path, "--listen", ":8080"}); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestServeListenCheckedRefusesAWildcard(t *testing.T) {
 
 	var f serveFlags
 
-	if err := newTestFlagSet(&f).Parse([]string{"--listen", "127.0.0.1:0"}); err != nil {
+	if err := newTestFlagSet(t, &f).Parse([]string{"--listen", "127.0.0.1:0"}); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
 

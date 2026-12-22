@@ -270,9 +270,15 @@ func (v *listValue) setItems(items []string) {
 }
 
 // Bool registers the declaration as a bool flag with its environment
-// default and help.
-func (s *Setting) Bool(fs *flag.FlagSet, target *bool) {
-	fs.BoolVar(target, s.Flag, EnvBool(s.Env), s.Help)
+// default and help. A variable that holds a value that is not a bool returns
+// an error that wraps ErrBadBool and names the variable. The flag is
+// registered also then, so the caller can show the usage, but the caller
+// must stop: the command does not run with a value that it refused.
+func (s *Setting) Bool(fs *flag.FlagSet, target *bool) error {
+	value, err := s.envBool(os.LookupEnv)
+	fs.BoolVar(target, s.Flag, value, s.Help)
+
+	return err
 }
 
 // Int64 registers the declaration as an int64 flag with its environment
@@ -291,21 +297,29 @@ func Env(key, fallback string) string {
 	return fallback
 }
 
-// EnvBool reads a boolean environment variable: true when the trimmed value
-// is true or 1, else false.
-func EnvBool(key string) bool {
-	raw, ok := os.LookupEnv(key)
+// envBool answers the value of the bool variable of the declaration with
+// lookup: false when the declaration has no variable, or when the variable is
+// unset, empty or holds only whitespace. A value that strconv.ParseBool does
+// not accept returns an error that wraps ErrBadBool. The error names the
+// variable and the values that it accepts, never the value: a wrong value
+// can be a secret that was put in the wrong variable, and the value can hold
+// CR, LF or a terminal escape.
+func (s *Setting) envBool(lookup LookupFunc) (bool, error) {
+	if s.Env == "" {
+		return false, nil
+	}
+
+	raw, ok := lookupSet(lookup, s.Env)
 	if !ok {
-		return false
+		return false, nil
 	}
 
 	value, err := parseEnvBool(raw)
 	if err != nil {
-		// Resolve refuses the same value with an error that names the variable.
-		return false
+		return false, fmt.Errorf("%w: %s: set true, false, 1 or 0", err, s.Env)
 	}
 
-	return value
+	return value, nil
 }
 
 // parseEnvBool answers the value of a bool variable: the result of

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -258,10 +259,7 @@ func TestManualLockPassesOnlyAPhaseThatStartedBeforeIt(t *testing.T) {
 func TestManualLockServiceKeepsTheNamespaceServiceRule(t *testing.T) {
 	t.Parallel()
 
-	svcPrincipal, err := identity.NamespaceService("acme")
-	if err != nil {
-		t.Fatalf("namespace service principal: %v", err)
-	}
+	svcPrincipal := identitytest.ReservedPrincipal("acme")
 
 	srv, _ := lockServer(t, dustpan.WithAuthorizer(allowEverything{}))
 	locks := srv.ManualLocks()

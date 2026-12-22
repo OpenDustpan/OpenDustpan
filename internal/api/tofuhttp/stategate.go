@@ -15,6 +15,12 @@ import (
 type stateCheck struct {
 	action identity.Action
 	op     gate.OperationKind
+	// state is the change that the write makes, read from the current state
+	// and the new state, or nil when the route reads none.
+	state *gate.StateChange
+	// stateErr is the error of a read of the state that failed. The guard
+	// then refuses the write: no gate sees an empty fact.
+	stateErr error
 }
 
 // lostStateText is the first sentence of the refusal of a state version with
@@ -41,7 +47,7 @@ func (h *Handler) guardStateWrite(ctx context.Context, w http.ResponseWriter, c 
 
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: c.principal, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
-		State: nil, StateErr: nil,
+		State: check.state, StateErr: check.stateErr,
 	}, func(ctx context.Context, reason string) {
 		h.guard.Record(ctx, c.request, c.principal, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,

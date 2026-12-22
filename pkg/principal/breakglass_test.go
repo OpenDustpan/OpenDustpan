@@ -65,7 +65,7 @@ func TestNoWorkingBreakGlassIsKept(t *testing.T) {
 		t.Fatalf("disable of the last break-glass account = %v, want ErrNoWorkingBreakGlass", disableErr)
 	}
 
-	deleteErr := svc.DeletePrincipal(ctx, e, caller, "prn-bg2")
+	deleteErr := svc.DeleteBreakGlass(ctx, e, caller, "prn-bg2")
 	if !errors.Is(deleteErr, principal.ErrNoWorkingBreakGlass) {
 		t.Fatalf("delete of the last break-glass account = %v, want ErrNoWorkingBreakGlass", deleteErr)
 	}

@@ -68,10 +68,12 @@ type credentialsFailure struct {
 	reason string
 }
 
-// issuedToken is the answer of a successful issue.
+// issuedToken is the answer of a successful issue. Git is the git credential
+// of the step, or nil.
 type issuedToken struct {
 	secret  jobtoken.Secret
 	expires time.Time
+	git     *protocol.GitCredential
 }
 
 // issueInput is what the issue of the token of one step reads.
@@ -141,7 +143,7 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 	h.logger.InfoContext(ctx, "launcher got a job token", slog.String("session", c.session.ID),
 		slog.String("step", req.Step))
 	h.writeJSON(ctx, w, http.StatusOK, protocol.CredentialsResponse{
-		Token: got.secret.Reveal(), ExpiresAt: got.expires.UTC(), Files: nil,
+		Token: got.secret.Reveal(), ExpiresAt: got.expires.UTC(), Files: nil, Git: got.git,
 	})
 }
 
@@ -175,6 +177,12 @@ func (h *Handler) issueToken(
 		return none, &credentialsFailure{err: fmt.Errorf("get job: %w", err), job: jobID, reason: ""}
 	}
 
+	// Defense in depth: check the job ID before any forge call. Do not rely
+	// on the job store or the later checks in the job token store.
+	if j.ID != sp.claim.Job {
+		return none, &credentialsFailure{err: runner.ErrClaimLost, job: jobID, reason: reasonClaimLost}
+	}
+
 	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
 		err = fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
 
@@ -205,7 +213,28 @@ func (h *Handler) issueToken(
 		return none, grantFailure
 	}
 
-	return h.issue(r, &issueInput{sess: sess, phase: &sp, job: &j, starter: &starter, step: st})
+	return h.issueWithGit(r, &issueInput{sess: sess, phase: &sp, job: &j, starter: &starter, step: st})
+}
+
+// issueWithGit gets the git credential of the step, then issues its job
+// token. The git credential comes first: a forge that does not answer fails
+// the request with no job token issued.
+func (h *Handler) issueWithGit(r *http.Request, in *issueInput) (issuedToken, *credentialsFailure) {
+	var none issuedToken
+
+	git, failure := h.gitCredential(r, in)
+	if failure != nil {
+		return none, failure
+	}
+
+	got, failure := h.issue(r, in)
+	if failure != nil {
+		return none, failure
+	}
+
+	got.git = git
+
+	return got, nil
 }
 
 // starterOf reads the principal record of the starter of the job. The job
@@ -334,7 +363,7 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 	e.JobID = jobID
 	e.Changes = []audit.Change{
 		{Key: changeEvent, Old: nil, New: string(runner.EventCredentialsIssued), Layer: "", TakesEffect: ""},
-		{Key: "step", Old: nil, New: in.step.Name, Layer: "", TakesEffect: ""},
+		{Key: changeStep, Old: nil, New: in.step.Name, Layer: "", TakesEffect: ""},
 		{Key: "expiresAt", Old: nil, New: expires.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
 		{Key: "stepDeadline", Old: nil, New: stepDeadline.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
 	}
@@ -344,7 +373,7 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		ExpiresAt: stepDeadline, Fence: in.phase.claim.Fence, Entry: e,
 	})
 	if err == nil {
-		return issuedToken{secret: secret, expires: expires}, nil
+		return issuedToken{secret: secret, expires: expires, git: nil}, nil
 	}
 
 	switch {
@@ -429,6 +458,32 @@ func (h *Handler) logCredentialsSessionRefusal(ctx context.Context, sessionID st
 func (h *Handler) recordCredentialsRefusal(
 	ctx context.Context, r *http.Request, sess *runner.Session, step string, failure *credentialsFailure,
 ) {
+	event, outcome := eventCredentialsRefused, audit.OutcomeDenied
+	if failure.reason == reasonServerError {
+		event, outcome = eventCredentialsFailed, audit.OutcomeFailure
+	}
+
+	h.appendCredentialsEntry(ctx, r, sess, &credentialsEntry{
+		event: event, outcome: outcome, step: step, job: failure.job, reason: failure.reason,
+	})
+}
+
+// credentialsEntry is what the entry of a refusal or a failure of the
+// credentials path names.
+type credentialsEntry struct {
+	event   string
+	outcome audit.Outcome
+	step    string
+	job     string
+	reason  string
+}
+
+// appendCredentialsEntry appends the entry in, in the namespace of the runner
+// of the session. A failed append is logged and counted, and the caller keeps
+// its refusal.
+func (h *Handler) appendCredentialsEntry(
+	ctx context.Context, r *http.Request, sess *runner.Session, in *credentialsEntry,
+) {
 	if h.audit == nil {
 		return
 	}
@@ -452,20 +507,13 @@ func (h *Handler) recordCredentialsRefusal(
 
 	rule := runner.AuditRule{Action: runner.AuditRules()[runner.EventCredentialsIssued].Action, Kind: audit.KindChange}
 	e := h.entry(r, rn.Namespace, sess.ID, rule, h.now())
-	event := eventCredentialsRefused
-	e.Outcome = audit.OutcomeDenied
-
-	if failure.reason == reasonServerError {
-		event = eventCredentialsFailed
-		e.Outcome = audit.OutcomeFailure
-	}
-
-	e.Reason = failure.reason
-	e.JobID = failure.job
+	e.Outcome = in.outcome
+	e.Reason = in.reason
+	e.JobID = in.job
 	e.Changes = []audit.Change{
-		{Key: changeEvent, Old: nil, New: event, Layer: "", TakesEffect: ""},
-		{Key: "step", Old: nil, New: step, Layer: "", TakesEffect: ""},
-		{Key: changeReason, Old: nil, New: failure.reason, Layer: "", TakesEffect: ""},
+		{Key: changeEvent, Old: nil, New: in.event, Layer: "", TakesEffect: ""},
+		{Key: changeStep, Old: nil, New: in.step, Layer: "", TakesEffect: ""},
+		{Key: changeReason, Old: nil, New: in.reason, Layer: "", TakesEffect: ""},
 	}
 
 	if _, err = h.audit.Append(ctx, fence, e); err != nil {

@@ -258,7 +258,7 @@ func crashPulumiCheckpoint(t *testing.T, env *e2e.Env) {
 	env.Step(
 		ctx,
 		t,
-		step("up after kill", checkCheckpointSaved(env, "up after kill"), "up", "--yes", "--non-interactive"),
+		step("up after kill", checkStateSaved(env, env.Install(), "up after kill"), "up", "--yes", "--non-interactive"),
 	)
 	env.Step(ctx, t, step("stack export after recovery", exportHoldsReference, "stack", "export"))
 }

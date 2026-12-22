@@ -55,7 +55,7 @@ func SetIPAllowlist(ctx context.Context, st setting.Store, c IPAllowlistChange) 
 
 	_, err = st.Update(ctx, scope, fence, setting.ChangeInput{
 		Registry: registry, Static: nil, Patch: setting.Patch{edit}, Entry: e,
-		IfMatch: stored.Revision, Fresh: true, AtMs: e.At.UnixMilli(),
+		IfMatch: stored.Revision, Fresh: setting.FreshStepPassed, AtMs: e.At.UnixMilli(), Guards: nil,
 	})
 	if err != nil {
 		return fmt.Errorf("set the IP allowlist of namespace %q: %w", ns, err)

@@ -173,13 +173,77 @@ need `namespace:manage-notifications`.
 | `id` | `sub-...` |
 | `namespace` | The namespace |
 | `sink` | The ID of the destination. It is a destination of the same namespace. |
-| `filter.types` | Notification types. An entry that ends in `.*` selects a family of types. An empty list selects every type. At most 100 entries. |
-| `filter.objects` | Object references. An entry that ends in `/*` selects a prefix. An empty list selects every object. At most 100 entries. |
+| `filter.types` | Notification types. An entry that ends in `.*` selects a family of types. An empty list selects every type. At most 50 entries. The type `lock.held-too-long` reports a lock that stays on a stack or workspace past the limit of its namespace, see [Long-held locks](../guides/long-held-locks.md). |
+| `filter.objects` | Object entries. Each entry is an object with `kind` and `id`. `{"kind":"unit","id":"ws-..."}` names one workspace or stack by its stable ID. `{"kind":"collection","id":"col-..."}` names one collection by its stable ID. `{"kind":"settings"}` names the notices about the destinations and the subscriptions of the namespace. At most 50 entries. |
+| `filter.tools` | Tools: `opentofu`, `pulumi` or both. A tool selects the notifications of each workspace or stack of that tool. At most 50 entries. |
 | `filter.minSeverity` | `info`, `warning` or `critical`. The answer shows `info` for a filter with no severity. |
+
+A notification matches the objects of a filter when one object entry or one
+tool selects it. Empty `objects` and `tools` select every object. A filter
+names a workspace, a stack or a collection only by its stable ID, never by its
+name:
+
+- A rename keeps the entry. The answer shows the current name in `reference`.
+- A workspace, a stack or a collection that someone deletes and makes again
+  with the same name has a new ID. The old entry does not select it.
+- A collection entry selects each workspace and stack that is in the
+  collection when the server sends the notification.
+
+Each object entry of an answer has `kind`, `id`, `reference` and `missing`.
+`reference` is the current reference, for example `opentofu:shop/network` or
+`shop/core`, and is a label only. `missing` is `true` when the namespace no
+longer holds the workspace, the stack or the collection. Such an entry
+selects nothing. An answer shows `reference` only when the caller can read
+the workspace or the stack (`unit:read`), or the collection
+(`collection:read`). For any other entry, `reference` is absent. Read the stable ID of a workspace or a stack from the
+[inventory API](inventory-api.md) (`unitID`), and the ID of a collection from the
+collection answers of the same API (`id`).
 | `state` | `active` or `suspended`. A suspended subscription sends nothing. |
 | `reason` | Why the subscription sends nothing. Absent for an active subscription. |
 | `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
 | `version` | Starts at 1 and grows by 1 with each change |
+
+### Job notifications
+
+The server appends the notification of a job in the transaction that changes the
+state of the job. So each change of state in this table has its notification,
+and a change that the server rolls back has none.
+
+| Type | Severity | When |
+| --- | --- | --- |
+| `job.started` | `info` | A runner starts the first phase of the job. A later phase, or another runner that takes over, sends no second one. |
+| `job.awaiting-approval` | `warning` | The job waits for an approval. A job that waits again, for example after a new plan, sends a new one. |
+| `job.succeeded` | `info` | The job ended with success. |
+| `job.failed` | `warning` | The job failed. |
+| `job.canceled` | `info` | A person or the server canceled the job. |
+| `job.rejected` | `warning` | An approver rejected the job, or a person closed its review request without a merge. |
+| `job.expired` | `warning` | The job waited longer than its limit for an approval, a dispatch or the state version. |
+| `job.blocked` | `warning` | The server refused the claim of the job because it overlaps an accepted claim. |
+
+`object` is the reference of the workspace or stack, and `objectId` is its
+stable ID. `subject` is the subject that caused the change, for example the
+person who canceled the job, or `@server` when the server did. The attributes
+are:
+
+| Attribute | Content |
+| --- | --- |
+| `job.id` | The ID of the job |
+| `job.operation` | The operation of the job, for example `plan` |
+| `job.state` | The state that the job entered |
+| `job.started-by` | The subject that started the job |
+| `job.purpose` | The purpose of the job. Absent when the job has none. |
+| `job.agent` | The AI agent that started the job. Absent when a person or a service did. |
+
+A notification of a job never holds the reason of its state, a log, a plan or
+the text of a tool. Read the job for the reason.
+
+The jobs API starts plans of OpenTofu workspaces only, and a plan gets no
+approval gate. So no job that a person starts through the API sends
+`job.awaiting-approval` or `job.rejected` today.
+
+A cancel of a job whose stored record is damaged sends no notification,
+because the server cannot read which workspace or stack the job is for. The
+audit log holds the cancel.
 
 ### Personal token warnings
 
@@ -191,13 +255,36 @@ The level `soon` has severity `warning`. The level `imminent` has severity
 
 ### Create a subscription
 
-The body has `sink`, and may have `filter` with the fields `types`, `objects`
-and `minSeverity`. The subscription starts `active`. The answer has the header
-`Location`.
+The body has `sink`, and may have `filter` with the fields `types`, `objects`,
+`tools` and `minSeverity`. The subscription starts `active`. The answer has the
+header `Location`.
+
+```json
+{
+  "sink": "snk-...",
+  "filter": {
+    "types": ["job.*"],
+    "objects": [{"kind": "unit", "id": "ws-..."}, {"kind": "collection", "id": "col-..."}],
+    "tools": ["pulumi"],
+    "minSeverity": "warning"
+  }
+}
+```
 
 A `sink` that the namespace does not hold answers 422
 `sink.subscription-sink-not-found`. The answer is the same for an unknown
 destination and for a destination of another namespace.
+
+An object entry that is a text, such as `opentofu:shop/network` or the pattern
+`opentofu:shop/*`, answers 400 `sink.subscription-invalid`. Name the workspace
+or the stack by its ID, or use `tools` to select each workspace or stack of a
+tool. An ID that the namespace does not hold answers 404
+`sink.subscription-object-not-found`. To name a workspace or a stack, the
+caller needs `unit:read` on it. To name a collection, the caller needs
+`collection:read` on it. An ID that the caller cannot read answers the same
+404. The answer is the same for an unknown ID, for an ID of another namespace
+and for an ID that the caller cannot read, and the server writes a denied entry
+to the audit log.
 
 ### Change a subscription
 
@@ -226,6 +313,8 @@ including a disable at expiry, can create a new notification ID with the
 original dedupe key.
 The attributes `restore.id` and `journal.id` identify the restore operation and
 the revocation entry of a replayed notice.
+A sink dedupes `break-glass.deleted` on `dedupeKey` too, as for
+`break-glass.disabled`. A restore never replays a delete.
 
 `GET /subscriptions/{subscription_id}/deliveries` answers one page of the
 deliveries of the subscription, newest `createdAt` first. The query parameters:
@@ -303,6 +392,7 @@ and the count of the repeats is in the next entry of that key
 | 400 | `request.page-token-invalid` | `pageToken` does not belong to this subscription |
 | 404 | `sink.not-found` | No destination with this ID in the namespace |
 | 404 | `sink.subscription-not-found` | No subscription with this ID in the namespace |
+| 404 | `sink.subscription-object-not-found` | An object entry names a workspace, a stack or a collection that the namespace does not hold or that the caller cannot read |
 | 404 | `sink.delivery-not-found` | No delivery with this ID in the namespace |
 | 409 | `sink.subscription-conflict` | The subscription changed since you read it |
 | 409 | `sink.delivery-not-redeliverable` | The delivery is pending, or its subscription does not send it now |

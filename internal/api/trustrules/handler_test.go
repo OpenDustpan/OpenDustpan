@@ -519,6 +519,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 
 	full := func() trustrules.Config {
 		return trustrules.Config{
+			AddressGate:    nil,
 			Exchanger:      nil,
 			MtlsExchanger:  nil,
 			MtlsGuard:      nil,

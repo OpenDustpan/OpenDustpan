@@ -323,7 +323,7 @@ func (canaryRestoreWorkspaces) ReadState(
 }
 
 func (canaryRestoreWorkspaces) Restore(
-	_ context.Context, id workspace.ID, from workspace.StateVersionID, _ string,
+	_ context.Context, id workspace.ID, from workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	if id.String() != "ws-test123" {
 		return workspace.StateVersion{}, workspace.ErrStateVersionNotFound

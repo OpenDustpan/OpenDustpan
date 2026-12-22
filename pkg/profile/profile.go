@@ -54,6 +54,12 @@ var (
 	// ErrFreshRequired reports a reveal with no check of a fresh
 	// authentication. The read fails closed: no value leaves.
 	ErrFreshRequired = errors.New("a reveal needs a fresh authentication")
+	// ErrInUse reports a delete of a profile that a live profile imports or
+	// reads. An *InUseError names each one.
+	ErrInUse = errors.New("profile is in use")
+	// ErrDeletionProtected reports a delete of a profile whose deletion
+	// protection is on.
+	ErrDeletionProtected = errors.New("profile has deletion protection")
 )
 
 // RoutingError reports a change that moves where secrets go and that the
@@ -113,6 +119,9 @@ type Profile struct {
 	CreatedAt time.Time
 	CreatedBy string
 	UpdatedAt time.Time
+	// DeletionProtection makes each delete fail with ErrDeletionProtected
+	// until a change of the settings turns it off.
+	DeletionProtection bool
 }
 
 // ETag returns the entity tag of the profile. It names the newest revision.
@@ -132,6 +141,25 @@ type Revision struct {
 	CreatedAt time.Time
 	// Reason is an optional note of at most 500 characters.
 	Reason string
+	// Reads holds the ID of each profile that Document imports or reads
+	// with profiles[...], each once, in ID order. The service resolves the
+	// names of the document at the save. The store keeps them as the
+	// referrer index (Store.Referrers).
+	Reads []ID
+	// Retracted is set when a person retracted the revision: nobody opens
+	// it, imports it, rolls back to it or tags it. It is nil for a revision
+	// that is not retracted. A retraction never changes the document.
+	Retracted *Retraction
+}
+
+// Referrer is a live profile whose newest revision imports a profile or
+// reads it with profiles[...].
+type Referrer struct {
+	ID   ID
+	Name Name
+	// Revision is the newest revision of the referrer, which holds the
+	// read.
+	Revision int
 }
 
 // Filter selects one page of profiles of a namespace, ordered by name.

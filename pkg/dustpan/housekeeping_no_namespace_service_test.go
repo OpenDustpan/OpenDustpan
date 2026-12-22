@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -68,13 +69,13 @@ func TestHousekeepingServicesDoNotUseTheNamespaceServicePrincipal(t *testing.T) 
 }
 
 // TestHousekeepingPrincipalsAreNotNamespaceServices proves that the principal
-// of no housekeeping purpose is a namespace service principal.
+// of no housekeeping purpose has a reserved subject.
 func TestHousekeepingPrincipalsAreNotNamespaceServices(t *testing.T) {
 	t.Parallel()
 
 	for _, purpose := range principal.HousekeepingPurposes() {
-		if principal.Housekeeping(purpose).IsNamespaceService() {
-			t.Errorf("principal of %s is a namespace service principal", purpose.Name())
+		if identity.IsNamespaceServiceSubject(principal.Housekeeping(purpose).Subject) {
+			t.Errorf("principal of %s has a reserved subject", purpose.Name())
 		}
 	}
 }

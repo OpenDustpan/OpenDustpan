@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/logtext"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
@@ -69,6 +70,57 @@ func (h *Handler) findNamespace(r *http.Request) (namespace.Namespace, error) {
 
 	return ns, nil
 }
+
+// resolveCollection finds the collection that the path names in the
+// namespace of the path, with its stable ID. A name that is not valid, a
+// collection that does not exist, a collection of another namespace and a
+// server with no collection service answer errNotFound alike.
+func (h *Handler) resolveCollection(_ http.ResponseWriter, r *http.Request) (target, error) {
+	ns, err := h.findNamespace(r)
+	if err != nil {
+		return target{}, err
+	}
+
+	// Defense in depth: the store checks the name too; this boundary check
+	// stays so that a raw path value never reaches the store.
+	name, err := collection.ParseName(r.PathValue("collection"))
+	if err != nil {
+		return target{}, errNotFound
+	}
+
+	if h.collections == nil {
+		return target{}, errNotFound
+	}
+
+	c, err := h.collections.Get(r.Context(), collection.Ref{Namespace: ns.Name, Name: name})
+	if errors.Is(err, collection.ErrNotFound) {
+		return target{}, errNotFound
+	}
+
+	if err != nil {
+		return target{}, fmt.Errorf("get collection: %w", err)
+	}
+
+	// Defense in depth: the store reads by namespace and name key. A row of
+	// another namespace, of another name or with no stable ID must not answer
+	// here, whatever the store returned.
+	if c.Ref.Namespace != ns.Name || c.Ref.Name.Key() != name.Key() || !ident.Valid(c.ID, maxUnitIDLength) {
+		h.logger.WarnContext(r.Context(), "stored collection row is not served",
+			slog.String("collection_id", logtext.Clean(c.ID)), slog.String("error", errCollectionRow.Error()))
+
+		return target{}, errNotFound
+	}
+
+	return target{
+		ns:  ns,
+		obj: identity.CollectionObject(ns.Name, c.Ref.Name.String()).WithCollectionID(c.ID),
+		ref: objectcontext.CollectionRef(ns.Name, c.Ref.Name.String()), unit: nil, deleted: nil, lookupErr: nil,
+	}, nil
+}
+
+// errCollectionRow reports a collection row that does not match the path that
+// the store read it for.
+var errCollectionRow = errors.New("the collection row does not match the path")
 
 // resolveUnitByID finds the unit with the unit ID of the path in the
 // namespace of the path, live or soft-deleted. The unit ID is unique in the

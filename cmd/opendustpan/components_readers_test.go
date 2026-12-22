@@ -60,6 +60,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"ldap-allowed-ranges":             "ldapProviders",
 	"ldap-no-auto-create":             "ldapProviders",
 	"blob-cache-bytes":                "blobCacheBytes",
+	"password-hash-memory-budget-kib": "passwordHashBudgetKiB",
 	"max-checkpoint-bytes":            "maxCheckpointBytes",
 	"checkpoint-delta-cutoff":         "checkpointDeltaCutoff",
 	"disable-pulumi-journaling":       "disablePulumiJournaling",
@@ -104,13 +105,16 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newServerExtras":       "api",
 		"newSignIn":             "api",
 		"newTrustRuleService":   "api",
-		"storedSignInReady":     "api",
+		"signInCondition":       "api",
 	},
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
 	"proxies":       {"routes": "all"},
 	"ipAllowlists": {
 		"checkTLSAndAllowlist": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
+		// The address gate of the tool-neutral adapters checks the namespace of
+		// the path before the lookup. The worker component serves no such route.
+		"routeAddressGate": "api",
 		// The lock of the option applies to the settings service. Only the API
 		// reads the switch that it locks.
 		"ipAllowlistStatic": "api",
@@ -118,36 +122,50 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// The ranges apply to the connections that the routes of a namespace make.
 	"gitHost": {
 		"newGitHostService": "api", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api",
+		"newUnitSettingsHandler": "api", "gitHostRules": "api",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
-		"hasStaticSignIn":       "api",
+		"signInCondition":       "api",
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
 		"staticSignInProviders": "api",
+		// The rule of a sign-in path applies to the changes of the API, to
+		// the restore of the installation API and to the start of a process
+		// with the api component.
+		"signInPathOf": "api",
 	},
 	"ldapProviders": {
 		"bindingOf":         "api",
-		"hasStaticSignIn":   "api",
+		"signInCondition":   "api",
 		"identityProviders": "api",
 		"ldapIDs":           "api",
 		"newProviderAdmin":  "api",
 		"passwordProviders": "api",
+		// The rule of a sign-in path applies to the changes of the API, to
+		// the restore of the installation API and to the start of a process
+		// with the api component.
+		"signInPathOf": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
-	"blobCacheBytes":              {"wrapBlobCache": "all"},
-	"maxCheckpointBytes":          {"journalWriter": "api", "newUpdateService": "api"},
-	"checkpointDeltaCutoff":       {"newPulumiHandler": "api"},
-	"disablePulumiJournaling":     {"newPulumiHandler": "api"},
-	"maxSecretBatchBytes":         {"newServices": "api"},
-	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api"},
+	"blobCacheBytes":          {"wrapBlobCache": "all"},
+	"maxCheckpointBytes":      {"journalWriter": "api", "newUpdateService": "api"},
+	"checkpointDeltaCutoff":   {"newPulumiHandler": "api"},
+	"disablePulumiJournaling": {"newPulumiHandler": "api"},
+	"maxSecretBatchBytes":     {"newServices": "api"},
+	// The settings resource of the api component shows the bound of one state
+	// version as the bound of the read of the state facts.
+	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
 	"maxPluginSpools":             {"newRegistryService": "api"},
 	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
-	"softDeleteRetention": {"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all"},
+	"softDeleteRetention": {
+		"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all", "newProfileAPIs": "api",
+		"newProfilePurger": "worker",
+	},
 	// The api component lists the sinks. The worker component ships to them.
 	"auditSinks": {
 		"newAuditShipper":          "all",
@@ -160,11 +178,23 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// worker component sends with the same senders and ports, so the ports
 	// flag is not api-only. allHandlers names the adapter field of the same
 	// name for the description of the routes. The removal alert service
-	// writes to the outbox of the sinks for the sign-in routes only.
+	// writes to the outbox of the sinks for the sign-in routes only. The
+	// subscription service of the api component and the dispatcher of the
+	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
-		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
-		"removalAlertServiceOf": "api", "sinkSenders": "api", "configureTokenWarnings": "worker",
+		"allHandlers":            "api",
+		"mountAPI":               "api",
+		"newSinksHandler":        "api",
+		"newNotifyDispatcher":    "worker",
+		"newNotifyWorker":        "worker",
+		"newSubscriptionService": "api",
+		"newProfileAPIs":         "api",
+		"removalAlertServiceOf":  "api",
+		"sinkSenders":            "api",
+		"lockWatchOf":            "worker",
+		"resolveFilterObjects":   "all",
+		"configureTokenWarnings": "worker",
+		"newProfilePurger":       "worker",
 	},
 }
 

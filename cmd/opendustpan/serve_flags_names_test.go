@@ -35,7 +35,7 @@ func TestServeCheckNamesTheFlag(t *testing.T) {
 
 			var f serveFlags
 
-			fs := newTestFlagSet(&f)
+			fs := newTestFlagSet(t, &f)
 			if err := fs.Parse(tt.args); err != nil {
 				t.Fatalf("parse flags: %v", err)
 			}
@@ -62,7 +62,7 @@ func TestServeCheckAcceptsValidNetFlags(t *testing.T) {
 	for _, listen := range []string{":8080", "127.0.0.1:8080", "[::1]:8080", "localhost:0"} {
 		var f serveFlags
 
-		fs := newTestFlagSet(&f)
+		fs := newTestFlagSet(t, &f)
 		if err := fs.Parse([]string{"--listen", listen, "--installation", "eu-west.1_a"}); err != nil {
 			t.Fatalf("parse flags: %v", err)
 		}

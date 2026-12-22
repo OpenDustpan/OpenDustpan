@@ -75,6 +75,8 @@ type memStore struct {
 	failReferenced error
 	// released holds the audit entry of each release, in the order written.
 	released []audit.Entry
+	// restores holds the audit entry of each restore, in the order written.
+	restores []audit.Entry
 	// placements holds the placement of each workspace that CreateWorkspacePlaced made.
 	placements map[workspace.ID]workspace.Placement
 	// afterGetByID, when set, runs after each GetWorkspaceByID with the number
@@ -128,6 +130,7 @@ func newMemStore() *memStore {
 		failFinalize:   nil,
 		failReferenced: nil,
 		released:       nil,
+		restores:       nil,
 		lastLockPass:   time.Time{},
 		placements:     map[workspace.ID]workspace.Placement{},
 		afterGetByID:   nil,
@@ -808,6 +811,48 @@ func (m *memStore) FinalizeStateVersionExpecting(
 	m.runBeforeFinalize(sv)
 
 	return memFinalize(m, sv, fence, &expect)
+}
+
+// FinalizeRestore finalizes as FinalizeStateVersion or
+// FinalizeStateVersionExpecting does and keeps the audit entry of the restore,
+// after the checks of the entry that the SQL adapters make.
+func (m *memStore) FinalizeRestore(
+	_ context.Context, sv workspace.StateVersion, fence namespace.Fence,
+	expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	if err := workspace.CheckRestoreEntry(sv, e); err != nil {
+		return err
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return fmt.Errorf("%w: entry of another namespace", audit.ErrInvalidEntry)
+	}
+
+	m.runBeforeFinalize(sv)
+
+	if err := memFinalize(m, sv, fence, expect); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.restores = append(m.restores, e)
+
+	return nil
+}
+
+// restoreEntriesOf returns the audit entries of the restores that m wrote so
+// far.
+func restoreEntriesOf(m *memStore) []audit.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return slices.Clone(m.restores)
 }
 
 // FinalizeStateVersionForClaim finalizes as FinalizeStateVersionExpecting
@@ -4231,7 +4276,7 @@ func TestRestoreMiddleVersion(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	restored, err := f.svc.Restore(ctx, f.ws.ID, second.ID, "alice")
+	restored, err := f.svc.Restore(ctx, f.ws.ID, second.ID, "alice", restoreTemplate(f.ws))
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -4286,7 +4331,7 @@ func TestRestoreLockedByOther(t *testing.T) {
 
 	before := listBlobDir(t, dir)
 
-	_, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	_, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if !errors.Is(err, workspace.ErrLockedByOther) {
 		t.Fatalf("restore: %v, want ErrLockedByOther", err)
 	}
@@ -4332,7 +4377,7 @@ func TestRestoreWhileCallerHoldsLock(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -4380,7 +4425,7 @@ func TestRestoreConcurrentSameHolderWritesOnce(t *testing.T) {
 
 	for i := range callers {
 		wg.Go(func() {
-			restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+			restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 			ids[i], errs[i] = restored.ID, err
 		})
 	}
@@ -4418,7 +4463,7 @@ func TestRestoreUnknownVersion(t *testing.T) {
 
 	mustLock(t, f, "alice")
 
-	_, err := f.svc.Restore(ctx, f.ws.ID, "sv-missing", "alice")
+	_, err := f.svc.Restore(ctx, f.ws.ID, "sv-missing", "alice", restoreTemplate(f.ws))
 	if !errors.Is(err, workspace.ErrStateVersionNotFound) {
 		t.Errorf("restore of a missing version: %v, want ErrStateVersionNotFound", err)
 	}
@@ -4434,7 +4479,7 @@ func TestRestoreUnknownVersion(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 
-	_, pendingErr := f.svc.Restore(ctx, f.ws.ID, pending.Version.ID, "alice")
+	_, pendingErr := f.svc.Restore(ctx, f.ws.ID, pending.Version.ID, "alice", restoreTemplate(f.ws))
 	if !errors.Is(pendingErr, workspace.ErrStateVersionNotFound) {
 		t.Errorf("restore of a pending version: %v, want ErrStateVersionNotFound", pendingErr)
 	}
@@ -4474,7 +4519,7 @@ func TestRestoreUnknownVersion(t *testing.T) {
 		t.Fatalf("current other: %v", err)
 	}
 
-	_, foreignErr := f.svc.Restore(ctx, f.ws.ID, foreign.ID, "alice")
+	_, foreignErr := f.svc.Restore(ctx, f.ws.ID, foreign.ID, "alice", restoreTemplate(f.ws))
 	if !errors.Is(foreignErr, workspace.ErrStateVersionNotFound) {
 		t.Errorf("restore of another workspace's version: %v, want ErrStateVersionNotFound", foreignErr)
 	}
@@ -4523,7 +4568,7 @@ func TestRestoreFailedCopyKeepsCurrent(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	_, err = f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	_, err = f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if !errors.Is(err, workspace.ErrChecksumMismatch) {
 		t.Fatalf("restore: %v, want ErrChecksumMismatch", err)
 	}
@@ -4599,6 +4644,12 @@ func (f fencedStates) FinalizeStateVersionExpecting(
 	return namespace.ErrFenced
 }
 
+func (f fencedStates) FinalizeRestore(
+	_ context.Context, _ workspace.StateVersion, _ namespace.Fence, _ *workspace.StateVersionID, _ audit.Entry,
+) error {
+	return namespace.ErrFenced
+}
+
 func (f fencedStates) FinalizeStateVersionForClaim(
 	_ context.Context, _ workspace.StateVersion, _ namespace.Fence, _ workspace.ClaimFinalize,
 ) error {
@@ -4651,7 +4702,8 @@ func TestRestoreStaleFenceWritesNothing(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	if _, err = fenced.Restore(ctx, f.ws.ID, first.ID, "alice"); !errors.Is(err, namespace.ErrFenced) {
+	_, err = fenced.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
+	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("restore: %v, want ErrFenced", err)
 	}
 
@@ -4680,12 +4732,12 @@ func TestRestoreRetryMakesNoSecondVersion(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
-	retried, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	retried, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if err != nil {
 		t.Fatalf("retried restore: %v", err)
 	}
@@ -4723,14 +4775,14 @@ func TestRestoreRetryLockedByOther(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	restored, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 
 	mustLock(t, f, "bob")
 
-	_, err = f.svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	_, err = f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if !errors.Is(err, workspace.ErrLockedByOther) {
 		t.Fatalf("retried restore: %v, want ErrLockedByOther", err)
 	}
@@ -4821,7 +4873,7 @@ func TestRestoreLockRaceNamesHolder(t *testing.T) {
 
 	*f.now = f.now.Add(time.Second)
 
-	_, err = raced.Restore(ctx, f.ws.ID, first.ID, "alice")
+	_, err = raced.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	if !errors.Is(err, workspace.ErrLockedByOther) {
 		t.Fatalf("restore: %v, want ErrLockedByOther", err)
 	}

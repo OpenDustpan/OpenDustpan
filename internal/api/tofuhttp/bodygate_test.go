@@ -24,6 +24,7 @@ func newGateHandler(t *testing.T, units tofuhttp.WorkspaceService, gate *bodygat
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -185,7 +186,8 @@ func (s *signalUnits) WriteState(
 }
 
 // TestGateHoldsStreamCostWhilePostRuns proves a running POST holds StreamCost
-// while its body stays open, and releases it when the body ends.
+// while its body stays open, and releases it when the body ends. The service
+// still runs once the body ends.
 func TestGateHoldsStreamCostWhilePostRuns(t *testing.T) {
 	t.Parallel()
 
@@ -207,12 +209,8 @@ func TestGateHoldsStreamCostWhilePostRuns(t *testing.T) {
 		h.ServeHTTP(rec, req)
 	}()
 
-	select {
-	case <-units.started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the service did not start reading the state")
-	}
-
+	// The write names no lock, so it meets the gates: the handler reads the
+	// body before the service runs. The stream cost is held while it reads.
 	waitForStreamCost(t, gate)
 
 	if err := writer.Close(); err != nil {
@@ -227,6 +225,12 @@ func TestGateHoldsStreamCostWhilePostRuns(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d, want %d; body %q", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	select {
+	case <-units.started:
+	default:
+		t.Fatal("the service did not write the state")
 	}
 
 	if got := gate.InFlight(); got != 0 {

@@ -748,6 +748,11 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 		return job.Spec{}, err
 	}
 
+	err = checkRunnerTool(unit.Tool())
+	if err != nil {
+		return job.Spec{}, err
+	}
+
 	steps, err := stepsOf(unit, req.Operation, req.Purpose)
 	if err != nil {
 		return job.Spec{}, err
@@ -802,6 +807,22 @@ func checkPlanRequest(req *job.StartRequest) error {
 // refusal.
 func startsOnRunner(op job.Operation) bool {
 	return op == job.OperationPlan
+}
+
+// checkRunnerTool returns job.ErrUnsupported for a tool whose jobs this server
+// does not start on a runner. Only OpenTofu jobs start: the e2e suite drives
+// a runner that runs the OpenTofu CLI, and no runner runs the Pulumi CLI yet.
+// Without this refusal a Pulumi job would wait as dispatched until the
+// dispatch timeout expires it, and the caller would not know. The Pulumi
+// steps (planSteps, applySteps, destroySteps) stay for the change that lifts
+// this refusal.
+func checkRunnerTool(tool string) error {
+	if tool != opentofuTool {
+		return fmt.Errorf("%w: this server does not start jobs of the tool %q on runners yet", job.ErrUnsupported,
+			tool)
+	}
+
+	return nil
 }
 
 // stepsOf returns the fixed steps for the unit, the operation and the purpose.
@@ -1223,9 +1244,17 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 	}
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: cfg.jobStore, Names: ports.names, Blobs: blobs, Namespaces: jobNamespaces{namespaces: svc.namespaces},
-		Guard: ports.guard, Clock: ports.clock, Operations: cfg.durableStore, Audit: ports.entries,
-		Principal: principal.Housekeeping(purpose), Authorizer: cfg.authorizer, Logger: log,
+		Jobs:         cfg.jobStore,
+		Names:        ports.names,
+		Blobs:        blobs,
+		Namespaces:   jobNamespaces{namespaces: svc.namespaces},
+		Guard:        ports.guard,
+		Clock:        ports.clock,
+		Operations:   cfg.durableStore,
+		Audit:        ports.entries,
+		Principal:    principal.Housekeeping(purpose),
+		Authorizer:   cfg.authorizer,
+		Logger:       log,
 		Now:          cfg.now,
 		OnDeleteWait: blobDeleteWait(cfg.observed),
 	})

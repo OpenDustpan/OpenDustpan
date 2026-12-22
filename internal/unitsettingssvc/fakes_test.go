@@ -199,7 +199,8 @@ func connection(ns namespace.Name, id string, push, isDefault bool) forge.Connec
 // pool is a runner pool of the namespace ns.
 func pool(id string, ns namespace.Name, purpose runner.Purpose) runner.Pool {
 	return runner.Pool{
-		ID: id, Namespace: ns, Name: "ci", Purpose: purpose, Lease: 0, Concurrency: 0, Isolation: nil,
+		PodCheck: "",
+		ID:       id, Namespace: ns, Name: "ci", Purpose: purpose, Lease: 0, Concurrency: 0, Isolation: nil,
 		GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Unix(0, 0),
 		UpdatedAt: time.Unix(0, 0),
 	}

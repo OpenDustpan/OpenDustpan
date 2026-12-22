@@ -212,17 +212,31 @@ func (d *jobDomain) RenameUnit(
 }
 
 func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit identity.Object) error {
+	entry := lockEntry(fence.Namespace, manuallock.UnitTarget(collection.UnitRef{
+		Namespace: fence.Namespace, Tool: unit.Tool(), Name: unit.UnitName(),
+	}))
+	entry.Action = "unit:delete"
+	entry.At = time.UnixMilli(1_700_000_300_000).UTC()
+
+	deletion := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(inventory.DeletedRetention)}
+	if unit.Tool() == workspace.InventoryTool {
+		name, err := workspace.ParseName(unit.UnitName())
+		if err != nil {
+			return fmt.Errorf("workspace name: %w", err)
+		}
+		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
+		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+			return fmt.Errorf("delete workspace: %w", err)
+		}
+
+		return nil
+	}
+
 	ref, err := pulumiRef(fence.Namespace, unit)
 	if err != nil {
 		return err
 	}
 
-	entry := lockEntry(fence.Namespace, manuallock.UnitTarget(collection.UnitRef{
-		Namespace: fence.Namespace, Tool: "pulumi", Name: unit.UnitName(),
-	}))
-	entry.Action = "unit:delete"
-
-	deletion := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(inventory.DeletedRetention)}
 	if err := d.s.DeleteStack(ctx, ref, fence, stack.EmptyGuard(), deletion); err != nil {
 		return fmt.Errorf("delete stack: %w", err)
 	}
@@ -578,7 +592,7 @@ func TestJobConformance(t *testing.T) {
 		return jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(), Claims: s,
+			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
 			FailAudit: func(t *testing.T) {
 				t.Helper()
 
@@ -633,7 +647,7 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 				Claimer: allowApplyClaimer(t, j, ops, s),
 				Domain:  d, WriteState: d.WriteState(),
-				FailAudit: nil, Claims: nil, AgeJob: nil,
+				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
 			},
 			Denials: s,
 			FailUnitRead: func(t *testing.T) string {
@@ -750,7 +764,20 @@ func TestArtifactSweepConformance(t *testing.T) {
 
 		r := newRecorderHarness(t, base)
 
-		return jobtest.ArtifactSweepHarness{RecorderHarness: r.h, Names: r.names, Clock: r.store, Audit: r.store}
+		return jobtest.ArtifactSweepHarness{
+			RecorderHarness: r.h, Names: r.names, Clock: r.store, Audit: r.store,
+			DamageCursor: func(t *testing.T) {
+				t.Helper()
+
+				// The row holds a place that is not a job ID, past the check
+				// of the store.
+				const q = `INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms) ` +
+					`VALUES (1, '../not-a-job', 0) ON CONFLICT (id) DO UPDATE SET after_job_id = '../not-a-job'`
+				if _, err := postgres.Pool(r.store).Exec(t.Context(), q); err != nil {
+					t.Fatalf("damage the place of the walk: %v", err)
+				}
+			},
+		}
 	})
 }
 
@@ -798,7 +825,7 @@ func newRecorderHarnessOf(
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil, AgeJob: nil,
+			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
 		},
 		Records:  j,
 		ItemKeys: s,
@@ -824,6 +851,19 @@ func TestJobBackupKeepsTheDefaultedValues(t *testing.T) {
 
 		return storetest.JobBackup{Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s}
 	})
+}
+
+func TestJobInventoryRestore(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job restore test", envURL)
+	}
+
+	r := newRecorderHarness(t, base)
+	dst := open(t, base)
+	storetest.RunJobInventoryRestore(t, r.h.Harness, r.store, dst, dst.Jobs())
 }
 
 func TestJobRestoreIsReconciled(t *testing.T) {

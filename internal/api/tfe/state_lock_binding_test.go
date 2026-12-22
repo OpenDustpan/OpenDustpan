@@ -600,23 +600,23 @@ type bindingRestoreWorkspaces struct {
 }
 
 func (b bindingRestoreWorkspaces) Restore(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, e audit.Entry,
 ) (workspace.StateVersion, error) {
 	if err := b.restored(ctx); err != nil {
 		return workspace.StateVersion{}, err
 	}
 
-	return b.lockedByWorkspaces.Restore(ctx, id, from, by)
+	return b.lockedByWorkspaces.Restore(ctx, id, from, by, e)
 }
 
 func (b bindingRestoreWorkspaces) RestoreExpecting(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, expect workspace.StateVersionID,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	if err := b.restored(ctx); err != nil {
 		return workspace.StateVersion{}, err
 	}
 
-	return b.lockedByWorkspaces.RestoreExpecting(ctx, id, from, by, expect)
+	return b.lockedByWorkspaces.RestoreExpecting(ctx, id, from, by, want)
 }
 
 func (b bindingRestoreWorkspaces) restored(ctx context.Context) error {

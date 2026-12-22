@@ -22,6 +22,7 @@ func coverageTofuHTTPRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	tb.Helper()
 
 	handler, err := tofuhttpapi.NewHandler(tofuhttpapi.Config{
+		AddressGate:    nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -68,6 +69,14 @@ func (coverageTofuHTTPWorkspaces) Create(
 ) (workspace.Workspace, error) {
 	return workspace.Workspace{}, workspace.ErrNotFound
 }
+
+func (coverageTofuHTTPWorkspaces) ReadWriteChange(
+	context.Context, workspace.ID, []byte,
+) (workspace.RollbackChange, error) {
+	return workspace.RollbackChange{Current: "", Resources: 0, Removed: nil, Encrypted: false}, workspace.ErrNotFound
+}
+
+func (coverageTofuHTTPWorkspaces) MaxStateBytes() int64 { return workspace.DefaultMaxStateBytes }
 
 func (coverageTofuHTTPWorkspaces) AdmitFirstWrite(_ context.Context, _ workspace.Ref, _ workspace.StreamInput) error {
 	return workspace.ErrNotFound

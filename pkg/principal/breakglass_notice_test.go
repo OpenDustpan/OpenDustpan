@@ -50,6 +50,29 @@ func (s *noticeSpy) DisableBreakGlassWithNotice(
 	return s.actorErr
 }
 
+func (s *noticeSpy) DeleteBreakGlassWithNotice(
+	_ context.Context,
+	_ string,
+	_ audit.Entry,
+	_ notify.Notification,
+) error {
+	s.writes++
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	return s.actorErr
+}
+
+func (s *noticeSpy) DeleteNamespaceBreakGlassWithNotice(
+	_ context.Context, _ string, _ namespace.Fence, _ audit.Entry, _ notify.Notification,
+) error {
+	s.writes++
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	return s.actorErr
+}
+
 func (s *noticeSpy) DisablePrincipal(_ context.Context, _ string, _ audit.Entry) error {
 	s.writes++
 	return s.actorErr

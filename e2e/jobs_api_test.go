@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -590,6 +591,9 @@ func aManualLockQueuesAJob(ctx context.Context, t *testing.T, env *e2e.Env) {
 	})
 
 	theUnitShowsTheQueuedJob(ctx, t, env)
+	t.Run("unit states guide", func(t *testing.T) {
+		checkUnitStatesGuide(ctx, t, env)
+	})
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "unlock the workspace", Method: http.MethodDelete, Path: lock, Body: "",
@@ -618,7 +622,7 @@ type unitStates struct {
 }
 
 // checkQueuedAndLocked checks that the unit list in body holds the workspace
-// of the scenario with queued, with a since time, and locked.
+// of the scenario with start times for both queued and locked.
 func checkQueuedAndLocked(body string) error {
 	var page unitStates
 	if err := json.Unmarshal([]byte(body), &page); err != nil {
@@ -631,11 +635,16 @@ func checkQueuedAndLocked(body string) error {
 	}
 
 	states := page.Units[i].States
-	queued := slices.ContainsFunc(states, func(s unitState) bool { return s.State == "queued" && s.Since != "" })
-	locked := slices.ContainsFunc(states, func(s unitState) bool { return s.State == "locked" })
 
-	if !queued || !locked {
-		return fmt.Errorf("%w: states %+v, want queued with a since time and locked", errJobDoc, states)
+	for _, want := range []string{"queued", "locked"} {
+		index := slices.IndexFunc(states, func(s unitState) bool { return s.State == want })
+		if index < 0 {
+			return fmt.Errorf("%w: missing %s state", errJobDoc, want)
+		}
+
+		if _, err := time.Parse(time.RFC3339, states[index].Since); err != nil {
+			return fmt.Errorf("%w: invalid %s start time", errJobDoc, want)
+		}
 	}
 
 	return nil
@@ -719,6 +728,16 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 			Body: step.body, Want: step.want, Scheme: "token", Check: withCode(step.code),
 		})
 	}
+
+	// No runner runs the Pulumi CLI yet, so a plan of a live stack is refused
+	// before the server stores a job.
+	createStack(ctx, t, env, e2e.Namespace+"/"+jobsUnit+"/prod")
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "a start of a plan of a Pulumi stack", Method: http.MethodPost,
+		Path: jobsRoute, Body: strings.Replace(startBody(jobsPool, "plan"), `"tool":"opentofu","name":"`+jobsUnit+`"`,
+			`"tool":"pulumi","name":"`+jobsUnit+`/prod"`, 1),
+		Want: http.StatusUnprocessableEntity, Scheme: "token", Check: withCode("job.unsupported"),
+	})
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "a start on a unit that does not exist", Method: http.MethodPost,

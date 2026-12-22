@@ -40,6 +40,13 @@ func TestStackAndSecretErrorsCarryACode(t *testing.T) {
 			http.StatusRequestEntityTooLarge, errcode.StackStateTooComplex, nil,
 		},
 		{"has resources", stack.ErrHasResources, http.StatusBadRequest, errcode.StackHasResources, nil},
+		{
+			"forced delete without the override",
+			stack.ErrDeleteOverride,
+			http.StatusForbidden,
+			errcode.AccessDenied,
+			nil,
+		},
 		{"already exists", stack.ErrAlreadyExists, http.StatusConflict, errcode.StackAlreadyExists, nil},
 		{
 			"other secrets provider", stack.ErrOtherSecretsProvider, http.StatusConflict,

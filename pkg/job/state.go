@@ -89,6 +89,10 @@ const (
 	// WaitLocked: a manual lock covers the unit. A break-glass does not
 	// pass it. The job keeps its queue timeout.
 	WaitLocked WaitReason = "locked"
+	// WaitApprovalDefaults: the reconcile cannot verify the approval
+	// defaults of the unit before the dispatch of a phase that changes. The
+	// job stays queued, and each later run reads the defaults again.
+	WaitApprovalDefaults WaitReason = "approval-defaults"
 )
 
 // Event is something that happens to a job.

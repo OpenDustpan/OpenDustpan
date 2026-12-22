@@ -179,9 +179,9 @@ func checkUpdateRuns(t *testing.T, report *Report, attempts int) {
 	}
 }
 
-// checkJournal checks the journal runs. A release build answers journal
-// version 0 and the harness then sends no batch; a build with the
-// journalrecording tag runs one update for each entry count.
+// checkJournal checks the journal runs. When the server answers journal
+// version 0 the harness sends no batch; otherwise it runs one update for
+// each entry count.
 func checkJournal(t *testing.T, got JournalResult, cfg Config) {
 	t.Helper()
 

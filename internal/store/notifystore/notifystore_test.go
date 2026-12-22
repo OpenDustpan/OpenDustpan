@@ -75,16 +75,25 @@ func TestStoredRowsAreUntrusted(t *testing.T) {
 
 	subs := []notifystore.SubscriptionRow{
 		{
-			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `["nope.*"]`, Objects: `[]`,
+			ID:          "sub-1",
+			Scope:       "ns-shop",
+			ScopeName:   "shop",
+			SinkID:      "snk-1",
+			Types:       `["nope.*"]`,
+			Objects:     `[]`,
+			Tools:       `[]`,
 			MinSeverity: 0,
-			State:       "active", Reason: "", CreatedBy: "alice", Version: 1,
+			State:       "active",
+			Reason:      "",
+			CreatedBy:   "alice",
+			Version:     1,
 		},
 		{
-			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
+			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`, Tools: `[]`,
 			MinSeverity: 0, State: "active", Reason: "", CreatedBy: "alice", Version: 0,
 		},
 		{
-			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
+			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`, Tools: `[]`,
 			MinSeverity: 0, State: "weird", Reason: "", CreatedBy: "alice", Version: 1,
 		},
 	}
@@ -189,5 +198,116 @@ func TestFenceDenial(t *testing.T) {
 				t.Fatalf("FenceDenial = %+v, want %s %s %s", got, tc.subject, tc.action, tc.obj)
 			}
 		})
+	}
+}
+
+// goodSubscriptionRow returns a stored subscription row that decodes.
+func goodSubscriptionRow() notifystore.SubscriptionRow {
+	return notifystore.SubscriptionRow{
+		ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`,
+		Objects: `[{"kind":"unit","id":"ws-network1","reference":"opentofu:shop/network"},` +
+			`{"kind":"collection","id":"col-core1","reference":"shop/core"},{"kind":"settings","id":"","reference":""}]`,
+		Tools: `["pulumi"]`, MinSeverity: 0, State: "active", Reason: "", CreatedBy: "prn-alice", Version: 1,
+	}
+}
+
+// TestStoredFilterEntriesAreUntrusted is the hostile table of the codec: a
+// row that a backup, a restore or another version wrote is ErrCorrupt when an
+// entry has a name in place of a stable ID, no ID, an unknown kind or an
+// unknown tool. The codec fails closed.
+func TestStoredFilterEntriesAreUntrusted(t *testing.T) {
+	t.Parallel()
+
+	if _, err := notifystore.Subscription(goodSubscriptionRow()); err != nil {
+		t.Fatalf("Subscription(good row) = %v, want nil", err)
+	}
+
+	tests := []struct {
+		name    string
+		objects string
+		tools   string
+	}{
+		{"the old text form", `["opentofu:shop/network"]`, `[]`},
+		{"a pattern", `["opentofu:shop/*"]`, `[]`},
+		{"an entry with a name", `[{"kind":"unit","id":"network","reference":""}]`, `[]`},
+		{"an entry with a reference as its ID", `[{"kind":"unit","id":"opentofu:shop/network","reference":""}]`, `[]`},
+		{"an entry with no ID", `[{"kind":"unit","id":"","reference":"opentofu:shop/network"}]`, `[]`},
+		{"an entry with a hidden character", `[{"kind":"unit","id":"ws-a\u0000b","reference":""}]`, `[]`},
+		{"a reference with a line break", `[{"kind":"unit","id":"ws-a1","reference":"a\nb"}]`, `[]`},
+		{"an unknown kind", `[{"kind":"tool","id":"opentofu","reference":""}]`, `[]`},
+		{"an unknown field", `[{"kind":"unit","id":"ws-a1","reference":"","pattern":"*"}]`, `[]`},
+		{"a collection ID as a unit", `[{"kind":"unit","id":"col-core1","reference":""}]`, `[]`},
+		{
+			"an entry twice",
+			`[{"kind":"unit","id":"ws-a1","reference":""},{"kind":"unit","id":"ws-a1","reference":""}]`,
+			`[]`,
+		},
+		{"an unknown tool", `[]`, `["terraform"]`},
+		{"tools that do not decode", `[]`, `{`},
+		{"objects that do not decode", `{`, `[]`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := goodSubscriptionRow()
+			r.Objects, r.Tools = tc.objects, tc.tools
+
+			if _, err := notifystore.Subscription(r); !errors.Is(err, notifystore.ErrCorrupt) {
+				t.Fatalf("Subscription = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// TestFilterUnitRowsAreUntrusted is the removal test of the checks of
+// notifystore.FilterUnit: a row of another ID, of an unknown tool or with a
+// collection ID of another grammar never decides a match.
+func TestFilterUnitRowsAreUntrusted(t *testing.T) {
+	t.Parallel()
+
+	good := notifystore.FilterUnitRow{
+		Namespace: "shop", Tool: "opentofu", Name: "network", UnitID: "ws-a1", CollectionID: "col-c1",
+	}
+	if _, err := notifystore.FilterUnit("ws-a1", good); err != nil {
+		t.Fatalf("FilterUnit(good row) = %v, want nil", err)
+	}
+
+	for _, change := range []func(r *notifystore.FilterUnitRow){
+		func(r *notifystore.FilterUnitRow) { r.UnitID = "ws-a2" },
+		func(r *notifystore.FilterUnitRow) { r.Tool = "terraform" },
+		func(r *notifystore.FilterUnitRow) { r.CollectionID = "core" },
+	} {
+		r := good
+		change(&r)
+
+		if _, err := notifystore.FilterUnit("ws-a1", r); !errors.Is(err, notifystore.ErrCorrupt) {
+			t.Errorf("FilterUnit(%+v) = %v, want ErrCorrupt", r, err)
+		}
+	}
+}
+
+// TestFilterLookupRefusesNames is the removal test of notifystore.FilterLookup:
+// a name, a reference or a pattern never reaches the query, and the server
+// scope has no units.
+func TestFilterLookupRefusesNames(t *testing.T) {
+	t.Parallel()
+
+	scope := notify.NewNamespaceScope("ns-shop", "shop")
+
+	for _, id := range []string{"network", "opentofu:shop/network", "opentofu:shop/*", "", "ws-a\nb"} {
+		if err := notifystore.FilterLookup(scope, id, notify.ValidUnitID); !errors.Is(err, notify.ErrNotFound) {
+			t.Errorf("FilterLookup(%q) = %v, want notify.ErrNotFound", id, err)
+		}
+	}
+
+	if err := notifystore.FilterLookup(scope, "ws-a1", notify.ValidUnitID); err != nil {
+		t.Errorf("FilterLookup(ws-a1) = %v, want nil", err)
+	}
+
+	if err := notifystore.FilterLookup(notify.ServerScope(), "ws-a1", notify.ValidUnitID); !errors.Is(err,
+		notify.ErrInvalid) {
+		t.Errorf("FilterLookup(server scope) = %v, want notify.ErrInvalid", err)
 	}
 }

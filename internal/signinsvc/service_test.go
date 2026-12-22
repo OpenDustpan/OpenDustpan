@@ -1205,3 +1205,35 @@ func TestCompleteDisableNeedsNotice(t *testing.T) {
 	}
 	checkRefusedEntry(t, w, signinsvc.ReasonDisableFailed, "corp", session.MethodOIDC)
 }
+
+// TestCompleteLDAPGroupsUseTheLDAPSource checks that the group values of an
+// LDAP sign-in change the memberships of the source ldap, and that the
+// removals count for the alert with the kind identity-provider and the ID
+// of the LDAP provider.
+func TestCompleteLDAPGroupsUseTheLDAPSource(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	w.withGroupsPort, w.withRemovals = true, true
+	w.groupsResult = principal.GroupClaimResult{
+		Added: nil, Removed: []string{"grp-a"}, Suspended: nil, Refused: nil, Unmapped: nil, NoMapping: false,
+	}
+	w.principal.Subject = ldapID + ":sub-alice"
+
+	a := ldapAssertion("sub-alice", "alice")
+	a.GroupsPresent, a.Groups = true, []string{"eng"}
+
+	if _, err := w.service(t).Complete(t.Context(), requestOf(ldapProvider(), a, nil)); err != nil {
+		t.Fatalf("Complete() = %v", err)
+	}
+
+	if len(w.claims) != 1 || w.claims[0].Source != principal.MembershipSourceLDAP ||
+		w.claims[0].SourceID != ldapID || !w.claims[0].Present {
+		t.Fatalf("claims = %+v, want the claims of the source ldap and the provider %q", w.claims, ldapID)
+	}
+
+	want := principal.RemovalSource{Kind: principal.RemovalSourceIdentityProvider, ID: ldapID}
+	if len(w.removals) != 1 || w.removals[0] != want {
+		t.Fatalf("removal sources = %+v, want %+v", w.removals, want)
+	}
+}

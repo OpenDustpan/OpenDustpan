@@ -34,6 +34,7 @@ func coverageIssuerRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := issuerapi.NewHandler(issuerapi.Config{
+		AddressGate:    nil,
 		Issuer:         svc,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},

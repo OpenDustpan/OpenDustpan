@@ -150,11 +150,11 @@ When an LDAP sign-in returns groups, the server SHALL apply them through the one
 
 ### Requirement: Count removals
 
-When an LDAP sign-in removes group memberships, the server SHALL count the removals with the source kind of the provider for the mass-removal alert.
+When an LDAP sign-in removes group memberships, the server SHALL count the removals for the mass removal alert with the source kind `identity-provider` and the provider ID. The removal log keeps two kinds, `identity-provider` and `scim-token`, and an LDAP directory is an identity provider (change ldap-groups-use-the-ldap-source).
 
 #### Scenario: Removal counted
 - **WHEN** a sign-in removes three memberships
-- **THEN** the count rises by three with source kind ldap
+- **THEN** the count rises by three with the source kind `identity-provider` and the provider ID
 
 ### Requirement: Bind static directory
 

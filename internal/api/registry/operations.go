@@ -79,6 +79,12 @@ var operationLabels = map[string]apidesc.Label{
 		WithStatus(http.StatusOK).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	// The signed download of a plugin archive needs no sign-in: the token in
+	// the path is the authorization. The answer is the raw bytes of the
+	// archive, which the description does not show.
+	apidesc.Pattern(http.MethodGet, pluginDownloadsPath): apidesc.Name("downloadSignedPluginArchive", tagRegistry).
+		WithStatus(http.StatusOK).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
 
 	apidesc.Pattern(http.MethodGet, releasesPath): apidesc.Name("listRegistryReleases", tagRegistry).
 		On(apidesc.KindNamespace).

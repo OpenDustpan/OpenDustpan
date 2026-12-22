@@ -86,6 +86,10 @@ const (
 	// force meets a stack that still manages resources. The Pulumi CLI
 	// recognizes exactly this message and reports that removal is refused.
 	hasResourcesMessage = "Bad Request: Stack still contains resources."
+	// deleteOverrideMessage is the response text when a forced delete of a
+	// stack with resources has no unit:delete-forced.
+	deleteOverrideMessage = "Forbidden: the stack still manages resources. A forced delete needs the action " +
+		"unit:delete-forced. Run pulumi destroy first, or ask an administrator for the action."
 	// unitTool names this API's tool in unit references.
 	unitTool = "pulumi"
 )
@@ -107,8 +111,8 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window of the session policy.
-	// Nil means session.DefaultTokenFreshness.
+	// SessionPolicy gives the fresh-authentication window of the session policy.
+	// Nil means session.DefaultFreshAuth.
 	SessionPolicy SessionPolicy
 	AddressGate   AddressGate
 	Logger        *slog.Logger
@@ -135,9 +139,9 @@ type Config struct {
 	// CheckpointDeltaCutoff is the checkpoint size in bytes from which the
 	// CLI sends delta uploads. Zero turns the delta capability off.
 	CheckpointDeltaCutoff int
-	// DisablePulumiJournaling turns journaling off. ADR 43 item 2 reads it when
-	// the version gate answers the journal version. Until that item lands,
-	// every update answers journalVersion 0.
+	// DisablePulumiJournaling turns journaling off. The version gate reads it
+	// when it answers the journal version: with it set, every update answers
+	// journalVersion 0.
 	DisablePulumiJournaling bool
 	// StateGuard checks each write of state at the decision point
 	// state.write: an import, a restore, a rename, a delete and a cancel of a
@@ -148,6 +152,10 @@ type Config struct {
 	// rule that matches it. Nil means the server keeps no placement rules: it
 	// then refuses to make a stack.
 	Placer *Placer
+	// Registry resolves the registry lookup of a private plugin and signs its
+	// download URL. Nil means the server keeps no registry: it serves no
+	// registry route.
+	Registry RegistryLookup
 }
 
 // Handler serves the Pulumi CLI API under /api/.
@@ -173,6 +181,8 @@ type Handler struct {
 	// audit entry of each refusal.
 	admit  *stategate.Admitter
 	placer *Placer
+	// registry resolves the registry lookup of a plugin, or is nil.
+	registry RegistryLookup
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -251,6 +261,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		guard:          recorder.WithLimiter(cfg.DenialLimiter).WithSurface("pulumi"),
 		admit:          admit,
 		placer:         cfg.Placer,
+		registry:       cfg.Registry,
 		freshGuard:     freshstep.Guard{},
 		mux:            newPatternMux(),
 		routes:         nil,
@@ -1028,7 +1039,7 @@ func (h *Handler) deleteStack(
 	}
 
 	if deleteForce(r) {
-		err = h.stacks.ForceDelete(ctx, ref, entry)
+		err = h.forceDelete(r, principal, obj, ref, entry)
 	} else {
 		err = h.stacks.Delete(ctx, ref, entry)
 	}
@@ -1041,6 +1052,39 @@ func (h *Handler) deleteStack(
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// forceDelete deletes the stack ref as pulumi stack rm --force asks. A stack
+// that still manages resources needs the action unit:delete-forced, and the
+// audit entry names that action. A refusal writes a denied audit entry. A
+// stack with no resources needs unit:manage only, which the route checked.
+func (h *Handler) forceDelete(
+	r *http.Request, principal identity.Principal, obj identity.Object, ref stack.Ref, entry audit.Entry,
+) error {
+	ctx := r.Context()
+
+	has, err := h.stacks.HasResources(ctx, ref)
+	if err != nil {
+		return err
+	}
+
+	if has {
+		authErr := h.guard.Authorize(ctx, r, principal, identity.ActionUnitDeleteForced, obj)
+		if errors.Is(authErr, identity.ErrDenied) {
+			// The CLI prints the message of the answer, so a policy refusal
+			// answers the text that names the action and the next command.
+			// The recorder wrote the denied entry already.
+			return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, stack.ErrDeleteOverride)
+		}
+
+		if authErr != nil {
+			return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, authErr)
+		}
+
+		entry.Action = string(identity.ActionUnitDeleteForced)
+	}
+
+	return h.stacks.ForceDelete(ctx, ref, entry)
 }
 
 // deleteForce reports whether the request asks to delete a stack that still
@@ -1341,7 +1385,7 @@ func classify(err error) failure {
 	}
 
 	switch {
-	case errors.Is(err, stack.ErrInvalidUpdate):
+	case errors.Is(err, stack.ErrInvalidUpdate), errors.Is(err, stack.ErrInvalidCLIVersion):
 		return coded(http.StatusBadRequest, err.Error(), errcode.UpdateInvalid)
 	case errors.Is(err, stack.ErrUpdateNotFound):
 		return coded(http.StatusNotFound, err.Error(), errcode.UpdateNotFound)
@@ -1417,6 +1461,10 @@ func classifyStackInput(err error) (failure, bool) {
 // classifyStack maps the errors of the stacks. ok is false for any other
 // error.
 func classifyStack(err error) (failure, bool) {
+	if f, ok := classifyDeleteGuard(err); ok {
+		return f, true
+	}
+
 	switch {
 	case errors.Is(err, stack.ErrNotFound):
 		return coded(http.StatusNotFound, err.Error(), errcode.StackNotFound), true
@@ -1437,12 +1485,24 @@ func classifyStack(err error) (failure, bool) {
 		return coded(http.StatusRequestEntityTooLarge, err.Error(), errcode.StackStateTooComplex), true
 	case errors.Is(err, dependency.ErrHasDependents):
 		return classifyFollowerConflict(err), true
-	case errors.Is(err, stack.ErrHasResources):
-		return coded(http.StatusBadRequest, hasResourcesMessage, errcode.StackHasResources), true
 	case errors.Is(err, stack.ErrAlreadyExists):
 		return coded(http.StatusConflict, err.Error(), errcode.StackAlreadyExists), true
 	case errors.Is(err, stack.ErrOtherSecretsProvider):
 		return coded(http.StatusConflict, err.Error(), errcode.StackOtherSecretsProvider), true
+	}
+
+	return unmatched(), false
+}
+
+// classifyDeleteGuard maps the refusals of the delete guard of a stack. ok is
+// false for any other error.
+func classifyDeleteGuard(err error) (failure, bool) {
+	if errors.Is(err, stack.ErrHasResources) {
+		return coded(http.StatusBadRequest, hasResourcesMessage, errcode.StackHasResources), true
+	}
+
+	if errors.Is(err, stack.ErrDeleteOverride) {
+		return coded(http.StatusForbidden, deleteOverrideMessage, errcode.AccessDenied), true
 	}
 
 	return unmatched(), false

@@ -37,6 +37,7 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(tb),
 		Sealer:          secrettest.NewMemorySealer(),
 		ManualLocks:     nil,
@@ -73,6 +74,7 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 
 	handler, err := pulumiapi.NewHandler(pulumiapi.Config{
 		Placer:                  nil,
+		Registry:                nil,
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
 		Stacks:                  stacks,
@@ -267,21 +269,6 @@ func pulumiRefs(routes []pulumiapi.Route) []RouteRef {
 	}
 
 	return out
-}
-
-// journalAllowEntries returns the allowlist row for the journal entry route.
-// The release build answers journal version 0, so no CLI reaches the route
-// there. The recording build (journalrecording tag) reaches it through
-// make e2e-journal.
-func journalAllowEntries() []AllowEntry {
-	return []AllowEntry{
-		{
-			Method: http.MethodPatch, Path: "/api/stacks/{namespace}/{project}/{stack}/update/{update}/journalentries",
-			CoveringTest: "TestPulumiJournalingOn (make e2e-journal, journalrecording build)",
-			Reason: "The release build answers journal version 0, so no CLI sends journal batches. " +
-				"The recording build answers version 1, and its test proves the route.",
-		},
-	}
 }
 
 // stateCoveringTest names the test that proves the masked state routes

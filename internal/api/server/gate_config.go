@@ -77,7 +77,9 @@ type AccessLimitObjects interface {
 	// AccessLimit returns one access limit of scope, or gate.ErrNotFound.
 	AccessLimit(ctx context.Context, scope gate.Scope, id gate.ID) (gate.AccessLimit, error)
 	// PutAccessLimit checks and stores l, and returns it with its new version.
-	PutAccessLimit(ctx context.Context, l gate.AccessLimit, prev int64, e audit.Entry) (gate.AccessLimit, error)
+	PutAccessLimit(
+		ctx context.Context, l gate.AccessLimit, prev int64, caller identity.Principal, e audit.Entry,
+	) (gate.AccessLimit, error)
 	// DeleteAccessLimit removes the access limit ref at its version.
 	DeleteAccessLimit(ctx context.Context, ref gate.ObjectRef, e audit.Entry) error
 }
@@ -306,14 +308,15 @@ func gateEntry(r *http.Request, p identity.Principal, obj identity.Object) audit
 // namespace scope needs namespace:read-gates and a write needs
 // namespace:manage-gates, both on the namespace of the path. A read of the
 // installation needs installation:read-gates and a write needs
-// installation:manage-gates, both on the installation. A write also needs a
-// fresh sign-in of a console session.
+// installation:manage-gates, both on the installation. While
+// freshAuthEnabled is on, a write also needs a fresh sign-in of a console
+// session, except the install of a starter pack.
 func (h *Handler) gateConfigRoutes() []Route {
 	if h.gates == nil {
 		return nil
 	}
 
-	return h.gateObjectRoutes()
+	return append(h.gateObjectRoutes(), h.gatePackRoutes()...)
 }
 
 // readApprovalDefault serves GET {scope}/approval-default.

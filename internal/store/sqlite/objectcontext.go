@@ -25,19 +25,51 @@ type contextTarget struct {
 	namespaceID string
 }
 
+type contextNamespaceResult struct {
+	id    string
+	found bool
+}
+
+// contextNamespaces holds namespace IDs and misses for one Entries snapshot.
+// Writes pass nil and always read the namespace in their own transaction.
+type contextNamespaces map[namespace.Name]contextNamespaceResult
+
+func (ids contextNamespaces) lookup(
+	ctx context.Context,
+	q *db.Queries,
+	name namespace.Name,
+) (contextNamespaceResult, error) {
+	if result, ok := ids[name]; ok {
+		return result, nil
+	}
+
+	id, err := q.GetNamespaceID(ctx, name.String())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return contextNamespaceResult{}, fmt.Errorf("select namespace ID: %w", err)
+	}
+
+	result := contextNamespaceResult{id: id, found: err == nil}
+	if ids != nil {
+		ids[name] = result
+	}
+
+	return result, nil
+}
+
 // resolveContext resolves ref in the transaction q. found is false when the
 // namespace or the collection that ref names does not exist: a read answers
 // no entry then.
-func resolveContext(ctx context.Context, q *db.Queries, ref objectcontext.Ref) (contextTarget, bool, error) {
+func resolveContext(
+	ctx context.Context,
+	q *db.Queries,
+	ref objectcontext.Ref,
+	ids contextNamespaces,
+) (contextTarget, bool, error) {
 	var none contextTarget
 
-	nsID, err := q.GetNamespaceID(ctx, ref.Namespace.String())
-	if errors.Is(err, sql.ErrNoRows) {
-		return none, false, nil
-	}
-
-	if err != nil {
-		return contextTarget{}, false, fmt.Errorf("select namespace ID: %w", err)
+	ns, err := ids.lookup(ctx, q, ref.Namespace)
+	if err != nil || !ns.found {
+		return none, false, err
 	}
 
 	collectionID := ""
@@ -63,7 +95,7 @@ func resolveContext(ctx context.Context, q *db.Queries, ref objectcontext.Ref) (
 		return contextTarget{}, false, fmt.Errorf("context key: %w", err)
 	}
 
-	return contextTarget{namespaceID: nsID, key: key}, true, nil
+	return contextTarget{namespaceID: ns.id, key: key}, true, nil
 }
 
 // requireContextUnit returns ErrInvalidObject when object names a unit, or a
@@ -93,7 +125,7 @@ func requireContextUnit(ctx context.Context, q *db.Queries, object objectcontext
 // resolveForWrite resolves ref as resolveContext does, and for a unit or a
 // resource also checks that the unit exists, in the transaction of the write.
 func resolveForWrite(ctx context.Context, q *db.Queries, ref objectcontext.Ref) (contextTarget, bool, error) {
-	target, found, err := resolveContext(ctx, q, ref)
+	target, found, err := resolveContext(ctx, q, ref, nil)
 	if err != nil || !found {
 		return target, found, err
 	}
@@ -126,14 +158,9 @@ func contextRowOf(r db.ListObjectContextRow) codec.ContextRow {
 // Entries implements objectcontext.Store. One read transaction serves the
 // whole batch, so the entries are one snapshot.
 func (s *Store) Entries(ctx context.Context, objects []objectcontext.Ref) ([]objectcontext.Entry, error) {
-	if len(objects) == 0 || len(objects) > objectcontext.MaxBatch {
-		return nil, fmt.Errorf("%w: batch of %d", objectcontext.ErrInvalidObject, len(objects))
-	}
-
-	for _, o := range objects {
-		if err := o.Validate(); err != nil {
-			return nil, fmt.Errorf("validate object: %w", err)
-		}
+	batch, batchErr := codec.ContextBatch(objects)
+	if batchErr != nil {
+		return nil, batchErr
 	}
 
 	s.mu.RLock()
@@ -142,8 +169,16 @@ func (s *Store) Entries(ctx context.Context, objects []objectcontext.Ref) ([]obj
 	var out []objectcontext.Entry
 
 	err := s.inReadTx(ctx, func(q *db.Queries) error {
+		if batch != nil {
+			entries, readErr := batchEntries(ctx, q, batch, objects)
+			out = entries
+			return readErr
+		}
+
+		ids := make(contextNamespaces)
+
 		for _, ref := range objects {
-			es, err := entriesOf(ctx, q, ref)
+			es, err := entriesOf(ctx, q, ref, ids)
 			if err != nil {
 				return err
 			}
@@ -160,9 +195,46 @@ func (s *Store) Entries(ctx context.Context, objects []objectcontext.Ref) ([]obj
 	return out, nil
 }
 
+func batchEntries(
+	ctx context.Context,
+	q *db.Queries,
+	batch []byte,
+	objects []objectcontext.Ref,
+) ([]objectcontext.Entry, error) {
+	rows, err := q.ListObjectContextBatch(ctx, string(batch))
+	if err != nil {
+		return nil, fmt.Errorf("select object context: %w", err)
+	}
+
+	var out []objectcontext.Entry
+	for _, r := range rows {
+		ref, err := codec.ContextBatchRef(objects, r.RefIndex)
+		if err != nil {
+			return nil, err
+		}
+
+		e, hidden, err := codec.ContextEntryForRead(ref, codec.ContextRow{
+			Tool: r.Tool, Source: r.Source, Fields: r.Fields, Warning: r.Warning, ItemID: r.ItemID,
+			UpdatedBy: r.UpdatedBy, ItemSeq: r.ItemSeq, UpdatedAtMs: r.UpdatedAtMs,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read context entry: %w", err)
+		}
+		if !hidden {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 // entriesOf returns the visible entries of ref in the transaction q.
-func entriesOf(ctx context.Context, q *db.Queries, ref objectcontext.Ref) ([]objectcontext.Entry, error) {
-	target, found, err := resolveContext(ctx, q, ref)
+func entriesOf(
+	ctx context.Context,
+	q *db.Queries,
+	ref objectcontext.Ref,
+	ids contextNamespaces,
+) ([]objectcontext.Entry, error) {
+	target, found, err := resolveContext(ctx, q, ref, ids)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -175,7 +247,7 @@ func entriesOf(ctx context.Context, q *db.Queries, ref objectcontext.Ref) ([]obj
 	out := make([]objectcontext.Entry, 0, len(rows))
 
 	for _, r := range rows {
-		e, hidden, err := codec.ContextEntry(ref, contextRowOf(r))
+		e, hidden, err := codec.ContextEntryForRead(ref, contextRowOf(r))
 		if err != nil {
 			return nil, fmt.Errorf("read context entry: %w", err)
 		}

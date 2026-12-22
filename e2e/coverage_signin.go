@@ -15,6 +15,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -54,6 +55,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		AddressGate:        nil,
 		ProxyRules:         nil,
 		FirstAdministrator: nil,
 		LocalUsers:         coverageLocalUsers(tb, st, principals, settings),
@@ -88,12 +90,13 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		AuditSinks:         nil,
 		AuditChain:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Agent:              nil,
 		SignIn: coverageSignIn(
 			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
-		),
+		), ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		Cursors:           nil,
 		InstallationKind:  installation.KindDev,
@@ -186,17 +189,17 @@ func coverageLocalUsers(
 	}
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		Log:         nil,
-		Store:       st,
-		Principals:  principals,
-		NoPublicURL: false,
-		Hasher:      hasher,
-		Blocklist:   blocklist.Embedded(),
-		Audit:       st,
-		Locks:       st,
-		Keys:        st,
-		Settings:    nil,
-		SSO:         nil,
+		Log:           nil,
+		Store:         st,
+		Principals:    principals,
+		ConsoleSignIn: consolesignin.Stored,
+		Hasher:        hasher,
+		Blocklist:     blocklist.Embedded(),
+		Audit:         st,
+		Locks:         st,
+		Keys:          st,
+		Settings:      nil,
+		SSO:           nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,
@@ -261,7 +264,7 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Static: nil,
+		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)

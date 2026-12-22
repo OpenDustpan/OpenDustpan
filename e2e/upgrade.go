@@ -432,6 +432,7 @@ func NewEnvWithBinary(ctx context.Context, tb testing.TB, cli Install, store Sto
 func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert) backendConfig {
 	return backendConfig{
 		signIn:            nil,
+		ldap:              nil,
 		disableJournaling: false,
 		bin:               binPath,
 		dbURL:             dbURL,
@@ -444,7 +445,9 @@ func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert
 		tokens:            tokens,
 		deltaCutoff:       0,
 		auditChain:        "",
+		freshAuthEnabled:  "",
 		components:        "",
+		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
 	}
@@ -497,6 +500,7 @@ func newBinaryEnvWithBin(ctx context.Context, in envInput, binPath string) *Env 
 	client := proxy.Client()
 	client.Timeout = commandTimeout
 	env := &Env{
+		owner:      tb,
 		dbURL:      "",
 		URL:        proxy.URL,
 		Recorder:   in.rec,
@@ -589,6 +593,18 @@ func (e *Env) SetServerBinary(path string) {
 // uses: on or off.
 func (e *Env) SetAuditChain(setting string) {
 	e.backendCfg.auditChain = setting
+}
+
+// SetFreshAuthEnabled sets the --fresh-auth-enabled value that the next
+// StartServer uses: true or false. Empty starts the server without the option.
+func (e *Env) SetFreshAuthEnabled(setting string) {
+	e.backendCfg.freshAuthEnabled = setting
+}
+
+// SetInstanceName sets the --instance-name value that the next StartServer
+// uses. Empty starts the server with no instance name.
+func (e *Env) SetInstanceName(name string) {
+	e.backendCfg.instanceName = name
 }
 
 // TryServe runs binPath `serve` once on the database, blob directory,
@@ -759,6 +775,7 @@ func (e *Env) StartPeer(ctx context.Context, tb testing.TB, binPath string) *Env
 
 	dir := tb.TempDir()
 	peer := *e
+	peer.owner = tb
 	peer.URL = proxy.URL
 	peer.Recorder = rec
 	peer.client = client

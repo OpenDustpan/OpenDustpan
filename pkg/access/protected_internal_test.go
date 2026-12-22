@@ -157,7 +157,11 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 
 			r := Reach{
 				entries: map[string]*reachEntry{
-					"target": {object: tc.obj, actions: map[identity.Action]bool{tc.act: true}},
+					"target": {
+						object:  tc.obj,
+						actions: map[identity.Action]bool{tc.act: true},
+						causes:  map[identity.Action]reachCause{},
+					},
 				},
 				collections: nil,
 				units:       nil,
@@ -171,8 +175,8 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 				t.Fatalf("protected of %s on %q = %v, want %v", tc.act, tc.obj.String(), err, tc.wantErr)
 			}
 
-			if got != tc.want {
-				t.Errorf("protected of %s on %q = %t, want %t", tc.act, tc.obj.String(), got, tc.want)
+			if got.protected != tc.want {
+				t.Errorf("protected of %s on %q = %t, want %t", tc.act, tc.obj.String(), got.protected, tc.want)
 			}
 		})
 	}
@@ -213,7 +217,7 @@ func TestProtectedSkipsANilEntry(t *testing.T) {
 		t.Fatalf("protected with a nil entry = %v, want no error", err)
 	}
 
-	if got {
+	if got.protected {
 		t.Error("protected with a nil entry = true, want false")
 	}
 }

@@ -97,6 +97,7 @@ const (
 	JobCanceled           Type = "job.canceled"
 	JobRejected           Type = "job.rejected"
 	JobExpired            Type = "job.expired"
+	JobBlocked            Type = "job.blocked"
 	FreezeUpcoming        Type = "freeze.upcoming"
 	FreezeStarted         Type = "freeze.started"
 	FreezeEnded           Type = "freeze.ended"
@@ -110,7 +111,7 @@ const (
 	IncidentOpened        Type = "incident.opened"
 	IncidentChanged       Type = "incident.changed"
 	IncidentResolved      Type = "incident.resolved"
-	LockHeldLong          Type = "lock.held-long"
+	LockHeldTooLong       Type = "lock.held-too-long"
 	SubscriptionSuspended Type = "subscription.suspended"
 	// IssuerKeyNext reports a new next key of the OIDC issuer of a
 	// namespace, with the time when it becomes active.
@@ -131,6 +132,22 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// ProfileDeleted reports the delete of a profile, with the end of its
+	// recovery window.
+	ProfileDeleted Type = "profile.deleted"
+	// ProfileRestored reports the restore of a deleted profile.
+	ProfileRestored Type = "profile.restored"
+	// ProfileTagChanged reports a create, a move or a delete of a revision
+	// tag of a profile, with the revision before and after.
+	ProfileTagChanged Type = "profile.tag-changed"
+	// ProfileLabelChanged reports a change of the labels of a profile, with
+	// the keys that changed.
+	ProfileLabelChanged Type = "profile.label-changed"
+	// ProfileRevisionRetracted reports a retracted revision of a profile,
+	// with its replacement and the tags that moved.
+	ProfileRevisionRetracted Type = "profile.revision-retracted"
+	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
+	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
 	TokenExpiryWarning = Type("token.expiry-warning")
 	// SinkTest is the fixed message of the test route of a sink. A person
@@ -142,14 +159,16 @@ const (
 func Types() []Type {
 	return []Type{
 		JobStarted, JobAwaitingApproval, JobSucceeded, JobFailed, JobCanceled, JobRejected, JobExpired,
+		JobBlocked,
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
-		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled,
+		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
-		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldLong, SubscriptionSuspended,
+		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
-		TokenExpiryWarning,
+		ProfileDeleted, ProfileRestored,
+		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
 		SinkTest,
 	}
 }

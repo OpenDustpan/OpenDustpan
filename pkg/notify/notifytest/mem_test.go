@@ -36,7 +36,7 @@ func TestMemConformance(t *testing.T) {
 			usedRefs:      map[secretKey]bool{},
 		}
 
-		return notifytest.Harness{Outbox: db, Subscriptions: db, Deliveries: db, Domain: db}
+		return notifytest.Harness{Outbox: db, Subscriptions: db, Deliveries: db, Domain: db, Objects: nil, Units: nil}
 	})
 }
 

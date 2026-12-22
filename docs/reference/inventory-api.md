@@ -1,7 +1,7 @@
 # Inventory API
 
 The inventory API lists the units of a namespace for all tools in one
-document. It also serves the context of a namespace and of a unit. A client
+document. It also serves the context of a namespace, of a collection and of a unit. A client
 that reads the units of a namespace, for example a developer portal, uses
 only this API.
 
@@ -13,6 +13,7 @@ page is relative to that prefix.
 | Method and path | Action | Answer |
 | --- | --- | --- |
 | `GET /namespaces/{namespace}/units` | `namespace:read`, then `unit:read` on each unit | One page of the units that the caller can read |
+| `GET /namespaces/{namespace}/units/{unit_id}/dependents` | `unit:read` on the source | Direct declared followers |
 | `GET /namespaces/-/units/{unit_id}` | `unit:read` on the unit, and `namespace:read` on its namespace | One unit |
 | `GET /namespaces/{namespace}/deleted-units` | `namespace:read`, then `unit:read` on each unit | One page of the deleted units |
 | `GET /namespaces/{namespace}/collections` | `collection:read` | The collections of the namespace |
@@ -43,6 +44,9 @@ page is relative to that prefix.
 | `GET /namespaces/{namespace}/units/{unit_id}/context` | `unit:read` | The context document of the unit |
 | `PATCH /namespaces/{namespace}/units/{unit_id}/context` | `unit:set-context` | The new context |
 | `DELETE /namespaces/{namespace}/units/{unit_id}/context` | `unit:set-context` | No body |
+| `GET /namespaces/{namespace}/collections/{collection}/context` | `collection:read` | The context document of the collection: the `context` section |
+| `PATCH /namespaces/{namespace}/collections/{collection}/context` | `collection:set-context` | The new context |
+| `DELETE /namespaces/{namespace}/collections/{collection}/context` | `collection:set-context` | No body |
 
 A unit path holds the unit ID. The unit ID never changes, also when a person
 renames the stack or the workspace. The tool is a field of the unit and is not
@@ -110,6 +114,8 @@ page. Send the value as `pageToken` to read the next page, with the same
 namespace and the same filters. A `pageToken` from another query answers 400.
 
 ## Unit states
+
+See [Check stacks and workspaces for queued jobs](../guides/unit-states.md) for an example.
 
 A unit can have several states at the same time. The `states` field lists all
 of them. No state is the winner. The list can show `awaiting-approval`,
@@ -233,6 +239,26 @@ answer: the unit is not in the list.
 curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units?label=app=web&label=team=payments&pageSize=50"
 ```
+
+## Declared followers
+
+Use `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents`.
+You can use `-` for the namespace. A missing source or a source that you
+cannot read gives 404.
+
+The response has `scope: "declaredFollowers"` and `complete: false`.
+It includes only direct declarations, even when the trigger is disabled.
+An empty list does not show that a delete is safe.
+The graph window starts at `since`. Declarations do not expire.
+`truncated` indicates that the graph reached a limit. `hidden` counts
+followers that you cannot read. `resourceCount` is the resource count
+of the source in the inventory, or `null` if unknown.
+
+Each item in `edges` gives the follower's `tool`, `namespace`, `unitID`
+and `name`. It gives the edge `kind`, the evidence `declared` and the
+last declaration update (`lastSeen`). The first observation time is unknown.
+`blocking` is true for a normal stack delete. A forced delete can proceed.
+The workspace DELETE operation is forced.
 
 ## Error codes
 

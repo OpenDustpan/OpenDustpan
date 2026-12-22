@@ -1,11 +1,13 @@
 package pulumi_test
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -443,6 +446,17 @@ func newTestHandler(t *testing.T) *pulumi.Handler {
 func newTestHandlerWithBaseURL(t *testing.T, base baseurl.Resolver) *pulumi.Handler {
 	t.Helper()
 
+	return newTestHandlerWith(t, base, stubAuthenticator{}, stubAuthorizer{}, okLookup{})
+}
+
+// newTestHandlerWith builds the test handler with the base URL base, the
+// authenticator authn and the registry lookup lookup.
+func newTestHandlerWith(
+	t *testing.T, base baseurl.Resolver, authn identity.Authenticator, authz identity.Authorizer,
+	lookup pulumi.RegistryLookup,
+) *pulumi.Handler {
+	t.Helper()
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: stubNamespaceStore{}, Now: nil, Installation: "test-region"},
 	)
@@ -466,6 +480,7 @@ func newTestHandlerWithBaseURL(t *testing.T, base baseurl.Resolver) *pulumi.Hand
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                lookup,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -473,8 +488,8 @@ func newTestHandlerWithBaseURL(t *testing.T, base baseurl.Resolver) *pulumi.Hand
 		Updates:                 newUnusedUpdates(t, namespaces),
 		Secrets:                 newTestSecrets(t, namespaces),
 		Namespaces:              namespaces,
-		Authenticator:           stubAuthenticator{},
-		Authorizer:              stubAuthorizer{},
+		Authenticator:           authn,
+		Authorizer:              authz,
 		Sessions:                nil,
 		AddressGate:             nil,
 		Logger:                  slog.New(slog.DiscardHandler),
@@ -558,6 +573,7 @@ func newPlacingHandler(
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		StateGuard:              guard,
 		Placer:                  placer,
+		Registry:                okLookup{},
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
 		Stacks:                  stacks,
@@ -795,7 +811,15 @@ func routeRequest(t *testing.T, route pulumi.Route, token string) *http.Request 
 		"{version}", "1",
 		"{at}", "1760000000000",
 		"{urn}", "urn:pulumi:dev::web::custom:resource:Type::res1",
+		"{source}", "private",
+		"{publisher}", "acme",
+		"{name}", "payments",
 	).Replace(route.Path)
+
+	// The registry lookup takes a whole version.
+	if strings.HasPrefix(route.Path, "/api/registry/") {
+		path = strings.TrimSuffix(path, "/1") + "/1.0.0"
+	}
 
 	target := path
 
@@ -1790,6 +1814,29 @@ func newDeleteHandlerWithAudit(
 ) (*pulumi.Handler, *recordingStackStore, *memBlob) {
 	t.Helper()
 
+	return buildDeleteHandler(t, deleteFixtureOptions{
+		deleteErr: deleteErr, audit: auditStore, state: nil, logs: io.Discard,
+		authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	})
+}
+
+// deleteFixtureOptions is what buildDeleteHandler takes: the error of the
+// store delete, the audit store, the reader of the latest checkpoint (nil for
+// none), the authorizer and the writer of the handler log.
+type deleteFixtureOptions struct {
+	deleteErr error
+	audit     audit.Store
+	state     stack.LatestState
+	authz     identity.Authorizer
+	logs      io.Writer
+}
+
+// buildDeleteHandler builds the delete handler of the options.
+func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, *recordingStackStore, *memBlob) {
+	t.Helper()
+
+	deleteErr, auditStore := o.deleteErr, o.audit
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: homedNamespaceStore{}, Now: nil, Installation: "test-region"},
 	)
@@ -1810,7 +1857,7 @@ func newDeleteHandlerWithAudit(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: o.state, Retention: 0, ManualLocks: nil},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -1819,6 +1866,7 @@ func newDeleteHandlerWithAudit(
 	blobs := newMemBlob()
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -1845,6 +1893,7 @@ func newDeleteHandlerWithAudit(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                okLookup{},
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -1854,9 +1903,9 @@ func newDeleteHandlerWithAudit(
 		Namespaces:              namespaces,
 		Authenticator:           tokenAuthenticator{},
 		Sessions:                nil,
-		Authorizer:              selectiveAuthorizer{deny: map[identity.Action]bool{}},
+		Authorizer:              o.authz,
 		AddressGate:             nil,
-		Logger:                  slog.New(slog.DiscardHandler),
+		Logger:                  slog.New(slog.NewTextHandler(o.logs, nil)),
 		BaseURL:                 baseurl.Resolver{},
 		MaxBodyBytesInFlight:    0,
 		Gate:                    nil,
@@ -2017,8 +2066,15 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 		body   string
 	}{
 		{
-			"blocked", &dependency.DependentsError{Count: 2}, http.StatusConflict, "trigger.dependents",
+			"blocked", &dependency.DependentsError{
+				Source: graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-private"},
+				Count:  2,
+			}, http.StatusConflict, "trigger.dependents",
 			`{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.","code":409,"errorCode":"trigger.dependents"}`,
+		},
+		{
+			"blocked with identities", followerConflict(t), http.StatusConflict, "trigger.dependents",
+			`{"message":"Dependent stacks and workspaces: 1. To delete this stack, use pulumi stack rm --force.","code":409,"errorCode":"trigger.dependents"}`,
 		},
 		{
 			"read failure", dependency.ErrReadFollowers, http.StatusInternalServerError, "cannot read declared followers",
@@ -2028,7 +2084,11 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
-			handler, stores, _ := newDeleteHandlerWithAudit(t, fmt.Errorf("private-name: %w", tc.cause), log)
+			var logs bytes.Buffer
+			handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
+				deleteErr: fmt.Errorf("private-name: %w", tc.cause), audit: log, state: nil, logs: &logs,
+				authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
+			})
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod?ignored=private-name"))
 			if rec.Code != tc.status || strings.TrimSpace(rec.Body.String()) != tc.body {
@@ -2038,14 +2098,33 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 				t.Fatal("want one attempt and one refusal")
 			}
 			checkFollowerDenial(t, log.entries[0], tc.reason)
+			if strings.Contains(logs.String(), "stk-hidden") {
+				t.Fatal("the log names a hidden follower")
+			}
 		})
 	}
+}
+
+// followerConflict returns a refusal that carries the identity of a hidden
+// follower, so that the handler has something to leak.
+func followerConflict(t *testing.T) error {
+	t.Helper()
+	var edge graph.Edge
+	edge.Source = graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-private"}
+	edge.Dependent = graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-hidden"}
+	blocked := dependency.NewDependentsError(edge.Source, 1, func() ([]graph.Edge, error) {
+		return []graph.Edge{edge}, nil
+	})
+	if len(blocked.Followers()) != 1 {
+		t.Fatal("the refusal carries no follower")
+	}
+	return blocked
 }
 
 func checkFollowerDenial(t *testing.T, e audit.Entry, reason string) {
 	t.Helper()
 	if e.Namespace != "acme" || e.Object != "pulumi:acme/web/prod" || e.Action != "unit:manage" ||
-		e.Subject != "tester" ||
+		e.Subject != "tester" || e.ObjectID != "" ||
 		e.Kind != audit.KindChange ||
 		e.Outcome != audit.OutcomeDenied ||
 		len(e.Changes) != 0 ||
@@ -2250,6 +2329,7 @@ func newUnusedUpdates(t *testing.T, namespaces *namespace.Service) *stack.Update
 	stores := unusedUpdateStores{UpdateStore: nil, CheckpointStore: nil, EventStore: nil}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -2351,6 +2431,7 @@ func newEnforcingUpdates(t *testing.T, namespaces *namespace.Service) *stack.Upd
 	stores := emptyCheckpointStore{UpdateStore: nil, EventStore: nil}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),

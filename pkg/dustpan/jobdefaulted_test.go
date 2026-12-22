@@ -20,7 +20,8 @@ type jobPools struct {
 
 func (jobPools) Pools(context.Context, namespace.Name) ([]runner.Pool, error) {
 	return []runner.Pool{{
-		ID: "pool-1", Namespace: "acme", Name: "ci", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "pool-1", Namespace: "acme", Name: "ci", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{},
 	}}, nil

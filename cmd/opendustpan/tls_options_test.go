@@ -25,7 +25,7 @@ func parseTLSServeFlags(t *testing.T, args ...string) *serveFlags {
 
 	var f serveFlags
 
-	if err := newTestFlagSet(&f).Parse(args); err != nil {
+	if err := newTestFlagSet(t, &f).Parse(args); err != nil {
 		t.Fatalf("parse %v: %v", args, err)
 	}
 

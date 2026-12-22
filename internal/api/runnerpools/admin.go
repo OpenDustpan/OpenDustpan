@@ -25,9 +25,11 @@ type poolJSON struct {
 	Concurrency    int                `json:"concurrency"`
 	Isolation      []string           `json:"isolation"`
 	GitCredentials gitCredentialsJSON `json:"gitCredentials"`
-	ReadOnly       bool               `json:"readOnly"`
-	CreatedAt      time.Time          `json:"createdAt"`
-	UpdatedAt      time.Time          `json:"updatedAt"`
+	// PodCheck is the effective pod check: designed or strict.
+	PodCheck  string    `json:"podCheck"`
+	ReadOnly  bool      `json:"readOnly"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // poolListJSON is the answer of the pool list.
@@ -51,7 +53,7 @@ type gitCredentialsJSON struct {
 }
 
 // poolRequest is the body of a pool create. Lease and Concurrency take the
-// defaults of the pool when zero.
+// defaults of the pool when zero, and PodCheck when empty.
 type poolRequest struct {
 	Name           string             `json:"name"`
 	Purpose        string             `json:"purpose"`
@@ -59,6 +61,7 @@ type poolRequest struct {
 	Concurrency    int                `json:"concurrency"`
 	Isolation      []string           `json:"isolation"`
 	GitCredentials gitCredentialsJSON `json:"gitCredentials"`
+	PodCheck       string             `json:"podCheck"`
 }
 
 func poolOut(p *runner.Pool) poolJSON {
@@ -76,6 +79,7 @@ func poolOut(p *runner.Pool) poolJSON {
 		ID: p.ID, Namespace: p.Namespace.String(), Name: p.Name, Purpose: string(p.Purpose),
 		Lease: protocol.FromStd(p.EffectiveLease()), Concurrency: p.EffectiveConcurrency(), Isolation: isolation,
 		GitCredentials: gitCredentialsJSON{Mode: mode, Helper: p.GitCredentials.Helper},
+		PodCheck:       string(p.EffectivePodCheck()),
 		ReadOnly:       p.ReadOnly(), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 }
@@ -205,6 +209,7 @@ func (h *Handler) createPool(w http.ResponseWriter, r *http.Request, c *call) {
 			Mode:   runner.GitCredentialMode(req.GitCredentials.Mode),
 			Helper: req.GitCredentials.Helper,
 		},
+		PodCheck:  runner.PodCheck(req.PodCheck),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -216,7 +221,8 @@ func (h *Handler) createPool(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	e := h.manageEntry(r, c, runner.EventPoolCreated, "", change("name", p.Name), change("purpose", req.Purpose))
+	e := h.manageEntry(r, c, runner.EventPoolCreated, "", change("name", p.Name), change("purpose", req.Purpose),
+		change("podCheck", string(p.EffectivePodCheck())))
 
 	stored, err := h.pools.CreatePool(ctx, p, fence, []audit.Entry{e})
 	if err != nil {
@@ -237,6 +243,7 @@ type poolPatch struct {
 	Concurrency    *int                `json:"concurrency"`
 	Isolation      *[]string           `json:"isolation"`
 	GitCredentials *gitCredentialsJSON `json:"gitCredentials"`
+	PodCheck       *string             `json:"podCheck"`
 }
 
 // apply returns old with the fields of the patch, and the audit changes
@@ -289,6 +296,11 @@ func (pp *poolPatch) apply(old *runner.Pool, at time.Time) (runner.Pool, []audit
 		}
 
 		note("gitCredentials", gitCredentialsText(old.GitCredentials), gitCredentialsText(next.GitCredentials))
+	}
+
+	if pp.PodCheck != nil {
+		next.PodCheck = runner.PodCheck(*pp.PodCheck)
+		note("podCheck", string(old.EffectivePodCheck()), string(next.EffectivePodCheck()))
 	}
 
 	return next, changes

@@ -116,6 +116,11 @@ func (noRefusals) RecordMismatch(context.Context, namespace.ID, string) error {
 	return nil
 }
 
+// RecordInvalidRecord implements scopeaudit.IntegrityRecorder.
+func (noRefusals) RecordInvalidRecord(context.Context, namespace.ID, string) error {
+	return nil
+}
+
 // NewRecorderHarness builds the item sealer, the recorder and the reader over
 // parts, with a random key-encryption key and the retention of the suite. A
 // SQL adapter calls it with its own stores.

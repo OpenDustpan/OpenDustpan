@@ -14,12 +14,14 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
+	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -119,11 +121,23 @@ func newGateEnvWrapped(
 ) gateEnv {
 	t.Helper()
 
+	return newGateEnvLocks(t, authz, noEngine, wrap, nil)
+}
+
+// newGateEnvLocks builds a gateEnv as newGateEnvWrapped does. With wrapLocks,
+// the handler gets the reader of the unit locks that wrapLocks returns.
+func newGateEnvLocks(
+	t *testing.T, authz identity.Authorizer, noEngine bool, wrap func(apiserver.GateConfig) apiserver.GateConfig,
+	wrapLocks func(apiserver.UnitLocks) apiserver.UnitLocks,
+) gateEnv {
+	t.Helper()
+
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate:        true,
 		idempotency:       false,
 		failTempAdminRead: false,
 		wrapGates:         wrap,
+		wrapUnitLocks:     wrapLocks,
 		lockout:           nil,
 		noPolicyRoutes:    false,
 		noGateEngine:      noEngine,
@@ -246,6 +260,7 @@ func gateHandler(
 	t.Helper()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -279,12 +294,14 @@ func gateHandler(
 		Audit:              st,
 		OnAuditFailure:     nil,
 		Gates:              port,
+		UnitLocks:          st,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1116,12 +1133,13 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      handler.env.store,
-		Namespaces: nss,
-		Approvers:  testApprovers{},
-		Users:      testApprovers{},
-		Engine:     nil,
-		Now:        nil,
+		Store:       handler.env.store,
+		Namespaces:  nss,
+		Approvers:   testApprovers{},
+		Users:       testApprovers{},
+		Engine:      nil,
+		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Now:         nil,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)
@@ -1847,8 +1865,9 @@ func guardStaleSession(t *testing.T, level string) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: []namespace.Name{"acme"}, hostile: nil, passwords: nil, failPolicyRead: nil,
 		idempotency: false, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 	createGateUnits(t, e.store)
 

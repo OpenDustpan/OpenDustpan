@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -69,12 +70,15 @@ type memAuditStore struct {
 	// lists counts the calls of List, so a test proves that a refused
 	// request never reached the store.
 	lists int
+	// objectLists counts the calls of ListObject.
+	objectLists int
 }
 
 var (
-	_ audit.Store       = (*memAuditStore)(nil)
-	_ audit.EntryReader = (*memAuditStore)(nil)
-	_ audit.ServerStore = (*memAuditStore)(nil)
+	_ audit.Store        = (*memAuditStore)(nil)
+	_ audit.EntryReader  = (*memAuditStore)(nil)
+	_ audit.ObjectLister = (*memAuditStore)(nil)
+	_ audit.ServerStore  = (*memAuditStore)(nil)
 )
 
 func (m *memAuditStore) EntryAt(_ context.Context, ns namespace.Name, seq int64) (audit.Entry, error) {
@@ -166,6 +170,24 @@ func (m *memAuditStore) List(
 	}
 
 	return audit.Listing{Entries: out, More: more}, nil
+}
+
+// ListObject answers the entries of objectID. It does not check objectID, so a
+// test proves that the handler does.
+func (m *memAuditStore) ListObject(
+	ctx context.Context, ns namespace.Name, objectID string, page audit.Page,
+) (audit.Listing, error) {
+	m.objectLists++
+
+	of := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: m.err, lists: 0, objectLists: 0}
+
+	for i := range m.entries[ns] {
+		if m.entries[ns][i].ObjectID == objectID {
+			of.entries[ns] = append(of.entries[ns], m.entries[ns][i])
+		}
+	}
+
+	return of.List(ctx, ns, page)
 }
 
 func (m *memAuditStore) Check(_ context.Context, ns namespace.Name) (audit.CheckResult, error) {
@@ -327,7 +349,7 @@ func newTestHandler(t *testing.T) *apitaudit.Handler {
 	t.Helper()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: nsStore, Now: nil, Installation: "test-region"},
@@ -337,10 +359,12 @@ func newTestHandler(t *testing.T) *apitaudit.Handler {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    entries,
+		ObjectLister:   entries,
 		Authenticator:  stubAuthenticator{},
 		Authorizer:     stubAuthorizer{},
 		Sessions:       nil,
@@ -371,7 +395,7 @@ func newEnforcingHandlerWithSessions(
 ) (*apitaudit.Handler, *memAuditStore) {
 	t.Helper()
 
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: &homedNamespaceStore{}, Now: nil, Installation: "test-region"},
@@ -381,10 +405,12 @@ func newEnforcingHandlerWithSessions(
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    entries,
+		ObjectLister:   entries,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     authz,
 		Sessions:       sessions,
@@ -526,7 +552,7 @@ func TestListEntriesAnswers404ForAnUnknownNamespaceFirst(t *testing.T) {
 	t.Parallel()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: nsStore, Now: nil, Installation: "test-region"},
@@ -536,10 +562,12 @@ func TestListEntriesAnswers404ForAnUnknownNamespaceFirst(t *testing.T) {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    entries,
+		ObjectLister:   entries,
 		Authenticator:  tokenAuthenticator{},
 		Sessions:       nil,
 		Authorizer:     selectiveAuthorizer{deny: map[identity.Action]bool{}},
@@ -708,5 +736,212 @@ func TestClaimIDQueryHostile(t *testing.T) {
 				t.Fatalf("answer = %d %s, want 400 request.invalid-query", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+// objectFilterCase is one row of TestListEntriesFiltersOnObjectID.
+type objectFilterCase struct {
+	name string
+	// query follows organization=acme.
+	query string
+	// text is in the answer of a refusal.
+	text   string
+	status int
+	// lists is the number of calls that reach ObjectLister.
+	lists int
+	// noLister builds the handler with a nil ObjectLister.
+	noLister bool
+}
+
+// TestListEntriesFiltersOnObjectID proves that objectID limits the list to the
+// entries of one object, and that each hostile value is refused before the
+// store. The refused rows fail when the check of objectID is removed.
+func TestListEntriesFiltersOnObjectID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []objectFilterCase{
+		{name: "valid", query: "objectID=id-first", noLister: false, status: http.StatusOK, text: "", lists: 1},
+		{
+			name: "malformed", query: "objectID=id%20first", noLister: false,
+			status: http.StatusBadRequest, text: "request.invalid-query", lists: 0,
+		},
+		{
+			name: "SQL text", query: "objectID=x%27+OR+%271%27=%271", noLister: false,
+			status: http.StatusBadRequest, text: "request.invalid-query", lists: 0,
+		},
+		{
+			name: "NUL byte", query: "objectID=id-first%00", noLister: false,
+			status: http.StatusBadRequest, text: "request.invalid-query", lists: 0,
+		},
+		{
+			name: "empty", query: "objectID=", noLister: false,
+			status: http.StatusBadRequest, text: "request.invalid-query", lists: 0,
+		},
+		{
+			name: "over-long", query: "objectID=" + strings.Repeat("a", audit.MaxObjectIDLen+1), noLister: false,
+			status: http.StatusBadRequest, text: "request.invalid-query", lists: 0,
+		},
+		{
+			name: "two values", query: "objectID=id-first&objectID=id-first", noLister: false,
+			status: http.StatusBadRequest, text: "request.invalid-query", lists: 0,
+		},
+		{
+			name: "no lister", query: "objectID=id-first", noLister: true,
+			status: http.StatusNotImplemented, text: "audit.object-list-unavailable", lists: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkObjectFilter(t, tc)
+		})
+	}
+}
+
+// checkObjectFilter sends the request of tc to a handler over the entries of
+// two objects in acme and of one in other, and checks the answer and the
+// reads of the store.
+func checkObjectFilter(t *testing.T, tc objectFilterCase) {
+	t.Helper()
+
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
+	seedEntry(t, entries, "acme", "first")
+	seedEntry(t, entries, "acme", "second")
+	seedEntry(t, entries, "other", "first")
+
+	var lister audit.ObjectLister = entries
+	if tc.noLister {
+		lister = nil
+	}
+
+	rec := httptest.NewRecorder()
+	req := authedRequest(t, "/api/audit/entries?organization=acme&"+tc.query)
+	newObjectListHandler(t, entries, lister).ServeHTTP(rec, req)
+
+	if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.text) {
+		t.Fatalf("answer = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.text)
+	}
+
+	if entries.objectLists != tc.lists || entries.lists != 0 {
+		t.Fatalf("ListObject ran %d times and List %d times, want %d and 0",
+			entries.objectLists, entries.lists, tc.lists)
+	}
+
+	if tc.status == http.StatusOK {
+		got := decodeList(t, rec)
+		if len(got.Entries) != 1 || got.Entries[0].ObjectID != "id-first" {
+			t.Fatalf("entries = %+v, want the one entry of id-first", got.Entries)
+		}
+	}
+}
+
+// TestListEntriesOfAnObjectWalksPages proves that the page token of a list
+// with objectID reads the next entries of the same object.
+func TestListEntriesOfAnObjectWalksPages(t *testing.T) {
+	t.Parallel()
+
+	handler, entries := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+	for _, subject := range []string{"a", "b", "a", "b", "a"} {
+		seedEntry(t, entries, "acme", subject)
+	}
+
+	target := "/api/audit/entries?organization=acme&objectID=id-a&pageSize=2"
+
+	first := decodeList(t, getList(t, handler, target))
+	if len(first.Entries) != 2 || first.Entries[0].Sequence != 5 || first.Entries[1].Sequence != 3 {
+		t.Fatalf("first page = %+v, want the sequences 5 and 3", first.Entries)
+	}
+
+	last := decodeList(t, getList(t, handler, target+"&pageToken="+url.QueryEscape(first.NextPageToken)))
+	if len(last.Entries) != 1 || last.Entries[0].Sequence != 1 || last.NextPageToken != "" {
+		t.Fatalf("last page = %+v, want the sequence 1 and no next page", last)
+	}
+}
+
+// TestListEntriesOfAnObjectNeedsReadAudit proves that a caller without
+// namespace:read-audit gets 403 for a list with objectID, and that the
+// request does not reach the store.
+func TestListEntriesOfAnObjectNeedsReadAudit(t *testing.T) {
+	t.Parallel()
+
+	handler, entries := newEnforcingHandler(
+		t, selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionNamespaceReadAudit: true}},
+	)
+	seedEntry(t, entries, "acme", "first")
+
+	rec := getList(t, handler, "/api/audit/entries?organization=acme&objectID=id-first")
+	if rec.Code != http.StatusForbidden || entries.objectLists != 0 {
+		t.Fatalf("status = %d with %d reads, want 403 and no read", rec.Code, entries.objectLists)
+	}
+}
+
+// newObjectListHandler builds a Handler over entries that allows every action
+// and reads the entries of one object through lister.
+func newObjectListHandler(t *testing.T, entries audit.Store, lister audit.ObjectLister) *apitaudit.Handler {
+	t.Helper()
+
+	namespaces, err := namespace.NewService(
+		namespace.Config{Store: &homedNamespaceStore{}, Now: nil, Installation: "test-region"},
+	)
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
+		OnAuditFailure: nil,
+		Namespaces:     namespaces,
+		Entries:        entries,
+		EntryReader:    nil,
+		ObjectLister:   lister,
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     selectiveAuthorizer{deny: map[identity.Action]bool{}},
+		Sessions:       nil,
+		Logger:         slog.New(slog.DiscardHandler),
+		DenialLimiter:  nil,
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+
+	return handler
+}
+
+// TestListEntriesRefusesAQueryItCannotRead proves that a query with a pair
+// that the server cannot read is refused before the store. The parser leaves
+// out such a pair, so without the refusal the list drops the filter and
+// answers every entry. The rows fail when the check of the query is removed.
+func TestListEntriesRefusesAQueryItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"objectID", "claimID"} {
+		for _, tc := range []struct{ name, query string }{
+			{name: "a bad escape", query: name + "=id-first%zz"},
+			{name: "a percent sign at the end", query: name + "=id-first%"},
+			{name: "a semicolon", query: name + "=id-first;x"},
+			{name: "a second value with a semicolon", query: name + "=id-first&" + name + "=b;c"},
+		} {
+			t.Run(name+" with "+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				handler, entries := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+				seedEntry(t, entries, "acme", "first")
+				seedEntry(t, entries, "acme", "second")
+
+				req := authedRequest(t, "/api/audit/entries")
+				req.URL.RawQuery = "organization=acme&" + tc.query
+
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "request.invalid-query") {
+					t.Fatalf("answer = %d %s, want 400 request.invalid-query", rec.Code, rec.Body)
+				}
+
+				if entries.lists != 0 || entries.objectLists != 0 {
+					t.Fatalf("List ran %d times and ListObject %d times, want no read",
+						entries.lists, entries.objectLists)
+				}
+			})
+		}
 	}
 }

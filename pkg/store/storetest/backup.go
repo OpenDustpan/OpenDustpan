@@ -764,7 +764,7 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 
 	sub := notify.Subscription{
 		ID: seedSubscriptionID, Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Sink: "snk-seedhook",
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "prn-alice", Version: 0,
 	}
 
@@ -1209,7 +1209,7 @@ func seedBackupTokens(t *testing.T, s BackupStore) {
 }
 
 // seedBackupSignIn writes a provider binding, a sign-in request with a
-// max_age and a token freshness window when s keeps the console sign-in,
+// max_age and a fresh-authentication window when s keeps the console sign-in,
 // so the round trip compares the new columns and the provider table row by
 // row.
 func seedBackupSignIn(t *testing.T, s BackupStore) {
@@ -1236,12 +1236,12 @@ func seedBackupSignIn(t *testing.T, s BackupStore) {
 
 	if pol, ok := s.(session.PolicyStore); ok {
 		_, err := pol.UpdateSessionPolicy(ctx, func(old session.Policy) (session.Policy, audit.Entry, error) {
-			old.TokenFreshness, old.TokenFreshnessDefault, old.UpdatedAt = 30*time.Minute, false, now()
+			old.FreshAuth, old.FreshAuthDefault, old.UpdatedAt = 30*time.Minute, false, now()
 
 			return old, ServerChange(now(), session.PolicyRef), nil
 		})
 		if err != nil {
-			t.Fatalf("set the token freshness window: %v", err)
+			t.Fatalf("set the fresh-authentication window: %v", err)
 		}
 	}
 

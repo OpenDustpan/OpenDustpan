@@ -35,8 +35,8 @@ func (s stubMinimum) CheckBinaryMinimum(context.Context) error {
 // TestReadinessReportsABinaryBelowTheMinimum proves that the probe of a
 // process whose binary is below the minimum binary version answers 503 and
 // names the check binary-minimum, without the text of the
-// versions. A process at the minimum, or a store without the check, answers
-// 200.
+// versions. A process at the minimum answers 200. A probe without the check
+// answers 503: it fails closed.
 func TestReadinessReportsABinaryBelowTheMinimum(t *testing.T) {
 	t.Parallel()
 
@@ -61,7 +61,12 @@ func TestReadinessReportsABinaryBelowTheMinimum(t *testing.T) {
 			wantStatus: http.StatusOK,
 			wantBody:   "",
 		},
-		{name: "store without the check", minimum: nil, wantStatus: http.StatusOK, wantBody: ""},
+		{
+			name:       "store without the check",
+			minimum:    nil,
+			wantStatus: http.StatusServiceUnavailable,
+			wantBody:   "binary-minimum",
+		},
 	}
 
 	for _, tt := range tests {
@@ -103,8 +108,8 @@ func TestReadinessReportsABinaryBelowTheMinimum(t *testing.T) {
 
 // TestRestoreStartCheck proves that the start check of a restore refuses a
 // binary below the minimum and names both versions, that it passes a binary at
-// the minimum, that a store without the check admits, and that the check of
-// the audit chain still runs after it.
+// the minimum, that a store without the check is refused with
+// ErrMissingOption, and that the check of the audit chain still runs after it.
 func TestRestoreStartCheck(t *testing.T) {
 	t.Parallel()
 
@@ -118,7 +123,8 @@ func TestRestoreStartCheck(t *testing.T) {
 	}{
 		{name: "below the minimum", store: stubMinimum{err: below}, chain: nil, wantErr: schema.ErrBinaryBelowMinimum},
 		{name: "at the minimum", store: stubMinimum{err: nil}, chain: nil, wantErr: nil},
-		{name: "store without the check", store: struct{}{}, chain: nil, wantErr: nil},
+		{name: "store without the check", store: struct{}{}, chain: nil, wantErr: ErrMissingOption},
+		{name: "nil store", store: nil, chain: nil, wantErr: ErrMissingOption},
 		{
 			name: "at the minimum, chain waits", store: stubMinimum{err: nil},
 			chain: func(context.Context) error { return errChain }, wantErr: errChain,
@@ -133,7 +139,12 @@ func TestRestoreStartCheck(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			admit := admitBoth(restoreMinimumAdmit(tt.store), tt.chain)
+			first, ok := minimumAdmitOf(t, tt.store, tt.wantErr)
+			if !ok {
+				return
+			}
+
+			admit := admitBoth(first, tt.chain)
 			if admit == nil {
 				if tt.wantErr != nil {
 					t.Fatal("no check, want a refusal")
@@ -147,6 +158,24 @@ func TestRestoreStartCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// minimumAdmitOf returns the start check of a restore over store. It returns
+// false, and fails the test unless wantErr is ErrMissingOption, when
+// restoreMinimumAdmit refuses the store.
+func minimumAdmitOf(t *testing.T, store any, wantErr error) (func(context.Context) error, bool) {
+	t.Helper()
+
+	admit, err := restoreMinimumAdmit(store)
+	if err == nil {
+		return admit, true
+	}
+
+	if !errors.Is(err, wantErr) || !errors.Is(wantErr, ErrMissingOption) {
+		t.Fatalf("restoreMinimumAdmit = %v, want %v", err, wantErr)
+	}
+
+	return nil, false
 }
 
 // TestStoreDownListsOnlyTheStore proves that, when the store is not

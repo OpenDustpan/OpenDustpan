@@ -19,30 +19,30 @@ const (
 	MinIdle = 5 * time.Minute
 	// MaxLengthBound is the longest maximum length: 7 days.
 	MaxLengthBound = 7 * 24 * time.Hour
-	// MinTokenFreshness is the shortest token freshness window that is not
+	// MinFreshAuth is the shortest fresh-authentication window that is not
 	// zero.
-	MinTokenFreshness = time.Minute
-	// MaxTokenFreshness is the longest token freshness window: 15 minutes.
-	MaxTokenFreshness = 900 * time.Second
+	MinFreshAuth = time.Minute
+	// MaxFreshAuth is the longest fresh-authentication window: 15 minutes.
+	MaxFreshAuth = 900 * time.Second
 )
 
-// DefaultTokenFreshness is the token freshness window of a policy that no
+// DefaultFreshAuth is the fresh-authentication window of a policy that no
 // administrator set: how old the authentication of a console session can
 // be when the session creates or rotates an access token.
-const DefaultTokenFreshness = 15 * time.Minute
+const DefaultFreshAuth = 15 * time.Minute
 
-// ValidTokenFreshness reports whether d is a usable token freshness window:
-// 0 (a fresh authentication at each step), or MinTokenFreshness to
-// MaxTokenFreshness, in whole seconds. It returns ErrInvalid otherwise.
-func ValidTokenFreshness(d time.Duration) error {
+// ValidFreshAuth reports whether d is a usable fresh-authentication window:
+// 0 (a fresh authentication at each step), or MinFreshAuth to
+// MaxFreshAuth, in whole seconds. It returns ErrInvalid otherwise.
+func ValidFreshAuth(d time.Duration) error {
 	switch {
 	case d == 0:
 		return nil
-	case d < MinTokenFreshness || d > MaxTokenFreshness:
-		return fmt.Errorf("%w: the token freshness window %s is not 0 or %s to %s", ErrInvalid, d,
-			MinTokenFreshness, MaxTokenFreshness)
+	case d < MinFreshAuth || d > MaxFreshAuth:
+		return fmt.Errorf("%w: the fresh-authentication window %s is not 0 or %s to %s", ErrInvalid, d,
+			MinFreshAuth, MaxFreshAuth)
 	case d%time.Second != 0:
-		return fmt.Errorf("%w: the token freshness window is not a whole count of seconds", ErrInvalid)
+		return fmt.Errorf("%w: the fresh-authentication window is not a whole count of seconds", ErrInvalid)
 	default:
 		return nil
 	}
@@ -75,23 +75,23 @@ func (l Limits) Validate() error {
 
 // Policy is the administrator setting of the console sessions of the
 // installation: the idle limit and the maximum length of a session, and
-// the token freshness window. UpdatedAt is the time of the last change, or
-// zero for the seeded defaults. TokenFreshness is the window that applies;
-// TokenFreshnessDefault is true while no administrator set it, so the
-// window is DefaultTokenFreshness and follows that constant.
+// the fresh-authentication window. UpdatedAt is the time of the last change, or
+// zero for the seeded defaults. FreshAuth is the window that applies;
+// FreshAuthDefault is true while no administrator set it, so the
+// window is DefaultFreshAuth and follows that constant.
 type Policy struct {
-	UpdatedAt             time.Time
-	Limits                Limits
-	TokenFreshness        time.Duration
-	TokenFreshnessDefault bool
+	UpdatedAt        time.Time
+	Limits           Limits
+	FreshAuth        time.Duration
+	FreshAuthDefault bool
 }
 
 // DefaultPolicy returns the policy of a new installation: the limits of
-// DefaultLimits and the window DefaultTokenFreshness.
+// DefaultLimits and the window DefaultFreshAuth.
 func DefaultPolicy() Policy {
 	return Policy{
-		UpdatedAt: time.Time{}, Limits: DefaultLimits(), TokenFreshness: DefaultTokenFreshness,
-		TokenFreshnessDefault: true,
+		UpdatedAt: time.Time{}, Limits: DefaultLimits(), FreshAuth: DefaultFreshAuth,
+		FreshAuthDefault: true,
 	}
 }
 
@@ -119,9 +119,9 @@ type PolicyUpdate func(old Policy) (Policy, audit.Entry, error)
 // PolicyChange names the settings that a change sets. A nil field keeps
 // its value.
 type PolicyChange struct {
-	Idle           *time.Duration
-	MaxLength      *time.Duration
-	TokenFreshness *time.Duration
+	Idle      *time.Duration
+	MaxLength *time.Duration
+	FreshAuth *time.Duration
 }
 
 // applyTo returns l with the fields of c that are set.
@@ -191,19 +191,19 @@ func (s *Policies) Policy(ctx context.Context) (Policy, error) {
 func (s *Policies) SetPolicy(ctx context.Context, e audit.Entry, c PolicyChange) (Policy, error) {
 	p, err := s.store.UpdateSessionPolicy(ctx, func(old Policy) (Policy, audit.Entry, error) {
 		p := Policy{
-			UpdatedAt: s.Now(), Limits: c.applyTo(old.Limits), TokenFreshness: old.TokenFreshness,
-			TokenFreshnessDefault: old.TokenFreshnessDefault,
+			UpdatedAt: s.Now(), Limits: c.applyTo(old.Limits), FreshAuth: old.FreshAuth,
+			FreshAuthDefault: old.FreshAuthDefault,
 		}
 
-		if c.TokenFreshness != nil {
-			p.TokenFreshness, p.TokenFreshnessDefault = *c.TokenFreshness, false
+		if c.FreshAuth != nil {
+			p.FreshAuth, p.FreshAuthDefault = *c.FreshAuth, false
 		}
 
 		if err := p.Limits.Validate(); err != nil {
 			return Policy{}, audit.Entry{}, err
 		}
 
-		if err := ValidTokenFreshness(p.TokenFreshness); err != nil {
+		if err := ValidFreshAuth(p.FreshAuth); err != nil {
 			return Policy{}, audit.Entry{}, err
 		}
 
@@ -239,7 +239,7 @@ func policyEntry(e audit.Entry, at time.Time, old, updated Policy) audit.Entry {
 	}{
 		{key: "idleSeconds", old: old.Limits.Idle, value: updated.Limits.Idle},
 		{key: "maxLengthSeconds", old: old.Limits.MaxLength, value: updated.Limits.MaxLength},
-		{key: "tokenFreshnessSeconds", old: old.TokenFreshness, value: updated.TokenFreshness},
+		{key: "freshAuthSeconds", old: old.FreshAuth, value: updated.FreshAuth},
 	} {
 		if c.old == c.value {
 			continue

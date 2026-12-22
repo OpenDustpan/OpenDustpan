@@ -37,6 +37,9 @@ type gateWire struct {
 	Mode          string `json:"mode"`
 	OnError       string `json:"onError"`
 	Final         bool   `json:"final"`
+	// AcceptHeldLocks saves a gate at state.write while a tool holds a lock
+	// in its scope.
+	AcceptHeldLocks bool `json:"acceptHeldLocks,omitempty"`
 }
 
 // accessLimitWire is an access limit on the wire of the gate routes.
@@ -127,12 +130,33 @@ func (e *Env) PutGate(ctx context.Context, tb testing.TB, g gate.Gate) error {
 		return err
 	}
 
-	doc := gateWire{
-		DecisionPoint: string(g.DecisionPoint), Condition: g.Condition, Unless: g.Unless, Outcome: string(g.Outcome),
-		Message: g.Message, Mode: string(g.Mode), OnError: string(g.OnError), Final: g.Final,
+	return e.gateWrite(ctx, tb, http.MethodPut, path, gateWireOf(g))
+}
+
+// PutGateAcceptingHeldLocks saves g as PutGate does, and accepts the tool
+// locks that are held in its scope. A scenario that holds a lock on purpose
+// while it saves a gate at state.write uses it.
+func (e *Env) PutGateAcceptingHeldLocks(ctx context.Context, tb testing.TB, g gate.Gate) error {
+	tb.Helper()
+
+	path, err := gatePath(g.Scope, "gates", g.ID)
+	if err != nil {
+		return err
 	}
 
+	doc := gateWireOf(g)
+	doc.AcceptHeldLocks = true
+
 	return e.gateWrite(ctx, tb, http.MethodPut, path, doc)
+}
+
+// gateWireOf returns the request body of a save of g.
+func gateWireOf(g gate.Gate) gateWire {
+	return gateWire{
+		DecisionPoint: string(g.DecisionPoint), Condition: g.Condition, Unless: g.Unless, Outcome: string(g.Outcome),
+		Message: g.Message, Mode: string(g.Mode), OnError: string(g.OnError), Final: g.Final,
+		AcceptHeldLocks: false,
+	}
 }
 
 // DeleteGate removes the gate id of scope through the gate route.

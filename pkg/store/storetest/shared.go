@@ -40,6 +40,8 @@ func RunShared(t *testing.T, newPair PairFactory) {
 			name: "a namespace name taken on one handle is ErrAlreadyExists on the other",
 			test: testSharedDuplicateNamespace,
 		},
+		{name: "declared follower after grant removal", test: testFollowerGrantRemoval},
+		{name: "declared follower facts", test: testFollowerFacts},
 		{name: "a stack written on one handle reads on the other", test: testSharedStack},
 		{name: "an installation state written on one handle reads on the other", test: testSharedMaintenanceState},
 		{

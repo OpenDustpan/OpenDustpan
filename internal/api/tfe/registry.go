@@ -2,9 +2,6 @@ package tfe
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,22 +26,14 @@ import (
 // discovery document names it as providers.v1.
 const registryPrefix = "/v1/providers/"
 
-// Bounds of the signed file URL.
+// Names of the registry protocol.
 const (
-	// DefaultRegistryURLTTL is how long a signed file URL stays valid. OpenTofu
-	// fetches the files right after it reads the download document.
-	DefaultRegistryURLTTL = 15 * time.Minute
-	// MinRegistryURLKeyBytes is the shortest key that signs file URLs.
-	MinRegistryURLKeyBytes = 32
 	// registryHostGateSubject is the subject of the audit entry of a request for
 	// another host: the gate runs before sign-in, so the request has no subject.
 	registryHostGateSubject = "registry-host-gate"
 	// keyIDLength is the length of the long key ID: the last 16 hex digits of a
 	// fingerprint.
 	keyIDLength = 16
-	// urlLabel separates the signature of a file URL from every other use of
-	// the key.
-	urlLabel = "opendustpan registry file url v1"
 )
 
 // RegistryService is what the registry protocol routes need. The registry
@@ -83,6 +72,10 @@ type RegistryService interface {
 // and no providers.v1 entry.
 type RegistryConfig struct {
 	Service RegistryService
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil sends each
+	// refusal of a registry route to the installation scope.
+	Grants refusal.GrantHolders
 	// Host is the host of the server, as the clients write it in a provider
 	// address: lowercase, with the port only when it is not the default port of
 	// the scheme. The routes answer 404 for every request whose host is another
@@ -91,21 +84,22 @@ type RegistryConfig struct {
 	// DefaultPort is the port that the scheme of the public URL implies, "443"
 	// for https. The request host is compared without it.
 	DefaultPort string
-	// URLKey signs the file URLs. It has at least MinRegistryURLKeyBytes bytes.
-	URLKey []byte
-	// URLTTL is the validity of a file URL. Zero means DefaultRegistryURLTTL.
-	URLTTL time.Duration
+	// URLKeys gives the purpose keys that sign and verify the file URLs: the
+	// session key ring, which each instance of the installation reads. It is
+	// required.
+	URLKeys URLKeys
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 }
 
 // registryState is the registry part of a Handler.
 type registryState struct {
+	// guard records the refusals of the registry routes. NewHandler sets it.
+	guard       *refusal.Recorder
 	service     RegistryService
 	host        string
 	defaultPort string
-	key         []byte
-	ttl         time.Duration
+	keys        URLKeys
 	now         func() time.Time
 }
 
@@ -115,25 +109,26 @@ func newRegistryState(cfg *RegistryConfig) (*registryState, error) {
 		return nil, nil //nolint:nilnil // No registry routes: the config is optional.
 	}
 
-	if len(cfg.URLKey) < MinRegistryURLKeyBytes {
+	if cfg.URLKeys == nil {
+		return nil, fmt.Errorf("%w: the purpose keys of the registry file URLs", ErrMissingDependency)
+	}
+
+	// A signed URL must end before the session key version that signed it
+	// retires, so that a normal rotation never ends a valid URL.
+	if cfg.URLKeys.SealToRetire() <= RegistryURLValidity+RegistryURLSkew {
 		return nil, fmt.Errorf(
-			"%w: registry URL key of at least %d bytes",
-			ErrMissingDependency,
-			MinRegistryURLKeyBytes,
+			"%w: the session keys retire %s after their last signing, not later than a file URL ends",
+			ErrMissingDependency, cfg.URLKeys.SealToRetire(),
 		)
 	}
 
 	st := &registryState{
+		guard:       nil,
 		service:     cfg.Service,
 		host:        strings.ToLower(cfg.Host),
 		defaultPort: cfg.DefaultPort,
-		key:         append([]byte(nil), cfg.URLKey...),
-		ttl:         cfg.URLTTL,
+		keys:        cfg.URLKeys,
 		now:         cfg.Now,
-	}
-
-	if st.ttl <= 0 {
-		st.ttl = DefaultRegistryURLTTL
 	}
 
 	if st.now == nil {
@@ -306,7 +301,7 @@ func (h *Handler) denyHost(w http.ResponseWriter, r *http.Request) {
 
 	// Every client has the one gate subject, so the limiter keys the entry by
 	// the client address. One client cannot hide the refusal of another.
-	h.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj, Reason: "request for another host",
 		ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: "", ByClient: true})
@@ -375,7 +370,7 @@ func (h *Handler) registryAuthorize(
 	ctx context.Context, r *http.Request, route Route, p identity.Principal, obj identity.Object,
 ) error {
 	for _, action := range route.Actions {
-		if err := h.guard.Authorize(ctx, r, p, action, obj); err != nil {
+		if err := h.registry.guard.Authorize(ctx, r, p, action, obj); err != nil {
 			return err
 		}
 	}
@@ -584,15 +579,21 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, p ide
 		return
 	}
 
+	signer, err := h.registry.signer(ctx)
+	if err != nil {
+		h.signingUnavailable(ctx, w, err)
+
+		return
+	}
+
 	base := h.baseURL.BaseURL(r)
-	expires := h.registry.now().Add(h.registry.ttl)
 	platform := splitPlatform(archive.Platform)
 
 	h.writeRegistryJSON(ctx, w, registryDownload{
 		Protocols: append([]string{}, rel.Protocols...), OS: platform[0], Arch: platform[1], Filename: archive.FileName,
-		DownloadURL:         h.registry.fileURL(base, registryFile{ns, name, version, archive.SHA256}, expires),
-		ShasumsURL:          h.registry.fileURL(base, registryFile{ns, name, version, rel.SumsSHA256}, expires),
-		ShasumsSignatureURL: h.registry.fileURL(base, registryFile{ns, name, version, rel.SignatureSHA256}, expires),
+		DownloadURL:         fileURL(base, signer, registryFile{ns, name, version, archive.SHA256}),
+		ShasumsURL:          fileURL(base, signer, registryFile{ns, name, version, rel.SumsSHA256}),
+		ShasumsSignatureURL: fileURL(base, signer, registryFile{ns, name, version, rel.SignatureSHA256}),
 		Shasum:              archive.SHA256,
 		SigningKeys: signingKeys{GPGPublicKeys: []gpgPublicKey{
 			{KeyID: keyID(key.Fingerprint), ASCIIArmor: string(key.Armored)},
@@ -616,7 +617,7 @@ func (h *Handler) refuseRevoked(
 	ctx := r.Context()
 	text := "version " + version + " is revoked"
 
-	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj, Reason: text, ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: registryRevokedCode, ByClient: false})
 
@@ -637,7 +638,7 @@ func (h *Handler) refuseFlagged(
 ) {
 	ctx := r.Context()
 
-	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj,
 		Reason:       "version " + version + " has a file that failed its integrity check",
 		ReasonWithin: nil, Window: 0,
@@ -668,20 +669,6 @@ func keyID(fingerprint string) string {
 	return fingerprint[len(fingerprint)-keyIDLength:]
 }
 
-// fileMAC returns the signature of one file URL: the HMAC-SHA-256, keyed with
-// the key of the handler, of the label, the address, the version, the file and
-// the expiry. The fields are joined by a newline, which no field can hold.
-func (s *registryState) fileMAC(ns namespace.Name, name, version, sum string, expires int64) []byte {
-	mac := hmac.New(sha256.New, s.key)
-
-	for _, part := range []string{urlLabel, ns.String(), name, version, sum, strconv.FormatInt(expires, 10)} {
-		mac.Write([]byte(part))
-		mac.Write([]byte{'\n'})
-	}
-
-	return mac.Sum(nil)
-}
-
 // registryFile names one file of a release for a signed URL.
 type registryFile struct {
 	ns      namespace.Name
@@ -690,40 +677,16 @@ type registryFile struct {
 	sum     string
 }
 
-// fileURL returns the signed URL of one file of a release.
-func (s *registryState) fileURL(base string, f registryFile, expires time.Time) string {
-	expSec := expires.Unix()
-	sig := base64.RawURLEncoding.EncodeToString(s.fileMAC(f.ns, f.name, f.version, f.sum, expSec))
-
-	return base + registryPrefix + url.PathEscape(f.ns.String()) + "/" + url.PathEscape(f.name) + "/" +
-		url.PathEscape(f.version) + "/files/" + url.PathEscape(f.sum) + "?expires=" + strconv.FormatInt(expSec, 10) +
-		"&sig=" + sig
+// fields returns the fields of the MAC input of f.
+func (f registryFile) fields() []string {
+	return []string{f.ns.String(), f.name, f.version, f.sum}
 }
 
-// validSignature reports whether the query of r holds a signature that the
-// handler made for this file, and that has not expired. It compares the
-// signature in constant time. The expiry must be in the future and not further
-// than the validity of a URL, so a URL made with a long expiry by a leaked key
-// of another version cannot live long.
-func (s *registryState) validSignature(r *http.Request, ns namespace.Name, name, version, sum string) bool {
-	q := r.URL.Query()
-
-	expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
-	if err != nil {
-		return false
-	}
-
-	now := s.now()
-	if expires <= now.Unix() || expires > now.Add(s.ttl).Unix() {
-		return false
-	}
-
-	sig, err := base64.RawURLEncoding.DecodeString(q.Get("sig"))
-	if err != nil {
-		return false
-	}
-
-	return hmac.Equal(sig, s.fileMAC(ns, name, version, sum, expires))
+// fileURL returns the signed URL of one file of a release.
+func fileURL(base string, u urlSigner, f registryFile) string {
+	return base + registryPrefix + url.PathEscape(f.ns.String()) + "/" + url.PathEscape(f.name) + "/" +
+		url.PathEscape(f.version) + "/files/" + url.PathEscape(f.sum) + "?" +
+		u.query(signedKindProvider, f.fields()...)
 }
 
 // registryFile serves GET /v1/providers/{namespace}/{type}/{version}/files/{sha256}.
@@ -741,8 +704,9 @@ func (h *Handler) registryFile(w http.ResponseWriter, r *http.Request, _ identit
 
 	// The signature is checked before the store is read, so a request without a
 	// valid signature learns nothing about what exists.
-	if !h.registry.validSignature(r, ns, name, version, sum) {
-		h.registryNotFound(ctx, w)
+	file := registryFile{ns, name, version, sum}
+	if verifyErr := h.registry.verifySigned(ctx, r, signedKindProvider, file.fields()...); verifyErr != nil {
+		h.refuseSigned(w, r, ns, verifyErr)
 
 		return
 	}
@@ -771,5 +735,14 @@ func (h *Handler) registryFile(w http.ResponseWriter, r *http.Request, _ identit
 
 	if _, err := io.Copy(w, body); err != nil {
 		h.logger.WarnContext(ctx, "write registry file failed")
+	}
+}
+
+// setGuard sets the guard of the registry routes: the guard of the handler,
+// with the log of each refusal chosen by the grants of the caller. A handler
+// with no registry has no state and needs no guard.
+func (s *registryState) setGuard(guard *refusal.Recorder, cfg *RegistryConfig) {
+	if s != nil && cfg != nil {
+		s.guard = guard.WithGrantScope(cfg.Grants)
 	}
 }

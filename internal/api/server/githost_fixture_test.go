@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -27,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 const (
@@ -80,7 +83,7 @@ func (hostAuthorizer) ListObjects(_ context.Context, p identity.Principal, _ ide
 var errHostAddress = errors.New("the address rules refuse the address")
 
 // errHostBinding is the error of a value that does not open with its binding.
-var errHostBinding = errors.New("the value does not open with this binding")
+var errHostBinding = fmt.Errorf("%w: the value does not open with this binding", secret.ErrDecrypt)
 
 // hostSealer reverses the bytes of a value, so that a sealed value differs from
 // its plaintext.
@@ -314,6 +317,7 @@ func newHostEnvWrapped(
 	rules := egress.Rules{Allow: nil, LoopbackForTests: false}
 
 	svc, err := forge.NewService(forge.Config{
+		EventPlanners: nil,
 		Store: wrap(
 			st.GitHost(),
 		),
@@ -391,6 +395,7 @@ func buildHostEnv(t *testing.T, parts hostParts, authz identity.Authorizer) *hos
 	freshOn.Store(true)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -424,12 +429,14 @@ func buildHostEnv(t *testing.T, parts hostParts, authz identity.Authorizer) *hos
 		Audit:              st,
 		OnAuditFailure:     nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             signIn,
+		ConsoleSignIn:      consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,

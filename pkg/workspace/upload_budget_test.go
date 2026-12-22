@@ -329,7 +329,7 @@ func testTooSmallWriteState(t *testing.T) {
 	gen := newMemStateGen("outputs", serial)
 
 	_, writeErr := svc.WriteState(budgetCtx, ws.ID,
-		workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: hexSum},
+		workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: hexSum, ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		gen,
 	)
@@ -361,7 +361,7 @@ func testRefusedWriteState(t *testing.T) {
 	gen := newMemStateGen("outputs", serial)
 
 	_, writeErr := svc.WriteState(budgetCtx, ws.ID,
-		workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: hexSum},
+		workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: hexSum, ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		gen,
 	)

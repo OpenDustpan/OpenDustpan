@@ -9,7 +9,8 @@ import (
 
 // TestUnitRunPlanBuiltInRoles pins which built-in role holds unit:run-plan.
 // The action is in the data family, so the roles that hold the whole data
-// family hold it. Every other built-in role does not.
+// family hold it. planner holds it, and writer and maintainer hold the actions
+// of planner. Every other built-in role does not.
 func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 	t.Parallel()
 
@@ -21,8 +22,8 @@ func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 		{role: access.RoleAuditor, want: false},
 		{role: access.RoleSecretViewer, want: false},
 		{role: access.RolePlanner, want: true},
-		{role: access.RoleWriter, want: false},
-		{role: access.RoleMaintainer, want: false},
+		{role: access.RoleWriter, want: true},
+		{role: access.RoleMaintainer, want: true},
 		{role: access.RoleAdmin, want: true},
 		{role: access.RoleInstallationOperator, want: false},
 		{role: access.RoleAccountAdministrator, want: true},
@@ -38,6 +39,7 @@ func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 		{role: access.RoleHousekeepingIssuerRotation, want: false},
 		{role: access.RoleHousekeepingJobReconcile, want: false},
 		{role: access.RoleHousekeepingNameLockPrune, want: false},
+		{role: access.RoleHousekeepingProfilePurge, want: false},
 		{role: access.RoleHousekeepingSavedViewCleanup, want: false},
 		{role: access.RoleHousekeepingTempAdminExpiry, want: false},
 		{role: access.RoleHousekeepingTokenSweep, want: false},

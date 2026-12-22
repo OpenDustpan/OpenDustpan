@@ -469,12 +469,29 @@ func (r *ClaimRegistry) List(ctx context.Context, workspace ID) ([]Claim, error)
 	return claims, nil
 }
 
+// ClaimJobs returns the IDs of the jobs that hold an accepted claim in the
+// namespace ns, in ascending order, after the ID after, at most limit of them.
+func (r *ClaimRegistry) ClaimJobs(ctx context.Context, ns namespace.Name, after string, limit int) ([]string, error) {
+	jobs, err := r.store.ListClaimJobs(ctx, ns, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list the jobs of the claims: %w", err)
+	}
+
+	return jobs, nil
+}
+
 // ReleaseByJob marks each accepted claim of the job ended at the time now,
-// for the end of its job. It returns the count of claims it ended.
+// for the cause cause, with one audit entry for each. It returns the count of
+// claims it ended. It returns an error that matches ErrClaimInvalid, and ends
+// nothing, for a cause that ValidClaimEndCause refuses.
 func (r *ClaimRegistry) ReleaseByJob(
-	ctx context.Context, fence namespace.Fence, jobID string, now time.Time,
+	ctx context.Context, fence namespace.Fence, jobID, cause string, now time.Time,
 ) (int, error) {
-	n, err := r.store.EndClaimsByJob(ctx, fence, jobID, now)
+	if !ValidClaimEndCause(cause) {
+		return 0, fmt.Errorf("%w: unknown cause of the end of the claims of job %s", ErrClaimInvalid, jobID)
+	}
+
+	n, err := r.store.EndClaimsByJob(ctx, fence, jobID, cause, now)
 	if err != nil {
 		return 0, fmt.Errorf("release claims of job %s: %w", jobID, err)
 	}

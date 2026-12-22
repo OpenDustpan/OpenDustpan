@@ -129,7 +129,8 @@ func serve(t *testing.T, s stores, authz identity.Authorizer) (*sourcefilter.Han
 	}
 
 	h, err := sourcefilter.NewHandler(sourcefilter.Config{
-		Namespaces: service, Filters: s.filters, Authenticator: adminAuthenticator{}, Authorizer: authz,
+		AddressGate: nil,
+		Namespaces:  service, Filters: s.filters, Authenticator: adminAuthenticator{}, Authorizer: authz,
 		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
 		Logger: slog.New(slog.DiscardHandler), Now: nil,
 	})

@@ -257,6 +257,7 @@ func guardedConfig(t *testing.T, spec guardSpec) (apiinventory.Config, *memLifec
 	pulumi := &memLifecycle{err: lifecycleErr, calls: nil}
 
 	return apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,
@@ -1026,9 +1027,13 @@ func TestRestoreAndPurgeAuthorizeTheUnitID(t *testing.T) {
 				t.Fatalf("status = %d (%s)", got.Code, got.Body.String())
 			}
 
-			want := unitCall{action: tc.action, object: "pulumi:acme/web/prod", unitID: seededUnitID}
-			if len(rec.calls) != 1 || rec.calls[0] != want {
-				t.Fatalf("authorize calls = %+v, want one %s on the unit ID", rec.calls, tc.action)
+			// The address check asks for the read of the namespace first.
+			want := []unitCall{
+				{action: identity.ActionNamespaceRead, object: "acme", unitID: ""},
+				{action: tc.action, object: "pulumi:acme/web/prod", unitID: seededUnitID},
+			}
+			if !slices.Equal(rec.calls, want) {
+				t.Fatalf("authorize calls = %+v, want %+v", rec.calls, want)
 			}
 
 			denied := newDeletedFixture(

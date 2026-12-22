@@ -188,6 +188,7 @@ type fakeRecorder struct {
 	err        error
 	calls      []refusal
 	mismatches []refusal
+	invalid    []refusal
 	mu         sync.Mutex
 }
 
@@ -211,6 +212,22 @@ func (f *fakeRecorder) RecordMismatch(_ context.Context, ns namespace.ID, op str
 	return f.err
 }
 
+func (f *fakeRecorder) RecordInvalidRecord(_ context.Context, ns namespace.ID, op string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.invalid = append(f.invalid, refusal{ns: ns, op: op, where: ""})
+
+	return f.err
+}
+
+func (f *fakeRecorder) invalidCalls() []refusal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.invalid)
+}
+
 func (f *fakeRecorder) refusals() []refusal {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -226,7 +243,7 @@ func (f *fakeRecorder) mismatchCalls() []refusal {
 }
 
 func newFakeRecorder(err error) *fakeRecorder {
-	return &fakeRecorder{err: err, calls: nil, mismatches: nil, mu: sync.Mutex{}}
+	return &fakeRecorder{err: err, calls: nil, mismatches: nil, invalid: nil, mu: sync.Mutex{}}
 }
 
 func newItemKeyBlobs(t *testing.T) (*secret.ItemKeyBlobs, *memBlobs, *fakeRecorder) {

@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/expr"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -67,6 +68,10 @@ func grantsOf(subject string) []identity.Action {
 		return []identity.Action{manage}
 	case "opener":
 		return []identity.Action{open}
+	case "oneprofile":
+		// The holder of a grant on one profile: its own authorizer decides
+		// by the object.
+		return []identity.Action{read, write, open}
 	default:
 		return nil
 	}
@@ -218,6 +223,23 @@ func buildFixtureWith(
 ) fixture {
 	t.Helper()
 
+	parts := newFixtureParts(t)
+
+	denied := map[identity.Action]bool{}
+	for _, a := range deny {
+		denied[a] = true
+	}
+
+	parts.authz, parts.denied = testAuthz{deny: denied}, denied
+
+	return buildFixtureOn(t, parts, middleware, tweak)
+}
+
+// newFixtureParts opens a store with the namespace acme and the secret
+// service. The caller sets the authorizer.
+func newFixtureParts(t *testing.T) fixtureParts {
+	t.Helper()
+
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -250,19 +272,35 @@ func buildFixtureWith(
 		t.Fatalf("secret service: %v", err)
 	}
 
-	denied := map[identity.Action]bool{}
-	for _, a := range deny {
-		denied[a] = true
-	}
+	return fixtureParts{store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil}
+}
 
-	authz := testAuthz{deny: denied}
+// fixtureParts holds what buildFixtureOn builds the service and the handler
+// over: the store, the namespace and secret services and the authorizer of
+// both the service and the handler.
+type fixtureParts struct {
+	store      *sqlite.Store
+	namespaces *namespace.Service
+	secrets    *secret.Service
+	authz      identity.Authorizer
+	denied     map[identity.Action]bool
+}
+
+// buildFixtureOn builds the service and the handler over parts.
+func buildFixtureOn(
+	t *testing.T, parts fixtureParts, middleware func(*testing.T, *sqlite.Store, *testClock) *idempotent.Middleware,
+	tweak func(cfg *apiprofile.Config, store *sqlite.Store, namespaces *namespace.Service),
+) fixture {
+	t.Helper()
+
+	store, namespaces, secrets, authz, denied := parts.store, parts.namespaces, parts.secrets, parts.authz, parts.denied
 
 	reads := &atomic.Int64{}
 
 	svc, err := profile.NewService(profile.Config{
 		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
 		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
-		Evaluator: testEvaluator(t), Now: nil, Logger: nil,
+		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("profile service: %v", err)
@@ -272,11 +310,18 @@ func buildFixtureWith(
 
 	idem := middleware(t, store, clock)
 
+	diffs, err := profilediff.New(svc, secrets)
+	if err != nil {
+		t.Fatalf("diff service: %v", err)
+	}
+
 	hcfg := apiprofile.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,
 		Profiles:       svc,
+		Diffs:          diffs,
 		Opens:          nil,
 		Authenticator:  testAuthn{},
 		Authorizer:     authz,
@@ -725,8 +770,16 @@ func TestEscapedSlashNames(t *testing.T) {
 		{"get profile", http.MethodGet, "", "reader", "", false, http.StatusOK},
 		{"list revisions", http.MethodGet, "/revisions", "reader", "", false, http.StatusOK},
 		{"get revision 1", http.MethodGet, "/revisions/1", "reader", "", false, http.StatusOK},
+		{"get revision by tag", http.MethodGet, "/revisions/stable", "reader", "", false, http.StatusOK},
 		{"save revision", http.MethodPost, "/revisions", "writer", body, true, http.StatusCreated},
 		{"open", http.MethodPost, "/open", "admin", `{"consumer":"api"}`, false, http.StatusCreated},
+		{"list tags", http.MethodGet, "/tags", "reader", "", false, http.StatusOK},
+		{"get tag", http.MethodGet, "/tags/stable", "reader", "", false, http.StatusOK},
+		{"put tag", http.MethodPut, "/tags/canary", "writer", `{"revision":1}`, false, http.StatusOK},
+		{"delete tag", http.MethodDelete, "/tags/stable", "writer", "", false, http.StatusNoContent},
+		{"get labels", http.MethodGet, "/labels", "reader", "", false, http.StatusOK},
+		{"patch labels", http.MethodPatch, "/labels", "writer", `{"labels":{"env":"prod"}}`, false, http.StatusOK},
+		{"diff", http.MethodGet, "/diff?from=1", "reader", "", false, http.StatusOK},
 		{"delete", http.MethodDelete, "", "admin", "", false, http.StatusNoContent},
 	}
 
@@ -736,6 +789,10 @@ func TestEscapedSlashNames(t *testing.T) {
 
 			f := newFixture(t)
 			created := f.create(t, "payments/aws-prod", minimalDoc)
+			escaped := base + "/" + url.PathEscape("payments/aws-prod")
+
+			tagged := f.do(t, send("admin", http.MethodPut, escaped+"/tags/stable", `{"revision":1}`))
+			wantCode(t, "tag stable", tagged, http.StatusOK)
 
 			build := func(target string) request {
 				r := send(tc.token, tc.method, target+tc.path, tc.body)
@@ -747,7 +804,7 @@ func TestEscapedSlashNames(t *testing.T) {
 			}
 
 			wantCode(t, "plain slash", f.do(t, build(base+"/payments/aws-prod")), http.StatusNotFound)
-			wantCode(t, "escaped slash", f.do(t, build(base+"/"+url.PathEscape("payments/aws-prod"))), tc.want)
+			wantCode(t, "escaped slash", f.do(t, build(escaped)), tc.want)
 		})
 	}
 }
@@ -1041,10 +1098,12 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiprofile.NewHandler(apiprofile.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,
 		Profiles:       nil,
+		Diffs:          nil,
 		Opens:          nil,
 		Authenticator:  nil,
 		Authorizer:     nil,

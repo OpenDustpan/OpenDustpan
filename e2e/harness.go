@@ -202,6 +202,9 @@ type Env struct {
 	// backendPort is the loopback port the binary backend serves. A restart
 	// reuses it, so the proxy target and the saved CLI logins stay valid.
 	backendPort string
+	// owner is the test that made the environment. A server that a subtest
+	// starts again lives until this test ends.
+	owner testing.TB
 	// backendCmd is the running binary server process, or nil while stopped.
 	backendCmd *exec.Cmd
 	// backendLogs holds the combined output of backendCmd.
@@ -619,10 +622,10 @@ func startInprocessServer(
 
 // runPublicURL returns the public URL of the server that runs its own
 // listener ln. The claim routes belong to the runner API, which the server
-// mounts only with a public URL, so an env with claim timing gets the address
-// of its listener. Another env has none.
+// mounts only with a public URL, so an env with claim timing or with sink
+// senders gets the address of its listener. Another env has none.
 func runPublicURL(in envInput, ln net.Listener) string {
-	if !in.claimTiming {
+	if !in.claimTiming && len(in.sinkSenders) == 0 {
 		return ""
 	}
 
@@ -732,6 +735,7 @@ func newInprocessEnvWithAuth(ctx context.Context, in envInput, clientAuth tls.Cl
 	client.Timeout = commandTimeout
 
 	env := &Env{
+		owner:         tb,
 		URL:           srv.URL,
 		Recorder:      in.rec,
 		cli:           in.cli,
@@ -1200,11 +1204,19 @@ const seedDeployment = `{"manifest":{},"resources":[` +
 func (e *Env) SeedResources(ctx context.Context, tb testing.TB, stackName string) {
 	tb.Helper()
 
-	held := e.StartHeldUpdate(ctx, tb, Namespace, Project, stackName)
+	e.SeedResourcesIn(ctx, tb, Namespace, Project, stackName)
+}
+
+// SeedResourcesIn is SeedResources for the stack stackName of project in the
+// namespace ns.
+func (e *Env) SeedResourcesIn(ctx context.Context, tb testing.TB, ns, project, stackName string) {
+	tb.Helper()
+
+	held := e.StartHeldUpdate(ctx, tb, ns, project, stackName)
 
 	e.apiCall(ctx, tb, apiRequest{
 		Method: http.MethodPatch,
-		Path:   "/api/stacks/" + Namespace + "/" + Project + "/" + stackName + "/update/" + held.ID + "/checkpoint",
+		Path:   "/api/stacks/" + ns + "/" + project + "/" + stackName + "/update/" + held.ID + "/checkpoint",
 		Auth:   "update-token " + held.Lease,
 		Body:   `{"version":` + strconv.Itoa(seedSchemaVersion) + `,"deployment":` + seedDeployment + `}`,
 		Out:    nil,
@@ -1933,6 +1945,15 @@ func (e *Env) APIStep(ctx context.Context, t *testing.T, token string, spec APIS
 func (e *Env) APIStepWithHeaders(ctx context.Context, t *testing.T, spec APIStepSpec, headers map[string]string) {
 	t.Helper()
 	e.apiStepWith(ctx, t, e.token, spec, headers)
+}
+
+// APIStepAsWithHeaders is APIStep with extra request headers, for example
+// Idempotency-Key, sent with token.
+func (e *Env) APIStepAsWithHeaders(
+	ctx context.Context, t *testing.T, token string, spec APIStepSpec, headers map[string]string,
+) {
+	t.Helper()
+	e.apiStepWith(ctx, t, token, spec, headers)
 }
 
 // apiStepPause is the pause between two calls of APIStepUntil.

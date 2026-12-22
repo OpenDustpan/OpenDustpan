@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -88,6 +89,7 @@ type ConfigService struct {
 	groups ApproverDirectory
 	users  UserResolver
 	engine Engine
+	reach  func(ctx context.Context, caller identity.Principal, text string) error
 	now    func() time.Time
 }
 
@@ -104,6 +106,16 @@ type ConfigServiceConfig struct {
 	// ErrUnavailable: the service never stores a policy that no engine
 	// checked.
 	Engine Engine
+	// LimitGroups decides whether the author of an access limit may name
+	// the groups that its text names: a change of the members of such a
+	// group can lift the limit. It returns nil when the text names no group
+	// and when caller may manage groups. It returns an error that wraps
+	// ErrLimitGroupReach when caller may not, an error that wraps
+	// ErrUnavailable when it cannot decide, and an error that wraps
+	// ErrLimitMembership for a text whose groups it cannot read. With a nil
+	// LimitGroups, a save of an access limit fails with ErrUnavailable: the
+	// service never stores a limit whose groups it did not check.
+	LimitGroups func(ctx context.Context, caller identity.Principal, text string) error
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 }
@@ -123,7 +135,8 @@ func NewConfigService(cfg ConfigServiceConfig) (*ConfigService, error) {
 	}
 
 	return &ConfigService{
-		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, users: cfg.Users, engine: cfg.Engine, now: now,
+		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, users: cfg.Users, engine: cfg.Engine,
+		reach: cfg.LimitGroups, now: now,
 	}, nil
 }
 

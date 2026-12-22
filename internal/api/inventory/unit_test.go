@@ -127,6 +127,7 @@ func newUnitHandlerLogged(
 	}}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,

@@ -201,6 +201,7 @@ func newSweepUpdates(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stack.SweepAccess{Principal: self, Authorizer: authz, Audit: log},
 		Membership:      stacktest.PlacedAll(), Sealer: secrettest.NewMemorySealer(),
 		BlobGuard:   blobguardtest.None{},

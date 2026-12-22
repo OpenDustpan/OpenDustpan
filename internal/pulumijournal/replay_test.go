@@ -78,7 +78,7 @@ func magic() string {
 func expectDeployment(t *testing.T, got, resources string) {
 	t.Helper()
 	want := `{"version":3,"deployment":{"manifest":{"time":"` + replayTime +
-		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"resources":[` + resources + `]}}`
+		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"metadata":{},"resources":[` + resources + `]}}`
 	if !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, want)) {
 		t.Fatalf("output is\n%s\nwant\n%s", got, want)
 	}
@@ -488,7 +488,7 @@ func TestReplayReplacesAndSetsFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":4,"features":["taint"],"deployment":{"manifest":{"time":"` + replayTime +
-		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"resources":[` +
+		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"metadata":{},"resources":[` +
 		resourceJSON("urn:a") + `,` + replaced + `]}}`
 	if !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, want)) {
 		t.Fatalf("output is\n%s\nwant\n%s", got, want)
@@ -514,7 +514,7 @@ func TestReplayRebuildsEachLinkField(t *testing.T) {
 	// The rebuild leaves no link, so the members are omitted. The replaceWith
 	// feature stays: upstream reads the features before the rebuild.
 	want := `{"version":4,"features":["replaceWith"],"deployment":{"manifest":{"time":"` + replayTime +
-		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"resources":[` +
+		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"metadata":{},"resources":[` +
 		`{"urn":"urn:b","custom":true,"type":"t:mod:T"}]}}`
 	if !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, want)) {
 		t.Fatalf("output is\n%s\nwant\n%s", got, want)

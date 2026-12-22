@@ -11,6 +11,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -157,6 +158,7 @@ func TestUpgradeCheckEmptyVersionDefaultsDev(t *testing.T) {
 	t.Parallel()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -195,9 +197,11 @@ func TestUpgradeCheckEmptyVersionDefaultsDev(t *testing.T) {
 		AuditChain:        nil,
 		AuditSinks:        nil,
 		Gates:             nil,
+		UnitLocks:         nil,
 		SessionPolicy:     nil,
 		SessionKeys:       nil,
 		SignIn:            nil,
+		ConsoleSignIn:     consolesignin.NoPublicURL,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
@@ -233,6 +237,7 @@ func TestUpgradeCheckAnswersSchemaMinimum(t *testing.T) {
 	t.Parallel()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -273,9 +278,11 @@ func TestUpgradeCheckAnswersSchemaMinimum(t *testing.T) {
 		AuditChain:        nil,
 		AuditSinks:        nil,
 		Gates:             nil,
+		UnitLocks:         nil,
 		SessionPolicy:     nil,
 		SessionKeys:       nil,
 		SignIn:            nil,
+		ConsoleSignIn:     consolesignin.NoPublicURL,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
@@ -303,6 +310,7 @@ func TestUpgradeCheckWithoutSchema(t *testing.T) {
 	t.Parallel()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -339,9 +347,11 @@ func TestUpgradeCheckWithoutSchema(t *testing.T) {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -398,6 +408,7 @@ func TestUpgradeCheckAnswersKeyEncryptionKey(t *testing.T) {
 	t.Parallel()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -436,9 +447,11 @@ func TestUpgradeCheckAnswersKeyEncryptionKey(t *testing.T) {
 		AuditChain:        nil,
 		AuditSinks:        nil,
 		Gates:             nil,
+		UnitLocks:         nil,
 		SessionPolicy:     nil,
 		SessionKeys:       nil,
 		SignIn:            nil,
+		ConsoleSignIn:     consolesignin.NoPublicURL,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
@@ -476,6 +489,7 @@ func newJournalHandler(t *testing.T, journaled int64) testHandler {
 	t.Helper()
 
 	cfg := &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -512,11 +526,13 @@ func newJournalHandler(t *testing.T, journaled int64) testHandler {
 		OnAuditFailure:    nil,
 		DeletedUnits:      nil,
 		Gates:             nil,
+		UnitLocks:         nil,
 		SessionPolicy:     nil,
 		SessionKeys:       nil,
 		AuditChain:        nil,
 		AuditSinks:        nil,
 		SignIn:            nil,
+		ConsoleSignIn:     consolesignin.NoPublicURL,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,

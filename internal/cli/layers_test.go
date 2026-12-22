@@ -25,7 +25,9 @@ func serveFlagSet(t *testing.T, args ...string) *flag.FlagSet {
 	for _, s := range cli.ServeFlags() {
 		switch s.Kind {
 		case cli.KindBool:
-			s.Bool(fs, new(bool))
+			if err := s.Bool(fs, new(bool)); err != nil {
+				t.Fatalf("register %s: %v", s.Name(), err)
+			}
 		case cli.KindInt:
 			s.Int64(fs, new(int64))
 		case cli.KindString:
@@ -567,6 +569,13 @@ func TestChanges(t *testing.T) {
 	want := []string{"database:set>set@file/next start", "installation:eu-west>us-east@file/next start"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("Changes = %v, want %v", got, want)
+	}
+
+	// The server reads a live setting from the static layer at each use, so the
+	// entry must not say that the change waits for a start.
+	live := cli.Changes(resolve(cli.ConfigFile{"freshAuthEnabled": "true"}), resolve(nil))
+	if len(live) != 1 || live[0].Key != "freshAuthEnabled" || live[0].TakesEffect != "" {
+		t.Fatalf("Changes of a live setting = %+v, want one change that applies at once", live)
 	}
 
 	if strings.Contains(fmt.Sprintf("%+v", changes), canaryValue) {

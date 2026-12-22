@@ -54,6 +54,7 @@ func newLabelsHandler(t *testing.T, jobs job.Store, runners runner.MemberLister)
 	pools := poolReader{pools: map[string]runner.Pool{"pool-1": labelsPool()}, err: nil}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		AddressGate:    nil,
 		Principals:     nil,
 		Namespaces:     namespaces,
 		Jobs:           jobs,
@@ -87,7 +88,8 @@ func newLabelsHandler(t *testing.T, jobs job.Store, runners runner.MemberLister)
 // labelsPool is the pool pool-1 of acme.
 func labelsPool() runner.Pool {
 	return runner.Pool{
-		ID: "pool-1", Namespace: "acme", Name: "main", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "pool-1", Namespace: "acme", Name: "main", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{},
 	}

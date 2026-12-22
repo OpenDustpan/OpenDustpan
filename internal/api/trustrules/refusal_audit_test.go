@@ -149,7 +149,7 @@ func TestUpdateReachRefusalWritesAuditEntry(t *testing.T) {
 	// not hold, and the recorder cuts it to its budget, so the check names
 	// the start of the list and one action of it.
 	checkDenialEntry(t, e, trustrulesvc.ActionUpdate, "tm",
-		"outside the reach of the caller:", "unit:read on namespace:acme")
+		"outside the reach of the caller:", "namespace:read on namespace:acme")
 }
 
 // TestDeleteRefusalWritesAuditEntry proves that a delete with a stored

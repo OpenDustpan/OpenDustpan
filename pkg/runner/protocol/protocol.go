@@ -326,6 +326,11 @@ type Work struct {
 	ServiceAccount string   `json:"serviceAccount,omitempty"`
 	Deadline       Duration `json:"deadline"`
 	Grace          Duration `json:"grace"`
+	// PodCheck is the effective pod check of the pool: "designed" or
+	// "strict". The coordinator passes it to the check of the admitted pod
+	// of an operation. That check counts an empty or unknown value as
+	// "strict".
+	PodCheck string `json:"podCheck"`
 }
 
 // HandoffResponse holds the handoff token of a claim. The runner gives it to
@@ -359,14 +364,20 @@ const (
 	// ReleaseReasonLauncherExit is a claim whose launcher ended with an exit
 	// code that asks for a release (64, 65, 66 or 67). It needs ExitCode.
 	ReleaseReasonLauncherExit = "launcher-exit"
+	// ReleaseReasonOperationPodRefused is a claim whose pod of an operation the
+	// coordinator refused, before the create or before the handoff. It needs
+	// Refusal, and has no exit code.
+	ReleaseReasonOperationPodRefused = "operation-pod-refused"
 )
 
-// ReleaseRequest gives back a claim. Reason is for people, except the two
+// ReleaseRequest gives back a claim. Reason is for people, except the three
 // values above. ExitCode is the exit code of the launcher, and only
-// ReleaseReasonLauncherExit takes it.
+// ReleaseReasonLauncherExit takes it. Refusal is the refusal code of the pod
+// of an operation, and only ReleaseReasonOperationPodRefused takes it.
 type ReleaseRequest struct {
 	Reason   string `json:"reason"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+	Refusal  string `json:"refusal,omitempty"`
 }
 
 // SessionRequest exchanges a handoff token for a job session. Proof is the
@@ -500,6 +511,26 @@ type CredentialsResponse struct {
 	// Files are the credential files of the profile, by their name in the
 	// profile. Each value is masked in the log.
 	Files []CredentialFile `json:"files,omitempty"`
+	// Git is the git credential of the step, or nil. The server sets it only
+	// for a pool with the git credential mode forge.
+	Git *GitCredential `json:"git,omitempty"`
+}
+
+// GitCredential is the git credential of one step. The server gives it only
+// in the git credential mode forge. Token reads only the repository of the
+// code location of the job, and it expires at ExpiresAt, at most one hour
+// after the server made it. The launcher gives Username and Token to git
+// only for Host, and only over HTTPS.
+type GitCredential struct {
+	// Host is the host of the git address of the repository, with its port
+	// when the address has one.
+	Host string `json:"host"`
+	// Username is the user name that the Git host expects with Token.
+	Username string `json:"username"`
+	// Token is the secret. The launcher masks it in the log.
+	Token string `json:"token"`
+	// ExpiresAt is the time after which the Git host refuses Token.
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 // CredentialFile is one credential file of a profile. PathVariable is the
@@ -588,7 +619,8 @@ type StepEnd struct {
 	HelperDenials []HelperDenial `json:"helperDenials,omitempty"`
 }
 
-// HelperDeniedReason is why the helper socket of a step refused a connection.
+// HelperDeniedReason is why the helper socket of a step refused a connection,
+// or why the helper of an operation refused a file of the shared volume.
 type HelperDeniedReason string
 
 // The reasons of a refused helper connection.
@@ -605,7 +637,53 @@ const (
 	// HelperDeniedDeadline is a connection with no full line before the read
 	// deadline.
 	HelperDeniedDeadline HelperDeniedReason = "deadline"
+	// HelperDeniedKey is a peer of the handoff socket of an operation with a
+	// key that is not the key of the claim.
+	HelperDeniedKey HelperDeniedReason = "key"
+	// HelperDeniedStep is a request for credentials on the handoff socket
+	// while no step of the role tool runs, or after the supervisor reported a
+	// secrets volume that is not in memory.
+	HelperDeniedStep HelperDeniedReason = "step"
+	// HelperDeniedSharedName is a read of the shared checkout volume with a
+	// name that is not local and clean.
+	HelperDeniedSharedName HelperDeniedReason = "shared-name"
+	// HelperDeniedSharedSymlink is a symbolic link on the shared volume.
+	HelperDeniedSharedSymlink HelperDeniedReason = "shared-symlink"
+	// HelperDeniedSharedNotRegular is a FIFO, a device, a socket or a
+	// directory on the shared volume.
+	HelperDeniedSharedNotRegular HelperDeniedReason = "shared-not-regular"
+	// HelperDeniedSharedHardLink is a file with more than one hard link on the
+	// shared volume.
+	HelperDeniedSharedHardLink HelperDeniedReason = "shared-hard-link"
+	// HelperDeniedSharedTooLarge is a file above 16 MiB on the shared volume.
+	HelperDeniedSharedTooLarge HelperDeniedReason = "shared-too-large"
+	// HelperDeniedSharedChanged is a file that another file replaced between
+	// the check and the open.
+	HelperDeniedSharedChanged HelperDeniedReason = "shared-changed"
+	// HelperDeniedSharedMissing is a file that is not on the shared volume.
+	HelperDeniedSharedMissing HelperDeniedReason = "shared-missing"
 )
+
+// HelperDeniedReasons returns each reason of a refused helper connection or
+// read, in a fixed order.
+func HelperDeniedReasons() []HelperDeniedReason {
+	return []HelperDeniedReason{
+		HelperDeniedPeer,
+		HelperDeniedPeerCred,
+		HelperDeniedRequest,
+		HelperDeniedLimit,
+		HelperDeniedDeadline,
+		HelperDeniedKey,
+		HelperDeniedStep,
+		HelperDeniedSharedName,
+		HelperDeniedSharedSymlink,
+		HelperDeniedSharedNotRegular,
+		HelperDeniedSharedHardLink,
+		HelperDeniedSharedTooLarge,
+		HelperDeniedSharedChanged,
+		HelperDeniedSharedMissing,
+	}
+}
 
 // MaxHelperDenialCount is the largest count of one reason in a step end.
 const MaxHelperDenialCount = 1<<31 - 1

@@ -63,13 +63,13 @@ func newFirstAdministrator(in *serverHandlerInputs) (*firstadminsvc.Service, boo
 	return svc, true, nil
 }
 
-// freshnessWindowOf returns the token freshness window of the session policy.
+// freshnessWindowOf returns the fresh-authentication window of the session policy.
 // With no policy service it is the default window, as the console API reads
 // it. A read that fails gives 0: the window of 0 refuses each sign-in, so the
 // redeem fails closed.
 func freshnessWindowOf(ctx context.Context, policies *session.Policies, logger *slog.Logger) time.Duration {
 	if policies == nil {
-		return session.DefaultTokenFreshness
+		return session.DefaultFreshAuth
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, firstAdministratorPolicyTimeout)
@@ -83,5 +83,5 @@ func freshnessWindowOf(ctx context.Context, policies *session.Policies, logger *
 		return 0
 	}
 
-	return policy.TokenFreshness
+	return policy.FreshAuth
 }

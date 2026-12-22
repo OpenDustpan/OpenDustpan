@@ -260,7 +260,7 @@ func checkpointReads() map[string]checkpointRead {
 		"restore of a version": func(t *testing.T, f updatesFixture, s stack.Started) error {
 			t.Helper()
 
-			_, err := f.svc.Restore(t.Context(), f.ref, s.Update.Version, "admin")
+			_, err := f.svc.Restore(t.Context(), f.ref, s.Update.Version, "admin", restoreTemplate(f.ref))
 
 			return err
 		},
@@ -510,6 +510,7 @@ func updatesConfigFor(
 	t.Helper()
 
 	return stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),

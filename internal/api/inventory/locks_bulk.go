@@ -458,7 +458,7 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 	// proved to be a code of the catalog with its arguments.
 	failure := problem.Body{
 		Message: pr.Message, Code: pr.Status, ErrorCode: errcode.ServerInternal, ErrorArgs: nil,
-		Reauthenticate: "", Units: nil,
+		Reauthenticate: "", Units: nil, HeldLocks: nil,
 	}
 
 	if made, mErr := errcode.New(pr.Code, pr.Values...); mErr == nil {

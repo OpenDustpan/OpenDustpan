@@ -175,7 +175,13 @@ func TestRestoreExpecting(t *testing.T) {
 		f := newRollbackFixture(t)
 		versions := pushStates(t, f, stateA, stateAB)
 
-		restored, err := f.svc.RestoreExpecting(t.Context(), f.ws.ID, versions[0].ID, "alice", versions[1].ID)
+		restored, err := f.svc.RestoreExpecting(
+			t.Context(),
+			f.ws.ID,
+			versions[0].ID,
+			"alice",
+			expectedRestore(f.ws, versions[1].ID),
+		)
 		if err != nil {
 			t.Fatalf("RestoreExpecting() = %v", err)
 		}
@@ -191,7 +197,13 @@ func TestRestoreExpecting(t *testing.T) {
 		versions := pushStates(t, f, stateA, stateAB, stateA)
 
 		// The decision read versions[1] as current; versions[2] became current after.
-		_, err := f.svc.RestoreExpecting(t.Context(), f.ws.ID, versions[0].ID, "alice", versions[1].ID)
+		_, err := f.svc.RestoreExpecting(
+			t.Context(),
+			f.ws.ID,
+			versions[0].ID,
+			"alice",
+			expectedRestore(f.ws, versions[1].ID),
+		)
 		if !errors.Is(err, workspace.ErrConcurrentModification) {
 			t.Fatalf("RestoreExpecting() = %v, want ErrConcurrentModification", err)
 		}
@@ -213,7 +225,13 @@ func TestRestoreExpecting(t *testing.T) {
 		// refusal discards its own pending row: a leaked row fills the cap, and
 		// the next restore fails with ErrTooManyPending.
 		for i := range workspace.DefaultMaxPendingVersions + 2 {
-			_, err := f.svc.RestoreExpecting(t.Context(), f.ws.ID, versions[0].ID, "alice", versions[1].ID)
+			_, err := f.svc.RestoreExpecting(
+				t.Context(),
+				f.ws.ID,
+				versions[0].ID,
+				"alice",
+				expectedRestore(f.ws, versions[1].ID),
+			)
 			if !errors.Is(err, workspace.ErrConcurrentModification) {
 				t.Fatalf("refusal %d: RestoreExpecting() = %v, want ErrConcurrentModification", i, err)
 			}
@@ -237,9 +255,8 @@ func TestRestoreExpecting(t *testing.T) {
 		f := newRollbackFixture(t)
 		versions := pushStates(t, f, stateA, stateAB)
 
-		if _, err := f.svc.RestoreExpecting(t.Context(), f.ws.ID, versions[0].ID, "alice", ""); !errors.Is(
-			err, workspace.ErrInvalidState,
-		) {
+		_, err := f.svc.RestoreExpecting(t.Context(), f.ws.ID, versions[0].ID, "alice", expectedRestore(f.ws, ""))
+		if !errors.Is(err, workspace.ErrInvalidState) {
 			t.Fatalf("RestoreExpecting() = %v, want ErrInvalidState", err)
 		}
 

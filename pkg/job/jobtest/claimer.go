@@ -856,7 +856,9 @@ func testReleaseRefusalBound(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 
-	for i, reason := range []job.ReleaseReason{job.ReleaseStepUserRefused, job.ReleaseLauncherExit} {
+	for i, reason := range []job.ReleaseReason{
+		job.ReleaseStepUserRefused, job.ReleaseLauncherExit, job.ReleaseOperationPodRefused,
+	} {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 
 		refuseBelowBound(t, h, &j, reason)
@@ -1106,8 +1108,8 @@ func testFinishCancel(t *testing.T, h Harness) {
 			t.Fatalf("job after Finish during a cancel, %s = %s, want %s", tc.name, got.State, tc.want)
 		}
 
-		if op := opState(t, h, a.Claim); !op.State.Terminal() {
-			t.Fatalf("operation after Finish during a cancel, %s = %s, want an end state", tc.name, op.State)
+		if op := opState(t, h, a.Claim); op.State != durable.StateCanceled {
+			t.Fatalf("operation after Finish during a cancel, %s = %s, want canceled", tc.name, op.State)
 		}
 	}
 }

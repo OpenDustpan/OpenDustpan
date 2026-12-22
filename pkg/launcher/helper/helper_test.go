@@ -124,6 +124,71 @@ func call(t *testing.T, sock string, mode launcher.Mode, stdin string, args ...s
 	return out.String(), err
 }
 
+func TestValidHost(t *testing.T) {
+	t.Parallel()
+
+	longName := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61)
+	for _, host := range []string{
+		longName + ".:65535", "[::ffff:192.0.2.1]:443", "git", "Git-1.Example.", "1.example", "x.0x7g", "git:1", "192.0.2.1:65535", "::1", "[::1]", "[2001:db8::1]:443",
+	} {
+		if !helper.ValidHost(host) {
+			t.Errorf("refused valid host %q", host)
+		}
+	}
+
+	for _, host := range []string{
+		"", longName + "b", longName + ".:0000001", "[192.0.2.1]:443", ":", "[]", ".", "-", ".git", "git..test", "-git", "git-", strings.Repeat("a", 64),
+		"git:", "git:0", "git:65536", "git:https", "git:1:2", ":443", "[git]:443",
+		"999.0.2.1:443", "[192.0.2.1]", "127.1", "1.2.3", "0x7f.1", "2130706433", "git.0X1F", "01.2.3.4", "[::1", "::1]", "[::1]:", "[::1]:0", "[::1]x", "git:0443", "[::1]:0443", "git:+443", "[::1]:443:1", "[::1]]:443", "fe80::1%eth0",
+	} {
+		if helper.ValidHost(host) {
+			t.Errorf("accepted invalid host %q", host)
+		}
+	}
+}
+
+func TestHelperHost(t *testing.T) {
+	t.Parallel()
+
+	sock, kinds := fakeLauncher(t, "")
+	for _, host := range []string{":", "[]", "canary..test", "[::1]:bad"} {
+		out, err := call(t, sock, launcher.ModeGitHelper, "protocol=https\nhost="+host+"\n\n", "get")
+		checkHostRefusal(t, out, err)
+
+		out, err = call(t, sock, launcher.ModeOpenTofuHelper, "", "get", host)
+		checkHostRefusal(t, out, err)
+	}
+
+	if len(kinds()) != 0 {
+		t.Fatal("a helper sent a request for an invalid host")
+	}
+
+	const ipv6 = "[2001:db8::1]:443"
+	out, err := call(t, sock, launcher.ModeGitHelper, "protocol=https\nhost="+ipv6+"\n\n", "get")
+	if err != nil || out != "" {
+		t.Fatal("unexpected git answer for IPv6")
+	}
+
+	out, err = call(t, sock, launcher.ModeOpenTofuHelper, "", "get", ipv6)
+	if err != nil || out != "{}\n" {
+		t.Fatal("unexpected OpenTofu answer for IPv6")
+	}
+
+	if strings.Join(kinds(), ",") != "git,opentofu" {
+		t.Fatal("want one request per helper for IPv6")
+	}
+}
+
+func checkHostRefusal(t *testing.T, out string, err error) {
+	t.Helper()
+
+	const want = "helper call is not valid: the host is not a host name"
+
+	if out != "" || err == nil || !errors.Is(err, helper.ErrUsage) || err.Error() != want {
+		t.Fatal("want only the host usage error")
+	}
+}
+
 func TestOpenTofuHelper(t *testing.T) {
 	t.Parallel()
 
@@ -217,5 +282,112 @@ func TestHelperFailsClosed(t *testing.T) {
 		if !errors.Is(err, tc.err) || got != "" {
 			t.Errorf("%s: helper = %q, %v; want no output and %v", tc.name, got, err, tc.err)
 		}
+	}
+}
+
+// gitAnswerOf returns the answer line of a launcher that gives the token and
+// the user name.
+func gitAnswerOf(t *testing.T, username, token string) string {
+	t.Helper()
+
+	line, err := json.Marshal(helper.Answer{Token: token, Username: username})
+	if err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+
+	return string(line)
+}
+
+// TestGitHelperUsername proves that the git helper prints the user name of
+// the answer of the launcher, and its own default for an answer with none.
+func TestGitHelperUsername(t *testing.T) {
+	t.Parallel()
+
+	const stdin = "protocol=https\nhost=git.example.com\n\n"
+
+	cases := []struct {
+		name     string
+		username string
+		want     string
+	}{
+		{"a user name in the answer", "oauth2", "username=oauth2\npassword=" + sampleAnswer + "\n"},
+		{"no user name in the answer", "", "username=x-access-token\npassword=" + sampleAnswer + "\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sock, _ := fakeLauncher(t, gitAnswerOf(t, tc.username, sampleAnswer))
+
+			got, err := call(t, sock, launcher.ModeGitHelper, stdin, "get")
+			if err != nil || got != tc.want {
+				t.Fatalf("helper = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("no token in the answer prints nothing", func(t *testing.T) {
+		t.Parallel()
+
+		sock, _ := fakeLauncher(t, gitAnswerOf(t, "oauth2", ""))
+
+		got, err := call(t, sock, launcher.ModeGitHelper, stdin, "get")
+		if err != nil || got != "" {
+			t.Fatalf("helper = %q, %v; want no output", got, err)
+		}
+	})
+}
+
+// TestGitHelperHostileAnswer sends an answer with a hostile user name or
+// token straight to the git helper, as if each check of the server and of
+// the launcher had failed. Git reads one key=value line for each field, so a
+// line break in a value would add a line, for example another host. The
+// helper prints nothing and returns an error that holds neither value.
+//
+// Removal test: remove the user name check or the token check of
+// checkGitAnswer, and the rows of that field print the hostile value.
+func TestGitHelperHostileAnswer(t *testing.T) {
+	t.Parallel()
+
+	const stdin = "protocol=https\nhost=git.example.com\n\n"
+
+	cases := []struct {
+		name     string
+		username string
+		token    string
+		err      error
+	}{
+		{"a user name with LF", "u\nhost=evil.example.com", sampleAnswer, helper.ErrUsage},
+		{"a user name with CR", "u\rx", sampleAnswer, helper.ErrUsage},
+		{"a user name with NUL", "u\x00x", sampleAnswer, helper.ErrUsage},
+		{"a user name with an escape", "u\x1b[2J", sampleAnswer, helper.ErrUsage},
+		{"a user name with a colon", "u:x", sampleAnswer, helper.ErrUsage},
+		{"a user name with an equals sign", "u=x", sampleAnswer, helper.ErrUsage},
+		{"a token with an escape", "oauth2", sampleAnswer + "\x1b[2J", helper.ErrUsage},
+		{"a token with a tab", "oauth2", sampleAnswer + "\tx", helper.ErrUsage},
+		{"a token with DEL", "oauth2", sampleAnswer + "\x7f", helper.ErrUsage},
+		{"a token with a C1 control", "oauth2", sampleAnswer + "\u0085", helper.ErrUsage},
+		// The read of the answer refuses these three before the git check.
+		{"a token with LF", "oauth2", sampleAnswer + "\nhost=evil.example.com", helper.ErrNoLauncher},
+		{"a token with CR", "oauth2", sampleAnswer + "\r", helper.ErrNoLauncher},
+		{"a token with NUL", "oauth2", sampleAnswer + "\x00", helper.ErrNoLauncher},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sock, _ := fakeLauncher(t, gitAnswerOf(t, tc.username, tc.token))
+
+			got, err := call(t, sock, launcher.ModeGitHelper, stdin, "get")
+			if !errors.Is(err, tc.err) || got != "" {
+				t.Fatalf("helper = %q, %v; want no output and %v", got, err, tc.err)
+			}
+
+			if strings.Contains(err.Error(), sampleAnswer) || strings.Contains(err.Error(), "evil") {
+				t.Fatalf("the error holds a value of the answer: %v", err)
+			}
+		})
 	}
 }

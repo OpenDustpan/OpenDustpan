@@ -30,7 +30,7 @@ func TestStreamedOverrideNeedsARecorderBeforeTheBody(t *testing.T) {
 	_, err := f.svc.WriteState(
 		t.Context(),
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 		streamAuthority(namespace.Overrides{Unlocked: true, Forced: false}, nil),
 		body,
 	)

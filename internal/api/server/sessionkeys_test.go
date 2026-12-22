@@ -248,7 +248,8 @@ func sessionKeysRead(t *testing.T) {
 		t.Fatalf("rotation = %+v, want %+v", doc.Rotation, want)
 	}
 
-	if len(doc.Purposes) != 1 || doc.Purposes[0] != "opendustpan plugin-download-url v1" {
+	if len(doc.Purposes) != 2 || doc.Purposes[0] != "opendustpan plugin-download-url v1" ||
+		doc.Purposes[1] != "opendustpan registry-file-url v1" {
 		t.Fatalf("purposes = %v", doc.Purposes)
 	}
 

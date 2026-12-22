@@ -155,10 +155,9 @@ type gitHostParts struct {
 func newGitHostParts(cfg *settings, deps installationDeps) (gitHostParts, error) {
 	none := gitHostParts{service: nil, idem: nil, webhook: nil}
 
-	svc, err := newGitHostService(cfg, deps)
-	if err != nil {
-		return none, err
-	}
+	// prepareBackground built the service: the runner protocol and the routes
+	// of the Git host share the one service and its budget of signed calls.
+	svc := deps.services.forgeSvc
 
 	// The middleware does not depend on the Git host service: the settings
 	// route needs it with no Git host store set.
@@ -182,7 +181,7 @@ func newGitHostParts(cfg *settings, deps installationDeps) (gitHostParts, error)
 
 // newGitHostService returns the Git host service, or nil when no Git host store
 // is set.
-func newGitHostService(cfg *settings, deps installationDeps) (*forge.Service, error) {
+func newGitHostService(cfg *settings, ns *namespace.Service, m *metrics.ServerMetrics) (*forge.Service, error) {
 	if cfg.gitHost.store == nil {
 		return nil, nil //nolint:nilnil // No Git host routes: no store is set.
 	}
@@ -204,16 +203,10 @@ func newGitHostService(cfg *settings, deps installationDeps) (*forge.Service, er
 		return nil, fmt.Errorf("installation secrets: %w", err)
 	}
 
-	// Defense in depth: the flag parser refuses a range that is too wide, and
-	// the rules never open loopback or metadata addresses. This check stays so
-	// that an embedder cannot pass a wide range.
-	for _, p := range cfg.gitHost.allow {
-		if rangeErr := egress.CheckAllowedRange(p); rangeErr != nil {
-			return nil, fmt.Errorf("git host allowed ranges: %w", rangeErr)
-		}
+	rules, err := gitHostRules(cfg)
+	if err != nil {
+		return nil, err
 	}
-
-	rules := egress.Rules{Allow: cfg.gitHost.allow, LoopbackForTests: cfg.gitHost.loopback}
 
 	limits := forge.DefaultCheckLimits()
 	if cfg.gitHost.checkLimits != nil {
@@ -240,16 +233,17 @@ func newGitHostService(cfg *settings, deps installationDeps) (*forge.Service, er
 	}
 
 	svc, err := forge.NewService(forge.Config{
-		Store:      cfg.gitHost.store,
-		Namespaces: gitHostNamespaces{deps.services.namespaces},
-		Secrets:    secrets,
-		Audit:      entries,
-		Openers:    []forge.Opener{opener},
+		EventPlanners: nil,
+		Store:         cfg.gitHost.store,
+		Namespaces:    gitHostNamespaces{ns},
+		Secrets:       secrets,
+		Audit:         entries,
+		Openers:       []forge.Opener{opener},
 		CheckURL: func(raw string) error {
 			return rules.CheckURL(raw, egress.HTTPSOnly)
 		},
-		OnAuditFailure: func() { deps.observed.IncAuditAppendFailure() },
-		OnRefused:      func(reason string) { deps.observed.ObserveGitHostRefused(reason) },
+		OnAuditFailure: func() { m.IncAuditAppendFailure() },
+		OnRefused:      func(reason string) { m.ObserveGitHostRefused(reason) },
 		CheckLimits:    cfg.gitHost.checkLimits,
 		Logger:         cfg.logger,
 		Now:            cfg.now,
@@ -259,6 +253,20 @@ func newGitHostService(cfg *settings, deps installationDeps) (*forge.Service, er
 	}
 
 	return svc, nil
+}
+
+// gitHostRules returns the egress rules of the calls to a Git host.
+func gitHostRules(cfg *settings) (egress.Rules, error) {
+	// Defense in depth: the flag parser refuses a range that is too wide, and
+	// the rules never open loopback or metadata addresses. This check stays so
+	// that an embedder cannot pass a wide range.
+	for _, p := range cfg.gitHost.allow {
+		if err := egress.CheckAllowedRange(p); err != nil {
+			return egress.Rules{}, fmt.Errorf("git host allowed ranges: %w", err)
+		}
+	}
+
+	return egress.Rules{Allow: cfg.gitHost.allow, LoopbackForTests: cfg.gitHost.loopback}, nil
 }
 
 // newGitHostWebhookHandler returns the handler of the deliveries of the Git

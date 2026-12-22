@@ -5,6 +5,7 @@ Status: accepted · 2026-12-05. Decisions 1, 2, 4, 5 and 8 superseded by ADR 416
 Changed by:
 
 - ADR 416 supersedes decisions 1, 2, 4, 5 and 8: Terragrunt owns discovery, order and failure handling. Decisions 3, 6 and 7 stay in force.
+- ADR 428 changes decision 3: a job token may also make the two start-up organization reads of OpenTofu. They go to the organization of the job only.
 
 Changes:
 

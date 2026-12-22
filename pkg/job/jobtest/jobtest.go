@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -66,6 +67,10 @@ type Harness struct {
 	// database keeps no claims leaves it nil, and the cases of the claims of a
 	// job do not run.
 	Claims workspace.ClaimStore
+	// Outbox is the outbox of the same database. A harness whose database keeps
+	// no notifications leaves it nil, and the cases of the notifications of a
+	// job do not run.
+	Outbox notify.Outbox
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -108,7 +113,7 @@ type Domain interface {
 		newName string,
 	) (identity.Object, error)
 	// RemoveUnit removes the unit from the inventory, as the delete of its
-	// tool does. The suite removes a Pulumi unit only.
+	// tool does. The suite removes both stacks and workspaces.
 	RemoveUnit(ctx context.Context, fence namespace.Fence, unit identity.Object) error
 	// BumpFence increments the failover version of the namespace of fence,
 	// as a failover does, and returns the new fence.
@@ -274,7 +279,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a dispatch of a unit that left the inventory is refused", testUnitGone},
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
-	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
+	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
@@ -286,6 +291,8 @@ func Run(t *testing.T, newHarness Factory) {
 	if _, ok := newHarness(t).Jobs.(job.FinalVersionReader); ok {
 		runCases(t, newHarness, finalVersionCases())
 	}
+
+	runNoticeCases(t, newHarness)
 
 	// A state version comes from the store of a tool. A harness without one
 	// runs no case that reads a version.

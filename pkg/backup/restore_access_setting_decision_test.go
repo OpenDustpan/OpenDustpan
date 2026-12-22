@@ -429,6 +429,7 @@ func decisionOf(keepAccess, widened bool, keys []string) backup.SwapDecision {
 	return backup.SwapDecision{
 		KeepAccessTables: keepAccess, Widened: widened, KeepSettingKeys: keys, SettingBefore: "", SettingAfter: "",
 		SettingStatic: false,
+		Guard:         nil,
 	}
 }
 

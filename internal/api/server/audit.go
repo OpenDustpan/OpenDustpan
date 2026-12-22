@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -72,6 +73,14 @@ func refusalReason(err error) string {
 
 	if errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		return errcode.PrincipalNoWorkingBreakGlass
+	}
+
+	if errors.Is(err, maintenance.ErrInMaintenance) {
+		return errcode.MaintenanceInMaintenance
+	}
+
+	if errors.Is(err, namespace.ErrFenced) {
+		return errcode.NamespaceFenced
 	}
 
 	return reachReason(err)

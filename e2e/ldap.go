@@ -45,6 +45,7 @@ func NewEnvWithLDAP(ctx context.Context, tb testing.TB, cli Install, store Store
 			realTime:         true,
 			ipAllowlists:     false,
 			secretInVariable: false,
+			binary:           false,
 		},
 	)
 }
@@ -71,6 +72,7 @@ func NewEnvWithLDAPGroups(ctx context.Context, tb testing.TB, cli Install, store
 			realTime:         true,
 			ipAllowlists:     false,
 			secretInVariable: false,
+			binary:           false,
 		},
 	)
 }

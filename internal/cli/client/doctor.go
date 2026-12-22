@@ -107,7 +107,10 @@ func readDoctorSettings(args []string, stderr io.Writer) (doctorSettings, error)
 	fs.SetOutput(stderr)
 
 	settings := append(cli.ServeFlags(), cli.SettingsFor("server", "ca-file")...)
-	registerAll(fs, settings)
+
+	if err := registerAll(fs, settings); err != nil {
+		return doctorSettings{}, fmt.Errorf("resolve settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return doctorSettings{}, fmt.Errorf("parse flags: %w", err)
@@ -143,11 +146,15 @@ func readDoctorSettings(args []string, stderr io.Writer) (doctorSettings, error)
 }
 
 // registerAll registers each setting as a flag by its kind. The values stay in
-// the flag set: doctor reads them there, after the layers have set them.
-func registerAll(fs *flag.FlagSet, settings []*cli.Setting) {
+// the flag set: doctor reads them there, after the layers have set them. It
+// returns the error of each bool variable that holds a value that is not a
+// bool.
+func registerAll(fs *flag.FlagSet, settings []*cli.Setting) error {
+	var errs []error
+
 	for _, setting := range settings {
 		if setting.Kind == cli.KindBool {
-			setting.Bool(fs, new(bool))
+			errs = append(errs, setting.Bool(fs, new(bool)))
 
 			continue
 		}
@@ -160,6 +167,8 @@ func registerAll(fs *flag.FlagSet, settings []*cli.Setting) {
 
 		setting.String(fs, new(string))
 	}
+
+	return errors.Join(errs...)
 }
 
 // reportDoctor prints one line for each check and answers ErrDoctorFailed

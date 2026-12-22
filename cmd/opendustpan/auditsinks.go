@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -349,6 +351,10 @@ var (
 	)
 	// errSecretFilePermissions reports a secret file that group or others can read.
 	errSecretFilePermissions = errors.New("secret file allows group or other access")
+	// errSecretFileNotRegular reports a secret file that is not a regular file.
+	errSecretFileNotRegular = errors.New("secret file is not a regular file")
+	// errSecretFileTooLarge reports a secret file over the size limit.
+	errSecretFileTooLarge = errors.New("secret file is too large")
 	// errSecretControlChar reports a secret with a control character, a
 	// hidden character (such as a byte order mark) or bytes that are not UTF-8.
 	errSecretControlChar = errors.New(
@@ -540,19 +546,9 @@ func secretTextFrom(
 		return nil, "", fmt.Errorf("%w: set %s or %s", errMissing, env, fileEnv)
 	}
 
-	info, err := os.Stat(path)
+	raw, err := readSecretFile(path, fileEnv)
 	if err != nil {
-		return nil, "", fmt.Errorf("%s: stat file: %w", fileEnv, err)
-	}
-
-	if perm := info.Mode().Perm(); perm&keyFilePrivateBits != 0 {
-		return nil, "", fmt.Errorf("%s: %w %q (mode %04o): run chmod 600 on the file",
-			fileEnv, errSecretFilePermissions, path, perm)
-	}
-
-	raw, err := os.ReadFile(path) //nolint:gosec // The operator names the secret file through the environment.
-	if err != nil {
-		return nil, "", fmt.Errorf("%s: read file: %w", fileEnv, err)
+		return nil, "", err
 	}
 
 	// Drop one line ending at the end of the file (the editor case): LF or
@@ -569,6 +565,75 @@ func secretTextFrom(
 	}
 
 	return []byte(secret), fileEnv, nil
+}
+
+// maxSecretFileBytes is the largest secret file that the start reads.
+const maxSecretFileBytes = 64 << 10
+
+// readSecretFile reads the secret file path that the variable fileEnv names.
+// It opens the directory of the file as a root and opens the file inside it,
+// so a link in the name cannot leave that directory. It checks the mode of
+// the opened file, not of the name, so the file cannot change between the
+// check and the read. It refuses a file that is not a regular file (also a
+// named pipe, without a wait for a writer), a file
+// that group or others can access, and a file over maxSecretFileBytes.
+func readSecretFile(path, fileEnv string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("%s: open the directory of the file: %w", fileEnv, unwrapPathError(err))
+	}
+
+	// O_NONBLOCK: the open of a named pipe returns at once, and the mode
+	// check below refuses it. It changes nothing for a regular file.
+	f, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("%s: open file: %w", fileEnv, unwrapPathError(err)), root.Close())
+	}
+
+	raw, err := readOpenSecretFile(f, path, fileEnv)
+	closeErr := errors.Join(f.Close(), root.Close())
+
+	if err != nil {
+		return nil, errors.Join(err, closeErr)
+	}
+
+	if closeErr != nil {
+		return nil, fmt.Errorf("%s: close file: %w", fileEnv, closeErr)
+	}
+
+	return raw, nil
+}
+
+// readOpenSecretFile reads the opened secret file f for readSecretFile.
+func readOpenSecretFile(f *os.File, path, fileEnv string) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("%s: stat file: %w", fileEnv, err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w %q", fileEnv, errSecretFileNotRegular, path)
+	}
+
+	if perm := info.Mode().Perm(); perm&keyFilePrivateBits != 0 {
+		return nil, fmt.Errorf("%s: %w %q (mode %04o): run chmod 600 on the file",
+			fileEnv, errSecretFilePermissions, path, perm)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: read file: %w", fileEnv, err)
+	}
+
+	// Defense in depth: the limit reader stops the read; this check stays so
+	// that a file over the limit is refused and never cut to a shorter
+	// secret.
+	if len(raw) > maxSecretFileBytes {
+		return nil, fmt.Errorf("%s: %w: %q holds more than %d bytes", fileEnv, errSecretFileTooLarge, path,
+			maxSecretFileBytes)
+	}
+
+	return raw, nil
 }
 
 // hasHiddenText reports text that a secret must not hold: bytes that are not

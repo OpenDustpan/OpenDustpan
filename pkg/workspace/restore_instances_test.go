@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -32,6 +33,20 @@ func (s *restoreInterleave) FinalizeStateVersion(
 	return err
 }
 
+func (s *restoreInterleave) FinalizeRestore(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence,
+	expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	s.before()
+
+	err := s.StateStore.FinalizeRestore(ctx, sv, fence, expect, e)
+	if errors.Is(err, workspace.ErrAlreadyRestored) {
+		s.duplicate = sv.ID
+	}
+
+	return err
+}
+
 // TestRestoreAcrossInstancesWritesOnce forces both services past their local
 // retry check. Only the transaction can prevent a second restored version.
 func TestRestoreAcrossInstancesWritesOnce(t *testing.T) {
@@ -51,7 +66,7 @@ func TestRestoreAcrossInstancesWritesOnce(t *testing.T) {
 
 		var restoreErr error
 
-		first, restoreErr = winner.Restore(ctx, ws.ID, src.ID, "alice")
+		first, restoreErr = winner.Restore(ctx, ws.ID, src.ID, "alice", restoreTemplate(ws))
 		if restoreErr != nil {
 			t.Fatalf("winning restore: %v", restoreErr)
 		}
@@ -63,7 +78,7 @@ func TestRestoreAcrossInstancesWritesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := other.Restore(ctx, ws.ID, src.ID, "alice")
+	got, err := other.Restore(ctx, ws.ID, src.ID, "alice", restoreTemplate(ws))
 	if err != nil {
 		t.Fatalf("duplicate restore: %v", err)
 	}

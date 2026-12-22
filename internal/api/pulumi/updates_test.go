@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -81,6 +82,10 @@ type memUpdateStore struct {
 	// collection, as the real stores do in their transaction.
 	placement *placementSwitch
 	mu        sync.Mutex
+	// restores holds the audit entry of each restore, in the order written.
+	restores []audit.Entry
+	// failNextGet makes the next GetUpdate fail.
+	failNextGet atomic.Bool
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -109,6 +114,8 @@ func newMemUpdateStore() *memUpdateStore {
 		stacks:       nil,
 		placement:    nil,
 		mu:           sync.Mutex{},
+		restores:     nil,
+		failNextGet:  atomic.Bool{},
 	}
 }
 
@@ -146,6 +153,10 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.failNextGet.Swap(false) {
+		return stack.Update{}, errUpdateRead
+	}
+
 	u, ok := m.updates[id]
 	if !ok || u.Ref != ref {
 		return stack.Update{}, stack.ErrUpdateNotFound
@@ -153,6 +164,9 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 
 	return u, nil
 }
+
+// errUpdateRead is the error of a read of an update that fails.
+var errUpdateRead = errors.New("read of the update failed")
 
 func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {
@@ -188,6 +202,27 @@ func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namesp
 	m.updates[u.ID] = u
 
 	return u, nil
+}
+
+// SaveUpdateWithEntry saves u as SaveUpdate does and keeps the audit entry e
+// of the restore.
+func (m *memUpdateStore) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if err := m.SaveUpdate(ctx, u, fence); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.restores = append(m.restores, e)
+
+	return nil
 }
 
 func (m *memUpdateStore) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
@@ -746,6 +781,7 @@ func newUpdateFixtureWithAuthenticator(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         membership,
 		Sealer:             sealer,
@@ -782,6 +818,7 @@ func newUpdateFixtureWithAuthenticator(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  placer,
+		Registry:                nil,
 		StateGuard:              guard,
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -2348,7 +2385,7 @@ func seedHistoryFields(t *testing.T, f updateFixture) historySeed {
 		t.Fatalf("complete: %v", completeErr)
 	}
 
-	restored, restoreErr := f.updates.Restore(t.Context(), f.ref, 1, "tester")
+	restored, restoreErr := f.updates.Restore(t.Context(), f.ref, 1, "tester", restoreTemplate(f.ref))
 	if restoreErr != nil {
 		t.Fatalf("restore: %v", restoreErr)
 	}
@@ -3024,6 +3061,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 	mem := newMemUpdateStore()
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -3050,6 +3088,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 
 	_, err = pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -3397,17 +3436,29 @@ func TestStartAnswersJournalVersion(t *testing.T) {
 }
 
 // TestStartNegotiatesJournalVersion checks that a start answers the journal
-// version of the gate. The production server supports only version 0, so a
-// CLI that offers version 2 still gets 0, and a start that carries a body
-// that is not JSON is refused.
+// version of the gate. The server supports version 2, so a verified CLI that
+// offers version 2 on an update gets 2.
 func TestStartNegotiatesJournalVersion(t *testing.T) {
 	t.Parallel()
 
 	f := newUpdateFixture(t, allowAll())
-	id := createPreviewUpdate(t, f)
-	paths := mintedPaths(id)
 
-	status, body := f.doUpdate(t, updateRequest{
+	status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/update", `{}`))
+	if status != http.StatusOK {
+		t.Fatalf("create answers %d, want %d (%s)", status, http.StatusOK, body)
+	}
+
+	var created struct {
+		UpdateID string `json:"updateID"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.UpdateID == "" {
+		t.Fatalf("create answers %q, want an update ID: %v", body, err)
+	}
+
+	paths := mintedPaths(stack.UpdateID(created.UpdateID))
+
+	status, body = f.doUpdate(t, updateRequest{
 		Method:    http.MethodPost,
 		Target:    paths.Start,
 		Access:    "test-token",

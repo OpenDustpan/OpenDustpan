@@ -44,6 +44,14 @@ type Config struct {
 	Service       *service.Service
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil sends each
+	// refusal to the installation scope.
+	Grants refusal.GrantHolders
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -66,15 +74,16 @@ type Config struct {
 
 // Handler serves the registry API.
 type Handler struct {
-	service  *service.Service
-	authn    identity.Authenticator
-	authz    identity.Authorizer
-	guard    *refusal.Recorder
-	sessions *sessionauth.Checker
-	idem     *idempotent.Middleware
-	logger   *slog.Logger
-	mux      *route.Mux
-	routes   []Route
+	addresses route.AddressChecker
+	service   *service.Service
+	authn     identity.Authenticator
+	authz     identity.Authorizer
+	guard     *refusal.Recorder
+	sessions  *sessionauth.Checker
+	idem      *idempotent.Middleware
+	logger    *slog.Logger
+	mux       *route.Mux
+	routes    []Route
 }
 
 // NewHandler returns a Handler.
@@ -106,15 +115,16 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		service:  cfg.Service,
-		authn:    cfg.Authenticator,
-		authz:    cfg.Authorizer,
-		guard:    recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry"),
-		sessions: cfg.Sessions,
-		idem:     cfg.Idempotency,
-		logger:   cfg.Logger,
-		mux:      route.NewMux(),
-		routes:   nil,
+		service:   cfg.Service,
+		authn:     cfg.Authenticator,
+		authz:     cfg.Authorizer,
+		guard:     recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry").WithGrantScope(cfg.Grants),
+		addresses: cfg.AddressGate,
+		sessions:  cfg.Sessions,
+		idem:      cfg.Idempotency,
+		logger:    cfg.Logger,
+		mux:       route.NewMux(),
+		routes:    nil,
 	}
 
 	h.routes = h.buildRoutes()

@@ -68,5 +68,33 @@ func checkFollowers(
 		return dependency.ErrReadFollowers
 	}
 
-	return triggerstore.CheckDeleteFollowers(e, count, mode)
+	return triggerstore.CheckDeleteFollowers(e, source, count, mode, func() ([]graph.Edge, error) {
+		return followersOf(ctx, q, source)
+	})
+}
+
+// followersOf reads the followers that a delete of source counted, through the
+// queries of its transaction. One row more than the bound shows an overflow.
+func followersOf(ctx context.Context, q *db.Queries, source graph.Unit) ([]graph.Edge, error) {
+	rows, err := q.ListDeclaredFollowersOfSource(
+		ctx,
+		db.ListDeclaredFollowersOfSourceParams{
+			Namespace:    source.Namespace.String(),
+			SourceTool:   source.Tool,
+			SourceUnitID: source.ID,
+			MaxRows:      graph.MaxEdgesPerHop + 1,
+		},
+	)
+	if err != nil {
+		return nil, dependency.ErrReadFollowers
+	}
+	edges := make([]graph.Edge, 0, len(rows))
+	for i := range rows {
+		edge, edgeErr := triggerstore.Edge(triggerstore.Row(rows[i]))
+		if edgeErr != nil {
+			return nil, edgeErr
+		}
+		edges = append(edges, edge)
+	}
+	return edges, nil
 }

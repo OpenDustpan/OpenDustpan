@@ -57,7 +57,7 @@ func TestWriteStateTakesSerialAndLineageFromTheBody(t *testing.T) {
 	sv, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(doc),
 	)
@@ -112,7 +112,7 @@ func TestWriteStateRefusesLockIDsThatDoNotMatch(t *testing.T) {
 		_, err := f.svc.WriteState(
 			ctx,
 			f.ws.ID,
-			workspace.StreamInput{Holder: tc.holder, LockID: tc.lockID, MD5: ""},
+			workspace.StreamInput{Holder: tc.holder, LockID: tc.lockID, MD5: "", ExpectCurrent: nil},
 			streamAuthority(noOverrides(), nil),
 			strings.NewReader(doc),
 		)
@@ -138,7 +138,7 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 	first, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(streamDoc("lin-s", 5)),
 	)
@@ -149,7 +149,7 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 	_, err = f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(streamDoc("lin-s", 5)),
 	)
@@ -160,7 +160,7 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 	_, err = f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(streamDoc("other", 6)),
 	)
@@ -191,7 +191,7 @@ func TestWriteStateChecksTheDeclaredMD5(t *testing.T) {
 	_, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: md5Hex("other")},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: md5Hex("other"), ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(streamDoc("lin-m", 1)),
 	)
@@ -215,7 +215,7 @@ func TestWriteStateKeepsClientEncryptedStateWithoutOutputs(t *testing.T) {
 	sv, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(doc),
 	)
@@ -250,7 +250,7 @@ func TestWriteStateNeedsTheUnlockedOverride(t *testing.T) {
 	_, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(doc),
 	)
@@ -270,13 +270,17 @@ func TestWriteStateNeedsTheUnlockedOverride(t *testing.T) {
 
 	var recorded []workspace.Override
 
-	sv, err := f.svc.WriteState(ctx, f.ws.ID, workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+	sv, err := f.svc.WriteState(
+		ctx,
+		f.ws.ID,
+		workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 		streamAuthority(on, func(o workspace.Override, _ int64) error {
 			recorded = append(recorded, o)
 
 			return nil
 		}),
-		strings.NewReader(doc))
+		strings.NewReader(doc),
+	)
 	if err != nil {
 		t.Fatalf("unlocked write with the override: %v", err)
 	}
@@ -318,7 +322,7 @@ func TestWriteStateRecordsTheAttemptBeforeTheFirstByte(t *testing.T) {
 	_, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		body,
 	)
@@ -412,7 +416,7 @@ func TestWriteStateRecordsWithTheSerialAndKeepsNoVersionWhenRecordFails(t *testi
 	var serials []int64
 
 	_, err := f.svc.WriteState(ctx, f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 		streamAuthority(on, func(_ workspace.Override, serial int64) error {
 			serials = append(serials, serial)
 
@@ -456,7 +460,7 @@ func TestRefusedWritesDoNotFillThePendingCap(t *testing.T) {
 
 	f := lockedFixture(t)
 	ctx := t.Context()
-	in := workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""}
+	in := workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil}
 
 	for range 10 {
 		_, err := f.svc.WriteState(ctx, f.ws.ID, in, streamAuthority(noOverrides(), nil), strings.NewReader("not json"))
@@ -541,7 +545,7 @@ func TestCancelledBodyLeavesNoPendingRow(t *testing.T) {
 
 	f := lockedFixture(t)
 	ctxService := ctxAwareService(t, f)
-	in := workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""}
+	in := workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil}
 
 	for range 10 {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -720,7 +724,7 @@ func TestWriteStateNamingALockIsRefusedAfterTheForceUnlock(t *testing.T) {
 	_, err := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(allow, func(workspace.Override, int64) error { return nil }),
 		strings.NewReader(streamDoc("lin-l", 1)),
 	)

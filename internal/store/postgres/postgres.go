@@ -85,6 +85,12 @@ type Store struct {
 	// transaction rolls back. Tests set it to prove that a retry of a swap
 	// starts again from the staged schema. Nil in production.
 	swapAfterKeepHook func(ctx context.Context) error
+	// swapBeforeLockHook, when set, runs in the swap transaction after
+	// the first pass of the copy of the durable operations and steps and
+	// before the lock of the control tables. Tests set it to hold a swap open
+	// there and prove that the claim of the restore stays renewable through
+	// the first pass. Nil in production.
+	swapBeforeLockHook func(ctx context.Context)
 	// betweenProfileReads, when set, runs once in the next read of a profile
 	// revision, between the read of the profile and the read of the revision,
 	// inside the snapshot. Tests run a restore swap there. Nil in production.
@@ -275,6 +281,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		keepAccessHook:      nil,
 		swapHook:            nil,
 		swapAfterKeepHook:   nil,
+		swapBeforeLockHook:  nil,
 		betweenProfileReads: atomic.Pointer[func()]{},
 		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
 		beforeLockDelete:    nil,
@@ -502,6 +509,10 @@ func (s *Store) CreateStackPlaced(
 	}
 
 	e := p.Entry
+	// The entry of the create names the stable ID of the new stack, so that
+	// it still names the stack after a rename. The store sets it from the
+	// stack that it writes, whatever the caller set.
+	e.ObjectID = st.ID.String()
 
 	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		if err := createStackRows(ctx, q, st, causeOfEntry(fence, e)); err != nil {

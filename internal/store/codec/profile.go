@@ -8,17 +8,20 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
-// ProfileRow is the column representation of a profile. Both dialects
-// generate the same fields, so a row converts with ProfileRow(row).
+// ProfileRow is the column representation of a profile. A PostgreSQL row
+// converts with ProfileRow(row). SQLite stores DeletionProtection as an
+// integer, so its adapter copies each field.
 type ProfileRow struct {
-	NamespaceID string
-	ID          string
-	Name        string
-	Latest      int64
-	CreatedBy   string
-	CreatedAtMs int64
-	UpdatedAtMs int64
-	DeletedAtMs int64
+	NamespaceID        string
+	ID                 string
+	Name               string
+	Latest             int64
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	DeletedAtMs        int64
+	PurgeAfterMs       int64
+	DeletionProtection bool
 }
 
 // ProfileRevisionRow is the column representation of a profile revision.
@@ -43,6 +46,16 @@ func ProfileFromRow(ns namespace.Name, r ProfileRow) profile.Profile {
 		CreatedAt: FromMillis(r.CreatedAtMs),
 		CreatedBy: r.CreatedBy,
 		UpdatedAt: FromMillis(r.UpdatedAtMs),
+
+		DeletionProtection: r.DeletionProtection,
+	}
+}
+
+// DeletedProfileFromRow decodes the row of a deleted profile of the namespace
+// ns.
+func DeletedProfileFromRow(ns namespace.Name, r ProfileRow) profile.Deleted {
+	return profile.Deleted{
+		Profile: ProfileFromRow(ns, r), DeletedAt: FromMillis(r.DeletedAtMs), PurgeAfter: FromMillis(r.PurgeAfterMs),
 	}
 }
 
@@ -56,6 +69,7 @@ func ProfileRevisionFromRow(r ProfileRevisionRow) profile.Revision {
 		Author:    r.Author,
 		CreatedAt: FromMillis(r.CreatedAtMs),
 		Reason:    r.Reason,
+		Reads:     nil, Retracted: nil,
 	}
 }
 

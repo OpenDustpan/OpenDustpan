@@ -7,14 +7,24 @@ A job action is a request that a principal makes to start, cancel, confirm or re
 
 ### Requirement: Cancel job
 
-When a principal with the action `job:cancel` cancels a job that has not reached a final state, the server SHALL move the job to canceled.
+When a principal with the action `job:cancel` cancels a job that has not reached a final state, the server SHALL accept the cancel and write an audit entry. A job that runs SHALL move to canceling, and its executor ends it. Any other job SHALL move to canceled. A second cancel of a canceling job SHALL change nothing and write no second entry.
+
+If the job ended, or its change is in git for good after a direct push or a merged review request, then the server SHALL refuse the cancel with 409 job.wrong-state. The capability `job-cancel` gives the end of the job and of its durable operation for each state.
 
 #### Scenario: Cancel a queued job
 - **WHEN** a principal with the action `job:cancel` cancels a queued job
 - **THEN** the job is canceled and an audit entry is written
 
+#### Scenario: Cancel a running job
+- **WHEN** a principal with the action `job:cancel` cancels a running job
+- **THEN** the job is canceling and an audit entry is written
+
 #### Scenario: Cancel a finished job
 - **WHEN** a principal cancels a finished job
+- **THEN** the server answers 409 job.wrong-state
+
+#### Scenario: Cancel a job with a settled delivery
+- **WHEN** a principal cancels a job whose change is in git for good
 - **THEN** the server answers 409 job.wrong-state
 
 ### Requirement: Approve job
@@ -96,3 +106,19 @@ When a start carries the break-glass flag and a reason, the server SHALL apply t
 #### Scenario: Blocked by rule
 - **WHEN** a freeze blocks the start
 - **THEN** the server answers 403 job.frozen
+
+### Requirement: Redact body limit
+
+The server SHALL accept a redact request body that holds each field at its limit with each byte in its longest JSON form, and SHALL refuse a larger body with 413. A match SHALL be UTF-8 text.
+
+#### Scenario: Largest valid request
+- **WHEN** a redact request holds 100 substitutions of 4096 bytes each, each byte as a `\u00XX` escape
+- **THEN** the server accepts the body and redacts the log
+
+#### Scenario: Body over the limit
+- **WHEN** a redact request body is one byte longer than the derived limit
+- **THEN** the server answers 413 `request.body-too-large` with the limit and keeps the log unchanged
+
+#### Scenario: Match that is not UTF-8
+- **WHEN** a match holds a byte that is not valid UTF-8 or a lone surrogate escape
+- **THEN** the server answers 400 `request.body-invalid` and keeps the log unchanged

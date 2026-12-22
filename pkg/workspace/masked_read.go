@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ctxread"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -520,10 +521,16 @@ func maskedResourceEntries(ctx context.Context, state []byte) ([]tofuResourceEnt
 		return nil, fmt.Errorf("%w: the state is encrypted by the client or not an object", ErrUnreadableState)
 	}
 
-	doc, err := decodeBoundedState(state)
+	doc, err := decodeBoundedState(ctx, state)
 	if err != nil {
 		if errors.Is(err, ErrStateBound) {
 			return nil, err
+		}
+
+		// The decode stops when the context of the read ends. That is the
+		// deadline of the read, not a state that the server cannot read.
+		if ctxread.Ended(err) {
+			return nil, ErrReadDeadline
 		}
 
 		return nil, fmt.Errorf("%w: the state is not valid JSON", ErrUnreadableState)

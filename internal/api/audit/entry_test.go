@@ -130,7 +130,7 @@ func TestReadOneServerEntry(t *testing.T) {
 func TestReadOneEntryWithoutReader(t *testing.T) {
 	t.Parallel()
 
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: &homedNamespaceStore{}, Now: nil, Installation: "test-region"},
@@ -140,10 +140,12 @@ func TestReadOneEntryWithoutReader(t *testing.T) {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    nil,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     &recordingAuthorizer{calls: nil},
 		Sessions:       nil,
@@ -207,7 +209,7 @@ func TestReadOneEntryOfAnUnknownNamespaceAnswers404(t *testing.T) {
 	t.Parallel()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 	seedEntry(t, entries, "ghost", "alice")
 
 	namespaces, err := namespace.NewService(
@@ -218,10 +220,12 @@ func TestReadOneEntryOfAnUnknownNamespaceAnswers404(t *testing.T) {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    entries,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     selectiveAuthorizer{deny: map[identity.Action]bool{}},
 		Sessions:       nil,
@@ -250,10 +254,12 @@ func newReaderHandler(t *testing.T, reader audit.EntryReader) http.Handler {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
-		Entries:        &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0},
+		Entries:        &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0},
 		EntryReader:    reader,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     &recordingAuthorizer{calls: nil},
 		Sessions:       nil,

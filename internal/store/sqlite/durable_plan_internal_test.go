@@ -76,12 +76,18 @@ func TestDurableCountUsesOpenKindIndex(t *testing.T) {
 }
 
 // TestKeepControlStatementsCoverControlTables proves the swap of a restore
-// clears and copies every table of backup.ControlTables.
+// clears and copies every table of backup.ControlTables. The durable
+// operations and steps are cleared row by row: the second pass deletes each
+// row that the live database does not hold.
 func TestKeepControlStatementsCoverControlTables(t *testing.T) {
 	t.Parallel()
 
 	for _, table := range backup.ControlTables {
-		clears := slices.Contains(keepControlStatements, "DELETE FROM main."+table)
+		clears := slices.ContainsFunc(keepControlStatements, func(stmt string) bool {
+			delta := "DELETE FROM main." + table + " AS t WHERE NOT EXISTS (SELECT 1 FROM live." + table + " "
+
+			return stmt == "DELETE FROM main."+table || strings.HasPrefix(stmt, delta)
+		})
 		copies := slices.ContainsFunc(keepControlStatements, func(stmt string) bool {
 			return strings.HasPrefix(stmt, "INSERT INTO main."+table+" ") &&
 				strings.Contains(stmt, " FROM live."+table)

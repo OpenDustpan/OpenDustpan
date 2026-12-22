@@ -38,6 +38,13 @@ func (v visibleUnits) Describe(_ context.Context, units []graph.Unit) (map[graph
 	return facts, nil
 }
 
+func declaredFollower(source, follower graph.Unit) trigger.Trigger {
+	return trigger.Trigger{
+		ID: "follow", Kind: trigger.KindFollows, Unit: follower, Source: source, Enabled: true,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: "alice", RunAsID: "", LastSaverID: "prn-alice",
+	}
+}
+
 func testDeclaredFollowers(t *testing.T, store Store) {
 	t.Helper()
 	s, ok := store.(followerStore)
@@ -55,10 +62,7 @@ func testDeclaredFollowers(t *testing.T, store Store) {
 	source := graph.Unit{Namespace: ns.Name, Tool: "pulumi", ID: a.ID.String()}
 	follower := graph.Unit{Namespace: ns.Name, Tool: "opentofu", ID: b.ID.String()}
 	other := graph.Unit{Namespace: ns.Name, Tool: "opentofu", ID: c.ID.String()}
-	tr := trigger.Trigger{
-		ID: "follow", Kind: trigger.KindFollows, Unit: follower, Source: source, Enabled: true,
-		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: "alice", RunAsID: "", LastSaverID: "prn-alice",
-	}
+	tr := declaredFollower(source, follower)
 	entry := deleteEntry(ns.Name)
 	entry.Action = "trigger:put"
 	put := func() {

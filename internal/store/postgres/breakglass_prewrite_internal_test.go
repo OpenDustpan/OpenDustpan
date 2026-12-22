@@ -138,7 +138,12 @@ func preWriteEnds() []preWriteEnd {
 			name: "delete of the installation account",
 			ns:   "",
 			end: func(ctx context.Context, s *Store, id string, _ namespace.Namespace) error {
-				return s.DeletePrincipal(ctx, id, storetest.ServerChange(at, principal.Ref(id)))
+				const actor = principal.NoticeActorBootstrap
+				n, err := principal.BreakGlassDeleteNotice(id, actor, actor, at)
+				if err != nil {
+					return err
+				}
+				return s.DeleteBreakGlassWithNotice(ctx, id, storetest.ServerChange(at, principal.Ref(id)), n)
 			},
 		},
 		{
@@ -148,7 +153,13 @@ func preWriteEnds() []preWriteEnd {
 				change := storetest.ServerChange(at, principal.Ref(id))
 				change.Namespace = team.Name
 
-				return s.DeleteNamespacePrincipal(ctx, id, team.Fence(), change)
+				const actor = principal.NoticeActorBootstrap
+				n, err := principal.BreakGlassDeleteNotice(id, actor, actor, at)
+				if err != nil {
+					return err
+				}
+
+				return s.DeleteNamespaceBreakGlassWithNotice(ctx, id, team.Fence(), change, n)
 			},
 		},
 	}

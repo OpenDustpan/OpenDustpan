@@ -318,11 +318,13 @@ linters:
             - "**/pkg/blob/*.go"
             - "**/pkg/logsink/*.go"
             - "**/internal/unitimport/*.go"
+            - "**/internal/plansummary/**"
+            - "**/internal/planread/**"
             - "**/pkg/installation/**"
             - "**/internal/cron/**"
             - "**/pkg/idempotency/**"
             - "**/pkg/manuallock/**"
-            - "**/internal/changeorder/**"
+            - "**/pkg/changeorder/**"
             - "**/pkg/profile/**"
             - "**/internal/*svc/**"
             - "!**/*_test.go"
@@ -355,7 +357,6 @@ linters:
           # imports the job package, so the job model cannot leak into the
           # rules of a change order.
           files:
-            - "**/internal/changeorder/**"
             - "**/pkg/changeorder/**"
           deny:
             - pkg: opendustpan.org/opendustpan/pkg/job
@@ -717,6 +718,9 @@ linters:
         - github.com/jackc/pgx/v5.Row
         - github.com/jackc/pgx/v5.Tx
         - github.com/jackc/pgx/v5.BatchResults
+        # The private VFS of the SQLite store checks each file that SQLite
+        # opens. The VFS interface of the driver requires this return type.
+        - github.com/ncruces/go-sqlite3/vfs.File
 
     misspell:
       locale: US
@@ -847,7 +851,7 @@ linters:
       # adapters of the tool-neutral REST API and the helpers that they call.
       # The tool-compatible APIs and the runner protocol keep their own wire
       # formats, and apidesc is the one place that reads the raw request.
-      - path-except: ^(internal/api/(audit|decisionrecord|drift|idempotent|inventory|issuer|jobs|notifications|objectcontext|profile|refusal|registry|route|runnerpools|selfservice|server|settings|sourcefilter|state|triggers|trustrules)/|internal/(sessionauth|clientip)/|pkg/dustpan/web\.go$)
+      - path-except: ^(internal/api/(audit|changeorders|decisionrecord|drift|idempotent|inventory|issuer|jobs|notifications|objectcontext|profile|refusal|registry|route|runnerpools|selfservice|server|settings|sourcefilter|state|triggers|trustrules)/|internal/(sessionauth|clientip)/|pkg/dustpan/web\.go$)
         linters:
           - forbidigo
         text: through apidesc

@@ -57,6 +57,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 		releaseAuditCases(),
 		lastReleaseCases(),
 		workspacePageCases(),
+		restoreAuditCases(),
 	)
 
 	for _, tc := range cases {
@@ -81,6 +82,7 @@ func batchReadCases() []workspaceCase {
 func workspaceCases() []workspaceCase {
 	return []workspaceCase{
 		{name: "create and read by name and by ID", test: testWorkspaceRoundTrip},
+		{name: "current state evidence", test: testCurrentStateEvidence},
 		{name: "the change log follows the writes of a workspace", test: testWorkspaceChangeLog},
 		{name: "a refused write of a workspace appends no change log row", test: testWorkspaceChangeLogFence},
 		{name: "duplicate workspace name is ErrAlreadyExists", test: testDuplicateWorkspace},
@@ -4897,7 +4899,7 @@ func testRestoreAcrossServicesWritesOnce(t *testing.T, s WorkspaceStore) {
 
 	for i := range callers {
 		wg.Go(func() {
-			restored, err := services[i%len(services)].Restore(ctx, w.ID, first.ID, "alice")
+			restored, err := services[i%len(services)].Restore(ctx, w.ID, first.ID, "alice", restoreTemplate(ns.Name))
 			ids[i], errs[i] = restored.ID, err
 		})
 	}
@@ -4922,6 +4924,68 @@ func testRestoreAcrossServicesWritesOnce(t *testing.T, s WorkspaceStore) {
 	if total != 3 {
 		t.Fatalf("history holds %d versions, want 3: two pushes and one restore", total)
 	}
+}
+
+// Compare each upload with an empty state without writing the comparison
+// state. Removed includes data sources. Resources counts the proposed state.
+func testCurrentStateEvidence(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	svc := serviceOver(t, s)
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+	if _, err := svc.Lock(t.Context(), w.ID, "alice", "apply"); err != nil {
+		t.Fatal("could not lock the workspace")
+	}
+
+	check := func(name string, want workspace.RollbackChange, wantErr error) {
+		t.Helper()
+
+		next := []byte(`{"version":4,"lineage":"l1","serial":6,"resources":[]}`)
+		got, err := svc.ReadWriteChange(t.Context(), w.ID, next)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("%s: expected comparison error %v", name, wantErr)
+		}
+
+		if got.Current != want.Current || got.Encrypted != want.Encrypted ||
+			got.Resources != want.Resources || !slices.Equal(got.Removed, want.Removed) {
+			t.Fatalf("%s: unexpected version, encryption status or instance evidence", name)
+		}
+	}
+
+	noChange := workspace.RollbackChange{Current: "", Removed: nil, Resources: 0, Encrypted: false}
+	check("no state", noChange, nil)
+
+	const data = `{"mode":"data","type":"t","name":"a","instances":[{}]}`
+	const managed = `{"mode":"managed","type":"t","name":"a","instances":[{}]}`
+
+	for i, tc := range []struct {
+		name      string
+		resources string
+		removed   []string
+	}{
+		{"empty", "[]", nil},
+		{"data only", "[" + data + "]", []string{"data.t.a"}},
+		{"managed and data", "[" + managed + "," + data + "]", []string{"data.t.a", "t.a"}},
+	} {
+		serial := int64(i + 1)
+		content := fmt.Sprintf(`{"version":4,"lineage":"l1","serial":%d,"resources":%s}`, serial, tc.resources)
+		sv := pushThrough(t, svc, w.ID, serial, content)
+
+		check(tc.name, workspace.RollbackChange{
+			Current: sv.ID, Removed: tc.removed, Resources: 0, Encrypted: false,
+		}, nil)
+	}
+
+	const malformed = `{"version":4,"lineage":"l1","serial":4,"resources":[` +
+		`{"mode":"managed","type":"t","name":"a","instances":1}]}`
+	pushThrough(t, svc, w.ID, 4, malformed)
+	check("invalid instances", noChange, workspace.ErrInvalidState)
+
+	const opaque = `{"meta":{},"encrypted_data":"x","encryption_version":"v0"}`
+	sv := pushThrough(t, svc, w.ID, 5, opaque)
+
+	check("encrypted", workspace.RollbackChange{Current: sv.ID, Removed: nil, Resources: 0, Encrypted: true}, nil)
 }
 
 // pushThrough declares and uploads one state version through svc as alice,

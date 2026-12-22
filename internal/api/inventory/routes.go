@@ -124,6 +124,14 @@ func (h *Handler) buildRoutes() []Route {
 func (h *Handler) optionalRoutes() []Route {
 	var routes []Route
 
+	if h.dependents != nil {
+		routes = append(routes, Route{
+			Method: http.MethodGet, Path: dependentsPath, Scope: route.ScopeAuthorized,
+			Actions: []identity.Action{identity.ActionUnitRead}, NamespaceActions: nil,
+			Resolve: h.resolveDependents, Serve: h.getDependents, DeniedAsNotFound: true,
+		})
+	}
+
 	if h.collections != nil {
 		routes = append(routes, h.collectionRoutes()...)
 	}
@@ -196,7 +204,7 @@ func resolveListUnits(_ http.ResponseWriter, r *http.Request) (identity.Object, 
 // kit returns the route steps that this API shares with the other
 // tool-neutral APIs.
 func (h *Handler) kit() route.Guard {
-	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 }
 
 // enforce wraps one route table row in the shared wrapper. Public routes
@@ -209,10 +217,28 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		Actions: slices.Concat(rt.NamespaceActions, rt.Actions),
 		Resolve: rt.Resolve,
 		Authorize: func(r *http.Request, p identity.Principal, obj identity.Object) error {
+			if err := h.checkQueryAddress(r, rt, p, obj); err != nil {
+				return err
+			}
+
 			return h.authorizeRoute(r.Context(), r, rt, p, obj)
 		},
 		Serve: rt.Serve,
 	})
+}
+
+// checkQueryAddress refuses an address outside the IP allowlist of the
+// namespace of obj, for a route that takes its namespace from the query. The
+// shared wrapper checks the namespace of the path only. The policy of a caller
+// with a grant on one unit gives one answer for that unit and another for an
+// unknown one, so this check comes before the policy. A route that hides a
+// denied object answers one 404 for both and needs no check here.
+func (h *Handler) checkQueryAddress(r *http.Request, rt Route, p identity.Principal, obj identity.Object) error {
+	if r.PathValue("namespace") != "" || rt.DeniedAsNotFound || obj.Namespace() == "" || obj.IsServer() {
+		return nil
+	}
+
+	return h.kit().CheckNamespaceAddress(r.Context(), r, p, obj.Namespace())
 }
 
 // authorizeRoute authorizes every action of route: NamespaceActions on the

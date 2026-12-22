@@ -54,6 +54,7 @@ func readsAnyEnvAllowed() map[string]string {
 		"DUSTPAN_TEST_POSTGRES_TEMPLATE": "the name of a test database template; test helper, it holds no secret",
 		"DUSTPAN_TEST_POSTGRES_URL":      "the address of a test database; test helper, never set for serve",
 		"DUSTPAN_HELPER_SOCKET":          "the path of the launcher socket; it holds no secret",
+		"DUSTPAN_LAUNCHER_RESTARTED":     "the marker that the launcher sets for its own second start; it holds no secret",
 		"SSL_CERT_FILE":                  "the path of a root certificate file; it holds no secret",
 		"SSL_CERT_DIR":                   "the paths of root certificate directories; they hold no secret",
 		"LocalAppData":                   "the base of the user data directory; it holds no secret",
@@ -74,10 +75,6 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
 		},
-		"internal/cli/setting.go#EnvBool": {
-			"the layered lookup of the settings; its name comes from the Settings table",
-			1,
-		},
 		"internal/cli/setting.go#EnvInt": {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
@@ -94,6 +91,10 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 		"cmd/dustpan-launcher/probe.go#probeIsolation": {
 			"the isolation probe looks for a proxy variable in the environment of the launcher; it reads " +
 				"no variable by name, and the name check is on the list of the probe", 1,
+		},
+		"cmd/dustpan-launcher/capdrop_linux.go#dropCapabilities": {
+			"the launcher starts its own binary again in the same process and gives it its own environment; " +
+				"it reads no variable from it, and a step never gets the environment of the launcher", 1,
 		},
 		"cmd/dustpan-launcher/main.go#sweepHelperMode": {
 			"the sweep helper mode gives its own environment to the helper code, which refuses to run " +
@@ -152,6 +153,11 @@ func envReaderValuesAllowed() map[string]valueUse {
 			sites:  1,
 			reason: "the dev data directory finder reads the base of the user data directory",
 			vars:   []string{"LocalAppData", "XDG_DATA_HOME"},
+		},
+		"internal/cli/setting.go#Setting.Bool": {
+			sites:  1,
+			reason: "a bool flag reads its variable through the lookup; the name comes from the Settings table",
+			vars:   cli.DeclaredEnvs(),
 		},
 		"cmd/opendustpan/host.go#hostCreateTempAdmin": {
 			sites:  1,

@@ -77,8 +77,17 @@ func sqliteOutboxBackupTables() []sqliteBackupTable {
 		{
 			table: "notification_subscriptions",
 			columns: []string{
-				"id", sinkColScope, sinkColSinkID, "types", "objects", "min_severity", backupColState, "reason",
-				backupColCreatedBy, backupColVersion,
+				"id",
+				sinkColScope,
+				sinkColSinkID,
+				"types",
+				"objects",
+				"tools",
+				"min_severity",
+				backupColState,
+				"reason",
+				backupColCreatedBy,
+				backupColVersion,
 			},
 		},
 		{

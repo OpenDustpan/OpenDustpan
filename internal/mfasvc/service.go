@@ -82,7 +82,7 @@ type Config struct {
 	// Nil means that no reach can be read: every rotation is refused. This
 	// fails closed.
 	Reach *access.ReachConfig
-	// FreshWindow returns the token freshness window of the session policy:
+	// FreshWindow returns the fresh-authentication window of the session policy:
 	// the oldest console sign-in that a change of a break-glass account
 	// accepts. It is the one window of the installation, which the HTTP
 	// adapter reads too; no second window exists. The service reads no
@@ -928,7 +928,7 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
 // after now all refuse. The HTTP adapter checks the same session; this check
-// does not rely on it. The window is the token freshness window of the session
+// does not rely on it. The window is the fresh-authentication window of the session
 // policy, passed through Config.FreshWindow; no second window exists. With no
 // window wired, or a window of 0, no sign-in is fresh: this fails closed. The
 // refusal entry has the action refused.

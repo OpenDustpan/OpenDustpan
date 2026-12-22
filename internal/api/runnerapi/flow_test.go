@@ -494,7 +494,13 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 
 	// A claim of a job has no lease of its own: it ends with its job, which is
 	// how the server ends the claim of a runner that it no longer serves.
-	ended, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", time.UnixMilli(w.clock.Load()).UTC())
+	ended, err := w.registry.ReleaseByJob(
+		t.Context(),
+		w.env.fence,
+		"job-1",
+		workspace.ClaimEndedByJob,
+		time.UnixMilli(w.clock.Load()).UTC(),
+	)
 	if err != nil || ended != 1 {
 		t.Fatalf("release claims of the job = %d, %v; want 1 claim ended", ended, err)
 	}
@@ -601,7 +607,7 @@ func TestClaimReleasedAtEnd(t *testing.T) {
 
 	now := time.UnixMilli(w.clock.Load()).UTC()
 
-	n, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", now)
+	n, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", workspace.ClaimEndedByJob, now)
 	if err != nil || n != 1 {
 		t.Fatalf("release = %d, %v; want one ended claim", n, err)
 	}
@@ -622,7 +628,8 @@ func TestBlockedStaysBlockedAfterBlockerEnds(t *testing.T) {
 
 	now := time.UnixMilli(w.clock.Load()).UTC()
 
-	if _, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", now); err != nil {
+	_, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", workspace.ClaimEndedByJob, now)
+	if err != nil {
 		t.Fatalf("release: %v", err)
 	}
 

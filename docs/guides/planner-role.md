@@ -6,13 +6,14 @@ check a change before someone else applies it.
 
 ## What the role holds
 
-The role holds each action of `viewer`, and three more:
+The role holds each action of `viewer`, and four more:
 
 | Action | What it allows |
 | --- | --- |
 | `unit:run-plan` | Start a runner job that only plans. |
 | `job:read-plans` | Read the stored plans of jobs, with the values that the tool marks as sensitive masked. |
 | `job:read-logs` | Read the step logs of jobs. |
+| `changeorder:author` | Create and close a change order. Each built-in role with `unit:run-plan` holds it. |
 
 ## What the role does not hold
 

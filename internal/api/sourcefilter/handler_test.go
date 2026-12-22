@@ -618,7 +618,8 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 
 	full := func() sourcefilter.Config {
 		return sourcefilter.Config{
-			Namespaces: service, Filters: e.store.filters, Authenticator: adminAuthenticator{},
+			AddressGate: nil,
+			Namespaces:  service, Filters: e.store.filters, Authenticator: adminAuthenticator{},
 			Authorizer: identity.AdminOnly{}, Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil,
 			Sessions: nil, Logger: slog.New(slog.DiscardHandler), Now: nil,
 		}

@@ -182,7 +182,8 @@ func newBulkFixtureWith(t *testing.T, authz identity.Authorizer, n int, opts bul
 	store.records = records
 
 	cfg := apiinventory.Config{
-		Placements: nil, OutputSharing: nil, Outputs: nil, Views: nil, Namespaces: nsSvc,
+		AddressGate: nil,
+		Placements:  nil, OutputSharing: nil, Outputs: nil, Views: nil, Namespaces: nsSvc,
 		Units:   units,
 		Deleted: &memDeleted{entries: nil}, History: nil, Lifecycles: testLifecycles(),
 		ReadScope: fixedScope{err: nil, ids: nil, all: true}, Collections: nil, Locks: locks, Records: nil,
@@ -2016,7 +2017,8 @@ func newLatencyFixture(t *testing.T, s latencyStore, records idempotency.Store) 
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
-		Placements: nil, OutputSharing: nil, Outputs: nil, Views: nil, Namespaces: nsSvc,
+		AddressGate: nil,
+		Placements:  nil, OutputSharing: nil, Outputs: nil, Views: nil, Namespaces: nsSvc,
 		Units: s, Deleted: &memDeleted{entries: nil}, History: nil, Lifecycles: testLifecycles(),
 		ReadScope: fixedScope{err: nil, ids: nil, all: true}, Collections: nil, Locks: locks,
 		Records: records, Moves: nil, Authenticator: subjectAuthenticator{}, Authorizer: authz,

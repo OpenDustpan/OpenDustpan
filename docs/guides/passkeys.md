@@ -27,7 +27,7 @@ a passkey as a second factor yet. The page
   `passkeys are off`.
 - A SQLite or PostgreSQL store. Both keep passkeys.
 - A fresh sign-in. The routes that add or remove a passkey need a console
-  session that signed in less than 15 minutes ago. The token freshness window
+  session that signed in less than 15 minutes ago. The fresh-authentication window
   of the session policy sets this limit. When the sign-in is older, the
   answer is 401 with the error code `mfa.fresh-step-required`. Sign in again
   and repeat the request.

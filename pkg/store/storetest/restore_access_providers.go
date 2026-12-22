@@ -69,7 +69,9 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 	corp.UpdatedAt = now()
 	corp.Version++
 
-	updateErr := ports.configs.UpdateProviderConfig(ctx, corp, ServerChange(now(), "sign-in-provider:corp"))
+	entry := ServerChange(now(), "sign-in-provider:corp")
+
+	updateErr := ports.configs.UpdateProviderConfig(ctx, corp, entry, nil)
 	if updateErr != nil {
 		t.Fatalf("update provider corp: %v", updateErr)
 	}

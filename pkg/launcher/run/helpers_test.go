@@ -303,7 +303,7 @@ func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
 	}
 
 	return answer(200, &protocol.CredentialsResponse{
-		Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+		Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
 	})
 }
 

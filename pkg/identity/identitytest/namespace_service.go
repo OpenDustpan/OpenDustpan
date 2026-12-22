@@ -15,15 +15,13 @@ type nsCase struct {
 	edit   func(p *identity.Principal)
 	action identity.Action
 	obj    identity.Object
-	allow  bool
 }
 
-// RunNamespaceService executes the namespace service principal suite against
-// Authorizers produced by newAuthorizer. The factory gives an Authorizer with
-// no grant. The principal that NamespaceService builds for acme may do
-// ActionUnitRunPlan on a unit of acme. Every other action and object, and every
-// principal with such a subject that the server did not build, is denied with
-// ErrDenied.
+// RunNamespaceService executes the reserved subject suite against Authorizers
+// produced by newAuthorizer. The factory gives an Authorizer with no grant. A
+// principal with the reserved subject of acme is denied every action on every
+// object with ErrDenied: also in the form that the removed namespace service
+// principal had, with the server credential, and also with the admin flag.
 func RunNamespaceService(t *testing.T, newAuthorizer AuthorizerFactory) {
 	t.Helper()
 
@@ -35,26 +33,32 @@ func RunNamespaceService(t *testing.T, newAuthorizer AuthorizerFactory) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			p, err := identity.NamespaceService("acme")
-			if err != nil {
-				t.Fatalf("namespace service principal of acme: %v", err)
-			}
+			p := ReservedPrincipal("acme")
 
 			if tc.edit != nil {
 				tc.edit(&p)
 			}
 
-			err = newAuthorizer(t).Authorize(t.Context(), p, tc.action, tc.obj)
+			err := newAuthorizer(t).Authorize(t.Context(), p, tc.action, tc.obj)
 
-			if tc.allow && err != nil {
-				t.Errorf("Authorize(%s, %s, %s) = %v, want allowed", p.Subject, tc.action, tc.obj, err)
-			}
-
-			if !tc.allow && !errors.Is(err, identity.ErrDenied) {
+			if !errors.Is(err, identity.ErrDenied) {
 				t.Errorf("Authorize(%s, %s, %s) = %v, want ErrDenied", p.Subject, tc.action, tc.obj, err)
 			}
 		})
 	}
+}
+
+// ReservedPrincipal returns a principal with the reserved subject of ns, in the
+// form that the removed namespace service principal had: a service with the
+// server credential.
+func ReservedPrincipal(ns namespace.Name) identity.Principal {
+	var p identity.Principal
+	p.Subject = identity.NamespaceServiceSubject(ns)
+	p.DisplayName = "Reserved subject of " + ns.String()
+	p.Kind = identity.KindService
+	p.Credential = identity.CredentialServer
+
+	return p
 }
 
 // nsCases returns the cases of RunNamespaceService. own is a unit of acme.
@@ -70,39 +74,39 @@ func nsCases(t *testing.T, own identity.Object) []nsCase {
 	cases = append(
 		cases,
 		nsCase{
-			name: "the one action on a unit of its namespace", edit: nil, action: identity.ActionUnitRunPlan,
-			obj: own, allow: true,
+			name: "the action that the removed principal held", edit: nil, action: identity.ActionUnitRunPlan,
+			obj: own,
 		},
 		nsCase{
 			name: "a unit of another namespace", edit: nil, action: identity.ActionUnitRunPlan,
-			obj: other, allow: false,
+			obj: other,
 		},
 		nsCase{
 			name: "the namespace object", edit: nil, action: identity.ActionUnitRunPlan,
-			obj: identity.NamespaceObject("acme"), allow: false,
+			obj: identity.NamespaceObject("acme"),
 		},
 		nsCase{
 			name: "the server object", edit: nil, action: identity.ActionUnitRunPlan,
-			obj: identity.ServerObject(), allow: false,
+			obj: identity.ServerObject(),
 		},
-		nsCase{name: "the apply action", edit: nil, action: identity.ActionUnitRunApply, obj: own, allow: false},
-		nsCase{name: "an unknown action", edit: nil, action: identity.Action("server:future"), obj: own, allow: false},
+		nsCase{name: "the apply action", edit: nil, action: identity.ActionUnitRunApply, obj: own},
+		nsCase{name: "an unknown action", edit: nil, action: identity.Action("server:future"), obj: own},
 		nsCase{
 			name: "the admin flag on the server", edit: admin, action: identity.ActionServerBackup,
-			obj: identity.ServerObject(), allow: false,
+			obj: identity.ServerObject(),
 		},
 		nsCase{
 			name: "the admin flag on another namespace", edit: admin, action: identity.ActionUnitRunPlan,
-			obj: other, allow: false,
+			obj: other,
 		},
 	)
 
 	for _, action := range actions {
 		cases = append(cases,
-			nsCase{name: "action " + string(action), edit: nil, action: action, obj: own, allow: false},
+			nsCase{name: "action " + string(action), edit: nil, action: action, obj: own},
 			nsCase{
 				name: "action " + string(action) + " with the admin flag", edit: admin, action: action,
-				obj: own, allow: false,
+				obj: own,
 			},
 		)
 	}
@@ -110,15 +114,14 @@ func nsCases(t *testing.T, own identity.Object) []nsCase {
 	for name, edit := range forged {
 		cases = append(
 			cases,
-			nsCase{name: name, edit: edit, action: identity.ActionUnitRunPlan, obj: own, allow: false},
+			nsCase{name: name, edit: edit, action: identity.ActionUnitRunPlan, obj: own},
 		)
 	}
 
 	return cases
 }
 
-// forgedEdits returns the changes that make a principal with the subject of a
-// namespace service principal one that the server did not build.
+// forgedEdits returns the changes of a principal with a reserved subject.
 func forgedEdits() map[string]func(p *identity.Principal) {
 	return map[string]func(p *identity.Principal){
 		"an access token credential": func(p *identity.Principal) { p.Credential = identity.CredentialAccessToken },

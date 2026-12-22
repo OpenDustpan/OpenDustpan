@@ -21,7 +21,11 @@ import (
 //  2. The modeof parameter of the DSN makes the driver give the -wal file the
 //     mode of the database file. The parameter belongs to the DSN of the
 //     caller, and this type does not rely on it.
-//  3. After the connect, this connector checks each sidecar file that exists.
+//  3. Each time SQLite opens a file of the database, the private VFS
+//     (privateVFS) checks the open file by its descriptor. The DSN of the
+//     caller cannot select another VFS: openPrivate and openGuardedFile add
+//     the parameter.
+//  4. After the connect, this connector checks each sidecar file that exists.
 //     A file that is not regular, or that group or other users can access,
 //     fails the connect with ErrFileMode, and the new connection closes. The
 //     check never changes a file and never changes the umask.
@@ -110,8 +114,14 @@ func (c driverConnector) Driver() driver.Driver { return c.inner }
 // openPrivate opens dsn for the database at dbPath with the file mode layers
 // of privateConnector. The callers open files that the store staged, and a
 // staged file can be in WAL mode, so the layers make the sidecar files too.
+// SQLite opens each file through the private VFS, which checks the open file.
 // An error of the driver passes through as it is.
 func openPrivate(dsn, dbPath string) (*sql.DB, error) {
+	dsn, err := withPrivateVFS(dsn, refuseWide)
+	if err != nil {
+		return nil, err
+	}
+
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite probe: %w", err)

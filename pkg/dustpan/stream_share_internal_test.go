@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -15,6 +16,10 @@ type jobsStreamStore struct {
 	namespace.Store
 	noAudit
 }
+
+// CheckBinaryMinimum implements installation.MinimumChecker: the binary of
+// the test is never below the minimum.
+func (jobsStreamStore) CheckBinaryMinimum(context.Context) error { return nil }
 
 // TestJobsAPIStopsWithReadinessDrain proves that the jobs API reads the stream
 // signal of the settings, the same signal that the readiness probe holds: a

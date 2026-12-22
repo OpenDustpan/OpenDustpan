@@ -6,16 +6,16 @@ Issue: #624, #628.
 
 ## Why
 
-**Persona: site administrator.** As a site administrator I keep last-resort access safe when the identity provider is lost, so I need break-glass sign-in to need a typed reason, raise an alert, end at a time limit that I can set, and remind me to test each account every 90 days.
+**Persona: site administrator.** As a site administrator I keep last-resort access safe when the identity provider is lost, so I need break-glass sign-in to need a typed reason, raise an alert, end at a time limit that I can set, record each request of the session, and remind me to test each account every 30 days.
 
 The user path this change must make work:
 
 1. **Docs page.** Site administrator opens the docs page for break-glass sign-in and starts a sign-in with a typed reason.
 2. **API.** The passkey sign-in route receives the reason. The server checks the passkey assertion first. Only a valid assertion leads to the reason check, the alert audit entry in the sign-in transaction, a session with a time limit from the setting, and then a WARN log line.
 3. **API.** Each request of the session writes an audit entry that names the session ID and the reason. Sign-out and the session end routes are exempt from the 503 rule.
-4. **API.** The administrator reads the principal response from the principals routes in `internal/api/server/principals.go`. It shows the last test time and a flag for 90 days with no test.
-5. **Console.** The console shows a banner for the flag with a link to the docs page.
-6. **E2e.** BLOCKED by passkey sign-in for local users (issue 607). When it lands, the step signs in a break-glass account through `POST /api/dustpan/v1/sign-in/passkey/finish` with a passkey credential and a typed reason, checks the expiry and reads the flag.
+4. **API.** The administrator reads `GET /api/dustpan/v1/break-glass/accounts`. Each account shows its last test, the time at which the next test is due, and a flag when it is due. The list shows the effective test period.
+5. **Console.** A follow-up in the repository OpenDustpan/console shows a banner for the flag with a link to the docs page. This change does not build it.
+6. **E2e.** The step `TestBreakGlassPasskey` signs in a break-glass account through `POST /api/dustpan/v1/sign-in/passkey/finish` with a passkey credential and a typed reason, and reads the test state from the list.
 
 Errors the person may hit, and the one command that helps:
 
@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 
 Evidence for the claims above:
 
-- Issue 628 quotes ADR 70 decision 26 as saying the server reminds administrators to test each break-glass account every 90 days. The ADR text in the pack for decision 26 is cut off, so this change takes the 90-day rule from the issue text and does not claim more. Proof: docs/adr/0070-act-as-reach-idp-groups-and-break-glass.md
+- ADR 70 decision 26 says: "The server reminds the administrators to test each account every 30 days. A test is a real sign-in [...] The period is a setting of at most 45 days." The owner comment on issue 628 (2026-10-15) replaces the 90 days of the issue text with this rule. Proof: docs/adr/0070-act-as-reach-idp-groups-and-break-glass.md
 - ADR 70 decision 26 says each break-glass sign-in needs a typed reason, raises an alert, and the audit log records each action of the session. The pack does not state the time limit value. Proof: docs/adr/0070-act-as-reach-idp-groups-and-break-glass.md
 - The principals API file exists and is where issue 628 asks for the new field. Proof: internal/api/server/principals.go
 - The session package exists and is where issue 624 asks for the time limit. Proof: pkg/session
@@ -39,13 +39,13 @@ Evidence for the claims above:
 - A break-glass sign-in without a typed reason is refused. The reason has 1 to 500 characters. Any Unicode control character, DEL and any line or paragraph separator is refused.
 - The server checks the passkey assertion before it reads the reason. A failed assertion writes no alert entry and gives no session.
 - A sign-in writes the alert audit entry and the break-glass.used notification in the sign-in transaction. If the audit write fails, the sign-in fails and no session exists. The server writes the WARN line after the commit, with CR and LF removed.
-- The session limit is a key of the generic settings API, with the same range and shorter-of rule as the temporary administrator session limit. The session carries its expiry in the sealed access cookie. The server denies the request at or after the expiry, and refuses a cookie with an expiry later than the setting allows.
-- The sealed access cookie also holds the reason. A tampered cookie fails to open and the request gets 401.
+- The session limit is the setting `session.breakGlassMaxLength` (on main). Main keeps stored sessions, so the stored session holds the reason of the sign-in.
 - Each request of the session writes an audit entry with the session ID and the reason. If that write fails, the request fails with 503 and does no work. Sign-out and the session end routes are exempt, so a person can always end a session.
-- The last-test time is set in the same transaction as the sign-in. A refused sign-in is not a test. An account that never signed in shows the flag 90 days after creation.
-- The principal response shows the last test time and a flag for 90 days with no test. These are new fields, so no client breaks.
-- The change edits the baseline migration of each dialect in place and updates the table list. The store port gets a method to record the test, with a conformance test that both adapters run.
-- The console shows a banner for the flag with a link to the docs page.
+- The last test is the last sign-in of the account, which the session create writes in its own transaction. A refused sign-in is not a test. An account that never signed in is due one test period after its creation.
+- The test period is the setting `principal.breakGlassTestPeriod`: 30 days by default, 24 hours to 45 days.
+- The list of the break-glass accounts shows the last test, the due time and a due flag for each account, and the effective period. These are new fields, so no client breaks.
+- A new store port reads the last sign-ins, with a conformance suite that both adapters run. The reason of the session needs a column of the sessions table: the change edits the baseline of each dialect in place and updates the table list.
+- A console banner for the flag is a follow-up in the repository OpenDustpan/console.
 - A site administrator ends a session early with the session generation of the principal. The session check at each request reads the generation.
 - A break-glass sign-in started at the identity provider is refused.
 
@@ -123,7 +123,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4. Chain to the end: ADR 301, ADR 333.
 - Current rule: this ADR, with ADR 301, 333.
 - Quote: "Sign-in paths."
-- Effect: The expiry lives in the sealed cookie. The passkey step keeps the pending sign-in cookie as it is today.
+- Effect: Main keeps stored sessions and has not built the sealed cookies yet. This change follows main: the stored session holds the reason. When the sealed cookies land, the claims of the cookie carry the reason, as decision 4 of ADR 297 names the sign-in ID for an `account-session` use.
 - Conflict: none.
 
 **ADR 332: SAML starts at the service provider, and group claims map by rule** (owner-tagged (all decisions)).
@@ -142,14 +142,15 @@ none
 Questions considered and answered:
 
 - Does a break-glass sign-in need a typed reason, an alert and per-request audit? Yes. ADR 70 decision 26 requires them. ADR 142 decision 1 uses the session ID for the review.
-- Does the last-test column need a numbered migration? No. The baseline migration of each dialect is edited in place until the first tag.
+- Does the last test need a new column? No. The column `principals.last_sign_in_at_ms` holds the last sign-in, and only a sign-in with a session writes it. The reason of a session needs a column: the baseline of each dialect is edited in place until the first tag (ADR 322).
 - Does this change keep the floor of two working paths? Yes. Owner decision, 13 Nov 2026 (queue P19): every change other than disable, delete and sweep keeps the floor. This change adds no way to disable or delete an account.
 - Where does the session limit value come from? A setting in the generic settings API, with the range, the default and the shorter-of rule of the temporary administrator session limit. The effective value shows in the API.
-- How does the session end at the limit? The sealed cookie holds the expiry. The server denies each request at or after it and writes an audit entry. Early end uses the session generation.
+- How does the session end at the limit? Main ends a break-glass session at `session.breakGlassMaxLength` from the sign-in. Early end uses the session generation.
 - Can the 503 rule trap a session? No. Sign-out and the early end of a session are exempt, so a person can always end a session.
 - What if the alert audit write fails? The sign-in fails closed with no session, because the audit entry is the alert record.
 - What if the process stops between the commit and the WARN line? The audit entry exists and is the alert of record. The WARN line can be lost.
 - Can a wrong passkey assertion with a valid reason cause an alert? No. The assertion is checked first.
-- Does the 90-day rule come from an ADR? The issue quotes ADR 70 decision 26 for it. The pack text is cut off, so this change cites the issue and states no more.
+- Which test period? ADR 70 decision 26: every 30 days, a setting of at most 45 days (owner comment on issue 628, 2026-10-15).
+- Where does the test state show? On the list of the break-glass accounts, the API of these accounts. The generic principal response stays as it is.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

@@ -220,6 +220,10 @@ type Recorder func(ctx context.Context, reason string)
 //   - Refusal is the refusal that the client must keep. Code is its code of
 //     the catalog, and Detail is its text on one line.
 //
+// Record is the ID of the decision record of an allowed write, or empty when
+// no gate wrote a record (for example, while the gates are off). The audit
+// entry of the write can name it.
+//
 // The audit entry of each refusal is written before Admit returns.
 type Outcome struct {
 	Allowed     bool
@@ -227,6 +231,7 @@ type Outcome struct {
 	Refusal     *gate.RefusalError
 	Code        string
 	Detail      string
+	Record      gate.RecordID
 }
 
 // The messages of the refusals that the Admitter makes. Each one is the
@@ -370,7 +375,7 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 		return refuse(ctx, log, w, record, stateUnreadable(w.StateErr)), true
 	}
 
-	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: ""}, false
+	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could
@@ -420,7 +425,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
 		record(ctx, "the store cannot take the decision record")
 
-		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: ""}
+		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 	}
 
 	refused, ok := errors.AsType[*gate.RefusalError](err)
@@ -457,7 +462,7 @@ func (a *Admitter) admitDecision(
 	// guard, cannot let a write through with no error. It does not rely on
 	// the gate service.
 	if d.Result == gate.ResultAllow || d.Result == gate.ResultWarn {
-		return Outcome{Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: ""}
+		return Outcome{Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: d.Record}
 	}
 
 	faultlog.LogFault(
@@ -525,7 +530,7 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 
 	return Outcome{
 		Allowed: false, Unavailable: nil, Refusal: refused, Code: code,
-		Detail: Detail(refused, code, w.Unit.Namespace().String()),
+		Detail: Detail(refused, code, w.Unit.Namespace().String()), Record: "",
 	}
 }
 

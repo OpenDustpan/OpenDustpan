@@ -127,7 +127,7 @@ func checkAgentRef(ref AgentRef) error {
 // a drift check is a refresh.
 func checkKinds(req *StartRequest) error {
 	if !req.Operation.Valid() {
-		return fmt.Errorf("%w: unknown operation %q", ErrInvalid, req.Operation)
+		return fmt.Errorf("%w: unknown operation", ErrInvalid)
 	}
 
 	if req.Executor != "" && !req.Executor.Valid() {
@@ -256,12 +256,17 @@ func checkUnitName(name string) error {
 // unitOf finds the unit. A unit that does not exist gives an error that wraps
 // identity.ErrDenied with the text that a refusal of the actions has, so that
 // the answer is no oracle for the names of units.
-func (s *service) unitOf(ctx context.Context, ref identity.Object) (identity.Object, error) {
+func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *StartRequest) (identity.Object, error) {
+	ref := req.Unit
 	if !ref.IsUnit() {
 		return identity.Object{}, fmt.Errorf("%w: the object of a job must be a unit", ErrInvalid)
 	}
 
 	if err := checkUnitName(ref.UnitName()); err != nil {
+		return identity.Object{}, err
+	}
+
+	if err := s.authorizeReference(ctx, a, source, req); err != nil {
 		return identity.Object{}, err
 	}
 
@@ -278,7 +283,8 @@ func (s *service) unitOf(ctx context.Context, ref identity.Object) (identity.Obj
 	// Defense in depth: the resolver and the planner check the unit too.
 	// This check stays so that a new resolver cannot give the service a unit
 	// of another namespace or a unit with no stable ID.
-	if !unit.IsUnit() || unit.UnitID() == "" || unit.Namespace() != ref.Namespace() || unit.Tool() != ref.Tool() {
+	if !unit.IsUnit() || unit.UnitID() == "" || unit.Namespace() != ref.Namespace() || unit.Tool() != ref.Tool() ||
+		unit.UnitName() != ref.UnitName() {
 		return identity.Object{}, fmt.Errorf("%w: the unit resolver gave another unit than %s", ErrInvalid,
 			ref.String())
 	}
@@ -288,8 +294,8 @@ func (s *service) unitOf(ctx context.Context, ref identity.Object) (identity.Obj
 
 // preAuthorize returns nil when the principal of a holds the start action of
 // one executor that can do the operation of req, and a *DeniedError for the
-// last action that the authorizer refused when it holds none. A request that
-// names an executor is checked for that executor alone.
+// last refusal on a resolved unit. For a name, report the runner action first.
+// A request that names an executor is checked for that executor alone.
 func (s *service) preAuthorize(ctx context.Context, a Actor, unit identity.Object, req *StartRequest) error {
 	kinds := []ExecutorKind{ExecutorRunner, ExecutorWriteBack}
 	if req.Executor != "" {
@@ -314,7 +320,9 @@ func (s *service) preAuthorize(ctx context.Context, a Actor, unit identity.Objec
 		case err == nil:
 			return nil
 		case errors.Is(err, identity.ErrDenied):
-			denied = &DeniedError{Action: action, Object: unit, Err: err}
+			if denied == nil || unit.UnitID() != "" {
+				denied = &DeniedError{Action: action, Object: unit, Err: err}
+			}
 		default:
 			return fmt.Errorf("authorize %s: %w", action, err)
 		}
@@ -515,8 +523,9 @@ func checkAllGates(gates [][]Gate) error {
 
 // create decides, builds the job and stores it.
 func (s *service) create(
-	ctx context.Context, a Actor, source SourceKind, req *StartRequest, spec Spec,
+	ctx context.Context, a Actor, origin startOrigin, req *StartRequest, spec Spec,
 ) (Job, bool, error) {
+	source := origin.source
 	exec, ok := s.executors[spec.Executor]
 	if !ok {
 		return Job{}, false, fmt.Errorf("%w: no executor of kind %q is installed", ErrUnsupported, spec.Executor)
@@ -564,7 +573,7 @@ func (s *service) create(
 		gates = WithConfirmations(kinds, gates)
 	}
 
-	starterID, err := s.starterIDOf(ctx, a)
+	starterID, err := s.creationID(ctx, a, origin)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -578,7 +587,7 @@ func (s *service) create(
 		return Job{}, false, err
 	}
 
-	return s.persist(ctx, &j, fence, e)
+	return s.persist(ctx, &j, fence, e, func() error { return s.checkStartWrite(ctx, a, req, &j, origin) })
 }
 
 // checkGates refuses a set of approval gates of one phase that the matching
@@ -951,7 +960,13 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 // needs approval stores the job in awaiting-approval in the same
 // transaction as the create, so a failure never leaves a queued job with a
 // closed gate, and a retry with the key finds the job as it should be.
-func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e audit.Entry) (Job, bool, error) {
+func (s *service) persist(
+	ctx context.Context,
+	j *Job,
+	fence namespace.Fence,
+	e audit.Entry,
+	checkWrite func() error,
+) (Job, bool, error) {
 	// Defense in depth: the store refuses a clear of an expired key with no
 	// audit entry too, and it validates the entry of the start; this check
 	// stays so that a new caller cannot create a job with no record.
@@ -976,28 +991,37 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 		j.State = StateAwaitingApproval
 	}
 
-	stored, isNew, err := s.store.Create(ctx, *j, dispatch, fence, entries)
+	// Only a store conflict can queue a job. An authorization failure
+	// must never enter the retry path, even if it wraps the same error.
+	if err := checkWrite(); err != nil {
+		return Job{}, false, err
+	}
 
+	stored, isNew, err := s.store.Create(ctx, *j, dispatch, fence, entries)
 	if wait := waitOf(dispatch, err); wait != WaitNone {
 		j.Wait = wait
+		if checkErr := checkWrite(); checkErr != nil {
+			return Job{}, false, checkErr
+		}
+
 		stored, isNew, err = s.store.Create(ctx, *j, nil, fence, entries)
 	}
 
-	if err != nil {
-		// Fail closed: the store refused the job request, so no job starts. The
-		// refusal gets a record of its own, because the failed transaction
-		// wrote none. If that record fails too, the start stays refused and the
-		// error says that the refusal has no record.
-		if errors.Is(err, ErrInvalid) {
-			if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
-				return Job{}, false, unrecordedRefusal(err)
-			}
-		}
-
-		return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))
+	if err == nil {
+		return stored, isNew, nil
 	}
 
-	return stored, isNew, nil
+	// Fail closed: the store refused the job request, so no job starts. The
+	// refusal gets a record of its own, because the failed transaction
+	// wrote none. If that record fails too, the start stays refused and the
+	// error says that the refusal has no record.
+	if errors.Is(err, ErrInvalid) {
+		if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
+			return Job{}, false, unrecordedRefusal(err)
+		}
+	}
+
+	return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))
 }
 
 // refusedStartReason returns the reason of the audit entry of a start that the

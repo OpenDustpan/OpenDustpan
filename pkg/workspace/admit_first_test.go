@@ -36,7 +36,11 @@ func TestAdmitFirstRequests(t *testing.T) {
 
 	writeAt := func(ref workspace.Ref, lockID string) func(*workspace.Service) error {
 		return func(s *workspace.Service) error {
-			return s.AdmitFirstWrite(t.Context(), ref, workspace.StreamInput{Holder: "ci", LockID: lockID, MD5: ""})
+			return s.AdmitFirstWrite(
+				t.Context(),
+				ref,
+				workspace.StreamInput{Holder: "ci", LockID: lockID, MD5: "", ExpectCurrent: nil},
+			)
 		}
 	}
 

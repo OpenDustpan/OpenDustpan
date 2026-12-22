@@ -569,7 +569,7 @@ func TestJobActionRoutesRedactRefuses(t *testing.T) {
 			errcode.JobInvalid),
 		refusedBody("no reason", `{"version":"jlv-1",`+one+`,"reason":""}`, bad, errcode.JobInvalid),
 		refusedBody("hidden character in the reason", hiddenReason, bad, errcode.JobInvalid),
-		refusedBody("too large", `{"version":"jlv-1","reason":"`+strings.Repeat("a", 2<<20)+`"}`,
+		refusedBody("too large", `{"version":"jlv-1","reason":"`+strings.Repeat("a", jobsapi.MaxRedactBody)+`"}`,
 			http.StatusRequestEntityTooLarge, errcode.RequestBodyTooLarge),
 		refusedBody("idempotency key", goodRedact, bad, errcode.RequestIdempotencyKeyInvalid, "Idempotency-Key", "k1"),
 	}
@@ -580,7 +580,7 @@ func TestJobActionRoutesRedactRefuses(t *testing.T) {
 
 			r := newActionsRig(t, holdsRedact()...)
 
-			checkRefusedBody(t, r, redactURL(), tc, 1<<20)
+			checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
 
 			if len(r.svc.redacted()) != 0 {
 				t.Error("a refused request called the service")

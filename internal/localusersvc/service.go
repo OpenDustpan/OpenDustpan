@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -133,11 +134,13 @@ type Config struct {
 	// SSO reports whether the installation has an identity provider: a
 	// provider of the configuration or an enabled stored provider.
 	SSO func(ctx context.Context) (bool, error)
-	// NoPublicURL says that the server has no public URL, so the console
-	// cannot start a password sign-in: the session cookie and the check of
-	// the request origin need it. It turns the password sign-in off, with the
-	// source SourcePublicURL, whatever the setting says.
-	NoPublicURL bool
+	// ConsoleSignIn is the condition that decides whether the server has a
+	// console sign-in. The password sign-in needs one: the session cookie and
+	// the check of the request origin need it. A condition that turns the
+	// sign-in off turns the password sign-in off, with the condition as the
+	// source, whatever the setting says. New refuses a value that is not a
+	// known condition.
+	ConsoleSignIn consolesignin.Condition
 	// Reach reads the reach of a principal for the check of a reset. A
 	// config with a nil field makes each reset fail closed.
 	Reach access.ReachConfig
@@ -158,21 +161,21 @@ var ErrMissingDependency = errors.New("localusersvc: missing dependency")
 
 // Service is the service of the local users.
 type Service struct {
-	store       Stores
-	principals  Principals
-	hasher      localuser.PasswordHasher
-	blocklist   localuser.Blocklist
-	audit       Auditor
-	locks       authgate.NameLockCounter
-	keys        NameKeys
-	settings    Settings
-	sso         func(ctx context.Context) (bool, error)
-	noPublicURL bool
-	reach       access.ReachConfig
-	subjects    Subjects
-	now         func() time.Time
-	log         *slog.Logger
-	kind        installation.Kind
+	store         Stores
+	principals    Principals
+	hasher        localuser.PasswordHasher
+	blocklist     localuser.Blocklist
+	audit         Auditor
+	locks         authgate.NameLockCounter
+	keys          NameKeys
+	settings      Settings
+	sso           func(ctx context.Context) (bool, error)
+	consoleSignIn consolesignin.Condition
+	reach         access.ReachConfig
+	subjects      Subjects
+	now           func() time.Time
+	log           *slog.Logger
+	kind          installation.Kind
 
 	dummyMu sync.Mutex
 	dummy   localuser.PasswordHash
@@ -196,6 +199,10 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: name locks", ErrMissingDependency)
 	case cfg.Keys == nil:
 		return nil, fmt.Errorf("%w: name lock key", ErrMissingDependency)
+	case !cfg.ConsoleSignIn.On() && !cfg.ConsoleSignIn.Off():
+		// Fail closed: an empty or unknown condition never turns the password
+		// sign-in on.
+		return nil, fmt.Errorf("%w: console sign-in condition %q", ErrMissingDependency, cfg.ConsoleSignIn)
 	}
 
 	now := cfg.Now
@@ -218,7 +225,7 @@ func New(cfg Config) (*Service, error) {
 		locks:      cfg.Locks,
 		keys:       cfg.Keys,
 		settings:   cfg.Settings,
-		sso:        cfg.SSO, noPublicURL: cfg.NoPublicURL, reach: cfg.Reach, subjects: cfg.Subjects,
+		sso:        cfg.SSO, consoleSignIn: cfg.ConsoleSignIn, reach: cfg.Reach, subjects: cfg.Subjects,
 		now:     now,
 		kind:    cfg.Kind,
 		dummyMu: sync.Mutex{},
@@ -243,9 +250,18 @@ const (
 	SourceDefault Source = "default"
 	// SourceSet means that a setting gives the value.
 	SourceSet Source = "set"
-	// SourcePublicURL means that the server has no public URL, so the
+	// SourceNoPublicURL means that the server has no public URL, so the
 	// password sign-in is off whatever the setting says.
-	SourcePublicURL Source = "public-url"
+	SourceNoPublicURL = Source(consolesignin.NoPublicURL)
+	// SourcePublicURLNotUsable means that the public URL is not https and not
+	// http on a loopback host, so the password sign-in is off.
+	SourcePublicURLNotUsable = Source(consolesignin.PublicURLNotUsable)
+	// SourceNoSessions means that the store of the server keeps no console
+	// sessions, so the password sign-in is off.
+	SourceNoSessions = Source(consolesignin.NoSessions)
+	// SourceNoProviders means that the store of the server keeps no sign-in
+	// providers, so the password sign-in is off.
+	SourceNoProviders = Source(consolesignin.NoProviders)
 )
 
 // Policy is the effective password policy of the installation.
@@ -307,8 +323,8 @@ func (s *Service) Policy(ctx context.Context) (Policy, error) {
 
 	// The server cannot start a sign-in without a public URL. The policy shows
 	// the effective value and its cause, so a person can ask why it is off.
-	if s.noPublicURL {
-		p.Enabled, p.EnabledSource = false, SourcePublicURL
+	if !s.consoleSignIn.On() {
+		p.Enabled, p.EnabledSource = false, Source(s.consoleSignIn)
 	}
 
 	return p, nil
@@ -381,17 +397,20 @@ func (s *Service) value(ctx context.Context, key string) (string, error) {
 	return item.Value, nil
 }
 
-// requireEnabled returns ErrPublicURLRequired while the server has no public
-// URL, ErrPasswordSignInOff while the password sign-in is off, and the policy
-// otherwise.
+// requireEnabled returns the error of the cause while the server has no
+// console sign-in (see ConsoleSignInError), ErrPasswordSignInOff while the
+// password sign-in is off, and the policy otherwise.
 func (s *Service) requireEnabled(ctx context.Context) (Policy, error) {
 	p, err := s.Policy(ctx)
 	if err != nil {
 		return Policy{}, err
 	}
 
-	if p.EnabledSource == SourcePublicURL {
-		return Policy{}, localuser.ErrPublicURLRequired
+	// Defense in depth: Policy turns the sign-in off for this condition too.
+	// This check stays so that a change to Policy never lets a password check
+	// run with no console sign-in.
+	if !s.consoleSignIn.On() {
+		return Policy{}, ConsoleSignInError(s.consoleSignIn)
 	}
 
 	if !p.Enabled {
@@ -566,4 +585,21 @@ func contextWords(userName, displayName string) []string {
 	words = append(words, userName)
 
 	return append(words, parts...)
+}
+
+// ConsoleSignInError returns the error of a password check on a server that
+// has no console sign-in, for the cause c. An unknown cause, the empty value
+// included, returns ErrPublicURLRequired: it fails closed.
+func ConsoleSignInError(c consolesignin.Condition) error {
+	errs := map[consolesignin.Condition]error{
+		consolesignin.PublicURLNotUsable: localuser.ErrPublicURLNotUsable,
+		consolesignin.NoSessions:         localuser.ErrStoreKeepsNoSessions,
+		consolesignin.NoProviders:        localuser.ErrStoreKeepsNoProviders,
+	}
+
+	if err, ok := errs[c]; ok {
+		return err
+	}
+
+	return localuser.ErrPublicURLRequired
 }

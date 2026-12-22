@@ -404,8 +404,11 @@ func (l *restoreServiceLive) stageCallCount() int {
 // when non-nil, holds FinishRestore open, so tests prove the single-restore
 // slot stays held until the row reaches its end state.
 type restoreServiceRegistry struct {
-	mu          sync.Mutex
-	rows        map[backup.RestoreID]backup.RestoreRecord
+	mu   sync.Mutex
+	rows map[backup.RestoreID]backup.RestoreRecord
+	// swapTries counts the swap tries of each restore, as the swap_tries
+	// column of a store does.
+	swapTries   map[backup.RestoreID]int
 	finishBlock chan struct{}
 	// worker runs the restore operations while a test waits, and runErr is
 	// the error of its last run.
@@ -417,6 +420,7 @@ func newRestoreServiceRegistry() *restoreServiceRegistry {
 	return &restoreServiceRegistry{
 		mu:          sync.Mutex{},
 		rows:        map[backup.RestoreID]backup.RestoreRecord{},
+		swapTries:   map[backup.RestoreID]int{},
 		finishBlock: nil,
 		worker:      nil,
 		runErr:      nil,
@@ -562,6 +566,32 @@ func (r *restoreServiceRegistry) deferCleanup(id backup.RestoreID, wait string) 
 	r.rows[id] = row
 
 	return row.CleanupDeferrals, true, nil
+}
+
+// countSwapTry counts one swap try of the applying restore id, as a store
+// does, and returns the count of the tries before it, and false when the
+// count was at its limit already.
+func (r *restoreServiceRegistry) countSwapTry(id backup.RestoreID) (int, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	row, ok := r.rows[id]
+	if !ok {
+		return 0, false, backup.ErrRestoreNotFound
+	}
+
+	if row.State != backup.RestoreApplying {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	tries := r.swapTries[id]
+	if tries > backup.MaxSwapRollbacks {
+		return tries, false, nil
+	}
+
+	r.swapTries[id] = tries + 1
+
+	return tries, true, nil
 }
 
 // setWorker sets the service whose restore operations waitRestoreEnd runs:
@@ -792,6 +822,7 @@ func newRestoreServiceSetupOn(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	}
 	change(&cfg)
 
@@ -977,6 +1008,7 @@ func TestRestoreSecondStartWhileRunningConflicts(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new second service: %v", err)
@@ -1099,6 +1131,7 @@ func TestRestoreMutatedTargetCannotApply(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1333,6 +1366,7 @@ func TestRestoreFailureLogsCauseWithoutDriverDetail(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1471,6 +1505,7 @@ func TestRestorePreservesPreBackupAcrossSwap(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1560,6 +1595,7 @@ func restoreServiceWithHook(
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service with a hook: %v", err)
@@ -1599,6 +1635,7 @@ func restoreServiceAdmitting(
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service with an admit hook: %v", err)
@@ -1791,6 +1828,7 @@ func TestRestoreRefusesForeignDescriptorPath(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1894,6 +1932,7 @@ func TestRestoreRefusesOtherFormat(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

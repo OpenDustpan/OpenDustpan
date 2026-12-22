@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -92,6 +93,11 @@ type Config struct {
 	// download and the registry publish action of each plugin publish at the
 	// point of use.
 	Authorizer Authorizer
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil means that no
+	// caller is known to hold one: each such entry goes to the installation
+	// scope.
+	Grants GrantHolders
 	// Audit is required: it records the refused publishes.
 	Audit Auditor
 	// ServerAudit is required: it records the refusals that name no namespace
@@ -121,6 +127,10 @@ type Config struct {
 	// at the same time. Zero means DefaultMaxPluginSpoolsPerPrincipal. A download with
 	// no caller counts against MaxPluginSpools only. New refuses a negative value.
 	MaxPluginSpoolsPerPrincipal int
+	// PluginURLs signs the download URLs of the registry lookup of the Pulumi
+	// CLI with a purpose key of the session key ring. Nil means no signer:
+	// the lookup and the signed download answer ErrNoSigner.
+	PluginURLs *pluginurl.Signer
 }
 
 // DefaultMaxPluginSpoolsPerPrincipal is the default bound of the plugin downloads
@@ -153,6 +163,12 @@ type Authorizer interface {
 	Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
 }
 
+// GrantHolders tells whether a principal holds a grant that applies to a
+// namespace. The Authorizer of package access implements it.
+type GrantHolders interface {
+	HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error)
+}
+
 // Service implements the use cases of the registry.
 type Service struct {
 	store      registry.Store
@@ -162,6 +178,7 @@ type Service struct {
 	blobs      blob.Store
 	namespaces Namespaces
 	authorizer Authorizer
+	grants     GrantHolders
 	auditor    Auditor
 	// server writes the entries of the installation scope.
 	server audit.ServerStore
@@ -185,6 +202,8 @@ type Service struct {
 	// production, which means the temporary directory of the system. A test of
 	// the package sets it to check that no spool file keeps a name.
 	spoolDir string
+	// pluginURLs signs the plugin download URLs, or is nil.
+	pluginURLs *pluginurl.Signer
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -241,6 +260,7 @@ func New(cfg Config) (*Service, error) {
 		blobs:      cfg.Blobs,
 		namespaces: cfg.Namespaces,
 		authorizer: cfg.Authorizer,
+		grants:     cfg.Grants,
 		auditor:    cfg.Audit,
 		server:     cfg.ServerAudit,
 		limiter:    cfg.DenialLimiter,
@@ -252,6 +272,7 @@ func New(cfg Config) (*Service, error) {
 		maxModule:  cfg.MaxModuleArchiveBytes,
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
+		pluginURLs: cfg.PluginURLs,
 		spoolDir:   "",
 	}
 

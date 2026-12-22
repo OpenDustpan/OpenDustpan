@@ -2,12 +2,17 @@ package profile_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // openSession opens the root profile with body and returns the session ID.
@@ -268,14 +273,21 @@ func testOneOpenRefusal(t *testing.T, tc openRefusalRow) {
 	const name = "root"
 
 	if tc.name == "import cycle" {
-		f.create(t, "loop", "schemaVersion: 1\nimports: [root]\nvalues:\n  y: 2\n")
+		// The save refuses a cycle, so the test stores the cycle that a later
+		// revision of an import can make: loop gets its import of root after
+		// root exists.
+		f.create(t, "loop", "schemaVersion: 1\nvalues:\n  y: 2\n")
+		f.create(t, name, tc.doc)
+		storeImport(t, f, "loop", "root", "schemaVersion: 1\nimports: [root]\nvalues:\n  y: 2\n")
 	}
 
-	if tc.name == "final value" {
+	switch tc.name {
+	case "import cycle":
+	case "final value":
 		// The root holds a final region; the import replaces it.
 		f.create(t, "base", tc.doc)
 		f.create(t, name, "schemaVersion: 1\nimports: [base]\nvalues:\n  region: eu-west-2\n")
-	} else {
+	default:
 		f.create(t, name, tc.doc)
 	}
 
@@ -289,6 +301,55 @@ func testOneOpenRefusal(t *testing.T, tc openRefusalRow) {
 	if tc.code != errcode.RequestBodyInvalid {
 		errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, tc.status, []byte(got.body),
 			errcodetest.Want{Code: tc.code, Args: nil, RequestBody: nil})
+	}
+}
+
+// storeImport writes doc, which imports the profile target, as the next
+// revision of the profile name, straight to the store. It skips the checks
+// of a save.
+func storeImport(t *testing.T, f fixture, name, target, doc string) {
+	t.Helper()
+
+	ctx := t.Context()
+	ps := f.store.Profiles()
+
+	ns, err := f.store.GetNamespace(ctx, "acme")
+	if err != nil {
+		t.Fatalf("get namespace: %v", err)
+	}
+
+	p, err := ps.Get(ctx, ns.Name, profile.RefByName(profile.Name(name)))
+	if err != nil {
+		t.Fatalf("get %s: %v", name, err)
+	}
+
+	tp, err := ps.Get(ctx, ns.Name, profile.RefByName(profile.Name(target)))
+	if err != nil {
+		t.Fatalf("get %s: %v", target, err)
+	}
+
+	r := profile.Revision{
+		Profile:   p.ID,
+		Number:    p.Latest + 1,
+		Document:  []byte(doc),
+		SHA256:    fmt.Sprintf("%064x", p.Latest+1),
+		Author:    "admin",
+		CreatedAt: p.UpdatedAt.Add(time.Second),
+		Reason:    "",
+		Reads:     []profile.ID{tp.ID},
+		Retracted: nil,
+	}
+	e := audit.Entry{
+		At: r.CreatedAt, Namespace: ns.Name, Subject: "admin", IDPSubject: "", TokenID: "",
+		Action: string(identity.ActionProfileWrite), Object: ns.Name.String(), Version: "", ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "",
+		Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
+	}
+
+	at := profile.Anchor{Namespace: ns.Name, ID: p.ID, Latest: p.Latest}
+	if _, err = ps.Save(ctx, at, r, ns.Fence(), []audit.Entry{e}); err != nil {
+		t.Fatalf("store revision of %s: %v", name, err)
 	}
 }
 
@@ -440,4 +501,10 @@ func testOpenReadAfterRevoke(t *testing.T) {
 	// whether the session still reads.
 	got = readSession(t, f, id, "")
 	wantCode(t, "second read", got, http.StatusForbidden)
+
+	// A new grant does not bring the session back: the denial deleted it.
+	delete(f.denied, open)
+
+	got = readSession(t, f, id, "")
+	wantCode(t, "read after a new grant", got, http.StatusNotFound)
 }

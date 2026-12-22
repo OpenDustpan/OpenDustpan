@@ -201,8 +201,9 @@ func TestCallerIdempotency(t *testing.T) {
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 	sess := e.freshSignIn(t)
 
@@ -331,8 +332,9 @@ func TestCallerHostile(t *testing.T) {
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: nil, hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 	sess := e.freshSignIn(t)
 
@@ -612,6 +614,7 @@ func TestCallerTokenManageOwnRefused(t *testing.T) {
 		idempotency:       false,
 		failTempAdminRead: false,
 		wrapGates:         nil,
+		wrapUnitLocks:     nil,
 		lockout:           nil,
 	})
 	sess := e.freshSignIn(t)
@@ -690,6 +693,7 @@ func ownTokenScenarios() map[string]headertest.Scenario {
 				idempotency:       true,
 				failTempAdminRead: false,
 				wrapGates:         nil,
+				wrapUnitLocks:     nil,
 				lockout:           nil,
 			})
 			sess := e.freshSignIn(t)
@@ -736,6 +740,10 @@ func ownTokenScenarios() map[string]headertest.Scenario {
 		"createOwnToken": scenario(http.MethodPost, "", ownTokenBody(), created),
 		"deleteOwnToken": scenario(http.MethodDelete, "{id}", "", revoked),
 		"rotateOwnToken": scenario(http.MethodPost, "/rotate", `{}`, created),
+		"setOwnTokenIPAllowlist": scenario(
+			http.MethodPut, "/ip-allowlist", `{"cidrs":["10.0.0.0/8"]}`, nil,
+		),
+		"deleteOwnTokenIPAllowlist": scenario(http.MethodDelete, "/ip-allowlist", "", nil),
 	}
 }
 

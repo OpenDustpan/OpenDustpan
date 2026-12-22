@@ -152,20 +152,26 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, p identi
 	// Fail closed: the version document is served only while the namespace
 	// trusts the key that signed the release. A removed key answers 404, as
 	// for the download document of the team protocol.
-	if _, err := h.registry.service.SigningKey(ctx, rel); err != nil {
-		h.registryServiceError(ctx, w, err)
+	if _, keyErr := h.registry.service.SigningKey(ctx, rel); keyErr != nil {
+		h.registryServiceError(ctx, w, keyErr)
+
+		return
+	}
+
+	signer, err := h.registry.signer(ctx)
+	if err != nil {
+		h.signingUnavailable(ctx, w, err)
 
 		return
 	}
 
 	base := h.baseURL.BaseURL(r)
-	expires := h.registry.now().Add(h.registry.ttl)
 
 	archives := make(map[string]mirrorArchive, len(rel.Archives))
 	for _, a := range rel.Archives {
 		sum := registryFile{obj.Namespace(), r.PathValue("type"), version, a.SHA256}
 		archives[a.Platform] = mirrorArchive{
-			URL: h.registry.fileURL(base, sum, expires),
+			URL: fileURL(base, signer, sum),
 			// The SHA-256 of the stored archive bytes, which the server
 			// checked at publish. The server does not unpack an archive, so
 			// it serves no h1 hash.

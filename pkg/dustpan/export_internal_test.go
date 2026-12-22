@@ -161,7 +161,21 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, func() {})
+	_, err := newRegistryService(cfg, nil, nil, func() {})
+
+	return err
+}
+
+// NewRegistryProtocolWithoutRingForTest builds the settings of the registry
+// protocol from opts as a server does, with the public URL publicURL and no
+// session key ring.
+func NewRegistryProtocolWithoutRingForTest(publicURL string, opts ...Option) error {
+	cfg := defaultSettings()
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	_, err := newRegistryProtocol(cfg, nil, publicURL, nil, func() {})
 
 	return err
 }
@@ -349,6 +363,7 @@ func adapterHandlerSetter(a *adapters, name string) func(http.Handler) {
 		"triggers":       func(h http.Handler) { a.triggers = h },
 		"unitsettings":   func(h http.Handler) { a.unitSettings = h },
 		"drift":          func(h http.Handler) { a.drift = h },
+		"changeorders":   func(h http.Handler) { a.changeOrders = h },
 		"registry":       func(h http.Handler) { a.registry = h },
 		"sourcefilter":   func(h http.Handler) { a.sourceFilter = h },
 		"trustrules":     func(h http.Handler) { a.trustRules = h },

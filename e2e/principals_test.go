@@ -33,6 +33,17 @@ type e2eGroup struct {
 	ClosedToIdentityProvider bool   `json:"closedToIdentityProvider"`
 	// Protected is a pointer, so that a missing field is not a false flag.
 	Protected *bool `json:"protected"`
+	// ProtectedBy names one grant that makes the group protected, or is
+	// null.
+	ProtectedBy *e2eProtectionCause `json:"protectedBy"`
+}
+
+// e2eProtectionCause is the cause of the protected flag of a group.
+type e2eProtectionCause struct {
+	GrantID string   `json:"grantID"`
+	Action  string   `json:"action"`
+	Object  string   `json:"object"`
+	ActAs   []string `json:"actAs"`
 }
 
 // TestPrincipalsAndGroups drives every principal and group route of the
@@ -131,6 +142,7 @@ func runPrincipalsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkPrincipalChanges(ctx, t, env, fx)
 	checkPrincipalPaging(ctx, t, env, fx)
 	checkHousekeepingPrincipals(ctx, t, env)
+	checkHousekeepingRefusals(ctx, t, env)
 
 	for _, step := range []principalStep{
 		{http.MethodDelete, members + "/" + alice.ID, "", http.StatusNoContent},
@@ -612,6 +624,10 @@ var freshAuthRules = []freshAuthRule{
 		// an act-as edge.
 		regexp.MustCompile(`^/api/server/groups/[^/]+(?:/members(?:/[^/]+)?)?$`),
 		[]string{http.MethodPost, http.MethodDelete},
+	},
+	{
+		regexp.MustCompile(`^/api/server/groups/[^/]+/trust$`),
+		[]string{http.MethodPut, http.MethodDelete},
 	},
 	{
 		regexp.MustCompile(`^/api/dustpan/v1/git-host-(?:apps|installations)/[^/]+$`),

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,12 +90,54 @@ func runRefusedActionsOnStore(t *testing.T, pulumiCLI, tofuCLI e2e.Install, stor
 
 	env.WritePulumiProject(t, refusedProgram)
 	runPulumiRefusal(t, env, pulumiCLI, maintainer, viewer)
+	runForcedDeleteRefusal(t, env, pulumiCLI, maintainer, issueRefusalPerson(ctx, t, env, "cy", "admin"))
 
 	writeRefusalTofuProject(t, env)
 	runTofuRefusal(t, env, tofuCLI, maintainer, viewer)
 	runTofuHTTPRefusal(t, env, tofuCLI, maintainer, viewer)
 
 	checkRefusalAudit(ctx, t, env)
+}
+
+// runForcedDeleteRefusal proves the override of the delete guard with the real
+// Pulumi CLI. The stack of the refusal test gets one managed resource. Then
+// pulumi stack rm --force as the maintainer is refused, because the role does
+// not hold unit:delete-forced, the stack stays, and the namespace log holds a
+// denied entry for that action. The same command as an admin deletes the stack.
+func runForcedDeleteRefusal(t *testing.T, env *e2e.Env, cli e2e.Install, maintainer, admin *refusalPerson) {
+	t.Helper()
+
+	ctx := t.Context()
+	env.SeedResourcesIn(ctx, t, refusalNamespace, "web", "prod")
+
+	rm := []string{"stack", "rm", "--yes", "--force", "--stack", refusalNamespace + "/web/prod"}
+
+	res := runRefusalCLI(t, env, cli, maintainer, rm...)
+	if res.ExitCode == 0 || !strings.Contains(res.Stdout+res.Stderr, "unit:delete-forced") {
+		t.Fatalf("pulumi stack rm --force as maintainer exits %d, want a refusal that names unit:delete-forced:\n%s%s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+
+	if id, status, err := env.StackID(ctx, refusalNamespace, "web", "prod"); err != nil || status != http.StatusOK ||
+		id == "" {
+		t.Fatalf("the stack after the refused delete: status %d, err %v, want it to stay", status, err)
+	}
+
+	entries, err := fetchAuditEntries(ctx, env, refusalNamespace)
+	if err != nil {
+		t.Fatalf("list %s audit entries: %v", refusalNamespace, err)
+	}
+
+	if !slices.ContainsFunc(entries, func(e auditListItem) bool {
+		return e.Subject == e2e.SignInSubject("ann@example.com") && e.Outcome == "denied" &&
+			e.Action == "unit:delete-forced"
+	}) {
+		t.Fatalf("the %s log holds no denied unit:delete-forced entry of the maintainer", refusalNamespace)
+	}
+
+	if res = runRefusalCLI(t, env, cli, admin, rm...); res.ExitCode != 0 {
+		t.Fatalf("pulumi stack rm --force as admin exits %d:\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
 }
 
 // issueRefusalPerson creates a person with role on the refusal namespace, and

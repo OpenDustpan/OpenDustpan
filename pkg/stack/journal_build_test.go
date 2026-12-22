@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -463,6 +464,7 @@ func newBuildFixtureGuarded(
 	}
 
 	config := stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -674,6 +676,167 @@ func TestJournalBuildCancelStoresReplay(t *testing.T) {
 
 	if keys := f.journalKeys(t, s.Update.ID); len(keys) != 0 {
 		t.Fatalf("journal keys after cancel = %v, want none", keys)
+	}
+}
+
+// cliVersionReplayer is a replayer that takes the CLI version of the update
+// through the optional port, the way a composition root hands the replayer
+// to the service.
+type cliVersionReplayer struct {
+	inner *pulumijournal.Replayer
+}
+
+// builtManifest is the manifest of a built checkpoint.
+type builtManifest struct {
+	Magic   string `json:"magic"`
+	Version string `json:"version"`
+}
+
+// manifestNames is the deployment document that holds the manifest.
+type manifestNames struct {
+	Manifest builtManifest `json:"manifest"`
+}
+
+func (r cliVersionReplayer) Replay(
+	ctx context.Context,
+	openBase func(context.Context) (io.ReadCloser, error),
+	batches [][]byte,
+	out io.Writer,
+) error {
+	return r.inner.Replay(ctx, openBase, batches, out)
+}
+
+func (r cliVersionReplayer) WithCLIVersion(version string) struct{ stack.JournalReplayer } {
+	return struct{ stack.JournalReplayer }{JournalReplayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
+}
+
+// TestJournalBuildNamesTheCLIVersion checks that the build gives the CLI
+// version of the update to a replayer that takes it, so the manifest of the
+// built checkpoint names the CLI that ran the update. A replayer without the
+// port keeps the empty version, which the other build tests replay.
+func TestJournalBuildNamesTheCLIVersion(t *testing.T) {
+	t.Parallel()
+
+	clk := newClock()
+	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
+
+	ctx := t.Context()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+
+	u, err := f.svc.Create(ctx, f.ref, plan)
+	if err != nil {
+		t.Fatalf("create journaled update: %v", err)
+	}
+
+	s, err := f.svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0"}, 1)
+	if err != nil {
+		t.Fatalf("start journaled update: %v", err)
+	}
+
+	batches := [][]byte{
+		journalBatch(beginEntry(1, 1)),
+		journalBatch(successEntry(2, 1, newResource)),
+	}
+
+	for _, body := range batches {
+		if appendErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, body); appendErr != nil {
+			t.Fatalf("append journal batch: %v", appendErr)
+		}
+	}
+
+	if _, completeErr := f.svc.Complete(ctx, f.ref, s.Update.ID, s.Token, stack.StatusSucceeded); completeErr != nil {
+		t.Fatalf("complete journaled update: %v", completeErr)
+	}
+
+	cp, err := f.svc.Export(ctx, f.ref)
+	if err != nil {
+		t.Fatalf("export after complete: %v", err)
+	}
+
+	var built manifestNames
+
+	if err := json.Unmarshal(cp.Deployment, &built); err != nil {
+		t.Fatalf("decode built checkpoint: %v (%s)", err, cp.Deployment)
+	}
+
+	sum := sha256.Sum256([]byte("v3.268.0"))
+
+	if got, want := built.Manifest.Version, "v3.268.0"; got != want {
+		t.Fatalf("built manifest version = %q, want %q", got, want)
+	}
+
+	if got, want := built.Manifest.Magic, hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("built manifest magic = %q, want the magic of %q", got, want)
+	}
+}
+
+// TestJournalBuildRefusesAStoredInvalidCLIVersion writes a CLI version that
+// StartBy refuses straight into the update row, as a restored backup or a
+// database of another version can. The build must refuse the update with
+// ErrInvalidCLIVersion, and so must the export that builds the open journal,
+// so the value never reaches the manifest.
+func TestJournalBuildRefusesAStoredInvalidCLIVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, stored := range []string{
+		"3.268.0\",\"magic\":\"x",
+		"3.2\r68.0",
+		"v3.268.0",
+		"3.268.0-rc1",
+		"9223372036854775807.9223372036854775807.9",
+	} {
+		t.Run(strconv.Quote(stored), func(t *testing.T) {
+			t.Parallel()
+
+			checkBuildRefusesStoredCLIVersion(t, stored)
+		})
+	}
+}
+
+// checkBuildRefusesStoredCLIVersion starts a journaled update, replaces its
+// stored CLI version with stored and checks that the completion refuses the
+// build.
+func checkBuildRefusesStoredCLIVersion(t *testing.T, stored string) {
+	t.Helper()
+
+	clk := newClock()
+	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
+	ctx := t.Context()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+
+	u, err := f.svc.Create(ctx, f.ref, plan)
+	if err != nil {
+		t.Fatalf("create journaled update: %v", err)
+	}
+
+	s, err := f.svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0"}, 1)
+	if err != nil {
+		t.Fatalf("start journaled update: %v", err)
+	}
+
+	batch := journalBatch(beginEntry(1, 1))
+	if appendErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, batch); appendErr != nil {
+		t.Fatalf("append journal batch: %v", appendErr)
+	}
+
+	f.store.mu.Lock()
+	row := f.store.updates[s.Update.ID]
+	row.CLIVersion = stored
+	f.store.updates[s.Update.ID] = row
+	f.store.mu.Unlock()
+
+	_, err = f.svc.Complete(ctx, f.ref, s.Update.ID, s.Token, stack.StatusSucceeded)
+	if !errors.Is(err, stack.ErrInvalidCLIVersion) {
+		t.Fatalf("complete with a stored CLI version %q: %v, want ErrInvalidCLIVersion", stored, err)
+	}
+
+	// The export of the stack builds the journal of the open update too, so
+	// it is refused the same way.
+	cp, err := f.svc.Export(ctx, f.ref)
+	if !errors.Is(err, stack.ErrInvalidCLIVersion) {
+		t.Fatalf("export after the refused build: %v (%s), want ErrInvalidCLIVersion", err, cp.Deployment)
 	}
 }
 

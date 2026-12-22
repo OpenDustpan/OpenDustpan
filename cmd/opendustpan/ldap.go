@@ -63,8 +63,9 @@ type ldapFlags struct {
 	subjectFailureLimitSet bool
 }
 
-// register binds the LDAP flags of fs to l.
-func (l *ldapFlags) register(fs *flag.FlagSet) {
+// register binds the LDAP flags of fs to l. It returns the error of each bool
+// variable that holds a value that is not a bool.
+func (l *ldapFlags) register(fs *flag.FlagSet) error {
 	for _, s := range []struct {
 		flag string
 		into *string
@@ -94,9 +95,11 @@ func (l *ldapFlags) register(fs *flag.FlagSet) {
 		cli.ByFlag(s.flag).String(fs, s.into)
 	}
 
-	cli.ByFlag("ldap-start-tls").Bool(fs, &l.startTLS)
-	cli.ByFlag("ldap-no-auto-create").Bool(fs, &l.noAutoCreate)
+	startTLSErr := cli.ByFlag("ldap-start-tls").Bool(fs, &l.startTLS)
+	noAutoCreateErr := cli.ByFlag("ldap-no-auto-create").Bool(fs, &l.noAutoCreate)
 	cli.ByFlag(ldapSubjectFailureLimitFlag).Int64(fs, &l.subjectFailureLimit)
+
+	return errors.Join(startTLSErr, noAutoCreateErr)
 }
 
 // partial reports whether l sets a setting of a provider with no URL. The
@@ -259,7 +262,8 @@ func (l *ldapFlags) provider(password, limitSource string) (dustpan.LDAPProvider
 	}, nil
 }
 
-// checkSubject refuses a subject that holds a DN, a user name or an email.
+// checkSubject refuses a subject attribute that is not entryUUID or
+// objectGUID.
 func (l *ldapFlags) checkSubject() error {
 	// Defense in depth: NewServer and ldapauth.NewMethod check the subject
 	// attribute too. This check stays so that the start stops at the flag,
@@ -271,12 +275,13 @@ func (l *ldapFlags) checkSubject() error {
 	// Refuse a space around the name. Do not trim it: the allowlist check
 	// runs on the exact value.
 	if l.subject != strings.TrimSpace(l.subject) {
-		return fmt.Errorf("--ldap-subject: %w: the name has a space at its start or its end",
+		return fmt.Errorf("--ldap-subject: %w: the name has a space at its start or its end, "+
+			"so use entryUUID or objectGUID",
 			ldapauth.ErrSubjectAttribute)
 	}
 
 	taken := []string{l.userNameAttribute, l.emailAttribute, l.nameAttribute}
-	if err := ldapauth.CheckSubjectAttribute(l.subject, taken...); err != nil {
+	if _, err := ldapauth.ParseSubject(l.subject, taken...); err != nil {
 		return fmt.Errorf("--ldap-subject: %w", err)
 	}
 

@@ -18,3 +18,6 @@ local-user.second-factor-required
 local-user.session-ended
 local-user.sign-in-failed
 local-user.unavailable
+local-user.public-url-not-usable
+local-user.store-keeps-no-providers
+local-user.store-keeps-no-sessions

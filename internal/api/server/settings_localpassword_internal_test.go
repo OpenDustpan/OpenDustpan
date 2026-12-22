@@ -1,8 +1,11 @@
 package server
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -103,5 +106,48 @@ func TestRemovesLastProvider(t *testing.T) {
 				t.Fatalf("removesLastProvider = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// errOtherStoreError is an error of a store that is not a refusal of the
+// rule.
+var errOtherStoreError = errors.New("other")
+
+// TestProviderLockoutError proves that each refusal of the rule of a sign-in
+// path in the transaction of a provider write gets the answer of the rule,
+// and that any other error stays as it is.
+func TestProviderLockoutError(t *testing.T) {
+	t.Parallel()
+
+	other := errOtherStoreError
+
+	tests := []struct {
+		in, want error
+	}{
+		{in: fmt.Errorf("delete: %w", localuser.ErrNoSignInPath), want: errProviderNoSignInPath},
+		{in: fmt.Errorf("disable: %w", localuser.ErrSignInPathUnavailable), want: errSignInPathUnknown},
+		{in: other, want: other},
+	}
+
+	for _, tc := range tests {
+		if got := providerLockoutError(tc.in); !errors.Is(got, tc.want) {
+			t.Fatalf("providerLockoutError(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestSettingsErrorOfTheSignInPath proves that each refusal of the guard of a
+// settings change gets the answer of the rule.
+func TestSettingsErrorOfTheSignInPath(t *testing.T) {
+	t.Parallel()
+
+	got := settingsChangeError(fmt.Errorf("change: %w", localuser.ErrNoSignInPath))
+	if !errors.Is(got, errNoSignInPath) {
+		t.Fatalf("settingsError of ErrNoSignInPath = %v, want errNoSignInPath", got)
+	}
+
+	got = settingsChangeError(fmt.Errorf("change: %w", localuser.ErrSignInPathUnavailable))
+	if !errors.Is(got, errSignInPathUnknown) {
+		t.Fatalf("settingsError of ErrSignInPathUnavailable = %v, want errSignInPathUnknown", got)
 	}
 }

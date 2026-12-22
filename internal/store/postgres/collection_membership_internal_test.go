@@ -2,14 +2,17 @@ package postgres
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/graph/graphtest"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -78,6 +81,8 @@ func TestRestoreRemovesMembershipOfMissingCollection(t *testing.T) {
 	if got := membershipRows(t, s, id); got != 1 {
 		t.Fatalf("orphan memberships = %d, want 1", got)
 	}
+
+	graphtest.CheckMissingCollection(t, s, ns, id)
 
 	restore := membershipEntry(time.UnixMilli(1_700_000_200_000).UTC(), ns.Name, "workspace:restore")
 	if _, err := s.RestoreWorkspace(t.Context(), id, workspace.Name("web"), ns.Fence(), restore); err != nil {
@@ -268,6 +273,7 @@ func TestWorkspaceReadIgnoresMembershipOfAnotherNamespace(t *testing.T) {
 	}
 
 	read("member row of another namespace", false)
+	graphtest.CheckMissingCollection(t, s, ns, id)
 }
 
 // TestWorkspaceReadIgnoresDeletedMembership proves that a workspace with no
@@ -291,4 +297,121 @@ func TestWorkspaceReadIgnoresDeletedMembership(t *testing.T) {
 	if err != nil || byID.InCollection {
 		t.Fatalf("by ID = %v, %v, want InCollection false", byID.InCollection, err)
 	}
+}
+
+func TestGraphCollections(t *testing.T) {
+	t.Parallel()
+	s, ns, _ := membershipSetup(t)
+	entry := membershipEntry(time.UnixMilli(1_700_000_100_000).UTC(), ns.Name, "workspace:delete")
+	graphtest.RunCollections(t, s, ns, entry)
+}
+
+func TestGraphCollectionsInvalidStoredName(t *testing.T) {
+	t.Parallel()
+	s, ns, id := membershipSetup(t)
+	units := []graph.Unit{{Namespace: ns.Name, Tool: "opentofu", ID: string(id)}}
+	for _, name := range []string{"canary/malformed", "CanaryMismatch"} {
+		_, err := s.pool.Exec(
+			t.Context(),
+			"UPDATE collections SET name = $1 WHERE name_key = 'payments'",
+			name,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GraphCollections(t.Context(), units)
+		if got != nil || !errors.Is(err, collection.ErrInvalidName) ||
+			err.Error() != collection.ErrInvalidName.Error() {
+			t.Fatalf("invalid collection = %v, %v", got, err)
+		}
+	}
+}
+
+// TestGraphCollectionsDeletedUnitOfAnotherNamespace proves that a deleted
+// unit counts only in its own namespace. The membership and the collection
+// are in acme, the unit has no inventory row in acme, and a deleted row with
+// the same unit ID is in another namespace. The lookup in acme finds nothing.
+// A deleted row in acme is the control: then the lookup finds the collection.
+func TestGraphCollectionsDeletedUnitOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+	s, ns, id := membershipSetup(t)
+	other := ns
+	other.ID = namespace.NewID()
+	other.Name = "other"
+	if err := s.CreateNamespace(t.Context(), other); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	units := []graph.Unit{{Namespace: ns.Name, Tool: "opentofu", ID: string(id)}}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.pool.Exec(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(step string, want map[graph.Unit]collection.Name) {
+		t.Helper()
+		got, err := s.GraphCollections(t.Context(), units)
+		if err != nil || !maps.Equal(got, want) {
+			t.Fatalf("%s: collections = %v, %v, want %v", step, got, err, want)
+		}
+	}
+	exec("DELETE FROM inventory WHERE unit_id = $1", string(id))
+	read("no inventory row", map[graph.Unit]collection.Name{})
+	insert := "INSERT INTO inventory_deleted (namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms) " +
+		"VALUES ($1, 'opentofu', $2, 'web', 1700000000000, 4102444800000)"
+	exec(insert, "other", string(id))
+	read("deleted row in another namespace", map[graph.Unit]collection.Name{})
+	exec("DELETE FROM inventory_deleted WHERE unit_id = $1", string(id))
+	exec(insert, string(ns.Name), string(id))
+	read("deleted row in acme", map[graph.Unit]collection.Name{units[0]: "payments"})
+}
+
+// TestGraphCollectionsHostileRows writes rows that a restored backup can hold
+// and checks that each one leaves the lookup of web unchanged: a second
+// member unit, a live and a deleted unit of another tool, and a collection
+// with the same key in another namespace.
+func TestGraphCollectionsHostileRows(t *testing.T) {
+	t.Parallel()
+	s, ns, id := membershipSetup(t)
+	web := graph.Unit{Namespace: ns.Name, Tool: "opentofu", ID: string(id)}
+	asPulumi := graph.Unit{Namespace: ns.Name, Tool: "pulumi", ID: string(id)}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.pool.Exec(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(step string, units []graph.Unit, want map[graph.Unit]collection.Name) {
+		t.Helper()
+		got, err := s.GraphCollections(t.Context(), units)
+		if err != nil || !maps.Equal(got, want) {
+			t.Fatalf("%s: collections = %v, %v, want %v", step, got, err, want)
+		}
+	}
+	webOnly := map[graph.Unit]collection.Name{web: "payments"}
+	read("control", []graph.Unit{web}, webOnly)
+
+	live := "INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms) " +
+		"VALUES ($1, $2, $3, $4, $3, 0)"
+	exec(live, string(ns.Name), "opentofu", "api", "ws-api")
+	exec("INSERT INTO collection_members (unit_id, namespace, collection_key, assigned_at_ms) "+
+		"VALUES ($1, $2, 'payments', 0)", "ws-api", string(ns.Name))
+	read("a second member unit", []graph.Unit{web}, webOnly)
+
+	exec(live, string(ns.Name), "pulumi", "stack", "stk-stack")
+	read("a live unit of another tool", []graph.Unit{asPulumi}, map[graph.Unit]collection.Name{})
+	exec("DELETE FROM inventory WHERE unit_id = $1", "stk-stack")
+	exec("INSERT INTO inventory_deleted (namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms) "+
+		"VALUES ($1, 'pulumi', 'stk-gone', 'gone', 0, 4102444800000)", string(ns.Name))
+	read("a deleted unit of another tool", []graph.Unit{asPulumi}, map[graph.Unit]collection.Name{})
+
+	other := ns
+	other.ID = namespace.NewID()
+	other.Name = "other"
+	if err := s.CreateNamespace(t.Context(), other); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	exec("INSERT INTO collections (id, namespace, name_key, name, created_at_ms) " +
+		"VALUES ('col-elsewhere', 'other', 'payments', 'payments', 0)")
+	read("a collection with the same key in another namespace", []graph.Unit{web}, webOnly)
 }

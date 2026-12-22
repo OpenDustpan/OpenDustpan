@@ -46,7 +46,7 @@ CREATE TABLE "updates" (
     lease_expires_at_ms INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
     started_at_ms       INTEGER NOT NULL,
-    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', git_head TEXT NOT NULL DEFAULT '',
+    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (stack_id, id),
     FOREIGN KEY (stack_id) REFERENCES stacks (id) ON DELETE CASCADE
 ) STRICT;
@@ -161,7 +161,8 @@ CREATE TABLE restores (
 , dev_report TEXT NOT NULL DEFAULT '', maintenance_entered INTEGER NOT NULL DEFAULT 0
     CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
-    cleanup_wait TEXT NOT NULL DEFAULT '') STRICT;
+    cleanup_wait TEXT NOT NULL DEFAULT '',
+    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0)) STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,
@@ -223,7 +224,7 @@ CREATE TABLE principal_groups (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0) STRICT;
+, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0, trusted_by TEXT NOT NULL DEFAULT '', trusted_at_ms INTEGER, CHECK ((trusted_at_ms IS NULL) = (trusted_by = ''))) STRICT;
 
 CREATE TABLE group_members (
     group_id      TEXT    NOT NULL REFERENCES principal_groups (id),
@@ -390,6 +391,22 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+-- Usage survives a restore that discards probe state.
+CREATE TABLE agent_probe_usage (
+    probe_id            TEXT NOT NULL,
+    check_name          TEXT NOT NULL CHECK (check_name IN ('auth', 'tools', 'tool-result', 'reasoning', 'cache')),
+    attempt             INTEGER NOT NULL CHECK (attempt = 1 OR (attempt = 2 AND check_name IN ('tools', 'cache'))),
+    origin              TEXT NOT NULL CHECK (origin = 'probe'),
+    model               TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 1024),
+    provider_request_id TEXT NOT NULL CHECK (length(provider_request_id) <= 128),
+    input_tokens        INTEGER NOT NULL CHECK (input_tokens BETWEEN 0 AND 329406144173384850),
+    output_tokens       INTEGER NOT NULL CHECK (output_tokens BETWEEN 0 AND 329406144173384850),
+    cache_read_tokens   INTEGER NOT NULL CHECK (cache_read_tokens BETWEEN 0 AND 329406144173384850),
+    cache_write_tokens  INTEGER NOT NULL CHECK (cache_write_tokens BETWEEN 0 AND 329406144173384850),
+    recorded_at_ms      INTEGER NOT NULL CHECK (recorded_at_ms > 0),
+    PRIMARY KEY (probe_id, check_name, attempt)
+) STRICT;
+
 CREATE TABLE agent_probes (
     probe_id      TEXT NOT NULL PRIMARY KEY,
     started_at_ms INTEGER NOT NULL CHECK (started_at_ms > 0),
@@ -435,6 +452,47 @@ CREATE TABLE blob_purges (
     purged_at_ms  INTEGER NOT NULL, namespace_id TEXT NOT NULL,
     PRIMARY KEY (tool, unit_id)
 ) STRICT;
+
+CREATE TABLE change_orders (
+    id                TEXT    NOT NULL PRIMARY KEY,
+    namespace_id      TEXT    NOT NULL REFERENCES namespaces (id),
+    title             TEXT    NOT NULL,
+    description       TEXT    NOT NULL,
+    creator_id        TEXT    NOT NULL,
+    creator_subject   TEXT    NOT NULL,
+    creator_kind      TEXT    NOT NULL,
+    state             TEXT    NOT NULL,
+    version           INTEGER NOT NULL,
+    revision          INTEGER NOT NULL,
+    closed_by_id      TEXT    NOT NULL DEFAULT '',
+    closed_by_subject TEXT    NOT NULL DEFAULT '',
+    closed_by_kind    TEXT    NOT NULL DEFAULT '',
+    close_reason      TEXT    NOT NULL DEFAULT '',
+    closed_at_ms      INTEGER,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    CHECK (state IN ('planning', 'plan-failed', 'in-review', 'approved', 'applying', 'partially-applied',
+                     'applied', 'closed', 'expired')),
+    CHECK (length(title) BETWEEN 1 AND 200),
+    CHECK (length(CAST(description AS BLOB)) <= 16384),
+    CHECK (version >= 1),
+    CHECK (revision BETWEEN 1 AND 100),
+    CHECK (closed_at_ms IS NULL OR length(trim(close_reason)) > 0)
+) STRICT;
+
+CREATE INDEX change_orders_namespace_state ON change_orders (namespace_id, state);
+
+CREATE TABLE change_order_units (
+    change_order_id TEXT    NOT NULL REFERENCES change_orders (id) ON DELETE CASCADE,
+    revision        INTEGER NOT NULL,
+    unit_id         TEXT    NOT NULL,
+    tool            TEXT    NOT NULL,
+    name            TEXT    NOT NULL,
+    position        INTEGER NOT NULL,
+    PRIMARY KEY (change_order_id, revision, unit_id)
+) STRICT;
+
+CREATE INDEX change_order_units_unit ON change_order_units (unit_id);
 
 CREATE TABLE collections (
     id            TEXT    NOT NULL UNIQUE,
@@ -860,8 +918,22 @@ CREATE TABLE profiles (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER NOT NULL,
+    purge_after_ms INTEGER NOT NULL,
+    deletion_protection INTEGER NOT NULL,
     PRIMARY KEY (namespace_id, id),
-    CHECK (latest >= 1)
+    CHECK (latest >= 1),
+    CHECK (deletion_protection IN (0, 1)),
+    CHECK ((deleted_at_ms = 0 AND purge_after_ms = 0) OR (deleted_at_ms <> 0 AND purge_after_ms > deleted_at_ms))
+) STRICT;
+
+CREATE TABLE profile_labels (
+    namespace_id TEXT NOT NULL,
+    profile_id   TEXT NOT NULL,
+    label_key    TEXT NOT NULL,
+    label_value  TEXT NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, label_key),
+    FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
+    CHECK (length(label_key) BETWEEN 1 AND 128 AND length(label_value) <= 256)
 ) STRICT;
 
 CREATE TABLE profile_open_sessions (
@@ -880,6 +952,32 @@ CREATE TABLE profile_open_sessions (
     CHECK (expires_at_ms > created_at_ms)
 ) STRICT;
 
+CREATE TABLE profile_references (
+    namespace_id TEXT    NOT NULL,
+    profile_id   TEXT    NOT NULL,
+    number       INTEGER NOT NULL,
+    target_id    TEXT    NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number, target_id),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, target_id) REFERENCES profiles (namespace_id, id),
+    CHECK (target_id <> profile_id)
+) STRICT;
+
+CREATE TABLE profile_retractions (
+    namespace_id    TEXT    NOT NULL,
+    profile_id      TEXT    NOT NULL,
+    number          INTEGER NOT NULL,
+    replacement     INTEGER NOT NULL,
+    reason          TEXT    NOT NULL,
+    retracted_by    TEXT    NOT NULL,
+    retracted_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, profile_id, replacement)
+        REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (replacement <> number AND reason <> '' AND retracted_by <> '')
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,
@@ -892,6 +990,19 @@ CREATE TABLE profile_revisions (
     PRIMARY KEY (namespace_id, profile_id, number),
     FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
     CHECK (number >= 1)
+) STRICT;
+
+CREATE TABLE profile_tags (
+    namespace_id  TEXT    NOT NULL,
+    profile_id    TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    number        INTEGER NOT NULL,
+    updated_by    TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, name),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (name <> 'latest' AND length(name) BETWEEN 1 AND 63),
+    CHECK (updated_by <> '')
 ) STRICT;
 
 CREATE TABLE proxy_rule_sets (
@@ -918,10 +1029,12 @@ CREATE TABLE runner_pools (
     isolation      TEXT    NOT NULL,
     git_mode       TEXT    NOT NULL,
     git_helper     TEXT    NOT NULL,
+    pod_check      TEXT    NOT NULL DEFAULT 'designed',
     created_at_ms  INTEGER NOT NULL,
     updated_at_ms  INTEGER NOT NULL,
     UNIQUE (namespace_id, name),
-    CHECK (purpose IN ('jobs', 'sweeps'))
+    CHECK (purpose IN ('jobs', 'sweeps')),
+    CHECK (pod_check IN ('designed', 'strict'))
 ) STRICT;
 
 CREATE TABLE runner_pool_proxy_settings (
@@ -1157,6 +1270,15 @@ CREATE TABLE jobs (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL
 , state_changed_at_ms INTEGER NOT NULL DEFAULT 0) STRICT;
+
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. The table has at most one row. A backup leaves it out
+-- and a restore empties it, so the next walk starts at the newest job.
+CREATE TABLE job_artifact_sweep_cursor (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    after_job_id  TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
 
 CREATE TABLE job_freezes (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1649,6 +1771,7 @@ CREATE TABLE notification_subscriptions (
     sink_id      TEXT    NOT NULL,
     types        TEXT    NOT NULL,
     objects      TEXT    NOT NULL,
+    tools        TEXT    NOT NULL,
     min_severity INTEGER NOT NULL,
     state        TEXT    NOT NULL,
     reason       TEXT    NOT NULL,
@@ -2058,6 +2181,8 @@ CREATE INDEX group_members_principal ON group_members (principal_id) WHERE remov
 
 CREATE INDEX member_removals_source ON member_removals (source_kind, source_id, at_ms);
 
+CREATE INDEX audit_entries_ns_object ON audit_entries (namespace, object_id, sequence DESC);
+
 CREATE INDEX audit_entries_ns_time ON audit_entries (namespace, at_ms DESC, sequence DESC);
 
 CREATE INDEX inventory_deleted_namespace ON inventory_deleted (namespace, tool, name);
@@ -2133,9 +2258,15 @@ CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, impo
 
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
 
+CREATE INDEX profile_labels_key ON profile_labels (namespace_id, label_key, label_value);
+
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions (expires_at_ms);
 
+CREATE INDEX profile_references_target ON profile_references (namespace_id, target_id);
+
 CREATE UNIQUE INDEX profiles_live_name ON profiles (namespace_id, name) WHERE deleted_at_ms = 0;
+
+CREATE INDEX profiles_purge_after ON profiles (purge_after_ms) WHERE deleted_at_ms <> 0;
 
 CREATE INDEX runner_join_tokens_pool ON runner_join_tokens (pool_id, created_at_ms, id);
 
@@ -2321,6 +2452,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);

@@ -515,7 +515,7 @@ func TestStartStepHelper(t *testing.T) {
 
 		sDir := makeStepDir(t, pathDir(t), "s-0")
 
-		s, err := inProcessIdentity(t).startStepHelper(sDir, testURL(t), testToken)
+		s, err := inProcessIdentity(t).startStepHelper(sDir, testURL(t), testToken, noGit())
 		if err != nil {
 			t.Fatalf("startStepHelper: %v", err)
 		}
@@ -535,7 +535,7 @@ func TestStartStepHelper(t *testing.T) {
 
 		sDir := makeStepDir(t, pathDir(t), "s-0")
 
-		s, err := inProcessIdentity(t).startStepHelper(sDir, testURL(t), "")
+		s, err := inProcessIdentity(t).startStepHelper(sDir, testURL(t), "", noGit())
 		if err == nil || s != nil {
 			t.Fatalf("startStepHelper = %v, %v, want an error and no helper", s, err)
 		}

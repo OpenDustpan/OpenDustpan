@@ -23,6 +23,34 @@ import (
 // Protected cannot check, makes the call return no result and the error: the
 // caller must not show a false flag for any group of the list.
 func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[string]bool, error) {
+	reaches, err := GroupReaches(ctx, cfg, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]bool, len(reaches))
+
+	for id, reach := range reaches {
+		protected, err := reach.ProtectedBy(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("protected flag of group %q: %w", id, err)
+		}
+
+		out[id] = protected
+	}
+
+	return out, nil
+}
+
+// GroupReaches returns the reach of each group of ids, as GroupReachOf
+// returns it for one group: the same walk, the same rules and the same
+// errors. It reads as ProtectedGroups reads: one GrantsOfSubjects call for
+// the grants of all the groups, and each other read kept for the rest of the
+// call. Call ProtectedBy on a reach for the protected flag of its group and
+// the cause of the flag. The checks of ids and the errors are those of
+// ProtectedGroups. Each reach keeps the reads of the call: use it in the
+// same request only.
+func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[string]Reach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -48,7 +76,7 @@ func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[st
 	}
 
 	if len(subjects) == 0 {
-		return map[string]bool{}, nil
+		return map[string]Reach{}, nil
 	}
 
 	grants, err := cfg.Grants.GrantsOfSubjects(ctx, subjects)
@@ -68,15 +96,15 @@ func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[st
 	if err := prefetch(ctx, cached, grants); err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(subjects))
+	out := make(map[string]Reach, len(subjects))
 
 	for _, subject := range subjects {
-		protected, err := Protected(ctx, cached, subject.ID)
+		reach, err := GroupReachOf(ctx, cached, subject.ID)
 		if err != nil {
 			return nil, fmt.Errorf("protected flag of group %q: %w", subject.ID, err)
 		}
 
-		out[subject.ID] = protected
+		out[subject.ID] = reach
 	}
 
 	return out, nil

@@ -80,7 +80,7 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: configs, Binder: stepBinder{ProviderStore: nil}, Secrets: stepSecrets{SecretSealer: nil},
-		Now: f.sessions.Now, Static: nil,
+		Now: f.sessions.Now, Static: nil, Guard: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -219,6 +220,38 @@ func setUnitCollection(ctx context.Context, q *db.Queries, m collection.Move, e 
 	}
 
 	return nil
+}
+
+// GraphCollections returns the current collections of already authorized
+// units, including deleted units until purge. It omits units without a
+// matching membership. The caller must check access before this read.
+func (s *Store) GraphCollections(ctx context.Context, units []graph.Unit) (map[graph.Unit]collection.Name, error) {
+	if len(units) == 0 {
+		return map[graph.Unit]collection.Name{}, nil
+	}
+
+	data, err := codec.GraphUnits(units)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.GetGraphCollections(ctx, string(data))
+	if err != nil {
+		return nil, fmt.Errorf("read graph collections: %w", err)
+	}
+
+	result := codec.NewGraphCollectionSet(units)
+	for _, row := range rows {
+		unit := graph.Unit{Namespace: namespace.Name(row.Namespace), Tool: row.Tool, ID: row.UnitID}
+		if err := result.Add(unit, row.Name, row.NameKey); err != nil {
+			return nil, err
+		}
+	}
+
+	return result.Result(), nil
 }
 
 // UnitCollection implements collection.Store. It reads the unit and its

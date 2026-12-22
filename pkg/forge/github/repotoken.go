@@ -3,6 +3,8 @@ package github
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -97,6 +99,56 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		ExpiresAt: expires,
 		Scoped:    true,
 	}, nil
+}
+
+// The hosts of GitHub whose API has a host name of its own.
+const (
+	// apiHostPrefix starts the host name of the API of github.com and of
+	// an enterprise of GitHub Enterprise Cloud with data residency.
+	apiHostPrefix = "api."
+	hostGitHub    = "github.com"
+	// suffixResidency ends the host name of such an enterprise.
+	suffixResidency = ".ghe.com"
+	// pathServerAPI is the path of the REST API of GitHub Enterprise
+	// Server.
+	pathServerAPI = "/api/v3"
+	gitSuffix     = ".git"
+)
+
+// GitURL returns the https address of repo for the git protocol. It makes no
+// call to GitHub.
+//
+// The address has the host of the web address of GitHub, which the API
+// address of the connection names: https://api.github.com serves the git
+// protocol at https://github.com, an enterprise with data residency at
+// https://api.NAME.ghe.com serves it at https://NAME.ghe.com, and GitHub
+// Enterprise Server with the API at https://HOST/api/v3 serves it at
+// https://HOST. For any other API address it is the host of that address.
+//
+// It returns forge.ErrInvalid for a repository name that fails the check of
+// the other methods, so that a name cannot change the host or the path of the
+// address.
+func (f *gitHub) GitURL(repo string) (string, error) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+
+	u, err := url.Parse(f.base)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("%w: the GitHub API address has no host", forge.ErrInvalid)
+	}
+
+	host := u.Host
+	if rest, ok := strings.CutPrefix(strings.ToLower(u.Hostname()), apiHostPrefix); ok && u.Path != pathServerAPI &&
+		(rest == hostGitHub || strings.HasSuffix(rest, suffixResidency)) {
+		host = rest
+		if port := u.Port(); port != "" {
+			host = net.JoinHostPort(rest, port)
+		}
+	}
+
+	return schemeHTTPS + "://" + host + "/" + r.owner + "/" + r.name + gitSuffix, nil
 }
 
 // earlier returns the earlier of two times.

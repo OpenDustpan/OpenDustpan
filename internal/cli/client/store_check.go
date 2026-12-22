@@ -67,11 +67,15 @@ type storeCheckFlags struct {
 	target     string
 }
 
-func (f *storeCheckFlags) register(fs *flag.FlagSet) {
+// register registers the flags of the command. It returns the error of a
+// bool variable that holds a value that is not a bool, before any request.
+func (f *storeCheckFlags) register(fs *flag.FlagSet) error {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
-	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	allowTLS12Err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("target").String(fs, &f.target)
+
+	return allowTLS12Err
 }
 
 // StoreCheckLatency is a measured latency in microseconds.
@@ -132,7 +136,10 @@ func runStoreCheck(
 
 	fs := flag.NewFlagSet("store check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)

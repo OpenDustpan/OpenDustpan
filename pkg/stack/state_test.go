@@ -331,7 +331,12 @@ func TestListChangedOnlyOnChangedResource(t *testing.T) {
 		`{"urn":"` + urnRef + `","type":"pulumi:pulumi:StackReference",` +
 		`"inputs":{"name":"acme/web/other"},"outputs":{}}]}`
 
-	page, err := stack.ListStateResources([]byte(current), []byte(previous), "", 100, "")
+	page, err := stack.ListStateResources(
+		t.Context(),
+		[]byte(current),
+		[]byte(previous),
+		stack.StateListQuery{Cursor: "", Limit: 100, Filter: ""},
+	)
 	if err != nil {
 		t.Fatalf("list resources: %v", err)
 	}
@@ -366,7 +371,12 @@ func TestListNewResourcesCountAsChanged(t *testing.T) {
 		`"urn":"urn:pulumi:dev::web::custom:resource:Type::res1",` +
 		`"type":"custom:resource:Type","inputs":{},"outputs":{}}]}`
 
-	page, err := stack.ListStateResources([]byte(current), nil, "", 100, "")
+	page, err := stack.ListStateResources(
+		t.Context(),
+		[]byte(current),
+		nil,
+		stack.StateListQuery{Cursor: "", Limit: 100, Filter: ""},
+	)
 	if err != nil {
 		t.Fatalf("list resources: %v", err)
 	}
@@ -385,7 +395,12 @@ func collectPagedResources(t *testing.T, deployment string, limit int) map[strin
 	cursor := ""
 
 	for {
-		page, err := stack.ListStateResources([]byte(deployment), nil, cursor, limit, "")
+		page, err := stack.ListStateResources(
+			t.Context(),
+			[]byte(deployment),
+			nil,
+			stack.StateListQuery{Cursor: cursor, Limit: limit, Filter: ""},
+		)
 		if err != nil {
 			t.Fatalf("list resources at %q: %v", cursor, err)
 		}
@@ -446,9 +461,14 @@ func TestListRejectsBadPaging(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := stack.ListStateResources([]byte(deployment), nil, tc.cursor, tc.limit, ""); err == nil {
+			query := stack.StateListQuery{Cursor: tc.cursor, Limit: tc.limit, Filter: ""}
+
+			if _, err := stack.ListStateResources(t.Context(), []byte(deployment), nil, query); err == nil {
 				t.Fatalf("list with cursor %q limit %d succeeded, want an error", tc.cursor, tc.limit)
-			} else if !errors.Is(err, stack.ErrInvalidUpdate) {
+			} else if !errors.Is(
+				err,
+				stack.ErrInvalidUpdate,
+			) {
 				t.Fatalf("error = %v, want ErrInvalidUpdate", err)
 			}
 		})
@@ -611,7 +631,12 @@ func filterURNs(t *testing.T, page stack.StatePage) []string {
 func TestListFilterMatchesType(t *testing.T) {
 	t.Parallel()
 
-	page, err := stack.ListStateResources([]byte(filterDeployment()), nil, "", 100, "StackReference")
+	page, err := stack.ListStateResources(
+		t.Context(),
+		[]byte(filterDeployment()),
+		nil,
+		stack.StateListQuery{Cursor: "", Limit: 100, Filter: "StackReference"},
+	)
 	if err != nil {
 		t.Fatalf("list resources: %v", err)
 	}
@@ -633,7 +658,12 @@ func TestListFilterMatchesType(t *testing.T) {
 func TestListFilterMatchesURN(t *testing.T) {
 	t.Parallel()
 
-	page, err := stack.ListStateResources([]byte(filterDeployment()), nil, "", 100, "custom:resource:Type::res1")
+	page, err := stack.ListStateResources(
+		t.Context(),
+		[]byte(filterDeployment()),
+		nil,
+		stack.StateListQuery{Cursor: "", Limit: 100, Filter: "custom:resource:Type::res1"},
+	)
 	if err != nil {
 		t.Fatalf("list resources: %v", err)
 	}
@@ -648,7 +678,12 @@ func TestListFilterIgnoresValues(t *testing.T) {
 	t.Parallel()
 
 	for _, filter := range []string{"hello-again", "plain", "v1:filtercipher", "acme/web/other"} {
-		page, err := stack.ListStateResources([]byte(filterDeployment()), nil, "", 100, filter)
+		page, err := stack.ListStateResources(
+			t.Context(),
+			[]byte(filterDeployment()),
+			nil,
+			stack.StateListQuery{Cursor: "", Limit: 100, Filter: filter},
+		)
 		if err != nil {
 			t.Fatalf("list resources with filter %q: %v", filter, err)
 		}
@@ -693,7 +728,12 @@ func collectFilteredResources(t *testing.T, deployment, filter string, limit int
 	cursor := ""
 
 	for {
-		page, err := stack.ListStateResources([]byte(deployment), nil, cursor, limit, filter)
+		page, err := stack.ListStateResources(
+			t.Context(),
+			[]byte(deployment),
+			nil,
+			stack.StateListQuery{Cursor: cursor, Limit: limit, Filter: filter},
+		)
 		if err != nil {
 			t.Fatalf("list resources at %q: %v", cursor, err)
 		}
@@ -739,7 +779,12 @@ func TestListFilterKeepsIncomplete(t *testing.T) {
 		`{"urn":"urn:pulumi:dev::web::other:kind:Thing::res2",` +
 		`"type":"other:kind:Thing","inputs":{},"outputs":{}}]}`
 
-	page, err := stack.ListStateResources([]byte(deployment), nil, "", 100, "custom:resource")
+	page, err := stack.ListStateResources(
+		t.Context(),
+		[]byte(deployment),
+		nil,
+		stack.StateListQuery{Cursor: "", Limit: 100, Filter: "custom:resource"},
+	)
 	if err != nil {
 		t.Fatalf("list resources: %v", err)
 	}

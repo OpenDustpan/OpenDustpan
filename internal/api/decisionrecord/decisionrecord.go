@@ -26,6 +26,10 @@ type Config struct {
 	Records       Records
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses.
 	// Required.
 	Audit audit.Store
@@ -44,6 +48,7 @@ type Config struct {
 
 // Handler serves the decision record read API under /api/dustpan/v1/.
 type Handler struct {
+	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	svc        *Service
 	authn      identity.Authenticator
@@ -88,6 +93,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("decision-records"),
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		mux:        route.NewMux(),
 		routes:     nil,
@@ -130,14 +136,14 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	if errors.Is(err, gate.ErrUnavailable) || errors.Is(err, namespace.ErrUnavailable) {
 		problem.WriteJSON(ctx, h.logger, w, http.StatusServiceUnavailable, problem.Body{
 			Message: "the decision record store is not available", Code: http.StatusServiceUnavailable,
-			ErrorCode: errcode.GateUnavailable, ErrorArgs: nil, Reauthenticate: "", Units: nil,
+			ErrorCode: errcode.GateUnavailable, ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
 		})
 		return
 	}
 
 	problem.WriteJSON(ctx, h.logger, w, http.StatusNotFound, problem.Body{
 		Message: errNotFound.Error(), Code: http.StatusNotFound, ErrorCode: errcode.GateNotFound,
-		ErrorArgs: nil, Reauthenticate: "", Units: nil,
+		ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
 	})
 }
 

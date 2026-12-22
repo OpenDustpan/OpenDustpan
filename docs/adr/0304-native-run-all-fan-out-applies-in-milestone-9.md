@@ -12,6 +12,7 @@ Changed by:
 - ADR 416 changes decision 6: no discovery job starts until a later owner decision.
 - ADR 416 changes decision 7: no shim. The TFE-compatible API adapter still has no run-all logic.
 - ADR 416 changes decision 8: remove only the fan-out job rule.
+- ADR 429 changes decision 3: the goal of milestone 9 stays, with one environment per operation. ADR 429 replaces the exit test of milestone 9.
 
 Changes:
 

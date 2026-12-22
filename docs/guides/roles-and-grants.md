@@ -7,7 +7,8 @@ To try the commands on your machine, see [Start a local server for these guides]
 
 A role is a named set of actions. A grant gives a role to a holder on an
 object. The holder is a principal or a group. The object is the installation,
-a namespace, a collection, a unit or a service principal. Every permission is a
+a namespace, a collection, a unit, a profile, a profile folder or a service
+principal. Every permission is a
 grant, so a person can list, audit and revoke each one. A role does not
 give a right by itself.
 
@@ -38,17 +39,17 @@ server does not store them, and an operator cannot change them.
 
 | Role | What it holds |
 | --- | --- |
-| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Manage its own saved views. |
+| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Read jobs (`job:read`). Read change orders (`changeorder:read`). Manage its own saved views. |
 | `auditor` | Everything in `viewer`, plus the audit log and the access of each object. |
 | `secret-viewer` | Everything in `viewer`, plus read the secrets of a unit. |
-| `planner` | Everything in `viewer`, plus plan jobs and their logs. |
-| `writer` | Everything in `viewer`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
+| `planner` | Everything in `viewer`, plus start jobs that only plan (`unit:run-plan`), and read their masked plans (`job:read-plans`) and their logs (`job:read-logs`). Create and close change orders (`changeorder:author`). |
+| `writer` | Everything in `planner`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
 | `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
-| `admin` | Every action of the data family. This includes the management of access on the namespace. |
-| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. |
+| `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). |
+| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
 | `account-administrator` | The administration family, except the sign-in management and the access restore, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
-| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access. No built-in role holds an action that no family lists, for example `unit:run-apply`, `unit:run-destroy`, `unit:write-back` and `runner:claim`. Only the bootstrap admin token passes these actions. |
+| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
 | `token-manager` | The action `principal:manage-tokens`, which issues service tokens. |
 
 The `planner` role cannot apply, destroy, approve, cancel or read secrets. The [planner role guide](planner-role.md) describes the role in detail.
@@ -126,10 +127,17 @@ The object is set by the route. The body does not name it.
 | A namespace | `/api/server/namespaces/{namespace}/grants` | `namespace:manage-access` | `DELETE /api/server/namespaces/{namespace}/grants/{id}` |
 | A collection | `/api/server/namespaces/{namespace}/collections/{collection}/grants` | `collection:manage-access` | `DELETE .../collections/{collection}/grants/{id}` |
 | A unit | `/api/server/namespaces/{namespace}/unit-grants?tool=<tool>&unit=<name>` | `unit:manage-access` | `DELETE /api/server/namespaces/{namespace}/unit-grants/{id}?tool=<tool>&unit=<name>` |
+| A profile | `/api/server/namespaces/{namespace}/profiles/{profileID}/grants` | `namespace:manage-access` on the profile | `DELETE .../profiles/{profileID}/grants/{id}` |
+| A profile folder | `/api/server/namespaces/{namespace}/profile-folders/{folder}/grants` | `namespace:manage-access` on the folder | `DELETE .../profile-folders/{folder}/grants/{id}` |
 | A service principal | `/api/server/principals/{principal}/grants` | `server:manage-access` on the principal | `DELETE /api/server/principals/{principal}/grants/{id}` |
 
 The unit routes need both `tool` and `unit`, also the revoke route. Without
-them the answer is `400`. The route of a service principal lists and makes the
+them the answer is `400`. The profile routes name the profile by its `prf-` ID
+only: a name answers `400`. Read the ID with
+`GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}`. A profile that
+does not exist or is deleted answers `404`. A folder is the first segment of a
+profile name with two segments, for example `payments` of `payments/aws-prod`.
+A folder that is not a folder name answers `400`. The route of a service principal lists and makes the
 grants whose object is the principal, that is, who can act as it. It does not
 list the grants that the principal holds.
 
@@ -144,8 +152,9 @@ A stored access token gets `403` with `mfa.fresh-step-required`. The body of the
 
 A grant answers `201` with the grant. The grant has these fields: `id` (with
 the prefix `grt-`), `subject`, `role`, `object`, `createdAt` and `createdBy`.
-The `object` is `@server`, a namespace name, `<namespace>/<collection>`, or a
-unit reference.
+The `object` is `@server`, a namespace name, `<namespace>/<collection>`, a
+unit reference, `profile/<namespace>/<prf-ID>` or
+`profile-folder/<namespace>/<folder>`.
 
 Some rules apply to a create:
 
@@ -162,7 +171,8 @@ Some rules apply to a create:
 
 A create on the installation, on a namespace, on a collection or on a service
 principal needs a fresh sign-in. A stored access token gets `403` for these creates.
-A create on a unit does not need a fresh sign-in.
+A create on a unit, on a profile or on a profile folder does not need a fresh
+sign-in.
 
 ## Give a grant an expiry
 

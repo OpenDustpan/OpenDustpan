@@ -43,13 +43,18 @@ func newStoreCheckService(cfg *settings, maint *maintenance.Service) (*storechec
 		return nil, false, err
 	}
 
+	admit, err := storeCheckAdmit(cfg, maint)
+	if err != nil {
+		return nil, false, err
+	}
+
 	service, err := storecheck.NewService(storecheck.Config{
 		Records:    records,
 		Operations: ops,
 		Blobs:      cfg.blobStore,
 		Backup:     cfg.backup.target,
 		Audit:      serverAudit,
-		Admit:      storeCheckAdmit(cfg, maint),
+		Admit:      admit,
 		Limits:     storecheck.Limits{MaxObjects: 0, MaxTotalBytes: 0, MaxObjectBytes: 0, Timeout: 0, Cooldown: 0},
 		Now:        cfg.now,
 		Owner:      durableOwner(cfg),
@@ -63,12 +68,25 @@ func newStoreCheckService(cfg *settings, maint *maintenance.Service) (*storechec
 	return service, true, nil
 }
 
+// errStoreCheckNoMaintenance and errStoreCheckNoRestores report a store check
+// that cannot read the installation state or the restore rows.
+var (
+	errStoreCheckNoMaintenance = errors.New("the server has no maintenance service")
+	errStoreCheckNoRestores    = errors.New("the namespace store keeps no restore rows")
+)
+
 // storeCheckAdmit returns the check that refuses a store check in maintenance
-// mode and while a restore runs. A state that it cannot read refuses too.
-func storeCheckAdmit(cfg *settings, maint *maintenance.Service) func(ctx context.Context) error {
-	var restores backup.RestoreOperations
-	if ops, ok := cfg.namespaceStore.(backup.RestoreOperations); ok {
-		restores = ops
+// mode and while a restore runs. A state that it cannot read refuses too. A
+// server without the maintenance service, or a namespace store that keeps no
+// restore rows, gets ErrMissingOption: the server does not start.
+func storeCheckAdmit(cfg *settings, maint *maintenance.Service) (func(ctx context.Context) error, error) {
+	if maint == nil {
+		return nil, fmt.Errorf("store check: %w: %w", errStoreCheckNoMaintenance, ErrMissingOption)
+	}
+
+	restores, ok := cfg.namespaceStore.(backup.RestoreOperations)
+	if !ok {
+		return nil, fmt.Errorf("store check: %w: %w", errStoreCheckNoRestores, ErrMissingOption)
 	}
 
 	return func(ctx context.Context) error {
@@ -77,14 +95,16 @@ func storeCheckAdmit(cfg *settings, maint *maintenance.Service) func(ctx context
 		}
 
 		return refuseWhileRestoring(ctx, restores)
-	}
+	}, nil
 }
 
 // refuseInMaintenance returns an error when the installation is not in the
 // normal state, or when the state cannot be read.
 func refuseInMaintenance(ctx context.Context, maint *maintenance.Service) error {
+	// Defense in depth: storeCheckAdmit refuses a nil service at the start.
+	// This check stays so that a new caller cannot skip the state.
 	if maint == nil {
-		return nil
+		return errStoreCheckNoMaintenance
 	}
 
 	state, err := maint.Get(ctx)
@@ -100,11 +120,13 @@ func refuseInMaintenance(ctx context.Context, maint *maintenance.Service) error 
 }
 
 // refuseWhileRestoring returns an error when a restore is checking or
-// applying, or when the restores cannot be listed. A store with no restore
-// rows has nothing to refuse for.
+// applying, or when the restores cannot be listed.
 func refuseWhileRestoring(ctx context.Context, restores backup.RestoreOperations) error {
+	// Defense in depth: storeCheckAdmit refuses a store without restore rows
+	// at the start. This check stays so that a new caller cannot skip the
+	// restores.
 	if restores == nil {
-		return nil
+		return errStoreCheckNoRestores
 	}
 
 	rows, err := restores.ListRestores(ctx)

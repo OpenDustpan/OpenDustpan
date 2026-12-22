@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -222,6 +223,8 @@ func newFixture(t *testing.T) fixture {
 		"prn-workload": principalOf("prn-workload", principal.KindWorkload, "acme"),
 		"prn-robot":    principalOf("prn-robot", principal.Kind("robot"), "acme"),
 	}
+
+	maps.Copy(people, housekeepingLookalikes())
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{
 		Store: store, Namespaces: fakeNamespaces{}, Principals: people, Authorizer: authz, Reach: reach,
@@ -771,4 +774,42 @@ func staticKeys(t *testing.T) string {
 	}
 
 	return `{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"k1","x":"` + base64.RawURLEncoding.EncodeToString(pub) + `"}]}`
+}
+
+// housekeepingLookalikes returns service principals of the namespace acme that
+// look like a housekeeping principal by one value only: the source builtin,
+// the subject prefix or the ID prefix. Only the housekeeping check refuses
+// them.
+func housekeepingLookalikes() map[string]principal.Principal {
+	source := principalOf("prn-hk-source", principal.KindService, "acme")
+	source.Source = principal.SourceBuiltin
+
+	subject := principalOf("prn-hk-subject", principal.KindService, "acme")
+	subject.Subject = "HOUSEKEEPING:token-sweep"
+
+	id := principalOf("prn-housekeeping-planted", principal.KindService, "acme")
+
+	return map[string]principal.Principal{source.ID: source, subject.ID: subject, id.ID: id}
+}
+
+// TestCreateRefusesAHousekeepingPrincipal proves the layer of the rule create:
+// a rule never names a housekeeping principal or a row that looks like one.
+func TestCreateRefusesAHousekeepingPrincipal(t *testing.T) {
+	t.Parallel()
+
+	for id := range housekeepingLookalikes() {
+		f := newFixture(t)
+
+		in := input()
+		in.PrincipalID = id
+
+		_, err := f.svc.Create(freshSessionContext(t), person(), emptyEntry(), "acme", in)
+		if !errors.Is(err, trustrule.ErrPrincipal) || !errors.Is(err, principal.ErrHousekeepingPrincipal) {
+			t.Errorf("principal %s: Create = %v, want ErrPrincipal and ErrHousekeepingPrincipal", id, err)
+		}
+
+		if len(f.store.created) != 0 {
+			t.Errorf("principal %s: the refused create reached the store", id)
+		}
+	}
 }

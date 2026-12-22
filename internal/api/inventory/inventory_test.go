@@ -275,6 +275,7 @@ func newBehaviorHandlerWith(
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,
@@ -978,6 +979,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 	}
 
 	full := apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,

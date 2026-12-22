@@ -74,6 +74,32 @@ func TestPullLifecycle(t *testing.T) {
 	}
 }
 
+// TestPullListIsNewestFirst checks the order of the list, and that a closed pull
+// request keeps its head when a person pushes to the branch.
+func TestPullListIsNewestFirst(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newFake(t)
+	c := newClient(t, f)
+	first := mustPush(t, f, "dustpan/j-1", map[string][]byte{"a.txt": []byte("a")})
+	body := `{"title":"t","head":"dustpan/j-1","base":"main"}`
+
+	c.do(http.MethodPost, "/repos/acme/infra/pulls", userValue, body)
+	c.do(http.MethodPatch, "/repos/acme/infra/pulls/1", userValue, `{"state":"closed"}`)
+
+	second := mustPush(t, f, "dustpan/j-1", map[string][]byte{"a.txt": []byte("b")})
+	c.do(http.MethodPost, "/repos/acme/infra/pulls", userValue, body)
+
+	for query, want := range map[string][]string{
+		"?state=all": {second.ID, first.ID}, "?state=all&direction=asc": {first.ID, second.ID},
+	} {
+		list := decode[[]pullDoc](t, c.do(http.MethodGet, "/repos/acme/infra/pulls"+query, userValue, "").body)
+		if len(list) != 2 || list[0].at("head", "sha") != want[0] || list[1].at("head", "sha") != want[1] {
+			t.Errorf("GET pulls%s = %v, want the heads %v", query, list, want)
+		}
+	}
+}
+
 func TestPullListAndClose(t *testing.T) {
 	t.Parallel()
 

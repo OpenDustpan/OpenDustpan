@@ -51,8 +51,16 @@ const (
 	artifactSweepBatch = 200
 	// maxArtifactSweepPages bounds the pages of jobs that one run reads in
 	// each pass, so a very long list of jobs cannot hold a run for longer than
-	// a tick. The next run starts from the newest jobs again.
+	// a tick. The first two passes of the next run start from the newest jobs
+	// again. The walk continues from its stored place.
 	maxArtifactSweepPages = 10
+)
+
+// Reasons of a walk that starts again at the newest job.
+const (
+	// walkRestartDamaged is the reason of a walk that starts at the newest job
+	// because the stored place is not a job ID.
+	walkRestartDamaged = "the stored place of the walk is not a job ID"
 )
 
 // ArtifactNames is what the rows of one job name in the blob store.
@@ -70,7 +78,8 @@ type ArtifactNames struct {
 }
 
 // ArtifactKeyStore reads what the rows of a job name in the blob store, for
-// the sweep of its artifact blobs. Each SQL store adapter implements it and
+// the sweep of its artifact blobs, and keeps the place of the walk of the
+// sweep between two runs. Each SQL store adapter implements it and
 // runs the conformance suite in package jobtest.
 type ArtifactKeyStore interface {
 	// ArtifactNames returns the names of the job id of the namespace ns. It
@@ -78,6 +87,24 @@ type ArtifactKeyStore interface {
 	// namespace, so the sweep never reads an empty set for a job that it
 	// cannot find.
 	ArtifactNames(ctx context.Context, ns namespace.Name, id ID) (ArtifactNames, error)
+	// ArtifactSweepCursor returns the stored place of the walk of the sweep:
+	// the ID of the last job that the walk of a run read. It returns "" when
+	// none is stored: the walk then starts at the newest job. It returns
+	// ErrDamaged, wrapped, for a stored value that is not a job ID. Each run
+	// reads at most maxArtifactSweepPages pages of jobs in the walk, from that
+	// place, so the walk reaches each job over a number of runs.
+	ArtifactSweepCursor(ctx context.Context) (ID, error)
+	// SetArtifactSweepCursor stores after as the place of the walk. An empty
+	// after removes the place, so the next walk starts at the newest job. It
+	// returns ErrInvalid, wrapped, for a value that is not empty and is not a
+	// job ID, and stores nothing.
+	SetArtifactSweepCursor(ctx context.Context, after ID) error
+}
+
+// ValidID reports whether id has the form of a job ID: IDPrefix followed by
+// lowercase letters, digits and dashes.
+func ValidID(id ID) bool {
+	return validIDSegment(string(id), IDPrefix)
 }
 
 // PhaseOperations is the part of durable.Store that the sweep reads: the
@@ -153,10 +180,22 @@ type ArtifactSweepResult struct {
 	// Truncated is true when the run deleted more than MaxSweptKeys blobs, so
 	// DeletedKeys does not list all of them.
 	Truncated bool `json:"truncated"`
-	// Capped is true when a pass of the run read maxArtifactSweepPages pages
-	// of jobs and more jobs were left. The next run starts again from the
-	// newest jobs, so the jobs after the cap wait for a later run.
+	// Capped is true when the pass of the live jobs or the pass of the recent
+	// jobs read maxArtifactSweepPages pages of jobs and more jobs were left.
+	// Those two passes of the next run start again from the newest jobs. The
+	// walk reaches the jobs after the cap in a later run.
 	Capped bool `json:"capped"`
+	// WalkFrom is the place where the walk of the run started: the ID of the
+	// last job that the walk of an earlier run read. It is empty when the
+	// walk started at the newest job.
+	WalkFrom ID `json:"walkFrom"`
+	// WalkNext is the place that the run stored for the walk of the next run.
+	// It is empty when the walk reached the oldest job, so the next walk
+	// starts at the newest job again.
+	WalkNext ID `json:"walkNext"`
+	// WalkRestarted is the reason when the walk started at the newest job
+	// because it could not use the stored place. It is empty otherwise.
+	WalkRestarted string `json:"walkRestarted,omitempty"`
 }
 
 // add counts one more deleted key, and lists it while the list has room.
@@ -209,25 +248,35 @@ type ArtifactSweeper struct {
 	now          func() time.Time
 }
 
-// NewArtifactSweeper returns the sweep of the artifact blobs.
-func NewArtifactSweeper(cfg ArtifactSweeperConfig) (*ArtifactSweeper, error) {
+// checkSweeperPorts returns ErrInvalid, wrapped, for the first port of cfg
+// that is missing.
+func checkSweeperPorts(cfg *ArtifactSweeperConfig) error {
 	switch {
 	case cfg.Jobs == nil:
-		return nil, fmt.Errorf("%w: job store", ErrInvalid)
+		return fmt.Errorf("%w: job store", ErrInvalid)
 	case cfg.Names == nil:
-		return nil, fmt.Errorf("%w: artifact key store", ErrInvalid)
+		return fmt.Errorf("%w: artifact key store", ErrInvalid)
 	case cfg.Blobs == nil:
-		return nil, fmt.Errorf("%w: artifact blobs", ErrInvalid)
+		return fmt.Errorf("%w: artifact blobs", ErrInvalid)
 	case cfg.Namespaces == nil:
-		return nil, fmt.Errorf("%w: namespace reader", ErrInvalid)
+		return fmt.Errorf("%w: namespace reader", ErrInvalid)
 	case cfg.Guard == nil:
-		return nil, fmt.Errorf("%w: blob delete guard", ErrInvalid)
+		return fmt.Errorf("%w: blob delete guard", ErrInvalid)
 	case cfg.Clock == nil:
-		return nil, fmt.Errorf("%w: database clock", ErrInvalid)
+		return fmt.Errorf("%w: database clock", ErrInvalid)
 	case cfg.Operations == nil:
-		return nil, fmt.Errorf("%w: operation reader", ErrInvalid)
+		return fmt.Errorf("%w: operation reader", ErrInvalid)
 	case cfg.Audit == nil:
-		return nil, fmt.Errorf("%w: audit store", ErrInvalid)
+		return fmt.Errorf("%w: audit store", ErrInvalid)
+	}
+
+	return nil
+}
+
+// NewArtifactSweeper returns the sweep of the artifact blobs.
+func NewArtifactSweeper(cfg ArtifactSweeperConfig) (*ArtifactSweeper, error) {
+	if err := checkSweeperPorts(&cfg); err != nil {
+		return nil, err
 	}
 
 	if err := checkHousekeepingIdentity(cfg.Principal, cfg.Authorizer); err != nil {
@@ -270,8 +319,12 @@ var errHeld = errors.New("blob deletes are held")
 const heldReason = "a backup or a restore runs, or the read of the backups registry failed"
 
 // Sweep runs the sweep once: first over each job that has not ended, then
-// over each job whose state changed in the last ArtifactSweepWindow. A job
-// in both passes is swept twice, which deletes nothing more. A failure of one
+// over each job whose state changed in the last ArtifactSweepWindow, then the
+// walk: at most maxArtifactSweepPages pages of all jobs, from the place that
+// the walk of the run before stored. The run stores the place where its walk
+// stopped, so the walk reaches each job over a number of runs, also a job that
+// the first two passes do not reach. A job in more than one pass is swept more
+// than one time, which deletes nothing more. A failure of one
 // job is logged and counted, and the run goes on. The run takes now from the
 // clock of the database. When the clock of the instance differs from it by
 // more than blob.AttemptSkew, or when it cannot be read, the run deletes
@@ -287,7 +340,7 @@ const heldReason = "a backup or a restore runs, or the read of the backups regis
 func (s *ArtifactSweeper) Sweep(ctx context.Context) (ArtifactSweepResult, error) {
 	res := ArtifactSweepResult{
 		Skipped: "", Principal: s.principal.Subject, DeletedKeys: []string{}, Jobs: 0, Deleted: 0, Unknown: 0,
-		Failed: 0, Held: false, Truncated: false, Capped: false,
+		Failed: 0, Held: false, Truncated: false, Capped: false, WalkFrom: "", WalkNext: "", WalkRestarted: "",
 	}
 
 	at := s.now()
@@ -357,7 +410,7 @@ func (s *ArtifactSweeper) SweepJob(ctx context.Context, j *Job) (ArtifactSweepRe
 	return res, err
 }
 
-// run sweeps the two passes at now.
+// run sweeps the two passes and the walk at now.
 func (s *ArtifactSweeper) run(ctx context.Context, now time.Time, res *ArtifactSweepResult) error {
 	passes := []Filter{
 		{
@@ -371,17 +424,97 @@ func (s *ArtifactSweeper) run(ctx context.Context, now time.Time, res *ArtifactS
 	}
 
 	for i := range passes {
-		if err := s.sweepPass(ctx, now, passes[i], res); err != nil {
-			if errors.Is(err, errHeld) {
-				res.Held = true
-				res.Skipped = heldReason
+		left, err := s.sweepPass(ctx, now, passes[i], res)
+		if err != nil {
+			return heldOrError(res, err)
+		}
 
-				return nil
-			}
-
-			return err
+		// The pass stopped at the page cap and a row is left after the last
+		// page, so the result reports that jobs are left.
+		if left != "" {
+			res.Capped = true
 		}
 	}
+
+	return heldOrError(res, s.walk(ctx, now, res))
+}
+
+// walkReason returns the part of the audit reason that names the place where
+// the walk of res started and the place that it stored.
+func walkReason(res *ArtifactSweepResult) string {
+	from, next := string(res.WalkFrom), string(res.WalkNext)
+	if from == "" {
+		from = "the newest job"
+	}
+
+	if next == "" {
+		next = "none, the next walk starts at the newest job"
+	}
+
+	out := ", walk from " + from + ", next place " + next
+	if res.WalkRestarted != "" {
+		out += ", walk started again: " + res.WalkRestarted
+	}
+
+	return out
+}
+
+// heldOrError returns nil and marks res held when err is errHeld, and err
+// otherwise.
+func heldOrError(res *ArtifactSweepResult, err error) error {
+	if errors.Is(err, errHeld) {
+		res.Held = true
+		res.Skipped = heldReason
+
+		return nil
+	}
+
+	return err
+}
+
+// walk sweeps at most maxArtifactSweepPages pages of all jobs, newest first,
+// from the stored place, and stores the place where it stopped. A stored
+// place that is not a job ID starts the walk at the newest job, and the result
+// gives the reason. A stored place that names a job that no longer exists
+// reads an empty page, so the walk ends and the next walk starts at the
+// newest job. A held run stores no new place.
+func (s *ArtifactSweeper) walk(ctx context.Context, now time.Time, res *ArtifactSweepResult) error {
+	from, err := s.names.ArtifactSweepCursor(ctx)
+
+	switch {
+	case errors.Is(err, ErrDamaged):
+		res.WalkRestarted = walkRestartDamaged
+		from = ""
+
+		s.logger.WarnContext(ctx, "sweep job artifact blobs starts the walk at the newest job",
+			slog.String("reason", walkRestartDamaged))
+	case err != nil:
+		return fmt.Errorf("read the place of the walk: %w", err)
+	case from != "" && !ValidID(from):
+		// Defense in depth: the store refuses a stored value that is not a job
+		// ID. This check stays so that the walk does not rely on the store.
+		res.WalkRestarted = walkRestartDamaged
+		from = ""
+	default:
+	}
+
+	res.WalkFrom = from
+
+	f := Filter{
+		Namespace: "", UnitID: "", States: nil, Limit: artifactSweepBatch, After: from,
+		StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
+	}
+
+	next, err := s.sweepPass(ctx, now, f, res)
+	if err != nil {
+		return err
+	}
+
+	if err = s.names.SetArtifactSweepCursor(ctx, next); err != nil {
+		return fmt.Errorf("store the place of the walk: %w", err)
+	}
+
+	res.WalkNext = next
 
 	return nil
 }
@@ -409,12 +542,16 @@ func (s *ArtifactSweeper) sweepOne(ctx context.Context, j *Job, now time.Time, r
 
 // sweepPass sweeps each job that f selects, at most maxArtifactSweepPages
 // pages of them. A damaged row holds no readable job, so there is nothing to
-// sweep: the pass reports it and goes on.
-func (s *ArtifactSweeper) sweepPass(ctx context.Context, now time.Time, f Filter, res *ArtifactSweepResult) error {
+// sweep: the pass reports it and goes on. It returns the ID of the last row of
+// the last page when the pass stopped at the page cap with rows left, and ""
+// when the pass reached the end of the list.
+func (s *ArtifactSweeper) sweepPass(
+	ctx context.Context, now time.Time, f Filter, res *ArtifactSweepResult,
+) (ID, error) {
 	for range maxArtifactSweepPages {
 		page, err := s.jobs.List(ctx, f)
 		if err != nil {
-			return fmt.Errorf("list jobs: %w", err)
+			return "", fmt.Errorf("list jobs: %w", err)
 		}
 
 		for i := range page.Damaged {
@@ -431,7 +568,7 @@ func (s *ArtifactSweeper) sweepPass(ctx context.Context, now time.Time, f Filter
 
 			switch {
 			case errors.Is(sweepErr, errHeld):
-				return sweepErr
+				return "", sweepErr
 			case sweepErr != nil:
 				res.Failed++
 
@@ -443,17 +580,13 @@ func (s *ArtifactSweeper) sweepPass(ctx context.Context, now time.Time, f Filter
 
 		// An empty cursor means that the page reached the end of the list.
 		if page.After == "" {
-			return nil
+			return "", nil
 		}
 
 		f.After = page.After
 	}
 
-	// The pass stopped at the page cap and a row is left after the last page,
-	// so the result reports that jobs are left.
-	res.Capped = true
-
-	return nil
+	return f.After, nil
 }
 
 // liveStates returns the states of a job that has not ended.
@@ -714,6 +847,10 @@ func (s *ArtifactSweeper) record(
 
 	if res.Skipped == "" && res.Capped {
 		reason += ", capped at the page limit"
+	}
+
+	if res.Skipped == "" {
+		reason += walkReason(res)
 	}
 
 	if len([]rune(reason)) > audit.MaxReasonLen {

@@ -177,19 +177,28 @@ func checkProxyRulesRefusals(ctx context.Context, t *testing.T, env approvalEnv,
 	badHost := strings.Replace(proxyRulesNamespaceDoc, "status.example.com", "Status.Example.com", 1)
 
 	call("save a bad host", http.MethodPut, namespace, badHost, http.StatusUnprocessableEntity)
+
+	// The unit set may not use the ID of a namespace rule: the proxy of a job
+	// could not join the two sets.
+	body := call("save a unit set that uses the id of a namespace rule", http.MethodPut, unit,
+		proxyRulesNamespaceDoc, http.StatusUnprocessableEntity)
+	wantBodyHas(t, "save a unit set that uses the id of a namespace rule", body, "proxy rule status")
 	call("render a bad operation", http.MethodGet, unit+"/rendered?operation=deploy", "", http.StatusBadRequest)
 
 	for _, path := range []string{namespace, unit} {
-		status, body, err := env.env.ServerAPIStatus(ctx, http.MethodPut, path, proxyRulesNamespaceDoc)
+		status, answer, err := env.env.ServerAPIStatus(ctx, http.MethodPut, path, proxyRulesNamespaceDoc)
 		if err != nil {
 			t.Fatalf("save %s with a token: %v", path, err)
 		}
 
-		if status != http.StatusForbidden || !strings.Contains(body, "recent sign-in") {
-			t.Fatalf("save %s with a token answers %d (%s), want 403 that asks for a sign-in", path, status, body)
+		if status != http.StatusForbidden || !strings.Contains(answer, "recent sign-in") {
+			t.Fatalf("save %s with a token answers %d (%s), want 403 that asks for a sign-in", path, status, answer)
 		}
 	}
 
-	body := call("read the namespace set after the refusals", http.MethodGet, namespace, "", http.StatusOK)
+	body = call("read the namespace set after the refusals", http.MethodGet, namespace, "", http.StatusOK)
 	wantBodyHas(t, "read the namespace set after the refusals", body, `"version":1`, `"id":"status"`)
+
+	body = call("read the unit set after the refusals", http.MethodGet, unit, "", http.StatusOK)
+	wantBodyHas(t, "read the unit set after the refusals", body, `"version":1`, `"id":"registry"`)
 }

@@ -1,6 +1,9 @@
 package errcode
 
 const (
+	// BreakGlassLimitUnavailable means that the server could not read a valid
+	// limit of a break-glass session, so it started no session.
+	BreakGlassLimitUnavailable = "break-glass.limit-unavailable"
 	// BreakGlassSelfReview means that a person of a break-glass use tried to record the verdict of its review.
 	BreakGlassSelfReview = "break-glass.self-review"
 	// BreakGlassNotFound means that no break-glass account has the ID, or that
@@ -12,6 +15,11 @@ const (
 // the break-glass accounts.
 func breakGlassSpecs() []Spec {
 	return []Spec{
+		{
+			Code:    BreakGlassLimitUnavailable,
+			Meaning: "the server could not read a valid limit of a break-glass session and started no session",
+			Args:    nil,
+		},
 		{
 			Code:    BreakGlassSelfReview,
 			Meaning: "a person of the break-glass use cannot record the verdict of its review",

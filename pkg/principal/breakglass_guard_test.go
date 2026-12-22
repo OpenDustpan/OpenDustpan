@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -397,17 +396,6 @@ func newBreakGlassService(t *testing.T) breakGlassService {
 	return breakGlassService{store: st, service: svc}
 }
 
-// siteAdministrator is the caller of the guard test. It holds the
-// administrator flag that AdminOnlyGuard needs.
-func siteAdministrator() identity.Principal {
-	return identity.Principal{
-		Subject: "admin", DisplayName: "admin", Admin: true, TokenID: "",
-		TokenExpiresAt: time.Time{}, TemporaryAdministrator: false,
-		TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
-		Credential: identity.CredentialAccessToken, JobID: "",
-	}
-}
-
 func disableBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 	t.Helper()
 
@@ -424,7 +412,10 @@ func disableBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 func deleteBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 	t.Helper()
 
-	if err := svc.DeletePrincipal(t.Context(), testEntry(), siteAdministrator(), id); err != nil {
+	var caller identity.Principal
+	caller.Subject = "admin"
+	caller.Admin = true
+	if err := svc.DeleteBreakGlass(t.Context(), testEntry(), caller, id); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
 	}
 

@@ -22,6 +22,7 @@ docs/guides/doctor.md
 docs/guides/dusty-principal.md
 docs/guides/faults.md
 docs/guides/first-administrator.md
+docs/guides/group-trust-identity-provider.md
 docs/guides/host-recovery.md
 docs/guides/import.md
 docs/guides/install.md
@@ -33,6 +34,7 @@ docs/guides/ldap-sign-in.md
 docs/guides/load.md
 docs/guides/local-server.md
 docs/guides/local-users.md
+docs/guides/long-held-locks.md
 docs/guides/manual-locks.md
 docs/guides/migrate-out.md
 docs/guides/moving-units.md
@@ -50,6 +52,7 @@ docs/guides/refused-claims.md
 docs/guides/registry-publish.md
 docs/guides/restore-access-setting.md
 docs/guides/roles-and-grants.md
+docs/guides/run-triggers.md
 docs/guides/runner-operator-guide.md
 docs/guides/runner-pools.md
 docs/guides/runner-step-user.md
@@ -64,7 +67,9 @@ docs/guides/soak.md
 docs/guides/state-versions.md
 docs/guides/state-write-gates.md
 docs/guides/step-process-cleanup.md
+docs/guides/superseded-checkpoint-grace.md
 docs/guides/terragrunt.md
+docs/guides/unit-states.md
 docs/guides/unmanaged-sweep-store.md
 docs/reference/api-description.md
 docs/reference/blob-write-benchmark-record.md

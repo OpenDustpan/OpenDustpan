@@ -67,7 +67,7 @@ func startSubjectLimit(t *testing.T, args []string, layer, value string) error {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	args, vars := subjectLimitLayer(t, &f, args, layer, value)
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse the flags: %w", err)
@@ -122,7 +122,7 @@ func providerLimit(t *testing.T, layer, value string) (int, string) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	args, vars := subjectLimitLayer(t, &f, subjectLimitArgs(), layer, value)
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse the flags: %v", err)

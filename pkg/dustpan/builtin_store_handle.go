@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -40,9 +41,10 @@ type StorePorts interface {
 }
 
 // UnitStorePorts holds the ports of namespaces, stacks, secrets, workspaces,
-// collections and placement rules.
+// collections, placement rules and change orders.
 type UnitStorePorts interface {
 	graph.EdgeReader
+	changeorder.Store
 	namespace.Store
 	stackStorePorts
 	secret.KeyStore
@@ -70,18 +72,26 @@ type workspaceStorePorts interface {
 type AccessStorePorts interface {
 	inventory.Reader
 	ipallow.Store
-	audit.ServerStore
-	audit.MultiAppender
+	auditStorePorts
 	principalStorePorts
 	accesstoken.Store
 	hostRecoveryStorePorts
 	tempadmin.Store
 }
 
-// principalStorePorts holds the principal records and the transactional disable.
+// auditStorePorts holds the ports of the audit log.
+type auditStorePorts interface {
+	audit.ServerStore
+	audit.MultiAppender
+	audit.ObjectLister
+}
+
+// principalStorePorts holds the principal records, the transactional disable
+// and the read of the break-glass sign-ins.
 type principalStorePorts interface {
 	principal.Store
 	principal.BreakGlassNoticeStore
+	principal.BreakGlassSignInReader
 }
 
 // hostRecoveryStorePorts holds the ports of a host recovery: the write of the

@@ -148,7 +148,14 @@ transaction that stores the claim. The server keeps the claims in its database, 
 does not lose them. A claim of a runner job ends, with an end time, in the
 same transaction that moves its job to a terminal state, whichever path ends
 the job, and each end writes an audit entry by the server with the job ID. A
-claim of the local wrapper has no job, so no job end ends it: it ends when its
+claim of a runner job also ends when the current phase of its job holds no
+live claim of its runner, and the job did not end: for example, the runner
+process stopped, the runner lease expired, or the runner gave the job back.
+The expiry run reads each job that holds an accepted claim, at most 200 jobs
+of a namespace in one run, and ends the claims of such a job with the reason
+`claim ended: the durable claim of the job ended` in the audit entry. A claim
+of a job that the server cannot read in a run stays, and the next run reads
+the job again. A claim of the local wrapper has no job, so no job end ends it: it ends when its
 lease passes. The server runs the expiry every 30 seconds, ends at most 500
 claims in one run, and writes an audit entry by the server for each claim that
 it ends, so a claim that nobody renewed ends between 90 and 120 seconds after

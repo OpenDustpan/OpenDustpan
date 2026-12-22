@@ -104,8 +104,8 @@ type exportJob struct {
 	job, pool string
 }
 
-// startExportJob makes a runner pool and starts a plan job on the first stack.
-// It returns their IDs.
+// startExportJob makes a runner pool, starts a plan job on a workspace and
+// moves the job to the first stack. It returns their IDs.
 func startExportJob(ctx context.Context, t *testing.T, env *e2e.Env) exportJob {
 	t.Helper()
 
@@ -130,13 +130,19 @@ func startExportJob(ctx context.Context, t *testing.T, env *e2e.Env) exportJob {
 		},
 	})
 
-	started := fmt.Sprintf(`{"unit":{"tool":"pulumi","name":"%s/%s"},"operation":"plan","pool":%q,`+
-		`"location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"e2e"}`,
-		exportProject, exportOwn, jobsPool)
+	// The server starts no job of a Pulumi stack, because no runner runs the
+	// Pulumi CLI yet. The test starts a plan of a workspace and moves the
+	// stored job to the stack before a runner claims it.
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "create the workspace", Method: http.MethodPost,
+		Path: "/api/v2/organizations/" + e2e.Namespace + "/workspaces",
+		Body: `{"data":{"type":"workspaces","attributes":{"name":"` + jobsUnit + `"}}}`,
+		Want: http.StatusCreated, Scheme: "", Check: nil,
+	})
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobsAgent, Name: "start a plan job on the stack", Method: http.MethodPost, Path: jobsRoute,
-		Body: started, Want: http.StatusCreated, Scheme: "token",
+		UserAgent: jobsAgent, Name: "start a plan job on the workspace", Method: http.MethodPost, Path: jobsRoute,
+		Body: startBody(jobsPool, "plan"), Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error {
 			var doc jobDoc
 			if err := json.Unmarshal([]byte(body), &doc); err != nil || doc.ID == "" {
@@ -148,6 +154,13 @@ func startExportJob(ctx context.Context, t *testing.T, env *e2e.Env) exportJob {
 			return nil
 		},
 	}, map[string]string{"Idempotency-Key": "job-token-export-key"})
+
+	stackID, status, err := env.StackID(ctx, e2e.Namespace, exportProject, exportOwn)
+	if err != nil || stackID == "" {
+		t.Fatalf("stack ID of %s = %d, %v", exportOwn, status, err)
+	}
+
+	env.MoveJobToStack(ctx, t, out.job, e2e.StackRef{Project: exportProject, Name: exportOwn, ID: stackID})
 
 	return out
 }

@@ -319,7 +319,7 @@ func (c singleShotCtx) Err() error {
 
 // maskedReadContextChecks is the number of calls to Err of the context in one
 // read of the test state.
-const maskedReadContextChecks = 7
+const maskedReadContextChecks = 11
 
 // TestMaskedReadNeverAnswersPastTheDeadline proves the read checks the deadline
 // after the parse and after the walk. A context that expires at any one check
@@ -337,8 +337,9 @@ func TestMaskedReadNeverAnswersPastTheDeadline(t *testing.T) {
 	}
 
 	// The checks of one read: the start, the chunk loop of the load, the load
-	// itself, the parse, the work scan of the instance, the masking of the
-	// instance, and the end of the walk. A change of this number must be
+	// itself, each read of the decode, the check after the decode, the parse,
+	// the work scan of the instance, the masking of the instance, and the end
+	// of the walk. A change of this number must be
 	// deliberate: the sweep below proves each check by its own position.
 	total := count.Load()
 	if total != maskedReadContextChecks {
@@ -431,7 +432,7 @@ func writeStateOf(t *testing.T, f fixture, w workspace.Workspace, state string) 
 
 	sv, err := f.svc.WriteState(
 		t.Context(), w.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-" + w.ID.String(), MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-" + w.ID.String(), MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil), strings.NewReader(state),
 	)
 	if err != nil {

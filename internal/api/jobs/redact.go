@@ -18,13 +18,33 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// maxRedactBody bounds the body of a redaction: at most job.MaxSubstitutions
-// matches of job.MaxSubstitutionBytes bytes, with the room of JSON escapes.
-const maxRedactBody = 1 << 20
-
 // maxVersionID bounds the ID of a log version of a request. A longer value is
 // no ID.
 const maxVersionID = 64
+
+// The parts of the bound of the body of a redaction.
+const (
+	// escapedByteLen is the longest JSON form of one byte of a match: a
+	// control byte is \u00XX, 6 bytes. A rune of 2 or 3 bytes is at most one
+	// \uXXXX escape, 6 bytes too, so 6 bytes for each byte is the worst case.
+	escapedByteLen = 6
+	// escapedRuneLen is the longest JSON form of one rune of the reason: a rune
+	// outside the Basic Multilingual Plane is a surrogate pair of two escapes.
+	escapedRuneLen = 2 * escapedByteLen
+	// substitutionFrame is the JSON around one match in the array.
+	substitutionFrame = len(`{"match":""},`)
+	// redactFrame is the room of the field names, the brackets and the white
+	// space between the tokens of the body.
+	redactFrame = 4 << 10
+)
+
+// maxRedactBody bounds the body of a redaction. It is derived from the bounds
+// of the request, so that each request that the bounds allow fits, also when
+// each byte is in its longest JSON form: job.MaxSubstitutions matches of
+// job.MaxSubstitutionBytes escaped bytes, a version of maxVersionID escaped
+// bytes, and a reason of history.MaxReasonLength escaped runes.
+const maxRedactBody = int64(job.MaxSubstitutions*(substitutionFrame+escapedByteLen*job.MaxSubstitutionBytes) +
+	escapedByteLen*maxVersionID + escapedRuneLen*history.MaxReasonLength + redactFrame)
 
 // redactPath is the path of the redaction of the logs of a job.
 const redactPath = jobPath + "/log-redactions"
@@ -36,6 +56,14 @@ type redactBody struct {
 	Substitutions []substitutionBody `json:"substitutions"`
 	Reason        string             `json:"reason"`
 }
+
+// matchDescription is the description of the match of a substitution in the
+// API description.
+const matchDescription = "The text to replace: 1 to 4096 bytes of UTF-8 text after the JSON decode. " +
+	"A JSON string holds only UTF-8 text, so a match cannot hold a byte that is not valid UTF-8. " +
+	"The server refuses a body with such a byte or with a lone surrogate escape (400, request.body-invalid). " +
+	"The server derives the limit of the body from the limits of the fields, so each request in those " +
+	"limits fits, also with each byte in a \\u escape."
 
 // substitutionBody is one text that the server replaces with the marker. The
 // server never keeps it.

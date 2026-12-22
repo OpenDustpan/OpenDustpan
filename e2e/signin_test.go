@@ -243,14 +243,14 @@ func runSignInOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store) {
 	checkCallbackOfAnotherState(t, b)
 	checkTokensFromSession(t, b, tofu)
 
-	// The token freshness window, the idle limit and the maximum length
+	// The fresh-authentication window, the idle limit and the maximum length
 	// need server time to pass, so they run on the clock that the
 	// in-process server shares. The binary server keeps the real time.
 	if env.SharesClock() {
-		checkTokenFreshness(t, b)
+		checkFreshAuth(t, b)
 		checkSessionLimits(t, b)
 	} else {
-		t.Log("binary server: the token freshness window, the idle limit and the maximum length run with " +
+		t.Log("binary server: the fresh-authentication window, the idle limit and the maximum length run with " +
 			"the in-process server only")
 	}
 
@@ -388,13 +388,13 @@ func checkPulumiWhoami(ctx context.Context, t *testing.T, env *e2e.Env, token st
 	}
 }
 
-// checkTokenFreshness proves the token freshness window: a session whose
+// checkFreshAuth proves the fresh-authentication window: a session whose
 // sign-in is older than 15 minutes cannot create a token, and gets the
 // path of a new sign-in; that sign-in asks the provider for a new
 // authentication, and its session creates a token. The step turns
 // freshAuthEnabled on first: with the default off, a stale session creates
 // the token.
-func checkTokenFreshness(t *testing.T, b browser) {
+func checkFreshAuth(t *testing.T, b browser) {
 	t.Helper()
 
 	restoreFreshAuth := b.env.EnableFreshAuth(t.Context(), t)

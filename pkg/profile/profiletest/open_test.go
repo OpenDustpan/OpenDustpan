@@ -51,8 +51,19 @@ func newOpenFixture(t *testing.T) openFixture {
 	}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
-		Authorizer: grantsFunc(grants), Sessions: memSessions{m: m}, Evaluator: eval, Now: openNow, Logger: nil,
+		Store:      m,
+		Namespaces: memNamespaces{m: m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: m},
+		Authorizer: grantsFunc(
+			grants,
+		),
+		Sessions:  memSessions{m: m},
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Retention: 0,
+		Logger:    nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -61,13 +72,15 @@ func newOpenFixture(t *testing.T) openFixture {
 	return openFixture{svc: svc, m: m, ns: "acme", grants: grants}
 }
 
-// grantsFunc authorizes from a mutable map.
+// grantsFunc authorizes from a mutable map. The key of a grant on every
+// object is the subject. The key of a grant on one object is the subject, a
+// space and the wire form of the object.
 type grantsFunc map[string][]identity.Action
 
 func (g grantsFunc) Authorize(
 	_ context.Context, p identity.Principal, a identity.Action, o identity.Object,
 ) error {
-	if slices.Contains(g[p.Subject], a) {
+	if slices.Contains(g[p.Subject], a) || slices.Contains(g[p.Subject+" "+o.String()], a) {
 		return nil
 	}
 
@@ -103,6 +116,51 @@ func createOpenProfile(t *testing.T, fx openFixture, name, doc string) profile.P
 	}
 
 	return created
+}
+
+// storeOpenRevision writes doc as the next revision of the profile name,
+// straight to the store. It skips the checks of a save: a test uses it for a
+// stored revision that the save refuses today, for example a cycle that a
+// later revision of an import makes. The reads are the names of imports,
+// each a live profile.
+func storeOpenRevision(t *testing.T, fx openFixture, name, doc string, imports ...string) {
+	t.Helper()
+
+	reads := make([]profile.ID, 0, len(imports))
+
+	for _, imp := range imports {
+		reads = append(reads, mustID(t, fx, imp))
+	}
+
+	slices.Sort(reads)
+
+	p, err := fx.m.Get(t.Context(), fx.ns, profile.RefByName(profile.Name(name)))
+	if err != nil {
+		t.Fatalf("get profile %q: %v", name, err)
+	}
+
+	r := profile.Revision{
+		Profile: p.ID, Number: p.Latest + 1, Document: []byte(doc), SHA256: "", Author: "admin",
+		CreatedAt: openNow(), Reason: "", Reads: reads, Retracted: nil,
+	}
+
+	at := profile.Anchor{Namespace: fx.ns, ID: p.ID, Latest: p.Latest}
+	f := fx.m.namespaces[fx.ns].Fence()
+
+	if _, err = fx.m.Save(t.Context(), at, r, f, []audit.Entry{openStoreEntry(fx.ns)}); err != nil {
+		t.Fatalf("store revision of %q: %v", name, err)
+	}
+}
+
+// openStoreEntry is the audit entry of a write of storeOpenRevision.
+func openStoreEntry(ns namespace.Name) audit.Entry {
+	return audit.Entry{
+		At: openNow(), Namespace: ns, Subject: "admin", IDPSubject: "", TokenID: "", Action: string(write),
+		Object: ns.String(), Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "",
+		UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "",
+		PrincipalKind: "", JobID: "", Origin: nil,
+	}
 }
 
 // openSpec is one open of openAs: the ref, the paths, the consumer and the
@@ -258,8 +316,11 @@ func TestOpenCycle(t *testing.T) {
 
 	fx := newOpenFixture(t)
 
+	// The save refuses a cycle, so the test writes the stored cycle that a
+	// later revision of an import can make.
+	createOpenProfile(t, fx, "b", "schemaVersion: 1\nvalues:\n  y: 2\n")
 	createOpenProfile(t, fx, "a", "schemaVersion: 1\nimports: [b]\nvalues:\n  x: 1\n")
-	createOpenProfile(t, fx, "b", "schemaVersion: 1\nimports: [a]\nvalues:\n  y: 2\n")
+	storeOpenRevision(t, fx, "b", "schemaVersion: 1\nimports: [a]\nvalues:\n  y: 2\n", "a")
 
 	_, err := openAs(
 		t,
@@ -287,10 +348,15 @@ func TestOpenLimits(t *testing.T) {
 		deep := "schemaVersion: 1\nvalues:\n  x: 1\n"
 		createOpenProfile(t, fx, "deep-17", deep)
 
-		for n := 16; n >= 0; n-- {
+		for n := 16; n >= 1; n-- {
 			createOpenProfile(t, fx, fmt.Sprintf("deep-%d", n),
 				fmt.Sprintf("schemaVersion: 1\nimports: [deep-%d]\nvalues:\n  x: 1\n", n+1))
 		}
+
+		// The save refuses depth 17, so the test writes the import of the
+		// root to the store.
+		createOpenProfile(t, fx, "deep-0", "schemaVersion: 1\nvalues:\n  x: 1\n")
+		storeOpenRevision(t, fx, "deep-0", "schemaVersion: 1\nimports: [deep-1]\nvalues:\n  x: 1\n", "deep-1")
 
 		_, err := openAs(
 			t,
@@ -413,6 +479,7 @@ func TestOpenExpressionsOtherName(t *testing.T) {
 	t.Parallel()
 
 	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n  x: 1\n")
 
 	for name, doc := range map[string]string{
 		"providers": "schemaVersion: 1\nvalues:\n  x: ${providers.db.password}\n",
@@ -923,8 +990,19 @@ func withSealer(t *testing.T, fx openFixture, sealer profile.Sealer) *profile.Se
 	}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: fx.m, Namespaces: memNamespaces{m: fx.m}, Sealer: sealer, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: memSessions{m: fx.m}, Evaluator: eval, Now: openNow, Logger: nil,
+		Store:      fx.m,
+		Namespaces: memNamespaces{m: fx.m},
+		Sealer:     sealer,
+		Audit:      memAudit{m: fx.m},
+		Authorizer: grantsFunc(
+			fx.grants,
+		),
+		Sessions:  memSessions{m: fx.m},
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Retention: 0,
+		Logger:    nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -943,8 +1021,19 @@ func withSessions(t *testing.T, fx openFixture, sessions profile.Sessions) *prof
 	}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: fx.m, Namespaces: memNamespaces{m: fx.m}, Sealer: scopedSealer{}, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: sessions, Evaluator: eval, Now: openNow, Logger: nil,
+		Store:      fx.m,
+		Namespaces: memNamespaces{m: fx.m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: fx.m},
+		Authorizer: grantsFunc(
+			fx.grants,
+		),
+		Sessions:  sessions,
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Retention: 0,
+		Logger:    nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

@@ -180,7 +180,7 @@ type Claimer interface {
 	// one began: a release after a change never ends canceled.
 	//
 	// The reason tells why the runner gives the phase back. The reasons
-	// ReleaseStepUserRefused and ReleaseLauncherExit add 1 to Phase.Refusals
+	// ReleaseStepUserRefused, ReleaseLauncherExit and ReleaseOperationPodRefused add 1 to Phase.Refusals
 	// in the same transaction, and the third one fails the phase. An unknown
 	// reason returns ErrInvalid and releases nothing.
 	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
@@ -211,6 +211,9 @@ const (
 	// ReleaseLauncherExit is a release because the launcher ended with an
 	// exit code that asks for a release.
 	ReleaseLauncherExit ReleaseReason = "launcher-exit"
+	// ReleaseOperationPodRefused is a release because the coordinator refused
+	// the pod of an operation of the claim.
+	ReleaseOperationPodRefused ReleaseReason = "operation-pod-refused"
 )
 
 // MaxRefusals is the count of refusals of one phase that fails the phase.
@@ -223,7 +226,7 @@ const ReasonRefused = "the runner refused this phase 3 times."
 // Counts reports whether the reason adds 1 to Phase.Refusals. It is false for
 // ReleaseGiveBack and for an unknown reason.
 func (r ReleaseReason) Counts() bool {
-	return r == ReleaseStepUserRefused || r == ReleaseLauncherExit
+	return r == ReleaseStepUserRefused || r == ReleaseLauncherExit || r == ReleaseOperationPodRefused
 }
 
 // Valid reports whether r is one of the three reasons.

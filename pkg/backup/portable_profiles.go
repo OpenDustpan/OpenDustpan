@@ -1,8 +1,18 @@
 package backup
 
+// portColProfileID is the column that holds the ID of a profile.
+const portColProfileID = "profile_id"
+
+// portColTargetID is the column that holds the ID of the object that a row
+// points to.
+const portColTargetID = "target_id"
+
+// portColLabelKey is the column that holds the key of a label.
+const portColLabelKey = "label_key"
+
 // portableProfileTables is the portable description of the profile tables
-// (profiles and profile_revisions) and of the tables of the issuer
-// (issuer_keys and issuer_settings), in the order of Tables.
+// (profiles, profile_revisions, profile_references and profile_tags), in the
+// order of Tables.
 func portableProfileTables() []PortableTable {
 	return []PortableTable{
 		{
@@ -11,20 +21,22 @@ func portableProfileTables() []PortableTable {
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "id", Kind: KindText},
-				{Name: "name", Kind: KindText},
+				{Name: portColName, Kind: KindText},
 				{Name: "latest", Kind: KindInteger},
 				{Name: portColCreatedBy, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: "deleted_at_ms", Kind: KindTime},
+				{Name: "purge_after_ms", Kind: KindTime},
+				{Name: "deletion_protection", Kind: KindBool},
 			},
 		},
 		{
 			Table:   "profile_revisions",
-			OrderBy: []string{portColNamespaceID, "profile_id", portColNumber},
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber},
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
-				{Name: "profile_id", Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
 				{Name: portColNumber, Kind: KindInteger},
 				{Name: "document", Kind: KindText},
 				{Name: "document_sha256", Kind: KindText},
@@ -33,6 +45,66 @@ func portableProfileTables() []PortableTable {
 				{Name: portColReason, Kind: KindText},
 			},
 		},
+		{
+			Table:   "profile_references",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber, portColTargetID},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColNumber, Kind: KindInteger},
+				{Name: portColTargetID, Kind: KindText},
+			},
+		},
+		{
+			Table:   "profile_tags",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColName},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColName, Kind: KindText},
+				{Name: portColNumber, Kind: KindInteger},
+				{Name: "updated_by", Kind: KindText},
+				{Name: portColUpdatedAtMs, Kind: KindTime},
+			},
+		},
+	}
+}
+
+// portableProfileMetaTables is the portable description of the tables that
+// describe profiles and their revisions (profile_labels and
+// profile_retractions), in the order of Tables.
+func portableProfileMetaTables() []PortableTable {
+	return []PortableTable{
+		{
+			Table:   "profile_labels",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColLabelKey},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColLabelKey, Kind: KindText},
+				{Name: "label_value", Kind: KindText},
+			},
+		},
+		{
+			Table:   "profile_retractions",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColNumber, Kind: KindInteger},
+				{Name: "replacement", Kind: KindInteger},
+				{Name: portColReason, Kind: KindText},
+				{Name: "retracted_by", Kind: KindText},
+				{Name: "retracted_at_ms", Kind: KindTime},
+			},
+		},
+	}
+}
+
+// portableIssuerTables is the portable description of the tables of the
+// issuer (issuer_keys and issuer_settings), in the order of Tables.
+func portableIssuerTables() []PortableTable {
+	return []PortableTable{
 		{
 			Table:   "issuer_keys",
 			OrderBy: []string{portColNamespaceID, "id"},

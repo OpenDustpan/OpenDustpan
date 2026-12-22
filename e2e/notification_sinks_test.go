@@ -470,6 +470,91 @@ func subscriptionSteps(t *testing.T, env *e2e.Env, hook sinkDoc) {
 		http.StatusNotFound))
 	sinkStep(t, env, sinkCase("the history of the deleted subscription is gone", http.MethodGet, history,
 		http.StatusNotFound))
+
+	subscriptionFilterSteps(t, env, member, hook)
+}
+
+// makeNotifyWorkspace makes the workspace name through the TFE-compatible API
+// and returns its stable ID from the unit list.
+func makeNotifyWorkspace(t *testing.T, env *e2e.Env, name string) string {
+	t.Helper()
+
+	status, body, err := env.TFEStatus(t.Context(), env.TokenA(), http.MethodPost,
+		"/api/v2/organizations/"+e2e.Namespace+"/workspaces",
+		`{"data":{"type":"workspaces","attributes":{"name":"`+name+`"}}}`)
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("create workspace %s = %d, %v: %s", name, status, err, body)
+	}
+
+	status, body, err = env.ServerAPIStatusAs(t.Context(), env.TokenA(), http.MethodGet,
+		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list the units = %d, %v: %s", status, err, body)
+	}
+
+	var list unitListDoc
+	if err = json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("decode the unit list: %v: %s", err, body)
+	}
+
+	for _, u := range list.Units {
+		if u.Name == name {
+			return u.UnitID
+		}
+	}
+
+	t.Fatalf("the unit list holds no unit %q: %s", name, body)
+
+	return ""
+}
+
+// subscriptionFilterSteps makes a workspace, subscribes to it by its stable ID
+// and to each stack by the tool, and shows that a pattern and an unknown ID
+// are refused.
+func subscriptionFilterSteps(t *testing.T, env *e2e.Env, member string, hook sinkDoc) {
+	t.Helper()
+
+	const name = "notify-network"
+
+	unitID := makeNotifyWorkspace(t, env, name)
+
+	var sub subscriptionDoc
+
+	filter := `{"objects":[{"kind":"unit","id":"` + unitID + `"}],"tools":["pulumi"]}`
+	sinkStepAs(t, env, member, sinkCase("subscribe to a workspace by its stable ID", http.MethodPost,
+		subscriptionsBase, http.StatusCreated).withBody(`{"sink":"`+hook.ID+`","filter":`+filter+`}`).
+		checking(func(answer string) error {
+			want := `"reference":"opentofu:` + e2e.Namespace + `/` + name + `"`
+			if !strings.Contains(answer, `"id":"`+unitID+`"`) || !strings.Contains(answer, want) ||
+				!strings.Contains(answer, `"tools":["pulumi"]`) {
+				return fmt.Errorf("%w: the filter does not hold the unit, its reference and the tool: %s",
+					errSinkAnswer, answer)
+			}
+
+			return json.Unmarshal([]byte(answer), &sub)
+		}))
+	sinkStepAs(t, env, member, sinkCase("a filter entry with a pattern is refused", http.MethodPost,
+		subscriptionsBase, http.StatusBadRequest).
+		withBody(`{"sink":"`+hook.ID+`","filter":{"objects":["opentofu:`+e2e.Namespace+`/*"]}}`).
+		checking(func(answer string) error {
+			if !strings.Contains(answer, "sink.subscription-invalid") || !strings.Contains(answer, "filter.tools") {
+				return fmt.Errorf("%w: %s", errSinkAnswer, answer)
+			}
+
+			return nil
+		}))
+	sinkStepAs(t, env, member, sinkCase("a filter entry with an unknown unit ID is refused", http.MethodPost,
+		subscriptionsBase, http.StatusNotFound).
+		withBody(`{"sink":"`+hook.ID+`","filter":{"objects":[{"kind":"unit","id":"ws-doesnotexist00000000"}]}}`).
+		checking(func(answer string) error {
+			if !strings.Contains(answer, "sink.subscription-object-not-found") {
+				return fmt.Errorf("%w: %s", errSinkAnswer, answer)
+			}
+
+			return nil
+		}))
+	sinkStepAs(t, env, member, sinkCase("delete the subscription of the workspace", http.MethodDelete,
+		subscriptionsBase+"/"+sub.ID, http.StatusNoContent))
 }
 
 // subscriptionMakeSteps makes the subscription of the scenario with a key, and

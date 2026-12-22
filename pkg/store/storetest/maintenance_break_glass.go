@@ -673,6 +673,69 @@ func checkNamespaceReplay(t *testing.T, s RevocationStore, name namespace.Name, 
 	}
 }
 
+// testBreakGlassDeleteInMaintenance proves that both deletes with notice of a
+// break-glass account are refused in maintenance mode with
+// maintenance.ErrInMaintenance: no delete, no audit entry and no notice is
+// stored. The disable stays the way to remove a break-glass account there.
+func testBreakGlassDeleteInMaintenance(t *testing.T, s RevocationStore) {
+	t.Helper()
+
+	const ns = namespace.Name("maintenance-delete")
+
+	revBreakGlass(t, s, "prn-bg1")
+	revBreakGlass(t, s, "prn-bg2")
+	revNamespaceNamed(t, s, ns)
+	revBreakGlassIn(t, s, "prn-ns1", ns)
+	revBreakGlassIn(t, s, "prn-ns2", ns)
+
+	port, ok := any(s).(principal.BreakGlassNoticeStore)
+	if !ok {
+		t.Fatal("the store must support break-glass notices")
+	}
+
+	revEnter(t, s)
+
+	server, inNs := revAuditTotal(t, s), revAuditTotalIn(t, s, ns)
+	notices := len(disableRows(t, s, notify.ServerScope()))
+	at := revAt(10)
+
+	const actor = principal.NoticeActorBootstrap
+
+	n, err := principal.BreakGlassDeleteNotice("prn-bg1", actor, actor, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = port.DeleteBreakGlassWithNotice(t.Context(), "prn-bg1", ServerChange(at, principal.Ref("prn-bg1")), n)
+	if !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("delete of a break-glass account in maintenance mode: err = %v, want ErrInMaintenance", err)
+	}
+
+	n, err = principal.BreakGlassDeleteNotice("prn-ns1", actor, actor, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fence := namespace.Fence{Namespace: ns, FailoverVersion: 1}
+
+	nsEntry := ServerChange(at, principal.Ref("prn-ns1"))
+	nsEntry.Namespace = ns
+
+	err = port.DeleteNamespaceBreakGlassWithNotice(t.Context(), "prn-ns1", fence, nsEntry, n)
+	if !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("delete of a namespace break-glass account in maintenance mode: err = %v, want ErrInMaintenance", err)
+	}
+
+	if revAuditTotal(t, s) != server || revAuditTotalIn(t, s, ns) != inNs ||
+		len(disableRows(t, s, notify.ServerScope())) != notices {
+		t.Fatal("a refused delete in maintenance mode stored an audit entry or a notice")
+	}
+
+	if got := countEnabledBreakGlass(t, s, "prn-bg1", "prn-bg2", "prn-ns1", "prn-ns2"); got != 4 {
+		t.Fatalf("enabled break-glass accounts after the refused deletes = %d, want 4", got)
+	}
+}
+
 type namespaceReplayStore interface {
 	RevocationStore
 	StagedAreaStore

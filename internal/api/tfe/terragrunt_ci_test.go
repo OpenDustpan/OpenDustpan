@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -122,20 +123,20 @@ func (p ciStateProbe) MergeStateUpload(
 }
 
 func (p ciStateProbe) Restore(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, holder string,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, holder string, e audit.Entry,
 ) (workspace.StateVersion, error) {
 	p.record(p.writes, "restore "+id.String())
 
-	return p.WorkspaceService.Restore(ctx, id, from, holder)
+	return p.WorkspaceService.Restore(ctx, id, from, holder, e)
 }
 
 func (p ciStateProbe) RestoreExpecting(
 	ctx context.Context, id workspace.ID, from workspace.StateVersionID, holder string,
-	expectCurrent workspace.StateVersionID,
+	want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	p.record(p.writes, "restore "+id.String())
 
-	return p.WorkspaceService.RestoreExpecting(ctx, id, from, holder, expectCurrent)
+	return p.WorkspaceService.RestoreExpecting(ctx, id, from, holder, want)
 }
 
 func (p ciStateProbe) record(list *[]string, item string) {

@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -212,11 +214,22 @@ func fixtureRelease() registry.Release {
 	}
 }
 
+// acmeGrants says that the subject tester holds a grant in the namespace acme.
+type acmeGrants struct{}
+
+func (acmeGrants) HoldsGrantIn(_ context.Context, p identity.Principal, ns namespace.Name) (bool, error) {
+	return p.Subject == "tester" && ns == "acme", nil
+}
+
 type registryFixture struct {
 	handler *tfe.Handler
 	reg     *fakeRegistry
-	audits  *memAuditStore
+	audits  *serverAudit
 	clock   *time.Time
+	// keys are the purpose keys of the fixture. A fixture built with the
+	// keys of another fixture verifies its URLs, as two instances of one
+	// installation do.
+	keys tfe.URLKeys
 }
 
 // reads returns the number of Release calls so far.
@@ -255,12 +268,45 @@ func buildRegistryFixture(
 ) registryFixture {
 	t.Helper()
 
+	return buildRegistryFixtureKeys(
+		t,
+		registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil, noGrants: false},
+	)
+}
+
+// registryParts are the parts of a registry fixture. A nil svc is the fake
+// registry of the fixture. A nil keys is the purpose keys of a new session
+// key ring.
+type registryParts struct {
+	host  string
+	authn identity.Authenticator
+	authz identity.Authorizer
+	svc   tfe.RegistryService
+	keys  tfe.URLKeys
+	// noGrants makes a fixture in which no caller holds a grant.
+	noGrants bool
+}
+
+// buildRegistryFixtureKeys builds a handler from parts.
+func buildRegistryFixtureKeys(t *testing.T, parts registryParts) registryFixture {
+	t.Helper()
+
+	host, authn, authz, svc, keys := parts.host, parts.authn, parts.authz, parts.svc, parts.keys
+	if keys == nil {
+		keys = newURLKeys(t)
+	}
+
+	var grants refusal.GrantHolders = acmeGrants{}
+	if parts.noGrants {
+		grants = nil
+	}
+
 	reg := newFakeRegistry()
 	if svc == nil {
 		svc = reg
 	}
 
-	audits := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+	audits := &serverAudit{memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}}
 	now := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 
 	public, err := baseurl.Parse("https://" + registryHost)
@@ -290,7 +336,7 @@ func buildRegistryFixture(
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Registry: &tfe.RegistryConfig{
-			Service: svc, Host: host, DefaultPort: "443", URLKey: bytes.Repeat([]byte{7}, 32), URLTTL: 0,
+			Service: svc, Grants: grants, Host: host, DefaultPort: "443", URLKeys: keys,
 			Now: func() time.Time { return now },
 		},
 	})
@@ -298,7 +344,7 @@ func buildRegistryFixture(
 		t.Fatalf("handler: %v", err)
 	}
 
-	return registryFixture{handler: handler, reg: reg, audits: audits, clock: &now}
+	return registryFixture{handler: handler, reg: reg, audits: audits, clock: &now, keys: keys}
 }
 
 type regReq struct {
@@ -551,7 +597,7 @@ func TestRegistryHostGateWritesAnAuditEntryAndAnswersAsMissing(t *testing.T) {
 	}
 
 	e := f.audits.entries[0]
-	if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != "acme" ||
+	if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != audit.ServerScope ||
 		!strings.Contains(e.Reason, "another host") {
 		t.Fatalf("audit entry = %+v", e)
 	}
@@ -581,7 +627,7 @@ func TestMirrorHostGateAuditsAPathHostnameRefusal(t *testing.T) {
 		e := f.audits.entries[0]
 		f.audits.mu.Unlock()
 
-		if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != "acme" ||
+		if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != audit.ServerScope ||
 			!strings.Contains(e.Reason, "another host") {
 			t.Fatalf("%s audit entry = %+v", target, e)
 		}
@@ -706,11 +752,29 @@ func TestRegistryFileSignature(t *testing.T) {
 	}{
 		{"no signature", good.Path, 0},
 		{"no expiry", withQuery(func(q url.Values) { q.Del("expires") }), 0},
-		{"a signature of other bytes", withQuery(func(q url.Values) { q.Set("sig", strings.Repeat("A", 43)) }), 0},
+		{
+			"a signature of other bytes",
+			withQuery(func(q url.Values) { q.Set("sig", "rf1."+strings.Repeat("A", 43)) }),
+			0,
+		},
 		{"a signature that is not base64", withQuery(func(q url.Values) { q.Set("sig", "!!!") }), 0},
 		{"another expiry", withQuery(func(q url.Values) { q.Set("expires", "9999999999") }), 0},
 		{"an expiry in the past", withQuery(func(q url.Values) { q.Set("expires", "1") }), 0},
-		{"the signature after it expired", good.RequestURI(), tfe.DefaultRegistryURLTTL + time.Second},
+		{
+			"the signature after it expired",
+			good.RequestURI(),
+			tfe.RegistryURLValidity + tfe.RegistryURLSkew + time.Second,
+		},
+		{"an unknown format", withQuery(func(q url.Values) { q.Set("v", "2") }), 0},
+		{"no format", withQuery(func(q url.Values) { q.Del("v") }), 0},
+		{"no key ID", withQuery(func(q url.Values) { q.Del("kid") }), 0},
+		{"a repeated signature", withQuery(func(q url.Values) { q.Add("sig", q.Get("sig")) }), 0},
+		{
+			"a signature without its prefix",
+			withQuery(func(q url.Values) { q.Set("sig", strings.TrimPrefix(q.Get("sig"), "rf1.")) }),
+			0,
+		},
+		{"an overlong query", withQuery(func(q url.Values) { q.Set("pad", strings.Repeat("a", 2100)) }), 0},
 		{"the signature for another file", strings.Replace(good.RequestURI(), zipHash, sumsHash, 1), 0},
 		{"the signature for another version", strings.Replace(good.RequestURI(), "/1.0.0/", "/1.0.1/", 1), 0},
 		{"the signature for another provider", strings.Replace(good.RequestURI(), "/payments/", "/ledger/", 1), 0},
@@ -726,24 +790,21 @@ func TestRegistryFileSignature(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			h := newRegistryFixture(t, registryHost, allowAll())
+			h := withKeys(t, f)
 			*h.clock = h.clock.Add(tc.advance)
 
-			got := h.serve(t, regReq{host: registryHost, target: tc.target, token: "", headers: nil})
-			if got.Code != http.StatusNotFound {
-				t.Fatalf("%s = %d %s, want 404", tc.name, got.Code, got.Body.String())
-			}
+			requireSignatureRefused(t, h, tc.target)
 		})
 	}
 
-	// A signature from a handler with another key is no signature.
-	other := newRegistryFixture(t, registryHost, allowAll())
+	// Another instance with the same session key ring accepts the URL.
+	other := withKeys(t, f)
 	other.clock = f.clock
 
 	control := other.serve(t, regReq{host: registryHost, target: good.RequestURI(), token: "", headers: nil})
 	if control.Code != http.StatusOK {
-		// Same key in both fixtures: this is the control case.
-		t.Fatalf("control request = %d, want 200", rec.Code)
+		// Same ring in both fixtures: this is the control case.
+		t.Fatalf("control request = %d, want 200", control.Code)
 	}
 }
 
@@ -823,8 +884,34 @@ func TestRegistryRoutesDeclareScopes(t *testing.T) {
 	}
 }
 
-func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
+// TestNewHandlerRefusesRegistryURLKeys refuses a registry with no purpose
+// keys, and with keys whose versions retire before a signed URL ends.
+func TestNewHandlerRefusesRegistryURLKeys(t *testing.T) {
 	t.Parallel()
+
+	for name, keys := range map[string]tfe.URLKeys{
+		"no keys":                            nil,
+		"keys that retire before a URL ends": shortURLKeys{URLKeys: newURLKeys(t)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireRegistryKeysRefused(t, keys)
+		})
+	}
+}
+
+// shortURLKeys retire their versions 360 seconds after the last signing.
+type shortURLKeys struct {
+	tfe.URLKeys
+}
+
+func (shortURLKeys) SealToRetire() time.Duration {
+	return tfe.RegistryURLValidity + tfe.RegistryURLSkew
+}
+
+// requireRegistryKeysRefused wants NewHandler to refuse a registry with keys.
+func requireRegistryKeysRefused(t *testing.T, keys tfe.URLKeys) {
+	t.Helper()
 
 	_, err := tfe.NewHandler(tfe.Config{
 		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
@@ -854,15 +941,15 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 				files:        nil,
 				state:        registry.Published,
 			},
+			Grants:      nil,
 			Host:        registryHost,
 			DefaultPort: "443",
-			URLKey:      []byte("short"),
-			URLTTL:      0,
+			URLKeys:     keys,
 			Now:         nil,
 		},
 	})
 	if err == nil {
-		t.Fatal("NewHandler accepted a short URL key")
+		t.Fatal("NewHandler accepted the URL keys")
 	}
 }
 

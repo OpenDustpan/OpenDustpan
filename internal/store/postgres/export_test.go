@@ -309,3 +309,27 @@ func LockBlobDeleteLeaseExclusive(ctx context.Context, tx pgx.Tx) error {
 
 	return nil
 }
+
+// CountProfileRemnants counts the rows that name the profile id of the
+// namespace ns, by the name of the namespace: the profile row, its revisions,
+// its reads, the reads that name it and its open sessions. The cases of the
+// purge of the profile suite read it.
+func CountProfileRemnants(ctx context.Context, s *Store, ns, id string) (int, error) {
+	const query = `WITH ns AS (SELECT id FROM namespaces WHERE name = $1)
+SELECT
+  (SELECT COUNT(*) FROM profiles WHERE namespace_id = (SELECT id FROM ns) AND id = $2) +
+  (SELECT COUNT(*) FROM profile_revisions WHERE namespace_id = (SELECT id FROM ns) AND profile_id = $2) +
+  (SELECT COUNT(*) FROM profile_references WHERE namespace_id = (SELECT id FROM ns)
+     AND (profile_id = $2 OR target_id = $2)) +
+  (SELECT COUNT(*) FROM profile_open_sessions WHERE namespace_id = (SELECT id FROM ns) AND root_profile_id = $2) +
+  (SELECT COUNT(*) FROM profile_tags WHERE namespace_id = (SELECT id FROM ns) AND profile_id = $2) +
+  (SELECT COUNT(*) FROM profile_labels WHERE namespace_id = (SELECT id FROM ns) AND profile_id = $2) +
+  (SELECT COUNT(*) FROM profile_retractions WHERE namespace_id = (SELECT id FROM ns) AND profile_id = $2)`
+
+	var n int
+	if err := s.pool.QueryRow(ctx, query, ns, id).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count the rows of profile %s: %w", id, err)
+	}
+
+	return n, nil
+}

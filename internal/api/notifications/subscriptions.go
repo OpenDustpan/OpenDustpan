@@ -1,12 +1,16 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
@@ -33,14 +37,30 @@ const (
 	maxPageSize     = 200
 )
 
-// filterDocument is the filter of a subscription. An empty list selects every
-// type or object. MinSeverity is info, warning or critical.
+// filterDocument is the filter of a subscription. An empty type list selects
+// every type. Empty objects and tools select every object. MinSeverity is info,
+// warning or critical.
 //
 // Contract: never remove or rename these fields.
 type filterDocument struct {
-	Types       []string `dustpan:"optional" json:"types"`
-	Objects     []string `dustpan:"optional" json:"objects"`
-	MinSeverity string   `dustpan:"optional" json:"minSeverity"`
+	Types       []string               `dustpan:"optional" json:"types"`
+	Objects     []filterObjectDocument `dustpan:"optional" json:"objects"`
+	Tools       []string               `dustpan:"optional" json:"tools"`
+	MinSeverity string                 `dustpan:"optional" json:"minSeverity"`
+}
+
+// filterObjectDocument is one object entry of a filter. Kind is unit,
+// collection or settings. ID is the stable ID of the unit or the collection,
+// and is empty for settings. Reference is the current reference of the unit or
+// the collection, a label for people. Missing says that the namespace no
+// longer holds the unit or the collection: the entry matches nothing.
+//
+// Contract: never remove or rename these fields.
+type filterObjectDocument struct {
+	Kind      string `json:"kind"`
+	ID        string `json:"id,omitempty"`
+	Reference string `json:"reference,omitempty"`
+	Missing   bool   `json:"missing"`
 }
 
 // subscriptionDocument is one subscription as the API answers it. Reason says
@@ -146,6 +166,37 @@ func (h *Handler) subscriptionWriter(
 	return c, nil
 }
 
+// reasonFilterObject is the reason of the denial entry of a filter entry that
+// names a unit or a collection which the namespace does not hold.
+const reasonFilterObject = "the filter names a unit or a collection that the namespace does not hold"
+
+// reasonFilterObjectHidden is the reason of the denial entry of a filter entry
+// that names a unit or a collection which the caller cannot read.
+const reasonFilterObjectHidden = "the filter names a unit or a collection that the caller cannot read"
+
+// recordObjectRefusal writes the denial entry of err when the service refused
+// a filter entry with an ID that the namespace does not hold, or with an ID of
+// a unit or a collection that the caller cannot read. Such an ID can be the ID
+// of a unit of another namespace or of a hidden unit, so the refusal is a
+// security event.
+func (h *Handler) recordObjectRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	var reason string
+
+	switch {
+	case errors.Is(err, subscriptionsvc.ErrObjectNotInNamespace):
+		reason = reasonFilterObject
+	case errors.Is(err, subscriptionsvc.ErrObjectNotReadable):
+		reason = reasonFilterObjectHidden
+	default:
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionNamespaceManageNotifications, Object: obj, Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
 // showWriter sets the creator of s to the subject of the writer, the label
 // that the API answers, when the creator of s is the stored principal of the
 // writer. Create and replace make the writer the creator.
@@ -175,8 +226,15 @@ func toFilterDocument(f notify.Filter) filterDocument {
 	// The zero severity selects every notification, as info does.
 	severity := max(f.MinSeverity, notify.SeverityInfo)
 
+	objects := make([]filterObjectDocument, 0, len(f.Objects))
+	for _, e := range f.Objects {
+		objects = append(objects, filterObjectDocument{
+			Kind: string(e.Kind()), ID: e.ID(), Reference: e.Reference(), Missing: e.Missing(),
+		})
+	}
+
 	return filterDocument{
-		Types: nonNil(f.Types), Objects: nonNil(f.Objects), MinSeverity: severity.String(),
+		Types: nonNil(f.Types), Objects: objects, Tools: nonNil(f.Tools), MinSeverity: severity.String(),
 	}
 }
 
@@ -211,9 +269,50 @@ func toDeliveryDocument(d *notify.Delivery) deliveryDocument {
 
 // filterBody is the filter of a write. A missing field selects everything.
 type filterBody struct {
-	Types       []string `dustpan:"optional" json:"types"`
-	Objects     []string `dustpan:"optional" json:"objects"`
-	MinSeverity *string  `dustpan:"optional" json:"minSeverity"`
+	Types       []string           `dustpan:"optional" json:"types"`
+	Objects     []filterObjectBody `dustpan:"optional" json:"objects"`
+	Tools       []string           `dustpan:"optional" json:"tools"`
+	MinSeverity *string            `dustpan:"optional" json:"minSeverity"`
+}
+
+// filterObjectBody is one object entry of a write: kind unit or collection
+// with the stable ID, or kind settings with no ID.
+type filterObjectBody struct {
+	Kind *string `dustpan:"required" json:"kind"`
+	ID   *string `dustpan:"optional" json:"id"`
+	// text holds a JSON string that the body sent in place of an entry. The
+	// decode keeps it so that filterOf can refuse it with a text that names
+	// the field tools.
+	text *string
+}
+
+// filterObjectFields is filterObjectBody with no decode method.
+type filterObjectFields struct {
+	Kind *string `json:"kind"`
+	ID   *string `json:"id"`
+}
+
+// UnmarshalJSON reads one entry: an object with the fields kind and id and no
+// other field, or a string, which filterOf refuses.
+func (b *filterObjectBody) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*b = filterObjectBody{Kind: nil, ID: nil, text: &text}
+
+		return nil
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+
+	var f filterObjectFields
+	if err := dec.Decode(&f); err != nil {
+		return fmt.Errorf("decode filter entry: %w", err)
+	}
+
+	*b = filterObjectBody{Kind: f.Kind, ID: f.ID, text: nil}
+
+	return nil
 }
 
 // createSubscriptionBody is the body of a create.
@@ -294,10 +393,13 @@ func parseSeverity(raw *string) (notify.Severity, error) {
 	return 0, problem.BadRequest(errcode.SinkSubscriptionInvalid, "minSeverity must be info, warning or critical")
 }
 
-// filterOf reads the filter of a body. A nil body selects everything.
+// filterOf reads the filter of a body. A nil body selects everything. It
+// refuses an object entry that is a string, such as a unit reference or the
+// pattern "opentofu:shop/*", an entry that names a unit or a collection by
+// anything but its stable ID, and a tool that a filter cannot select.
 func filterOf(b *filterBody) (notify.Filter, error) {
 	if b == nil {
-		return notify.Filter{Types: nil, Objects: nil, MinSeverity: notify.SeverityInfo}, nil
+		return notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: notify.SeverityInfo}, nil
 	}
 
 	severity, err := parseSeverity(b.MinSeverity)
@@ -305,13 +407,84 @@ func filterOf(b *filterBody) (notify.Filter, error) {
 		return notify.Filter{}, err
 	}
 
-	return notify.Filter{Types: b.Types, Objects: b.Objects, MinSeverity: severity}, nil
+	objects, err := objectsOf(b.Objects)
+	if err != nil {
+		return notify.Filter{}, err
+	}
+
+	for _, t := range b.Tools {
+		if !slices.Contains(notify.FilterTools(), t) {
+			return notify.Filter{}, problem.BadRequest(errcode.SinkSubscriptionInvalid,
+				"filter.tools has an unknown tool: use "+strings.Join(notify.FilterTools(), " or "))
+		}
+	}
+
+	return notify.Filter{Types: b.Types, Objects: objects, Tools: b.Tools, MinSeverity: severity}, nil
+}
+
+// The texts of a refused object entry.
+const (
+	textEntryPattern = "a filter entry names one unit or one collection by its ID, not a pattern: " +
+		"to select each unit of a tool, use filter.tools"
+	textEntryString = "a filter entry is an object with kind and id: " +
+		"name a unit or a collection by its stable ID, not by its name"
+	textEntryKind = "a filter entry has the kind unit, collection or settings"
+	textEntryID   = "a unit entry has the ID of a unit (stk- or ws-), a collection entry has the ID of a " +
+		"collection (col-), and a settings entry has no ID: read the ID from the inventory"
+)
+
+// objectsOf builds the object entries of a body with notify.NewObjectEntry, so
+// a name, a reference or a pattern never becomes an entry. The service then
+// checks that the namespace holds each ID.
+func objectsOf(body []filterObjectBody) ([]notify.ObjectEntry, error) {
+	if len(body) == 0 {
+		return nil, nil
+	}
+
+	out := make([]notify.ObjectEntry, 0, len(body))
+
+	for _, b := range body {
+		switch {
+		case b.text != nil && strings.HasSuffix(*b.text, "/*"):
+			return nil, problem.BadRequest(errcode.SinkSubscriptionInvalid, textEntryPattern)
+		case b.text != nil:
+			return nil, problem.BadRequest(errcode.SinkSubscriptionInvalid, textEntryString)
+		case b.Kind == nil:
+			return nil, problem.BadRequest(errcode.SinkSubscriptionInvalid, textEntryKind)
+		}
+
+		kind := notify.EntryKind(*b.Kind)
+		if kind != notify.EntryUnit && kind != notify.EntryCollection && kind != notify.EntrySettings {
+			return nil, problem.BadRequest(errcode.SinkSubscriptionInvalid, textEntryKind)
+		}
+
+		id := ""
+		if b.ID != nil {
+			id = *b.ID
+		}
+
+		e, err := notify.NewObjectEntry(kind, id)
+		if err != nil {
+			return nil, problem.BadRequest(errcode.SinkSubscriptionInvalid, textEntryID)
+		}
+
+		out = append(out, e)
+	}
+
+	return out, nil
 }
 
 // subscriptionErrors maps the errors of the subscription routes, and then the
 // errors of the sink service.
 func subscriptionErrors(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, subscriptionsvc.ErrObjectNotInNamespace),
+		errors.Is(err, subscriptionsvc.ErrObjectNotReadable):
+		// The same answer for both, so that it does not tell whether a unit
+		// that the caller cannot read exists.
+		return problem.New(http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound,
+			"the namespace holds no unit or collection with an ID of the filter: "+
+				"use the ID of a unit or a collection of this namespace"), true
 	case errors.Is(err, subscriptionsvc.ErrSinkNotInNamespace):
 		return problem.New(http.StatusUnprocessableEntity, errcode.SinkSubscriptionSinkNotFound,
 			"the namespace holds no notification destination with this ID: "+
@@ -371,11 +544,11 @@ func (h *Handler) writeDeliveryError(ctx context.Context, w http.ResponseWriter,
 
 // listSubscriptions serves GET /subscriptions.
 func (h *Handler) listSubscriptions(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
-	all, err := h.subscriptions.List(ctx, obj.Namespace())
+	all, err := h.subscriptions.List(ctx, p, obj.Namespace())
 	if err != nil {
 		h.writeSubscriptionError(ctx, w, err)
 
@@ -394,11 +567,11 @@ func (h *Handler) listSubscriptions(
 
 // getSubscription serves GET /subscriptions/{subscription_id}.
 func (h *Handler) getSubscription(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
-	s, err := h.subscriptions.Get(ctx, obj.Namespace(), r.PathValue("subscription_id"))
+	s, err := h.subscriptions.Get(ctx, p, obj.Namespace(), r.PathValue("subscription_id"))
 	if err != nil {
 		h.writeSubscriptionError(ctx, w, err)
 
@@ -447,6 +620,7 @@ func (h *Handler) createSubscription(
 		Sink: *body.Sink, Filter: filter,
 	})
 	if err != nil {
+		h.recordObjectRefusal(r, p, obj, err)
 		h.writeSubscriptionError(ctx, w, err)
 
 		return
@@ -494,6 +668,7 @@ func (h *Handler) replaceSubscription(
 			Version: *body.Version, Sink: *body.Sink, Filter: filter, State: notify.SubscriptionState(*body.State),
 		})
 	if err != nil {
+		h.recordObjectRefusal(r, p, obj, err)
 		h.writeSubscriptionError(ctx, w, err)
 
 		return

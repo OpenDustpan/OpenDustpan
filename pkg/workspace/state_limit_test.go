@@ -213,7 +213,7 @@ func TestWriteStateTooLargeNamesLimitSizeAndFlag(t *testing.T) {
 	_, writeErr := f.svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(limitBody(4096)),
 	)

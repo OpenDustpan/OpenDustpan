@@ -84,7 +84,18 @@ func (s *Store) DeleteNamespacePrincipal(
 		fence,
 		e,
 		endRecordTx(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
-			record:  func(q *db.Queries, at int64) (int64, error) { return endPrincipal(ctx, q, id, ns, at) },
+			record: func(q *db.Queries, at int64) (int64, error) {
+				// Defense in depth: the service and the HTTP handler send a
+				// break-glass account to DeleteNamespaceBreakGlassWithNotice.
+				// This check stays so that a caller of the store cannot
+				// delete one without its notice. It does not rely on those
+				// layers.
+				if err := refusePlainBreakGlassDelete(ctx, q, id); err != nil {
+					return 0, err
+				}
+
+				return endPrincipal(ctx, q, id, ns, at)
+			},
 			members: func(q *db.Queries, at int64) error { return endPrincipalMemberships(ctx, q, id, at) },
 		}),
 	)

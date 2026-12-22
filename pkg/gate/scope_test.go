@@ -30,7 +30,7 @@ func TestScopeKeyRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profile, err := gate.ProfileScope("acme", "prod/eu")
+	profile, err := gate.ProfileScope("acme", "prf-abc123")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestScopeKeyRoundTrip(t *testing.T) {
 		},
 		{"unit with UTF-8", mustUnit(t, "pulumi", "é"), "unit/acme/pulumi/%C3%A9", gate.LevelUnit},
 		{"blueprint", blueprint, "blueprint/web-service/12", gate.LevelBlueprint},
-		{"profile", profile, "profile/acme/prod%2Feu", gate.LevelProfile},
+		{"profile", profile, "profile/acme/prf-abc123", gate.LevelProfile},
 	}
 
 	for _, tc := range cases {
@@ -164,8 +164,10 @@ func TestScopeConstructorsRefuse(t *testing.T) {
 		t.Fatalf("BlueprintScope with version 0: %v, want ErrInvalid", err)
 	}
 
-	if _, err := gate.ProfileScope("acme", "\xff"); !errors.Is(err, gate.ErrInvalid) {
-		t.Fatalf("ProfileScope with bad UTF-8: %v, want ErrInvalid", err)
+	for _, id := range []string{"\xff", "prod/eu", "base", "prf-", "prf-ABC", "prf-a/b", "prf-a\u202eb"} {
+		if _, err := gate.ProfileScope("acme", id); !errors.Is(err, gate.ErrInvalid) {
+			t.Fatalf("ProfileScope(%q): %v, want ErrInvalid: the key names the profile ID", id, err)
+		}
 	}
 }
 

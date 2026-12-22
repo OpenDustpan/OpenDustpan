@@ -39,7 +39,7 @@ func TestTokenFreshCheck(t *testing.T) {
 				return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: now, Provider: "test"})
 			},
 		},
-		{name: "old sign-in", with: signedIn(now.Add(-session.DefaultTokenFreshness - time.Second)), refuse: true},
+		{name: "old sign-in", with: signedIn(now.Add(-session.DefaultFreshAuth - time.Second)), refuse: true},
 		{name: "sign-in after now", with: signedIn(now.Add(time.Minute)), refuse: true},
 		{name: "fresh sign-in", with: signedIn(now.Add(-time.Second)), refuse: false},
 	}

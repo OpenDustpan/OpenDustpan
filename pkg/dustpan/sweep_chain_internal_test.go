@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -25,6 +27,8 @@ func sweepChainServer(
 
 	return &Server{
 		notifyDispatcher:     nil,
+		profilePurger:        noProfilePurger(),
+		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
@@ -32,8 +36,9 @@ func sweepChainServer(
 		claimSweeper:         nil,
 		grantExpiry:          nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
-		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
+		instances:            instanceState{store: nil, id: "", version: "", named: false, registered: nil},
 		ready:                nil,
+		polls:                nil,
 		drainPeriod:          0,
 		tempAdmins:           nil,
 		manualLocks:          nil,
@@ -88,6 +93,10 @@ func sweepChainServer(
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
+		},
+		signInPath: signInPathStart{
+			path: signinpath.Rule{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
+			audit: nil, api: false,
 		},
 	}
 }

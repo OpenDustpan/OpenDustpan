@@ -74,6 +74,7 @@ var componentOnly = map[string]string{
 	"disable-pulumi-journaling":       ComponentAPI,
 	"max-secret-batch-bytes":          ComponentAPI,
 	"max-state-bytes":                 ComponentAPI,
+	"password-hash-memory-budget-kib": ComponentAPI,
 	"max-body-bytes-in-flight":        ComponentAPI,
 	"max-plugin-spools":               ComponentAPI,
 	"max-plugin-spools-per-principal": ComponentAPI,

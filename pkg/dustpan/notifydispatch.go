@@ -54,6 +54,9 @@ func newNotifyDispatcher(cfg *settings, svc services) (*notifydispatch.Dispatche
 	if !ok {
 		return nil, fmt.Errorf("sink store keeps no fetcher: %w", ErrMissingOption)
 	}
+	if err := resolveFilterObjects(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.sinks.reader == nil {
 		return nil, fmt.Errorf("notify dispatcher needs a Reader: %w", ErrMissingOption)
 	}
@@ -63,9 +66,19 @@ func newNotifyDispatcher(cfg *settings, svc services) (*notifydispatch.Dispatche
 	}
 	sealer := notify.SinkSealer{Namespaces: svc.secrets, Installation: nil}
 	return notifydispatch.New(notifydispatch.Config{
-		Outbox: outbox, Subscriptions: store, Deliveries: deliveries, Fetcher: fetcher,
-		Reader: cfg.sinks.reader, Fencer: dustpanFencer{namespaces: svc.namespaces}, Sealer: sealer,
-		Senders: senders, Ports: cfg.sinks.ports, Actor: "@server", Now: cfg.now, Logger: cfg.logger,
+		Outbox:        outbox,
+		Subscriptions: store,
+		Deliveries:    deliveries,
+		Fetcher:       fetcher,
+		Reader:        cfg.sinks.reader,
+		Objects:       cfg.sinks.objects,
+		Fencer:        dustpanFencer{namespaces: svc.namespaces},
+		Sealer:        sealer,
+		Senders:       senders,
+		Ports:         cfg.sinks.ports,
+		Actor:         "@server",
+		Now:           cfg.now,
+		Logger:        cfg.logger,
 	})
 }
 

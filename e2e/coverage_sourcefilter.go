@@ -17,6 +17,7 @@ func coverageSourceFilterRoutes(tb testing.TB, namespaces *namespace.Service) []
 	tb.Helper()
 
 	handler, err := sourcefilterapi.NewHandler(sourcefilterapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Filters:        struct{ source.Filters }{nil},
 		Authenticator:  coverageAuthenticator{},

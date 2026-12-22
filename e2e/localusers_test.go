@@ -114,8 +114,16 @@ func runLocalPasswordWithoutPublicURL(t *testing.T, env *e2e.Env) {
 	policy.want(t, "read the policy", http.StatusOK, "")
 
 	if !strings.Contains(policy.body, `"enabled":false`) ||
-		!strings.Contains(policy.body, `"enabledSource":"public-url"`) {
-		t.Fatalf("policy = %s, want the password sign-in off with the source public-url", policy.body)
+		!strings.Contains(policy.body, `"enabledSource":"no-public-url"`) {
+		t.Fatalf("policy = %s, want the password sign-in off with the source no-public-url", policy.body)
+	}
+
+	// The capabilities document shows the same cause to the administrator.
+	caps := c.send(t, http.MethodGet, "/api/dustpan/v1/capabilities", "", asAdmin())
+	caps.want(t, "read the capabilities", http.StatusOK, "")
+
+	if !strings.Contains(caps.body, `"consoleSignIn":{"configured":false,"condition":"no-public-url"}`) {
+		t.Fatalf("capabilities = %s, want no console sign-in with the condition no-public-url", caps.body)
 	}
 
 	// The administrator still makes a user: the set-up code waits for a

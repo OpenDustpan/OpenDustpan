@@ -41,6 +41,7 @@ func newPlacedHandlerIn(
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -203,6 +204,83 @@ func TestWriteToAWorkspaceInNoCollectionIsRefused(t *testing.T) {
 	}
 }
 
+// TestStateWriteToAWorkspaceInNoCollectionIsRefused proves that a state POST
+// to an existing workspace that no collection holds answers 409, names the move
+// command, writes one denied entry, and does not reach the state write. The
+// membership comes from the read of the workspace that the write uses.
+func TestStateWriteToAWorkspaceInNoCollectionIsRefused(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{name: "write without a lock ID", query: ""},
+		{name: "write with a lock ID", query: "?ID=" + lockOne},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkStateWriteInNoCollection(t, tc.query)
+		})
+	}
+}
+
+// checkStateWriteInNoCollection sends a state POST with query to a workspace
+// that no collection holds, and checks the answer, the audit entry and that the
+// state write was not called.
+func checkStateWriteInNoCollection(t *testing.T, query string) {
+	t.Helper()
+
+	store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
+	units := newFakeUnits(true)
+	units.ws.InCollection = false
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
+		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
+		Gate: nil, OnAuditFailure: nil, DenialLimiter: nil,
+		StateGuard: stategate.Off("the test keeps no gates"),
+		Placer: &tofuunit.Placer{
+			Rules: fixedRules{none: false}, Collections: fixedCollections{missing: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	state := `{"serial":1,"lineage":"l","resources":[]}`
+
+	rec := do(h, http.MethodPost, unitPath+query, state, bearer(adminToken))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit-collection") {
+		t.Fatalf("POST = %d %q, want 409 naming the move command", rec.Code, rec.Body.String())
+	}
+
+	units.mu.Lock()
+	written := units.written
+	units.mu.Unlock()
+
+	if written != 0 {
+		t.Fatalf("the refused POST reached WriteState %d times, want 0", written)
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	if len(store.entries) != 1 {
+		t.Fatalf("entries = %+v, want one denied entry", store.entries)
+	}
+
+	e := store.entries[0]
+	if e.Outcome != audit.OutcomeDenied || !strings.HasPrefix(e.Reason, "workspace is in no collection") ||
+		e.Object != "opentofu:acme/net" || e.Action != string(identity.ActionUnitWrite) {
+		t.Fatalf("entry = %+v, want denied, the unit, the write action and the reason", e)
+	}
+}
+
 // TestPlacementRefusalIsAudited proves that a write that the check of the
 // collection refuses writes a denied entry with the unit and the reason: for a
 // workspace in no collection, and for a handler with no Placer.
@@ -240,6 +318,7 @@ func TestPlacementRefusalIsAudited(t *testing.T) {
 			units.ws.InCollection = false
 
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				AddressGate:   nil,
 				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 				Gate: nil, OnAuditFailure: nil, DenialLimiter: nil,

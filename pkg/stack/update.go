@@ -289,6 +289,12 @@ type Update struct {
 	// keeps it with the update, so a restart does not change how a running
 	// update saves its state.
 	JournalVersion int64
+	// CLIVersion is the CLI release that started the update, without the
+	// leading v, for example "3.268.0". It is empty when the start offered no
+	// version or sent a User-Agent that the handler refused. The build of a
+	// journaled update gives it to the replayer, so the manifest of the built
+	// checkpoint names the CLI that ran the update.
+	CLIVersion string
 	// CheckpointBytes is the size in bytes of the checkpoint the update
 	// saved. It is 0 when the update saved no checkpoint. ListUpdates and
 	// GetUpdate fill it from the update's checkpoint row; it is not stored

@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-22. Records decisions of the project owner of 22 November 2026, in the owner's words
 
+Changed by:
+
+- ADR 433 changes decision 1: each new housekeeping purpose that acts inside a namespace adds its own namespace role.
+
 Changes:
 
 - Changes ADR 370 decision 3: a wording refinement with the owner's word. The install step and each namespace creation write the grants of the housekeeping principals.

@@ -25,6 +25,10 @@ const (
 	// generation of a person. Its changes name the cause and the new
 	// generation.
 	ActionGenerationBumped = "session:generation-bumped"
+	// ActionBreakGlassLimitUnread is the action of the entry of a failed read
+	// of the limit of a break-glass session. The check of the session failed
+	// closed.
+	ActionBreakGlassLimitUnread = "session:break-glass-limit-unread"
 )
 
 // TouchEvery is how often a use of a session records its last use. The
@@ -69,6 +73,8 @@ type Sessions struct {
 	// breakGlass reads the limit of a break-glass session. Nil means
 	// DefaultBreakGlassMaxLength.
 	breakGlass BreakGlassLimit
+	// breakGlassFailed records a failed read of breakGlass.
+	breakGlassFailed func(ctx context.Context, err error)
 }
 
 // NewSessions returns a Sessions service. It returns ErrMissingDependency
@@ -85,7 +91,7 @@ func NewSessions(cfg SessionsConfig) (*Sessions, error) {
 
 	return &Sessions{
 		store: cfg.Store, providers: cfg.Providers, inactivity: cfg.Inactivity, now: now,
-		breakGlass: nil,
+		breakGlass: nil, breakGlassFailed: nil,
 	}, nil
 }
 
@@ -193,7 +199,10 @@ func (s *Sessions) Authenticate(ctx context.Context, secret Secret) (Match, erro
 	}
 
 	now := s.Now()
-	limits := s.limitsFor(ctx, &m.Owner, m.Policy.Limits)
+	limits, err := s.limitsFor(ctx, &m.Owner, m.Policy.Limits)
+	if err != nil {
+		return Match{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+	}
 
 	if status := m.Session.StatusAt(now, limits); status != StatusActive {
 		return Match{}, fmt.Errorf("%w: %s", ErrUnauthenticated, status)

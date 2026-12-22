@@ -8,13 +8,16 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	tfeapi "opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -45,9 +48,9 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 			Service:     coverageRegistryService{},
 			Host:        "",
 			DefaultPort: "",
-			URLKey:      make([]byte, tfeapi.MinRegistryURLKeyBytes),
-			URLTTL:      0,
+			URLKeys:     coverageURLKeys{},
 			Now:         nil,
+			Grants:      nil,
 		},
 	})
 	if err != nil {
@@ -154,7 +157,7 @@ func (coverageWorkspaces) History(
 }
 
 func (coverageWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 
@@ -170,7 +173,7 @@ func (coverageWorkspaces) ReadRollbackChange(
 }
 
 func (coverageWorkspaces) RestoreExpecting(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.StateVersionID,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 
@@ -192,7 +195,7 @@ func (coverageWorkspaces) StateVersionWorkspace(
 }
 
 func (coverageWorkspaces) ReadResources(
-	_ context.Context, _ workspace.StateVersionID, _ string, _ int, _ string,
+	_ context.Context, _ workspace.StateVersionID, _ workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	return workspace.StatePage{}, workspace.ErrStateVersionNotFound
 }
@@ -326,4 +329,22 @@ func agentTokenAllowEntries() []AllowEntry {
 		"No CLI creates an agent token. The steps of TestRunnerPoolsGuideCommands call it through the API.",
 		RouteRef{Method: http.MethodPost, Path: "/api/v2/agent-pools/{id}/authentication-tokens"},
 	)
+}
+
+// coverageURLKeys gives no purpose key. The route table needs the registry
+// config only to list the routes.
+type coverageURLKeys struct{}
+
+func (coverageURLKeys) SigningKey(context.Context, sessionkeysvc.Purpose) (sessionkeysvc.PurposeKey, error) {
+	return sessionkeysvc.PurposeKey{}, session.ErrNoSealingKey
+}
+
+func (coverageURLKeys) VerifyingKey(
+	context.Context, sessionkeysvc.Purpose, string,
+) (sessionkeysvc.PurposeKey, error) {
+	return sessionkeysvc.PurposeKey{}, session.ErrPurposeKeyUnknown
+}
+
+func (coverageURLKeys) SealToRetire() time.Duration {
+	return session.MaxLengthBound
 }

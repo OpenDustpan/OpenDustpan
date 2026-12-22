@@ -461,7 +461,7 @@ func (h *Handler) showGitHostLink(w http.ResponseWriter, r *http.Request, p iden
 // never a value of the body. It answers 201 with the link, and 409 when the
 // account has a link other than previousPrincipal. The route table wraps this
 // handler with the fresh check: the accept needs a console session whose
-// sign-in is inside the token freshness window.
+// sign-in is inside the fresh-authentication window.
 func (h *Handler) acceptGitHostLink(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 

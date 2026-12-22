@@ -72,7 +72,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 		"AMACOf31Or33BytesDoesNotVerify":                     purposeAMACOf31Or33BytesDoesNotVerify,
 		"ThePurposeKeysDifferFromEachOtherAndFromTheVersion": purposeThePurposeKeysDifferFromEachOtherAndFromTheVersion,
 		"EachLabelMatchesItsFormAndIsNoCookieName":           purposeEachLabelMatchesItsFormAndIsNoCookieName,
-		"TheOnlyDeclaredLabelIsThePluginDownloadURL":         purposeTheOnlyDeclaredLabelIsThePluginDownloadURL,
+		"TheDeclaredLabelsAreTheCatalog":                     purposeTheDeclaredLabelsAreTheCatalog,
+		"TheKeysOfTwoPurposesOfOneVersionDiffer":             purposeTheKeysOfTwoPurposesOfOneVersionDiffer,
 		"NoExportedTypeOrMethodGivesKeyBytes":                purposeNoExportedTypeOrMethodGivesKeyBytes,
 		"SealToRetireIsMaxLengthBound":                       purposeSealToRetireIsMaxLengthBound,
 		"AKeyIsRedactedInEachFormat":                         purposeAKeyIsRedactedInEachFormat,
@@ -319,13 +320,46 @@ func purposeEachLabelMatchesItsFormAndIsNoCookieName(t *testing.T, _ RingHarness
 	}
 }
 
-func purposeTheOnlyDeclaredLabelIsThePluginDownloadURL(t *testing.T, _ RingHarness) {
+// purposeTheDeclaredLabelsAreTheCatalog checks the labels against the
+// catalog of purpose keys of the security model. A new label needs a new row
+// there.
+func purposeTheDeclaredLabelsAreTheCatalog(t *testing.T, _ RingHarness) {
 	t.Helper()
 
+	want := []string{"opendustpan plugin-download-url v1", "opendustpan registry-file-url v1"}
+
 	got := sessionkeysvc.Purposes()
-	if len(got) != 1 || got[0].String() != "opendustpan plugin-download-url v1" {
-		t.Fatalf("Purposes = %v, want [opendustpan plugin-download-url v1]", got)
+	if len(got) != len(want) {
+		t.Fatalf("Purposes = %v, want %v", got, want)
 	}
+
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Fatalf("Purposes = %v, want %v", got, want)
+		}
+	}
+}
+
+// purposeTheKeysOfTwoPurposesOfOneVersionDiffer checks that a MAC of one
+// purpose does not verify as a MAC of the other purpose of the same version.
+func purposeTheKeysOfTwoPurposesOfOneVersionDiffer(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	plugin := signingKey(t, h)
+
+	files, err := h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposeRegistryFileURL())
+	wantOK(t, err)
+
+	if files.KeyID() != plugin.KeyID() {
+		t.Fatalf("the two signing keys name %s and %s, want one version", files.KeyID(), plugin.KeyID())
+	}
+
+	wantIs(t, verifyingKey(t, h, plugin.KeyID()).Verify(purposePayload(), files.MAC(purposePayload())),
+		session.ErrPurposeMAC)
+
+	other, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposeRegistryFileURL(), plugin.KeyID())
+	wantOK(t, err)
+	wantIs(t, other.Verify(purposePayload(), plugin.MAC(purposePayload())), session.ErrPurposeMAC)
 }
 
 func purposeNoExportedTypeOrMethodGivesKeyBytes(t *testing.T, h RingHarness) {

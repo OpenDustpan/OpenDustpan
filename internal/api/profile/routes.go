@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // RouteHandler serves a route after the registration wrapper has
@@ -41,6 +43,14 @@ type Route struct {
 	// that Answer gets. The replay record keeps that ID in place of the
 	// answer, and a replay answers 409 with the ID and no value.
 	SecretAnswer func(result any) (objectID string)
+	// ObjectFor, when it is set, returns the object that the wrapper
+	// authorizes for the caller p, from the object that Resolve returned.
+	// The read of an open session needs the caller: a session belongs to
+	// the principal that opened it, and its object is its root profile.
+	ObjectFor func(r *http.Request, p identity.Principal, obj identity.Object) (identity.Object, error)
+	// Denied, when it is set with ObjectFor, runs after the wrapper denied
+	// the caller p. It gets the object that Resolve returned.
+	Denied func(r *http.Request, p identity.Principal, obj identity.Object)
 }
 
 const (
@@ -48,6 +58,16 @@ const (
 	profilePath   = profilesPath + "/{profile}"
 	revisionsPath = profilePath + "/revisions"
 	openPath      = profilePath + "/open"
+	restorePath   = profilePath + "/restore"
+	settingsPath  = profilePath + "/settings"
+	deletedPath   = v1Prefix + "/namespaces/{namespace}/deleted-profiles"
+	tagsPath      = profilePath + "/tags"
+	tagPath       = tagsPath + "/{tag}"
+	labelsPath    = profilePath + "/labels"
+	rollbackPath  = profilePath + "/rollback"
+	retractPath   = revisionsPath + "/{revision}/retract"
+	diffPath      = profilePath + "/diff"
+	labelKeysPath = v1Prefix + "/namespaces/{namespace}/profile-labels"
 	sessionsPath  = v1Prefix + "/namespaces/{namespace}/profile-sessions"
 	sessionPath   = sessionsPath + "/{session}"
 )
@@ -60,27 +80,81 @@ func (h *Handler) buildRoutes() []Route {
 	manage := []identity.Action{identity.ActionProfileManage}
 	open := []identity.Action{identity.ActionProfileOpen}
 
+	// A list and a create act on the namespace. Each other route acts on one
+	// profile: its object is the profile, keyed by its ID.
 	return []Route{
 		h.readRoute(profilesPath, read, h.list),
 		h.keyedRoute(http.MethodPost, profilesPath, write, h.create, createdAnswer),
-		h.readRoute(profilePath, read, h.get),
-		h.keyedRoute(http.MethodDelete, profilePath, manage, h.delete, func(identity.Object) answerFunc {
+		h.onProfile(h.readRoute(profilePath, read, h.get)),
+		h.onProfile(h.keyedRoute(http.MethodDelete, profilePath, manage, h.delete, func(identity.Object) answerFunc {
 			return deletedAnswer()
-		}),
-		h.readRoute(revisionsPath, read, h.listRevisions),
-		h.keyedRoute(http.MethodPost, revisionsPath, write, h.save, func(identity.Object) answerFunc {
+		})),
+		h.onProfile(h.readRoute(revisionsPath, read, h.listRevisions)),
+		h.onProfile(h.keyedRoute(http.MethodPost, revisionsPath, write, h.save, func(identity.Object) answerFunc {
 			return savedAnswer(http.StatusCreated)
-		}),
-		h.readRoute(revisionsPath+"/{revision}", read, h.readRevision),
-		h.keyedSecretRoute(
+		})),
+		h.onProfile(h.readRoute(revisionsPath+"/{revision}", read, h.readRevision)),
+		h.onProfile(h.readRoute(tagsPath, read, h.listTags)),
+		h.onProfile(h.readRoute(tagPath, read, h.getTag)),
+		h.onProfile(h.keyedRoute(http.MethodPut, tagPath, write, h.putTag, func(identity.Object) answerFunc {
+			return tagAnswer()
+		})),
+		h.onProfile(h.keyedRoute(http.MethodDelete, tagPath, write, h.deleteTag, func(identity.Object) answerFunc {
+			return deletedAnswer()
+		})),
+		h.onProfile(h.readRoute(labelsPath, read, h.getLabels)),
+		h.onProfile(h.keyedRoute(http.MethodPatch, labelsPath, write, h.patchLabels, func(identity.Object) answerFunc {
+			return labelsAnswer()
+		})),
+		h.readRoute(labelKeysPath, read, h.listLabelKeys),
+		h.onProfile(h.keyedRoute(http.MethodPost, rollbackPath, write, h.rollback, func(identity.Object) answerFunc {
+			return savedAnswer(http.StatusCreated)
+		})),
+		h.onProfile(h.keyedRoute(http.MethodPost, retractPath, manage, h.retract, func(identity.Object) answerFunc {
+			return retractedAnswer()
+		})),
+		h.onProfile(h.readRoute(diffPath, read, h.diff)),
+		h.onProfile(h.keyedSecretRoute(
 			http.MethodPost,
 			openPath,
 			open,
 			h.open,
 			secretRouteSpec{answer: openAnswer, secret: openSecretID},
+		)),
+		h.readRoute(deletedPath, read, h.listDeleted),
+		h.keyedRoute(http.MethodPost, restorePath, manage, h.restore, func(identity.Object) answerFunc {
+			return restoredAnswer()
+		}),
+		h.onProfile(h.readRoute(settingsPath, read, h.readSettings)),
+		h.onProfile(
+			h.keyedRoute(http.MethodPatch, settingsPath, manage, h.changeSettings, func(identity.Object) answerFunc {
+				return settingsAnswer()
+			}),
 		),
-		h.readRoute(sessionPath, open, h.readSession),
+		h.onSession(h.readRoute(sessionPath, open, h.readSession)),
 	}
+}
+
+// onProfile returns rt with the resolver of a route on one profile.
+func (h *Handler) onProfile(rt Route) Route {
+	rt.Resolve = h.resolveProfile
+
+	return rt
+}
+
+// onSession returns rt with the object of an open session: its root profile.
+func (h *Handler) onSession(rt Route) Route {
+	rt.ObjectFor = h.sessionObject
+	rt.Denied = h.endDeniedSession
+
+	return rt
+}
+
+// endDeniedSession ends the open session in the path after the wrapper denied
+// its read. The service ends a session that it denies itself, but a denial of
+// the wrapper never reaches the service.
+func (h *Handler) endDeniedSession(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.opens.EndDeniedSession(r.Context(), actorOf(r, p), obj.Namespace(), r.PathValue("session"))
 }
 
 // readRoute makes one authorized GET row. A read does not take the
@@ -89,7 +163,7 @@ func (*Handler) readRoute(path string, actions []identity.Action, serve RouteHan
 	return Route{
 		Method: http.MethodGet, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: false, Answer: nil, SecretAnswer: nil,
+		IdempotencyKey: false, Answer: nil, SecretAnswer: nil, ObjectFor: nil, Denied: nil,
 	}
 }
 
@@ -101,7 +175,7 @@ func (*Handler) keyedRoute(
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: true, Answer: answer, SecretAnswer: nil,
+		IdempotencyKey: true, Answer: answer, SecretAnswer: nil, ObjectFor: nil, Denied: nil,
 	}
 }
 
@@ -121,7 +195,7 @@ func (*Handler) keyedSecretRoute(
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: true, Answer: spec.answer, SecretAnswer: spec.secret,
+		IdempotencyKey: true, Answer: spec.answer, SecretAnswer: spec.secret, ObjectFor: nil, Denied: nil,
 	}
 }
 
@@ -143,8 +217,8 @@ func (h *Handler) RegisteredPatterns() []string {
 	return h.mux.Patterns()
 }
 
-// resolveNamespace returns the namespace named in the path. Profile actions
-// are checked on the namespace: no grant on a single profile exists yet.
+// resolveNamespace returns the namespace named in the path: the object of a
+// list and of a create.
 func resolveNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
 	name, err := namespace.ParseName(r.PathValue("namespace"))
 	if err != nil {
@@ -154,10 +228,44 @@ func resolveNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, 
 	return identity.NamespaceObject(name), nil
 }
 
+// resolveProfile returns the object of the profile that the path names by
+// its name or its prf- ID: profile/<namespace>/<prf-ID>, so a grant on the
+// profile follows a rename. A profile that does not exist, and a segment
+// that is not a name or an ID, resolve to the namespace: a caller with no
+// access gets the same refusal whether the profile exists or not, and the
+// handler answers the bad name or the missing profile after the check.
+func (h *Handler) resolveProfile(w http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	nsObj, err := resolveNamespace(w, r)
+	if err != nil {
+		return identity.Object{}, err
+	}
+
+	ref, ok := pathRef(r)
+	if !ok {
+		return nsObj, nil
+	}
+
+	return h.profiles.Object(r.Context(), nsObj.Namespace(), ref)
+}
+
+// pathRef reads the profile segment of the path, and false when it is not a
+// profile name or a profile ID.
+func pathRef(r *http.Request) (profile.Ref, bool) {
+	ref, err := profile.ParseRef(r.PathValue("profile"))
+
+	return ref, err == nil
+}
+
+// sessionObject returns the object of the open session in the path for the
+// caller p: its root profile, or the namespace when p has no such session.
+func (h *Handler) sessionObject(r *http.Request, p identity.Principal, obj identity.Object) (identity.Object, error) {
+	return h.profiles.SessionObject(r.Context(), p, obj.Namespace(), r.PathValue("session"))
+}
+
 // kit returns the route steps that this API shares with the other
 // tool-neutral APIs.
 func (h *Handler) kit() route.Guard {
-	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 }
 
 // enforce wraps one route table row in the shared wrapper: it
@@ -167,6 +275,23 @@ func (h *Handler) kit() route.Guard {
 // caller who lost the action gets 403 and never the stored answer.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	steps := route.StepsOf(h.kit(), rt.Route, route.Self)
+
+	if rt.ObjectFor != nil {
+		steps.Authorize = func(r *http.Request, p identity.Principal, obj identity.Object) error {
+			target, err := rt.ObjectFor(r, p, obj)
+			if err != nil {
+				return err
+			}
+
+			err = h.kit().AuthorizeAll(r, p, target, rt.Actions)
+			if rt.Denied != nil && errors.Is(err, identity.ErrDenied) {
+				rt.Denied(r, p, obj)
+			}
+
+			return err
+		}
+	}
+
 	steps.Serve = func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 		if route.Mutating(r.Method) && idempotent.Present(r) {
 			h.serveKeyed(w, r, rt, p, obj)

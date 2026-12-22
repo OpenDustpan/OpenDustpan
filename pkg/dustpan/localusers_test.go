@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -442,8 +443,8 @@ func checkLockRules(t *testing.T, body []byte) {
 
 // TestLocalUsersPolicyShowsTheMissingPublicURL proves the wiring of the
 // service: a server that has no console sign-in shows the password sign-in as
-// off with the source public-url, and a server with a public URL shows it on.
-// Removing the NoPublicURL setting of the server fails this test.
+// off with the source no-public-url, and a server with a public URL shows it
+// on. Removing the console sign-in condition of the service fails this test.
 func TestLocalUsersPolicyShowsTheMissingPublicURL(t *testing.T) {
 	t.Parallel()
 
@@ -460,12 +461,133 @@ func TestLocalUsersPolicyShowsTheMissingPublicURL(t *testing.T) {
 	wantAnswer(t, "policy without a public URL", policy, http.StatusOK, "")
 
 	if !strings.Contains(policy.Body.String(), `"enabled":false`) ||
-		!strings.Contains(policy.Body.String(), `"enabledSource":"public-url"`) {
+		!strings.Contains(policy.Body.String(), `"enabledSource":"no-public-url"`) {
 		t.Fatalf("policy without a public URL = %s", policy.Body)
 	}
 
 	on := newLocalServer(t).do(t, http.MethodGet, "/api/dustpan/v1/local-users/policy", "", administrator())
 	if !strings.Contains(on.Body.String(), `"enabledSource":"default"`) {
 		t.Fatalf("policy with a public URL = %s", on.Body)
+	}
+}
+
+// TestPasswordHashBudgetReachesTheService proves the wiring of
+// WithPasswordHashMemoryBudget: a budget below the floor, that the service of
+// the hashes refuses, stops NewServer, and a budget at the floor starts it.
+// If NewServer ignored the option, the small budget would start.
+func TestPasswordHashBudgetReachesTheService(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		kib uint32
+		ok  bool
+	}{
+		{0, false},
+		{1, false},
+		{localuser.MinHashMemoryBudgetKiB - 1, false},
+		{localuser.MinHashMemoryBudgetKiB, true},
+	} {
+		st, blobs, authn := requireServerPorts(t)
+		opts := append(fullServerOptions(t, st, blobs, authn),
+			localUserSettings(st), dustpan.WithPasswordHashMemoryBudget(tc.kib))
+
+		_, err := dustpan.NewServer(opts...)
+		if (err == nil) != tc.ok {
+			t.Errorf("NewServer with %d KiB = %v, want ok %t", tc.kib, err, tc.ok)
+		}
+
+		if err != nil && !errors.Is(err, localuser.ErrInvalid) {
+			t.Errorf("NewServer with %d KiB = %v, want localuser.ErrInvalid", tc.kib, err)
+		}
+	}
+}
+
+// noSessionsStore is the SQLite store with no console sessions: its method
+// CreateSession has another signature, so it does not meet session.Store.
+type noSessionsStore struct{ *sqlite.Store }
+
+// CreateSession hides the method of the store.
+func (noSessionsStore) CreateSession() {}
+
+// noProvidersStore is the SQLite store with no stored sign-in providers: its
+// method BindProvider has another signature, so it does not meet the
+// provider store.
+type noProvidersStore struct{ *sqlite.Store }
+
+// BindProvider hides the method of the store.
+func (noProvidersStore) BindProvider() {}
+
+// TestLocalUsersPolicyNamesEachCause proves the wiring of each cause of no
+// console sign-in: the policy shows the cause as the source, and the password
+// sign-in answers the code of the cause. The causes of the store have a valid
+// https public URL, so the answer never asks for a flag that is already set.
+func TestLocalUsersPolicyNamesEachCause(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, source, code string
+		opts               func(st *sqlite.Store) []dustpan.Option
+	}{
+		{
+			"no public URL", "no-public-url", "local-user.public-url-required",
+			func(*sqlite.Store) []dustpan.Option { return nil },
+		},
+		{
+			"public URL not usable", "public-url-not-usable", "local-user.public-url-not-usable",
+			func(*sqlite.Store) []dustpan.Option {
+				return []dustpan.Option{dustpan.WithPublicURL("http://dustpan.example")}
+			},
+		},
+		{
+			"store keeps no sessions", "store-keeps-no-sessions", "local-user.store-keeps-no-sessions",
+			func(st *sqlite.Store) []dustpan.Option {
+				return []dustpan.Option{
+					dustpan.WithNamespaceStore(noSessionsStore{st}), dustpan.WithPublicURL(localPublicURL),
+				}
+			},
+		},
+		{
+			"store keeps no providers", "store-keeps-no-providers", "local-user.store-keeps-no-providers",
+			func(st *sqlite.Store) []dustpan.Option {
+				return []dustpan.Option{
+					dustpan.WithNamespaceStore(noProvidersStore{st}), dustpan.WithPublicURL(localPublicURL),
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			st, blobs, authn := requireServerPorts(t)
+			opts := append(fullServerOptions(t, st, blobs, authn), localUserSettings(st))
+
+			srv, err := dustpan.NewServer(append(opts, tc.opts(st)...)...)
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+
+			off := localServer{handler: startedHandler(t, srv)}
+
+			policy := off.do(t, http.MethodGet, "/api/dustpan/v1/local-users/policy", "", administrator())
+			wantAnswer(t, "policy", policy, http.StatusOK, "")
+
+			if !strings.Contains(policy.Body.String(), `"enabledSource":"`+tc.source+`"`) {
+				t.Fatalf("policy = %s, want the source %s", policy.Body, tc.source)
+			}
+
+			caps := off.do(t, http.MethodGet, "/api/dustpan/v1/capabilities", "", administrator())
+			if !strings.Contains(
+				caps.Body.String(),
+				`"consoleSignIn":{"configured":false,"condition":"`+tc.source+`"}`,
+			) {
+				t.Fatalf("capabilities = %s, want the condition %s", caps.Body, tc.source)
+			}
+
+			signIn := off.do(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
+				`{"userName":"alice","password":"x"}`, anonymous())
+			wantAnswer(t, "sign in", signIn, http.StatusForbidden, tc.code)
+		})
 	}
 }

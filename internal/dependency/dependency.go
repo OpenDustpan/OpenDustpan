@@ -15,6 +15,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -39,7 +40,48 @@ var (
 const RecordInterval = time.Hour
 
 // DependentsError reports the number of blocking units without their names.
-type DependentsError struct{ Count int64 }
+type DependentsError struct {
+	// Source is the unit used to count followers in the delete transaction.
+	// A later lookup by name could select a different unit.
+	Source    graph.Unit
+	Count     int64
+	followers []graph.Unit
+}
+
+// NewDependentsError keeps the identities only if the transaction can
+// account for every follower. A failed read cannot lift the refusal.
+func NewDependentsError(source graph.Unit, count int64, read func() ([]graph.Edge, error)) *DependentsError {
+	e := &DependentsError{Source: source, Count: count, followers: nil}
+	if count < 1 || count > graph.MaxEdgesPerHop || source.Validate() != nil || read == nil {
+		return e
+	}
+	edges, err := read()
+	if err != nil || int64(len(edges)) != count {
+		return e
+	}
+	e.followers = followerUnits(source, edges)
+	return e
+}
+
+// Defense in depth: check the whole set independently of stored row validation.
+func followerUnits(source graph.Unit, edges []graph.Edge) []graph.Unit {
+	seen := make(map[graph.Unit]bool, len(edges))
+	units := make([]graph.Unit, 0, len(edges))
+	for i := range edges {
+		u := edges[i].Dependent
+		if edges[i].Source != source || u.Namespace != source.Namespace || u.Validate() != nil || u == source ||
+			seen[u] {
+			return nil
+		}
+		seen[u] = true
+		units = append(units, u)
+	}
+	return units
+}
+
+// Followers returns a copy of the stable identities at refusal, or nil
+// when only the count is available. It gives no access to unit names.
+func (e *DependentsError) Followers() []graph.Unit { return slices.Clone(e.followers) }
 
 func (e *DependentsError) Error() string { return fmt.Sprintf("%s: %d", ErrHasDependents, e.Count) }
 

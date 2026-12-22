@@ -1,0 +1,27 @@
+## 1. The runner protocol
+
+- [x] 1.1 Add `GitCredential` and the field `Git` of `CredentialsResponse` to `pkg/runner/protocol/protocol.go`, and set `Git: nil` in each keyed literal of `protocol.CredentialsResponse`. Run `go run ./cmd/sdksurface -write` for `internal/tools/sdksurface/api.txt`. State the object and the reason codes in `docs/reference/runner-api.md`. Check: `go run ./cmd/sdksurface` passes with no new line in `internal/tools/sdksurface/baseline.txt`, and `make docs-lint` passes.
+
+## 2. The server (`internal/api/runnerapi`)
+
+- [x] 2.1 Add `ForgeConnections` and the field `Forges` of `Config` in `internal/api/runnerapi/runnerapi.go`, and give the Git host service to the handler in `pkg/dustpan/runners.go`. The service is made once, in `pkg/dustpan/dustpan.go`, before the adapters, and `pkg/dustpan/githost.go` reads it there. Check: `go test ./pkg/dustpan/` passes.
+- [x] 2.2 SECURITY. `gitCredential` in `internal/api/runnerapi/session_gitcredential.go`, called from `internal/api/runnerapi/session_credentials.go` before the job token: the layers 1 to 7 of `design.md`. Test: `TestGitCredential` in `internal/api/runnerapi/session_gitcredential_test.go`, one row for each hostile state of each layer (the mode of the pool; no Git host service; no code location; a repository that is a URL or not a repository path; each error of the open of the connection; no capability `repo-token`, with no call of `RepoToken`; a git address that is not https, has a user name or has no host; each error of `RepoToken`; a token that is not scoped, has no expiry, is expired, expires in 2 hours, or has a user name or a value with a character that is not allowed), and `TestGitCredentialSweep`. Removal tests: disable each check, and the rows of that check fail. Denial entry tests: each refusal row of `TestGitCredential` reads the entry with the outcome denied, the event `git-credential-refused` and its reason code, and `TestGitCredentialRefusalEntryAppendFails` checks an audit store that fails.
+- [x] 2.3 SECURITY. The entry of a credential, before the answer. Tests: the success row of `TestGitCredential` reads the entry `git-credential-issued` with the step, the host, the repository, the connection and the expiry, and checks that no entry, log line or error holds the token; `TestGitCredentialNoAuditStore` and the row of an audit store that fails show that no credential is given without its entry. Removal tests: ignore the error of the append or remove the entry, and these tests fail.
+- [x] 2.4 A Git host that does not answer. Test: the rows of `TestGitCredential` for `forge.ErrUnavailable` and for an unknown error: the answer is a server error and holds no credential. Check: the rows pass.
+
+## 3. The launcher (`pkg/launcher/run`, `pkg/launcher/helper`)
+
+- [x] 3.1 SECURITY. The mode of the assignment, the check of the credential and the masks (layers 8 to 10): `stepGitCredential` in `pkg/launcher/run/gitcredential.go`, called from `pkg/launcher/run/stephelper.go`. Tests in `pkg/launcher/run/gitcredential_linux_internal_test.go`: `TestStepGitCredentialMode`, `TestStepGitCredentialNone`, `TestStepGitCredentialInvalid`, `TestStepGitCredentialMaskFails` and `TestOpenToolHelperGitCredential` (the token is in the masks before the helper starts). Removal tests: disable the mode check, each field check or the mask call, and the test of that check fails. Denial entry: none in the launcher; a dropped credential writes a warning with no token to the log of the launcher, and the server wrote the entry of the credential.
+- [x] 3.2 SECURITY. The host comparison and the expiry in the helper server (layer 11): `gitAnswer` in `pkg/launcher/run/helpersrv.go`, with the git credential given through `pkg/launcher/run/helperbind.go`. Tests in `pkg/launcher/run/gitcredential_linux_internal_test.go`: `TestHelperServerGitAnswer` (the exact host; another host, another port, a sub-domain, a parent domain, a trailing dot, the letter case, no credential, an expired credential), `TestHelperServerGitLookAlikeHost`, `TestHelperServerKindsStayApart` (the git kind never gets the job token, and the OpenTofu kind never gets the git token) and `TestHelperServerNeedsAClock`. Removal tests: disable the host comparison, or change it to a prefix or a suffix match, or disable the expiry check, and `TestHelperServerGitAnswer` fails. Denial entry: none; an answer with no credential for another host is the protocol of the helper, as for OpenTofu.
+- [x] 3.3 SECURITY. The characters of the answer in the git helper program (layer 12): `checkGitAnswer` in `pkg/launcher/helper/helper.go`. Tests in `pkg/launcher/helper/helper_test.go`: `TestGitHelperUsername` and `TestGitHelperHostileAnswer`. Removal tests: disable the check of the user name or of the token, and `TestGitHelperHostileAnswer` fails. Denial entry: none; the helper program has no audit store, and it prints nothing.
+
+## 4. The whole
+
+- [x] 4.1 Confirm `make check`. Check: zero findings. Confirmed by: CI.
+
+[Main CI](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50746478147)
+passed all 32 jobs at `4202ecb781513b024f48e86a4ca3888b8d2d7dbb`.
+This confirms the CI checks for task 4.1. It does not record a local run of
+`make check`. The [merge queue for main](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50602531968)
+passed all 34 jobs. The [pull request run](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50589996699)
+passed 26 jobs and skipped four.

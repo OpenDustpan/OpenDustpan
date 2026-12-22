@@ -171,13 +171,22 @@ type backendConfig struct {
 	// auditChain passes --audit-chain with this value when set, so a test
 	// restarts the server with another setting of the audit chain.
 	auditChain string
+	// freshAuthEnabled passes --fresh-auth-enabled with this value when set, so
+	// a test restarts the server with a lock of the setting.
+	freshAuthEnabled string
 	// components passes --components with this value when set, so a test
 	// runs servers that have only some components. Empty keeps the default,
 	// which runs all of them.
 	components string
+	// instanceName passes --instance-name with this value when set, so a
+	// test restarts the server with a stable instance name.
+	instanceName string
 	// signIn turns on the console sign-in through a test OpenID provider
 	// when it is not nil.
 	signIn *binarySignIn
+	// ldap turns on the LDAP provider LDAPTLSProvider of the flags when it is
+	// not nil.
+	ldap *binaryLDAP
 	// publicURL passes --public-url with this value when it is set and signIn
 	// is nil, so the provider registry of an OpenTofu run answers on the
 	// host of the recording proxy. The sign-in passes its own public URL.
@@ -262,7 +271,7 @@ func BuildBinaryWithVersion(ctx context.Context, tb testing.TB, dir, version str
 func buildBinary(ctx context.Context, tb testing.TB, out, version string) string {
 	tb.Helper()
 
-	args := []string{"build", "-tags=" + serverBuildTags}
+	args := []string{"build"}
 	if version != "" {
 		args = append(args, "-ldflags", "-X main.version="+version)
 	}
@@ -589,8 +598,16 @@ func serveArgs(cfg backendConfig, port string) []string {
 		args = append(args, "--audit-chain", cfg.auditChain)
 	}
 
+	if cfg.freshAuthEnabled != "" {
+		args = append(args, "--fresh-auth-enabled="+cfg.freshAuthEnabled)
+	}
+
 	if cfg.components != "" {
 		args = append(args, "--components", cfg.components)
+	}
+
+	if cfg.instanceName != "" {
+		args = append(args, "--instance-name", cfg.instanceName)
 	}
 
 	if cfg.publicURL != "" && cfg.signIn == nil {
@@ -599,6 +616,8 @@ func serveArgs(cfg backendConfig, port string) []string {
 
 	args = append(args, cfg.auditSinks.args()...)
 
+	args = append(args, cfg.ldap.args()...)
+
 	return append(args, cfg.signIn.args()...)
 }
 
@@ -606,20 +625,35 @@ func serveArgs(cfg backendConfig, port string) []string {
 // until /health/live answers 204. A port of 0 means serve binds an
 // ephemeral loopback port and the handle reports the bound port from the
 // listening log, so no test closes a listener and binds its port again. A
-// restart passes the bound port again, so the proxy target stays valid. It
-// registers a cleanup that kills a child that still runs, and logs the
-// process output.
-func launchBinaryBackend(ctx context.Context, tb testing.TB, cfg backendConfig, port string) *binaryHandle {
+// restart passes the bound port again, so the proxy target stays valid.
+//
+// The process ends with owner, the test that made the environment, and not
+// with ctx or tb: a cleanup of owner kills a child that still runs and logs the
+// process output. tb is the test that calls, which can be a subtest that ends
+// before owner. ctx and tb bound only the start.
+func launchBinaryBackend(
+	ctx context.Context, tb, owner testing.TB, cfg backendConfig, port string,
+) *binaryHandle {
 	tb.Helper()
 
 	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
-		return spawnBinaryBackend(ctx, cfg, port)
-	})
+		cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
+		if err != nil {
+			return nil, nil, err
+		}
 
-	tb.Cleanup(func() {
-		_ = cmd.Process.Kill() //nolint:errcheck // The serve process ends with the kill signal.
-		_ = cmd.Wait()         //nolint:errcheck // The killed process always reports an error.
-		tb.Logf("server binary output:\n%s", out.String())
+		// Register the cleanup before the wait for the port: that wait can end
+		// the test, and only this cleanup then ends the process.
+		owner.Cleanup(func() {
+			// StopServer and KillServer already waited for a process that they ended.
+			if cmd.ProcessState == nil {
+				reapProcess(owner, cmd)
+			}
+
+			owner.Logf("server binary output:\n%s", out.String())
+		})
+
+		return cmd, out, nil
 	})
 
 	if port == "0" {
@@ -731,12 +765,14 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 	cmd.Env = append(backendServeEnv(cfg.tokens, cfg.dbURL), cfg.signIn.env()...)
 	cmd.Env = append(cmd.Env, journalingServeEnv(cfg)...)
 	cmd.Env = append(cmd.Env, cfg.auditSinks.env()...)
+	cmd.Env = append(cmd.Env, cfg.ldap.env()...)
 
 	var out lockedBuffer
 
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	// Set before Start: os/exec reads WaitDelay in its context watcher.
+	// Set before Start. Wait stops the copy of the output this long after the
+	// process exits, when a child of the process still holds the pipe.
 	cmd.WaitDelay = stepLogWaitDelay
 
 	if err := cmd.Start(); err != nil {
@@ -752,7 +788,7 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 func startBinaryBackend(ctx context.Context, tb testing.TB, cfg backendConfig) (*binaryHandle, string) {
 	tb.Helper()
 
-	handle := launchBinaryBackend(ctx, tb, cfg, "0")
+	handle := launchBinaryBackend(ctx, tb, tb, cfg, "0")
 
 	return handle, handle.url
 }
@@ -841,6 +877,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 	cfg := backendConfig{
 		disableJournaling: false,
 		signIn:            nil,
+		ldap:              nil,
 		bin:               e.binPath,
 		dbURL:             dbURL,
 		blobDir:           blobDir,
@@ -852,12 +889,14 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 		tokens:            e.backendCfg.tokens,
 		deltaCutoff:       0,
 		auditChain:        "",
+		freshAuthEnabled:  "",
 		components:        "",
+		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
 	}
 
-	handle := launchBinaryBackend(ctx, tb, cfg, "0")
+	handle := launchBinaryBackend(ctx, tb, tb, cfg, "0")
 
 	runBinary(ctx, tb, cfg.bin, []string{
 		namespaceSubcommand, createSubcommand,
@@ -1051,7 +1090,8 @@ func (e *Env) StopServer(ctx context.Context, tb testing.TB) {
 
 // StartServer starts the same binary again on the same database, blob
 // directory, certificate and port, and waits for GET /health/live to answer 204.
-// It needs E2E_SERVER=binary.
+// The server then runs until the test that made the environment ends, also
+// when a subtest calls StartServer. It needs E2E_SERVER=binary.
 func (e *Env) StartServer(ctx context.Context, tb testing.TB) {
 	tb.Helper()
 
@@ -1069,7 +1109,7 @@ func (e *Env) StartServer(ctx context.Context, tb testing.TB) {
 		tb.Fatalf("StartServer: the server still runs")
 	}
 
-	handle := launchBinaryBackend(ctx, tb, e.backendCfg, e.backendPort)
+	handle := launchBinaryBackend(ctx, tb, e.owner, e.backendCfg, e.backendPort)
 	e.backendCmd = handle.cmd
 	e.backendLogs = handle.logs
 }
@@ -1188,6 +1228,10 @@ func binarySignInSetup(tb testing.TB, in envInput, proxy *recordingProxy, cfg *b
 
 	s := newSignInSetup(tb, proxy.publicURL(), nil)
 	cfg.signIn = writeBinarySignIn(tb, in.dir, s, in.signInSecretInVariable)
+
+	if in.ldap != nil {
+		cfg.ldap = writeBinaryLDAP(tb, in.dir, in.ldap)
+	}
 
 	return s
 }
@@ -1352,8 +1396,11 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		deltaCutoff:       in.deltaCutoff,
 		disableJournaling: in.disableJournaling,
 		auditChain:        "",
+		freshAuthEnabled:  "",
 		components:        "",
+		instanceName:      "",
 		signIn:            nil,
+		ldap:              nil,
 		publicURL:         "",
 		auditSinks:        nil,
 	}
@@ -1392,6 +1439,7 @@ func newBinaryEnv(ctx context.Context, in envInput) *Env {
 	client.Timeout = commandTimeout
 
 	env := &Env{
+		owner:         tb,
 		URL:           proxy.URL,
 		Recorder:      in.rec,
 		cli:           in.cli,
@@ -1482,6 +1530,7 @@ func newHABinaryEnv(ctx context.Context, in envInput, n int) *Env {
 	client := proxy.Client()
 	client.Timeout = commandTimeout
 	env := &Env{
+		owner:         tb,
 		URL:           proxy.URL,
 		Recorder:      in.rec,
 		cli:           in.cli,

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/devcode"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -75,27 +76,8 @@ func newModuleServer(t *testing.T, extra ...dustpan.Option) *dustpan.Server {
 
 	p := newPorts(t)
 
-	opts := append(fullServerOptions(t, p.st, p.blobs, p.authn),
-		dustpan.WithDurableStore(p.st.DurableOperations()),
-		dustpan.WithJobStore(p.st.Jobs()),
-		dustpan.WithDriftStore(p.st.DriftResults()),
-		dustpan.WithTriggerStore(p.st.Triggers(), p.st.TriggerLimits()),
-		dustpan.WithUnitSettingsStore(p.st.UnitSettings()),
-		dustpan.WithRunners(p.st.Runners()),
-		dustpan.WithSourceFilters(p.st.SourceFilters()),
-		dustpan.WithTrustRules(p.st.TrustRules()),
-		dustpan.WithSelfServiceBlueprints(p.st.SelfServiceBlueprints()),
-		dustpan.WithSavedViewStore(p.st.SavedViews()),
-		dustpan.WithSettings(p.st.SettingStore(), settingtest.Declarations(), nil),
-		dustpan.WithProfileStore(p.st.Profiles()),
-		dustpan.WithProfileSessions(p.st.ProfileSessions()),
-		dustpan.WithIssuerStore(p.st.Issuer()),
-		dustpan.WithGitHostStore(p.st.GitHost()),
-		dustpan.WithRegistry(p.st.Registry(), p.st.RegistryKeys()),
-		dustpan.WithSinkStore(p.st.NotificationSinks()),
-		dustpan.WithIdempotencyStore(p.st.Idempotency(testWrapper(t))),
-		dustpan.WithPublicURL("https://dustpan.example"),
-	)
+	opts := append(fullServerOptions(t, p.st, p.blobs, p.authn), moduleOptions(t, p.st)...)
+	opts = append(opts, dustpan.WithSettings(p.st.SettingStore(), settingtest.Declarations(), nil))
 	opts = append(opts, extra...)
 
 	srv, err := dustpan.NewServer(opts...)
@@ -104,4 +86,32 @@ func newModuleServer(t *testing.T, extra ...dustpan.Option) *dustpan.Server {
 	}
 
 	return srv
+}
+
+// moduleOptions returns the option of each optional module, with its store in
+// st.
+func moduleOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
+	t.Helper()
+
+	return []dustpan.Option{
+		dustpan.WithDurableStore(st.DurableOperations()),
+		dustpan.WithJobStore(st.Jobs()),
+		dustpan.WithDriftStore(st.DriftResults()),
+		dustpan.WithChangeOrderStore(st),
+		dustpan.WithTriggerStore(st.Triggers(), st.TriggerLimits()),
+		dustpan.WithUnitSettingsStore(st.UnitSettings()),
+		dustpan.WithRunners(st.Runners()),
+		dustpan.WithSourceFilters(st.SourceFilters()),
+		dustpan.WithTrustRules(st.TrustRules()),
+		dustpan.WithSelfServiceBlueprints(st.SelfServiceBlueprints()),
+		dustpan.WithSavedViewStore(st.SavedViews()),
+		dustpan.WithProfileStore(st.Profiles()),
+		dustpan.WithProfileSessions(st.ProfileSessions()),
+		dustpan.WithIssuerStore(st.Issuer()),
+		dustpan.WithGitHostStore(st.GitHost()),
+		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
+		dustpan.WithSinkStore(st.NotificationSinks()),
+		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))),
+		dustpan.WithPublicURL("https://dustpan.example"),
+	}
 }

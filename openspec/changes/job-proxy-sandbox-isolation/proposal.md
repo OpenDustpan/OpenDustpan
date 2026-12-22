@@ -1,16 +1,16 @@
 ---
-version: 2
+version: 3
 ---
 
 Roadmap: `docs/roadmap.md:393` (Run the job proxy as the only exit.).
 
 ## Why
 
-**Persona: runner operator.** The runner operator hosts pools that run untrusted job code. The change `job-proxy-runtime-guard` starts one job proxy for each claim, but nothing yet stops a step from opening a direct connection around it. The operator needs the sandbox to have one route, to the proxy, so that the proxy is the only exit.
+**Persona: runner operator.** The runner operator hosts pools that run untrusted job code. The change `job-proxy-runtime-guard` starts one job proxy for each claim, but nothing yet stops a step from opening a direct connection around it. The operator needs a sandbox that has no network, so that the job proxy is the only exit.
 
 The user path this change must make work:
 
-1. **Docs page.** The operator reads which isolation kinds support proxy rules, which rights the runner needs on the host, and that the platform is Linux, then starts the runner.
+1. **Docs page.** The operator reads which isolation kinds support proxy rules, that the runner needs no network right on the host, and that the platform is Linux, then starts the runner.
 2. **E2e.** A developer runs a job on a unit with proxy rules, with the real runner and the real launcher binary. A request to an allowed host passes through the proxy. A direct connection from a step to the server fails.
 3. **Console.** The developer opens the job log of a claim that ended with `network-not-isolated` and reads the reason and the exit code.
 
@@ -18,111 +18,129 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| The isolation probe opens a direct connection to the server. | The launcher runs no step and reports the phase failed with the reason `network-not-isolated` and exit code 72. Fix the route rules of the host and start a new job. | `opendustpan doctor` |
+| The isolation probe opens a direct connection to the server. | The launcher runs no step and reports the phase failed with the reason `network-not-isolated` and exit code 72. Fix the isolation settings of the pool and start a new job. | `opendustpan doctor` |
 | A unit with proxy rules starts on a pool that allows only `process` isolation. | The start fails with `runner.ErrIsolation` and names the unit. Add a pool with `firecracker` or `gvisor` isolation. | `opendustpan status` |
-| The runner lacks the right to set the route. | The claim ends failed before any step starts. The message names the missing right. | `opendustpan doctor` |
+| The proxy socket is missing in the sandbox, or the forwarder cannot listen on its loopback address. | The claim ends failed before any step starts. The message names the socket path or the address. | `opendustpan doctor` |
 
 Evidence for the claims above:
 
-- ADR 330 decision 2 sets the route, the drop of other packets, the isolation probe and the refusal of `process`. Proof: docs/adr/0330-the-job-proxy-core-decisions.md lines 35-62 as quoted in the ADR check.
-- `runner.Sandbox` is a port only: `Isolation()`, `Check(ctx)` and `Start(ctx, spec, handoffToken)`. No adapter sets a route or drops packets. Proof: pkg/runner/coordinator.go:401-445.
-- `launch` selects proxy mode in `cmd/dustpan-launcher/main.go:59-64`.
+- ADR 430 decision 1 (owner, 2026-12-19, tentative) replaces the route and the drop of ADR 330 decision 2 with a sandbox that has no network. ADR 430 decision 2 keeps the isolation probe. ADR 330 decision 2 keeps the refusal of `process`. Proof: the quotes in the ADR check.
+- `runner.Sandbox` is a port only: `Isolation()`, `Check(ctx)` and `Start(ctx, spec, handoffToken)`. No adapter is in this repository. Proof: pkg/runner/coordinator.go:401-445.
+- `launch` selects proxy mode by its name in `cmd/dustpan-launcher/main.go:76-80`. Proxy mode listens on a TCP address that `--listen` gives (`cmd/dustpan-launcher/proxymode.go:33` and `listenProxy` at :201).
 - `TestJobProxySandboxRoute` uses the fake runner and the real launcher in `e2e/job_proxy_sandbox_route_test.go`.
 
 ## What Changes
 
-- Route and drop for the claim of a unit with proxy rules on `firecracker` and `gvisor` isolation: one route to the proxy address, and a drop of each other packet, DNS included. This repository holds the route value; the adapters that apply it live in `dustpan-runner` (see "Where each part lives")
-- Proxy mode of `dustpan-launcher`, as a user of its own, outside the step sandbox
-- The client of the runner protocol routes for the proxy session (handoff token, session open), which implements the `Opener` port of `job-proxy-runtime-guard`
-- Isolation probe before the first step, with the reason `network-not-isolated` and exit code 72. The probe reports isolated only on a positive drop signal; each other result fails closed
-- Refusal of a unit with proxy rules on `process` isolation, with `runner.ErrIsolation`
-- An e2e step in this repository that drives the real launcher binary with the fake runner, with a make variable `E2E_FOCUS` to run one scenario. The e2e step with the real runner, in which a direct connection from a step fails, lives in `dustpan-runner`
-- A page in the user documentation: platform, rights, isolation kinds
+Version 3 records the owner decisions of 2026-12-19 (ADR 430). The route to the proxy, the drop table and the right `CAP_NET_ADMIN` of version 2 go.
 
-Out of scope: the `kubernetes` placement (proxy Job, NetworkPolicy, P19), which a later change covers. This change adds no route and no API shape.
+- **No network.** For the claim of a unit with proxy rules on `firecracker` and `gvisor` isolation, the sandbox has loopback only. `gvisor` runs with networking off. `firecracker` gets no network card. The adapters that do this live in `dustpan-runner` (see "Where each part lives").
+- **One socket to the proxy.** The job proxy on the host listens on a Unix socket of the claim, not on a host address. On `gvisor` the coordinator mounts that socket into the sandbox. On `firecracker` one vsock port leads to it. The socket carries only the proxy traffic.
+- **A loopback forwarder.** A new mode of `dustpan-launcher` runs in the sandbox before the first step. It listens on a loopback TCP address and sends each connection over the socket or the vsock port to the job proxy. The four proxy variables name that loopback address, so the tools use it as any HTTP proxy.
+- **No right on the host.** The runner needs no `CAP_NET_ADMIN` for this path. `runnerroute.Capability` and the route value go.
+- The proxy mode of `dustpan-launcher`, as a user of its own, outside the step sandbox (shipped). It gets a flag to listen on a Unix socket.
+- The client of the runner protocol routes for the proxy session (shipped).
+- The isolation probe before the first step, with the reason `network-not-isolated` and exit code 72 (shipped, does not change). With no network, a direct dial fails with "network is unreachable", which the probe counts as isolated.
+- The refusal of a unit with proxy rules on `process` isolation, with `runner.ErrIsolation` (shipped, does not change).
+- **A narrow export for the runner only.** The parts that `dustpan-runner` calls move to `pkg/runner/runneronly/`. Each package doc says that the package is for the runner of OpenDustpan only, is not for direct integration, and can change in any release without notice.
+- **The Firecracker kernel.** The `firecracker` adapter boots an upstream longterm kernel of kernel.org with the recommended guest configuration of Firecracker. The CI of `dustpan-runner` builds it, and each runner release ships it.
+- An e2e step in this repository that drives the real launcher binary with the fake runner (shipped). It gets a step for the forwarder. The e2e step with the real runner, in which a direct connection from a step fails, lives in `dustpan-runner`.
+- The page in the user documentation: platform, rights, isolation kinds, the socket and the forwarder.
 
-## Where each part lives (version 2)
+Out of scope: the `kubernetes` placement (proxy Job, NetworkPolicy, P19), which a later change covers. This change adds no route of the API and no API shape.
 
-Version 1 named no sandbox adapter, no call site of `NewCoordinator` and no drop mechanism. Version 2 names them. ADR 282 decision 4 (owner) puts the `dustpan-runner` binary and its coordinators in the repository `OpenDustpan/dustpan-runner`, so the adapters and the call site are not built in this repository.
+## Where each part lives (version 3)
+
+ADR 282 decision 4 (owner) puts the `dustpan-runner` binary and its coordinators in the repository `OpenDustpan/dustpan-runner`, so the adapters and the call site are not built in this repository.
 
 | Part | Where | State |
 | --- | --- | --- |
-| Route value, `ProxyEnv`, probe, refusal of `process` (`internal/runnerroute`) | this repository | shipped in the first pull request of this change |
-| Proxy mode of `dustpan-launcher`, the `Opener` client, the docs page | this repository | shipped in the first pull request of this change |
-| The probe rule: isolated only on a positive drop signal (task 2.7) | this repository | #4985 implements the rule. The comment on the IP address check remains open. |
-| The export of the route package and the coordinator to `pkg/` (task 5.1) | this repository | open, waits for Q2 |
-| The `gvisor` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2), waits for Q1 and Q2 |
-| The `firecracker` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2), waits for Q1, Q2 and the kernel question of ADR 137 |
-| The call site of `NewCoordinator` and of `ProxyEnv` | `dustpan-runner` | follow-up (task 5.2) |
+| `ProxyEnv`, probe, refusal of `process` (`internal/runnerroute`) | this repository | shipped |
+| Proxy mode of `dustpan-launcher`, the `Opener` client, the docs page | this repository | shipped; the docs page changes in task 6.6 |
+| The probe rule: isolated only on a positive drop signal | this repository | shipped (#4985, #5113) |
+| The removal of the route value and of `Capability` | this repository | open (task 6.1) |
+| The Unix socket listener of the proxy mode, and the coordinator that names the socket, not `hostAddr` | this repository | open (tasks 6.2 and 6.3) |
+| The forwarder mode of `dustpan-launcher` | this repository | open (task 6.4) |
+| The export to `pkg/runner/runneronly/` | this repository | open (task 5.1) |
+| The `gvisor` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2) |
+| The `firecracker` adapter and the kernel build in CI | `dustpan-runner` | follow-up (tasks 5.2 and 5.4) |
+| The call site of the coordinator and of `ProxyEnv` | `dustpan-runner` | follow-up (task 5.2) |
 | The e2e step in which a direct connection from a step fails | `dustpan-runner` | follow-up (task 5.3) |
 
 Evidence that this repository has no runner binary and no adapter:
 
 - `git ls-tree --name-only origin/main cmd/` gives `clientgen`, `demo-seed`, `dustpan-launcher`, `opendustpan`, `release`, `s3bench`, `subtestcheck`, `zonegen`. No `dustpan-runner`.
 - `git grep -n 'NewCoordinator(' origin/main -- '*.go'` gives only `internal/runnerproxysvc/coordinator.go` and its tests.
-- `internal/runnerroute` and `internal/runnerproxysvc` are `internal/` packages. Go refuses an import of them from another module, so `dustpan-runner` cannot call `NewCoordinator` or `ProxyEnv` until they are in `pkg/` (Q2).
+- `internal/runnerroute` and `internal/runnerproxysvc` are `internal/` packages. Go refuses an import of them from another module, so `dustpan-runner` cannot call `NewCoordinator` or `ProxyEnv` until they are in `pkg/`.
 
 ### The adapters
 
 - **`gvisor`** (first). The adapter unpacks the OCI bundle of the image and runs `runsc` with an argument list (ADR 137 decision 4). For a claim of a unit with proxy rules it:
-  1. makes a network namespace for the claim with one link, a veth pair. The sandbox end is the only interface in the namespace besides `lo`. The host end gets the host address that the coordinator gives to `NewCoordinator` as `hostAddr`.
-  2. sets one route in the namespace: to the address of the job proxy, through the link. It sets no default route.
-  3. applies the drop ruleset (below) on the host end of the link, before `runsc` starts.
-  4. calls `ProxyEnv(spec)` and writes the four variables into `process.env` of the OCI spec. It never writes them into `process.args`. `ErrNoProxyEnv` means a claim with no proxy rules: the adapter keeps the environment of the image and applies no route and no drop (ADR 353).
-  5. removes the ruleset, the link and the namespace in `Destroy`.
-- **`firecracker`**. The same steps with a tap device as the link. The four variables go to the launcher in the guest through the vsock handoff (ADR 137 decision 5), never on the kernel command line. This adapter waits for the open question of ADR 137 (which kernel Firecracker boots and who builds it).
+  1. runs `runsc` with networking off, so the sandbox has loopback only. It makes no network link, no route and no drop table.
+  2. bind-mounts the Unix socket of the job proxy of the claim, and only that socket, into the sandbox at a fixed path. `runsc` must allow the sandbox to connect to a host Unix socket. Task 5.2 confirms the flags of the pinned `runsc` release for this.
+  3. starts the forwarder mode of the launcher in the sandbox with the socket path and the loopback address, before the first step.
+  4. calls `ProxyEnv(spec)` and writes the four variables into `process.env` of the OCI spec. It never writes them into `process.args`. `ErrNoProxyEnv` means a claim with no proxy rules: the adapter keeps the network of ADR 137 decision 6 and mounts no socket (ADR 353).
+  5. removes the socket and the sandbox in `Destroy`.
+- **`firecracker`**. The microVM gets no network card. The vsock device of the microVM connects a guest connection on a vsock port to a Unix socket on the host. Task 5.2 confirms this mapping against the pinned Firecracker release. The forwarder in the guest uses that vsock port in place of the socket path. The four variables go to the launcher in the guest through the vsock handoff (ADR 137 decision 5), never on the kernel command line. The microVM boots the kernel of task 5.4.
 
 ### The call site
 
-The `dustpan-runner` machine coordinator builds one `runner.Sandbox` for each pool from the isolation kind of the pool. For a pool that allows `gvisor` or `firecracker`, it calls `NewCoordinator(sb, opener, hostAddr, resolver)` once, with the `Opener` client of this change and the host address of the sandbox links. The coordinator puts the proxy variables in `SandboxSpec.Env`. Each adapter calls `ProxyEnv` in its `Start`, as above. A pool that allows only `process` calls `Refuse` before `Start` for a claim with proxy rules.
+The `dustpan-runner` machine coordinator builds one `runner.Sandbox` for each pool from the isolation kind of the pool. For a pool that allows `gvisor` or `firecracker`, it calls the exported coordinator once, with the `Opener` client of this change and a directory for the proxy sockets of the claims. The coordinator starts the proxy of each claim on its own socket. It puts the proxy variables, with the loopback address of the forwarder, in `SandboxSpec.Env`. Each adapter calls `ProxyEnv` in its `Start`, as above. A pool that allows only `process` calls `Refuse` before `Start` for a claim with proxy rules.
 
-### The drop mechanism (proposed, Q1)
+### Limits of the design
 
-- One nftables table for each claim, in the `netdev` family, with an `ingress` hook on the host end of the link of the sandbox. Policy `drop`. It accepts only: TCP to the address and port of the job proxy, the replies of the connections that the proxy opened toward the sandbox, and ARP or IPv6 neighbor discovery for the address of the host end. Each other frame drops, DNS (UDP and TCP port 53) included.
-- The `ingress` hook of the host end sees each frame that leaves the sandbox. It sees also the frames that `runsc` writes through a packet socket, which an `output` hook inside the namespace does not see.
-- The adapter applies the table with the host `nft` binary, `exec.Command("nft", "-f", "-")` and the ruleset on stdin. It uses no shell and adds no Go dependency. The ruleset text holds only values that the adapter makes (the interface name, the proxy address and port); no value from the claim or the job reaches it.
-
-Limits of the mechanism:
-
-- It holds only while the sandbox has one link. A second interface in the namespace goes around the drop, so the adapter refuses to start a sandbox whose namespace has a second interface after setup.
-- It needs `CAP_NET_ADMIN` where the host end of the link is, which is the network namespace of the host, not only the namespace of the sandbox. Decision 4 of the design says "`CAP_NET_ADMIN` in the network namespace of the sandbox". Q1 asks the owner to accept the wider right, or to choose a per-claim outer namespace that holds the host end.
-- It needs a kernel with nftables `netdev` ingress and the `nft` binary on the host. The adapter checks both in `Check(ctx)` and fails closed with a message that names the missing part.
-- A ruleset that the kernel accepts but applies wrong is not found by this layer. The probe is the second layer.
-- `kubernetes` and `process` do not use it.
+- The socket is the only path out of the sandbox. A second mount of a host socket would be a second path, so the adapter mounts only the socket of the claim, and the coordinator makes one socket for each claim.
+- The socket gives a step a path to the job proxy, not to the host network. The proxy still applies the rules of the claim to each request.
+- A sandbox that gets a network by a fault of the adapter is not found by the adapter. The probe is the second layer.
+- `kubernetes` and `process` do not use this design.
+- Decision 1 of ADR 430 is tentative. If a later design is better, a new ADR replaces it, and a new version of this change follows.
 
 ## Usability
 
-- The runner operator must set rights on the host before the first claim. The error names the right, not only the failure.
-- The probe waits at most 2 seconds, so a wrong rule costs 2 seconds for each claim, not a hung job.
+- The runner operator sets no network right on the host. The docs page says this.
+- The probe waits at most 2 seconds, so a sandbox with a network costs 2 seconds for each claim, not a hung job.
+- An error names the socket path or the loopback address that failed, not only the failure.
 
 ## What main already does
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- `launch` selects proxy mode in `cmd/dustpan-launcher/main.go:62`.
-- `droppedBy` in `internal/runnerroute/probe.go:116` checks the dial result. The launcher stops on an open connection or a probe error in `cmd/dustpan-launcher/probe.go:40-67`.
+- `launch` selects proxy mode by its name in `cmd/dustpan-launcher/main.go:76-80`.
+- Proxy mode listens on a TCP address from `--listen` (`cmd/dustpan-launcher/proxymode.go:33`, `listenProxy` at :201).
+- `NewCoordinator(sb, op, hostAddr netip.Addr, res)` in `internal/runnerproxysvc/coordinator.go:139` takes a host address. `PlanStart` uses it at :188.
+- `runnerroute.New` and `runnerroute.Route` (`internal/runnerroute/route.go`) hold a route and a drop. `runnerroute.Capability` is `"CAP_NET_ADMIN"`.
+- `droppedBy` in `internal/runnerroute/probe.go:135` checks the dial result. The launcher stops on an open connection or a probe error in `cmd/dustpan-launcher/probe.go:40-67`.
 
 ## ADR check
 
-Each quote is copied from the file in `docs/adr/`.
+Each quote is copied from the file in `docs/adr/`. ADR 430 is in the pull request that records the owner decisions of 2026-12-19 (#5462). This change waits for that pull request to merge.
+
+**ADR 430: A proxied sandbox has no network and reaches the job proxy over a socket.**
+
+- Decisions that apply: 1 (owner, 2026-12-19, tentative), 2 (owner), 3 (owner, 2026-12-19), 4 (owner, 2026-12-19).
+- Changes: ADR 330 decision 2, ADR 137 decisions 4 and 6, ADR 272 decision 4.
+- Quote (decision 1): "The coordinator mounts one Unix socket into the sandbox. The socket carries the proxy traffic to the job proxy on the host."
+- Quote (decision 1): "The runner needs no `CAP_NET_ADMIN` on the host for this path. It sets no route and no drop table."
+- Quote (decision 3): "The path says that they are for the runner only."
+- Quote (decision 4): "CI builds it from a pinned release with its checksum. Each runner release ships the kernel that its CI built."
+- Effect: Version 3 builds the no-network sandbox, the socket, the forwarder, the narrow export and the kernel build.
+- Conflict: none.
 
 **ADR 330: The job proxy core decisions** (owner-tagged).
 
-- Decisions that apply: 1, 2 (current).
-- Changed by: ADR 353 extends. Current rule: this ADR, with ADR 353.
-- Quote: "The network namespace of the sandbox gets one route, to the address of the job proxy. The coordinator drops each other packet of the sandbox, DNS included."
+- Decisions that apply: 1, 2.
+- Changed by: ADR 353 extends. ADR 430 changes decision 2. Current rule: this ADR, with ADR 353 and ADR 430.
 - Quote: "If the connection opens, the launcher runs no step, reports the phase failed with the reason `network-not-isolated`, and ends with the exit code 72."
 - Quote: "A unit with proxy rules never runs on it."
-- Effect: Change builds the route, the probe and the refusal of `process` as the ADR words them.
-- Conflict: none.
+- Effect: The probe and the refusal of `process` stay. The route and the drop of decision 2 go, as ADR 430 says.
+- Conflict: none, with ADR 430.
 
 **ADR 282: Runners and remote runs** (owner-tagged, decision 4).
 
 - Decisions that apply: 4 (current).
 - Changed by: ADR 304 (decision 5), ADR 343 (decision 4). Current rule: this ADR, with ADR 343 decision 6.
 - Quote: "The `dustpan-runner` binary, with its coordinators, `client-go` and go-containerregistry, lives in its own repository, `OpenDustpan/dustpan-runner`."
-- Effect: The `gvisor` and `firecracker` adapters, the drop ruleset and the call site of `NewCoordinator` live in `dustpan-runner` (tasks 5.2 and 5.3). This repository holds the shared route value, the probe, the refusal, the proxy mode and the `Opener`.
-- Conflict: none, if the adapters stay out of this repository. Version 1 put "the real runner" in this repository's e2e; version 2 moves that step to `dustpan-runner`.
+- Effect: The `gvisor` and `firecracker` adapters, the kernel build and the call site live in `dustpan-runner` (tasks 5.2 to 5.4).
+- Conflict: none.
 
 **ADR 343: decision 6** (owner-tagged).
 
@@ -133,44 +151,44 @@ Each quote is copied from the file in `docs/adr/`.
 **ADR 137: The machine coordinator.**
 
 - Decisions that apply: 2 (owner), 4, 5 (owner), 6.
-- Changed by: ADR 139 extends decision 4; ADR 330 extends decision 6. Current rule: this ADR, with ADR 139 and 330.
+- Changed by: ADR 139 extends decision 4. ADR 330 extends decision 6. ADR 430 changes decisions 4 and 6.
 - Quote (decision 2): "`gvisor` uses `runsc`" and "`process` uses its own namespaces and seccomp, and is for tests".
-- Quote (decision 6): each sandbox gets its own network namespace.
-- Effect: The adapters run `runsc` and Firecracker with argument lists, use the handoff of decision 5, and add the one route and the drop to the namespace of decision 6.
-- Conflict: none. Open: the Firecracker kernel (Q3).
+- Effect: The adapters run `runsc` and Firecracker with argument lists and use the handoff of decision 5. A claim with proxy rules gets no network, as ADR 430 changes decision 6. Firecracker boots the kernel of ADR 430 decision 4.
+- Conflict: none, with ADR 430.
 
 **ADR 272: The public SDK surface.**
 
 - Decisions that apply: 4.
-- Changed by: ADR 364 extends decision 4. Current rule: this ADR, with ADR 364.
-- Quote: "a package that another Go module of this repository imports stays in `pkg/` and is SDK. Go lets only code inside the same module tree import `internal/`, so a wire contract between two modules must be public."
-- Effect: The route package and the coordinator move to `pkg/runner/` before `dustpan-runner` calls them (task 5.1, Q2).
-- Conflict: none.
+- Changed by: ADR 364 extends decision 4. ADR 430 changes decision 4.
+- Quote: "a package that another Go module of this repository imports stays in `pkg/` and is SDK."
+- Effect: The parts that `dustpan-runner` calls move to `pkg/runner/runneronly/` (task 5.1). The SDK surface check lists them, but they are not frozen, as ADR 430 decision 3 says.
+- Conflict: none, with ADR 430.
 
 **ADR 278: Supported platforms are Linux and macOS** (owner-tagged).
 
 - Decisions that apply: 3, 4 (current).
-- Changed by: -.
 - Quote: "It needs no build tag. Code for the platform does not sit behind a build tag of its own."
-- Effect: The route code builds for Linux with the `unix` constraint of the standard library and has no new build tag. On macOS the sandbox kinds that need it are not offered, so a unit with proxy rules fails closed with `runner.ErrIsolation`.
+- Effect: The forwarder and the socket listener use the standard library and have no new build tag. On macOS the sandbox kinds that need them are not offered, so a unit with proxy rules fails closed with `runner.ErrIsolation`.
 - Conflict: none.
 
 **ADR 353: Gates at every step of a plan that runs untrusted code: every control is an opt-in setting** (owner-tagged).
 
 - Decisions that apply: 1, 2.
 - Quote: "The default keeps today's behavior (owner, 2026-11-07). Until a team turns a setting on, a unit behaves as it does on `main`."
-- Effect: A unit with no proxy rules gets no route change.
+- Effect: A unit with no proxy rules keeps its network and gets no socket.
 - Conflict: none.
 
 ## Open questions
 
-The tasks of version 1 that shipped are not blocked. Tasks 2.4, 2.5, 5.1, 5.2 and 5.3 wait for these questions. Task 2.7 waits for none.
-
-- **Q1. The drop mechanism and its right (owner).** Proposed (PM): the `netdev` ingress table on the host end of the link, applied with the host `nft` binary, as "The drop mechanism" says. The owner decides (a) the `nft` binary or a Go netlink library (a new dependency of `dustpan-runner`), and (b) `CAP_NET_ADMIN` in the host network namespace, or a per-claim outer namespace that keeps the right inside namespaces of the claim.
-- **Q2. The export to `pkg/` (owner).** `dustpan-runner` cannot import `internal/runnerroute` or `internal/runnerproxysvc`. Proposed (PM): task 5.1 moves `internal/runnerroute` to `pkg/runner/runnerroute` and the coordinator of `internal/runnerproxysvc` to `pkg/runner/proxycoord`, because ADR 272 decision 4 says: "a package that another Go module of this repository imports stays in `pkg/` and is SDK." The moved packages are then frozen like any other SDK package. The change `launcher-coordinator-step-user` has the same gap for its `runnerproxysvc` call.
-- **Q3. The Firecracker kernel (owner).** ADR 137 leaves open which kernel Firecracker boots and who builds it. The `firecracker` adapter waits for it. The `gvisor` adapter does not.
+Open questions: none.
 
 Questions considered and answered:
-- Which platform? ADR 278 answers it: Linux and macOS. The route needs Linux network namespaces, so the proxy-rule path is Linux only, and the other platform fails closed.
-- Which rights does the route need? ADR 330 decision 2 answers it: the coordinator sets the route and the drop. The change states the least right: `CAP_NET_ADMIN` in the network namespace of the sandbox. The proxy runs as a user of its own with no capability.
+
+- **Q1 of version 2. The drop mechanism and its right.** Answered by the owner on 2026-12-19 (ADR 430 decision 1, tentative): no drop mechanism. The sandbox has no network, and a Unix socket or a vsock port carries the proxy traffic. The owner: "I think we can start off building it that way." and "if we come up with a better idea, I'm open to hearing it." No host right is needed, so the question of `CAP_NET_ADMIN` in the host namespace goes.
+- **Q2 of version 2. The export to `pkg/`.** Answered by the owner on 2026-12-19 (ADR 430 decision 3): "Sure, but keep it narrow." and "document that this is not intended to be integrated with directly". Task 5.1 moves only the called parts to `pkg/runner/runneronly/`.
+- **Q3 of version 2. The Firecracker kernel.** Answered by the owner on 2026-12-19 (ADR 430 decision 4): an upstream longterm kernel with the recommended guest configuration of Firecracker, built by CI and shipped with each runner release.
+- Can the steps talk to each other or to the host over the socket? No. The owner: "The Unix socket is just for carrying the proxy traffic." The socket leads to the job proxy of the claim only, and the proxy applies the rules of the claim.
+- Does the probe change? No. ADR 430 decision 2 keeps it. A dial with no network fails with "network is unreachable", which the probe rule counts as isolated.
+- Which platform? ADR 278 answers it: Linux and macOS. The sandbox kinds need Linux, so the proxy-rule path is Linux only, and the other platform fails closed.
 - Where does the guard of the proxy start? The change `job-proxy-runtime-guard` answers it: one proxy for each claim, started before any step.
+- Are the `runsc` flag for a host socket and the Firecracker vsock mapping facts? Not yet checked against the pinned releases. Task 5.2 confirms them before the adapters use them. A different flag does not change the design.

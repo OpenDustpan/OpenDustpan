@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -59,7 +60,8 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 		tb.Fatalf("output reader: %v", err)
 	}
 
-	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+	handler, err := inventoryapi.NewHandlerWithDependents(inventoryapi.Config{
+		AddressGate:   nil,
 		Placements:    placements,
 		OutputSharing: coverageSharing(tb),
 		Outputs:       outputs,
@@ -82,6 +84,8 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 		Now:           nil,
 		Audit:         coverageAuditStore{}, OnAuditFailure: nil, DenialLimiter: nil,
 		StateGuard: stategate.Off("the test keeps no gates"),
+	}, func(identity.Principal) graph.Sources {
+		return graph.Sources{Edges: nil, Units: nil, Access: nil, Now: nil}
 	})
 	if err != nil {
 		tb.Fatalf("inventory handler: %v", err)

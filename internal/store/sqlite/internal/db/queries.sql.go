@@ -106,7 +106,7 @@ func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactor
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -133,6 +133,7 @@ type ActiveUpdateRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -158,6 +159,7 @@ func (q *Queries) ActiveUpdate(ctx context.Context, stackID string) (ActiveUpdat
 		&i.TokenID,
 		&i.JobID,
 		&i.GitHead,
+		&i.CliVersion,
 		&i.CheckpointBytes,
 	)
 	return i, err
@@ -167,7 +169,7 @@ const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -198,6 +200,7 @@ type ActiveUpdatesInNamespaceRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -233,6 +236,7 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.TokenID,
 			&i.JobID,
 			&i.GitHead,
+			&i.CliVersion,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -1723,6 +1727,34 @@ func (q *Queries) CountNotificationsByID(ctx context.Context, id string) (int64,
 	return count, err
 }
 
+const countOpenChangeOrders = `-- name: CountOpenChangeOrders :one
+SELECT count(*) FROM change_orders
+WHERE namespace_id = ?1 AND state NOT IN ('applied', 'closed', 'expired')
+`
+
+// The count of the change orders of the namespace that are not terminal.
+func (q *Queries) CountOpenChangeOrders(ctx context.Context, namespaceID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenChangeOrders, namespaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countOpenChangeOrdersOfUnit = `-- name: CountOpenChangeOrdersOfUnit :one
+SELECT count(*) FROM change_order_units AS u
+JOIN change_orders AS o ON o.id = u.change_order_id AND o.revision = u.revision
+WHERE u.unit_id = ?1 AND o.state NOT IN ('applied', 'closed', 'expired')
+`
+
+// The count of the change orders that are not terminal and whose current
+// revision holds the unit.
+func (q *Queries) CountOpenChangeOrdersOfUnit(ctx context.Context, unitID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenChangeOrdersOfUnit, unitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOpenForgeLinkRequests = `-- name: CountOpenForgeLinkRequests :one
 SELECT COUNT(*) AS open_requests FROM forge_link_requests
 WHERE forge_link_requests.principal_id = ?1 AND forge_link_requests.used_at_ms = 0
@@ -2000,6 +2032,25 @@ func (q *Queries) CountPrincipalsWithSubjectPrefix(ctx context.Context, prefix i
 	return count, err
 }
 
+const countProfileTags = `-- name: CountProfileTags :one
+SELECT COUNT(*)
+FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type CountProfileTagsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The number of tags of a profile. latest is not a row.
+func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileTags, arg.NamespaceID, arg.ProfileID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -2090,6 +2141,30 @@ func (q *Queries) CountRegistryKeys(ctx context.Context, namespace string) (int6
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countRestoreSwap = `-- name: CountRestoreSwap :one
+UPDATE restores
+SET swap_tries = MIN(swap_tries + 1, CAST(?1 AS INTEGER))
+WHERE id = ?2 AND state = 'applying'
+RETURNING swap_tries
+`
+
+type CountRestoreSwapParams struct {
+	MaxTries int64
+	ID       string
+}
+
+// Counts one try of the swap of one applying restore. The count stops at
+// max_tries. A restore that is not applying matches no row.
+// Defense in depth: countSwapTry returns before this query when the count is
+// at the limit already. The MIN cap stays so that a caller that skips that
+// check cannot count past the limit; it does not rely on that check.
+func (q *Queries) CountRestoreSwap(ctx context.Context, arg CountRestoreSwapParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRestoreSwap, arg.MaxTries, arg.ID)
+	var swap_tries int64
+	err := row.Scan(&swap_tries)
+	return swap_tries, err
 }
 
 const countReviewGrants = `-- name: CountReviewGrants :one
@@ -3687,8 +3762,8 @@ const createUpdate = `-- name: CreateUpdate :exec
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_by, restored_from, token_id, job_id, git_head, cli_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateUpdateParams struct {
@@ -3709,6 +3784,7 @@ type CreateUpdateParams struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 }
 
 func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) error {
@@ -3730,6 +3806,7 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 		arg.TokenID,
 		arg.JobID,
 		arg.GitHead,
+		arg.CliVersion,
 	)
 	return err
 }
@@ -5079,6 +5156,22 @@ func (q *Queries) DeletePrincipal(ctx context.Context, arg DeletePrincipalParams
 	return result.RowsAffected()
 }
 
+const deleteProfileLabels = `-- name: DeleteProfileLabels :exec
+DELETE FROM profile_labels
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileLabelsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// Deletes each label of a profile, before the write of its new labels.
+func (q *Queries) DeleteProfileLabels(ctx context.Context, arg DeleteProfileLabelsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileLabels, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
 const deleteProfileOpenSession = `-- name: DeleteProfileOpenSession :execrows
 DELETE FROM profile_open_sessions
 WHERE namespace_id = ?1 AND id = ?2
@@ -5105,6 +5198,130 @@ func (q *Queries) DeleteProfileOpenSession(ctx context.Context, arg DeleteProfil
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteProfileOpenSessionsOfProfile = `-- name: DeleteProfileOpenSessionsOfProfile :exec
+DELETE FROM profile_open_sessions
+WHERE namespace_id = ?1 AND root_profile_id = ?2
+`
+
+type DeleteProfileOpenSessionsOfProfileParams struct {
+	NamespaceID   string
+	RootProfileID string
+}
+
+// The final delete of the open sessions whose root is a profile.
+func (q *Queries) DeleteProfileOpenSessionsOfProfile(ctx context.Context, arg DeleteProfileOpenSessionsOfProfileParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileOpenSessionsOfProfile, arg.NamespaceID, arg.RootProfileID)
+	return err
+}
+
+const deleteProfileReferencesOfProfile = `-- name: DeleteProfileReferencesOfProfile :exec
+DELETE FROM profile_references
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileReferencesOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the reads of each revision of a profile.
+func (q *Queries) DeleteProfileReferencesOfProfile(ctx context.Context, arg DeleteProfileReferencesOfProfileParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileReferencesOfProfile, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
+const deleteProfileReferencesOfTarget = `-- name: DeleteProfileReferencesOfTarget :exec
+DELETE FROM profile_references
+WHERE namespace_id = ?1 AND target_id = ?2
+`
+
+type DeleteProfileReferencesOfTargetParams struct {
+	NamespaceID string
+	TargetID    string
+}
+
+// The final delete of each read of any revision that names target_id.
+func (q *Queries) DeleteProfileReferencesOfTarget(ctx context.Context, arg DeleteProfileReferencesOfTargetParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileReferencesOfTarget, arg.NamespaceID, arg.TargetID)
+	return err
+}
+
+const deleteProfileRetractionsOfProfile = `-- name: DeleteProfileRetractionsOfProfile :exec
+DELETE FROM profile_retractions
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileRetractionsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the retractions of a profile.
+func (q *Queries) DeleteProfileRetractionsOfProfile(ctx context.Context, arg DeleteProfileRetractionsOfProfileParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileRetractionsOfProfile, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
+const deleteProfileRevisions = `-- name: DeleteProfileRevisions :exec
+DELETE FROM profile_revisions
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileRevisionsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the revisions of a profile.
+func (q *Queries) DeleteProfileRevisions(ctx context.Context, arg DeleteProfileRevisionsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileRevisions, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
+const deleteProfileTag = `-- name: DeleteProfileTag :execrows
+DELETE FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2 AND name = ?3
+  AND number = ?4
+`
+
+type DeleteProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+}
+
+// Deletes a tag that names the revision number. It changes no row when the tag
+// names another revision or does not exist.
+func (q *Queries) DeleteProfileTag(ctx context.Context, arg DeleteProfileTagParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteProfileTag,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
+		arg.Number,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteProfileTagsOfProfile = `-- name: DeleteProfileTagsOfProfile :exec
+DELETE FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileTagsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the tags of a profile.
+func (q *Queries) DeleteProfileTagsOfProfile(ctx context.Context, arg DeleteProfileTagsOfProfileParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileTagsOfProfile, arg.NamespaceID, arg.ProfileID)
+	return err
 }
 
 const deleteProxyRuleSet = `-- name: DeleteProxyRuleSet :execrows
@@ -5257,6 +5474,23 @@ type DeleteScopeGateObjectsParams struct {
 // delete removes. The references go with it.
 func (q *Queries) DeleteScopeGateObjects(ctx context.Context, arg DeleteScopeGateObjectsParams) error {
 	_, err := q.db.ExecContext(ctx, deleteScopeGateObjects, arg.NamespaceID, arg.ScopeKey)
+	return err
+}
+
+const deleteSecretKeyOfScope = `-- name: DeleteSecretKeyOfScope :exec
+DELETE FROM secret_keys
+WHERE namespace = ?1 AND stack_id = ?2
+`
+
+type DeleteSecretKeyOfScopeParams struct {
+	Namespace string
+	StackID   string
+}
+
+// The final delete of the data key of one scope: a namespace name and the ID
+// of the scope in it.
+func (q *Queries) DeleteSecretKeyOfScope(ctx context.Context, arg DeleteSecretKeyOfScopeParams) error {
+	_, err := q.db.ExecContext(ctx, deleteSecretKeyOfScope, arg.Namespace, arg.StackID)
 	return err
 }
 
@@ -7295,6 +7529,105 @@ func (q *Queries) GetBreakGlassReviewByUse(ctx context.Context, arg GetBreakGlas
 	return i, err
 }
 
+const getChangeOrder = `-- name: GetChangeOrder :one
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.id = ?1
+`
+
+type GetChangeOrderRow struct {
+	ID              string
+	NamespaceName   string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      sql.NullInt64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+// One change order with the name of its namespace. A row of a namespace
+// that no longer exists is not found.
+func (q *Queries) GetChangeOrder(ctx context.Context, id string) (GetChangeOrderRow, error) {
+	row := q.db.QueryRowContext(ctx, getChangeOrder, id)
+	var i GetChangeOrderRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceName,
+		&i.Title,
+		&i.Description,
+		&i.CreatorID,
+		&i.CreatorSubject,
+		&i.CreatorKind,
+		&i.State,
+		&i.Version,
+		&i.Revision,
+		&i.ClosedByID,
+		&i.ClosedBySubject,
+		&i.ClosedByKind,
+		&i.CloseReason,
+		&i.ClosedAtMs,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
+const getChangeOrderUnitOfNamespace = `-- name: GetChangeOrderUnitOfNamespace :many
+SELECT i.tool, i.name,
+       EXISTS (SELECT 1 FROM inventory_deleted AS d WHERE d.tool = i.tool AND d.unit_id = i.unit_id) AS deleted
+FROM inventory AS i
+WHERE i.namespace = ?1 AND i.unit_id = ?2
+`
+
+type GetChangeOrderUnitOfNamespaceParams struct {
+	Namespace string
+	UnitID    string
+}
+
+type GetChangeOrderUnitOfNamespaceRow struct {
+	Tool    string
+	Name    string
+	Deleted bool
+}
+
+// The inventory rows of the unit ID in the namespace, each with a flag
+// that the unit is deleted.
+func (q *Queries) GetChangeOrderUnitOfNamespace(ctx context.Context, arg GetChangeOrderUnitOfNamespaceParams) ([]GetChangeOrderUnitOfNamespaceRow, error) {
+	rows, err := q.db.QueryContext(ctx, getChangeOrderUnitOfNamespace, arg.Namespace, arg.UnitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetChangeOrderUnitOfNamespaceRow
+	for rows.Next() {
+		var i GetChangeOrderUnitOfNamespaceRow
+		if err := rows.Scan(&i.Tool, &i.Name, &i.Deleted); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getCheckpointByUpdate = `-- name: GetCheckpointByUpdate :one
 SELECT c.stack_id, n.id AS namespace_id, c.update_id, c.lease_digest, c.schema_version, c.sequence,
        c.digest, c.invalid, c.features_json, c.saved_at_ms,
@@ -7636,6 +7969,37 @@ func (q *Queries) GetDeletedInventory(ctx context.Context, arg GetDeletedInvento
 		&i.Name,
 		&i.DeletedAtMs,
 		&i.PurgeAfterMs,
+	)
+	return i, err
+}
+
+const getDeletedProfileByID = `-- name: GetDeletedProfileByID :one
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms <> 0
+`
+
+type GetDeletedProfileByIDParams struct {
+	NamespaceID string
+	ID          string
+}
+
+// A deleted profile that a purge has not removed.
+func (q *Queries) GetDeletedProfileByID(ctx context.Context, arg GetDeletedProfileByIDParams) (Profile, error) {
+	row := q.db.QueryRowContext(ctx, getDeletedProfileByID, arg.NamespaceID, arg.ID)
+	var i Profile
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ID,
+		&i.Name,
+		&i.Latest,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.DeletedAtMs,
+		&i.PurgeAfterMs,
+		&i.DeletionProtection,
 	)
 	return i, err
 }
@@ -8254,6 +8618,55 @@ func (q *Queries) GetGrant(ctx context.Context, id string) (GetGrantRow, error) 
 	return i, err
 }
 
+const getGraphCollections = `-- name: GetGraphCollections :many
+SELECT m.namespace, CAST(json_extract(j.value, '$.tool') AS TEXT) AS tool, m.unit_id, c.name, c.name_key
+FROM json_each(CAST(?1 AS TEXT)) AS j
+JOIN collection_members AS m ON m.unit_id = json_extract(j.value, '$.id') AND m.namespace = json_extract(j.value, '$.namespace')
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE EXISTS (SELECT 1 FROM inventory AS i
+              WHERE i.namespace = m.namespace AND i.tool = json_extract(j.value, '$.tool') AND i.unit_id = m.unit_id)
+   OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+              WHERE d.namespace = m.namespace AND d.tool = json_extract(j.value, '$.tool') AND d.unit_id = m.unit_id)
+`
+
+type GetGraphCollectionsRow struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Name      string
+	NameKey   string
+}
+
+// A deleted unit keeps its current membership until purge.
+func (q *Queries) GetGraphCollections(ctx context.Context, units string) ([]GetGraphCollectionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getGraphCollections, units)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetGraphCollectionsRow
+	for rows.Next() {
+		var i GetGraphCollectionsRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Tool,
+			&i.UnitID,
+			&i.Name,
+			&i.NameKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getGroup = `-- name: GetGroup :one
 SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, g.closed_to_identity_provider,
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
@@ -8283,6 +8696,30 @@ func (q *Queries) GetGroup(ctx context.Context, id string) (GetGroupRow, error) 
 		&i.UpdatedAtMs,
 		&i.ClosedToIdentityProvider,
 		&i.MemberCount,
+	)
+	return i, err
+}
+
+const getGroupClaimState = `-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type GetGroupClaimStateRow struct {
+	Source                   string
+	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              sql.NullInt64
+}
+
+func (q *Queries) GetGroupClaimState(ctx context.Context, id string) (GetGroupClaimStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getGroupClaimState, id)
+	var i GetGroupClaimStateRow
+	err := row.Scan(
+		&i.Source,
+		&i.ClosedToIdentityProvider,
+		&i.TrustedBy,
+		&i.TrustedAtMs,
 	)
 	return i, err
 }
@@ -8766,6 +9203,20 @@ func (q *Queries) GetJob(ctx context.Context, id string) (GetJobRow, error) {
 	return i, err
 }
 
+const getJobArtifactSweepCursor = `-- name: GetJobArtifactSweepCursor :one
+SELECT after_job_id FROM job_artifact_sweep_cursor WHERE id = 1
+`
+
+// The place of the walk of the job artifact sweep: the ID of the last job that
+// the walk of a run read. No row means that the next walk starts at the newest
+// job.
+func (q *Queries) GetJobArtifactSweepCursor(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, getJobArtifactSweepCursor)
+	var after_job_id string
+	err := row.Scan(&after_job_id)
+	return after_job_id, err
+}
+
 const getJobByKey = `-- name: GetJobByKey :one
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -8819,6 +9270,35 @@ func (q *Queries) GetJobByKey(ctx context.Context, arg GetJobByKeyParams) (GetJo
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.StateChangedAtMs,
+	)
+	return i, err
+}
+
+const getJobForClaimEnd = `-- name: GetJobForClaimEnd :one
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = ?1
+`
+
+type GetJobForClaimEndRow struct {
+	Namespace        string
+	State            string
+	CurrentPhase     int64
+	CurrentOperation string
+}
+
+// The run of one job, for the check before its claims end: the namespace,
+// the state, the current phase and the operation of that phase. The write
+// transaction of the end holds the one write lock of the database, so no
+// other write can change the row between the check and the end.
+func (q *Queries) GetJobForClaimEnd(ctx context.Context, id string) (GetJobForClaimEndRow, error) {
+	row := q.db.QueryRowContext(ctx, getJobForClaimEnd, id)
+	var i GetJobForClaimEndRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.State,
+		&i.CurrentPhase,
+		&i.CurrentOperation,
 	)
 	return i, err
 }
@@ -9239,7 +9719,8 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms = 0
 `
@@ -9261,12 +9742,15 @@ func (q *Queries) GetLiveProfileByID(ctx context.Context, arg GetLiveProfileByID
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.DeletedAtMs,
+		&i.PurgeAfterMs,
+		&i.DeletionProtection,
 	)
 	return i, err
 }
 
 const getLiveProfileByName = `-- name: GetLiveProfileByName :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = ?1 AND name = ?2 AND deleted_at_ms = 0
 `
@@ -9288,6 +9772,8 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.DeletedAtMs,
+		&i.PurgeAfterMs,
+		&i.DeletionProtection,
 	)
 	return i, err
 }
@@ -9765,6 +10251,71 @@ func (q *Queries) GetNotificationDelivery(ctx context.Context, id string) (GetNo
 	return i, err
 }
 
+const getNotificationFilterCollection = `-- name: GetNotificationFilterCollection :one
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = ?1 AND n.id = ?2
+`
+
+type GetNotificationFilterCollectionParams struct {
+	ID          string
+	NamespaceID string
+}
+
+type GetNotificationFilterCollectionRow struct {
+	Namespace string
+	Name      string
+}
+
+// The collection with the stable ID in the namespace with the stable ID: an
+// object entry of a notification filter. A collection of another namespace
+// has no row here.
+func (q *Queries) GetNotificationFilterCollection(ctx context.Context, arg GetNotificationFilterCollectionParams) (GetNotificationFilterCollectionRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationFilterCollection, arg.ID, arg.NamespaceID)
+	var i GetNotificationFilterCollectionRow
+	err := row.Scan(&i.Namespace, &i.Name)
+	return i, err
+}
+
+const getNotificationFilterUnit = `-- name: GetNotificationFilterUnit :one
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = ?1 AND n.id = ?2
+`
+
+type GetNotificationFilterUnitParams struct {
+	UnitID      string
+	NamespaceID string
+}
+
+type GetNotificationFilterUnitRow struct {
+	Namespace    string
+	Tool         string
+	Name         string
+	UnitID       string
+	CollectionID string
+}
+
+// The live unit with the stable ID in the namespace with the stable ID, with
+// the stable ID of its collection: what a notification filter reads of a
+// unit. A unit of another namespace has no row here.
+func (q *Queries) GetNotificationFilterUnit(ctx context.Context, arg GetNotificationFilterUnitParams) (GetNotificationFilterUnitRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationFilterUnit, arg.UnitID, arg.NamespaceID)
+	var i GetNotificationFilterUnitRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Tool,
+		&i.Name,
+		&i.UnitID,
+		&i.CollectionID,
+	)
+	return i, err
+}
+
 const getNotificationIDByDedupe = `-- name: GetNotificationIDByDedupe :one
 SELECT id FROM notifications WHERE scope = ?1 AND dedupe_key = ?2
 `
@@ -9842,7 +10393,7 @@ func (q *Queries) GetNotificationSink(ctx context.Context, id string) (GetNotifi
 }
 
 const getNotificationSubscription = `-- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -9856,6 +10407,7 @@ type GetNotificationSubscriptionRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -9873,6 +10425,7 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 		&i.SinkID,
 		&i.Types,
 		&i.Objects,
+		&i.Tools,
 		&i.MinSeverity,
 		&i.State,
 		&i.Reason,
@@ -10359,6 +10912,33 @@ func (q *Queries) GetProfileOpenSession(ctx context.Context, arg GetProfileOpenS
 	return i, err
 }
 
+const getProfileRetraction = `-- name: GetProfileRetraction :one
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = ?1 AND profile_id = ?2 AND number = ?3
+`
+
+type GetProfileRetractionParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+}
+
+func (q *Queries) GetProfileRetraction(ctx context.Context, arg GetProfileRetractionParams) (ProfileRetraction, error) {
+	row := q.db.QueryRowContext(ctx, getProfileRetraction, arg.NamespaceID, arg.ProfileID, arg.Number)
+	var i ProfileRetraction
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ProfileID,
+		&i.Number,
+		&i.Replacement,
+		&i.Reason,
+		&i.RetractedBy,
+		&i.RetractedAtMs,
+	)
+	return i, err
+}
+
 const getProfileRevision = `-- name: GetProfileRevision :one
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
 FROM profile_revisions
@@ -10383,6 +10963,32 @@ func (q *Queries) GetProfileRevision(ctx context.Context, arg GetProfileRevision
 		&i.Author,
 		&i.CreatedAtMs,
 		&i.Reason,
+	)
+	return i, err
+}
+
+const getProfileTag = `-- name: GetProfileTag :one
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2 AND name = ?3
+`
+
+type GetProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+}
+
+func (q *Queries) GetProfileTag(ctx context.Context, arg GetProfileTagParams) (ProfileTag, error) {
+	row := q.db.QueryRowContext(ctx, getProfileTag, arg.NamespaceID, arg.ProfileID, arg.Name)
+	var i ProfileTag
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ProfileID,
+		&i.Name,
+		&i.Number,
+		&i.UpdatedBy,
+		&i.UpdatedAtMs,
 	)
 	return i, err
 }
@@ -10842,6 +11448,25 @@ func (q *Queries) GetRestoreMaintenance(ctx context.Context, id string) (GetRest
 	return i, err
 }
 
+const getRestoreSwapTries = `-- name: GetRestoreSwapTries :one
+SELECT state, swap_tries
+FROM restores
+WHERE id = ?
+`
+
+type GetRestoreSwapTriesRow struct {
+	State     string
+	SwapTries int64
+}
+
+// Reads the count of the swap tries of one restore and its state.
+func (q *Queries) GetRestoreSwapTries(ctx context.Context, id string) (GetRestoreSwapTriesRow, error) {
+	row := q.db.QueryRowContext(ctx, getRestoreSwapTries, id)
+	var i GetRestoreSwapTriesRow
+	err := row.Scan(&i.State, &i.SwapTries)
+	return i, err
+}
+
 const getRole = `-- name: GetRole :one
 SELECT id, name, description, actions, created_at_ms, updated_at_ms FROM roles
 WHERE id = ? AND deleted_at_ms IS NULL
@@ -11087,7 +11712,7 @@ func (q *Queries) GetRunnerNamed(ctx context.Context, arg GetRunnerNamedParams) 
 
 const getRunnerPool = `-- name: GetRunnerPool :one
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE p.id = ?1
@@ -11104,6 +11729,7 @@ type GetRunnerPoolRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -11122,6 +11748,7 @@ func (q *Queries) GetRunnerPool(ctx context.Context, id string) (GetRunnerPoolRo
 		&i.Isolation,
 		&i.GitMode,
 		&i.GitHelper,
+		&i.PodCheck,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 	)
@@ -12447,7 +13074,7 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -12478,6 +13105,7 @@ type GetUpdateRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -12505,6 +13133,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.TokenID,
 		&i.JobID,
 		&i.GitHead,
+		&i.CliVersion,
 		&i.CheckpointBytes,
 	)
 	return i, err
@@ -13174,6 +13803,17 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	return source, err
 }
 
+const hasAgentProbeUsage = `-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = ?)
+`
+
+func (q *Queries) HasAgentProbeUsage(ctx context.Context, probeID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasAgentProbeUsage, probeID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT CAST(COALESCE(MAX(version), 0) AS INTEGER)
 FROM updates
@@ -13243,6 +13883,43 @@ func (q *Queries) InsertAgentProbe(ctx context.Context, arg InsertAgentProbePara
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertAgentProbeUsage = `-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES (?, ?, ?, 'probe', ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING
+`
+
+type InsertAgentProbeUsageParams struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
+func (q *Queries) InsertAgentProbeUsage(ctx context.Context, arg InsertAgentProbeUsageParams) error {
+	_, err := q.db.ExecContext(ctx, insertAgentProbeUsage,
+		arg.ProbeID,
+		arg.CheckName,
+		arg.Attempt,
+		arg.Model,
+		arg.ProviderRequestID,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.CacheReadTokens,
+		arg.CacheWriteTokens,
+		arg.RecordedAtMs,
+	)
+	return err
 }
 
 const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
@@ -13439,6 +14116,77 @@ func (q *Queries) InsertBreakGlassReview(ctx context.Context, arg InsertBreakGla
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertChangeOrder = `-- name: InsertChangeOrder :exec
+INSERT INTO change_orders (
+    id, namespace_id, title, description, creator_id, creator_subject, creator_kind, state, version, revision,
+    created_at_ms, updated_at_ms
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6, ?7, ?8, ?9,
+    ?10, ?11, ?12
+)
+`
+
+type InsertChangeOrderParams struct {
+	ID             string
+	NamespaceID    string
+	Title          string
+	Description    string
+	CreatorID      string
+	CreatorSubject string
+	CreatorKind    string
+	State          string
+	Version        int64
+	Revision       int64
+	CreatedAtMs    int64
+	UpdatedAtMs    int64
+}
+
+func (q *Queries) InsertChangeOrder(ctx context.Context, arg InsertChangeOrderParams) error {
+	_, err := q.db.ExecContext(ctx, insertChangeOrder,
+		arg.ID,
+		arg.NamespaceID,
+		arg.Title,
+		arg.Description,
+		arg.CreatorID,
+		arg.CreatorSubject,
+		arg.CreatorKind,
+		arg.State,
+		arg.Version,
+		arg.Revision,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertChangeOrderUnit = `-- name: InsertChangeOrderUnit :exec
+INSERT INTO change_order_units (change_order_id, revision, unit_id, tool, name, position)
+VALUES (?1, ?2, ?3, ?4, ?5,
+        ?6)
+`
+
+type InsertChangeOrderUnitParams struct {
+	ChangeOrderID string
+	Revision      int64
+	UnitID        string
+	Tool          string
+	Name          string
+	Position      int64
+}
+
+func (q *Queries) InsertChangeOrderUnit(ctx context.Context, arg InsertChangeOrderUnitParams) error {
+	_, err := q.db.ExecContext(ctx, insertChangeOrderUnit,
+		arg.ChangeOrderID,
+		arg.Revision,
+		arg.UnitID,
+		arg.Tool,
+		arg.Name,
+		arg.Position,
+	)
+	return err
 }
 
 const insertDeletedInventory = `-- name: InsertDeletedInventory :exec
@@ -14877,10 +15625,11 @@ func (q *Queries) InsertNotificationSinkSecret(ctx context.Context, arg InsertNo
 
 const insertNotificationSubscription = `-- name: InsertNotificationSubscription :execrows
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5, ?6,
-    ?7, ?8, ?9, 1
+    ?7,
+    ?8, ?9, ?10, 1
 )
 ON CONFLICT (id) DO NOTHING
 `
@@ -14891,6 +15640,7 @@ type InsertNotificationSubscriptionParams struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -14905,6 +15655,7 @@ func (q *Queries) InsertNotificationSubscription(ctx context.Context, arg Insert
 		arg.SinkID,
 		arg.Types,
 		arg.Objects,
+		arg.Tools,
 		arg.MinSeverity,
 		arg.State,
 		arg.Reason,
@@ -15006,10 +15757,11 @@ func (q *Queries) InsertOutputSharingRule(ctx context.Context, arg InsertOutputS
 
 const insertProfile = `-- name: InsertProfile :exec
 INSERT INTO profiles (
-    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+    deletion_protection
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5,
-    ?6, ?7, 0
+    ?6, ?7, 0, 0, 0
 )
 `
 
@@ -15033,6 +15785,28 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) er
 		arg.CreatedBy,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertProfileLabel = `-- name: InsertProfileLabel :exec
+INSERT INTO profile_labels (namespace_id, profile_id, label_key, label_value)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertProfileLabelParams struct {
+	NamespaceID string
+	ProfileID   string
+	LabelKey    string
+	LabelValue  string
+}
+
+func (q *Queries) InsertProfileLabel(ctx context.Context, arg InsertProfileLabelParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileLabel,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.LabelKey,
+		arg.LabelValue,
 	)
 	return err
 }
@@ -15076,6 +15850,61 @@ func (q *Queries) InsertProfileOpenSession(ctx context.Context, arg InsertProfil
 	return err
 }
 
+const insertProfileReference = `-- name: InsertProfileReference :exec
+INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertProfileReferenceParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	TargetID    string
+}
+
+// One read of a revision: the profile target_id that it imports or reads.
+func (q *Queries) InsertProfileReference(ctx context.Context, arg InsertProfileReferenceParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileReference,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.TargetID,
+	)
+	return err
+}
+
+const insertProfileRetraction = `-- name: InsertProfileRetraction :exec
+INSERT INTO profile_retractions (
+    namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6, ?7
+)
+`
+
+type InsertProfileRetractionParams struct {
+	NamespaceID   string
+	ProfileID     string
+	Number        int64
+	Replacement   int64
+	Reason        string
+	RetractedBy   string
+	RetractedAtMs int64
+}
+
+func (q *Queries) InsertProfileRetraction(ctx context.Context, arg InsertProfileRetractionParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileRetraction,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.Replacement,
+		arg.Reason,
+		arg.RetractedBy,
+		arg.RetractedAtMs,
+	)
+	return err
+}
+
 const insertProfileRevision = `-- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -15106,6 +15935,35 @@ func (q *Queries) InsertProfileRevision(ctx context.Context, arg InsertProfileRe
 		arg.Author,
 		arg.CreatedAtMs,
 		arg.Reason,
+	)
+	return err
+}
+
+const insertProfileTag = `-- name: InsertProfileTag :exec
+INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
+VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6
+)
+`
+
+type InsertProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+}
+
+func (q *Queries) InsertProfileTag(ctx context.Context, arg InsertProfileTagParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileTag,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
+		arg.Number,
+		arg.UpdatedBy,
+		arg.UpdatedAtMs,
 	)
 	return err
 }
@@ -15582,10 +16440,10 @@ func (q *Queries) InsertRunnerJoinToken(ctx context.Context, arg InsertRunnerJoi
 const insertRunnerPool = `-- name: InsertRunnerPool :exec
 
 INSERT INTO runner_pools (id, namespace_id, name, purpose, lease_ms, concurrency, isolation, git_mode, git_helper,
-                          created_at_ms, updated_at_ms)
+                          pod_check, created_at_ms, updated_at_ms)
 VALUES (?1, ?2, ?3, ?4, ?5,
         ?6, ?7, ?8, ?9,
-        ?10, ?11)
+        ?10, ?11, ?12)
 `
 
 type InsertRunnerPoolParams struct {
@@ -15598,6 +16456,7 @@ type InsertRunnerPoolParams struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	CreatedAtMs int64
 	UpdatedAtMs int64
 }
@@ -15615,6 +16474,7 @@ func (q *Queries) InsertRunnerPool(ctx context.Context, arg InsertRunnerPoolPara
 		arg.Isolation,
 		arg.GitMode,
 		arg.GitHelper,
+		arg.PodCheck,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
 	)
@@ -17107,6 +17967,87 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 	return items, nil
 }
 
+const listAuditEntriesOfObjectBefore = `-- name: ListAuditEntriesOfObjectBefore :many
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND object_id = ? AND sequence < ?
+ORDER BY sequence DESC
+LIMIT ?
+`
+
+type ListAuditEntriesOfObjectBeforeParams struct {
+	Namespace string
+	ObjectID  string
+	Sequence  int64
+	Limit     int64
+}
+
+// One page of the entries of one object of a namespace below a sequence,
+// newest first. It reads the index audit_entries_ns_object, so a page reads no
+// entry of another object.
+func (q *Queries) ListAuditEntriesOfObjectBefore(ctx context.Context, arg ListAuditEntriesOfObjectBeforeParams) ([]AuditEntry, error) {
+	rows, err := q.db.QueryContext(ctx, listAuditEntriesOfObjectBefore,
+		arg.Namespace,
+		arg.ObjectID,
+		arg.Sequence,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEntry
+	for rows.Next() {
+		var i AuditEntry
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Sequence,
+			&i.Subject,
+			&i.IdpSubject,
+			&i.TokenID,
+			&i.Action,
+			&i.Object,
+			&i.Version,
+			&i.ValuePath,
+			&i.AtMs,
+			&i.SourceIp,
+			&i.UserAgent,
+			&i.Channel,
+			&i.AgentRun,
+			&i.AgentSession,
+			&i.ArgsDigest,
+			&i.BreakGlass,
+			&i.DelegationID,
+			&i.SecretStage,
+			&i.Tool,
+			&i.Kind,
+			&i.Outcome,
+			&i.RequestID,
+			&i.PrevHash,
+			&i.Hash,
+			&i.ValueCount,
+			&i.Changes,
+			&i.ObjectID,
+			&i.FenceVersion,
+			&i.Reason,
+			&i.PrincipalKind,
+			&i.JobID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAwaitingJobsOfUnit = `-- name: ListAwaitingJobsOfUnit :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -17309,6 +18250,186 @@ func (q *Queries) ListBlobPurgesAfter(ctx context.Context, arg ListBlobPurgesAft
 			&i.UnitID,
 			&i.NamespaceID,
 			&i.PurgedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBreakGlassSignIns = `-- name: ListBreakGlassSignIns :many
+SELECT id, CAST(last_sign_in_at_ms AS INTEGER) AS last_sign_in_at_ms FROM principals
+WHERE break_glass = 1
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id
+`
+
+type ListBreakGlassSignInsRow struct {
+	ID             string
+	LastSignInAtMs int64
+}
+
+// The last sign-in of each live break-glass person of the installation that
+// signed in at least once. A sign-in of a break-glass account is its test.
+func (q *Queries) ListBreakGlassSignIns(ctx context.Context) ([]ListBreakGlassSignInsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listBreakGlassSignIns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBreakGlassSignInsRow
+	for rows.Next() {
+		var i ListBreakGlassSignInsRow
+		if err := rows.Scan(&i.ID, &i.LastSignInAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChangeOrderUnits = `-- name: ListChangeOrderUnits :many
+SELECT unit_id, tool, name
+FROM change_order_units
+WHERE change_order_id = ?1 AND revision = ?2
+ORDER BY position
+`
+
+type ListChangeOrderUnitsParams struct {
+	ChangeOrderID string
+	Revision      int64
+}
+
+type ListChangeOrderUnitsRow struct {
+	UnitID string
+	Tool   string
+	Name   string
+}
+
+func (q *Queries) ListChangeOrderUnits(ctx context.Context, arg ListChangeOrderUnitsParams) ([]ListChangeOrderUnitsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listChangeOrderUnits, arg.ChangeOrderID, arg.Revision)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChangeOrderUnitsRow
+	for rows.Next() {
+		var i ListChangeOrderUnitsRow
+		if err := rows.Scan(&i.UnitID, &i.Tool, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChangeOrders = `-- name: ListChangeOrders :many
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.namespace_id = ?1
+  AND (CAST(?2 AS TEXT) = '' OR instr(CAST(?2 AS TEXT), '|' || o.state || '|') > 0)
+  AND (CAST(?3 AS TEXT) = '' OR o.creator_id = CAST(?3 AS TEXT))
+  AND (CAST(?4 AS TEXT) = '' OR EXISTS (
+      SELECT 1 FROM change_order_units AS u
+      WHERE u.change_order_id = o.id AND u.revision = o.revision AND u.unit_id = CAST(?4 AS TEXT)))
+  AND (o.created_at_ms > ?5 OR (o.created_at_ms = ?5 AND o.id > ?6))
+ORDER BY o.created_at_ms, o.id
+LIMIT ?7
+`
+
+type ListChangeOrdersParams struct {
+	NamespaceID string
+	States      string
+	Author      string
+	UnitID      string
+	AfterMs     int64
+	AfterID     string
+	PageLimit   int64
+}
+
+type ListChangeOrdersRow struct {
+	ID              string
+	NamespaceName   string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      sql.NullInt64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+// One page of the change orders of the namespace, after the cursor. An
+// empty states value keeps each state; else it holds the states as
+// '|planning|closed|'.
+func (q *Queries) ListChangeOrders(ctx context.Context, arg ListChangeOrdersParams) ([]ListChangeOrdersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listChangeOrders,
+		arg.NamespaceID,
+		arg.States,
+		arg.Author,
+		arg.UnitID,
+		arg.AfterMs,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChangeOrdersRow
+	for rows.Next() {
+		var i ListChangeOrdersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NamespaceName,
+			&i.Title,
+			&i.Description,
+			&i.CreatorID,
+			&i.CreatorSubject,
+			&i.CreatorKind,
+			&i.State,
+			&i.Version,
+			&i.Revision,
+			&i.ClosedByID,
+			&i.ClosedBySubject,
+			&i.ClosedByKind,
+			&i.CloseReason,
+			&i.ClosedAtMs,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -17549,6 +18670,105 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 	return items, nil
 }
 
+const listDeclaredFollowersOfSource = `-- name: ListDeclaredFollowersOfSource :many
+WITH ranked AS (
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+        row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = ?2)
+      AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = ?3 AND t.source_unit_id = ?4
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY unit_tool, unit_id
+LIMIT ?1
+`
+
+type ListDeclaredFollowersOfSourceParams struct {
+	MaxRows      int64
+	Namespace    string
+	SourceTool   string
+	SourceUnitID string
+}
+
+type ListDeclaredFollowersOfSourceRow struct {
+	Namespace        string
+	ID               string
+	UnitTool         string
+	UnitID           string
+	Kind             string
+	Preset           string
+	Cron             string
+	SourceNamespace  string
+	SourceTool       string
+	SourceUnitID     string
+	Enabled          int64
+	LastSaverSubject string
+	LastSaverID      string
+	RunAsID          string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+	NextSlotMs       int64
+}
+
+// List the dependents that CountDeclaredFollowers counts. The delete runs it
+// under its locks. The subquery lets the planner search the triggers of one
+// namespace instead of a scan of all of them.
+func (q *Queries) ListDeclaredFollowersOfSource(ctx context.Context, arg ListDeclaredFollowersOfSourceParams) ([]ListDeclaredFollowersOfSourceRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDeclaredFollowersOfSource,
+		arg.MaxRows,
+		arg.Namespace,
+		arg.SourceTool,
+		arg.SourceUnitID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeclaredFollowersOfSourceRow
+	for rows.Next() {
+		var i ListDeclaredFollowersOfSourceRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.Kind,
+			&i.Preset,
+			&i.Cron,
+			&i.SourceNamespace,
+			&i.SourceTool,
+			&i.SourceUnitID,
+			&i.Enabled,
+			&i.LastSaverSubject,
+			&i.LastSaverID,
+			&i.RunAsID,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.NextSlotMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeletedInventory = `-- name: ListDeletedInventory :many
 SELECT namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms
 FROM inventory_deleted
@@ -17572,6 +18792,65 @@ func (q *Queries) ListDeletedInventory(ctx context.Context, namespace string) ([
 			&i.Name,
 			&i.DeletedAtMs,
 			&i.PurgeAfterMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeletedProfiles = `-- name: ListDeletedProfiles :many
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = ?1
+  AND deleted_at_ms <> 0
+  AND (name > ?2 OR (name = ?2 AND id > ?3))
+ORDER BY name, id
+LIMIT ?4
+`
+
+type ListDeletedProfilesParams struct {
+	NamespaceID string
+	AfterName   string
+	AfterID     string
+	PageLimit   int64
+}
+
+// The deleted profiles of a namespace after the name after_name and the ID
+// after_id, ordered by name, then by ID.
+func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfilesParams) ([]Profile, error) {
+	rows, err := q.db.QueryContext(ctx, listDeletedProfiles,
+		arg.NamespaceID,
+		arg.AfterName,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Profile
+	for rows.Next() {
+		var i Profile
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ID,
+			&i.Name,
+			&i.Latest,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DeletedAtMs,
+			&i.PurgeAfterMs,
+			&i.DeletionProtection,
 		); err != nil {
 			return nil, err
 		}
@@ -17934,6 +19213,87 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.ParentVersionID,
 			&i.BaseVersionID,
 			&i.ClaimID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredProfiles = `-- name: ListExpiredProfiles :many
+SELECT p.namespace_id, p.id, p.name, p.latest, p.created_by, p.created_at_ms, p.updated_at_ms, p.deleted_at_ms,
+       p.purge_after_ms, p.deletion_protection, n.name AS namespace_name
+FROM profiles AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE p.deleted_at_ms <> 0 AND p.purge_after_ms <= ?1
+  AND (p.purge_after_ms > ?2
+    OR (p.purge_after_ms = ?2 AND (n.name > ?3
+      OR (n.name = ?3 AND p.id > ?4))))
+ORDER BY p.purge_after_ms, n.name, p.id
+LIMIT ?5
+`
+
+type ListExpiredProfilesParams struct {
+	NowMs          int64
+	AfterMs        int64
+	AfterNamespace string
+	AfterID        string
+	PageLimit      int64
+}
+
+type ListExpiredProfilesRow struct {
+	NamespaceID        string
+	ID                 string
+	Name               string
+	Latest             int64
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	DeletedAtMs        int64
+	PurgeAfterMs       int64
+	DeletionProtection int64
+	NamespaceName      string
+}
+
+// The deleted profiles of every namespace whose recovery window ended at or
+// before now_ms, the oldest end first, then by the name of the namespace and
+// the ID in byte order, after the position (after_ms, after_namespace,
+// after_id), with the name of the namespace. An after_ms of -1 reads from the
+// start.
+func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfilesParams) ([]ListExpiredProfilesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredProfiles,
+		arg.NowMs,
+		arg.AfterMs,
+		arg.AfterNamespace,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredProfilesRow
+	for rows.Next() {
+		var i ListExpiredProfilesRow
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ID,
+			&i.Name,
+			&i.Latest,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DeletedAtMs,
+			&i.PurgeAfterMs,
+			&i.DeletionProtection,
+			&i.NamespaceName,
 		); err != nil {
 			return nil, err
 		}
@@ -18607,6 +19967,50 @@ func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersPara
 			&i.MemberSuspendedAtMs,
 			&i.MemberPinned,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupTrusts = `-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id IN (/*SLICE:ids*/?) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL
+`
+
+type ListGroupTrustsRow struct {
+	ID          string
+	TrustedBy   string
+	TrustedAtMs sql.NullInt64
+}
+
+func (q *Queries) ListGroupTrusts(ctx context.Context, ids []string) ([]ListGroupTrustsRow, error) {
+	query := listGroupTrusts
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGroupTrustsRow
+	for rows.Next() {
+		var i ListGroupTrustsRow
+		if err := rows.Scan(&i.ID, &i.TrustedBy, &i.TrustedAtMs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -20096,7 +21500,8 @@ func (q *Queries) ListLiveGroupMappings(ctx context.Context, arg ListLiveGroupMa
 }
 
 const listLiveProfiles = `-- name: ListLiveProfiles :many
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = ?1
   AND deleted_at_ms = 0
@@ -20139,6 +21544,8 @@ func (q *Queries) ListLiveProfiles(ctx context.Context, arg ListLiveProfilesPara
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.DeletedAtMs,
+			&i.PurgeAfterMs,
+			&i.DeletionProtection,
 		); err != nil {
 			return nil, err
 		}
@@ -20673,7 +22080,7 @@ func (q *Queries) ListNotificationSinks(ctx context.Context, namespace string) (
 }
 
 const listNotificationSubscriptions = `-- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -20688,6 +22095,7 @@ type ListNotificationSubscriptionsRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -20711,6 +22119,7 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
+			&i.Tools,
 			&i.MinSeverity,
 			&i.State,
 			&i.Reason,
@@ -20731,7 +22140,7 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 }
 
 const listNotificationSubscriptionsOfSink = `-- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -20751,6 +22160,7 @@ type ListNotificationSubscriptionsOfSinkRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -20774,6 +22184,7 @@ func (q *Queries) ListNotificationSubscriptionsOfSink(ctx context.Context, arg L
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
+			&i.Tools,
 			&i.MinSeverity,
 			&i.State,
 			&i.Reason,
@@ -20910,6 +22321,65 @@ func (q *Queries) ListObjectContext(ctx context.Context, arg ListObjectContextPa
 	for rows.Next() {
 		var i ListObjectContextRow
 		if err := rows.Scan(
+			&i.Tool,
+			&i.Source,
+			&i.Fields,
+			&i.Warning,
+			&i.ItemID,
+			&i.ItemSeq,
+			&i.UpdatedAtMs,
+			&i.UpdatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listObjectContextBatch = `-- name: ListObjectContextBatch :many
+SELECT CAST(json_extract(j.value, '$.idx') AS INTEGER) AS ref_index,
+       o.tool, o.source, o.fields, o.warning, o.item_id, o.item_seq, o.updated_at_ms, o.updated_by
+FROM json_each(CAST(?1 AS TEXT)) AS j
+JOIN namespaces AS n ON n.name = json_extract(j.value, '$.namespace')
+LEFT JOIN collections AS c ON json_extract(j.value, '$.kind') = 'collection'
+    AND c.namespace = n.name AND c.name_key = json_extract(j.value, '$.nameKey')
+JOIN object_context AS o ON o.namespace_id = n.id AND o.object_kind = json_extract(j.value, '$.kind')
+    AND o.object_id = CASE WHEN json_extract(j.value, '$.kind') = 'collection' THEN c.id ELSE json_extract(j.value, '$.id') END
+    AND o.resource_key = ''
+ORDER BY ref_index, o.source
+`
+
+type ListObjectContextBatchRow struct {
+	RefIndex    int64
+	Tool        string
+	Source      string
+	Fields      string
+	Warning     string
+	ItemID      string
+	ItemSeq     int64
+	UpdatedAtMs int64
+	UpdatedBy   string
+}
+
+// The input position keeps duplicates and the order of the references.
+func (q *Queries) ListObjectContextBatch(ctx context.Context, objects string) ([]ListObjectContextBatchRow, error) {
+	rows, err := q.db.QueryContext(ctx, listObjectContextBatch, objects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListObjectContextBatchRow
+	for rows.Next() {
+		var i ListObjectContextBatchRow
+		if err := rows.Scan(
+			&i.RefIndex,
 			&i.Tool,
 			&i.Source,
 			&i.Fields,
@@ -21508,6 +22978,209 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 	return items, nil
 }
 
+const listProfileLabelValues = `-- name: ListProfileLabelValues :many
+SELECT DISTINCT l.label_key, l.label_value
+FROM profile_labels l
+JOIN profiles p ON p.namespace_id = l.namespace_id AND p.id = l.profile_id
+WHERE l.namespace_id = ?1 AND p.deleted_at_ms = 0
+ORDER BY l.label_key, l.label_value
+`
+
+type ListProfileLabelValuesRow struct {
+	LabelKey   string
+	LabelValue string
+}
+
+// Each label key and value of the live profiles of a namespace, once, in key
+// order and value order.
+func (q *Queries) ListProfileLabelValues(ctx context.Context, namespaceID string) ([]ListProfileLabelValuesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileLabelValues, namespaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileLabelValuesRow
+	for rows.Next() {
+		var i ListProfileLabelValuesRow
+		if err := rows.Scan(&i.LabelKey, &i.LabelValue); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileLabels = `-- name: ListProfileLabels :many
+SELECT label_key, label_value
+FROM profile_labels
+WHERE namespace_id = ?1 AND profile_id = ?2
+ORDER BY label_key
+`
+
+type ListProfileLabelsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+type ListProfileLabelsRow struct {
+	LabelKey   string
+	LabelValue string
+}
+
+// The labels of a profile, in key order.
+func (q *Queries) ListProfileLabels(ctx context.Context, arg ListProfileLabelsParams) ([]ListProfileLabelsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileLabels, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileLabelsRow
+	for rows.Next() {
+		var i ListProfileLabelsRow
+		if err := rows.Scan(&i.LabelKey, &i.LabelValue); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileReferences = `-- name: ListProfileReferences :many
+SELECT target_id
+FROM profile_references
+WHERE namespace_id = ?1 AND profile_id = ?2 AND number = ?3
+ORDER BY target_id
+`
+
+type ListProfileReferencesParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+}
+
+// The reads of one revision, in ID order.
+func (q *Queries) ListProfileReferences(ctx context.Context, arg ListProfileReferencesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileReferences, arg.NamespaceID, arg.ProfileID, arg.Number)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var target_id string
+		if err := rows.Scan(&target_id); err != nil {
+			return nil, err
+		}
+		items = append(items, target_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileReferrers = `-- name: ListProfileReferrers :many
+SELECT p.id, p.name, p.latest
+FROM profile_references r
+JOIN profiles p ON p.namespace_id = r.namespace_id AND p.id = r.profile_id AND p.latest = r.number
+WHERE r.namespace_id = ?1 AND r.target_id = ?2 AND p.deleted_at_ms = 0
+ORDER BY p.name
+`
+
+type ListProfileReferrersParams struct {
+	NamespaceID string
+	TargetID    string
+}
+
+type ListProfileReferrersRow struct {
+	ID     string
+	Name   string
+	Latest int64
+}
+
+// The live profiles whose newest revision reads target_id, ordered by name.
+func (q *Queries) ListProfileReferrers(ctx context.Context, arg ListProfileReferrersParams) ([]ListProfileReferrersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileReferrers, arg.NamespaceID, arg.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileReferrersRow
+	for rows.Next() {
+		var i ListProfileReferrersRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Latest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileRetractions = `-- name: ListProfileRetractions :many
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = ?1 AND profile_id = ?2
+ORDER BY number
+`
+
+type ListProfileRetractionsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The retractions of a profile, in revision order.
+func (q *Queries) ListProfileRetractions(ctx context.Context, arg ListProfileRetractionsParams) ([]ProfileRetraction, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileRetractions, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfileRetraction
+	for rows.Next() {
+		var i ProfileRetraction
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ProfileID,
+			&i.Number,
+			&i.Replacement,
+			&i.Reason,
+			&i.RetractedBy,
+			&i.RetractedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProfileRevisions = `-- name: ListProfileRevisions :many
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
 FROM profile_revisions
@@ -21548,6 +23221,49 @@ func (q *Queries) ListProfileRevisions(ctx context.Context, arg ListProfileRevis
 			&i.Author,
 			&i.CreatedAtMs,
 			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileTags = `-- name: ListProfileTags :many
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2
+ORDER BY name
+`
+
+type ListProfileTagsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The tags of a profile, ordered by name.
+func (q *Queries) ListProfileTags(ctx context.Context, arg ListProfileTagsParams) ([]ProfileTag, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileTags, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfileTag
+	for rows.Next() {
+		var i ProfileTag
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ProfileID,
+			&i.Name,
+			&i.Number,
+			&i.UpdatedBy,
+			&i.UpdatedAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -22224,7 +23940,7 @@ func (q *Queries) ListRunnerJoinTokens(ctx context.Context, poolID string) ([]Ru
 
 const listRunnerPools = `-- name: ListRunnerPools :many
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE n.name = ?1
@@ -22242,6 +23958,7 @@ type ListRunnerPoolsRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -22266,6 +23983,7 @@ func (q *Queries) ListRunnerPools(ctx context.Context, namespace string) ([]List
 			&i.Isolation,
 			&i.GitMode,
 			&i.GitHelper,
+			&i.PodCheck,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 		); err != nil {
@@ -23860,6 +25578,53 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 	return items, nil
 }
 
+const listUnitProxyRuleSets = `-- name: ListUnitProxyRuleSets :many
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = ?1 AND p.scope_kind = 'unit'
+ORDER BY p.unit_id
+`
+
+type ListUnitProxyRuleSetsRow struct {
+	UnitID      string
+	Document    string
+	Digest      string
+	Version     int64
+	UpdatedAtMs int64
+}
+
+// The proxy rule set of each unit of the namespace, in the order of the unit
+// ID. The set of the namespace itself is not in the result.
+func (q *Queries) ListUnitProxyRuleSets(ctx context.Context, namespace string) ([]ListUnitProxyRuleSetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnitProxyRuleSets, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitProxyRuleSetsRow
+	for rows.Next() {
+		var i ListUnitProxyRuleSetsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Document,
+			&i.Digest,
+			&i.Version,
+			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
@@ -24016,7 +25781,7 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 const listUpdates = `-- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -24051,6 +25816,7 @@ type ListUpdatesRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -24082,6 +25848,7 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.TokenID,
 			&i.JobID,
 			&i.GitHead,
+			&i.CliVersion,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -24163,6 +25930,46 @@ func (q *Queries) ListWorkspaceBlameSummaries(ctx context.Context, arg ListWorks
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspaceClaimJobs = `-- name: ListWorkspaceClaimJobs :many
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > ?1 AND w.namespace = ?2
+ORDER BY c.job_id
+LIMIT ?3
+`
+
+type ListWorkspaceClaimJobsParams struct {
+	AfterJob  string
+	Namespace string
+	MaxRows   int64
+}
+
+// The IDs of the jobs that hold an accepted claim in a workspace of one
+// namespace, each one time, in ascending order, only the IDs after after_job,
+// at most max_rows. A claim of the local wrapper has no job and is not listed.
+func (q *Queries) ListWorkspaceClaimJobs(ctx context.Context, arg ListWorkspaceClaimJobsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceClaimJobs, arg.AfterJob, arg.Namespace, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var job_id string
+		if err := rows.Scan(&job_id); err != nil {
+			return nil, err
+		}
+		items = append(items, job_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -24551,23 +26358,25 @@ func (q *Queries) MarkMemberRemovalAlert(ctx context.Context, arg MarkMemberRemo
 
 const markProfileDeleted = `-- name: MarkProfileDeleted :execrows
 UPDATE profiles
-SET deleted_at_ms = ?1
-WHERE namespace_id = ?2 AND id = ?3 AND deleted_at_ms = 0
-  AND (CAST(?4 AS INTEGER) = 0 OR latest = CAST(?4 AS INTEGER))
+SET deleted_at_ms = ?1, purge_after_ms = ?2
+WHERE namespace_id = ?3 AND id = ?4 AND deleted_at_ms = 0
+  AND (CAST(?5 AS INTEGER) = 0 OR latest = CAST(?5 AS INTEGER))
 `
 
 type MarkProfileDeletedParams struct {
-	DeletedAtMs int64
-	NamespaceID string
-	ID          string
-	IfLatest    int64
+	DeletedAtMs  int64
+	PurgeAfterMs int64
+	NamespaceID  string
+	ID           string
+	IfLatest     int64
 }
 
-// Frees the name of a live profile. A non-zero if_latest must be the newest
-// revision.
+// Frees the name of a live profile and sets the end of its recovery window. A
+// non-zero if_latest must be the newest revision.
 func (q *Queries) MarkProfileDeleted(ctx context.Context, arg MarkProfileDeletedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markProfileDeleted,
 		arg.DeletedAtMs,
+		arg.PurgeAfterMs,
 		arg.NamespaceID,
 		arg.ID,
 		arg.IfLatest,
@@ -24800,6 +26609,41 @@ func (q *Queries) MoveProfileLatest(ctx context.Context, arg MoveProfileLatestPa
 		arg.UpdatedAtMs,
 		arg.NamespaceID,
 		arg.ID,
+		arg.Base,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const moveProfileTag = `-- name: MoveProfileTag :execrows
+UPDATE profile_tags
+SET number = ?1, updated_by = ?2, updated_at_ms = ?3
+WHERE namespace_id = ?4 AND profile_id = ?5 AND name = ?6
+  AND number = ?7
+`
+
+type MoveProfileTagParams struct {
+	Next        int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Base        int64
+}
+
+// Moves a tag from the revision base to the revision next. It changes no row
+// when the tag names another revision or does not exist.
+func (q *Queries) MoveProfileTag(ctx context.Context, arg MoveProfileTagParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, moveProfileTag,
+		arg.Next,
+		arg.UpdatedBy,
+		arg.UpdatedAtMs,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
 		arg.Base,
 	)
 	if err != nil {
@@ -25521,6 +27365,28 @@ DELETE FROM git_host_event_receipts WHERE received_at_ms < ?1
 
 func (q *Queries) PurgeGitHostEventReceipts(ctx context.Context, beforeMs int64) (int64, error) {
 	result, err := q.db.ExecContext(ctx, purgeGitHostEventReceipts, beforeMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const purgeProfile = `-- name: PurgeProfile :execrows
+DELETE FROM profiles
+WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms <> 0
+  AND purge_after_ms <= ?3
+`
+
+type PurgeProfileParams struct {
+	NamespaceID string
+	ID          string
+	DueByMs     int64
+}
+
+// The final delete of a deleted profile whose recovery window ended at or
+// before due_by_ms. The caller deletes its child rows first.
+func (q *Queries) PurgeProfile(ctx context.Context, arg PurgeProfileParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, purgeProfile, arg.NamespaceID, arg.ID, arg.DueByMs)
 	if err != nil {
 		return 0, err
 	}
@@ -26980,6 +28846,28 @@ func (q *Queries) RestoreGroupMember(ctx context.Context, arg RestoreGroupMember
 	return result.RowsAffected()
 }
 
+const restoreProfile = `-- name: RestoreProfile :execrows
+UPDATE profiles
+SET deleted_at_ms = 0, purge_after_ms = 0
+WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms <> 0
+  AND purge_after_ms > ?3
+`
+
+type RestoreProfileParams struct {
+	NamespaceID string
+	ID          string
+	NowMs       int64
+}
+
+// Brings back a deleted profile whose recovery window ends after now_ms.
+func (q *Queries) RestoreProfile(ctx context.Context, arg RestoreProfileParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, restoreProfile, arg.NamespaceID, arg.ID, arg.NowMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const restoreStack = `-- name: RestoreStack :execrows
 UPDATE stacks
 SET name = ?, deleted_name = NULL, deleted_at_ms = NULL, updated_at_ms = ?
@@ -27765,9 +29653,10 @@ UPDATE updates
 SET status = ?1, version = ?2, revision = ?3,
     lease_digest = ?4, lease_expires_at_ms = ?5,
     started_at_ms = ?6, ended_at_ms = ?7,
-    journal_version = ?8, token_id = ?9, job_id = ?10
-WHERE stack_id = ?11 AND id = ?12
-  AND revision = ?13
+    journal_version = ?8, token_id = ?9, job_id = ?10,
+    cli_version = ?11
+WHERE stack_id = ?12 AND id = ?13
+  AND revision = ?14
 `
 
 type SaveUpdateParams struct {
@@ -27781,6 +29670,7 @@ type SaveUpdateParams struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	CliVersion       string
 	StackID          string
 	ID               string
 	ExpectedRevision int64
@@ -27800,6 +29690,7 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 		arg.JournalVersion,
 		arg.TokenID,
 		arg.JobID,
+		arg.CliVersion,
 		arg.StackID,
 		arg.ID,
 		arg.ExpectedRevision,
@@ -28029,6 +29920,31 @@ func (q *Queries) SetGitHostDefault(ctx context.Context, arg SetGitHostDefaultPa
 	return result.RowsAffected()
 }
 
+const setGroupTrust = `-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = ?, trusted_at_ms = ?, updated_at_ms = ?
+WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type SetGroupTrustParams struct {
+	TrustedBy   string
+	TrustedAtMs sql.NullInt64
+	UpdatedAtMs int64
+	ID          string
+}
+
+func (q *Queries) SetGroupTrust(ctx context.Context, arg SetGroupTrustParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setGroupTrust,
+		arg.TrustedBy,
+		arg.TrustedAtMs,
+		arg.UpdatedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setImportPlan = `-- name: SetImportPlan :exec
 UPDATE imports
 SET plan = ?1
@@ -28205,6 +30121,24 @@ func (q *Queries) SetInstallationStateIf(ctx context.Context, arg SetInstallatio
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setJobArtifactSweepCursor = `-- name: SetJobArtifactSweepCursor :exec
+INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms)
+VALUES (1, ?, ?)
+ON CONFLICT (id) DO UPDATE
+SET after_job_id = excluded.after_job_id, updated_at_ms = excluded.updated_at_ms
+`
+
+type SetJobArtifactSweepCursorParams struct {
+	AfterJobID  string
+	UpdatedAtMs int64
+}
+
+// Stores the place of the walk of the job artifact sweep in the one row.
+func (q *Queries) SetJobArtifactSweepCursor(ctx context.Context, arg SetJobArtifactSweepCursorParams) error {
+	_, err := q.db.ExecContext(ctx, setJobArtifactSweepCursor, arg.AfterJobID, arg.UpdatedAtMs)
+	return err
 }
 
 const setJournalRecordsChanged = `-- name: SetJournalRecordsChanged :exec
@@ -28426,6 +30360,35 @@ type SetPlacementRulePositionParams struct {
 func (q *Queries) SetPlacementRulePosition(ctx context.Context, arg SetPlacementRulePositionParams) error {
 	_, err := q.db.ExecContext(ctx, setPlacementRulePosition, arg.Position, arg.Namespace, arg.ID)
 	return err
+}
+
+const setProfileSettings = `-- name: SetProfileSettings :execrows
+UPDATE profiles
+SET deletion_protection = ?1
+WHERE namespace_id = ?2 AND id = ?3 AND deleted_at_ms = 0
+  AND (CAST(?4 AS INTEGER) = 0 OR latest = CAST(?4 AS INTEGER))
+`
+
+type SetProfileSettingsParams struct {
+	DeletionProtection int64
+	NamespaceID        string
+	ID                 string
+	IfLatest           int64
+}
+
+// Sets the settings of a live profile. A non-zero if_latest must be the
+// newest revision.
+func (q *Queries) SetProfileSettings(ctx context.Context, arg SetProfileSettingsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setProfileSettings,
+		arg.DeletionProtection,
+		arg.NamespaceID,
+		arg.ID,
+		arg.IfLatest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setQuotaReservationEnd = `-- name: SetQuotaReservationEnd :execrows
@@ -28961,6 +30924,27 @@ func (q *Queries) SubjectsOfEnabledCaller(ctx context.Context, subject string) (
 	return items, nil
 }
 
+const suspendGroupMember = `-- name: SuspendGroupMember :execrows
+UPDATE group_members SET state = 'suspended', suspended_at_ms = ?
+WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'active'
+`
+
+type SuspendGroupMemberParams struct {
+	SuspendedAtMs int64
+	GroupID       string
+	PrincipalID   string
+}
+
+// Suspends the active membership of the principal in the group: the member
+// loses the rights of the group at once, and the record stays.
+func (q *Queries) SuspendGroupMember(ctx context.Context, arg SuspendGroupMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, suspendGroupMember, arg.SuspendedAtMs, arg.GroupID, arg.PrincipalID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const suspendNotificationSubscription = `-- name: SuspendNotificationSubscription :exec
 UPDATE notification_subscriptions
 SET state = 'suspended', reason = ?1, version = notification_subscriptions.version + 1
@@ -29370,6 +31354,27 @@ func (q *Queries) UnitWorkspacesByIDs(ctx context.Context, ids []string) ([]Unit
 	return items, nil
 }
 
+const unsuspendGroupMember = `-- name: UnsuspendGroupMember :execrows
+UPDATE group_members SET state = 'active', suspended_at_ms = 0
+WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'suspended' AND suspended_at_ms = ?
+`
+
+type UnsuspendGroupMemberParams struct {
+	GroupID       string
+	PrincipalID   string
+	SuspendedAtMs int64
+}
+
+// Undoes SuspendGroupMember in the same transaction, for a suspension that the
+// last-site-administrator rule refuses.
+func (q *Queries) UnsuspendGroupMember(ctx context.Context, arg UnsuspendGroupMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unsuspendGroupMember, arg.GroupID, arg.PrincipalID, arg.SuspendedAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateBreakGlassReviewStep = `-- name: UpdateBreakGlassReviewStep :execrows
 UPDATE break_glass_reviews
 SET step = ?1, next_notice_at_ms = ?2, version = ?3
@@ -29437,6 +31442,49 @@ func (q *Queries) UpdateBreakGlassReviewVerdict(ctx context.Context, arg UpdateB
 		arg.Version,
 		arg.ID,
 		arg.PrevVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateChangeOrderEnd = `-- name: UpdateChangeOrderEnd :execrows
+UPDATE change_orders
+SET state = ?1, version = ?2, closed_by_id = ?3,
+    closed_by_subject = ?4, closed_by_kind = ?5,
+    close_reason = ?6, closed_at_ms = ?7,
+    updated_at_ms = ?8
+WHERE id = ?9 AND version = ?10
+`
+
+type UpdateChangeOrderEndParams struct {
+	State           string
+	NewVersion      int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      sql.NullInt64
+	UpdatedAtMs     int64
+	ID              string
+	OldVersion      int64
+}
+
+// Writes the end of a change order when its version is the version that
+// the transaction read.
+func (q *Queries) UpdateChangeOrderEnd(ctx context.Context, arg UpdateChangeOrderEndParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateChangeOrderEnd,
+		arg.State,
+		arg.NewVersion,
+		arg.ClosedByID,
+		arg.ClosedBySubject,
+		arg.ClosedByKind,
+		arg.CloseReason,
+		arg.ClosedAtMs,
+		arg.UpdatedAtMs,
+		arg.ID,
+		arg.OldVersion,
 	)
 	if err != nil {
 		return 0, err
@@ -29884,16 +31932,18 @@ func (q *Queries) UpdateNotificationSink(ctx context.Context, arg UpdateNotifica
 const updateNotificationSubscription = `-- name: UpdateNotificationSubscription :execrows
 UPDATE notification_subscriptions
 SET sink_id = ?1, types = ?2, objects = ?3,
-    min_severity = ?4, state = ?5, reason = ?6,
-    created_by = ?7, version = notification_subscriptions.version + 1
-WHERE notification_subscriptions.id = ?8 AND notification_subscriptions.scope = ?9
-  AND notification_subscriptions.version = ?10
+    tools = ?4,
+    min_severity = ?5, state = ?6, reason = ?7,
+    created_by = ?8, version = notification_subscriptions.version + 1
+WHERE notification_subscriptions.id = ?9 AND notification_subscriptions.scope = ?10
+  AND notification_subscriptions.version = ?11
 `
 
 type UpdateNotificationSubscriptionParams struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -29910,6 +31960,7 @@ func (q *Queries) UpdateNotificationSubscription(ctx context.Context, arg Update
 		arg.SinkID,
 		arg.Types,
 		arg.Objects,
+		arg.Tools,
 		arg.MinSeverity,
 		arg.State,
 		arg.Reason,
@@ -30047,8 +32098,8 @@ const updateRunnerPool = `-- name: UpdateRunnerPool :exec
 UPDATE runner_pools
 SET name = ?1, lease_ms = ?2, concurrency = ?3,
     isolation = ?4, git_mode = ?5, git_helper = ?6,
-    updated_at_ms = ?7
-WHERE id = ?8
+    pod_check = ?7, updated_at_ms = ?8
+WHERE id = ?9
 `
 
 type UpdateRunnerPoolParams struct {
@@ -30058,6 +32109,7 @@ type UpdateRunnerPoolParams struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	UpdatedAtMs int64
 	ID          string
 }
@@ -30070,6 +32122,7 @@ func (q *Queries) UpdateRunnerPool(ctx context.Context, arg UpdateRunnerPoolPara
 		arg.Isolation,
 		arg.GitMode,
 		arg.GitHelper,
+		arg.PodCheck,
 		arg.UpdatedAtMs,
 		arg.ID,
 	)

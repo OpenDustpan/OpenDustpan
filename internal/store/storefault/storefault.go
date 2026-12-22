@@ -360,6 +360,17 @@ func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.
 	return s.inner.SaveUpdate(ctx, u, fence)
 }
 
+// SaveUpdateWithEntry persists a transition of u with its audit entry, unless
+// a fault fires first. The fault name is the one of SaveUpdate, so a fault of
+// the save reaches the end of a restore as it did before the entry.
+func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry) error {
+	if err := s.before(ctx, "SaveUpdate"); err != nil {
+		return err
+	}
+
+	return s.inner.SaveUpdateWithEntry(ctx, u, fence, e)
+}
+
 // ActiveUpdate returns the running mutating update, unless a fault fires first.
 func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, error) {
 	if err := s.before(ctx, "ActiveUpdate"); err != nil {
@@ -850,6 +861,20 @@ func (s *Store) FinalizeStateVersionExpecting(
 	}
 
 	return s.inner.FinalizeStateVersionExpecting(ctx, sv, fence, expect)
+}
+
+// FinalizeRestore finalizes a restore with its audit entry, unless a fault
+// fires first. The fault name is the one of FinalizeStateVersion, so a fault
+// of the finalize reaches a restore as it did before the entry.
+func (s *Store) FinalizeRestore(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence,
+	expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	if err := s.before(ctx, "FinalizeStateVersion"); err != nil {
+		return err
+	}
+
+	return s.inner.FinalizeRestore(ctx, sv, fence, expect, e)
 }
 
 // FinalizeStateVersionForClaim finalizes as FinalizeStateVersionExpecting does

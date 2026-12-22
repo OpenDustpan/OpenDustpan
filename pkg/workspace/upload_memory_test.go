@@ -643,7 +643,7 @@ func memWarmHTTP(t *testing.T, svc *workspace.Service, ws workspace.Workspace) {
 	reader := strings.NewReader(warm)
 
 	_, writeErr := svc.WriteState(ctx, ws.ID,
-		workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: ""},
+		workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		reader,
 	)
@@ -817,7 +817,7 @@ func runMemHTTPCase(t *testing.T, variant, sealedName string, svc *workspace.Ser
 
 	used := memMeasure(t, func() (workspace.StateVersion, error) {
 		return svc.WriteState(budgetCtx, ws.ID,
-			workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: hexSum},
+			workspace.StreamInput{Holder: memHolder, LockID: memLockID, MD5: hexSum, ExpectCurrent: nil},
 			streamAuthority(noOverrides(), nil),
 			newMemStateGen(variant, measuredSerial),
 		)

@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -62,7 +64,7 @@ func TestHostileRedactEmptyMatchIsRefused(t *testing.T) {
 
 			r := newActionsRig(t, holdsRedact()...)
 
-			checkRefusedBody(t, r, redactURL(), tc, 1<<20)
+			checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
 			checkNoRedaction(t, r)
 		})
 	}
@@ -92,7 +94,7 @@ func TestHostileRedactMatchOverTheSizeLimitIsRefused(t *testing.T) {
 
 			r := newActionsRig(t, holdsRedact()...)
 
-			checkRefusedBody(t, r, redactURL(), tc, 1<<20)
+			checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
 			checkNoRedaction(t, r)
 		})
 	}
@@ -117,7 +119,7 @@ func TestHostileRedactVersionOverTheSizeLimitIsRefused(t *testing.T) {
 	body := `{"version":"` + over + `","substitutions":[{"match":"hunter2"}],"reason":"r"}`
 	tc := refusedBody("version over the limit", body, http.StatusBadRequest, errcode.JobInvalid)
 
-	checkRefusedBody(t, r, redactURL(), tc, 1<<20)
+	checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
 	checkNoRedaction(t, r)
 }
 
@@ -151,7 +153,107 @@ func TestHostileRedactVersionThatIsNotAnIDIsRefused(t *testing.T) {
 			body := `{"version":"` + v + `","substitutions":[{"match":"hunter2"}],"reason":"r"}`
 			tc := refusedBody("version "+v, body, bad, errcode.JobInvalid)
 
-			checkRefusedBody(t, r, redactURL(), tc, 1<<20)
+			checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
+			checkNoRedaction(t, r)
+		})
+	}
+}
+
+// largestRedactBody returns the body of a redaction at the bounds of each
+// field, with each byte in its longest JSON form: job.MaxSubstitutions matches
+// of job.MaxSubstitutionBytes control bytes, each one a \u00XX escape, and a
+// reason of history.MaxReasonLength runes outside the Basic Multilingual
+// Plane, each one a surrogate pair of escapes.
+func largestRedactBody() string {
+	match := strings.Repeat(`\u0001`, job.MaxSubstitutionBytes)
+	subs := make([]string, job.MaxSubstitutions)
+
+	for i := range subs {
+		subs[i] = `{"match":"` + match + `"}`
+	}
+
+	reason := strings.Repeat(`\ud83d\ude00`, history.MaxReasonLength)
+
+	return `{"version":"jlv-1","substitutions":[` + strings.Join(subs, ",") + `],"reason":"` + reason + `"}`
+}
+
+// TestRedactLargestValidRequestIsAccepted sends the largest request that the
+// bounds of a redaction allow. The body limit is derived from the bounds, so
+// the handler passes the request to the service.
+func TestRedactLargestValidRequestIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	body := largestRedactBody()
+	if len(body) > jobsapi.MaxRedactBody {
+		t.Fatalf("largest valid body has %d bytes, over the limit %d", len(body), jobsapi.MaxRedactBody)
+	}
+
+	r := newActionsRig(t, holdsRedact()...)
+
+	rec := r.post(t, redactURL(), body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %.200s, want 200", rec.Code, rec.Body.String())
+	}
+
+	calls := r.svc.redacted()
+	if len(calls) != 1 || len(calls[0].req.Substitutions) != job.MaxSubstitutions {
+		t.Fatalf("service calls = %d, want 1 with %d substitutions", len(calls), job.MaxSubstitutions)
+	}
+
+	for i, s := range calls[0].req.Substitutions {
+		if len(s.Match) != job.MaxSubstitutionBytes {
+			t.Fatalf("match %d has %d bytes, want %d", i, len(s.Match), job.MaxSubstitutionBytes)
+		}
+	}
+}
+
+// TestHostileRedactBodyOverTheLimitIsRefused sends a body that is one byte
+// longer than the derived limit to the handler alone. The handler answers 413
+// with the limit and changes no state.
+func TestHostileRedactBodyOverTheLimitIsRefused(t *testing.T) {
+	t.Parallel()
+
+	head := `{"version":"jlv-1","substitutions":[{"match":"hunter2"}],"reason":"`
+	tail := `"}`
+	body := head + strings.Repeat("r", jobsapi.MaxRedactBody+1-len(head)-len(tail)) + tail
+
+	if len(body) != jobsapi.MaxRedactBody+1 {
+		t.Fatalf("test body has %d bytes, want %d", len(body), jobsapi.MaxRedactBody+1)
+	}
+
+	r := newActionsRig(t, holdsRedact()...)
+
+	tc := refusedBody("one byte over the limit", body, http.StatusRequestEntityTooLarge, errcode.RequestBodyTooLarge)
+
+	checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
+	checkNoRedaction(t, r)
+}
+
+// TestHostileRedactMatchThatIsNotUTF8IsRefused sends a match with a byte that
+// is not valid UTF-8, and a match with a lone surrogate escape, to the handler
+// alone. A JSON string holds only UTF-8 text, so the handler answers 400 and
+// changes no state.
+func TestHostileRedactMatchThatIsNotUTF8IsRefused(t *testing.T) {
+	t.Parallel()
+
+	const bad = http.StatusBadRequest
+
+	tests := []bodyCase{
+		refusedBody("byte that is not UTF-8",
+			"{\"version\":\"jlv-1\",\"substitutions\":[{\"match\":\"a\xffb\"}],\"reason\":\"r\"}", bad,
+			errcode.RequestBodyInvalid),
+		refusedBody("lone surrogate escape",
+			`{"version":"jlv-1","substitutions":[{"match":"a\ud800b"}],"reason":"r"}`, bad,
+			errcode.RequestBodyInvalid),
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newActionsRig(t, holdsRedact()...)
+
+			checkRefusedBody(t, r, redactURL(), tc, jobsapi.MaxRedactBody)
 			checkNoRedaction(t, r)
 		})
 	}

@@ -162,6 +162,13 @@ The `log-redactions` route needs `unit:redact` on the unit. The built-in
 The route replaces each match with the text `[redacted]` in a new log version.
 The server never keeps the text of a match.
 
+A match is UTF-8 text. JSON cannot hold a byte that is not valid UTF-8, so a
+body with such a byte, or with a lone surrogate escape such as `\ud800`, gets
+400 with the code `request.body-invalid`. A control character in a log line
+is a valid match: send it as a `\u00XX` escape. The body limit of the route is
+2,475,380 bytes. It holds each field at its limit with each byte or character
+as an escape. A larger body gets 413 with the code `request.body-too-large`.
+
 ### Read the version ID
 
 Each step of a phase has a `log` object. Its `id` is the ID of the current log

@@ -97,12 +97,26 @@ type lockoutEnv struct {
 func newLockoutEnv(t *testing.T, ids ...string) lockoutEnv {
 	t.Helper()
 
+	failList := new(atomic.Bool)
+
+	e := newLockoutEnvWith(t, func(st *sqlite.Store) session.ProviderConfigStore {
+		return failingProviderList{Store: st, fail: failList}
+	}, ids...)
+	e.failList = failList
+
+	return e
+}
+
+// newLockoutEnvWith is newLockoutEnv with the provider store that wrap
+// returns.
+func newLockoutEnvWith(
+	t *testing.T, wrap func(st *sqlite.Store) session.ProviderConfigStore, ids ...string,
+) lockoutEnv {
+	t.Helper()
+
 	failList, failSettings := new(atomic.Bool), new(atomic.Bool)
 
-	e := newProviderEnvLockout(t, nil,
-		func(st *sqlite.Store) session.ProviderConfigStore {
-			return failingProviderList{Store: st, fail: failList}
-		},
+	e := newProviderEnvLockout(t, nil, wrap,
 		&lockoutOptions{wrapSettings: func(s setting.Store) setting.Store {
 			return failingSettingsRead{Store: s, fail: failSettings}
 		}},
@@ -139,7 +153,7 @@ func (e lockoutEnv) setPasswordSignIn(t *testing.T, value string) {
 
 	_, err = e.settings.Patch(t.Context(), setting.InstallationScope(),
 		setting.Patch{{Key: localuser.SettingEnabled, Value: value, Delete: false}},
-		setting.PatchRequest{Entry: entry, IfMatch: cur.Revision, Fresh: true})
+		setting.PatchRequest{Entry: entry, IfMatch: cur.Revision, Fresh: setting.FreshStepPassed})
 	if err != nil {
 		t.Fatalf("set %s to %q: %v", localuser.SettingEnabled, value, err)
 	}

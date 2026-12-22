@@ -60,6 +60,10 @@ func (itemKeyNoRefusals) RecordMismatch(context.Context, namespace.ID, string) e
 	return nil
 }
 
+func (itemKeyNoRefusals) RecordInvalidRecord(context.Context, namespace.ID, string) error {
+	return nil
+}
+
 // RunItemKeyBackup proves that a backup copies the wrapped item key blobs and a
 // restore brings them back. It backs up one store, then restores the backup
 // into a second store with an empty live blob store, as after the loss of a

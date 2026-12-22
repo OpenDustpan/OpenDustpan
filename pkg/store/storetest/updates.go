@@ -60,6 +60,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "update round trip", test: testUpdateRoundTrip},
 		{name: "the state writes of a stack in no collection are refused", test: testNoCollectionRefusesStateWrites},
 		{name: "update keeps the access token that started it", test: testUpdateTokenIDRoundTrip},
+		{name: "update keeps the job ID through completion", test: testUpdateJobIDRoundTrip},
 		{
 			name: "a tags update appends its change entry in the same transaction",
 			test: testUpdateTagsAppendsChangeEntry,
@@ -110,12 +111,22 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "journal batches give the key, the SHA-256 and the size", test: testJournalBatches},
 		{name: "concurrent writes of one journal batch: one winner", test: testJournalConcurrentWinner},
 		{name: "journal version round trip", test: testJournalVersionRoundTrip},
+		{name: "CLI version round trip", test: testCLIVersionRoundTrip},
+		{name: "CLI version hostile values are refused", test: testCLIVersionHostileValues},
 		{name: "journal version of a new update is zero", test: testJournalVersionDefaultsToZero},
 		{name: "count of running journaled updates", test: testCountRunningJournaledUpdates},
 		{name: "missing update is ErrUpdateNotFound", test: testMissingUpdate},
 		{name: "update of missing stack is ErrNotFound", test: testUpdateMissingStack},
 		{name: "stale fence is ErrFenced on every write", test: testUpdateWritesFenced},
 		{name: "start assigns versions and ending moves the stack", test: testStartVersions},
+		{
+			name: "the end of a restore appends its audit entry in the same transaction",
+			test: testSaveUpdateWithEntryAppends,
+		},
+		{
+			name: "the end of a restore refuses a hostile entry and writes nothing",
+			test: testSaveUpdateWithEntryRefusesHostile,
+		},
 		{name: "one mutating update runs per stack", test: testOneRunning},
 		{name: "concurrent starts admit exactly one", test: testConcurrentStarts},
 		{name: "stale revision is ErrConcurrentModification", test: testStaleRevision},
@@ -339,6 +350,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		CheckpointBytes: 0,
 		JobID:           "",
 		GitHead:         "",
+		CLIVersion:      "",
 	}
 }
 
@@ -627,6 +639,49 @@ func testUpdateRoundTrip(t *testing.T, f fixture) {
 	assertUpdate(t, f, want)
 }
 
+func testUpdateJobIDRoundTrip(t *testing.T, f fixture) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		id, jobID string
+		status    stack.UpdateStatus
+	}{
+		{id: "u1", jobID: "job-1", status: stack.StatusSucceeded},
+		{id: "u2", jobID: "", status: stack.StatusSucceeded},
+		{id: "u3", jobID: "job-2", status: stack.StatusFailed},
+		{id: "u4", jobID: "", status: stack.StatusFailed},
+	} {
+		u := f.create(t, f.ref, tc.id, mutating())
+		u.JobID = tc.jobID
+		running := f.start(t, u)
+		done := f.end(t, running, tc.status)
+
+		if tc.status == stack.StatusFailed {
+			stale := ended(running, stack.StatusSucceeded)
+			stale.EndedAt = done.EndedAt.Add(time.Second)
+
+			if err := f.s.SaveUpdate(t.Context(), stale, f.fence); !errors.Is(err, stack.ErrConcurrentModification) {
+				t.Fatalf("stale completion of %s: %v, want ErrConcurrentModification", u.ID, err)
+			}
+		}
+
+		got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
+		if err != nil {
+			t.Fatalf("get update %s: %v", u.ID, err)
+		}
+
+		if got.ID != u.ID || got.Status != tc.status || got.JobID != tc.jobID {
+			t.Fatalf("got update %q with status %q and job ID %q, want %q %q with job ID %q",
+				got.ID, got.Status, got.JobID, u.ID, tc.status, tc.jobID)
+		}
+
+		if !got.EndedAt.Equal(done.EndedAt) || got.Revision != done.Revision {
+			t.Fatalf("update %s ended at %v (revision %d), want %v (revision %d)",
+				u.ID, got.EndedAt, got.Revision, done.EndedAt, done.Revision)
+		}
+	}
+}
+
 // testUpdateTokenIDRoundTrip checks that the access token ID that a start
 // stores comes back from every read, that a save keeps it, and that an update
 // started with no token keeps an empty ID (ADR 53).
@@ -697,6 +752,104 @@ func testJournalVersionRoundTrip(t *testing.T, f fixture) {
 
 	got = f.end(t, got, stack.StatusSucceeded)
 	assertUpdate(t, f, got)
+}
+
+// testCLIVersionRoundTrip checks that the CLI version that StartUpdate stores
+// comes back from StartUpdate, GetUpdate and ListUpdates, and that a start
+// without a version returns an empty one.
+func testCLIVersionRoundTrip(t *testing.T, f fixture) {
+	t.Helper()
+
+	const cliVersion = "3.268.0"
+
+	u := started(t, f.create(t, f.ref, "u1", mutating()))
+	u.CLIVersion = cliVersion
+
+	got, err := f.s.StartUpdate(t.Context(), u, f.fence)
+	if err != nil {
+		t.Fatalf("start update with a CLI version: %v", err)
+	}
+
+	if got.CLIVersion != cliVersion {
+		t.Fatalf("start returned CLI version %q, want %q", got.CLIVersion, cliVersion)
+	}
+
+	assertUpdate(t, f, got)
+	assertActiveInNamespace(t, f, got)
+
+	read, err := f.s.GetUpdate(t.Context(), f.ref, got.ID)
+	if err != nil {
+		t.Fatalf("get update: %v", err)
+	}
+
+	if read.CLIVersion != cliVersion {
+		t.Fatalf("get update returned CLI version %q, want %q", read.CLIVersion, cliVersion)
+	}
+
+	list, err := f.s.ListUpdates(t.Context(), f.ref, stack.Page{Limit: 10, Offset: 0})
+	if err != nil {
+		t.Fatalf("list updates: %v", err)
+	}
+
+	if len(list) != 1 || list[0].CLIVersion != cliVersion {
+		t.Fatalf("list updates = %+v, want one update with CLI version %q", list, cliVersion)
+	}
+
+	bare := f.run(t, f.ref, "u2", preview())
+	assertUpdate(t, f, bare)
+
+	if bare.CLIVersion != "" {
+		t.Fatalf("update without a version answers CLI version %q, want none", bare.CLIVersion)
+	}
+}
+
+// testCLIVersionHostileValues sends hostile CLI versions straight to the
+// store, as if the handler and the domain check did not run. Defense in depth:
+// the adapter refuses each value that no release has with
+// stack.ErrInvalidCLIVersion, keeps the update as it was, and changes no other
+// row.
+func testCLIVersionHostileValues(t *testing.T, f fixture) {
+	t.Helper()
+
+	hostile := []string{
+		"3.268.0\r\nX-Injected: 1",
+		"3.268.0'; DROP TABLE updates;--",
+		`3.268.0" OR "1"="1`,
+		strings.Repeat("9", 33),
+		strings.Repeat("9", 200),
+		"3.268.0-rc1",
+		"<script>3.268.0</script>",
+	}
+
+	bare := f.run(t, f.ref, "bare", preview())
+
+	for i, value := range hostile {
+		u := started(t, f.create(t, f.ref, fmt.Sprintf("h%d", i), preview()))
+		u.CLIVersion = value
+
+		if _, err := f.s.StartUpdate(t.Context(), u, f.fence); !errors.Is(err, stack.ErrInvalidCLIVersion) {
+			t.Fatalf("start update with CLI version %q = %v, want ErrInvalidCLIVersion", value, err)
+		}
+
+		read, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
+		if err != nil {
+			t.Fatalf("get update after the refused start with CLI version %q: %v", value, err)
+		}
+
+		if read.CLIVersion != "" || read.Status != stack.StatusNotStarted {
+			t.Fatalf("refused start with CLI version %q stored %q with status %q, want no change",
+				value, read.CLIVersion, read.Status)
+		}
+	}
+
+	other, err := f.s.GetUpdate(t.Context(), f.ref, bare.ID)
+	if err != nil {
+		t.Fatalf("get the other update after the hostile starts: %v", err)
+	}
+
+	if other.CLIVersion != "" {
+		t.Fatalf("a hostile start changed another update: CLI version %q", other.CLIVersion)
+	}
 }
 
 // testJournalVersionDefaultsToZero checks that an update that never started
@@ -3644,7 +3797,7 @@ func assertUpdate(t *testing.T, f fixture, want stack.Update) {
 }
 
 func sameUpdate(a, b stack.Update) bool {
-	return sameUpdateRecord(a, b) && sameUpdateTimes(a, b)
+	return sameUpdateRecord(a, b) && sameUpdateTimes(a, b) && a.CLIVersion == b.CLIVersion
 }
 
 // sameUpdateRecord compares the fields of an update that are not times.

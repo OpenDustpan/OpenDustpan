@@ -244,26 +244,6 @@ type claimTx struct {
 	claimReads
 }
 
-// Group implements groupclaims.Tx.
-func (t claimTx) Group(ctx context.Context, groupID string) (groupclaims.GroupInfo, bool, error) {
-	row, err := t.q.GetGroup(ctx, groupID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
-	}
-
-	if err != nil {
-		return groupclaims.GroupInfo{
-			Source:                   "",
-			ClosedToIdentityProvider: false,
-		}, false, fmt.Errorf(
-			"select group: %w",
-			err,
-		)
-	}
-
-	return groupclaims.GroupInfo{Source: row.Source, ClosedToIdentityProvider: row.ClosedToIdentityProvider}, true, nil
-}
-
 // Memberships implements groupclaims.Tx.
 func (t claimTx) Memberships(ctx context.Context, principalID string) ([]groupclaims.Membership, error) {
 	rows, err := t.q.ListCurrentMembershipsOfPrincipal(ctx, principalID)
@@ -321,6 +301,49 @@ func (t claimTx) AddMember(ctx context.Context, m principal.Membership) (bool, e
 	}
 
 	return n > 0, nil
+}
+
+// SuspendMember implements groupclaims.Tx.
+//
+// It uses the guard of RemoveMember: a suspended member loses the rights of
+// the group at once, as an ended member does. When the suspension would leave
+// the installation with no site administrator, it undoes the suspension in the
+// same transaction and returns access.ErrLastSiteAdministrator, so the caller
+// can keep the membership and carry on.
+func (t claimTx) SuspendMember(ctx context.Context, groupID, principalID string, at time.Time) (bool, error) {
+	suspendedAt := codec.Millis(at)
+
+	var suspended bool
+
+	err := guardSiteAdministrator(ctx, func(q *db.Queries) error {
+		n, suspendErr := q.SuspendGroupMember(ctx, db.SuspendGroupMemberParams{
+			SuspendedAtMs: suspendedAt, GroupID: groupID, PrincipalID: principalID,
+		})
+		if suspendErr != nil {
+			return fmt.Errorf("suspend group member: %w", suspendErr)
+		}
+
+		suspended = n > 0
+
+		return nil
+	})(t.q)
+
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		_, undoErr := t.q.UnsuspendGroupMember(ctx, db.UnsuspendGroupMemberParams{
+			GroupID: groupID, PrincipalID: principalID, SuspendedAtMs: suspendedAt,
+		})
+		if undoErr != nil {
+			return false, fmt.Errorf("undo the suspension of a group member: %w", undoErr)
+		}
+
+		return false, err
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return suspended, nil
 }
 
 // EndMember implements groupclaims.Tx.

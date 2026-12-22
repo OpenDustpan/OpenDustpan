@@ -279,10 +279,13 @@ type restoreStackResponse struct {
 // respects the stack lock, answering 409 while another update runs. A version
 // with no checkpoint answers 404. The version is a positive integer: any
 // other value answers 400. The update records the subject of the caller as
-// its creator (ADR 28 decision 5). A success writes one info log line with
-// the action, the unit and the principal and an empty released value, and
-// never with the request path or query (ADR 28 decision 10, ADR 32 decision
-// 7). The handler owns the logger through its Config.
+// its creator. The end of the restore update and one audit entry of the kind
+// change commit in one transaction: the entry names the caller, the stack, the
+// version that the restore copied, the new version and, when the state.write
+// gates wrote one, their decision record. A success also writes one info log
+// line with the action, the unit and the principal and an empty released
+// value, and never with the request path or query. The handler owns the
+// logger through its Config.
 func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
@@ -302,11 +305,12 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	if !h.guardStateWrite(w, r, p, obj, checkRestore()) {
+	record, ok := h.admitStateWrite(w, r, p, obj, checkRestore())
+	if !ok {
 		return
 	}
 
-	u, err := h.updates.Restore(ctx, ref, version, p.Subject)
+	u, err := h.updates.Restore(ctx, ref, version, p.Subject, restoreEntry(r, p, obj, record))
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -399,8 +403,10 @@ func (h *Handler) createUpdateHandler(kind stack.UpdateKind) RouteHandler {
 	}
 }
 
-// createUpdate records a new update without locking the stack. subject is
-// the caller, which the update records as its creator (ADR 28 decision 4).
+// createUpdate records a new update without locking the stack. The update
+// records the subject of the caller as its creator. A create with a job token
+// that is not a preview or a dry run meets the job model and the gates of
+// state.write before the update exists.
 func (h *Handler) createUpdate(
 	w http.ResponseWriter, r *http.Request, kind stack.UpdateKind, p identity.Principal, obj identity.Object,
 ) {
@@ -426,13 +432,21 @@ func (h *Handler) createUpdate(
 		}
 	}
 
-	u, err := h.updates.Create(ctx, ref, stack.Plan{
+	// The guard and the store read the same plan, so a create that meets no
+	// check as a dry run is a dry run in the store too.
+	plan := stack.Plan{
 		Kind: kind, DryRun: req.Options.DryRun, CreatedBy: p.Subject, RestoredFrom: 0,
 		// The commit is what the tool reported. It is never an authenticated
 		// claim, and no decision may trust it. The check at the boundary keeps
 		// a value that is not a commit ID out of the stored state.
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
-	})
+	}
+
+	if !h.guardJobCreate(w, r, p, obj, plan) {
+		return
+	}
+
+	u, err := h.updates.Create(ctx, ref, plan)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -458,13 +472,25 @@ func (h *Handler) startUpdate(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
+	if !h.guardJobStart(w, r, p, obj) {
+		return
+	}
+
 	journal := h.journalVersionFor(r.UserAgent(), offer)
+
+	// The parser checks the release length before it removes leading zeros.
+	// Defense in depth: check the value to store even though StartBy checks
+	// it too. An invalid version lets the update start without a CLI version.
+	cliVersion := ""
+	if v, ok := cliVersionOf(r.UserAgent()); ok && stack.ValidCLIVersion(v.String()) {
+		cliVersion = v.String()
+	}
 
 	started, err := h.updates.StartBy(
 		ctx,
 		ref,
 		id,
-		stack.StartedBy{TokenID: p.TokenID, JobID: p.JobTokenID()},
+		stack.StartedBy{TokenID: p.TokenID, JobID: p.JobTokenID(), CLIVersion: cliVersion},
 		int64(journal),
 	)
 	if err != nil {

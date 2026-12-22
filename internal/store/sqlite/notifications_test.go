@@ -23,7 +23,10 @@ func TestNotificationConformance(t *testing.T) {
 		s := open(t)
 		st := s.Notifications()
 
-		return notifytest.Harness{Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -57,7 +60,10 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 			t.Fatal("the wired sink store is not a notify.Subscriptions")
 		}
 
-		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -94,6 +100,37 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 			t.Parallel()
 			s := open(t)
 			principaltest.RunBreakGlassNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
+func TestBreakGlassDeleteNoticeStore(t *testing.T) {
+	t.Parallel()
+
+	principaltest.RunBreakGlassDeleteNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassDeleteNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			principaltest.RunBreakGlassDeleteNoticeRollback(t, s, s.Notifications(), func() {
 				if err := s.ExecForTest(t.Context(), ddl); err != nil {
 					t.Fatal("create the failure trigger")
 				}
@@ -148,6 +185,23 @@ func TestBreakGlassNamespaceNoticeEmptyID(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("disable notices = %d, %v; want 0", count, err)
 	}
+}
+
+// TestNotificationFilterObjectsConformance runs the suite of the reads of the
+// units and the collections that a notification filter names.
+func TestNotificationFilterObjectsConformance(t *testing.T) {
+	t.Parallel()
+
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.Harness {
+		t.Helper()
+
+		s := open(t)
+		st := s.Notifications()
+
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
+		}
+	})
 }
 
 func TestBreakGlassDisableNamespace(t *testing.T) {

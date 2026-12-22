@@ -1,0 +1,101 @@
+package profile
+
+import (
+	"strings"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// DeletedRetention is the default recovery window of a deleted profile: the
+// time from the delete to the purge. In this window a restore brings the
+// profile back with its ID, its revisions and its data key. The server uses
+// the soft-delete retention of the units, which has this default.
+const DeletedRetention = 30 * 24 * time.Hour
+
+// MaxPurgePage is the largest number of profiles that one call of
+// Store.Expired answers.
+const MaxPurgePage = 100
+
+// InUseError reports a delete of a profile that live profiles import or read
+// with profiles[...]. Referrers names each one, with the revision that holds
+// the read. It wraps ErrInUse.
+type InUseError struct {
+	Profile   Name
+	Referrers []Referrer
+}
+
+// Error implements error.
+func (e *InUseError) Error() string {
+	names := make([]string, 0, len(e.Referrers))
+	for _, r := range e.Referrers {
+		names = append(names, string(r.Name)+" (revision "+itoa(r.Revision)+")")
+	}
+
+	return "profile " + string(e.Profile) + " is in use: " + strings.Join(names, ", ") +
+		" import or read it: remove each read, then delete the profile"
+}
+
+// Unwrap returns ErrInUse.
+func (e *InUseError) Unwrap() error { return ErrInUse }
+
+// Deletion is a soft delete of a live profile: the profile and the newest
+// revision that the caller read, and the end of the recovery window.
+type Deletion struct {
+	Anchor
+
+	// PurgeAfter is the end of the recovery window. A purge before it
+	// changes nothing.
+	PurgeAfter time.Time
+}
+
+// Deleted is a deleted profile in its recovery window. Profile holds its name
+// before the delete. A live profile can hold the same name.
+type Deleted struct {
+	Profile
+
+	DeletedAt  time.Time
+	PurgeAfter time.Time
+}
+
+// DeletedFilter selects one page of the deleted profiles of a namespace,
+// ordered by name, then by ID.
+type DeletedFilter struct {
+	Namespace namespace.Name
+	// After is the last profile of the previous page. A zero value starts
+	// at the top.
+	After DeletedCursor
+	// Limit is the page size, 1 or more.
+	Limit int
+}
+
+// DeletedCursor is the position after one deleted profile in the order of
+// DeletedFilter.
+type DeletedCursor struct {
+	Name Name
+	ID   ID
+}
+
+// ExpiredCursor is the position after the last deleted profile of a page of
+// Expired: the end of its recovery window, its namespace and its ID.
+type ExpiredCursor struct {
+	PurgeAfter time.Time
+	Namespace  namespace.Name
+	ID         ID
+}
+
+// ExpiredCursorOf returns the cursor after d.
+func ExpiredCursorOf(d *Deleted) *ExpiredCursor {
+	return &ExpiredCursor{PurgeAfter: d.PurgeAfter, Namespace: d.Namespace, ID: d.ID}
+}
+
+// DeletedPage is one page of deleted profiles. Next is nil on the last page.
+type DeletedPage struct {
+	Next     *DeletedCursor
+	Profiles []Deleted
+}
+
+// Settings are the settings of a profile that a change of the settings sets.
+type Settings struct {
+	DeletionProtection bool
+}

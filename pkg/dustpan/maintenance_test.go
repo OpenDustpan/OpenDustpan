@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -360,6 +361,13 @@ type namespaceOnlyStore struct {
 		List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 		Check(ctx context.Context, ns namespace.Name) (audit.CheckResult, error)
 	}
+	minimum installation.MinimumChecker
+}
+
+// CheckBinaryMinimum serves the check of the binary minimum, which the server
+// needs at the start, so the maintenance check stays the first to refuse.
+func (s namespaceOnlyStore) CheckBinaryMinimum(ctx context.Context) error {
+	return s.minimum.CheckBinaryMinimum(ctx)
 }
 
 // AppendServer serves the audit log of the server scope, which the workspace
@@ -409,7 +417,7 @@ func TestNewServerRequiresMaintenanceStore(t *testing.T) {
 
 	_, err := dustpan.NewServer(
 		dustpan.WithInstallation(installationName),
-		dustpan.WithNamespaceStore(namespaceOnlyStore{store: st}),
+		dustpan.WithNamespaceStore(namespaceOnlyStore{store: st, minimum: st}),
 		dustpan.WithStackStore(st),
 		dustpan.WithUpdateStore(st),
 		dustpan.WithCheckpointStore(st),

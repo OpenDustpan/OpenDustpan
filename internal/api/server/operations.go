@@ -99,6 +99,15 @@ var operationLabels = map[string]apidesc.Label{
 		WithETag().
 		On(apidesc.KindNamespace).
 		WithBodies(settingsPatchSchema, settingsSchema),
+	apidesc.Pattern(http.MethodGet, ipAllowlistViewPath): apidesc.Name("getNamespaceIPAllowlist", tagSettings).
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, settingsSchema),
+	apidesc.Pattern(http.MethodPatch, ipAllowlistViewPath): apidesc.Name("updateNamespaceIPAllowlist", tagSettings).
+		WithKey().WithIfMatchRequired().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(settingsPatchSchema, settingsSchema),
 }
 
 // The bodies that several routes share. The types of the bodies are the types
@@ -165,12 +174,15 @@ func joinLabels() map[string]apidesc.Label {
 	labels := maps.Clone(operationLabels)
 	maps.Copy(labels, gitHostOperationLabels)
 	maps.Copy(labels, gateObjectLabels())
+	labels[apidesc.Pattern("GET", gatePacksPath)] = gatePackLabel()
+	labels[apidesc.Pattern("POST", gatePackInstallPath)] = gatePackInstallLabel()
 	maps.Copy(labels, storeCheckOperationLabels())
 	maps.Copy(labels, localUserOperationLabels())
 	maps.Copy(labels, passkeyOperationLabels())
 	maps.Copy(labels, breakGlassOperationLabels())
 	maps.Copy(labels, firstAdministratorOperationLabels())
 	maps.Copy(labels, callerOperationLabels())
+	maps.Copy(labels, tokenListOperationLabels())
 	maps.Copy(labels, reviewOperationLabels())
 	maps.Copy(labels, backupOperationLabels())
 	maps.Copy(labels, auditChainOperationLabels())

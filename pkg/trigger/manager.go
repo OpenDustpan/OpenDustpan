@@ -81,7 +81,7 @@ type SaveInput struct {
 
 // ManagerConfig holds the ports of a Manager.
 type ManagerConfig struct {
-	// Pools lists current runner pools. Without it, a schedule save fails closed.
+	// Pools lists current runner pools. Without it, a trigger save fails closed.
 	Pools      runner.PoolStore
 	Records    runAsRecords
 	Tokens     *accesstoken.Service
@@ -157,7 +157,7 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 //   - ErrInvalid for a value that fails validation;
 //   - ErrCycle (a *CycleError with the names of the units) for a loop;
 //   - a *LimitError when the save would exceed a trigger limit;
-//   - runner.ErrPoolRequired for a schedule without a jobs pool in its namespace;
+//   - runner.ErrPoolRequired for a trigger without a jobs pool in its namespace;
 //   - the errors of Store.Put.
 func (m *Manager) Create(ctx context.Context, caller identity.Principal, info RequestInfo, in SaveInput,
 ) (Trigger, error) {
@@ -431,11 +431,10 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 		return Trigger{}, fmt.Errorf("fence of %s: %w", t.Unit.Namespace, err)
 	}
 
-	if t.Kind == KindSchedule {
-		err = m.checkSchedulePool(ctx, c, &t, obj)
-		if err != nil {
-			return Trigger{}, err
-		}
+	// Check after authorization so an unauthorized caller cannot learn whether the namespace has a pool.
+	err = m.checkPool(ctx, c, &t, obj)
+	if err != nil {
+		return Trigger{}, err
 	}
 	err = m.put(ctx, c, t, fence, obj)
 	if errors.Is(err, ErrUnitGone) {
@@ -536,7 +535,7 @@ func checkCaller(caller identity.Principal) error {
 	// Authorizer denies it every action but the start of a plan. The server
 	// principal never saves or fires a trigger.
 	if identity.IsNamespaceServiceSubject(caller.Subject) {
-		return fmt.Errorf("%w: the namespace service principal cannot change or fire a trigger", identity.ErrDenied)
+		return fmt.Errorf("%w: a reserved subject cannot change or fire a trigger", identity.ErrDenied)
 	}
 
 	return nil

@@ -119,7 +119,8 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here.
-- `reason`: the text that a person gave for the action, else omitted. It has
+- `reason`: the text that a person gave for the action, or a text of the
+  server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
   a control character, a format character or a line or paragraph
   separator, is refused. A force-unlock can carry one.
@@ -143,9 +144,13 @@ An entry holds these fields:
 - Outcome: `success`, `failure` or `denied`.
 - `requestID`: the request ID the server mints. The server returns it in
   the `X-Request-Id` response header and ignores an ID the client sends.
-- `objectID`: the stable ID of the unit that the entry names. The
-  store sets it for each entry on a unit that exists, and for the delete,
-  restore and purge of a unit. The list omits it when the entry has none.
+- `objectID`: the stable ID of the object of the entry, at most 512 bytes.
+  The store sets it for each entry on a unit that exists, and for the delete,
+  restore and purge of a unit. An entry on another object can hold the ID of
+  that object, for example a claim, a collection, a grant, a profile, a
+  trigger, a runner pool, a Git host connection or a change order. `object`
+  can then name the namespace of that object. Not every entry has an object
+  ID, and the list omits it when the entry has none.
 - `prevHash` and `hash`: SHA-256 over a fixed, documented encoding of the
   fields above and `prevHash` (see `ComputeHash` in `pkg/audit`).
   The encoding writes each field as its length in bytes (decimal), a
@@ -250,6 +255,36 @@ lock that it finds. Each release writes one `change` entry with the action
 
 Reads of the audit log itself are not logged yet.
 
+## Restore entries
+
+Each restore of an older state writes one entry of the kind `change` with the
+action `unit:write`. A restore of an OpenTofu workspace
+(`POST /api/v2/state-versions/{state_version_id}/actions/restore`) and a
+restore of a Pulumi stack
+(`POST /api/stacks/{namespace}/{project}/{stack}/restore/{version}`) both write
+it. The server writes it in the transaction that makes the restored state
+current, so a restore without its entry does not happen.
+
+- `subject`, `principalKind` and `tokenID`: the principal that asked for the
+  restore and the kind of its credential.
+- `object` and `objectID`: the unit and its stable ID.
+- `version`: the new state version that the restore wrote. For OpenTofu it is
+  the ID of the new state version. For Pulumi it is the number of the new stack
+  version.
+- `changes`:
+  - `restored-from`: the state version that the restore copied.
+  - `state-version`: the new state version, the same value as `version`.
+  - `update`: Pulumi only. The ID of the update of kind `restore`.
+  - `gate-decision`: the ID of the decision record of the state.write gates
+    that allowed the restore. It is omitted when the gates wrote no record, for
+    example when the gates are off.
+
+A restore that the server refuses writes no `change` entry. A refusal of the
+state.write gates writes its own `denied` entry. A retry of a restore that
+already made the version current writes no second entry. A Pulumi restore
+that fails to save its state ends the update as failed and writes no entry.
+Neither route takes a reason, so the entry has no `reason`.
+
 ## Security entries
 
 The server writes one entry of the kind `security` and the outcome `denied`
@@ -283,6 +318,17 @@ object is the ID of the namespace. The reason is
 `item key blob get refused: the size or the MD5 of the blob does not match its record`.
 The entry never holds the blob key or the bytes of the blob.
 
+The server writes one more entry of the kind `security` and the outcome
+`denied` when the stored record of an item key names no valid blob. For
+example, the record has no blob key, or its blob version or its size is out of
+range. No writer makes such a record, so the database or a person with write
+access to it changed the record. The server reads no blob and the read fails.
+The action is `blob:invalid-record`, in the installation log (`@server`), with
+the subject `server` and the ID of the namespace as the object. The reason is
+`item key blob get refused: the stored record names no valid blob`. The entry
+never holds the record, the blob key or the bytes of the blob. The answer to the
+caller does not change.
+
 For a Pulumi blob, the directory of the unit is the directory of one stack:
 `namespaces/<namespace ID>/pulumi/<stack ID>/`. A key in the directory of
 another stack of the same namespace is a refusal too. The server checks this
@@ -307,6 +353,8 @@ Repeated refusals in a window of 1 minute write one entry and a count (see [The 
 Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatible API, the OpenTofu HTTP backend, the inventory, context, audit, profile and runner APIs, and the installation API.
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
+
+A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log. A download with a signed file URL names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
 A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
@@ -330,6 +378,8 @@ These refusals write an entry:
 - The removal of a manual lock by a principal that is not the holder, and a removal that finds the lock changed. The `action` is the action of the route: `unit:lock` for the removal, `unit:manage` for the force-unlock.
 - A grant, a role or a membership add that gives more than the principal who makes it holds. The `action` is the action of the route. A refusal that names the missing actions writes `outside the reach of the caller: ` and then each missing action with its object, for example `outside the reach of the caller: server:backup on the installation`. A refusal with no missing action keeps `grant gives more than the granter holds`.
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
+- A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
+- A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
 - A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`.
 
 The `reason` says which refusal it was.
@@ -387,18 +437,19 @@ An entry never holds the value, its digest or a part of it.
 
 | `reason` | Meaning |
 | --- | --- |
-| `unknown token` | No token has the value. |
+| `unknown token` | No token of a live principal has the value. A token of a deleted principal gets this reason too, with no token ID. |
 | `expired` | The expiry of the token passed. |
 | `revoked` | The token was revoked. |
 | `disabled` | The inactivity sweep disabled the token. |
-| `principal disabled` | The principal of the token is disabled or deleted. |
-| `namespace service principal` | The token belongs to the namespace service principal, which no token can act as. |
+| `principal disabled` | The principal of the token is disabled. |
+| `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
+| `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
 | `account inactive` | The account of the person was not used for longer than the inactivity period. |
 | `unknown kind` | The token has a kind that this version does not know. |
 | `maker without path` | A service token whose maker lost access to its principal. |
 
-A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values gets the rate-limit answer and writes no entry for the refusals over the limit.
+A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait writes its entry too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
 A refused job token writes no entry here: only the access tokens write this entry in this version.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 
@@ -516,13 +567,44 @@ while :; do
 done
 ```
 
-The server refuses a bad request with status 400 and one of these error codes:
+To read the entries of one object, add `objectID`. Its value is the `objectID`
+of an entry, which is the stable ID of the object, for example the ID of a
+stack, a workspace or a change order. A rename does not change it. An entry
+with no `objectID` never matches.
+
+```sh
+curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+  "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
+```
+
+The answer has the same shape and pages in the same way. Send the same
+`objectID` with each `pageToken`. An object with no entries in the namespace
+answers an empty list, so the answer does not tell whether the object exists.
+The list with `objectID` needs the same action as the list without it.
+
+You can send `objectID` and `claimID` together. An entry must then match both.
+The server reads a page of the entries of the object first, and then leaves
+out the entries of other claims. So with `claimID` a page can be empty and still
+have a `nextPageToken`. Read on until `nextPageToken` is empty. See
+[Check the audit log](merge-history-and-audit.md#check-the-audit-log).
+
+`GET /api/audit/export` has no `objectID` filter: it always sends the entries
+of all objects.
+
+An `objectID` has 1 to 128 ASCII letters, digits, `-`, `_` and `.`. It does not
+start with `-` or `.`.
+
+The server refuses a bad request with one of these error codes. The status is
+400, and 501 for `audit.object-list-unavailable`:
 
 | Error code | Cause | What to do |
 | --- | --- | --- |
 | `request.page-size-invalid` | `pageSize` is not a number from 1 to 200, or the request sends it twice | Send a number from 1 to 200, or send no `pageSize` for 50 |
 | `request.page-token-invalid` | `pageToken` does not decode, is longer than 4096 bytes, the request sends it twice, or is the token of another namespace or of `@server` | Send the request again without `pageToken` |
 | `request.invalid-query` | `organization` is missing, or the request holds `page[number]` or `page[size]`, which the list no longer reads | Send `organization`, `pageSize` and `pageToken` |
+| `request.invalid-query` | The server cannot read a part of the query, for example a bad percent escape or a semicolon | Percent-encode each value, and send `&` between the pairs |
+| `request.invalid-query` | `objectID` is not valid, or the request sends it twice | Send the `objectID` of one entry |
+| `audit.object-list-unavailable` | The store of this server cannot list the entries of one object | Send the request without `objectID` |
 
 A token works only for the `organization` that made it. The server checks the
 action on the `organization` before it reads `pageSize` or `pageToken`, so a
@@ -605,7 +687,7 @@ The approval sets the chain to the setting of the server that receives it.
 Sign in to the console before maintenance mode starts.
 Maintenance mode starts when the server restarts with a different `--audit-chain`, and it refuses a new sign-in.
 So sign in first and restart the server with the new setting.
-Then approve the change before the sign-in is older than the token freshness window of the session policy (15 minutes by default).
+Then approve the change before the sign-in is older than the fresh-authentication window of the session policy (15 minutes by default).
 See [Console sign-in](console-sign-in.md) for the window.
 
 The approval needs a console session with a recent sign-in, in both directions.

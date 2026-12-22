@@ -132,7 +132,7 @@ func TestWriteEntriesRefuseAStackInNoCollection(t *testing.T) {
 			call: func(t *testing.T, svc *stack.Updates, f updatesFixture) error {
 				t.Helper()
 
-				_, err := svc.Restore(t.Context(), f.ref, 1, "carol@example.com")
+				_, err := svc.Restore(t.Context(), f.ref, 1, "carol@example.com", restoreTemplate(f.ref))
 
 				return err
 			},

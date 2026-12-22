@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -106,6 +107,7 @@ func settingsConfig(
 ) *apiserver.Config {
 	t.Helper()
 	return &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -137,6 +139,7 @@ func settingsConfig(
 		Access:             nil,
 		Audit:              st,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
@@ -145,6 +148,7 @@ func settingsConfig(
 		DeletedUnits:       nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
@@ -931,6 +935,10 @@ func settingsScenarios() map[string]headertest.Scenario {
 		"updateSettings":          scenario(http.MethodPatch, settingsURL, `{"test.label":"blue"}`),
 		"getNamespaceSettings":    scenario(http.MethodGet, settingsNSURL, ""),
 		"updateNamespaceSettings": scenario(http.MethodPatch, settingsNSURL, `{"test.nsLimit":9}`),
+		// The test registry declares no key of the group, so the change of the
+		// view is the empty patch.
+		"getNamespaceIPAllowlist":    scenario(http.MethodGet, settingsNSURL+"/ip-allowlist", ""),
+		"updateNamespaceIPAllowlist": scenario(http.MethodPatch, settingsNSURL+"/ip-allowlist", `{}`),
 	}
 }
 

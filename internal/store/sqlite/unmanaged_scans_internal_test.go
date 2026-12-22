@@ -38,7 +38,8 @@ func seedUnmanaged(t *testing.T, s *Store) {
 	e := unmanagedEntry(ns.Name, "namespace:manage-sweeps")
 
 	_, err := s.Runners().CreatePool(t.Context(), runner.Pool{
-		ID: "", Namespace: ns.Name, Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: ns.Name, Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      at, UpdatedAt: at,
@@ -237,7 +238,8 @@ func seedForeignPool(t *testing.T, s *Store) runner.Pool {
 	}
 
 	pool, err := s.Runners().CreatePool(t.Context(), runner.Pool{
-		ID: "", Namespace: ns.Name, Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: ns.Name, Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      unmanagedAt(), UpdatedAt: unmanagedAt(),
@@ -484,7 +486,8 @@ func TestSweepPoolOfRefusesAJobPool(t *testing.T) {
 	seedUnmanaged(t, s)
 
 	jobs, err := s.Runners().CreatePool(t.Context(), runner.Pool{
-		ID: "", Namespace: "acme", Name: "builders", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: "acme", Name: "builders", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      unmanagedAt(), UpdatedAt: unmanagedAt(),

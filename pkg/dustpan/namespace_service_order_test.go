@@ -8,11 +8,12 @@ import (
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 )
 
-// orderCase is one call of the wired authorizer with the namespace service
-// principal of acme. wantDenied says that the call is refused; wantAddr says
+// orderCase is one call of the wired authorizer with a principal with the
+// reserved subject of acme. wantDenied says that the call is refused; wantAddr says
 // that the refusal comes from the IP allowlist gate and not from the rule.
 type orderCase struct {
 	name       string
@@ -24,11 +25,11 @@ type orderCase struct {
 }
 
 // TestNamespaceServiceRuleAnswersBeforeAllowlist pins the order of the checks
-// of the wired authorizer. The namespace service rule answers first, and the
-// IP allowlist gate answers only when the rule allows. So when both would
-// refuse, the caller gets the refusal of the rule, not the address refusal.
-// A swap of the two layers in newAuthPorts lets an address outside the list use
-// the one action of the principal, which this test catches.
+// of the wired authorizer. The rule of the reserved subject answers first and
+// refuses every action, so the IP allowlist gate never answers for such a
+// subject: the caller gets the refusal of the rule, not the address refusal,
+// from any address. A swap of the two layers in newAuthPorts gives the address
+// refusal for an address outside the list, which this test catches.
 func TestNamespaceServiceRuleAnswersBeforeAllowlist(t *testing.T) {
 	t.Parallel()
 
@@ -37,12 +38,12 @@ func TestNamespaceServiceRuleAnswersBeforeAllowlist(t *testing.T) {
 
 	for _, tc := range []orderCase{
 		{
-			name: "the rule allows and the address is in the list", addr: inList,
-			action: identity.ActionUnitRunPlan, obj: ownUnit(t), wantDenied: false, wantAddr: false,
+			name: "the action of the removed principal from an address in the list", addr: inList,
+			action: identity.ActionUnitRunPlan, obj: ownUnit(t), wantDenied: true, wantAddr: false,
 		},
 		{
-			name: "the rule allows and the address is outside the list", addr: outList,
-			action: identity.ActionUnitRunPlan, obj: ownUnit(t), wantDenied: true, wantAddr: true,
+			name: "the action of the removed principal from an address outside the list", addr: outList,
+			action: identity.ActionUnitRunPlan, obj: ownUnit(t), wantDenied: true, wantAddr: false,
 		},
 		{
 			name: "the rule refuses and the address is in the list", addr: inList,
@@ -70,14 +71,11 @@ func TestNamespaceServiceRuleAnswersBeforeAllowlist(t *testing.T) {
 func checkOrderCase(t *testing.T, tc orderCase) {
 	t.Helper()
 
-	svc, err := identity.NamespaceService("acme")
-	if err != nil {
-		t.Fatalf("namespace service principal: %v", err)
-	}
+	svc := identitytest.ReservedPrincipal("acme")
 
 	ctx := clientip.WithAddr(t.Context(), tc.addr)
 
-	err = dustpan.AuthorizeWiredAllowlisted(ctx, allowEverything{}, svc, tc.action, tc.obj)
+	err := dustpan.AuthorizeWiredAllowlisted(ctx, allowEverything{}, svc, tc.action, tc.obj)
 
 	if !tc.wantDenied {
 		if err != nil {

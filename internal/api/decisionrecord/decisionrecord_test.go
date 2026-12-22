@@ -372,6 +372,7 @@ func build(t *testing.T, authz identity.Authorizer, records decisionrecord.Recor
 	}
 
 	handler, err := decisionrecord.NewHandler(decisionrecord.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Records:        records,
 		Authenticator:  tokenAuthenticator{},

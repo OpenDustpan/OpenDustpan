@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -40,11 +41,17 @@ const (
 // Sessions is required.
 type Config struct {
 	Profiles *profile.Service
+	// Diffs compares revisions on the profile service. It is required.
+	Diffs DiffService
 	// Opens serves the open and the session read. Nil means Profiles. A test
 	// sets it to count the calls that reach the service.
 	Opens         OpenService
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -62,8 +69,8 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window of the session policy.
-	// Nil means session.DefaultTokenFreshness.
+	// SessionPolicy gives the fresh-authentication window of the session policy.
+	// Nil means session.DefaultFreshAuth.
 	SessionPolicy SessionPolicy
 	// Idempotency serves the Idempotency-Key header. Nil makes every request
 	// with the header answer 400.
@@ -78,19 +85,27 @@ type OpenService interface {
 	ReadSession(
 		ctx context.Context, a *profile.Actor, ns namespace.Name, id string, paths []string,
 	) (profile.SessionData, error)
+	EndDeniedSession(ctx context.Context, a *profile.Actor, ns namespace.Name, id string)
+}
+
+// DiffService compares two revisions. *profilediff.Service implements it.
+type DiffService interface {
+	Diff(ctx context.Context, a *profile.Actor, req profilediff.Request) (profilediff.Result, error)
 }
 
 // Handler serves the profile API.
 type Handler struct {
-	profiles *profile.Service
-	opens    OpenService
-	authn    identity.Authenticator
-	authz    identity.Authorizer
-	guard    *refusal.Recorder
-	sessions *sessionauth.Checker
-	policy   SessionPolicy
-	idem     *idempotent.Middleware
-	logger   *slog.Logger
+	addresses route.AddressChecker
+	profiles  *profile.Service
+	diffs     DiffService
+	opens     OpenService
+	authn     identity.Authenticator
+	authz     identity.Authorizer
+	guard     *refusal.Recorder
+	sessions  *sessionauth.Checker
+	policy    SessionPolicy
+	idem      *idempotent.Middleware
+	logger    *slog.Logger
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -106,6 +121,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
 	case cfg.Profiles == nil:
 		return nil, fmt.Errorf("%w: profile service", ErrMissingDependency)
+	case cfg.Diffs == nil:
+		return nil, fmt.Errorf("%w: diff service", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -126,10 +143,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	h := &Handler{
 		profiles:   cfg.Profiles,
+		diffs:      cfg.Diffs,
 		opens:      opens,
 		authn:      cfg.Authenticator,
 		authz:      cfg.Authorizer,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("profile"),
+		addresses:  cfg.AddressGate,
 		sessions:   cfg.Sessions,
 		policy:     cfg.SessionPolicy,
 		idem:       cfg.Idempotency,
@@ -178,6 +197,12 @@ func profileErrorTable() []profileErrorRow {
 		{sentinel: profile.ErrFinal, status: http.StatusUnprocessableEntity, code: errcode.ProfileFinal},
 		{sentinel: profile.ErrReference, status: http.StatusUnprocessableEntity, code: errcode.ProfileReference},
 		{sentinel: profile.ErrImportCycle, status: http.StatusUnprocessableEntity, code: errcode.ProfileImportCycle},
+		{sentinel: profile.ErrInUse, status: http.StatusConflict, code: errcode.ProfileInUse},
+		{
+			sentinel: profile.ErrDeletionProtected,
+			status:   http.StatusConflict,
+			code:     errcode.ProfileDeletionProtected,
+		},
 		{sentinel: profile.ErrNotFound, status: http.StatusNotFound, code: errcode.ProfileNotFound},
 		{
 			sentinel: profile.ErrSchemaVersion,

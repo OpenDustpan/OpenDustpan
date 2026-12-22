@@ -43,6 +43,7 @@ func pgCopyRunnerTables() []pgCopyTable {
 				"isolation",
 				"git_mode",
 				"git_helper",
+				"pod_check",
 				pgColCreatedAtMs,
 				pgColUpdatedAtMs,
 			},

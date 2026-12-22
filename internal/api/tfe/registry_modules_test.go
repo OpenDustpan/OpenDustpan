@@ -176,11 +176,29 @@ func TestModuleFileSignature(t *testing.T) {
 	}{
 		{"no signature", good.Path, 0},
 		{"no expiry", withQuery(func(q url.Values) { q.Del("expires") }), 0},
-		{"a signature of other bytes", withQuery(func(q url.Values) { q.Set("sig", strings.Repeat("A", 43)) }), 0},
+		{
+			"a signature of other bytes",
+			withQuery(func(q url.Values) { q.Set("sig", "rf1."+strings.Repeat("A", 43)) }),
+			0,
+		},
 		{"a signature that is not base64", withQuery(func(q url.Values) { q.Set("sig", "!!!") }), 0},
 		{"another expiry", withQuery(func(q url.Values) { q.Set("expires", "9999999999") }), 0},
 		{"an expiry in the past", withQuery(func(q url.Values) { q.Set("expires", "1") }), 0},
-		{"the signature after it expired", good.RequestURI(), tfe.DefaultRegistryURLTTL + time.Second},
+		{
+			"the signature after it expired",
+			good.RequestURI(),
+			tfe.RegistryURLValidity + tfe.RegistryURLSkew + time.Second,
+		},
+		{"an unknown format", withQuery(func(q url.Values) { q.Set("v", "2") }), 0},
+		{"no format", withQuery(func(q url.Values) { q.Del("v") }), 0},
+		{"no key ID", withQuery(func(q url.Values) { q.Del("kid") }), 0},
+		{"a repeated signature", withQuery(func(q url.Values) { q.Add("sig", q.Get("sig")) }), 0},
+		{
+			"a signature without its prefix",
+			withQuery(func(q url.Values) { q.Set("sig", strings.TrimPrefix(q.Get("sig"), "rf1.")) }),
+			0,
+		},
+		{"an overlong query", withQuery(func(q url.Values) { q.Set("pad", strings.Repeat("a", 2100)) }), 0},
 		{"the signature for another file", strings.Replace(good.RequestURI(), moduleHash, zipHash, 1), 0},
 		{"the signature for another version", strings.Replace(good.RequestURI(), "/1.0.0/", "/1.0.1/", 1), 0},
 		{"the signature for another module", strings.Replace(good.RequestURI(), "/vpc/", "/net/", 1), 0},
@@ -194,13 +212,10 @@ func TestModuleFileSignature(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			h := newRegistryFixture(t, registryHost, allowAll())
+			h := withKeys(t, f)
 			*h.clock = h.clock.Add(tc.advance)
 
-			got := h.serve(t, regReq{host: registryHost, target: tc.target, token: "", headers: nil})
-			if got.Code != http.StatusNotFound {
-				t.Fatalf("%s = %d %s, want 404", tc.name, got.Code, got.Body.String())
-			}
+			requireSignatureRefused(t, h, tc.target)
 		})
 	}
 }

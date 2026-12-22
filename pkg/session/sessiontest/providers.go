@@ -106,7 +106,8 @@ func testProviderOAuthRoundTrip(t *testing.T, s Store) {
 	equalProviderConfig(t, got, hub)
 
 	hub.Version, hub.UpdatedAt, hub.OAuth.NameClaim = 2, at(6), "display_name"
-	if updateErr := s.UpdateProviderConfig(ctx, hub, providerEntry("hub", at(6))); updateErr != nil {
+	updateErr := s.UpdateProviderConfig(ctx, hub, providerEntry("hub", at(6)), nil)
+	if updateErr != nil {
 		t.Fatalf("update: %v", updateErr)
 	}
 
@@ -204,7 +205,7 @@ func testProviderUpdate(t *testing.T, s Store) {
 	changed.Enabled = false
 	changed.Version = 2
 
-	if err := s.UpdateProviderConfig(ctx, changed, providerEntry("corp", at(7))); err != nil {
+	if err := s.UpdateProviderConfig(ctx, changed, providerEntry("corp", at(7)), nil); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -220,7 +221,7 @@ func testProviderUpdate(t *testing.T, s Store) {
 	stale := changed
 	stale.DisplayName = "Stale"
 
-	staleErr := s.UpdateProviderConfig(ctx, stale, providerEntry("corp", at(8)))
+	staleErr := s.UpdateProviderConfig(ctx, stale, providerEntry("corp", at(8)), nil)
 	if !errors.Is(staleErr, session.ErrProviderChanged) {
 		t.Fatalf("update of a read version = %v, want ErrProviderChanged", staleErr)
 	}
@@ -233,7 +234,7 @@ func testProviderUpdate(t *testing.T, s Store) {
 	missing := newProviderConfig("none")
 	missing.Version = 2
 
-	if err := s.UpdateProviderConfig(ctx, missing, providerEntry("none", at(8))); !errors.Is(
+	if err := s.UpdateProviderConfig(ctx, missing, providerEntry("none", at(8)), nil); !errors.Is(
 		err, session.ErrProviderNotFound,
 	) {
 		t.Fatalf("update of an unknown provider = %v, want ErrProviderNotFound", err)
@@ -252,7 +253,7 @@ func testProviderDelete(t *testing.T, s Store) {
 	mustCreateProvider(t, s, newProviderConfig("co"))
 	mustSubjectPrincipal(t, s, "prn-1", "corp:248289761001")
 
-	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(6))); !errors.Is(
+	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(6)), nil); !errors.Is(
 		err, session.ErrProviderInUse,
 	) {
 		t.Fatalf("delete of a provider with a principal = %v, want ErrProviderInUse", err)
@@ -265,13 +266,13 @@ func testProviderDelete(t *testing.T, s Store) {
 		t.Fatalf("delete principal: %v", err)
 	}
 
-	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(8))); !errors.Is(
+	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(8)), nil); !errors.Is(
 		err, session.ErrProviderInUse,
 	) {
 		t.Fatalf("delete of a provider with a deleted principal = %v, want ErrProviderInUse", err)
 	}
 
-	if err := s.DeleteProviderConfig(ctx, "co", providerEntry("co", at(8))); err != nil {
+	if err := s.DeleteProviderConfig(ctx, "co", providerEntry("co", at(8)), nil); err != nil {
 		t.Fatalf("delete of a provider with no principal: %v", err)
 	}
 
@@ -279,7 +280,7 @@ func testProviderDelete(t *testing.T, s Store) {
 		t.Fatalf("get after a delete = %v, want ErrProviderNotFound", err)
 	}
 
-	if err := s.DeleteProviderConfig(ctx, "co", providerEntry("co", at(9))); !errors.Is(
+	if err := s.DeleteProviderConfig(ctx, "co", providerEntry("co", at(9)), nil); !errors.Is(
 		err, session.ErrProviderNotFound,
 	) {
 		t.Fatalf("second delete = %v, want ErrProviderNotFound", err)
@@ -319,17 +320,17 @@ func testProviderChangeAppendsEntry(t *testing.T, s Store) {
 	mustCreateProvider(t, s, corp)
 
 	corp.Version, corp.UpdatedAt = 2, at(6)
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6))); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), nil); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7))); !errors.Is(
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil); !errors.Is(
 		err, session.ErrProviderChanged,
 	) {
 		t.Fatalf("stale update = %v, want ErrProviderChanged", err)
 	}
 
-	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(8))); err != nil {
+	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(8)), nil); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 

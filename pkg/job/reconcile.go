@@ -886,6 +886,16 @@ func (run *reconcileRun) denyDefaults(ctx context.Context, j *Job) error {
 	}
 	e := run.entry(j, identity.ActionJobReconcile, "cannot verify the approval defaults")
 	e.Outcome = audit.OutcomeDenied
+	// The job document shows the wait, so a person can see why the job does
+	// not dispatch. A job that already shows it gets the entry only.
+	if store, ok := run.r.cfg.Store.(defaultStore); ok && j.State == StateQueued && j.Wait != WaitApprovalDefaults {
+		err = store.HoldDefaults(ctx, j, f, e)
+		if err == nil {
+			return nil
+		}
+		run.r.cfg.Log.WarnContext(ctx, "job reconcile could not show the approval default wait",
+			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
+	}
 	if err := run.r.denier.DenyStart(ctx, f, e); err != nil {
 		return fmt.Errorf("record the approval default refusal: %w", err)
 	}

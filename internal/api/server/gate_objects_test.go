@@ -865,7 +865,7 @@ func TestAccessLimitNamesOnlyManagedGroups(t *testing.T) {
 		{
 			"the group decision fails",
 			failingGroupReachGates{gateAuthorizer: adminGates(), err: errPrincipalsDown},
-			groupInPrincipal, http.StatusForbidden, false, true,
+			groupInPrincipal, http.StatusServiceUnavailable, false, false,
 		},
 	}
 
@@ -944,6 +944,10 @@ func runAccessLimitGroupCase(t *testing.T, tt accessLimitGroupCase, reason strin
 		checkLimitGroupReachDenial(t, st, reason)
 	}
 
+	if tt.status == http.StatusServiceUnavailable {
+		checkLimitGroupReachFailure(t, st, rec)
+	}
+
 	read := serveGate(t, h, gateCall{http.MethodGet, item, "", ""})
 	if tt.stored {
 		wantStatus(t, read, http.StatusOK)
@@ -1014,6 +1018,39 @@ func checkLimitGroupReachDenial(t *testing.T, st *sqlite.Store, reason string) {
 
 	if !strings.HasPrefix(denied[0].Reason, reason) {
 		t.Errorf("reason = %q, want it to start with %q", denied[0].Reason, reason)
+	}
+}
+
+// checkLimitGroupReachFailure fails unless a save whose group decision failed
+// answers the code gate.unavailable, and acme holds one entry of the gate
+// management action with the outcome failure and no denied entry: a decision
+// error is an internal error, not a refusal of the author.
+func checkLimitGroupReachFailure(t *testing.T, st *sqlite.Store, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if !strings.Contains(rec.Body.String(), `"errorCode":"gate.unavailable"`) {
+		t.Errorf("body = %s, want the code gate.unavailable", rec.Body.String())
+	}
+
+	failures, denials := 0, 0
+
+	entries := listNamespaceEntries(t, st, "acme")
+	for i := range entries {
+		if entries[i].Action != string(identity.ActionNamespaceManageGates) {
+			continue
+		}
+
+		if entries[i].Outcome == audit.OutcomeFailure {
+			failures++
+		}
+
+		if entries[i].Outcome == audit.OutcomeDenied {
+			denials++
+		}
+	}
+
+	if failures != 1 || denials != 0 {
+		t.Fatalf("entries = %+v, want one failure and no denial", entries)
 	}
 }
 
@@ -1614,8 +1651,9 @@ func installationWriteStaleSession(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: []namespace.Name{"acme"}, hostile: nil, passwords: nil, failPolicyRead: nil,
 		idempotency: false, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 	stale := e.staleSession(t)
 

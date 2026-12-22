@@ -64,6 +64,7 @@ func newSelfServiceHandler(svc services, cfg *settings, onFailure func()) (http.
 	}
 
 	handler, err := selfserviceapi.NewHandler(selfserviceapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Blueprints:     blueprints,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,

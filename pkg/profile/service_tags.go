@@ -1,0 +1,311 @@
+package profile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/notify"
+)
+
+// tagChange is the content of a write of one tag: the revision that the tag
+// names after the write. A Revision of 0 deletes the tag.
+type tagChange struct {
+	Name     TagName
+	Revision int
+	Reason   string
+}
+
+// latestTag is the tag latest of p, which names its newest revision.
+func latestTag(p Profile) Tag {
+	return Tag{Name: TagLatest, Revision: p.Latest, UpdatedBy: "", UpdatedAt: p.UpdatedAt}
+}
+
+// Tags reads the tags of a profile: latest first, then the other tags by
+// name. It needs profile:read.
+func (s *Service) Tags(ctx context.Context, a *Actor, t Target) (Profile, []Tag, error) {
+	p, err := s.Get(ctx, a, t)
+	if err != nil {
+		return Profile{}, nil, err
+	}
+
+	tags, err := s.store.Tags(ctx, t.Namespace, p.ID)
+	if err != nil {
+		return Profile{}, nil, fmt.Errorf("read tags of %s: %w", p.Name, err)
+	}
+
+	return p, append([]Tag{latestTag(p)}, tags...), nil
+}
+
+// Tag reads one tag of a profile. It needs profile:read. ErrNotFound for a
+// tag that does not exist.
+func (s *Service) Tag(ctx context.Context, a *Actor, t Target, name TagName) (Profile, Tag, error) {
+	name, err := ParseTagName(string(name))
+	if err != nil {
+		return Profile{}, Tag{}, err
+	}
+
+	p, tags, err := s.Tags(ctx, a, t)
+	if err != nil {
+		return Profile{}, Tag{}, err
+	}
+
+	for _, tag := range tags {
+		if tag.Name == name {
+			return p, tag, nil
+		}
+	}
+
+	return Profile{}, Tag{}, fmt.Errorf("%w: profile %s has no tag %s", ErrNotFound, p.Name, name)
+}
+
+// SetTag creates, moves or deletes a tag of a profile. It needs
+// profile:write. A tag that moves to a revision whose document makes a
+// routing change against the revision before also needs profile:open: a new
+// tag compares against an empty document, as a create does. A refusal of
+// profile:open writes an audit entry with the outcome denied. Nobody moves or
+// deletes latest. A write that names the revision that the tag names already
+// changes nothing and writes no entry. A revision of 0 deletes the tag. The
+// reason of the audit entry is a.By.Reason.
+func (s *Service) SetTag(
+	ctx context.Context, a *Actor, t Target, name TagName, revision int,
+) (Profile, Tag, error) {
+	in := tagChange{Name: name, Revision: revision, Reason: a.By.Reason}
+
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
+	if err != nil {
+		return Profile{}, Tag{}, err
+	}
+
+	if checkErr := checkTagChange(in); checkErr != nil {
+		return Profile{}, Tag{}, checkErr
+	}
+
+	from, err := s.currentTag(ctx, p, in.Name)
+	if err != nil {
+		return Profile{}, Tag{}, err
+	}
+
+	if from.Revision == in.Revision {
+		if from.Revision == 0 {
+			return Profile{}, Tag{}, fmt.Errorf("%w: profile %s has no tag %s", ErrNotFound, p.Name, in.Name)
+		}
+
+		return p, from, nil
+	}
+
+	if in.Revision > 0 {
+		if routingErr := s.checkMoveRouting(ctx, a, p, from.Revision, in.Revision); routingErr != nil {
+			return Profile{}, Tag{}, routingErr
+		}
+	}
+
+	return s.writeTag(ctx, a, p, from.Revision, in)
+}
+
+// checkTagChange checks a tag write before the service reads the store.
+// Defense in depth: the store refuses latest and a bad name too; this check
+// stays so that the service answers before any read, and does not rely on
+// the store.
+func checkTagChange(in tagChange) error {
+	name, err := ParseTagName(string(in.Name))
+	if err != nil {
+		return err
+	}
+
+	if name == TagLatest {
+		return fmt.Errorf("%w: nobody moves or deletes the tag latest: it always names the newest revision",
+			ErrInvalid)
+	}
+
+	if in.Revision < 0 {
+		return fmt.Errorf("%w: revision %d: name a revision of 1 or more", ErrInvalid, in.Revision)
+	}
+
+	if err = audit.ValidateReason(in.Reason); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return nil
+}
+
+// currentTag answers the tag name of p, with Revision 0 when it does not
+// exist.
+func (s *Service) currentTag(ctx context.Context, p Profile, name TagName) (Tag, error) {
+	tags, err := s.store.Tags(ctx, p.Namespace, p.ID)
+	if err != nil {
+		return Tag{}, fmt.Errorf("read tags of %s: %w", p.Name, err)
+	}
+
+	for _, tag := range tags {
+		if tag.Name == name {
+			return tag, nil
+		}
+	}
+
+	return Tag{Name: name, Revision: 0, UpdatedBy: "", UpdatedAt: p.UpdatedAt}, nil
+}
+
+// checkMoveRouting refuses a move of a tag from the revision from to the
+// revision to that makes a routing change, unless the caller holds
+// profile:open. A from of 0 compares against an empty document. The revision
+// to must not be retracted: ErrInvalid.
+func (s *Service) checkMoveRouting(ctx context.Context, a *Actor, p Profile, from, to int) error {
+	after, err := s.openableDocument(ctx, p, to)
+	if err != nil {
+		return err
+	}
+
+	var before *Document
+
+	if from > 0 {
+		if before, err = s.revisionDocument(ctx, p, from); err != nil {
+			return err
+		}
+	}
+
+	changes := RoutingChanges(before, after)
+	if len(changes) == 0 {
+		return nil
+	}
+
+	authErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileOpen)
+	if authErr == nil {
+		return nil
+	}
+
+	if !errors.Is(authErr, identity.ErrDenied) {
+		return authErr
+	}
+
+	return s.refuse(ctx, a, p, identity.ActionProfileOpen, &RoutingError{Changes: changes})
+}
+
+// openableDocument reads and parses revision number of p, and refuses a
+// retracted revision with ErrInvalid: nobody opens, imports, tags or rolls
+// back to it.
+func (s *Service) openableDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
+	if err != nil {
+		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+	}
+
+	if r.Retracted != nil {
+		return nil, fmt.Errorf("%w: revision %d of %s is retracted: name a revision that is not retracted",
+			ErrInvalid, number, p.Name)
+	}
+
+	doc, err := ParseDocument(r.Document)
+	if err != nil {
+		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+	}
+
+	return doc, nil
+}
+
+// revisionDocument reads and parses revision number of p. A revision that
+// does not exist is ErrNotFound.
+func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
+	if err != nil {
+		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+	}
+
+	doc, err := ParseDocument(r.Document)
+	if err != nil {
+		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+	}
+
+	return doc, nil
+}
+
+// refuse writes the audit entry of a change of p that action refused, with
+// the outcome denied, and answers err. If the entry cannot be written, the
+// answer holds both errors.
+func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, action identity.Action, err error) error {
+	fence, fenceErr := s.fence(ctx, p.Namespace)
+	if fenceErr != nil {
+		return errors.Join(err, fenceErr)
+	}
+
+	e := s.entry(a, record{
+		ns: p.Namespace, action: action, id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
+	})
+	e.Outcome = audit.OutcomeDenied
+
+	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
+		return errors.Join(err, fmt.Errorf("record refused change of %s: %w", p.Name, appendErr))
+	}
+
+	return err
+}
+
+// writeTag stores the move of the tag in.Name of p from the revision from,
+// with its audit entry, and sends the notification.
+func (s *Service) writeTag(ctx context.Context, a *Actor, p Profile, from int, in tagChange) (Profile, Tag, error) {
+	fence, err := s.fence(ctx, p.Namespace)
+	if err != nil {
+		return Profile{}, Tag{}, err
+	}
+
+	at := s.now().UTC()
+	move := TagMove{
+		Namespace: p.Namespace, Profile: p.ID, Name: in.Name, From: from, To: in.Revision,
+		By: a.Principal.Subject, At: at,
+	}
+
+	e := s.entry(a, record{
+		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: in.Revision,
+		kind: audit.KindChange, reason: in.Reason,
+	})
+	e.Changes = append(e.Changes, tagAuditChange(in.Name, from, in.Revision))
+
+	if err = s.store.SetTag(ctx, move, fence, []audit.Entry{e}); err != nil {
+		return Profile{}, Tag{}, fmt.Errorf("set tag %s of %s: %w", in.Name, p.Name, err)
+	}
+
+	s.notify(ctx, &notice{
+		typ: notify.ProfileTagChanged, p: p, subject: a.Principal.Subject,
+		summary: tagSummary(p, in.Name, from, in.Revision),
+		dedupe: string(in.Name) + ":" + itoa(from) + ":" + itoa(in.Revision) + ":" +
+			at.Format("20060102T150405.000000000Z"),
+		attrs: map[string]string{"tag": string(in.Name), "from": itoa(from), "to": itoa(in.Revision)},
+	})
+
+	return p, Tag{Name: in.Name, Revision: in.Revision, UpdatedBy: move.By, UpdatedAt: at}, nil
+}
+
+// tagAuditChange is the change of a tag in an audit entry: the revision
+// before and after, with no old value for a new tag and an empty new value
+// for a deleted tag.
+func tagAuditChange(name TagName, from, to int) audit.Change {
+	c := audit.Change{Key: "tag " + string(name), Old: nil, New: "", Layer: "", TakesEffect: ""}
+
+	if from > 0 {
+		old := itoa(from)
+		c.Old = &old
+	}
+
+	if to > 0 {
+		c.New = itoa(to)
+	}
+
+	return c
+}
+
+// tagSummary is the summary of the notification of a tag change.
+func tagSummary(p Profile, name TagName, from, to int) string {
+	where := "profile " + string(p.Name) + " in namespace " + p.Namespace.String()
+
+	switch {
+	case from == 0:
+		return "Tag " + string(name) + " of " + where + " was created at revision " + itoa(to) + "."
+	case to == 0:
+		return "Tag " + string(name) + " of " + where + " was deleted. It named revision " + itoa(from) + "."
+	default:
+		return "Tag " + string(name) + " of " + where + " moved from revision " + itoa(from) + " to revision " +
+			itoa(to) + "."
+	}
+}

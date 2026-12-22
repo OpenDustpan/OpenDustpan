@@ -30,6 +30,7 @@ Changed by:
 - ADR 299 changes decisions 12 and 15: the `job.review-watch` poll ends.
 - ADR 314 extends: what a job is for.
 - ADR 353 extends decision 4: a fifth phase kind, check.
+- ADR 428 changes decision 20: the job token may also make the two start-up organization reads of OpenTofu, for its own organization only.
 .
 ## Context
 

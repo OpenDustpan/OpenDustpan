@@ -6,6 +6,16 @@ const pgColDocumentSha256 = "document_sha256"
 // pgColBody is the column that holds a body.
 const pgColBody = "body"
 
+// pgColProfileID is the column that holds the ID of a profile.
+const pgColProfileID = "profile_id"
+
+// pgColTargetID is the column that holds the ID of the object that a row
+// points to.
+const pgColTargetID = "target_id"
+
+// pgColLabelKey is the column that holds the key of a label.
+const pgColLabelKey = "label_key"
+
 // pgCopyProfileTables holds the COPY columns of the profile tables and the issuer tables, in the
 // order of backup.Tables.
 func pgCopyProfileTables() []pgCopyTable {
@@ -14,7 +24,7 @@ func pgCopyProfileTables() []pgCopyTable {
 			table: "profiles",
 			columns: []string{
 				pgColNamespaceID, "id", pgColName, "latest", pgColCreatedBy, pgColCreatedAtMs, pgColUpdatedAtMs,
-				"deleted_at_ms",
+				"deleted_at_ms", "purge_after_ms", "deletion_protection",
 			},
 			orderBy: []string{pgColNamespaceID, "id"},
 		},
@@ -22,7 +32,7 @@ func pgCopyProfileTables() []pgCopyTable {
 			table: "profile_revisions",
 			columns: []string{
 				pgColNamespaceID,
-				"profile_id",
+				pgColProfileID,
 				pgColNumber,
 				"document",
 				pgColDocumentSha256,
@@ -30,7 +40,32 @@ func pgCopyProfileTables() []pgCopyTable {
 				pgColCreatedAtMs,
 				pgColReason,
 			},
-			orderBy: []string{pgColNamespaceID, "profile_id", pgColNumber},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
+		},
+		{
+			table:   "profile_references",
+			columns: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
+		},
+		{
+			table: "profile_tags",
+			columns: []string{
+				pgColNamespaceID, pgColProfileID, pgColName, pgColNumber, pgColUpdatedBy, pgColUpdatedAtMs,
+			},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColName},
+		},
+		{
+			table:   "profile_labels",
+			columns: []string{pgColNamespaceID, pgColProfileID, pgColLabelKey, "label_value"},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColLabelKey},
+		},
+		{
+			table: "profile_retractions",
+			columns: []string{
+				pgColNamespaceID, pgColProfileID, pgColNumber, "replacement", pgColReason, "retracted_by",
+				"retracted_at_ms",
+			},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
 		},
 		{
 			table: "issuer_keys",

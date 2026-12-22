@@ -88,6 +88,10 @@ type Config struct {
 	Moves         MoveChecker
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -120,6 +124,8 @@ type Config struct {
 
 // Handler serves the inventory API under /api/inventory/.
 type Handler struct {
+	dependents    DependentSources
+	addresses     route.AddressChecker
 	namespaces    *namespace.Service
 	units         coreinventory.Reader
 	deleted       coreinventory.DeletedReader
@@ -175,6 +181,11 @@ func (cfg Config) validate() error {
 // NewHandler returns a Handler. Every Config field except Now, Collections
 // and Sessions is required.
 func NewHandler(cfg Config) (*Handler, error) {
+	return NewHandlerWithDependents(cfg, nil)
+}
+
+// NewHandlerWithDependents enables declaration reads when the store supplies a graph.
+func NewHandlerWithDependents(cfg Config, sources DependentSources) (*Handler, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -200,6 +211,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
+		dependents:    sources,
 		views:         viewState,
 		namespaces:    cfg.Namespaces,
 		units:         cfg.Units,
@@ -218,6 +230,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions:      cfg.Sessions,
 		authz:         cfg.Authorizer,
 		guard:         recorder.WithLimiter(cfg.DenialLimiter).WithSurface("inventory"),
+		addresses:     cfg.AddressGate,
 		publicURL:     publicURL,
 		logger:        cfg.Logger,
 		now:           clockOf(cfg.Now),
@@ -716,6 +729,8 @@ func classifyCollection(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusConflict, errcode.CollectionChanged, err.Error()), true
 	case errors.Is(err, collection.ErrNoCollection):
 		return problem.New(http.StatusConflict, errcode.UnitNoCollection, err.Error()), true
+	case errors.Is(err, collection.ErrGateConflict):
+		return problem.New(http.StatusConflict, errcode.CollectionGateConflict, err.Error()), true
 	case errors.Is(err, collection.ErrMoveOutOfLockedCollection):
 		return problem.New(http.StatusConflict, errcode.CollectionMoveOutLocked, err.Error()), true
 	}

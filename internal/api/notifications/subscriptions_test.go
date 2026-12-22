@@ -36,9 +36,17 @@ type subscriptionWire struct {
 }
 
 type filterWire struct {
-	Types       []string `json:"types"`
-	Objects     []string `json:"objects"`
-	MinSeverity string   `json:"minSeverity"`
+	Types       []string          `json:"types"`
+	Objects     []filterEntryWire `json:"objects"`
+	Tools       []string          `json:"tools"`
+	MinSeverity string            `json:"minSeverity"`
+}
+
+type filterEntryWire struct {
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	Reference string `json:"reference"`
+	Missing   bool   `json:"missing"`
 }
 
 type deliveryWire struct {
@@ -677,7 +685,7 @@ func TestRedeliver(t *testing.T) {
 		ID:        "sub-aaaaaaaaaaaaaaaaaaaa",
 		Namespace: "other",
 		Sink:      "snk-aaaaaaaaaaaaaaaaaaaa",
-		Filter:    filterWire{Types: nil, Objects: nil, MinSeverity: "info"},
+		Filter:    filterWire{Types: nil, Objects: nil, Tools: nil, MinSeverity: "info"},
 		State:     "active",
 		Reason:    "",
 		CreatedBy: "admin",

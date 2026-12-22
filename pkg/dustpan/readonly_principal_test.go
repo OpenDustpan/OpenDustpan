@@ -25,16 +25,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// seedReadOnlyPrincipals stores the role that holds namespace:read and
-// unit:read only, a service principal and a workload principal, and grants
-// the role to both on acme.
+// seedReadOnlyPrincipals stores the role that holds namespace:read,
+// collection:read and unit:read only, a service principal and a workload
+// principal, and grants the role to both on acme.
 func seedReadOnlyPrincipals(t *testing.T, st *sqlite.Store) {
 	t.Helper()
 
 	at := time.Unix(0, 0)
 	readOnly := access.Role{
 		CreatedAt: at, UpdatedAt: at, ID: ctxReadOnlyRole, Name: "read only", Description: "", BuiltIn: false,
-		Actions: []identity.Action{identity.ActionNamespaceRead, identity.ActionUnitRead},
+		Actions: []identity.Action{
+			identity.ActionNamespaceRead, identity.ActionCollectionRead, identity.ActionUnitRead,
+		},
 	}
 
 	if err := st.CreateRole(t.Context(), readOnly, storetest.ServerChange(at, "role:"+ctxReadOnlyRole)); err != nil {
@@ -58,7 +60,8 @@ type unitIDWire struct {
 }
 
 // TestReadOnlyPrincipalReadsAndCannotWrite shows that a service principal and
-// a workload principal that hold only namespace:read and unit:read on a
+// a workload principal that hold only namespace:read, collection:read and
+// unit:read on a
 // namespace can read the unit list and the context of a unit, and get 403 on
 // each route that changes data. The test stores both principals with their
 // kind; the server has no trust-rule token exchange yet, so it does not sign
@@ -68,8 +71,17 @@ func TestReadOnlyPrincipalReadsAndCannotWrite(t *testing.T) {
 
 	w := newContextWorld(t)
 
+	// The collection that the write routes of a collection name. A route that
+	// resolves its collection before the authorization answers 404 for a
+	// collection that does not exist, so the collection must exist for the 403.
+	code, body := w.call(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", ctxAdminToken,
+		`{"name":"core"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create collection core: status = %d: %s", code, body)
+	}
+
 	// The tags of a stack are its labels in the unit list.
-	code, body := w.call(t, http.MethodPatch, "/api/stacks/acme/web/prod/tags", ctxAdminToken, `{"team":"platform"}`)
+	code, body = w.call(t, http.MethodPatch, "/api/stacks/acme/web/prod/tags", ctxAdminToken, `{"team":"platform"}`)
 	if code != http.StatusNoContent && code != http.StatusOK {
 		t.Fatalf("set stack tags: status = %d: %s", code, body)
 	}
@@ -221,6 +233,7 @@ func writeTargets(t *testing.T, w *contextWorld) []writeTarget {
 	logger := slog.New(slog.DiscardHandler)
 
 	units, err := inventoryapi.NewHandler(inventoryapi.Config{
+		AddressGate:    nil,
 		Placements:     nil,
 		OutputSharing:  nil,
 		Outputs:        nil,
@@ -251,6 +264,7 @@ func writeTargets(t *testing.T, w *contextWorld) []writeTarget {
 	}
 
 	contexts, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:    nil,
 		Audit:          st,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,

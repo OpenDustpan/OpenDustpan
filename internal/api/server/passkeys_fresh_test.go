@@ -91,14 +91,14 @@ func wantFreshRefusal(t *testing.T, who string, rec *httptest.ResponseRecorder) 
 // TestFactorChangeNeedsFreshStepSettingOff checks that with the setting
 // freshAuthEnabled off, a passkey begin, finish and removal and a local-user
 // reset still get 403 mfa.fresh-step-required, for an access token and for a
-// console session whose sign-in is older than the token freshness window. The
+// console session whose sign-in is older than the fresh-authentication window. The
 // fresh step of these factor changes does not follow the setting.
 func TestFactorChangeNeedsFreshStepSettingOff(t *testing.T) {
 	t.Parallel()
 
 	f := newFactorFixture(t)
 	carol := createRouteLocalUser(t, f)
-	stale := f.sessions.Now().Add(-(session.DefaultTokenFreshness + time.Minute))
+	stale := f.sessions.Now().Add(-(session.DefaultFreshAuth + time.Minute))
 
 	for _, c := range factorChanges(carol) {
 		wantFreshRefusal(t, c.name+" with an access token",

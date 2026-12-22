@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -27,7 +28,8 @@ type Tokens interface {
 // grants of the group, and a grant on a service principal with a delegation
 // action lets its holder act as that principal, with every grant that it
 // has now or gets later, so the reach of each such principal must fit
-// inside the reach of the caller. access.Service meets it.
+// inside the reach of the caller. It also checks a change of the trust of a
+// group against the reach of the group. access.Service meets it.
 type GroupReach interface {
 	// CheckGroupReach returns an error that wraps identity.ErrDenied when
 	// the reach of caller does not hold every action that the current
@@ -38,6 +40,13 @@ type GroupReach interface {
 	// groupID, by caller, runs in its write: the check of CheckGroupReach,
 	// with the reads of the transaction.
 	GroupReachCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupTrustCheck returns the check that a change of the trust of the
+	// group groupID, by caller, runs in its write transaction: caller still
+	// holds server:manage-sign-in on the installation, and the reach of
+	// caller covers the reach of the group. The check refuses with an error
+	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
+	// cannot read what it needs.
+	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
@@ -93,6 +102,8 @@ type Service struct {
 	tempAdmins        TempAdmins
 	tokens            Tokens
 	installationReach InstallationReach
+	testPeriod        breakGlassTestPeriod
+	trust             groupTrustGuards
 	now               func() time.Time
 	newID             func(prefix string) string
 }
@@ -125,6 +136,8 @@ func NewService(cfg Config) (*Service, error) {
 		tempAdmins:        cfg.TempAdmins,
 		tokens:            cfg.Tokens,
 		installationReach: nil,
+		testPeriod:        nil,
+		trust:             groupTrustGuards{reach: nil, fresh: freshstep.Guard{}},
 		now:               now,
 		newID:             newID,
 	}, nil
@@ -412,6 +425,14 @@ func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller ide
 
 	if err = refuseBuiltinPrincipal(p); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
+	}
+
+	// Defense in depth: the HTTP handler sends a break-glass target to
+	// DeleteBreakGlass, and the store refuses a plain delete of a break-glass
+	// row. This check stays so that a new caller cannot delete one without
+	// its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return fmt.Errorf("delete principal %q: %w", id, ErrBreakGlassNeedsNotice)
 	}
 
 	if p.Namespace == "" {
@@ -1022,8 +1043,8 @@ const housekeepingMemberCause = "a housekeeping principal holds no membership"
 // member returns the principal with the ID principalID, for the add of a
 // member, and the zero Principal when no such principal exists: the store
 // refuses the membership then. It refuses a principal that cannot be a
-// member of a group: a principal of a namespace, and a record with the
-// subject of the namespace service principal.
+// member of a group: a principal of a namespace, and a record with a
+// reserved subject.
 func (s *Service) member(ctx context.Context, principalID string) (Principal, error) {
 	p, err := s.store.GetPrincipal(ctx, principalID)
 	if errors.Is(err, ErrNotFound) {
@@ -1049,7 +1070,7 @@ func (s *Service) member(ctx context.Context, principalID string) (Principal, er
 }
 
 // refuseServiceRecord returns ErrReservedSubject when the principal with the
-// ID id exists and has the subject of a namespace service principal. No record
+// ID id exists and has a reserved subject. No record
 // should have it, so no API changes one that a restore or a row of another
 // version put in the store. An unknown principal returns nil: the store
 // reports it.
@@ -1325,6 +1346,14 @@ func (s *Service) removeStoredPrincipal(
 	// Refuse a changed row before the store checks its source again.
 	if err = refuseBuiltinPrincipal(p); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
+	}
+
+	// Defense in depth: the HTTP handler sends a break-glass target to
+	// DeleteBreakGlass, and the store refuses a plain delete of a break-glass
+	// row. This check stays so that a new caller cannot delete one without
+	// its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return fmt.Errorf("delete principal %q: %w", id, ErrBreakGlassNeedsNotice)
 	}
 
 	if p.Namespace == "" {

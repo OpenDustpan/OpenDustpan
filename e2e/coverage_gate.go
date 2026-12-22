@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // coverageGateConfig holds no gate, no access limit, no approval default and no approval rule: the route
@@ -72,7 +73,7 @@ func (coverageGateConfig) AccessLimit(context.Context, gate.Scope, gate.ID) (gat
 }
 
 func (coverageGateConfig) PutAccessLimit(
-	context.Context, gate.AccessLimit, int64, audit.Entry,
+	context.Context, gate.AccessLimit, int64, identity.Principal, audit.Entry,
 ) (gate.AccessLimit, error) {
 	return gate.AccessLimit{}, gate.ErrNotFound
 }
@@ -134,8 +135,8 @@ const installationPath = "/api/dustpan/v1"
 const gateObjectCoveringTest = "TestGateRoutes"
 
 // gateObjectAllowEntries returns the routes of the gates and the access limits
-// of a namespace, of a collection, of a unit and of the installation. The steps of
-// gateObjectCoveringTest drive each one through the real server on each store.
+// of a namespace, a collection, a unit and the installation, plus the namespace
+// starter pack list and install. Each covering test uses the real server.
 func gateObjectAllowEntries() []AllowEntry {
 	reason := "Operator and console route: no CLI manages gates or access limits. " +
 		"The harness step calls it through the real server and checks the answer."
@@ -151,7 +152,23 @@ func gateObjectAllowEntries() []AllowEntry {
 
 	const item = "/{id}"
 
-	out := make([]AllowEntry, 0, 2*4*len(bases))
+	const testReason = "Neither CLI knows the starter gate packs. The test calls the route on each store."
+
+	// TestGatePackCatalog lists the packs with a personal token before and after
+	// grant removal, and installs one.
+	packs := []AllowEntry{
+		{
+			Method: http.MethodGet, Path: namespacePath + "/gate-packs",
+			CoveringTest: "TestGatePackCatalog", Reason: testReason,
+		},
+		{
+			Method: http.MethodPost, Path: namespacePath + "/gate-packs/{id}/install",
+			CoveringTest: "TestGatePackCatalog", Reason: testReason,
+		},
+	}
+
+	out := make([]AllowEntry, 0, 2*4*len(bases)+len(packs))
+	out = append(out, packs...)
 
 	for _, base := range bases {
 		for _, kind := range []string{"/gates", "/access-limits"} {

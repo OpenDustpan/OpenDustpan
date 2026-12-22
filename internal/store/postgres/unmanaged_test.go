@@ -159,7 +159,8 @@ func ensurePool(t *testing.T, s *postgres.Store, fence namespace.Fence, name str
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 
 	_, err = s.Runners().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: fence.Namespace, Name: name, Purpose: purpose, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: fence.Namespace, Name: name, Purpose: purpose, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      at, UpdatedAt: at,

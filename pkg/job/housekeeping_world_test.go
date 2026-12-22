@@ -204,7 +204,8 @@ func newReconcileRigOver(
 	}
 
 	queued := &queuedStore{
-		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: denyErr,
+		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: denyErr, held: nil,
+		holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
 	inner := freezingStore{queuedStore: queued, listedFreezes: freezes}

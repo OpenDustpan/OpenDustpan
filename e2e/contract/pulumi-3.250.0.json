@@ -249,33 +249,7 @@
       ]
     },
     {
-      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/checkpoint",
-      "answers": [
-        {
-          "status": 200,
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        }
-      ]
-    },
-    {
-      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/checkpointdelta",
-      "answers": [
-        {
-          "status": 200,
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        }
-      ]
-    },
-    {
-      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/checkpointverbatim",
+      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/journalentries",
       "answers": [
         {
           "status": 200,

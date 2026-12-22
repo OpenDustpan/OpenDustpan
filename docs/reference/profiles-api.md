@@ -12,26 +12,54 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 
 ## Paths
 
-| Method and path | Action | Answer |
+| Method and path | Action, on | Answer |
 | --- | --- | --- |
-| `GET /profiles` | `profile:read` | One page of the profiles of the namespace |
-| `POST /profiles` | `profile:write` | The new profile, with revision 1 |
-| `GET /profiles/{profile}` | `profile:read` | The profile |
-| `DELETE /profiles/{profile}` | `profile:manage` | No body |
-| `GET /profiles/{profile}/revisions` | `profile:read` | One page of the revisions, newest first |
-| `POST /profiles/{profile}/revisions` | `profile:write` | The profile, with the new revision |
-| `GET /profiles/{profile}/revisions/{revision}` | `profile:read` | The document and the entries of one revision. `revision` is a number or `latest`. |
-| `POST /profiles/{profile}/open` | `profile:open` | The session ID and its end. Never a value |
-| `GET /profile-sessions/{session}` | `profile:open` | The values of the session, with the secrets |
+| `GET /profiles` | `profile:read`, the namespace | One page of the profiles of the namespace |
+| `POST /profiles` | `profile:write`, the namespace | The new profile, with revision 1 |
+| `GET /profiles/{profile}` | `profile:read`, the profile | The profile |
+| `DELETE /profiles/{profile}` | `profile:manage`, the profile | No body. A soft delete |
+| `GET /deleted-profiles` | `profile:read`, the namespace | One page of the deleted profiles of the namespace |
+| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace | The restored profile. `{profile}` is the `prf-` ID |
+| `GET /profiles/{profile}/settings` | `profile:read`, the profile | The settings of the profile |
+| `PATCH /profiles/{profile}/settings` | `profile:manage`, the profile | The settings after the change |
+| `GET /profiles/{profile}/revisions` | `profile:read`, the profile | One page of the revisions, newest first |
+| `POST /profiles/{profile}/revisions` | `profile:write`, the profile | The profile, with the new revision |
+| `GET /profiles/{profile}/revisions/{revision}` | `profile:read`, the profile | The document and the entries of one revision. `revision` is a number, `latest` or a tag. |
+| `POST /profiles/{profile}/rollback` | `profile:write` | The profile, with the new revision. A save of the document of an earlier revision |
+| `POST /profiles/{profile}/revisions/{revision}/retract` | `profile:manage` | The retracted revision |
+| `GET /profiles/{profile}/diff` | `profile:read`, and `profile:open` with `showSecrets` | The change of the text and of each secret path between two revisions |
+| `GET /profiles/{profile}/tags` | `profile:read` | The tags of the profile: `latest` first, then the other tags by name |
+| `GET /profiles/{profile}/tags/{tag}` | `profile:read` | One tag and the revision that it names |
+| `PUT /profiles/{profile}/tags/{tag}` | `profile:write` | Creates or moves the tag. The answer is the tag |
+| `DELETE /profiles/{profile}/tags/{tag}` | `profile:write` | No body |
+| `GET /profiles/{profile}/labels` | `profile:read` | The labels of the profile |
+| `PATCH /profiles/{profile}/labels` | `profile:write` | Changes the labels. The answer is the labels |
+| `GET /profile-labels` | `profile:read` | Each label key of the live profiles of the namespace, with its values |
+| `POST /profiles/{profile}/open` | `profile:open`, the profile and each profile that it imports | The session ID and its end. Never a value |
+| `GET /profile-sessions/{session}` | `profile:open`, the profile that the session opened | The values of the session, with the secrets |
 
 A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
 can delete a profile.
 
 The built-in roles give `profile:read` to each role that holds
-`namespace:read`. The role `admin` holds all the profile actions. A grant
-of a profile action works on a namespace. A grant on one profile does not
-exist yet.
+`namespace:read`. The role `admin` holds all the profile actions.
+
+The object of an action on one profile is `profile/<namespace>/<prf-ID>`. The
+server checks the action with the grants on the profile, on its profile
+folder (the first segment of a name with two segments), on the namespace and
+on the installation. So a grant on the namespace gives the action on each
+profile of the namespace. A grant on one profile names its ID, so a rename
+keeps the grant, and a grant on a deleted profile gives nothing. A grant on
+the folder `payments` (`profile-folder/<namespace>/payments`) gives the action
+on each profile whose name starts with `payments/`. To give a grant on one
+profile or one folder, see
+[Roles and grants](../guides/roles-and-grants.md).
+
+A list and a create act on the namespace. A caller with a grant on one profile
+only gets 403 on `GET /profiles`: it reads the profile by its name or its ID.
+A caller with no access gets 403 for a profile that does not exist too. A
+caller that holds `profile:read` on the namespace gets 404 for it.
 
 ## Names and IDs
 
@@ -221,6 +249,11 @@ import cannot change: the open answers 422. An expression reads `values`
 only: any other name answers 422. A profile with a provider block answers
 422, because no provider runs yet.
 
+A value that an expression computes from a secret is a secret too. The server
+finds the reads in the syntax of the expression. An index that is not a string
+literal, for example `values.db[values.key]`, counts as a read of all of
+`values.db`.
+
 An open needs `profile:open` only, with no fresh sign-in. A personal token
 opens with no recent sign-in. A job token answers 403. This differs from the
 reveal, which needs a console session with a recent sign-in. An open writes
@@ -229,7 +262,9 @@ profiles that it read, and never a value. A denial writes one entry with the
 outcome `denied`.
 
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
-and answers at most 4 MiB. The server sets no limit on the number of live
+and answers at most 4 MiB. The values that its expressions compute have the
+same limit of 4 MiB in total. Each computed value also counts 24 bytes of
+overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -246,10 +281,18 @@ curl -s -H "Authorization: token $TOKEN" \
 `?path=region` reads one path. An unknown path answers 404. The answer has
 `Cache-Control: no-store`, because it can hold secrets.
 
-A read checks `profile:open` again. After the grant ends, the read answers
-403 and deletes the session. A read by another principal answers 404: it never
-shows that the session exists. A session that ended answers 404. A forged ID
-answers 404.
+A read checks `profile:open` again on the profile and on each profile that the
+open imported. After one of these grants ends, the read answers 403 and
+deletes the session. A new grant does not bring the session back. The audit
+entry of the delete has the reason `the server deletes the open session after
+a denied read`. If the delete fails, the
+reason is `the server could not delete the open session after a denied read`.
+The session then stays until it expires, and each read of it checks the grants
+again. If the session ended at the same time, the reason is `the open session
+ended before the denied read could delete it`.
+
+A read by another principal answers 404: it never shows that the session
+exists. A session that ended answers 404. A forged ID answers 404.
 
 ## Routing changes
 
@@ -266,6 +309,216 @@ much rather than too little: an index that the server cannot compute counts
 as a read of the whole tree. A create with a provider block is a routing
 change.
 
+## Tags
+
+A tag names one revision of a profile. The tag `latest` always names the
+newest revision. Nobody moves or deletes `latest`: a `PUT` or a `DELETE` of
+it answers 400 with the error code `profile.invalid`.
+
+A profile has at most 32 other tags. A tag name has 1 to 63 characters of
+`a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter, so a tag is never
+read as a revision number.
+
+`PUT /profiles/{profile}/tags/{tag}` creates the tag or moves it. The body
+names the revision, and can hold a reason for the audit entry:
+
+```json
+{"revision": 3, "reason": "Promote revision 3 to stable."}
+```
+
+`DELETE /profiles/{profile}/tags/{tag}` deletes the tag. The query value
+`reason` goes to the audit entry. A `PUT` that names the revision that the
+tag names already changes nothing.
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | A tag name that is not valid, `latest`, or a revision below 1 in the body |
+| 403 `profile.routing-change-needs-open` | A move that is a routing change, and the caller lacks `profile:open` |
+| 404 `profile.not-found` | A revision or a tag that does not exist |
+| 409 `profile.conflict` | Another request changed the tag at the same time. Read the tag again |
+| 422 `profile.limit` | A new tag when the profile has 32 tags besides `latest` |
+
+A tag move compares the document of the revision that the tag names before
+the move with the document of the revision after it, with the rule of
+[Routing changes](#routing-changes). A new tag compares with an empty
+document, as a create does. The refusal writes an audit entry with the
+outcome `denied`.
+
+Each change of a tag writes an audit entry with the revision before and
+after, and sends the notification `profile.tag-changed`. The notification
+names the namespace, the profile, the tag and the two revisions, and never a
+value.
+
+## Rollback
+
+`POST /profiles/{profile}/rollback` saves the document of an earlier revision
+as a new revision. It is a save: it needs `If-Match` with the newest revision,
+`profile:write`, and `profile:open` for a routing change against the newest
+revision. The reads of the document must still resolve. The body names the
+revision, and can hold a reason:
+
+```json
+{"revision": 2, "reason": "Back to the region of last week."}
+```
+
+The answer is 201 with the profile and the new revision, as for a save. The
+audit entry holds the change `rollback to` with the revision.
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
+| 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 412 | `If-Match` does not name the newest revision |
+| 428 | No `If-Match` |
+
+## Retract
+
+`POST /profiles/{profile}/revisions/{revision}/retract` marks a revision that
+nobody opens, imports, tags, rolls back to or reveals. It needs
+`profile:manage` and a reason. The tags of the revision move to the
+replacement that the body names, or, with no replacement, to the newest earlier
+revision that is not retracted:
+
+```json
+{"replacement": 3, "reason": "A secret went into a plain value."}
+```
+
+The newest revision is never retracted: roll back first, then retract. A read
+of the text of a retracted revision still works, and the answer holds
+`retracted` with the replacement, the reason, who retracted it and when. A
+read with `showSecrets` refuses it. `If-Match` is optional: with it, a
+retract on a stale read answers 412.
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | No reason, the newest revision, a retracted replacement, or no earlier revision when the body names no replacement |
+| 403 `profile.routing-change-needs-open` | A tag moves and the move is a routing change, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 404 `profile.not-found` | A revision or a replacement that does not exist |
+| 409 `profile.conflict` | The revision is retracted, or another request changed the profile at the same time |
+
+The retract writes an audit entry with the revision, the replacement and each
+tag that moved, and sends the notification `profile.revision-retracted`.
+
+## Diff
+
+`GET /profiles/{profile}/diff` compares two revisions of one profile, or of
+two profiles of one namespace. The query values:
+
+| Value | Meaning |
+| --- | --- |
+| `from` | Required. The revision to compare from: a number, `latest` or a tag |
+| `to` | The revision to compare to: a number, `latest` or a tag. The default is `latest` |
+| `toProfile` | Another profile of the namespace, by name or ID, for the side `to`. The default is the profile of the path |
+| `showSecrets` | `true` also answers the value of each secret. It needs `profile:open` and a fresh sign-in, as a read with `showSecrets` |
+
+```json
+{
+  "from": {"profile": "prf-k3v9q2m7x4t8p1w6z5r0", "name": "payments/aws-prod", "revision": 6},
+  "to": {"profile": "prf-k3v9q2m7x4t8p1w6z5r0", "name": "payments/aws-prod", "revision": 8},
+  "text": " schemaVersion: 1\n values:\n-  region: eu-west-1\n+  region: us-east-1\n",
+  "secrets": [{"path": "db.password", "change": "unchanged"}]
+}
+```
+
+`text` holds each line of both documents with ` `, `-` or `+` in front. It is
+empty when the documents are equal. With more than 1000 changed lines, it
+shows each old line with `-` and each new line with `+`. A secret shows as a
+`$sealed` value in the text.
+
+`secrets` holds each path of a static secret of either side, with `change`:
+`added` or `removed` for a path on one side. For a path on both sides, the
+answer depends on the caller:
+
+- A caller with `profile:open` on both sides gets `unchanged` or `changed`.
+  The server opens the sealed values in memory to compare them, so a value
+  that a person set again to the same text is `unchanged`, also between two
+  profiles.
+- Each other caller gets `present`. The server opens no value. So a caller
+  who may write a secret but not open it cannot save a guess and use the
+  diff to learn if the guess is the value.
+
+Without `showSecrets`, the answer holds no value. With it, each item also
+holds `from` and `to`, the answer has `Cache-Control: no-store`, and each side
+writes an audit entry of the kind `reveal`.
+
+| Answer | When |
+| --- | --- |
+| 400 | No `from`, a `from` or `to` that is not a revision or a tag, or a `showSecrets` that is not `true` or `false` |
+| 403 | The caller lacks `profile:read`, or `profile:open` with `showSecrets`. A reveal with an old sign-in answers `mfa.fresh-step-required` |
+| 404 | A profile, a revision or a tag that does not exist |
+
+The diff compares the text. It does not compare the hosts that the blocks
+of the two revisions reach after the expressions run.
+
+## Labels
+
+A label is a key and a value on a profile, for views, filters and search. A
+label grants nothing. A profile has 0 to 32 labels. A key has 1 to 128
+characters, and a value has 0 to 256 characters, of letters, digits and `.`,
+`_`, `:`, `/` and `-`, as a label of a unit. A label change needs
+`profile:write` only, and makes no revision.
+
+`PATCH /profiles/{profile}/labels` takes a JSON Merge Patch of the labels. A
+key with a value sets the label. A key with `null` deletes it. The query value
+`reason` goes to the audit entry:
+
+```json
+{"labels": {"team": "payments", "env": "prod", "old": null}}
+```
+
+The answer holds all the labels after the change:
+
+```json
+{"labels": {"env": "prod", "team": "payments"}}
+```
+
+`GET /profile-labels` answers each key of the live profiles of the namespace
+with its values, in order:
+
+```json
+{"labels": [{"key": "env", "values": ["dev", "prod"]}]}
+```
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | A body with no `labels` object, or a key or a value that breaks the rule |
+| 409 `profile.conflict` | Another request changed the labels at the same time. Read them again |
+| 422 `profile.limit` | The change gives the profile more than 32 labels |
+
+Each change writes an audit entry with each label before and after, and sends
+the notification `profile.label-changed` with the keys that changed. A patch
+that changes nothing writes no entry.
+
+## Imports and reads of other profiles
+
+A document reads another profile of the same namespace in two ways: an item
+of `imports`, and `profiles["<name>"]` in an expression. Each name is a string
+literal, with an optional `@<tag>` or `@<number>`. A save checks each read
+from the text of the document:
+
+- A computed name, for example `profiles[values.name]` or `profiles.shared`,
+  answers 400 with the error code `profile.invalid`. The same rule applies to
+  `imports["<name>"]`.
+- A profile that does not exist answers 400. A tag that the profile does not
+  have answers 400. A revision number that the profile does not have answers
+  400. The message names the read. A read of a tag resolves to the revision
+  that the tag names at the save.
+- A read that the revision before did not have needs `profile:open` on the
+  profile that it reads, as well as `profile:write`. Without it, the answer is
+  403 with the error code `access.denied`. A save that keeps a read needs no
+  new check for it.
+- A read back to the saved profile, directly or through other profiles,
+  answers 422 with the error code `profile.import-cycle`. The message names
+  the cycle, for example `b -> a -> b`. A profile that imports itself is a
+  cycle.
+- A chain of reads of more than 16 levels below the saved profile answers 422
+  with the error code `profile.limit`, and the message names the chain.
+
+Each refusal writes an audit entry with the outcome `failure`, or `denied`
+for a missing `profile:open`. The entry names the profile and never a value.
+An open checks cycles and the depth again, because a later revision of an
+imported profile can make a cycle.
+
 ## Concurrency
 
 Each answer that returns one profile has an `ETag` header and an `etag`
@@ -281,13 +534,17 @@ does not need it.
 A list takes `pageSize` (1 to 500, 100 by default) and `pageToken`. The
 answer holds `nextPageToken` when more items follow. A token works only for
 the query that made it. `GET /profiles` also takes `folder`. The list of
-revisions takes the same two values.
+revisions and the list of deleted profiles take the same two values.
 
 ## The key for a safe retry
 
 Each write takes the header `Idempotency-Key`. The write routes are the
 create (`POST /profiles`), the save (`POST /profiles/{profile}/revisions`),
-the delete (`DELETE /profiles/{profile}`) and the open
+the delete (`DELETE /profiles/{profile}`), the restore
+(`POST /profiles/{profile}/restore`), the change of the settings
+(`PATCH /profiles/{profile}/settings`), the tag writes
+(`PUT` and `DELETE /profiles/{profile}/tags/{tag}`), the label change
+(`PATCH /profiles/{profile}/labels`), the rollback, the retract and the open
 (`POST /profiles/{profile}/open`). The header is optional. A client
 that retries a call that timed out sends the same key again, and the server
 does the write one time.
@@ -338,22 +595,136 @@ errors, `errorCode`.
 
 | Status | When |
 | --- | --- |
-| 400 | A bad name, document, body or query value |
+| 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
 | 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
-| 404 | An unknown namespace, profile, revision or session |
-| 409 | A name in use, a request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
+| 404 | An unknown namespace, profile, revision, tag or session |
+| 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
+| 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
+| 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
+| 409 | A restore onto a name that a live profile holds, or of a profile that reads a deleted profile (`profile.conflict`) |
+| 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
+| 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
+| 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
 | 428 | A write with no `If-Match` |
 
 ## Backups and deletes
 
-The profiles and their revisions are part of each backup. A delete frees the
-name at once and hides the profile. The revisions stay in the database. No
-route restores or purges a deleted profile yet.
+The profiles, their revisions, their tags, their labels, their retractions,
+their reads of other profiles and their settings are part of each backup, also the deleted profiles in their
+recovery window. A restore of a backup brings back each deleted profile with
+its delete time and the end of its window.
+
+### Delete a profile
+
+`DELETE /profiles/{profile}` is a soft delete. The name is free at once, and
+an open or a read of the profile answers 404. The revisions and the data key
+of the secrets stay until the end of the **recovery window**: the time of the
+delete plus the soft-delete retention of the server (`--soft-delete-retention`,
+`720h` by default). The audit entry of the delete holds the end of the window
+as `purgeAfter`.
+
+```sh
+curl -s -X DELETE -H "Authorization: token $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod"
+```
+
+A delete fails, changes nothing, and writes an audit entry with the outcome
+`failure`, when:
+
+- the newest revision of a live profile imports the profile or reads it with
+  `profiles[...]`: 409 `profile.in-use`. The message names each such profile
+  and its revision. Save each one without the read, then delete again.
+- the deletion protection of the profile is on: 409
+  `profile.deletion-protected`. Turn it off with the settings route below,
+  then delete again.
+
+The server sends the notification `profile.deleted` to the administrators of
+the namespace, with the end of the window.
+
+### List the deleted profiles
+
+`GET /deleted-profiles` answers the deleted profiles of the namespace,
+ordered by name, then by ID. Two deleted profiles can have the same name.
+
+```json
+{
+  "profiles": [
+    {
+      "id": "prf-k3v9q2m7x4t8p1w6z5r0",
+      "namespace": "acme",
+      "name": "payments/aws-prod",
+      "folder": "payments",
+      "revision": 3,
+      "deletedAt": "2026-12-18T10:00:00Z",
+      "purgeAfter": "2027-01-17T10:00:00Z"
+    }
+  ]
+}
+```
+
+### Restore a deleted profile
+
+`POST /profiles/{prf-ID}/restore` brings the profile back in its recovery
+window, with its ID, its name, its revisions, its settings and its data key.
+The path names the profile by its ID, because a live profile can hold the
+name. The query value `reason` goes to the audit entry.
+
+```sh
+curl -s -X POST -H "Authorization: token $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
+```
+
+The answer is 200 with the profile and its `ETag`. Each refusal writes an
+audit entry with the outcome `failure`:
+
+| Status | When |
+| --- | --- |
+| 400 `profile.invalid` | The path holds a name. Read the ID with `GET /deleted-profiles` |
+| 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge deleted it |
+| 409 `profile.conflict` | A live profile holds the name. The message names that profile. Delete it first |
+| 409 `profile.conflict` | The newest revision reads a profile that is not live. The message names it. Restore it first |
+| 422 `profile.limit` | The namespace holds 1,000 live profiles |
+
+The server sends the notification `profile.restored`.
+
+### The purge
+
+The schedule `profile.retention-expiry` runs each hour. It purges each deleted
+profile whose window ended: in one transaction it deletes the revisions, the
+labels, the tags, the retractions, the reads that name the profile, the open
+sessions, the data key and the profile. The audit entries stay. One run purges
+at most 100 profiles. The purge runs as the housekeeping principal
+`housekeeping:profile-purge`, which holds `profile:purge` on each namespace
+through a stored grant. Each purge writes an audit entry with the action
+`profile:purge`. When the grant of a namespace is revoked, the purge keeps the
+profiles of that namespace, writes one entry with the outcome `denied` for
+that namespace in each run, and goes on with the profiles of the other
+namespaces.
+
+### Deletion protection
+
+`GET /profiles/{profile}/settings` answers the settings and the `ETag` of the
+profile. `PATCH` changes them with a JSON Merge Patch. It takes `If-Match`
+(412 on a stale tag) and the query value `reason`.
+
+```sh
+curl -s -X PATCH -H "Authorization: token $TOKEN" \
+  -H "Content-Type: application/merge-patch+json" \
+  -d '{"deletionProtection": true}' \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod/settings"
+```
+
+```json
+{"deletionProtection": true}
+```
+
+A new profile has deletion protection off. The audit entry of a change holds
+the old and the new value.
 
 Open sessions are part of no backup. A restore empties the table. The server
 deletes each ended session on a schedule.

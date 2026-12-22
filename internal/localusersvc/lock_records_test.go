@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -174,8 +175,8 @@ func (f *fixture) serviceWithCounter(
 	t.Helper()
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		NoPublicURL: false,
-		Store:       f.store, Principals: f.principals, Hasher: f.hasher, Blocklist: blocklist.Embedded(),
+		ConsoleSignIn: consolesignin.Stored,
+		Store:         f.store, Principals: f.principals, Hasher: f.hasher, Blocklist: blocklist.Embedded(),
 		Audit: f.store, Locks: locks, Keys: f.store, Settings: f.settings, SSO: nil, Kind: "", Now: nil,
 		Reach: noReach(), Subjects: nil, Log: slog.New(slog.NewTextHandler(logs, nil)),
 	})

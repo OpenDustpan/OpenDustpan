@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1427,10 +1428,6 @@ func checkStepEnd(req *protocol.StepEnd) error {
 	}
 }
 
-// maxHelperDenialEntries bounds the entries of the helper denials of a step
-// end: one entry for each reason.
-const maxHelperDenialEntries = 5
-
 // checkHelperDenials checks the helper denials of a step end. Each entry has a
 // known reason, at most once, and a count from 1 to protocol.MaxHelperDenialCount.
 //
@@ -1439,9 +1436,9 @@ const maxHelperDenialEntries = 5
 // store an unknown reason or an unbounded count. It does not rely on the audit
 // store or on the decoder.
 func checkHelperDenials(ds []protocol.HelperDenial) error {
-	if len(ds) > maxHelperDenialEntries {
-		return fmt.Errorf("%w: a step end has at most %d helper denial entries", runner.ErrInvalid,
-			maxHelperDenialEntries)
+	// The entries of a step end are bounded: one entry for each reason.
+	if maxEntries := len(protocol.HelperDeniedReasons()); len(ds) > maxEntries {
+		return fmt.Errorf("%w: a step end has at most %d helper denial entries", runner.ErrInvalid, maxEntries)
 	}
 
 	seen := make(map[protocol.HelperDeniedReason]bool, len(ds))
@@ -1474,13 +1471,7 @@ func checkHelperDenials(ds []protocol.HelperDenial) error {
 
 // knownHelperReason reports whether r is one of the reasons of the helper socket.
 func knownHelperReason(r protocol.HelperDeniedReason) bool {
-	switch r {
-	case protocol.HelperDeniedPeer, protocol.HelperDeniedPeerCred, protocol.HelperDeniedRequest,
-		protocol.HelperDeniedLimit, protocol.HelperDeniedDeadline:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(protocol.HelperDeniedReasons(), r)
 }
 
 // actionHelperDenied is the action of the audit entry of the connections that

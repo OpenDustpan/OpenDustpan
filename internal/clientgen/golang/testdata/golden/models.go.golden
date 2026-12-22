@@ -38,10 +38,11 @@ func requireFields(data []byte, required, notNull []string) error {
 
 // Capabilities is a schema of the API description.
 type Capabilities struct {
-	ApiVersion             string           `json:"apiVersion"`
-	AuditSinkMaxLagSeconds *int64           `json:"auditSinkMaxLagSeconds,omitempty"`
-	InstallationKind       *string          `json:"installationKind,omitempty"`
-	StateWriteGates        *StateWriteGates `json:"stateWriteGates,omitempty"`
+	ApiVersion             string             `json:"apiVersion"`
+	AuditSinkMaxLagSeconds *int64             `json:"auditSinkMaxLagSeconds,omitempty"`
+	ConsoleSignIn          *ConsoleSignInBody `json:"consoleSignIn,omitempty"`
+	InstallationKind       *string            `json:"installationKind,omitempty"`
+	StateWriteGates        *StateWriteGates   `json:"stateWriteGates,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -51,6 +52,23 @@ func (v *Capabilities) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain Capabilities
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// ConsoleSignInBody is a schema of the API description.
+type ConsoleSignInBody struct {
+	Condition  string `json:"condition"`
+	Configured bool   `json:"configured"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *ConsoleSignInBody) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"condition", "configured"}, []string{"condition", "configured"}); err != nil {
+		return fmt.Errorf("ConsoleSignInBody: %w", err)
+	}
+
+	type plain ConsoleSignInBody
 
 	return json.Unmarshal(data, (*plain)(v))
 }
@@ -96,6 +114,7 @@ type ErrorCode string
 const (
 	ErrorCodeAccessCollectionUnitCap               ErrorCode = "access.collection-unit-cap"
 	ErrorCodeAccessDenied                          ErrorCode = "access.denied"
+	ErrorCodeAccessGrantOutOfPurpose               ErrorCode = "access.grant-out-of-purpose"
 	ErrorCodeAccessIpNotAllowed                    ErrorCode = "access.ip-not-allowed"
 	ErrorCodeAccessLastSiteAdministrator           ErrorCode = "access.last-site-administrator"
 	ErrorCodeAccessNoAction                        ErrorCode = "access.no-action"
@@ -109,6 +128,7 @@ const (
 	ErrorCodeAuditEntryNotFound                    ErrorCode = "audit.entry-not-found"
 	ErrorCodeAuditEntryReadUnavailable             ErrorCode = "audit.entry-read-unavailable"
 	ErrorCodeAuditExportNotRecorded                ErrorCode = "audit.export-not-recorded"
+	ErrorCodeAuditObjectListUnavailable            ErrorCode = "audit.object-list-unavailable"
 	ErrorCodeAuditReasonInvalid                    ErrorCode = "audit.reason-invalid"
 	ErrorCodeAuthRateLimited                       ErrorCode = "auth.rate-limited"
 	ErrorCodeAuthUnauthenticated                   ErrorCode = "auth.unauthenticated"
@@ -118,11 +138,23 @@ const (
 	ErrorCodeBackupRegistryFilesTooLarge           ErrorCode = "backup.registry-files-too-large"
 	ErrorCodeBackupStillRunning                    ErrorCode = "backup.still-running"
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
+	ErrorCodeBreakGlassLimitUnavailable            ErrorCode = "break-glass.limit-unavailable"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
+	ErrorCodeChangeorderAgentDenied                ErrorCode = "changeorder.agent-denied"
+	ErrorCodeChangeorderApplying                   ErrorCode = "changeorder.applying"
+	ErrorCodeChangeorderConflict                   ErrorCode = "changeorder.conflict"
+	ErrorCodeChangeorderFinished                   ErrorCode = "changeorder.finished"
+	ErrorCodeChangeorderInvalid                    ErrorCode = "changeorder.invalid"
+	ErrorCodeChangeorderLimit                      ErrorCode = "changeorder.limit"
+	ErrorCodeChangeorderNotAuthor                  ErrorCode = "changeorder.not-author"
+	ErrorCodeChangeorderNotFound                   ErrorCode = "changeorder.not-found"
+	ErrorCodeChangeorderReasonRequired             ErrorCode = "changeorder.reason-required"
+	ErrorCodeChangeorderTransition                 ErrorCode = "changeorder.transition"
 	ErrorCodeClaimEnded                            ErrorCode = "claim.ended"
 	ErrorCodeCollectionAlreadyExists               ErrorCode = "collection.already-exists"
 	ErrorCodeCollectionChanged                     ErrorCode = "collection.changed"
+	ErrorCodeCollectionGateConflict                ErrorCode = "collection.gate-conflict"
 	ErrorCodeCollectionInvalidName                 ErrorCode = "collection.invalid-name"
 	ErrorCodeCollectionMoveOutLocked               ErrorCode = "collection.move-out-locked"
 	ErrorCodeCollectionNotEmpty                    ErrorCode = "collection.not-empty"
@@ -148,6 +180,7 @@ const (
 	ErrorCodeGateApproversUserMissing              ErrorCode = "gate.approvers-user-missing"
 	ErrorCodeGateDenied                            ErrorCode = "gate.denied"
 	ErrorCodeGateFinal                             ErrorCode = "gate.final"
+	ErrorCodeGateHeldLocks                         ErrorCode = "gate.held-locks"
 	ErrorCodeGateInvalid                           ErrorCode = "gate.invalid"
 	ErrorCodeGateLimit                             ErrorCode = "gate.limit"
 	ErrorCodeGateLimitGroupReach                   ErrorCode = "gate.limit-group-reach"
@@ -179,6 +212,7 @@ const (
 	ErrorCodeIpAllowlistCallerNotListed            ErrorCode = "ip-allowlist.caller-not-listed"
 	ErrorCodeIpAllowlistEmptyList                  ErrorCode = "ip-allowlist.empty-list"
 	ErrorCodeIpAllowlistInvalidCidr                ErrorCode = "ip-allowlist.invalid-cidr"
+	ErrorCodeIpAllowlistWidenRefused               ErrorCode = "ip-allowlist.widen-refused"
 	ErrorCodeIssuerConflict                        ErrorCode = "issuer.conflict"
 	ErrorCodeIssuerInvalid                         ErrorCode = "issuer.invalid"
 	ErrorCodeIssuerKeyExpired                      ErrorCode = "issuer.key-expired"
@@ -223,11 +257,14 @@ const (
 	ErrorCodeLocalUserOutsideReach                 ErrorCode = "local-user.outside-reach"
 	ErrorCodeLocalUserOwnAccount                   ErrorCode = "local-user.own-account"
 	ErrorCodeLocalUserPasswordSignInOff            ErrorCode = "local-user.password-sign-in-off"
+	ErrorCodeLocalUserPublicUrlNotUsable           ErrorCode = "local-user.public-url-not-usable"
 	ErrorCodeLocalUserPublicUrlRequired            ErrorCode = "local-user.public-url-required"
 	ErrorCodeLocalUserReasonRequired               ErrorCode = "local-user.reason-required"
 	ErrorCodeLocalUserSecondFactorRequired         ErrorCode = "local-user.second-factor-required"
 	ErrorCodeLocalUserSessionEnded                 ErrorCode = "local-user.session-ended"
 	ErrorCodeLocalUserSignInFailed                 ErrorCode = "local-user.sign-in-failed"
+	ErrorCodeLocalUserStoreKeepsNoProviders        ErrorCode = "local-user.store-keeps-no-providers"
+	ErrorCodeLocalUserStoreKeepsNoSessions         ErrorCode = "local-user.store-keeps-no-sessions"
 	ErrorCodeLocalUserUnavailable                  ErrorCode = "local-user.unavailable"
 	ErrorCodeLockAlreadyLocked                     ErrorCode = "lock.already-locked"
 	ErrorCodeLockBulkSize                          ErrorCode = "lock.bulk-size"
@@ -312,6 +349,7 @@ const (
 	ErrorCodePrincipalBreakGlassNoticeUnavailable  ErrorCode = "principal.break-glass-notice-unavailable"
 	ErrorCodePrincipalBreakGlassPassword           ErrorCode = "principal.break-glass-password"
 	ErrorCodePrincipalDisabled                     ErrorCode = "principal.disabled"
+	ErrorCodePrincipalHousekeeping                 ErrorCode = "principal.housekeeping"
 	ErrorCodePrincipalInvalid                      ErrorCode = "principal.invalid"
 	ErrorCodePrincipalManagedByDirectory           ErrorCode = "principal.managed-by-directory"
 	ErrorCodePrincipalNoWorkingBreakGlass          ErrorCode = "principal.no-working-break-glass"
@@ -323,8 +361,10 @@ const (
 	ErrorCodePrincipalReservedSubject              ErrorCode = "principal.reserved-subject"
 	ErrorCodePrincipalUnsupported                  ErrorCode = "principal.unsupported"
 	ErrorCodeProfileConflict                       ErrorCode = "profile.conflict"
+	ErrorCodeProfileDeletionProtected              ErrorCode = "profile.deletion-protected"
 	ErrorCodeProfileFinal                          ErrorCode = "profile.final"
 	ErrorCodeProfileImportCycle                    ErrorCode = "profile.import-cycle"
+	ErrorCodeProfileInUse                          ErrorCode = "profile.in-use"
 	ErrorCodeProfileInvalid                        ErrorCode = "profile.invalid"
 	ErrorCodeProfileLimit                          ErrorCode = "profile.limit"
 	ErrorCodeProfileNeverStore                     ErrorCode = "profile.never-store"
@@ -434,6 +474,7 @@ const (
 	ErrorCodeSinkSubscriptionConflict              ErrorCode = "sink.subscription-conflict"
 	ErrorCodeSinkSubscriptionInvalid               ErrorCode = "sink.subscription-invalid"
 	ErrorCodeSinkSubscriptionNotFound              ErrorCode = "sink.subscription-not-found"
+	ErrorCodeSinkSubscriptionObjectNotFound        ErrorCode = "sink.subscription-object-not-found"
 	ErrorCodeSinkSubscriptionSinkNotFound          ErrorCode = "sink.subscription-sink-not-found"
 	ErrorCodeSinkTestLimitUnavailable              ErrorCode = "sink.test-limit-unavailable"
 	ErrorCodeSinkTestRateLimited                   ErrorCode = "sink.test-rate-limited"
@@ -743,14 +784,15 @@ func (v *ProfileEntry) UnmarshalJSON(data []byte) error {
 
 // ProfileRevision is a schema of the API description.
 type ProfileRevision struct {
-	Author    string         `json:"author"`
-	CreatedAt string         `json:"createdAt"`
-	Document  *string        `json:"document,omitempty"`
-	Entries   []ProfileEntry `json:"entries,omitempty"`
-	Profile   string         `json:"profile"`
-	Reason    *string        `json:"reason,omitempty"`
-	Revision  int64          `json:"revision"`
-	Sha256    string         `json:"sha256"`
+	Author    string           `json:"author"`
+	CreatedAt string           `json:"createdAt"`
+	Document  *string          `json:"document,omitempty"`
+	Entries   []ProfileEntry   `json:"entries,omitempty"`
+	Profile   string           `json:"profile"`
+	Reason    *string          `json:"reason,omitempty"`
+	Retracted *RetractionEntry `json:"retracted,omitempty"`
+	Revision  int64            `json:"revision"`
+	Sha256    string           `json:"sha256"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -779,6 +821,25 @@ func (v *PutGitHostAppRequest) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain PutGitHostAppRequest
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// RetractionEntry is a schema of the API description.
+type RetractionEntry struct {
+	Reason      string `json:"reason"`
+	Replacement int64  `json:"replacement"`
+	RetractedAt string `json:"retractedAt"`
+	RetractedBy string `json:"retractedBy"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *RetractionEntry) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"reason", "replacement", "retractedAt", "retractedBy"}, []string{"reason", "replacement", "retractedAt", "retractedBy"}); err != nil {
+		return fmt.Errorf("RetractionEntry: %w", err)
+	}
+
+	type plain RetractionEntry
 
 	return json.Unmarshal(data, (*plain)(v))
 }

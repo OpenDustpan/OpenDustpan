@@ -268,7 +268,9 @@ func TestListStateResourcesDecoderLayerOnly(t *testing.T) {
 
 	deep := stateWithAttributes(nestedObject(9000))
 
-	if _, err := workspace.ListStateResources(deep, nil, "", 10, ""); !errors.Is(err, workspace.ErrStateBound) {
+	query := workspace.StateListQuery{Cursor: "", Size: 10, Filter: ""}
+
+	if _, err := workspace.ListStateResources(t.Context(), deep, nil, query); !errors.Is(err, workspace.ErrStateBound) {
 		t.Fatalf("err = %v, want ErrStateBound", err)
 	}
 }

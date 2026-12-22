@@ -46,6 +46,54 @@ func testCreatePool(t *testing.T, h Harness) {
 	wantErr(t, "CreatePool with a bad name", err, runner.ErrInvalid)
 }
 
+// testPoolPodCheck checks that a pool keeps its pod check, that a pool with
+// none has the effective pod check designed, and that an unknown pod check is refused.
+func testPoolPodCheck(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	got, err := h.Pools.Pool(t.Context(), f.pool.ID)
+	if err != nil || got.EffectivePodCheck() != runner.PodCheckDesigned {
+		t.Fatalf("Pool = %q, %v, want the pod check %q", got.PodCheck, err, runner.PodCheckDesigned)
+	}
+
+	strict := newPool("acme", "strict", runner.PurposeJobs)
+	strict.PodCheck = runner.PodCheckStrict
+
+	created, err := h.Pools.CreatePool(t.Context(), strict, f.fence, entries(f.fence))
+	if err != nil {
+		t.Fatalf("CreatePool strict: %v", err)
+	}
+
+	got, err = h.Pools.Pool(t.Context(), created.ID)
+	if err != nil || got.PodCheck != runner.PodCheckStrict {
+		t.Fatalf("Pool = %q, %v, want the pod check %q", got.PodCheck, err, runner.PodCheckStrict)
+	}
+
+	got.PodCheck = runner.PodCheckDesigned
+
+	if _, err = h.Pools.UpdatePool(t.Context(), got, f.fence, entries(f.fence)); err != nil {
+		t.Fatalf("UpdatePool designed: %v", err)
+	}
+
+	got, err = h.Pools.Pool(t.Context(), created.ID)
+	if err != nil || got.EffectivePodCheck() != runner.PodCheckDesigned {
+		t.Fatalf("Pool after update = %q, %v, want the pod check %q", got.PodCheck, err, runner.PodCheckDesigned)
+	}
+
+	bad := newPool("acme", "lenient", runner.PurposeJobs)
+	bad.PodCheck = "lenient"
+
+	_, err = h.Pools.CreatePool(t.Context(), bad, f.fence, entries(f.fence))
+	wantErr(t, "CreatePool with an unknown pod check", err, runner.ErrInvalid)
+
+	got.PodCheck = "lenient"
+
+	_, err = h.Pools.UpdatePool(t.Context(), got, f.fence, entries(f.fence))
+	wantErr(t, "UpdatePool with an unknown pod check", err, runner.ErrInvalid)
+}
+
 func testPoolNameUnique(t *testing.T, h Harness) {
 	t.Helper()
 

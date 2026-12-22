@@ -1,15 +1,11 @@
 package tfe
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -19,10 +15,6 @@ import (
 // The module registry protocol of OpenTofu lives under this path. The service
 // discovery document names it as modules.v1.
 const modulesPrefix = "/v1/modules/"
-
-// moduleURLLabel separates the signature of a module file URL from the
-// signature of a provider file URL and from every other use of the key.
-const moduleURLLabel = "opendustpan registry module file url v1"
 
 // moduleAddress is the module part of a path: the name, the system and the
 // version of a module in a namespace.
@@ -155,10 +147,14 @@ func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	archive := rel.Archives[0]
-	expires := h.registry.now().Add(h.registry.ttl)
+	signer, err := h.registry.signer(ctx)
+	if err != nil {
+		h.signingUnavailable(ctx, w, err)
 
-	w.Header().Set("X-Terraform-Get", h.registry.moduleFileURL(h.baseURL.BaseURL(r), addr, archive, expires))
+		return
+	}
+
+	w.Header().Set("X-Terraform-Get", moduleFileURL(h.baseURL.BaseURL(r), signer, addr, rel.Archives[0]))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -177,60 +173,18 @@ func archiveHint(fileName string) string {
 	}
 }
 
-// moduleMAC returns the signature of one module file URL: the HMAC-SHA-256,
-// keyed with the key of the handler, of the label, the address, the version,
-// the file and the expiry. The fields are joined by a newline, which no field
-// can hold. The label is not the label of a provider file, so a signature of
-// one kind never opens a file of the other.
-func (s *registryState) moduleMAC(addr moduleAddress, sum string, expires int64) []byte {
-	mac := hmac.New(sha256.New, s.key)
-
-	parts := []string{
-		moduleURLLabel, addr.ns.String(), addr.name, addr.system, addr.version, sum, strconv.FormatInt(expires, 10),
-	}
-
-	for _, part := range parts {
-		mac.Write([]byte(part))
-		mac.Write([]byte{'\n'})
-	}
-
-	return mac.Sum(nil)
+// fields returns the fields of the MAC input of the archive sum of a.
+func (a moduleAddress) fields(sum string) []string {
+	return []string{a.ns.String(), a.name, a.system, a.version, sum}
 }
 
 // moduleFileURL returns the signed URL of the archive of a module release. The
 // archive member tells the client the format. The signature does not cover it:
 // it changes how the client unpacks the file, and nothing else.
-func (s *registryState) moduleFileURL(base string, addr moduleAddress, a registry.Archive, expires time.Time) string {
-	expSec := expires.Unix()
-	sig := base64.RawURLEncoding.EncodeToString(s.moduleMAC(addr, a.SHA256, expSec))
-
+func moduleFileURL(base string, u urlSigner, addr moduleAddress, a registry.Archive) string {
 	return base + modulesPrefix + url.PathEscape(addr.ns.String()) + "/" + url.PathEscape(addr.name) + "/" +
 		url.PathEscape(addr.system) + "/" + url.PathEscape(addr.version) + "/files/" + url.PathEscape(a.SHA256) +
-		"?archive=" + archiveHint(a.FileName) + "&expires=" + strconv.FormatInt(expSec, 10) + "&sig=" + sig
-}
-
-// validModuleSignature reports whether the query of r holds a signature that
-// the handler made for this file, and that has not expired, with the rules of
-// validSignature.
-func (s *registryState) validModuleSignature(r *http.Request, addr moduleAddress, sum string) bool {
-	q := r.URL.Query()
-
-	expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
-	if err != nil {
-		return false
-	}
-
-	now := s.now()
-	if expires <= now.Unix() || expires > now.Add(s.ttl).Unix() {
-		return false
-	}
-
-	sig, err := base64.RawURLEncoding.DecodeString(q.Get("sig"))
-	if err != nil {
-		return false
-	}
-
-	return hmac.Equal(sig, s.moduleMAC(addr, sum, expires))
+		"?archive=" + archiveHint(a.FileName) + "&" + u.query(signedKindModule, addr.fields(a.SHA256)...)
 }
 
 // moduleFile serves GET /v1/modules/{namespace}/{name}/{system}/{version}/files/{sha256}.
@@ -248,8 +202,8 @@ func (h *Handler) moduleFile(w http.ResponseWriter, r *http.Request, _ identity.
 
 	// The signature is checked before the store is read, so a request without a
 	// valid signature learns nothing about what exists.
-	if !h.registry.validModuleSignature(r, addr, sum) {
-		h.registryNotFound(ctx, w)
+	if verifyErr := h.registry.verifySigned(ctx, r, signedKindModule, addr.fields(sum)...); verifyErr != nil {
+		h.refuseSigned(w, r, ns, verifyErr)
 
 		return
 	}

@@ -397,7 +397,8 @@ func TestSweepPoolOfRefusesAJobPool(t *testing.T) {
 	seedUnmanaged(t, s)
 
 	jobs, err := s.Runners().CreatePool(t.Context(), runner.Pool{
-		ID: "", Namespace: "acme", Name: "builders", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: "acme", Name: "builders", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      time.UnixMilli(1_800_000_000_000).UTC(), UpdatedAt: time.UnixMilli(1_800_000_000_000).UTC(),

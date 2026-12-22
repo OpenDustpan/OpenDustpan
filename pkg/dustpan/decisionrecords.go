@@ -26,6 +26,7 @@ func newDecisionRecordsHandler(svc services, cfg *settings, onFailure func()) (h
 	}
 
 	handler, err := decisionrecordapi.NewHandler(decisionrecordapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Records:        store.Records(),
 		Authenticator:  cfg.authenticator,

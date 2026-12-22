@@ -322,6 +322,7 @@ func connection(ns namespace.Name, id string) forge.ConnectionRecord {
 // jobsPool is a runner pool for jobs.
 func jobsPool(id string, ns namespace.Name) runner.Pool {
 	return runner.Pool{
+		PodCheck:    "",
 		ID:          id,
 		Namespace:   ns,
 		Name:        "ci",
@@ -567,6 +568,7 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	}
 
 	cfg := settings.Config{
+		AddressGate: nil,
 		Idempotency: idem, Records: records,
 		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: sg,
 		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,

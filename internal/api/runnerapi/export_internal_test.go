@@ -206,6 +206,39 @@ func RunHelperDenialsCheck(ds []protocol.HelperDenial) error {
 	return checkHelperDenials(ds)
 }
 
+// GitCredentialOfSweep calls the git credential of a step on h for the phase
+// of a sweep whose pool has the git credential mode forge, with the job j as
+// the job of the phase. It reports whether h gave a credential, and returns
+// the error of a failure. A sweep never reaches this call through a route, so
+// the test of the sweep check calls it here.
+func GitCredentialOfSweep(ctx context.Context, h *Handler, j *job.Job) (bool, error) {
+	var (
+		sess runner.Session
+		sp   sessionPhase
+	)
+
+	sess.ID = "ses-sweep"
+	sp.sweep = true
+	sp.pool.GitCredentials.Mode = runner.GitCredentialsForge
+	sp.claim.Fence.Namespace = "acme"
+
+	in := &issueInput{sess: &sess, phase: &sp, job: j, starter: nil, step: &j.Spec.Steps[0]}
+
+	cred, failure := h.gitCredential(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", http.NoBody), in)
+	if failure != nil {
+		return false, failure.err
+	}
+
+	return cred != nil, nil
+}
+
+// DropAudit removes the audit store of h, as a handler that was built with no
+// check of its dependencies. A test calls it before a request, to prove the
+// checks that do not rely on NewHandler.
+func DropAudit(h *Handler) {
+	h.audit = nil
+}
+
 // RecordClaimRelease writes the claim-released entry of h for the runner rn,
 // the operation op and the reason, with no check of the request before it.
 func RecordClaimRelease(ctx context.Context, h *Handler, rn *runner.Runner, op, reason string) error {

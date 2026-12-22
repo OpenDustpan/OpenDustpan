@@ -570,6 +570,13 @@ comes before the exit test of each of milestones 1 to 7 passes. Its gate:
   script refuses from then on. `make release-build` refuses a version
   that the record does not list
   ([ADR 325](adr/0325-the-release-record-turns-the-shipped-migration-checks-on.md)).
+- [ ] Pulumi journaling is ready for a release
+  ([ADR 43](adr/0043-pulumi-journaling-support.md), decision 2.4 and work item
+  19): the build of the checkpoint holds no full copy of the base and its
+  memory bound is measured (#456), the build time bound is measured against
+  the wait of the CLI at `complete` (#672), the nightly run covers journaling
+  on and off (#419), and the recorded corpus covers each verified CLI release
+  (#3207).
 
 ## Milestone 8. Concurrent applies on one state
 
@@ -687,11 +694,11 @@ and the shim of the earlier design. Keep the existing profiles and blueprints
 guide and document when a team needs separate operations for distinct
 identities.
 
-**Goal and exit test.** The owner has not decided the new goal of milestone 9.
-It is an open owner question in [RFC 145](rfc/0145-one-environment-per-operation.md).
-Until the owner decides, the exit test of
-[ADR 304](adr/0304-native-run-all-fan-out-applies-in-milestone-9.md) stays in
-force. A multi-workspace Terragrunt operation on a runner stays disabled
+**Goal and exit test.** The goal is run-all on OpenDustpan runners, with one
+environment per operation (owner, 2026-12-19). The exit test is in
+[ADR 429](adr/0429-the-exit-test-of-milestone-9-for-one-environment-per-operation.md).
+Its steps 4 and 5 wait for questions 2 and 3 of
+[RFC 145](rfc/0145-one-environment-per-operation.md). A multi-workspace Terragrunt operation on a runner stays disabled
 until the owner decides ADR 401 decision 3 again
 ([ADR 416](adr/0416-one-environment-per-operation.md) decision 5).
 
@@ -807,7 +814,8 @@ place here is not a scope cut of milestone 5.
 | [RFC 68](rfc/0068-installation-settings.md) Installation settings                                  | the shape of the installation API (RFC 59)                      |
 | [RFC 69](rfc/0069-community-channels.md) Community channels                                        | the owner sets up the channels                                  |
 | [RFC 72](rfc/0072-programmatic-runs-api-and-sdk.md) Programmatic runs through the API and an SDK   | runners (RFC 6) and the run model (milestone 5)                 |
-| C# (.NET) and Java clients                                                                         | the REST API is stable (#1281). Go first, then Python and TypeScript (#966). |
+| C# (.NET) client                                                                                   | the REST API is stable (#1281). Go first, then Python and TypeScript (#966). |
+| Java client                                                                                        | enough users ask for it (owner, 2026-10-20, #1281) |
 | [RFC 73](rfc/0073-ai-agent-for-infrastructure.md) An AI agent for infrastructure across both tools | the interface for AI agents (RFC 41) and access tokens (RFC 20) |
 
 ## Candidates to drop or merge

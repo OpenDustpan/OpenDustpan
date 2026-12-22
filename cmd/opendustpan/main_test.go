@@ -585,9 +585,14 @@ func TestServeTLSAndPublicURLFlags(t *testing.T) {
 }
 
 // newTestFlagSet registers serve flags on a new set, so tests read defaults.
-func newTestFlagSet(f *serveFlags) *flag.FlagSet {
+func newTestFlagSet(t *testing.T, f *serveFlags) *flag.FlagSet {
+	t.Helper()
+
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		t.Fatalf("register serve flags: %v", err)
+	}
 
 	return fs
 }
@@ -631,7 +636,7 @@ func TestServeLogFlagDefaults(t *testing.T) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
@@ -668,7 +673,7 @@ func TestServeSizeFlagDefaults(t *testing.T) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
@@ -711,7 +716,7 @@ func TestServeRefusesNegativePluginSpoolsPerPrincipal(t *testing.T) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse([]string{"--max-plugin-spools-per-principal=-1"}); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -740,7 +745,7 @@ func TestServeRefusesNegativePluginSpools(t *testing.T) {
 	for _, value := range []string{"-1", "-9223372036854775808"} {
 		var f serveFlags
 
-		fs := newTestFlagSet(&f)
+		fs := newTestFlagSet(t, &f)
 		if err := fs.Parse([]string{"--max-plugin-spools=" + value}); err != nil {
 			t.Fatalf("parse %s: %v", value, err)
 		}
@@ -762,7 +767,7 @@ func TestServeRefusesNegativePluginSpools(t *testing.T) {
 	// so a separate row proves that this check refuses on its own.
 	var cutoff serveFlags
 
-	if err := newTestFlagSet(&cutoff).Parse([]string{"--checkpoint-delta-cutoff=-1"}); err != nil {
+	if err := newTestFlagSet(t, &cutoff).Parse([]string{"--checkpoint-delta-cutoff=-1"}); err != nil {
 		t.Fatalf("parse the delta cutoff: %v", err)
 	}
 
@@ -773,7 +778,7 @@ func TestServeRefusesNegativePluginSpools(t *testing.T) {
 	for _, value := range []string{"0", "8", "64"} {
 		var f serveFlags
 
-		fs := newTestFlagSet(&f)
+		fs := newTestFlagSet(t, &f)
 		if err := fs.Parse([]string{"--max-plugin-spools=" + value}); err != nil {
 			t.Fatalf("parse %s: %v", value, err)
 		}
@@ -962,7 +967,7 @@ func TestBackupTargetFlagPrecedence(t *testing.T) {
 
 	var absent serveFlags
 
-	if err := newTestFlagSet(&absent).Parse(nil); err != nil {
+	if err := newTestFlagSet(t, &absent).Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
 
@@ -974,7 +979,7 @@ func TestBackupTargetFlagPrecedence(t *testing.T) {
 
 	var fromEnv serveFlags
 
-	if err := newTestFlagSet(&fromEnv).Parse(nil); err != nil {
+	if err := newTestFlagSet(t, &fromEnv).Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
 
@@ -984,7 +989,7 @@ func TestBackupTargetFlagPrecedence(t *testing.T) {
 
 	var flagWins serveFlags
 
-	if err := newTestFlagSet(&flagWins).Parse([]string{"--backup-target", "dir:/flag-target"}); err != nil {
+	if err := newTestFlagSet(t, &flagWins).Parse([]string{"--backup-target", "dir:/flag-target"}); err != nil {
 		t.Fatalf("parse --backup-target: %v", err)
 	}
 
@@ -1354,7 +1359,7 @@ func checkBlobStoreDefaults(t *testing.T) {
 
 	var absent serveFlags
 
-	if err := newTestFlagSet(&absent).Parse(nil); err != nil {
+	if err := newTestFlagSet(t, &absent).Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
 
@@ -1373,7 +1378,7 @@ func checkBlobStoreFromEnv(t *testing.T) {
 
 	var fromEnv serveFlags
 
-	if err := newTestFlagSet(&fromEnv).Parse(nil); err != nil {
+	if err := newTestFlagSet(t, &fromEnv).Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
 
@@ -1398,7 +1403,7 @@ func checkBlobStoreFlagWins(t *testing.T) {
 
 	var flagWins serveFlags
 
-	if err := newTestFlagSet(&flagWins).Parse(args); err != nil {
+	if err := newTestFlagSet(t, &flagWins).Parse(args); err != nil {
 		t.Fatalf("parse s3 flags: %v", err)
 	}
 
@@ -1824,7 +1829,7 @@ func TestServeDeltaCutoffDefault(t *testing.T) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse(nil); err != nil {
 		t.Fatalf("parse defaults: %v", err)
 	}
@@ -1842,7 +1847,7 @@ func TestServeDeltaCutoffDefault(t *testing.T) {
 func TestServeDeltaCutoffFlag(t *testing.T) {
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse([]string{"--checkpoint-delta-cutoff", "1"}); err != nil {
 		t.Fatalf("parse cutoff: %v", err)
 	}
@@ -1853,7 +1858,7 @@ func TestServeDeltaCutoffFlag(t *testing.T) {
 
 	var off serveFlags
 
-	if err := newTestFlagSet(&off).Parse([]string{"--checkpoint-delta-cutoff", "0"}); err != nil {
+	if err := newTestFlagSet(t, &off).Parse([]string{"--checkpoint-delta-cutoff", "0"}); err != nil {
 		t.Fatalf("parse zero cutoff: %v", err)
 	}
 

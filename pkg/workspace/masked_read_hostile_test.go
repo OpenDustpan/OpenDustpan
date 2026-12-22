@@ -71,7 +71,7 @@ func newMaskedHostile(t *testing.T, state string, maxState int64) (*maskedHostil
 
 	sv, err := f.svc.WriteState(
 		t.Context(), f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil), strings.NewReader(state),
 	)
 	if err != nil {

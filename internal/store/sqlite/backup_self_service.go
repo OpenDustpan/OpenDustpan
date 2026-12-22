@@ -26,7 +26,7 @@ func sqliteSelfServiceBackupTables() []sqliteBackupTable {
 			columns: []string{
 				backupColNamespaceID,
 				backupColName,
-				"number",
+				backupColNumber,
 				"draft_version",
 				"document_json",
 				"expr_version",

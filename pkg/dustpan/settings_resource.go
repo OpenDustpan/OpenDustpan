@@ -3,15 +3,20 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 const sinkLagKey = "audit-sink-max-lag-seconds"
@@ -42,6 +47,47 @@ func drainPeriodDeclaration(period time.Duration) setting.Declaration {
 			"answers 503 and the server serves all other requests, so a load balancer takes the instance " +
 			"out of its pool.",
 		Limit: 0,
+	}
+}
+
+// The keys of the bounds of the read of a written state for the state facts
+// of the gates.
+const (
+	stateFactsMaxBytesKey     = "gates.stateFacts.maxBytes"
+	stateFactsMaxDepthKey     = "gates.stateFacts.maxDepth"
+	stateFactsMaxInstancesKey = "gates.stateFacts.maxInstances"
+	stateFactsReadTimeoutKey  = "gates.stateFacts.readTimeout"
+)
+
+// stateFactsDeclarations returns the bounds of the read of a written state
+// for the state facts of the gates, as read-only settings: each one shows the
+// value that the server runs with. maxStateBytes is the bound of one state
+// version that the server got, and 0 for the default.
+func stateFactsDeclarations(maxStateBytes int64) []setting.Declaration {
+	if maxStateBytes <= 0 {
+		maxStateBytes = workspace.DefaultMaxStateBytes
+	}
+
+	bound := func(key string, kind setting.Kind, value, doc string) setting.Declaration {
+		return setting.Declaration{
+			Key: key, Level: setting.LevelInstallation, Kind: kind, Default: value,
+			Secret: false, Database: false, StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil,
+			ReducesSecurity: nil, Doc: doc, Limit: 0,
+		}
+	}
+
+	return []setting.Declaration{
+		bound(stateFactsMaxBytesKey, setting.KindInt, strconv.FormatInt(maxStateBytes, 10),
+			"The largest state, in bytes, that the server reads to give the gates the state facts of a write. "+
+				"It is the bound of one state version. A larger state is refused."),
+		bound(stateFactsMaxDepthKey, setting.KindInt, strconv.Itoa(workspace.MaxStateDepth),
+			"The deepest nesting of a written state that the server reads for the state facts. A deeper "+
+				"state is refused."),
+		bound(stateFactsMaxInstancesKey, setting.KindInt, strconv.Itoa(workspace.MaxRollbackInstances),
+			"The most resource instances in one state that the server counts for the state facts. A state "+
+				"with more is refused."),
+		bound(stateFactsReadTimeoutKey, setting.KindString, tofuhttp.StateReadTimeout.String(),
+			"The longest time that the server reads the body of a written state for the state facts."),
 	}
 }
 
@@ -77,6 +123,28 @@ func decisionRecordRetentionDeclaration() setting.Declaration {
 		Doc: fmt.Sprintf("The hours that the server keeps decision records, from %d to %d. 0 keeps decision "+
 			"records forever. The setting never deletes an audit entry. A server with a durable store deletes "+
 			"the expired decision records about once an hour.", gate.MinRetentionHours, gate.MaxRetentionHours),
+		Limit: 0,
+	}
+}
+
+// supersededGraceDeclaration declares the grace period of superseded
+// checkpoint blobs for the settings resource of the installation. The
+// database layer holds it, and the sweep reads it at each run. A shorter
+// period is weaker.
+func supersededGraceDeclaration() setting.Declaration {
+	return setting.Declaration{
+		Key: stack.SettingSupersededGraceMinutes, Level: setting.LevelInstallation, Kind: setting.KindInt,
+		Default: strconv.Itoa(stack.DefaultSupersededGraceMinutes), Secret: false, Database: true,
+		StaticCredentialHost: false, Apply: setting.ApplyLive,
+		Check: func(value string) error {
+			_, err := stack.ParseSupersededGrace(value)
+
+			return err
+		},
+		ReducesSecurity: stack.SupersededGraceReducesSecurity,
+		Doc: fmt.Sprintf("The minutes that a checkpoint blob that a later save replaced stays before the "+
+			"sweep deletes it: %d to %d. The sweep reads the value at each run, about every 15 minutes.",
+			stack.MinSupersededGraceMinutes, stack.MaxSupersededGraceMinutes),
 		Limit: 0,
 	}
 }
@@ -117,18 +185,30 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
+	// The command gives this declaration too, because an option sets its static
+	// value. The server always uses its own declaration, so that a declaration
+	// of the caller cannot change the default or the security rule of the key.
+	fresh := setting.FreshAuthEnabledDeclaration()
+	out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
+		return d.Key == fresh.Key && d.Level == fresh.Level
+	})
+	out = append(out, fresh)
+
 	out = append(out, ipAllowlistNamespaceDeclarations()...)
 
 	if len(cfg.auditSinks) > 0 {
 		out = append(out, sinkLagDeclaration())
 	}
 
-	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
-		setting.FreshAuthEnabledDeclaration(),
+	out = append(out, stateFactsDeclarations(cfg.maxStateBytes)...)
+
+	out = append(out, supersededGraceDeclaration(), decisionRecordRetentionDeclaration(),
+		drainPeriodDeclaration(cfg.drainPeriod),
 		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
 			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
 		triggerLimitDeclaration(triggerlimit.SourceKey, triggerlimit.SourceDefault,
 			"The maximum number of followers of one source unit. A lower limit keeps existing followers."))
+	out = append(out, lockwatchsvc.SettingDeclarations()...)
 
 	return out
 }
@@ -202,7 +282,11 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 		return nil
 	}
 
-	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now)
+	// Each change of the settings applies the rule of a sign-in path in its
+	// transaction, so a change and a concurrent disable or delete of the last
+	// identity provider cannot both pass.
+	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now).
+		WithGuards(signInPathOf(cfg))
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the
@@ -241,5 +325,24 @@ func restoreAccessSettingReader(cfg *settings) func(context.Context) (string, er
 		}
 
 		return item.Value, nil
+	}
+}
+
+// supersededGraceOf returns the reader of the setting
+// stack.supersededGraceMinutes from the settings service: the effective
+// value, read at each run of the sweep. With no settings service the default
+// applies, as the settings API shows it.
+func supersededGraceOf(svc *setting.Service) func(context.Context) (time.Duration, error) {
+	return func(ctx context.Context) (time.Duration, error) {
+		if svc == nil {
+			return time.Duration(stack.DefaultSupersededGraceMinutes) * time.Minute, nil
+		}
+
+		item, err := svc.Effective(ctx, setting.InstallationScope(), stack.SettingSupersededGraceMinutes)
+		if err != nil {
+			return 0, fmt.Errorf("read the setting %s: %w", stack.SettingSupersededGraceMinutes, err)
+		}
+
+		return stack.ParseSupersededGrace(item.Value)
 	}
 }

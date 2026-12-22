@@ -4,11 +4,13 @@ Break-glass sign-in is the last-resort path when the identity provider is lost. 
 
 ## Decisions
 
+Main keeps stored sessions (`pkg/session/store.go`), not the sealed cookies of ADR 297. Decisions 1 and 3 follow main: the stored session holds the reason, and the session read of each request reads it. Decisions 2, 4 and 6 are on main. Decision 5 uses the column `principals.last_sign_in_at_ms`, which the session create writes. The test period follows ADR 70 decision 26: 30 days by default, a setting of at most 45 days.
+
 1. **One value checks reason and expiry.** One unexported value makes the session claims. Its constructor rejects an empty reason, an over-long reason, any control character, DEL, a line or paragraph separator, and an expiry beyond the setting or in the past.
 2. **Limit is a setting.** The session limit is a key of the generic settings API. It follows the range, default and shorter-of rule of the temporary administrator session limit.
-3. **Reason in the sealed cookie.** The sealed cookie holds the reason with its expiry. A tampered cookie fails to open.
+3. **Reason with the stored session.** The stored session holds the reason of the sign-in. A client never sends it again after the sign-in, so a client cannot change it.
 4. **Generation read at each request.** The session check reads the session generation of the principal and denies an older cookie. No per-cookie row exists.
-5. **Last test in the sign-in transaction.** The last test time is written in the same transaction as the alert entry. The response derives the flag from the injected clock, and from the creation time when no test exists.
+5. **Last test in the sign-in transaction.** The last test is the last sign-in, which the session create writes in the same transaction as the alert entry. The list of the break-glass accounts derives the flag from the injected clock and the setting `principal.breakGlassTestPeriod`, and from the creation time when no test exists.
 6. **Assertion first.** The passkey assertion is checked before the reason. A failed assertion writes nothing.
 7. **Fail closed per request, with exempt routes.** A failed per-request audit write fails the request with 503. Sign-out and the early end are exempt.
 
@@ -80,7 +82,7 @@ P1[pkg/session]
 | --- | --- | --- | --- |
 | Added latency of the per-request audit write | 50 | ms at the 99th percentile | each request of a break-glass session |
 | Reason length | 500 | characters at most | one break-glass sign-in |
-| Stale test window | 90 | days | each break-glass account |
+| Test period | 30 by default, 45 at most | days | each break-glass account |
 
 ## Threat model
 

@@ -71,6 +71,7 @@ func buildRecorderHarness(t *testing.T, db *memDB, keys *memKeyIndex, blobs blob
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
+			Outbox:     nil,
 		},
 		Records:  db,
 		ItemKeys: keys,
@@ -834,11 +835,63 @@ func TestMemArtifactSweep(t *testing.T) {
 			}
 		})
 
+		cursors := &memCursor{mu: sync.Mutex{}, place: ""}
+
 		return jobtest.ArtifactSweepHarness{
-			RecorderHarness: buildRecorderHarness(t, db, newMemKeyIndex(db), blobs), Names: db,
-			Clock: machineClock{}, Audit: &memServerAudit{mu: sync.Mutex{}, entries: nil},
+			RecorderHarness: buildRecorderHarness(t, db, newMemKeyIndex(db), blobs),
+			Names:           memNames{memDB: db, memCursor: cursors},
+			DamageCursor:    cursors.damage,
+			Clock:           machineClock{}, Audit: &memServerAudit{mu: sync.Mutex{}, entries: nil},
 		}
 	})
+}
+
+// memNames is the job.ArtifactKeyStore of the memory store: the names of the
+// rows of memDB and the place of the walk of memCursor.
+type memNames struct {
+	*memDB
+	*memCursor
+}
+
+// memCursor keeps the place of the walk of the sweep, as a row of a SQL store
+// keeps it: the raw text.
+type memCursor struct {
+	mu    sync.Mutex
+	place string
+}
+
+// ArtifactSweepCursor implements job.ArtifactKeyStore.
+func (c *memCursor) ArtifactSweepCursor(context.Context) (job.ID, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.place != "" && !job.ValidID(job.ID(c.place)) {
+		return "", fmt.Errorf("%w: the place of the walk is not a job ID", job.ErrDamaged)
+	}
+
+	return job.ID(c.place), nil
+}
+
+// SetArtifactSweepCursor implements job.ArtifactKeyStore.
+func (c *memCursor) SetArtifactSweepCursor(_ context.Context, after job.ID) error {
+	if after != "" && !job.ValidID(after) {
+		return fmt.Errorf("%w: the place of the walk is not a job ID", job.ErrInvalid)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.place = string(after)
+
+	return nil
+}
+
+// damage stores a place that is not a job ID, past the check of the store.
+func (c *memCursor) damage(*testing.T) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.place = "../not-a-job"
 }
 
 // machineClock is the clock of the database of the memory store: the clock of

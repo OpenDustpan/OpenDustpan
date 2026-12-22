@@ -17,6 +17,7 @@ func coverageStateRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRe
 	tb.Helper()
 
 	handler, err := stateapi.NewHandler(stateapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Stacks:         struct{ stateapi.Stacks }{nil},
 		StackStates:    struct{ stateapi.StackStates }{nil},

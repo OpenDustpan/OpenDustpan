@@ -3,12 +3,17 @@ package limitgroups_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -16,7 +21,8 @@ import (
 var errRead = errors.New("read failed")
 
 // fakeStore is the access limits, gates and approval rules of an
-// installation, and the error of their read.
+// installation, and the error of their read. The embedded store is a SQLite
+// store: the reader reads the approval defaults from it.
 type fakeStore struct {
 	gate.Store
 
@@ -368,7 +374,7 @@ func TestLimitLiftedBy(t *testing.T) {
 			t.Parallel()
 
 			groups := fakeGroups{names: map[string]string{"grp-1": "sre", "grp-2": "platform"}, err: nil}
-			reader := limitgroups.New(storeOf(tc.limits, nil, nil), groups)
+			reader := limitgroups.New(storeOf(t, tc.limits, nil, nil), groups)
 
 			got, lifted, err := reader.LimitLiftedBy(t.Context(), tc.group, tc.newName, tc.change)
 			if err != nil {
@@ -430,17 +436,21 @@ func ref(id string, kind access.LimitKind) access.LimitRef {
 }
 
 // storeOf returns a fakeStore of the given objects.
-func storeOf(limits []gate.AccessLimit, gates []gate.Gate, rules []gate.ApprovalRule) fakeStore {
+func storeOf(t *testing.T, limits []gate.AccessLimit, gates []gate.Gate, rules []gate.ApprovalRule) fakeStore {
+	t.Helper()
+
 	return fakeStore{
-		Store: nil, limits: limits, gates: gates, rules: rules,
+		Store: emptyStore(t), limits: limits, gates: gates, rules: rules,
 		err: nil, gatesErr: nil, rulesErr: nil,
 	}
 }
 
 // storeFailing returns a fakeStore whose reads fail with the given errors.
-func storeFailing(limitsErr, gatesErr, rulesErr error) fakeStore {
+func storeFailing(t *testing.T, limitsErr, gatesErr, rulesErr error) fakeStore {
+	t.Helper()
+
 	return fakeStore{
-		Store: nil, limits: nil, gates: nil, rules: nil,
+		Store: emptyStore(t), limits: nil, gates: nil, rules: nil,
 		err: limitsErr, gatesErr: gatesErr, rulesErr: rulesErr,
 	}
 }
@@ -463,7 +473,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "an unless clause of a gate makes an add lift the gate",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt("", `principal in OpenDustpan::Group::"grp-1"`)}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt("", `principal in OpenDustpan::Group::"grp-1"`)}, nil),
 			change:  principal.GroupChangeAddMember,
 			want:    ref("g1", access.LimitKindGate),
 			lifted:  true,
@@ -472,7 +482,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "an unless clause of a gate makes no remove lift the gate",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt("", `principal in OpenDustpan::Group::"grp-1"`)}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt("", `principal in OpenDustpan::Group::"grp-1"`)}, nil),
 			change:  principal.GroupChangeRemoveMember,
 			want:    noRef(),
 			lifted:  false,
@@ -481,7 +491,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a when clause of a gate makes a remove lift the gate",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt(`principal in OpenDustpan::Group::"grp-1"`, "")}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt(`principal in OpenDustpan::Group::"grp-1"`, "")}, nil),
 			change:  principal.GroupChangeRemoveMember,
 			want:    ref("g1", access.LimitKindGate),
 			lifted:  true,
@@ -490,7 +500,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a gate that names another group does not lift",
 			group:   "grp-1",
 			newName: "",
-			store: storeOf(nil, []gate.Gate{
+			store: storeOf(t, nil, []gate.Gate{
 				gateAt("", `principal in OpenDustpan::Group::"grp-2"`),
 			}, nil),
 			change: principal.GroupChangeAddMember,
@@ -501,7 +511,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a gate whose condition is the principal variable names no group",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt(`principal in principal`, "")}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt(`principal in principal`, "")}, nil),
 			change:  principal.GroupChangeAddMember,
 			want:    noRef(),
 			lifted:  false,
@@ -510,7 +520,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a gate whose condition is the resource variable names no group",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt(`principal in resource`, "")}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt(`principal in resource`, "")}, nil),
 			change:  principal.GroupChangeAddMember,
 			want:    noRef(),
 			lifted:  false,
@@ -519,7 +529,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a gate whose condition is a set of the principal variable names no group",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt(`principal in [principal]`, "")}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt(`principal in [principal]`, "")}, nil),
 			change:  principal.GroupChangeAddMember,
 			want:    noRef(),
 			lifted:  false,
@@ -528,7 +538,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a gate whose condition is a principal entity names no group",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt(`principal in OpenDustpan::Principal::"olga"`, "")}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt(`principal in OpenDustpan::Principal::"olga"`, "")}, nil),
 			change:  principal.GroupChangeAddMember,
 			want:    noRef(),
 			lifted:  false,
@@ -537,7 +547,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a gate whose unless is the principal variable names no group",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, []gate.Gate{gateAt("", `principal in principal`)}, nil),
+			store:   storeOf(t, nil, []gate.Gate{gateAt("", `principal in principal`)}, nil),
 			change:  principal.GroupChangeAddMember,
 			want:    noRef(),
 			lifted:  false,
@@ -546,7 +556,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "a rename lifts no gate that names a group by ID",
 			group:   "grp-1",
 			newName: "auditors",
-			store: storeOf(nil, []gate.Gate{
+			store: storeOf(t, nil, []gate.Gate{
 				gateAt("", `principal in OpenDustpan::Group::"grp-2"`),
 			}, nil),
 			change: principal.GroupChangeRename,
@@ -557,7 +567,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "an approval rule with the ID of the group makes an add lift it",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, nil, []gate.ApprovalRule{ruleAt([]string{"grp-1"})}),
+			store:   storeOf(t, nil, nil, []gate.ApprovalRule{ruleAt([]string{"grp-1"})}),
 			change:  principal.GroupChangeAddMember,
 			want:    ref("r1", access.LimitKindApprovalRule),
 			lifted:  true,
@@ -566,7 +576,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "an approval rule makes no remove lift it",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, nil, []gate.ApprovalRule{ruleAt([]string{"grp-1"})}),
+			store:   storeOf(t, nil, nil, []gate.ApprovalRule{ruleAt([]string{"grp-1"})}),
 			change:  principal.GroupChangeRemoveMember,
 			want:    noRef(),
 			lifted:  false,
@@ -575,7 +585,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "an approval rule makes no rename lift it",
 			group:   "grp-1",
 			newName: "ops-two",
-			store:   storeOf(nil, nil, []gate.ApprovalRule{ruleAt([]string{"grp-1"})}),
+			store:   storeOf(t, nil, nil, []gate.ApprovalRule{ruleAt([]string{"grp-1"})}),
 			change:  principal.GroupChangeRename,
 			want:    noRef(),
 			lifted:  false,
@@ -584,7 +594,7 @@ func TestGateAndRuleLiftedBy(t *testing.T) {
 			name:    "an approval rule that names no group ID counts no one",
 			group:   "grp-1",
 			newName: "",
-			store:   storeOf(nil, nil, []gate.ApprovalRule{ruleNamed([]string{"ops"})}),
+			store:   storeOf(t, nil, nil, []gate.ApprovalRule{ruleNamed([]string{"ops"})}),
 			change:  principal.GroupChangeAddMember,
 			want:    noRef(),
 			lifted:  false,
@@ -622,27 +632,27 @@ func TestGateAndRuleLiftedByErrors(t *testing.T) {
 	}{
 		{
 			name:  "a gate clause that does not parse",
-			store: storeOf(nil, []gate.Gate{gateAt(`principal in`, "")}, nil),
+			store: storeOf(t, nil, []gate.Gate{gateAt(`principal in`, "")}, nil),
 		},
 		{
 			name: "a gate whose membership test holds a group in another shape",
-			store: storeOf(nil, []gate.Gate{gateAt(
+			store: storeOf(t, nil, []gate.Gate{gateAt(
 				`principal in (if true then OpenDustpan::Group::"grp-1" else OpenDustpan::Group::"grp-1")`, "",
 			)}, nil),
 		},
 		{
 			name: "a gate whose membership test mixes a group and a principal",
-			store: storeOf(nil, []gate.Gate{gateAt(
+			store: storeOf(t, nil, []gate.Gate{gateAt(
 				`principal in [OpenDustpan::Group::"grp-1", OpenDustpan::Principal::"olga"]`, "",
 			)}, nil),
 		},
 		{
 			name:  "a read of the gates that fails",
-			store: storeFailing(nil, errRead, nil),
+			store: storeFailing(t, nil, errRead, nil),
 		},
 		{
 			name:  "a read of the approval rules that fails on an add",
-			store: storeFailing(nil, nil, errRead),
+			store: storeFailing(t, nil, nil, errRead),
 		},
 	}
 
@@ -682,24 +692,24 @@ func TestLimitLiftedByErrors(t *testing.T) {
 	}{
 		{
 			name:   "the group read fails",
-			store:  storeOf(nil, nil, nil),
+			store:  storeOf(t, nil, nil, nil),
 			groups: fakeGroups{names: nil, err: errRead},
 		},
 		{
 			name:   "the limits read fails",
-			store:  storeFailing(errRead, nil, nil),
+			store:  storeFailing(t, errRead, nil, nil),
 			groups: groups,
 		},
 		{
 			name: "a limit does not parse",
-			store: storeOf([]gate.AccessLimit{
+			store: storeOf(t, []gate.AccessLimit{
 				limit(gate.NamespaceScope("acme"), "l1", `forbid (principal, action, resource) unless { principal in`),
 			}, nil, nil),
 			groups: groups,
 		},
 		{
 			name: "a limit holds a second policy",
-			store: storeOf([]gate.AccessLimit{
+			store: storeOf(t, []gate.AccessLimit{
 				limit(gate.NamespaceScope("acme"), "l1",
 					`forbid (principal, action, resource); forbid (principal, action, resource);`),
 			}, nil, nil),
@@ -732,7 +742,7 @@ func TestLimitLiftedByWithoutTheGroup(t *testing.T) {
 	t.Parallel()
 
 	reader := limitgroups.New(
-		storeOf(nil, nil, nil),
+		storeOf(t, nil, nil, nil),
 		fakeGroups{names: map[string]string{}, err: nil},
 	)
 
@@ -743,5 +753,165 @@ func TestLimitLiftedByWithoutTheGroup(t *testing.T) {
 
 	if lifted || got != noRef() {
 		t.Fatal("LimitLiftedBy(grp-gone) = a limit, want none")
+	}
+}
+
+// defaultAt returns the approval default of the namespace acme with the
+// approver group IDs groupIDs.
+func defaultAt(groupIDs []string) gate.ApprovalDefault {
+	names := make([]string, len(groupIDs))
+	for i := range groupIDs {
+		names[i] = "group-" + strconv.Itoa(i)
+	}
+
+	return gate.ApprovalDefault{
+		Scope: gate.NamespaceScope("acme"), Version: 0, Count: 1, FreshAuth: gate.NoFreshAuth(),
+		Approvers: gate.Approvers{Groups: names, GroupIDs: groupIDs, Users: nil, UnitOwners: false, UserIDs: nil},
+		Unless:    "", Reads: nil,
+	}
+}
+
+// storeOfDefaults returns a fakeStore with no access limit, gate or approval
+// rule, over a SQLite store that holds the namespace acme and the approval
+// default d when d is not nil. The approval defaults are read from the
+// SQLite store, through the port that the server uses.
+func storeOfDefaults(t *testing.T, d *gate.ApprovalDefault) (fakeStore, *sqlite.Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dustpan.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	// A test can close the store first to make its reads fail, so a second
+	// close only logs its error.
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Logf("close store: %v", closeErr)
+		}
+	})
+
+	err = st.CreateNamespace(ctx, namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: time.Unix(0, 0), Name: "acme", PrimaryInstallation: "acme",
+		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	})
+	if err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	if d != nil {
+		e := audit.Entry{
+			At: time.UnixMilli(1_760_000_000_000), Namespace: "acme", Subject: "admin", IDPSubject: "", TokenID: "",
+			Action: "namespace:manage-gates", Object: "acme", Version: "", ValuePath: "", ValueCount: nil,
+			Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+			Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+			FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
+			Origin: nil,
+		}
+
+		_, err = st.Settings().PutApprovalDefault(ctx, *d, 0, namespace.Fence{Namespace: "acme", FailoverVersion: 1}, e)
+		if err != nil {
+			t.Fatalf("put approval default: %v", err)
+		}
+	}
+
+	fs := fakeStore{
+		Store: st, limits: nil, gates: nil, rules: nil,
+		err: nil, gatesErr: nil, rulesErr: nil,
+	}
+
+	return fs, st
+}
+
+// emptyStore returns a SQLite store that holds the namespace acme and no
+// approval default. The reader reads the approval defaults from it.
+func emptyStore(t *testing.T) *sqlite.Store {
+	t.Helper()
+
+	_, st := storeOfDefaults(t, nil)
+
+	return st
+}
+
+// TestDefaultLiftedBy checks which change of the members of a group can
+// widen access through an approval default that names the group: an add
+// makes the member an approver. A remove, a delete and a rename do not.
+func TestDefaultLiftedBy(t *testing.T) {
+	t.Parallel()
+
+	named := defaultAt([]string{"grp-1"})
+	other := defaultAt([]string{"grp-2"})
+	defaultRef := access.LimitRef{ID: "", Scope: "namespace/acme", Kind: access.LimitKindApprovalDefault}
+
+	cases := []struct {
+		name   string
+		stored *gate.ApprovalDefault
+		change principal.GroupChange
+		want   access.LimitRef
+		lifted bool
+	}{
+		{"an add to a group that a default names lifts it", &named, principal.GroupChangeAddMember, defaultRef, true},
+		{
+			"a remove from a group that a default names does not lift it", &named,
+			principal.GroupChangeRemoveMember, noRef(), false,
+		},
+		{
+			"a delete of a group that a default names does not lift it", &named,
+			principal.GroupChangeDelete, noRef(), false,
+		},
+		{
+			"a rename of a group that a default names does not lift it", &named,
+			principal.GroupChangeRename, noRef(), false,
+		},
+		{
+			"an add to a group that no default names does not lift", &other,
+			principal.GroupChangeAddMember, noRef(), false,
+		},
+		{"an add with no default does not lift", nil, principal.GroupChangeAddMember, noRef(), false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store, _ := storeOfDefaults(t, tc.stored)
+			groups := fakeGroups{names: map[string]string{"grp-1": "ops", "grp-2": "platform"}, err: nil}
+			reader := limitgroups.New(store, groups)
+
+			got, lifted, err := reader.LimitLiftedBy(t.Context(), "grp-1", "", tc.change)
+			if err != nil {
+				t.Fatalf("LimitLiftedBy(grp-1) = %v, want nil", err)
+			}
+
+			if lifted != tc.lifted || got != tc.want {
+				t.Fatalf("LimitLiftedBy(grp-1) = %v, %t, want %v, %t", got, lifted, tc.want, tc.lifted)
+			}
+		})
+	}
+}
+
+// TestDefaultLiftedByFailsClosed checks that a read of the approval defaults
+// that fails refuses an add, and that a remove does not read the defaults.
+func TestDefaultLiftedByFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	store, st := storeOfDefaults(t, nil)
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	groups := fakeGroups{names: map[string]string{"grp-1": "ops"}, err: nil}
+	reader := limitgroups.New(store, groups)
+
+	got, lifted, err := reader.LimitLiftedBy(t.Context(), "grp-1", "", principal.GroupChangeAddMember)
+	if err == nil || lifted || got != noRef() {
+		t.Fatalf("LimitLiftedBy(add) = %v, %t, %v, want no object and a read error", got, lifted, err)
+	}
+
+	got, lifted, err = reader.LimitLiftedBy(t.Context(), "grp-1", "", principal.GroupChangeRemoveMember)
+	if err != nil || lifted || got != noRef() {
+		t.Fatalf("LimitLiftedBy(remove) = %v, %t, %v, want no object and no error", got, lifted, err)
 	}
 }

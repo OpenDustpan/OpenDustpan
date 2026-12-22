@@ -67,7 +67,8 @@ var ControlTables = []string{
 // the server key of their fingerprints, the heartbeats of the workers, the
 // reset codes and set-up codes of local users, the open passkey ceremonies,
 // the pending sign-ins and the recovery codes of a second factor,
-// the job tokens, the event receipts of the Git host and their counter, the open sessions of
+// the job tokens, the place of the walk of the job artifact sweep, the event
+// receipts of the Git host and their counter, the open sessions of
 // profiles, the apply claims with their touches, and the state version of each unit. A reset code that a restore
 // brought back would set a password that an administrator gave out before
 // the time of the restore. A ceremony lives 300 seconds, and a restore that
@@ -76,7 +77,9 @@ var ControlTables = []string{
 // makes its row again. A replay record answers for the state
 // at the time of the first request, so a replay after a restore of older state
 // would answer for state that the restore removed. A restored job token would
-// let a runner of an old job authenticate again. A state version names the
+// let a runner of an old job authenticate again. The place of the walk of the
+// job artifact sweep is a hint: with no row, the next walk starts at the newest
+// job. A state version names the
 // state that an installation holds now, so a restore derives it from the
 // restored rows and brings no stored value back. The code of the first
 // administrator is a secret that lives 10 minutes: a restore never brings
@@ -106,6 +109,7 @@ var EmptiedTables = []string{
 	TableGitHostEventReceipts,
 	TableIdempotencyRecords,
 	TableIdempotencyServerKey,
+	TableJobArtifactSweepCursor,
 	TableJobTokens,
 	TableLocalUserResets,
 	TableMFAPendingSignIns,

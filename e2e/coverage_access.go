@@ -89,7 +89,27 @@ func principalAllowEntries() []AllowEntry {
 		})
 	}
 
-	return out
+	return append(out, groupTrustAllowEntries()...)
+}
+
+// groupTrustCoveringTest names the test that proves the routes of the trust of a
+// group. It needs a sign-in through a directory, because the trust shows only
+// when an identity provider adds a member.
+const groupTrustCoveringTest = "TestLDAPGroupClaims"
+
+// groupTrustAllowEntries returns the routes that set and end the trust of a
+// group.
+func groupTrustAllowEntries() []AllowEntry {
+	const trust = "/api/server/groups/{id}/trust"
+
+	reason := "Operator and console route: no CLI changes the trust of a group. The harness step calls it with an " +
+		"access token and checks the next sign-in through the directory. It runs on the in-process server, " +
+		"because the binary refuses a directory on the loopback."
+
+	return []AllowEntry{
+		{Method: http.MethodPut, Path: trust, CoveringTest: groupTrustCoveringTest, Reason: reason},
+		{Method: http.MethodDelete, Path: trust, CoveringTest: groupTrustCoveringTest, Reason: reason},
+	}
 }
 
 // accessCoveringTest names the test that proves the role and grant routes
@@ -113,6 +133,8 @@ func accessAllowEntries() []AllowEntry {
 		"/api/server/namespaces/{namespace}/grants",
 		"/api/server/namespaces/{namespace}/collections/{collection}/grants",
 		"/api/server/namespaces/{namespace}/unit-grants",
+		"/api/server/namespaces/{namespace}/profiles/{profile}/grants",
+		"/api/server/namespaces/{namespace}/profile-folders/{folder}/grants",
 	}
 
 	roleRoutes := []struct{ method, path string }{
@@ -140,6 +162,30 @@ func accessAllowEntries() []AllowEntry {
 	for _, r := range routes {
 		out = append(out, AllowEntry{
 			Method: r.method, Path: r.path, CoveringTest: accessCoveringTest, Reason: reason,
+		})
+	}
+
+	return out
+}
+
+// tokenListAllowEntries returns the routes of the own IP allowlist of an
+// access token. The token step of TestIPAllowlists drives each one through
+// the real binary, and runs the Pulumi CLI and OpenTofu with the token.
+func tokenListAllowEntries() []AllowEntry {
+	reason := "Operator and console route: no CLI manages the IP allowlist of an access token. " +
+		"The harness step calls it through the real binary and runs the CLIs with the token."
+
+	routes := []struct{ method, path string }{
+		{http.MethodPut, "/api/dustpan/v1/me/tokens/{id}/ip-allowlist"},
+		{http.MethodDelete, "/api/dustpan/v1/me/tokens/{id}/ip-allowlist"},
+		{http.MethodPut, "/api/server/service-tokens/{id}/ip-allowlist"},
+		{http.MethodDelete, "/api/server/service-tokens/{id}/ip-allowlist"},
+	}
+
+	out := make([]AllowEntry, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, AllowEntry{
+			Method: r.method, Path: r.path, CoveringTest: ipAllowlistsTest, Reason: reason,
 		})
 	}
 

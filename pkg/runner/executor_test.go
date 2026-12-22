@@ -69,7 +69,8 @@ func testPool(id string, ns namespace.Name, purpose runner.Purpose) runner.Pool 
 	var noCredentials runner.GitCredentials
 
 	return runner.Pool{
-		ID: id, Namespace: ns, Name: "", Purpose: purpose, Lease: 0, Concurrency: 0, Isolation: nil,
+		PodCheck: "",
+		ID:       id, Namespace: ns, Name: "", Purpose: purpose, Lease: 0, Concurrency: 0, Isolation: nil,
 		GitCredentials: noCredentials, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 	}
 }

@@ -83,7 +83,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "the lookup answers the policies of the moment", test: testLookupAnswersPolicies},
 		{name: "a sign-in request works once", test: testRequestOnce},
 		{name: "a sign-in request keeps its max_age", test: testRequestMaxAge},
-		{name: "the token freshness window keeps the default until it is set", test: testPolicyTokenFreshness},
+		{name: "the fresh-authentication window keeps the default until it is set", test: testPolicyFreshAuth},
 		{name: "a provider ID keeps the issuer of its first binding", test: testBindProvider},
 		{name: "an expired sign-in request is gone", test: testRequestExpired},
 		{name: "a sign-in request that fails validation is ErrInvalid", test: testInvalidRequest},
@@ -944,7 +944,7 @@ func testRequestMaxAge(t *testing.T, s Store) {
 	wantErr(t, "a max_age that the request did not send", s.CreateRequest(ctx, r, digest(20)), session.ErrInvalid)
 }
 
-func testPolicyTokenFreshness(t *testing.T, s Store) {
+func testPolicyFreshAuth(t *testing.T, s Store) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -972,20 +972,20 @@ func testPolicyTokenFreshness(t *testing.T, s Store) {
 
 	// A change of the limits only keeps the window of the server default.
 	got := update(func(p *session.Policy) { p.Limits.Idle = 30 * time.Minute })
-	if !got.TokenFreshnessDefault || got.TokenFreshness != session.DefaultTokenFreshness {
-		t.Fatalf("window after a change of the limits = %s (default %t), want the default", got.TokenFreshness,
-			got.TokenFreshnessDefault)
+	if !got.FreshAuthDefault || got.FreshAuth != session.DefaultFreshAuth {
+		t.Fatalf("window after a change of the limits = %s (default %t), want the default", got.FreshAuth,
+			got.FreshAuthDefault)
 	}
 
-	got = update(func(p *session.Policy) { p.TokenFreshness, p.TokenFreshnessDefault = 0, false })
-	if got.TokenFreshnessDefault || got.TokenFreshness != 0 {
-		t.Fatalf("window set to 0 = %s (default %t), want 0 that an administrator set", got.TokenFreshness,
-			got.TokenFreshnessDefault)
+	got = update(func(p *session.Policy) { p.FreshAuth, p.FreshAuthDefault = 0, false })
+	if got.FreshAuthDefault || got.FreshAuth != 0 {
+		t.Fatalf("window set to 0 = %s (default %t), want 0 that an administrator set", got.FreshAuth,
+			got.FreshAuthDefault)
 	}
 
-	got = update(func(p *session.Policy) { p.TokenFreshness, p.TokenFreshnessDefault = 30*time.Minute, false })
-	if got.TokenFreshnessDefault || got.TokenFreshness != 30*time.Minute {
-		t.Fatalf("window set to 30 minutes = %s (default %t)", got.TokenFreshness, got.TokenFreshnessDefault)
+	got = update(func(p *session.Policy) { p.FreshAuth, p.FreshAuthDefault = 30*time.Minute, false })
+	if got.FreshAuthDefault || got.FreshAuth != 30*time.Minute {
+		t.Fatalf("window set to 30 minutes = %s (default %t)", got.FreshAuth, got.FreshAuthDefault)
 	}
 }
 
@@ -1164,7 +1164,7 @@ func testPolicy(t *testing.T, s Store) {
 
 	want := session.Policy{
 		UpdatedAt: at(5), Limits: session.Limits{Idle: 30 * time.Minute, MaxLength: 8 * time.Hour},
-		TokenFreshness: 0, TokenFreshnessDefault: false,
+		FreshAuth: 0, FreshAuthDefault: false,
 	}
 
 	stored, err := s.UpdateSessionPolicy(ctx, func(old session.Policy) (session.Policy, audit.Entry, error) {

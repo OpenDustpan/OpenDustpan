@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,12 +46,23 @@ type followsStore interface {
 	jobgate.Snapshotter
 }
 
+// followsAccess resolves the run-as principal and checks its real grants, as the
+// server does.
+type followsAccess struct {
+	PrincipalReads
+	identity.Authorizer
+}
+
+// PrincipalReads is the read of one principal by its stable ID.
+type PrincipalReads interface {
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+}
+
 // Supply one follower and a final version without starting a background dispatcher.
 type followsPlan struct {
 	trigger.Store
 
-	foreign bool
-
+	finalReads  int
 	dispatch    trigger.Dispatcher
 	actorReads  int
 	sourceReads int
@@ -61,11 +73,7 @@ type followsPlan struct {
 }
 
 func (p *followsPlan) Followers(ctx context.Context, u graph.Unit) ([]trigger.Trigger, error) {
-	rows, err := p.Store.Followers(ctx, u)
-	if p.foreign && len(rows) == 1 {
-		rows[0].LastSaverID = p.row.LastSaverID
-	}
-	return rows, err
+	return p.Store.Followers(ctx, u)
 }
 
 func (p *followsPlan) Get(_ context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
@@ -76,6 +84,7 @@ func (p *followsPlan) Get(_ context.Context, ns namespace.Name, id trigger.ID) (
 }
 
 func (p *followsPlan) LastFinal(_ context.Context, u graph.Unit) (string, bool, error) {
+	p.finalReads++
 	return "final-1", u == p.row.Source, nil
 }
 
@@ -183,22 +192,20 @@ func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer, mode 
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected := p.records
-	if mode == "unwired" {
-		selected = nil
+	cfgDispatch := trigger.DispatcherConfig{
+		Follows: followsAccess{PrincipalReads: p.records, Authorizer: auth}, Store: p,
+		Starter:  starter,
+		Savers:   check,
+		Units:    p,
+		Audit:    p.records,
+		Fences:   p,
+		Versions: p,
+		Now:      followsNow,
 	}
-	d, err := trigger.NewDispatcher(
-		trigger.DispatcherConfig{
-			Follows: selected, Store: p,
-			Starter:  starter,
-			Savers:   check,
-			Units:    p,
-			Audit:    p.records,
-			Fences:   p,
-			Versions: p,
-			Now:      followsNow,
-		},
-	)
+	if mode == "unwired" {
+		cfgDispatch.Follows = nil
+	}
+	d, err := trigger.NewDispatcher(cfgDispatch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,14 +217,44 @@ func followsUnit(obj identity.Object) graph.Unit {
 	return graph.Unit{Namespace: obj.Namespace(), Tool: obj.Tool(), ID: obj.UnitID()}
 }
 
+// maintainerWithoutRunPlan stores a custom role with the actions of
+// maintainer except unit:run-plan, and returns its ID.
+func maintainerWithoutRunPlan(t *testing.T, st followsStore) string {
+	t.Helper()
+
+	maintainer, ok := access.BuiltInRole(access.RoleMaintainer)
+	if !ok {
+		t.Fatal("no built-in maintainer role")
+	}
+
+	actions := slices.DeleteFunc(slices.Clone(maintainer.Actions), func(a identity.Action) bool {
+		return a == identity.ActionUnitRunPlan
+	})
+
+	role := access.Role{
+		CreatedAt: followsNow(), UpdatedAt: followsNow(),
+		ID: "rol-maintainer-no-plan", Name: "maintainer-no-plan", Description: "",
+		Actions: actions, BuiltIn: false,
+	}
+	if err := st.CreateRole(t.Context(), role, storetest.ServerChange(followsNow(), "role:"+role.ID)); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	return role.ID
+}
+
 func newFollowsPlan(t *testing.T, e *env, st followsStore, pool string) *followsPlan {
 	t.Helper()
 	target := unitOf(t, e.store, e.fence, "network")
 	source := unitOf(t, e.store, e.fence, "base")
 	saver := newStarter(t, e.store, "ada")
 	obj := identity.NamespaceObject(e.fence.Namespace)
+	// The saver holds the actions of maintainer through a custom role that
+	// leaves out unit:run-plan, and unit:run-plan through planner only. So the
+	// revoke of planner alone takes the start action away.
+	noPlan := maintainerWithoutRunPlan(t, st)
 	fence, entry := storetest.GrantWrite(t, st, obj, followsNow(), "grant:test")
-	for _, role := range []string{access.RoleMaintainer, access.RolePlanner} {
+	for _, role := range []string{noPlan, access.RolePlanner} {
 		grant := access.Grant{
 			ID:        "grt-" + role,
 			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: saver.ID},
@@ -237,7 +274,7 @@ func newFollowsPlan(t *testing.T, e *env, st followsStore, pool string) *follows
 	row.Unit, row.Source = followsUnit(target), followsUnit(source)
 	row.LastSaver, row.LastSaverID = saver.Subject, saver.ID
 	return &followsPlan{
-		foreign: false, Store: st.Triggers(),
+		finalReads: 0, Store: st.Triggers(),
 		dispatch:   nil,
 		actorReads: 0, sourceReads: 0,
 		row:     row,
@@ -299,7 +336,7 @@ func (s *starterProbe) Issue(ctx context.Context, tok jobtoken.Token, f namespac
 func TestSessionCredentialsFollows(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"restored", "manual", "revoked", "foreign saver", "missing", "disabled", "unwired", "bound"} {
+		for _, mode := range []string{"restored", "manual", "revoked", "stale saver", "missing", "disabled", "unwired", "bound"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				testFollowsCredentials(t, b, mode)
@@ -504,10 +541,11 @@ func (p *followsPlan) checkRefused(t *testing.T, e *env, mode string) {
 	t.Helper()
 	ns := p.row.Unit.Namespace
 	want := p.refusalCase(t, e, mode)
+	p.finalReads = 0
 	out, err := p.dispatch.Upstream(t.Context(), trigger.Applied{Unit: p.row.Source, Version: "final-1"})
 	if err != nil || len(out) != 1 || !errors.Is(out[0].Err, want.cause) || out[0].Job != "" ||
-		(mode != "bound" && p.sourceReads != 0) {
-		t.Fatal("want one start refusal")
+		p.sourceReads != want.sourceReads || p.finalReads != want.finalReads {
+		t.Fatalf("want one start refusal, got %d source and %d final reads", p.sourceReads, p.finalReads)
 	}
 	var filter job.Filter
 	filter.Namespace = ns
@@ -545,7 +583,12 @@ func (p *followsPlan) checkStartAudit(t *testing.T, subject, reason string) {
 	}
 }
 
+// followsDenial is a refused start. The reads of the source and of the final
+// version show which check refused it: only a start that passes every grant
+// check reads the final version again.
 type followsDenial struct {
+	sourceReads, finalReads int
+
 	subject string
 	reason  string
 	cause   error
@@ -554,27 +597,54 @@ type followsDenial struct {
 func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDenial {
 	t.Helper()
 	ns := p.row.Unit.Namespace
-	want := trigger.ErrSaverDenied
+	want := trigger.ErrRunAs
 	subject := "ci-plan"
-	reason := "the last saver of the trigger no longer holds the actions of a start"
+	reason := "trigger.run-as-denied"
+	sources, finals := 0, 1
 	switch mode {
 	case "disabled", "missing", "unwired":
-		want, subject, reason = trigger.ErrRunAs, "system", "trigger.run-as-denied"
+		subject = "system"
 		if mode == "disabled" {
 			p.disableActor(t)
 		}
 	case "bound":
-		want, reason = trigger.ErrRunAs, "trigger.run-as-denied"
+		// The service holds both grants, so only the closed start refuses.
+		p.grantService(t)
+		sources, finals = 1, 2
 	case "revoked":
+		// The saver keeps its grants: they never start an automatic plan.
+		p.grantService(t)
 		f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
-		if err := p.records.RevokeGrant(t.Context(), "grt-"+access.RolePlanner, f, entry, nil); err != nil {
+		if err := p.records.RevokeGrant(t.Context(), serviceGrant, f, entry, nil); err != nil {
 			t.Fatal(err)
 		}
 	default:
-		p.foreign = true
+		// Another person saved the trigger after the event listed it.
+		subject = "system"
+		p.grantService(t)
 		p.row.LastSaverID = newStarter(t, e.store, "other").ID
 	}
-	return followsDenial{subject: subject, reason: reason, cause: want}
+	return followsDenial{
+		sourceReads: sources, finalReads: finals, subject: subject, reason: reason, cause: want,
+	}
+}
+
+const serviceGrant = "grt-service"
+
+// grantService gives the run-as principal the actions of an automatic start.
+func (p *followsPlan) grantService(t *testing.T) {
+	t.Helper()
+	obj := identity.NamespaceObject(p.row.Unit.Namespace)
+	f, entry := storetest.GrantWrite(t, p.records, obj, followsNow(), "grant:test")
+	grant := access.Grant{
+		ID:      serviceGrant,
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.row.RunAsID},
+		Role:    access.RolePlanner, Object: obj, CreatedBy: "admin", CreatedAt: followsNow(),
+		ExpiresAt: nil, Condition: nil,
+	}
+	if err := p.records.CreateGrant(t.Context(), grant, f, entry, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func checkActorMetadata(t *testing.T, e *audit.Entry, reason string) {

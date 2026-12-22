@@ -2,6 +2,11 @@
 
 Status: accepted · 2026-11-15. Decided by the project owner (owner, 2026-11-15). The owner answered on the scope and the exclusions of decision 5 on 15 November 2026. Break-glass stays open (RFC 132)
 
+Changed by:
+
+- ADR 431 changes decision 2: an access token approves a `destroy` only when the approval requirement names its principal by stable ID.
+- ADR 435 changes decision 2: an access token never fills a requirement that stores a fresh window.
+
 Changes:
 
 - Changes ADR 212 decision 3: a weaker setting and an approval of a `destroy` need a fresh step only when the installation setting `freshAuthEnabled` is on. Decisions 1 and 2 replace the sentence on built-in MFA off and no SSO provider.

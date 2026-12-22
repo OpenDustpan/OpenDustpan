@@ -95,8 +95,9 @@ var errMismatchOp = errors.New("a mismatch record needs the operation get")
 // MismatchCounts is a scopeaudit.IntegrityRecorder that counts the refusals
 // of blobs that do not match their record, for each namespace.
 type MismatchCounts struct {
-	mu     sync.Mutex
-	counts map[namespace.ID]int
+	mu      sync.Mutex
+	counts  map[namespace.ID]int
+	invalid map[namespace.ID]int
 }
 
 // RecordMismatch implements scopeaudit.IntegrityRecorder.
@@ -111,6 +112,29 @@ func (m *MismatchCounts) RecordMismatch(_ context.Context, ns namespace.ID, op s
 	m.counts[ns]++
 
 	return nil
+}
+
+// RecordInvalidRecord implements scopeaudit.IntegrityRecorder.
+func (m *MismatchCounts) RecordInvalidRecord(_ context.Context, ns namespace.ID, op string) error {
+	if op != "get" {
+		return fmt.Errorf("%w: %q", errMismatchOp, op)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.invalid[ns]++
+
+	return nil
+}
+
+// InvalidOf returns the number of refusals of a stored record that names no
+// valid blob, in the namespace ns.
+func (m *MismatchCounts) InvalidOf(ns namespace.ID) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.invalid[ns]
 }
 
 // Of returns the number of refusals in the namespace ns.
@@ -155,7 +179,7 @@ func NewSealerRig(t *testing.T, index ItemKeyStore, blobs blob.Store) *SealerRig
 
 	rig.Counts = &BlobCounts{puts: atomic.Int64{}, reads: atomic.Int64{}}
 
-	rig.Mismatches = &MismatchCounts{mu: sync.Mutex{}, counts: map[namespace.ID]int{}}
+	rig.Mismatches = &MismatchCounts{mu: sync.Mutex{}, counts: map[namespace.ID]int{}, invalid: map[namespace.ID]int{}}
 
 	itemBlobs, err := secret.NewItemKeyBlobs(
 		&countingBlobs{Store: blobs, counts: rig.Counts}, noRefusals{}, rig.Mismatches,
@@ -249,6 +273,8 @@ func RunItemSealer(t *testing.T, newRig SealerFactory) {
 		{name: "a wrapped key moved to another record ID does not unwrap", test: testSealerMovedRecordID},
 		{name: "a wrapped key blob of another namespace does not unwrap", test: testSealerOtherNamespaceBlob},
 		{name: "only the blob version and attempt of the record are read", test: testSealerRecordVersion},
+		{name: "a record with no blob key is refused and recorded", test: testSealerRecordWithoutBlobKey},
+		{name: "a record that the index refuses is recorded", test: testSealerIndexRefusesRecord},
 		{name: "two item key writes never share a blob key", test: testSealerAttemptKeys},
 		{name: "the reaper keeps a blob until its record commits", test: testSealerGarbageWaitsForTheCommit},
 		{name: "another key-encryption key does not open", test: testSealerForeignWrapper},
@@ -828,6 +854,120 @@ func testSealerSwappedBlob(t *testing.T, r *SealerRig) {
 
 	if n := r.Mismatches.Of(r.Acme.ID); n != 1 {
 		t.Errorf("mismatch records = %d, want 1", n)
+	}
+}
+
+// noBlobKeyIndex answers each read with the stored record of the request, but
+// with the blob info of info: a record that names no valid blob, as if the
+// store adapter did not check its row.
+type noBlobKeyIndex struct {
+	secret.ItemKeyIndex
+
+	info secret.ItemKeyBlobInfo
+}
+
+func (i noBlobKeyIndex) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
+	k, err := i.ItemKeyIndex.GetItemKey(ctx, ref)
+	k.Blob = i.info
+
+	return k, err
+}
+
+// testSealerRecordWithoutBlobKey sends the sealer stored records that name no
+// valid blob, straight from the index, as if the store adapter had not checked
+// the row. Each open fails closed with ErrInvalidItemRef before any blob read,
+// and writes one record of an invalid record in the namespace of the item. The
+// test fails when the record of the sealer layer is removed.
+func testSealerRecordWithoutBlobKey(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-1")
+	k := mustNewKey(t, r, ref)
+	sealed := sealItem(t, r, ref, sealerBinding(), []byte("content of pln-1"))
+
+	cases := map[string]secret.ItemKeyBlobInfo{
+		"no blob key at all":      {Version: 0, Attempt: "", Size: 0, MD5: [16]byte{}},
+		"no attempt part":         {Version: k.Blob.Version, Attempt: "", Size: k.Blob.Size, MD5: k.Blob.MD5},
+		"a version of zero":       {Version: 0, Attempt: k.Blob.Attempt, Size: k.Blob.Size, MD5: k.Blob.MD5},
+		"an attempt with a slash": {Version: k.Blob.Version, Attempt: "../../x", Size: k.Blob.Size, MD5: k.Blob.MD5},
+		"a size of zero":          {Version: k.Blob.Version, Attempt: k.Blob.Attempt, Size: 0, MD5: k.Blob.MD5},
+		"a size over the limit": {
+			Version: k.Blob.Version,
+			Attempt: k.Blob.Attempt,
+			Size:    secret.MaxWrappedItemKeyBytes + 1,
+			MD5:     k.Blob.MD5,
+		},
+	}
+
+	want := 0
+
+	for name, info := range cases {
+		lying := r.withIndex(noBlobKeyIndex{ItemKeyIndex: r.Index, info: info})
+		reads := r.Counts.Reads()
+
+		_, err := openSealed(t.Context(), lying, ref, sealerBinding(), sealed)
+		if !errors.Is(err, secret.ErrInvalidItemRef) {
+			t.Errorf("open with %s err = %v, want ErrInvalidItemRef", name, err)
+		}
+
+		if n := r.Counts.Reads() - reads; n != 0 {
+			t.Errorf("open with %s read %d blobs, want 0", name, n)
+		}
+
+		want++
+
+		if n := r.Mismatches.InvalidOf(r.Acme.ID); n != want {
+			t.Errorf("after %s: invalid-record records = %d, want %d", name, n, want)
+		}
+	}
+
+	if n := r.Mismatches.Of(r.Acme.ID); n != 0 {
+		t.Errorf("mismatch records = %d, want 0", n)
+	}
+}
+
+// refusingIndex refuses each read of a record as a store adapter does for a
+// stored row that names no valid blob.
+type refusingIndex struct {
+	secret.ItemKeyIndex
+}
+
+// errRowNoBlob is the refusal of refusingIndex.
+var errRowNoBlob = fmt.Errorf("%w: item key has no blob attempt", secret.ErrInvalidItemRef)
+
+func (refusingIndex) GetItemKey(context.Context, secret.ItemRef) (secret.ItemKey, error) {
+	return secret.ItemKey{}, errRowNoBlob
+}
+
+// testSealerIndexRefusesRecord makes the index refuse the stored record, as
+// the store adapter does for a row with no blob key. The open fails closed
+// with that error and writes one record of an invalid record in the namespace
+// of the item. The test fails when the record of the index refusal is removed.
+func testSealerIndexRefusesRecord(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-1")
+	mustNewKey(t, r, ref)
+	sealed := sealItem(t, r, ref, sealerBinding(), []byte("content of pln-1"))
+
+	refusing := r.withIndex(refusingIndex{ItemKeyIndex: r.Index})
+	reads := r.Counts.Reads()
+
+	_, err := openSealed(t.Context(), refusing, ref, sealerBinding(), sealed)
+	if !errors.Is(err, secret.ErrInvalidItemRef) {
+		t.Fatalf("open err = %v, want ErrInvalidItemRef", err)
+	}
+
+	if n := r.Counts.Reads() - reads; n != 0 {
+		t.Errorf("open read %d blobs, want 0", n)
+	}
+
+	if n := r.Mismatches.InvalidOf(r.Acme.ID); n != 1 {
+		t.Errorf("invalid-record records = %d, want 1", n)
+	}
+
+	if n := r.Mismatches.InvalidOf(r.Other.ID); n != 0 {
+		t.Errorf("invalid-record records of another namespace = %d, want 0", n)
 	}
 }
 

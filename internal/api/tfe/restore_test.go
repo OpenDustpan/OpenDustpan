@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -219,7 +220,7 @@ func (foreignRestoreWorkspaces) GetByID(
 }
 
 func (foreignRestoreWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
@@ -310,7 +311,7 @@ func (lockedRestoreWorkspaces) GetByID(
 }
 
 func (lockedRestoreWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, fmt.Errorf("%w: held by alice", workspace.ErrLockedByOther)
 }
@@ -322,7 +323,7 @@ type unheldRestoreWorkspaces struct {
 }
 
 func (unheldRestoreWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, fmt.Errorf("%w: no holder known", workspace.ErrLockedByOther)
 }

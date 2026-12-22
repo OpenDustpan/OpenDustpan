@@ -1,13 +1,14 @@
 ---
 rfc: 134
 title: Machine approvers for job approvals
-status: discussing
+status: accepted
 created: 2026-11-20
+adr: 435
 ---
 
 # RFC 134. Machine approvers for job approvals
 
-Status: discussing. The owner has decided the question (owner, 2026-11-20, see "Decision of the owner"). This RFC does not accept the decision as an ADR. It records the decision, the exact ADR words that it changes, the effects, and the points that the decision leaves open. The ADR that follows is a separate pull request, and the owner accepts it. This RFC edits no ADR.
+Status: accepted. [ADR 435](../adr/0435-machine-approvers-of-a-job-approval.md) and [ADR 431](../adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md) record the decisions of the owner. The text below is the discussion before the answers of 19 December 2026. Where it differs from the ADRs, the ADRs win.
 
 ## Problem
 
@@ -251,10 +252,19 @@ Decision text, in the form that ADR 14 asks (strict STE for the ADR itself, to b
 5. **Where the field lives.** The rule field `machineIds` and the gate field need an API change (`approvers` of an approval rule and an approval default, the console form). The tool-neutral APIs may break before 1.0 (ADR 73), and the approval API has no compatibility need.
 6. **The `destroy` approval and ADR 385 decision 2.** The owner decision of 15 November says an access token approves a `destroy` with the setting off. Under owner decision 7 it does so only when named. Is this the owner's intent for the earlier sentence, or must the earlier rule (any token that holds the grant) stay for a `destroy`? The words of decision 7 say "A group or `job:approve` alone does not count", and the PM reads this as the narrowing. Recommendation: the narrowing, and the ADR says so.
 
+   Answered (owner, 2026-12-19): the narrowing. "Everything should only accept a bot that's named explicitly." [ADR 431](../adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md) records it.
+
 ## Checklist
 
 - [x] Tolerates asynchronous replication between installations: a job approval is one write of one namespace, under its fence, with its audit entry in the same transaction. This RFC adds no write path, and no write waits for another installation (ADR 248 decisions 3, 6 and 9).
 
 ## Outcome
 
-Empty until the RFC is accepted (link the ADR) or dropped (say why).
+Accepted on 19 December 2026 (owner). [ADR 435](../adr/0435-machine-approvers-of-a-job-approval.md) records the answers to questions 1 to 5, and [ADR 431](../adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md) the answer to question 6:
+
+- Question 1: not the recommendation. The server allows a token that the starter of the job created, and marks the approval. Opt-in limits make the effect of a stolen token smaller.
+- Question 2: the stored value, as recommended. The server also refuses the combination at save time.
+- Question 3: allowed, as recommended. Each requirement also gets a "humans only" toggle.
+- Question 4: the principal, as recommended.
+- Question 5: a separate list `machineIds`, as recommended.
+- Question 6: the narrowing, as recommended.

@@ -97,7 +97,7 @@ func checkReachAuditReason(t *testing.T, reason string) {
 
 	for _, want := range []string{
 		"outside the reach of the caller: ",
-		"server:backup on the installation",
+		"installation:manage-gates on the installation",
 		"namespace:read on namespace:acme",
 	} {
 		if !strings.Contains(reason, want) {

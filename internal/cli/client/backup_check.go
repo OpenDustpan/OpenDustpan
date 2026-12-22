@@ -45,12 +45,24 @@ type backupCheckFlags struct {
 	id         string
 }
 
-func (f *backupCheckFlags) register(fs *flag.FlagSet) {
+// register registers the flags of the command. It returns the error of a
+// bool variable that holds a value that is not a bool, before any request.
+func (f *backupCheckFlags) register(fs *flag.FlagSet) error {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
-	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	allowTLS12Err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("backup").String(fs, &f.id)
+
+	return allowTLS12Err
 }
+
+// brokenBackupHelp is the help of a backup that lost an object or holds a
+// changed one.
+const brokenBackupHelp = "run opendustpan backup to make a new backup"
+
+// unknownBackupHelp is the help of an ID that the installation has no record
+// of.
+const unknownBackupHelp = "set --backup to an ID that opendustpan backup printed"
 
 // CheckBackupAnswer is the server answer the backup check reads: whether the
 // configured target holds every object the manifest names with the recorded
@@ -72,7 +84,10 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 	fs := flag.NewFlagSet("backup check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -176,6 +191,10 @@ func readBackupCheck(
 		_ = resp.Body.Close() //nolint:errcheck // The body was read to completion below.
 	}()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return none, fmt.Errorf("%w %s: %s: %s", ErrBackupRead, id, decodeErrorAnswer(resp), unknownBackupHelp)
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		const hint = "check the server log and run opendustpan backup check again"
 
@@ -213,6 +232,12 @@ func checkFailure(id, text string) error {
 
 	if strings.HasPrefix(rest, backup.DamagedJobPrefix) {
 		return fmt.Errorf("%w: %s: %s", backup.ErrCorrupt, text, restoreDamagedJobHelp)
+	}
+
+	// A broken backup never becomes complete. A backup that still runs or that
+	// failed gives another text, and that text gets no help of a broken backup.
+	if strings.HasSuffix(rest, backup.ErrCorrupt.Error()) {
+		return fmt.Errorf("%w: %s: %s", backup.ErrCorrupt, text, brokenBackupHelp)
 	}
 
 	return fmt.Errorf("%w: %s", backup.ErrCorrupt, text)

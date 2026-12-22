@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -64,6 +65,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -94,6 +96,11 @@ var (
 	errInstallationName = errors.New(
 		"invalid --installation (DUSTPAN_INSTALLATION): use 1 to 100 letters, digits, '-', '_' and '.', " +
 			"and do not start with '.' or '-'",
+	)
+	// errInstanceName reports an --instance-name value that is not valid.
+	errInstanceName = errors.New(
+		"invalid --instance-name (DUSTPAN_INSTANCE_NAME): use 1 to 64 lowercase letters, digits, '.' and '-', " +
+			"start and end with a letter or a digit, and do not start with 'ins-'",
 	)
 	// errTLSCertMissing reports --tls-key without --tls-cert.
 	errTLSCertMissing = errors.New(
@@ -264,7 +271,10 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 
 	fs.SetOutput(stderr)
 	setServeUsage(fs, stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -342,6 +352,10 @@ type serveFlags struct {
 	// on its own (ADR 63 decision 10).
 	instanceID string
 
+	// instanceName is the stable name of the version row of this process
+	// (--instance-name). Empty means the instance ID.
+	instanceName string
+
 	// drainPeriod is the time between the stop and the shutdown, in which
 	// GET /health/ready answers 503. serveCommand sets
 	// dustpan.DefaultDrainPeriod; no flag sets it.
@@ -372,6 +386,7 @@ type serveFlags struct {
 	trustedProxies            string
 	trustedProxyHeader        string
 	ipAllowlists              bool
+	freshAuthEnabled          bool
 	gitHostAllowedRanges      string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
@@ -388,14 +403,19 @@ type serveFlags struct {
 	brandingPreset            string
 	// layer is the static layer of the settings resource. settingsSync records
 	// it in the store.
-	layer                       *cli.StaticLayer
-	settingsSync                func(ctx context.Context) error
-	components                  string
-	keyFile                     string
-	maxCheckpointBytes          int64
-	maxSecretBatchBytes         int64
-	maxStateBytes               int64
-	blobCacheBytes              int64
+	layer               *cli.StaticLayer
+	settingsSync        func(ctx context.Context) error
+	components          string
+	keyFile             string
+	maxCheckpointBytes  int64
+	maxSecretBatchBytes int64
+	maxStateBytes       int64
+	blobCacheBytes      int64
+	// passwordHashBudgetKiB is the memory that the password hashes of the
+	// instance share, in KiB.
+	passwordHashBudgetKiB int64
+	// passwordHashBudget is passwordHashBudgetKiB after checkFlags checked it.
+	passwordHashBudget          uint32
 	maxBodyBytesInFlight        int64
 	maxPluginSpools             int64
 	maxPluginSpoolsPerPrincipal int64
@@ -442,8 +462,9 @@ func (f *serveFlags) kind() installation.Kind {
 
 // check refuses settings that are wrong together or out of range: the TLS
 // pair, the log level and format, the size limits, the delta cutoff, the
-// soft-delete retention and the trusted proxies. It keeps the parsed
-// retention in f.retention.
+// soft-delete retention, the trusted proxies and the password hash budget. It
+// keeps the parsed retention in f.retention and the checked hash budget in
+// f.passwordHashBudget.
 // Serve runs it at start and on each reload of the configuration file.
 func (f *serveFlags) check() error {
 	if err := f.checkNames(); err != nil {
@@ -458,19 +479,7 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	sizeLimits := []int64{
-		f.maxCheckpointBytes,
-		f.maxSecretBatchBytes,
-		f.maxStateBytes,
-		f.maxBodyBytesInFlight,
-		f.blobCacheBytes,
-	}
-
-	if err := checkSizeFlags(sizeLimits); err != nil {
-		return err
-	}
-
-	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools, f.maxPluginSpoolsPerPrincipal); err != nil {
+	if err := f.checkLimits(); err != nil {
 		return err
 	}
 
@@ -546,6 +555,17 @@ func (f *serveFlags) checkNames() error {
 		return fmt.Errorf("%w: %q", errInstallationName, f.installation)
 	}
 
+	// Defense in depth: the server and the store check the name too; this
+	// check stays so that the error names the flag and comes before the
+	// database opens. It rejects the value and never changes it. The error
+	// does not quote the value, so a control character never reaches the
+	// output.
+	if f.instanceName != "" {
+		if err := instance.CheckName(f.instanceName); err != nil {
+			return errInstanceName
+		}
+	}
+
 	return nil
 }
 
@@ -585,15 +605,20 @@ func checkProxyFlags(list, header string) error {
 	return nil
 }
 
-func (f *serveFlags) register(fs *flag.FlagSet) {
+// register registers the serve flags. It returns the error of each bool
+// variable that holds a value that is not a bool, so the start stops before
+// it reads the flags.
+func (f *serveFlags) register(fs *flag.FlagSet) error {
 	cli.ByFlag("config").String(fs, &f.config)
 	f.common.register(fs)
-	cli.ByFlag("database-allow-wide-file-mode").Bool(fs, &f.databaseAllowWideFileMode)
-	cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
-	f.registerNet(fs)
-	f.registerLimits(fs)
-	f.registerStorage(fs)
+	wideErr := cli.ByFlag("database-allow-wide-file-mode").Bool(fs, &f.databaseAllowWideFileMode)
+	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
+	netErr := f.registerNet(fs)
+	limitsErr := f.registerLimits(fs)
+	storageErr := f.registerStorage(fs)
 	f.registerKey(fs)
+
+	return errors.Join(wideErr, insecureErr, netErr, limitsErr, storageErr)
 }
 
 // resolveLayers reads the configuration file that --config names and
@@ -635,20 +660,23 @@ func (f *serveFlags) registerKey(fs *flag.FlagSet) {
 // registerStorage registers the blob store, S3 and backup target flags.
 // Credentials never appear here: they come from AWS_ACCESS_KEY_ID,
 // AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN only.
-func (f *serveFlags) registerStorage(fs *flag.FlagSet) {
+func (f *serveFlags) registerStorage(fs *flag.FlagSet) error {
 	cli.ByFlag("blob-store").String(fs, &f.blobStore)
 	cli.ByFlag("blob-cache-bytes").Int64(fs, &f.blobCacheBytes)
+	cli.ByFlag("password-hash-memory-budget-kib").Int64(fs, &f.passwordHashBudgetKiB)
 	cli.ByFlag("s3-endpoint").String(fs, &f.s3Endpoint)
 	cli.ByFlag("s3-region").String(fs, &f.s3Region)
 	cli.ByFlag("backup-target").String(fs, &f.backupTarget)
-	cli.ByFlag(cli.UnsafeAllowDevBackupsFlag).Bool(fs, &f.allowDevBackups)
+	devBackupsErr := cli.ByFlag(cli.UnsafeAllowDevBackupsFlag).Bool(fs, &f.allowDevBackups)
 	cli.ByFlag("audit-chain").String(fs, &f.auditChain)
 	cli.ByFlag("audit-sink").List(fs, &f.auditSinks)
 	cli.ByFlag("audit-sink-allowed-ranges").String(fs, &f.auditSinkAllowedRanges)
 	cli.ByFlag("destination-ports").String(fs, &f.destinationPorts)
-	cli.ByFlag("audit-checkpoints").Bool(fs, &f.auditCheckpoints)
+	checkpointsErr := cli.ByFlag("audit-checkpoints").Bool(fs, &f.auditCheckpoints)
 	cli.ByFlag("audit-signing-key-file").String(fs, &f.auditSigningKeyFile)
 	cli.ByFlag("audit-verify-keys-file").String(fs, &f.auditVerifyKeysFile)
+
+	return errors.Join(devBackupsErr, checkpointsErr)
 }
 
 // consoleHeaders answers the console header settings of the flags.
@@ -661,9 +689,11 @@ func (f *serveFlags) consoleHeaders() dustpan.ConsoleHeaders {
 	}
 }
 
-// registerNet registers the network and console flags.
-func (f *serveFlags) registerNet(fs *flag.FlagSet) {
+// registerNet registers the network and console flags. It returns the error of
+// each bool variable that holds a value that is not a bool.
+func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	cli.ByFlag("components").String(fs, &f.components)
+	cli.ByFlag("instance-name").String(fs, &f.instanceName)
 	cli.ByFlag("listen").String(fs, &f.listen)
 	cli.ByFlag("console-dir").String(fs, &f.consoleDir)
 	cli.ByFlag("allowed-origins").String(fs, &f.origins)
@@ -674,16 +704,17 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("tls-cert").String(fs, &f.tlsCert)
 	cli.ByFlag("tls-key").String(fs, &f.tlsKey)
 	cli.ByFlag("public-url").String(fs, &f.publicURL)
-	cli.ByFlag(cli.AllowPlainHTTPFlag).Bool(fs, &f.allowPlainHTTP)
-	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	plainHTTPErr := cli.ByFlag(cli.AllowPlainHTTPFlag).Bool(fs, &f.allowPlainHTTP)
+	tls12Err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
 	cli.ByFlag("issuer-base-url").String(fs, &f.issuerBaseURL)
 	cli.ByFlag("trusted-proxies").String(fs, &f.trustedProxies)
 	cli.ByFlag("trusted-proxy-header").String(fs, &f.trustedProxyHeader)
-	cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
+	allowlistsErr := cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
+	freshAuthErr := cli.ByFlag("fresh-auth-enabled").Bool(fs, &f.freshAuthEnabled)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
-	cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
-	cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
+	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
+	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
 	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
 	cli.ByFlag("profile-ca-certificates").String(fs, &f.profileCACertificates)
 	cli.ByFlag("oidc-issuer").String(fs, &f.oidcIssuer)
@@ -691,17 +722,21 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("oidc-display-name").String(fs, &f.oidcDisplayName)
 	cli.ByFlag("oidc-client-id").String(fs, &f.oidcClientID)
 	cli.ByFlag("oidc-scopes").String(fs, &f.oidcScopes)
-	cli.ByFlag("oidc-no-auto-create").Bool(fs, &f.oidcNoAutoCreate)
-	f.ldap.register(fs)
+	oidcErr := cli.ByFlag("oidc-no-auto-create").Bool(fs, &f.oidcNoAutoCreate)
+	ldapErr := f.ldap.register(fs)
 	cli.ByFlag("blob-dir").String(fs, &f.blobDir)
 	cli.ByFlag("log-level").String(fs, &f.logLevel)
 	cli.ByFlag("log-format").String(fs, &f.logFormat)
 	cli.ByFlag("branding-preset").String(fs, &f.brandingPreset)
 	cli.ByFlag("log-sink").List(fs, &f.logSinks)
+
+	return errors.Join(plainHTTPErr, tls12Err, allowlistsErr, freshAuthErr, plainConnErr, egressErr, oidcErr, ldapErr)
 }
 
-// registerLimits registers the large-body size flags.
-func (f *serveFlags) registerLimits(fs *flag.FlagSet) {
+// registerLimits registers the large-body size flags. It returns the error of
+// the bool variable of the journal setting when it holds a value that is not
+// a bool.
+func (f *serveFlags) registerLimits(fs *flag.FlagSet) error {
 	cli.ByFlag("max-checkpoint-bytes").Int64(fs, &f.maxCheckpointBytes)
 	cli.ByFlag("max-secret-batch-bytes").Int64(fs, &f.maxSecretBatchBytes)
 	cli.ByFlag("max-state-bytes").Int64(fs, &f.maxStateBytes)
@@ -709,9 +744,11 @@ func (f *serveFlags) registerLimits(fs *flag.FlagSet) {
 	cli.ByFlag("max-plugin-spools").Int64(fs, &f.maxPluginSpools)
 	cli.ByFlag("max-plugin-spools-per-principal").Int64(fs, &f.maxPluginSpoolsPerPrincipal)
 	cli.ByFlag("checkpoint-delta-cutoff").Int64(fs, &f.checkpointDeltaCutoff)
-	cli.ByFlag("disable-pulumi-journaling").Bool(fs, &f.disablePulumiJournaling)
+	journalErr := cli.ByFlag("disable-pulumi-journaling").Bool(fs, &f.disablePulumiJournaling)
 	cli.ByFlag("soft-delete-retention").String(fs, &f.softDeleteRetention)
 	f.registerJobRetention(fs)
+
+	return journalErr
 }
 
 // run opens the store, runs the start-up checks and serves until ctx is done.
@@ -787,6 +824,16 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 	st = opened
 
 	return f.serveWithStores(ctx, opened, authn, wrapper, logger)
+}
+
+// versionRowID answers the ID of the version row of this process: the
+// instance name when --instance-name sets one, else the instance ID.
+func (f *serveFlags) versionRowID() string {
+	if f.instanceName != "" {
+		return f.instanceName
+	}
+
+	return f.instanceID
 }
 
 // writeStartEntry writes the start entry of ADR 63 decision 10: one audit
@@ -1338,7 +1385,8 @@ func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) err
 	}
 
 	logger.LogAttrs(ctx, slog.LevelInfo, "instance",
-		slog.String("instance_id", f.instanceID), slog.String("components", set.String()))
+		slog.String("instance_id", f.instanceID), slog.String("version_row_id", f.versionRowID()),
+		slog.String("components", set.String()))
 
 	for _, name := range cli.UnreadFlags(f.resolved, set.Strings()) {
 		logger.LogAttrs(ctx, slog.LevelInfo, "setting has no effect: no selected component reads it",
@@ -1346,6 +1394,23 @@ func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) err
 	}
 
 	return nil
+}
+
+// limitOptions returns the NewServer options of the size limits, the plugin
+// spools, the blob cache, the password hash memory budget and the checkpoint
+// delta cutoff. checkFlags checked each value.
+func (f *serveFlags) limitOptions() []dustpan.Option {
+	return []dustpan.Option{
+		dustpan.WithMaxCheckpointBytes(int(f.maxCheckpointBytes)),
+		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
+		dustpan.WithMaxStateBytes(f.maxStateBytes),
+		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
+		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
+		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
+		dustpan.WithBlobCache(f.blobCacheBytes),
+		dustpan.WithPasswordHashMemoryBudget(f.passwordHashBudget),
+		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
+	}
 }
 
 // serverOptions returns the NewServer options for the opened store, blob
@@ -1403,14 +1468,6 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithPublicURL(f.publicURL),
 		dustpan.WithIssuerBaseURL(f.issuerBaseURL),
 		dustpan.WithVersion(version),
-		dustpan.WithMaxCheckpointBytes(int(f.maxCheckpointBytes)),
-		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
-		dustpan.WithMaxStateBytes(f.maxStateBytes),
-		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
-		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
-		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
-		dustpan.WithBlobCache(f.blobCacheBytes),
-		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
 		dustpan.WithDisablePulumiJournaling(f.disablePulumiJournaling),
 		dustpan.WithAuditChain(chain),
 		dustpan.WithSoftDeleteRetention(f.retention),
@@ -1418,7 +1475,8 @@ func (f *serveFlags) serverOptions(
 		// The flag --ip-allowlists is the static lock of the switch ipAllowlist.enabled:
 		// the static layer of the settings resource carries it, not an option.
 		dustpan.WithInstanceID(f.instanceID),
-	}, append(signIn, checkpoints...)...)
+		dustpan.WithInstanceName(f.instanceName),
+	}, append(append(f.limitOptions(), signIn...), checkpoints...)...)
 
 	tail, tailErr := f.storeOptions(st)
 	if tailErr != nil {
@@ -2009,6 +2067,56 @@ func parseRetention(s string) (time.Duration, error) {
 	}
 
 	return d, nil
+}
+
+// checkLimits refuses a size limit, a count or a password hash budget out of
+// its range. It keeps the checked hash budget in f.passwordHashBudget.
+func (f *serveFlags) checkLimits() error {
+	sizeLimits := []int64{
+		f.maxCheckpointBytes,
+		f.maxSecretBatchBytes,
+		f.maxStateBytes,
+		f.maxBodyBytesInFlight,
+		f.blobCacheBytes,
+	}
+
+	if err := checkSizeFlags(sizeLimits); err != nil {
+		return err
+	}
+
+	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools, f.maxPluginSpoolsPerPrincipal); err != nil {
+		return err
+	}
+
+	budget, err := hashBudgetOf(f.passwordHashBudgetKiB)
+	if err != nil {
+		return err
+	}
+
+	f.passwordHashBudget = budget
+
+	return nil
+}
+
+// errHashBudget reports a password hash memory budget out of its range.
+var errHashBudget = fmt.Errorf(
+	"--password-hash-memory-budget-kib must be from %d to %d: set a value in that range, or leave it out for %d",
+	localuser.MinHashMemoryBudgetKiB, uint32(math.MaxUint32), localuser.DefaultHashMemoryBudgetKiB,
+)
+
+// hashBudgetOf returns kib as the budget of the password hashes. It returns
+// errHashBudget unless kib is from localuser.MinHashMemoryBudgetKiB to the
+// largest uint32, so one hash at the highest memory cost always fits and the
+// value converts with no overflow.
+func hashBudgetOf(kib int64) (uint32, error) {
+	// Defense in depth: argon2id.NewBudget refuses a budget below the floor
+	// too; this check stays so that serve stops with an error that names the
+	// flag before it opens a store, and it does not rely on that check.
+	if kib < localuser.MinHashMemoryBudgetKiB || kib > math.MaxUint32 {
+		return 0, errHashBudget
+	}
+
+	return uint32(kib), nil
 }
 
 // checkSizeFlags rejects a negative large-body limit. Zero means the default,

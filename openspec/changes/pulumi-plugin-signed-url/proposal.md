@@ -136,15 +136,13 @@ Out of scope:
 
 Depends on:
 
-- ADR 420 (pull request #5100): the rule that allows the purpose key.
-- the branch work/dec16-session-key-ring: the session key ring of ADR 297 and its NEW
-  port `session.PurposeKeys`. On main the ring has its ports only
-  ((read only) `pkg/session/cookie.go`), and its conformance suite skips every case. This
-  change cannot sign a URL until that change lands.
-
-- `artifact-registry-lifecycle-cli`: the version states and the
-  `opendustpan registry` command group. Until it lands, every stored version is
-  `published` and the life-cycle scenarios stay open.
+- ADR 420: the rule that allows the purpose key. On main (accepted 2026-12-16).
+- The session key ring of ADR 297 and its port `sessionkeysvc.PurposeKeys`
+  with the purpose `PurposePluginDownloadURL`: on main in
+  `internal/sessionkeysvc/purpose.go` (rewritten 2026-12-18: the port is in
+  `internal/sessionkeysvc`, not in `pkg/session` as an earlier text said).
+- `artifact-registry-lifecycle-cli`: the version states. On main
+  (`pkg/registry/lifecycle.go`); only its `make check` task is open.
 
 ## Usability
 

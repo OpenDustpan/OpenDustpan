@@ -38,6 +38,11 @@ func (redactorRefusals) RecordMismatch(context.Context, namespace.ID, string) er
 	return nil
 }
 
+// RecordInvalidRecord implements scopeaudit.IntegrityRecorder.
+func (redactorRefusals) RecordInvalidRecord(context.Context, namespace.ID, string) error {
+	return nil
+}
+
 // redactorFixture is one PostgreSQL store seen as the fixture of the
 // history.Redactor suite for the plans or the log versions of the job model.
 // Redact is job.ArtifactStores over the real job store, blob store and item

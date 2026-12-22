@@ -1,5 +1,7 @@
+profile.deletion-protected
 profile.final
 profile.import-cycle
+profile.in-use
 profile.never-store
 profile.provider
 profile.reference

@@ -95,7 +95,9 @@ func (s *Service) ReadStateAt(ctx context.Context, id ID, req StateAtRequest) (S
 		}
 	}
 
-	out.Page, err = s.ReadResources(ctx, found.StateVersion, req.Cursor, req.Size, req.Filter)
+	out.Page, err = s.ReadResources(
+		ctx, found.StateVersion, StateListQuery{Cursor: req.Cursor, Size: req.Size, Filter: req.Filter},
+	)
 	if errors.Is(err, ErrClientEncrypted) {
 		out.Page = StatePage{Resources: nil, NextCursor: "", Incomplete: false}
 		out.Opaque = true

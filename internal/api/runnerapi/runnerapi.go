@@ -81,6 +81,10 @@ type Config struct {
 	// credentials path resolves the starter of the job before it issues the
 	// token of its step.
 	Starters StarterRecords
+	// Forges opens the forge connection of the code location of a job, for
+	// the git credential of a step of a pool with the git credential mode
+	// forge. Nil means this server gives no git credential.
+	Forges ForgeConnections
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
@@ -113,6 +117,11 @@ type Config struct {
 	// PollInterval is the time between two tries of a claim in a long poll.
 	// Zero takes five seconds.
 	PollInterval time.Duration
+	// Stopping is closed when the HTTP server of this instance shuts down.
+	// Then each waiting poll answers 204 at once: a shutdown waits for the
+	// open requests and does not cancel them. A poll that comes later takes no
+	// claim. Nil never ends a poll.
+	Stopping <-chan struct{}
 	// Plans stores the plan of a plan phase. Without it, the upload and the
 	// commit of a plan answer not-found. Plans needs Jobs: NewHandler refuses
 	// the one without the other.
@@ -171,6 +180,9 @@ type Handler struct {
 	jobBlocker   JobBlocker
 	tokens       *jobtoken.Service
 	starters     StarterRecords
+	// forges opens the forge connection of a job for the git credential of a
+	// step, or is nil when the server gives none.
+	forges ForgeConnections
 	// authorizer checks that the starter of a job still holds the grant to
 	// run it, before the credentials path issues a token.
 	authorizer identity.Authorizer
@@ -181,12 +193,14 @@ type Handler struct {
 	onHandoffSuppressed func()
 	// refusals writes the audit entries of the refused log chunks, through
 	// limiter.
-	refusals      *refusal.Recorder
-	logger        *slog.Logger
-	release       runner.Release
-	serverURL     string
-	now           func() time.Time
-	interval      time.Duration
+	refusals  *refusal.Recorder
+	logger    *slog.Logger
+	release   runner.Release
+	serverURL string
+	now       func() time.Time
+	interval  time.Duration
+	// stopping is closed when the HTTP server shuts down, or is nil.
+	stopping      <-chan struct{}
 	pollRate      *limiter
 	sessionRate   *limiter
 	polls         sync.Map
@@ -351,6 +365,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		jobBlocker:          cfg.JobBlocker,
 		tokens:              cfg.JobTokens,
 		starters:            cfg.Starters,
+		forges:              cfg.Forges,
 		authorizer:          cfg.Authorizer,
 		logger:              cfg.Logger,
 		audit:               cfg.Audit,
@@ -362,6 +377,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		serverURL:           cfg.ServerURL,
 		now:                 now,
 		interval:            interval,
+		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
 		polls:               sync.Map{},

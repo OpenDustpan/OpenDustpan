@@ -19,6 +19,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/ident"
@@ -267,7 +268,7 @@ func newFAFixture(t *testing.T) faFixture {
 				return 0
 			}
 
-			return p.TokenFreshness
+			return p.FreshAuth
 		},
 		Logger: logger,
 	})
@@ -279,6 +280,7 @@ func newFAFixture(t *testing.T) faFixture {
 	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:      nil,
 		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
@@ -313,6 +315,7 @@ func newFAFixture(t *testing.T) faFixture {
 		AuditChain:       nil,
 		AuditSinks:       nil,
 		Gates:            nil,
+		UnitLocks:        nil,
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
@@ -338,7 +341,7 @@ func newFAFixture(t *testing.T) faFixture {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil,
 			PasskeyLimiter:      nil,
-		},
+		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -548,12 +551,12 @@ func (f faFixture) state(t *testing.T) faState {
 	return faState{made: got.Made, offered: string(got.Offer) != "null"}
 }
 
-// setWindow stores the token freshness window of the session policy.
+// setWindow stores the fresh-authentication window of the session policy.
 func (f faFixture) setWindow(t *testing.T, window time.Duration) {
 	t.Helper()
 
 	_, err := f.store.UpdateSessionPolicy(t.Context(), func(old session.Policy) (session.Policy, audit.Entry, error) {
-		old.TokenFreshness, old.TokenFreshnessDefault, old.UpdatedAt = window, false, faNow()
+		old.FreshAuth, old.FreshAuthDefault, old.UpdatedAt = window, false, faNow()
 
 		return old, policyChangeEntry(faNow()), nil
 	})
@@ -1151,7 +1154,7 @@ func TestStepsThatStayAreNotGated(t *testing.T) {
 		t.Fatalf("read the source of the route: %v", err)
 	}
 
-	for _, banned := range []string{"requireFresh(", "checkTokenFreshness", "freshRequired", "freshPolicy", "withFreshness"} {
+	for _, banned := range []string{"requireFresh(", "checkFreshAuth", "freshRequired", "freshPolicy", "withFreshness"} {
 		if bytes.Contains(source, []byte(banned)) {
 			t.Fatalf("firstadmin.go names %q: the redeem keeps its own step and does not take the policy", banned)
 		}
@@ -1164,7 +1167,7 @@ func TestStepsThatStayAreNotGated(t *testing.T) {
 		t.Fatalf("read the source of the password route: %v", err)
 	}
 
-	if bytes.Contains(users, []byte("checkTokenFreshness")) ||
+	if bytes.Contains(users, []byte("checkFreshAuth")) ||
 		!bytes.Contains(users, []byte(`req.CurrentPassword == "" && h.checkSignInFreshness(r) == nil`)) {
 		t.Fatal("localusers.go: the password change must check the sign-in age with no policy")
 	}
@@ -1528,7 +1531,7 @@ func newRouteFirstAdmin(t *testing.T, st *sqlite.Store, principals *principal.Se
 	svc, err := firstadminsvc.New(firstadminsvc.Config{
 		Store: st, Principals: principals, TempAdmins: st, Audit: audit.ServerStore(st), Now: faClock(),
 		Random: rand.Reader, GrantID: func() string { return ident.NewID(access.GrantIDPrefix) },
-		Window: func(context.Context) time.Duration { return session.DefaultTokenFreshness },
+		Window: func(context.Context) time.Duration { return session.DefaultFreshAuth },
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {

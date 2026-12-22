@@ -79,6 +79,7 @@ func TestEnforceActions(t *testing.T) {
 
 			served := false
 			h := &Handler{
+				addresses:      nil,
 				namespaces:     nil,
 				rules:          nil,
 				exchanger:      nil,

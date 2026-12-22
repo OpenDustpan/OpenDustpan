@@ -9,11 +9,14 @@ To try the commands on your machine, see [Start a local server for these guides]
 An IP allowlist limits the client addresses that may use an installation or a
 namespace. A request from another address gets `403`.
 
-An installation can hold two kinds of list. The installation list is a setting
-of the installation, and it applies to every request that uses a credential or
-starts a sign-in. A namespace list is a rule of one namespace, and it applies
-only when the switch `ipAllowlist.enabled` is on. A request must pass the
-installation list first, then the namespace list.
+An installation can hold two kinds of list. The installation list is the
+setting `ipAllowlist.installation` of the installation, and it applies to every
+request that uses a credential or starts a sign-in. A namespace list is the
+setting `ipAllowlist.namespace` of one namespace. The setting
+`ipAllowlist.enabled` alone turns all the lists on. The option
+`--ip-allowlists` only locks it. A request must pass the installation list
+first, then the namespace list. Each list is at most 64 entries and 4096
+bytes.
 
 The examples use a token in `$TOKEN` and the host `dustpan.example.com`. The
 [security model](../explanation/security-model.md) explains the rules in more
@@ -175,6 +178,11 @@ read in `If-Match`, an `Idempotency-Key`, and the content type
 {"ipAllowlist.namespace": "10.0.0.0/8,2001:db8::/32,192.0.2.7"}
 ```
 
+The view `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`
+does the same with `GET` and `PATCH`. It shows only the settings
+`ipAllowlist.*`, and it has the same revision, `ETag`, audit entry and rules as
+the settings of the namespace.
+
 The value is a list of addresses or networks, joined with a comma:
 
 - Each item is a CIDR, such as `10.0.0.0/8`, or a single address, such as
@@ -238,8 +246,43 @@ The namespace check runs when a route checks access to a namespace, a
 stack or a workspace. The OpenTofu upload and Pulumi update lease routes
 check the address after they check the capability token.
 
+The check of a route with a namespace in its path runs before the server looks
+up the object. Some routes take the namespace from the
+query: the routes that restore or purge a deleted unit, and the routes with the
+query value `unit`, for example the lock of one unit. They give the same protection. A caller from a refused address gets the same answer for an
+object that exists and for one that does not, also when the caller has a role
+on one collection only. The audit entry of the refusal has the action
+`namespace:read` and names the route in its reason.
+
+The TFE-compatible route that creates an agent token has only the ID of a runner
+pool in its path. From a refused address it returns the `404` of an unknown pool.
+
 The response format depends on the route. For example, the OpenTofu HTTP
 state endpoint returns `403` with the text `permission denied`.
+
+## Which credentials the lists apply to
+
+When the setting `ipAllowlist.enabled` is on, the lists apply to every
+credential of a principal:
+
+- a console session, an access token and a token from the token exchange,
+- a SCIM token, a job token and a runner token,
+- the bootstrap administrator token.
+
+No option exempts a credential. Before you turn the lists on, or before you
+set the list of a namespace, add the networks of your runners, your SCIM
+clients and your workloads to the lists. Otherwise their requests get `403`
+with the code `access.ip-not-allowed`.
+
+A request must pass each list that is on and that applies to it: the
+installation list, the list of the namespace of the object and the list of the
+access token. Any list that refuses the address refuses the request.
+
+The installation list applies to the break-glass accounts too. If no address of
+a break-glass person is in the installation list, the way out is host recovery
+on the host of the server: see [host recovery](host-recovery.md). The check of
+the working break-glass accounts does not count network reach: a change of a
+list never answers `principal.no-working-break-glass`.
 
 ## What a list shows
 
@@ -280,6 +323,63 @@ Three health probe paths are outside the installation list: `/health/live`,
 the process, they do not authenticate a credential and they do not read a
 token. The path must match exactly, in lower case, in its decoded and its
 escaped form. Any other path, including `/api/server/metrics`, is checked.
+
+## Set the list of an access token
+
+An access token can have its own list. A request with the token from an
+address outside the list gets `403` with the code `access.ip-not-allowed`
+and the scope `token`. The answer does not name the token. The token list
+applies when the setting `ipAllowlist.enabled` is on, in addition to the
+installation list and the namespace lists: a request must pass each list.
+
+Who sets the list:
+
+- The maker of a personal token, with
+  `PUT /api/dustpan/v1/me/tokens/{id}/ip-allowlist`.
+- A holder of `principal:manage-tokens` on the service principal of a service
+  token, with `PUT /api/server/service-tokens/{id}/ip-allowlist`. This route
+  answers the same `403` for a token that does not exist, a personal token and
+  a caller without the action.
+
+No other person sets the list of a personal token. A change asks for no fresh
+sign-in, as a revoke does.
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  -d '{"cidrs":["203.0.113.0/24"]}' \
+  "https://dustpan.example.com/api/dustpan/v1/me/tokens/tok-0123/ip-allowlist"
+```
+
+The answer is `200` with the token. Its field `ipAllowlist` holds the list,
+and `[]` when the token has none. `GET /api/dustpan/v1/me/tokens` shows the
+field for each token. The body follows the rules of a namespace list: at most
+64 entries, at most 4096 bytes, and no empty list. A bad list gets `400` with
+the code `ip-allowlist.invalid-cidr`.
+
+`DELETE` on the same path deletes the list and answers `204`.
+
+A request made with the token itself can only narrow the list of that token.
+A list that lets in an address that the stored list does not let in, and a
+delete of the list, get `403` with the code `ip-allowlist.widen-refused`, and
+the list stays. A request made with another token, or from a console session,
+can widen the list.
+
+A rotation keeps the list: the new token gets the list of the old token.
+
+Each change writes an audit entry `token:set-ip-allowlist` or
+`token:remove-ip-allowlist` with the caller and the token. A refused change
+writes the same action with the outcome `failure`.
+
+### Recovery when a token list excludes a runner
+
+A CI pipeline whose runner is outside the list of its token gets `403` with
+`access.ip-not-allowed`. The token itself cannot widen its list. To recover:
+
+1. Sign in to the console as the maker of the token, or as a holder of
+   `principal:manage-tokens` for a service token.
+2. Delete the list of the token, or set a list that holds the address of the
+   runner.
+3. Or revoke the token and make a new one.
 
 ## Audit
 
@@ -339,10 +439,11 @@ lists that you do not need until 1000 namespaces or fewer have a list.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `access.ip-not-allowed` | `403` | The client address is not in the installation list or in the list of the namespace. For the installation list, the message names the scope `installation`. |
+| `access.ip-not-allowed` | `403` | The client address is not in the installation list, in the list of the namespace or in the list of the access token. For the installation list, the message names the scope `installation`, and for the token list the scope `token`. |
 | `ip-allowlist.empty-list` | `400` | The change leaves the lists on with an installation list that is empty or does not decode. The message names `ipAllowlist.installation`. |
 | `ip-allowlist.caller-not-listed` | `400` | The change leaves the lists on with an installation list that does not hold the address of the caller. The address is the one that the gate checks. |
 | `ip-allowlist.invalid-cidr` | `400` | An entry of a list is not a CIDR or an address, or the list holds more than 64 entries. The message names the entry. |
+| `ip-allowlist.widen-refused` | `403` | A request made with an access token would widen or delete the list of that same token. The list stays. |
 | `mfa.fresh-step-required` | `403` | The change needs a fresh sign-in. |
 | `access.denied` | `403` | The caller does not hold the action. |
 

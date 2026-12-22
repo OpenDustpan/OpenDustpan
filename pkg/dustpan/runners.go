@@ -376,16 +376,23 @@ func newRunnerHandler(
 		return nil, err
 	}
 
+	// A server with no Git host service gives a nil interface, so that the
+	// protocol sees no opener of forge connections and gives no git credential.
+	var forges runnerapi.ForgeConnections
+	if svc.forgeSvc != nil {
+		forges = svc.forgeSvc
+	}
+
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
-		ServerURL: publicURL, Now: cfg.now, PollInterval: 0,
+		ServerURL: publicURL, Now: cfg.now, PollInterval: 0, Stopping: cfg.pollStop.ch,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker,
+		Claims: claims, JobBlocker: blocker, Forges: forges,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)
@@ -497,7 +504,8 @@ func newRunnerPoolsHandler(
 	}
 
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
-		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
+		AddressGate: routeAddressGate(cfg),
+		Namespaces:  svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
 		Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Sessions: cfg.sessionCookies, Logger: cfg.logger, ServerURL: publicURL, Now: cfg.now, Proxies: proxies,

@@ -207,7 +207,7 @@ func testClaimFinalizeEnded(t *testing.T, s ClaimFinalizeStore) {
 
 	w := newClaimFinalizeWorld(t, s)
 
-	if _, err := s.EndClaimsByJob(t.Context(), w.ns.Fence(), "job-a", now()); err != nil {
+	if _, err := s.EndClaimsByJob(t.Context(), w.ns.Fence(), "job-a", workspace.ClaimEndedByJob, now()); err != nil {
 		t.Fatalf("end claim: %v", err)
 	}
 

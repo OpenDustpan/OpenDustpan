@@ -453,11 +453,19 @@ func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Prefix:    backup.OperationKeyPrefix,
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: optionalMillis(endedAt),
-		Kind:      string(backup.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Prefix:    backup.OperationKeyPrefix,
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: optionalMillis(endedAt),
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)
@@ -767,7 +775,7 @@ func (s *Store) capture(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	vacuum := "VACUUM INTO " + quoteLiteral(snap)
+	vacuum := "VACUUM INTO " + quoteLiteral(vacuumTarget(snap, snap))
 
 	if _, err := statementOf(vacuum).exec(ctx, s.conn); err != nil {
 		removeSnapshot(snap)
@@ -1439,6 +1447,17 @@ func removeSnapshotErr(path string) error {
 	return errors.Join(errs...)
 }
 
+// vacuumTarget answers the URI of a VACUUM INTO target at path. The modeof
+// parameter gives the target file and its rollback journal the mode of the
+// file at modeOf, so no file of the copy is open to group or other users while
+// SQLite writes it. Without it, SQLite makes a new file with the default mode
+// of the process, and the private VFS refuses such a file.
+func vacuumTarget(path, modeOf string) string {
+	return (&url.URL{
+		Scheme: fileScheme, Path: path, RawQuery: encodeDSNQuery(url.Values{"modeof": {modeOf}}),
+	}).String()
+}
+
 // quoteLiteral quotes s as a SQL string literal. VACUUM INTO takes no bound
 // parameter, so the snapshot path reaches it as a literal.
 func quoteLiteral(s string) string {
@@ -1472,11 +1491,11 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 }
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
-// of their own: the drift results, the unit settings, the registry, the Git host connections,
+// of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
 // the notification sinks, the triggers, the self-service blueprints, the trust rules, the
 // agent records and sponsors, the break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
-	if err := checkStagedDriftResults(ctx, conn); err != nil {
+	if err := checkStagedDriftAndChangeOrders(ctx, conn); err != nil {
 		return err
 	}
 
@@ -1523,14 +1542,18 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 	return checkStagedForgeLinks(ctx, conn)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
-// and of the staged agent records and sponsors.
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the staged agent records and sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedTrustRules(ctx, conn, restoreAt); err != nil {
 		return err
 	}
 
-	return checkStagedAgentRecords(ctx, conn)
+	if err := checkStagedAgentRecords(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedProbeUsage(ctx, conn)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

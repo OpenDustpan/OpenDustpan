@@ -11,6 +11,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -45,6 +46,7 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 	tb.Helper()
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		AddressGate:        nil,
 		FirstAdministrator: coverageFirstAdministrator{},
 		ProxyRules:         coverageProxyRules(tb),
 		Agent:              nil,
@@ -71,25 +73,26 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              coverageGateConfig{},
+		UnitLocks:          nil,
 		SessionPolicy:      coverageSessionPolicies(tb),
 		SessionKeys:        coverageSessionKeys(tb),
-		SignIn:             nil,
-		CheckpointEpochs:   nil,
-		InstallationKind:   "",
-		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
-		StoreChecks:        coverageStoreChecks(tb),
-		Cursors:            nil,
-		Now:                nil,
-		Authenticator:      coverageAuthenticator{},
-		Authorizer:         coverageAuthorizer{},
-		Logger:             slog.New(slog.DiscardHandler),
-		Journal:            nil,
-		Tokens:             nil,
-		Audit:              coverageAuditStore{},
-		OnAuditFailure:     nil,
-		DenialLimiter:      nil,
-		LockRecorder:       nil,
-		NamespaceRecorder:  nil,
+		SignIn:             nil, ConsoleSignIn: consolesignin.NoPublicURL,
+		CheckpointEpochs:  nil,
+		InstallationKind:  "",
+		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		StoreChecks:       coverageStoreChecks(tb),
+		Cursors:           nil,
+		Now:               nil,
+		Authenticator:     coverageAuthenticator{},
+		Authorizer:        coverageAuthorizer{},
+		Logger:            slog.New(slog.DiscardHandler),
+		Journal:           nil,
+		Tokens:            nil,
+		Audit:             coverageAuditStore{},
+		OnAuditFailure:    nil,
+		DenialLimiter:     nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		tb.Fatalf("server handler: %v", err)
@@ -147,6 +150,11 @@ func consoleAllowEntries() []AllowEntry {
 			CoveringTest: "TestCLIs (checkInventoryUnitByID)",
 			Reason: "Console-only: no CLI reads a unit by its ID. The harness " +
 				"steps read a stack and a workspace by ID.",
+		},
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents",
+			CoveringTest: "TestCLIs (checkInventoryDependents)",
+			Reason:       "No CLI lists declared followers. The harness reads the list for a stack and a workspace.",
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v2/workspaces/{id}",

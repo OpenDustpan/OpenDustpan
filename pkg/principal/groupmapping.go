@@ -34,6 +34,9 @@ const (
 	// AuditActionClaimRemove is written for each membership that a call
 	// ends.
 	AuditActionClaimRemove = "group-claim:remove-member"
+	// AuditActionClaimSuspend is written for each membership in a protected
+	// group that a call suspends in place of an end.
+	AuditActionClaimSuspend = "group-claim:suspend-member"
 	// AuditActionClaimRefuse is written for each group that a call may not
 	// add a member to. Its outcome is audit.OutcomeDenied.
 	AuditActionClaimRefuse = "group-claim:refuse-member"

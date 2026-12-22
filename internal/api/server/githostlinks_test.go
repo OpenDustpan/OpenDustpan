@@ -119,12 +119,12 @@ func (f accessFixture) linkAlice(t *testing.T, id string) {
 }
 
 // staleLinkSession starts a console session of subject whose sign-in is one
-// minute older than the token freshness window. The session is active: a read
+// minute older than the fresh-authentication window. The session is active: a read
 // works. It returns the cookie and the CSRF value of the session.
 func (f accessFixture) staleLinkSession(t *testing.T, subject string) (*http.Cookie, string) {
 	t.Helper()
 
-	cookie, csrf := f.sessionOf(t, subject, f.sessions.Now().Add(-session.DefaultTokenFreshness-time.Minute))
+	cookie, csrf := f.sessionOf(t, subject, f.sessions.Now().Add(-session.DefaultFreshAuth-time.Minute))
 
 	f.asSessionCookie(t, cookie, csrf, apiCall{http.MethodGet, linksURL, "", http.StatusOK}, nil)
 
@@ -390,7 +390,7 @@ func checkLinkAcceptFreshness(t *testing.T, tc linkAcceptCase) {
 }
 
 // TestGitHostLinkAcceptNeedsAFreshSignIn proves that the accept of a link
-// needs a sign-in inside the token freshness window: a session that is older
+// needs a sign-in inside the fresh-authentication window: a session that is older
 // than the window is refused with the fresh-step code, no link is stored, and
 // the refusal is recorded. A session that signed in inside the window accepts.
 func TestGitHostLinkAcceptNeedsAFreshSignIn(t *testing.T) {

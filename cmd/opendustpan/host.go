@@ -233,42 +233,64 @@ func hostCreateTempAdmin(ctx context.Context, args []string, stdout, stderr io.W
 	return hostCreateTempAdminWithIO(ctx, args, in, stdout, stderr)
 }
 
-// hostCreateTempAdminWithIO is hostCreateTempAdmin with an explicit
-// standard input, terminal flag and environment, so tests drive each.
-func hostCreateTempAdminWithIO(
-	ctx context.Context, args []string, in hostIO, stdout, stderr io.Writer,
-) error {
-	var f hostFlags
-
-	fs := flag.NewFlagSet("host create-temp-admin", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+// registerHost registers the flags of host create-temp-admin. The recovery
+// mode reads its variable with lookup. It returns the error of each bool
+// variable (--allow-insecure-database, --allow-tls12) that holds a value that
+// is not a bool, so the command stops before it opens the store.
+func (f *hostFlags) registerHost(fs *flag.FlagSet, lookup cli.LookupFunc) error {
 	f.register(fs)
 	cli.ByFlag("reason").String(fs, &f.reason)
 	fs.BoolVar(&f.resetLimit, "reset-session-limit", false,
 		"delete the stored temporary administrator session limit, so the default of 1 hour applies; needs --reason")
 
 	mode := cli.ByFlag("recovery-mode")
-	fs.StringVar(&f.mode, mode.Flag, cli.EnvWith(in.lookup, mode.Env, mode.Default), mode.Help)
-	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	fs.StringVar(&f.mode, mode.Flag, cli.EnvWith(lookup, mode.Env, mode.Default), mode.Help)
 	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
-	cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
+	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
+
+	return errors.Join(insecureErr, cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12))
+}
+
+// parseHostFlags registers and parses the flags of host create-temp-admin,
+// checks that the host command is allowed, and builds the options of the
+// store. It answers the flags and the arguments after them.
+func parseHostFlags(args []string, in hostIO, stderr io.Writer) (*hostFlags, []string, error) {
+	var f hostFlags
+
+	fs := flag.NewFlagSet("host create-temp-admin", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	if err := f.registerHost(fs, in.lookup); err != nil {
+		return nil, nil, fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("parse flags: %w", err)
+		return nil, nil, fmt.Errorf("parse flags: %w", err)
 	}
 
 	if err := hostAllowed(in.lookup, f.mode); err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	if err := f.setUpStore(); err != nil {
-		return err
+		return nil, nil, err
 	}
 
-	rest := fs.Args()
+	return &f, fs.Args(), nil
+}
+
+// hostCreateTempAdminWithIO is hostCreateTempAdmin with an explicit
+// standard input, terminal flag and environment, so tests drive each.
+func hostCreateTempAdminWithIO(
+	ctx context.Context, args []string, in hostIO, stdout, stderr io.Writer,
+) error {
+	f, rest, parseErr := parseHostFlags(args, in, stderr)
+	if parseErr != nil {
+		return parseErr
+	}
 
 	if f.resetLimit {
-		return hostResetSessionLimit(ctx, hostReset{flags: &f, rest: rest, in: in}, stdout, stderr)
+		return hostResetSessionLimit(ctx, hostReset{flags: f, rest: rest, in: in}, stdout, stderr)
 	}
 
 	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
@@ -286,7 +308,7 @@ func hostCreateTempAdminWithIO(
 		return err
 	}
 
-	made, err := runHostCreate(ctx, &f, hostInput{person: person, reason: reason}, stderr)
+	made, err := runHostCreate(ctx, f, hostInput{person: person, reason: reason}, stderr)
 	if err != nil {
 		return err
 	}

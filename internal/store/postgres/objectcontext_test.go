@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -286,4 +287,31 @@ func ownerRows(t *testing.T, conn *pgx.Conn) []string {
 	}
 
 	return owners
+}
+
+func TestObjectContextQueries(t *testing.T) {
+	t.Parallel()
+	var statements []string
+	s, err := postgres.Open(t.Context(), isolatedURL(t, baseURL(t)), postgres.WithQueryTracer(pageTrace{}))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(s.Close)
+	ctx := context.WithValue(t.Context(), pageStatements{}, &statements)
+	storetest.CheckContextQueries(ctx, t, contextHarness(s), &statements)
+}
+
+func TestObjectContextLookupScope(t *testing.T) {
+	t.Parallel()
+	s, err := postgres.Open(t.Context(), isolatedURL(t, baseURL(t)))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(s.Close)
+	storetest.CheckContextLookupScope(t.Context(), t, contextHarness(s))
+}
+
+func TestGraphOwners(t *testing.T) {
+	t.Parallel()
+	storetest.CheckGraphOwners(t, contextHarness(open(t, baseURL(t))))
 }

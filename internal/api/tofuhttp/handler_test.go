@@ -55,10 +55,19 @@ type fakeUnits struct {
 	admitErr error
 	// created counts the calls of Create that made the unit.
 	created int
+	// written counts the state writes that reached WriteState.
+	written int
 	// lockJobs holds the job ID of each lock request.
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
 	forced []audit.Entry
+	// change and changeErr are what ReadWriteChange answers.
+	change    workspace.RollbackChange
+	changeErr error
+	// expects holds the ExpectCurrent of each WriteState, "-" for none.
+	expects []string
+	// maxState is what MaxStateBytes answers.
+	maxState int64
 }
 
 // newFakeUnits returns a service whose unit exists, unlocked, with both switches on.
@@ -87,9 +96,30 @@ func newFakeUnits(exists bool) *fakeUnits {
 		lockErr:   nil,
 		admitErr:  nil,
 		created:   0,
+		written:   0,
 		lockJobs:  nil,
 		forced:    nil,
+		change:    workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
+		changeErr: nil,
+		expects:   nil,
+		maxState:  1 << 20,
 	}
+}
+
+// ReadWriteChange answers the change of the fake.
+func (f *fakeUnits) ReadWriteChange(context.Context, workspace.ID, []byte) (workspace.RollbackChange, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.change, f.changeErr
+}
+
+// MaxStateBytes answers the bound of the fake.
+func (f *fakeUnits) MaxStateBytes() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.maxState
 }
 
 // Get returns the unit, or ErrNotFound when it does not exist yet.
@@ -242,6 +272,14 @@ func (f *fakeUnits) WriteState(
 
 	var none workspace.StateVersion
 
+	expect := "-"
+	if in.ExpectCurrent != nil {
+		expect = in.ExpectCurrent.String()
+	}
+
+	f.expects = append(f.expects, expect)
+	f.written++
+
 	if f.writeErr != nil {
 		return none, f.writeErr
 	}
@@ -373,6 +411,7 @@ func newTestHandler(t *testing.T, units *fakeUnits) http.Handler {
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -854,6 +893,7 @@ func TestLockRefusalsAreAudited(t *testing.T) {
 	store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil,
@@ -899,6 +939,7 @@ func TestOverrideRefusalsAreAudited(t *testing.T) {
 	units.writeErr = fmt.Errorf("%w: the forced-write switch is off", workspace.ErrOverrideRefused)
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil,
@@ -979,6 +1020,7 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 			units.writeErr = tc.err
 
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				AddressGate:   nil,
 				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 				Gate: nil, OnAuditFailure: nil,

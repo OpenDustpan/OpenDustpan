@@ -15,6 +15,8 @@ import (
 )
 
 const (
+	configReportSuffix = "-config-secrets"
+
 	// configSecretKey is the config key the move carries from S to D.
 	configSecretKey = "apiKey"
 	// configSecretValue is the test-only secret the move carries. Every step
@@ -28,7 +30,7 @@ const (
 // directory with the same project set each value with config set --secret
 // with the value from stdin, prove the value on D decrypts to the same text,
 // the stack file on D holds a secure value and no plain text file stays on
-// disk. It runs on every Pulumi version in the matrix and writes a -pair
+// disk. It runs on every Pulumi version in the matrix and writes a -config-secrets
 // report. The secret value is never in a command argument or in the report.
 func TestPulumiConfigSecrets(t *testing.T) {
 	t.Parallel()
@@ -63,7 +65,7 @@ func runConfigSecretsLabel(
 	cli, err := fetcher.Install(installCtx, tool, label)
 	if err != nil {
 		for _, db := range databases {
-			writeReport(t, e2e.NotRun(tool.Name, label+"-pair", db, err.Error(), false))
+			writeReport(t, e2e.NotRun(tool.Name, label+configReportSuffix, db, err.Error(), false))
 		}
 
 		t.Fatalf("install %s %s: %v", tool.Name, label, err)
@@ -100,7 +102,7 @@ func runConfigSecretsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	pair := e2e.NewPair(ctx, t, cli, store)
 
 	t.Cleanup(func() {
-		writeReport(t, pair.NewPairRun())
+		writeReport(t, configSecretsRun(pair))
 	})
 
 	src, dst := pair.Src, pair.Dst
@@ -324,13 +326,18 @@ func holdsAny(s string, values []string) bool {
 	return false
 }
 
+// Keep the report separate from the two-login report when CI merges shards.
+func configSecretsRun(pair *e2e.Pair) e2e.Run {
+	return pair.NewPairRunAs(pair.Src.Install().Label + configReportSuffix)
+}
+
 // checkConfigSecretsRedacted proves the secret value is never in a command
 // argument or in the report: no step command, failure or stored output and no
 // recorded request or response body holds any moved value.
 func checkConfigSecretsRedacted(t *testing.T, pair *e2e.Pair, moved map[string]string) {
 	t.Helper()
 
-	run := pair.NewPairRun()
+	run := configSecretsRun(pair)
 	values := movedValues(moved)
 
 	if stepsHoldSecret(run.Steps, values) || requestsHoldSecret(run.Requests, values) {

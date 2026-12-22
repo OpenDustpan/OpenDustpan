@@ -12,7 +12,7 @@ import (
 func FuzzScopeKey(f *testing.F) {
 	for _, s := range []string{
 		"installation", "namespace/acme", "collection/acme/prod", "unit/acme/pulumi/web%2Fprod",
-		"blueprint/web/1", "profile/acme/prod%2Feu", "unit/acme/pulumi/%C3%A9", "unit/acme/pulumi/a%3Ab",
+		"blueprint/web/1", "profile/acme/prf-abc123", "unit/acme/pulumi/%C3%A9", "unit/acme/pulumi/a%3Ab",
 	} {
 		f.Add(s)
 	}

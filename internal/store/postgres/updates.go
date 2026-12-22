@@ -15,9 +15,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -59,7 +61,10 @@ func (s *Store) CreateUpdate(
 			return keyErr
 		}
 
-		row := codec.ToUpdateRow(u, stack.ID(stackID))
+		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
+		if rowErr != nil {
+			return rowErr
+		}
 
 		err = q.CreateUpdate(ctx, db.CreateUpdateParams{
 			StackID:          row.StackID,
@@ -79,6 +84,7 @@ func (s *Store) CreateUpdate(
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CliVersion:       row.CLIVersion,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -149,6 +155,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
+		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}, ref)
@@ -173,6 +180,10 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 
 		u.Version = locked.Version
 		if u.Mutates() {
+			if lockErr := refuseStartUnderManualLock(ctx, q, u.Ref); lockErr != nil {
+				return lockErr
+			}
+
 			if u.Version, err = allocateVersion(ctx, q, locked.ID); err != nil {
 				return err
 			}
@@ -193,30 +204,91 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	return u, nil
 }
 
+// refuseStartUnderManualLock returns an error that matches
+// stack.ErrUpdateConflict and manuallock.ErrLocked while a manual lock covers
+// the stack ref, on the stack, on its collection or on its namespace. A phase
+// of a job that started before the manual lock passes it: the service puts the
+// start of the phase in ctx with stack.WithLockPass. The check runs in the
+// transaction of the start, so a manual lock that commits after the check of
+// the service is still seen.
+//
+// Defense in depth: the service checks the manual lock before the start. This
+// check stays so that the store does not rely on its caller.
+func refuseStartUnderManualLock(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	unit := collection.UnitRef{
+		Namespace: ref.Namespace, Tool: stack.InventoryTool, Name: stackUnitName(ref),
+	}
+
+	locks, err := coveringLocks(ctx, q, unit)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of stack: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, stack.LockPassFrom(ctx))
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("apply the phase of the job to the manual lock of stack: %w", err)
+	}
+
+	return fmt.Errorf("%w: %w", stack.ErrUpdateConflict, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounStack, Name: ref.String(),
+	})
+}
+
 // SaveUpdate implements stack.UpdateStore. When a mutating update ends, the
 // stack version moves and the inventory entry moves with it, in the same
 // transaction.
 func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		locked, err := lockStack(ctx, q, u.Ref)
-		if err != nil {
-			return err
-		}
-
-		if saveErr := saveUpdate(ctx, q, u, locked.ID); saveErr != nil {
-			return saveErr
-		}
-
-		if journalErr := finishJournalEnd(ctx, q, locked.ID, u); journalErr != nil {
-			return journalErr
-		}
-
-		if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
-			return nil
-		}
-
-		return endMutatingUpdate(ctx, q, s.logger, u, locked.ID)
+		return s.saveUpdateTx(ctx, q, u, nil)
 	})
+}
+
+// SaveUpdateWithEntry implements stack.UpdateStore. It saves u as SaveUpdate
+// does and appends the audit entry e of the restore u in the same
+// transaction, after it checks e against u and the stack ID that the
+// transaction locked.
+func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry) error {
+	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		return s.saveUpdateTx(ctx, q, u, &e)
+	})
+}
+
+// saveUpdateTx saves u in the transaction of q. When restore is set, it is the
+// audit entry of the restore u, and the save refuses it unless it fits u and
+// the locked stack.
+func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update, restore *audit.Entry) error {
+	locked, err := lockStack(ctx, q, u.Ref)
+	if err != nil {
+		return err
+	}
+
+	if restore != nil {
+		if entryErr := stack.CheckRestoreEntry(u, stack.ID(locked.ID), *restore); entryErr != nil {
+			return entryErr
+		}
+	}
+
+	if saveErr := saveUpdate(ctx, q, u, locked.ID); saveErr != nil {
+		return saveErr
+	}
+
+	if journalErr := finishJournalEnd(ctx, q, locked.ID, u); journalErr != nil {
+		return journalErr
+	}
+
+	if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
+		return nil
+	}
+
+	return endMutatingUpdate(ctx, q, s.logger, u, locked.ID)
 }
 
 // endMutatingUpdate moves the stack version and the inventory entry of the
@@ -296,6 +368,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
+		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}, ref)
@@ -337,6 +410,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
 		}, ref)
@@ -421,6 +495,7 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 			TokenID:          rows[i].TokenID,
 			JobID:            rows[i].JobID,
 			GitHead:          rows[i].GitHead,
+			CLIVersion:       rows[i].CliVersion,
 			JournalVersion:   rows[i].JournalVersion,
 			CheckpointBytes:  rows[i].CheckpointBytes,
 		})
@@ -1201,7 +1276,10 @@ func allocateVersion(ctx context.Context, q *db.Queries, stackID string) (int64,
 
 // saveUpdate writes u if the store holds u.Revision-1.
 func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID string) error {
-	row := codec.ToUpdateRow(u, stack.ID(stackID))
+	row, err := codec.ToUpdateRow(u, stack.ID(stackID))
+	if err != nil {
+		return err
+	}
 
 	n, err := q.SaveUpdate(ctx, db.SaveUpdateParams{
 		Status:           row.Status,
@@ -1214,6 +1292,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JournalVersion:   row.JournalVersion,
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
+		CliVersion:       row.CLIVersion,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,

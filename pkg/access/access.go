@@ -153,6 +153,9 @@ var families = map[identity.Action]Family{
 	// A change of the audit chain. Off also needs the administration
 	// action below.
 	identity.ActionServerSetAuditChain: FamilyOperator,
+	// The audit checkpoints of the installation. They cover the log of every
+	// namespace, so a change of them is an operator action.
+	identity.ActionServerManageAudit: FamilyOperator,
 	// The GitHub App of the installation and the map of its installations: the
 	// operator registers the app and assigns each installation to a namespace.
 	identity.ActionServerReadGitHost:   FamilyOperator,
@@ -215,11 +218,15 @@ var families = map[identity.Action]Family{
 	identity.ActionCollectionReadAccess:              FamilyData,
 	identity.ActionUnitRead:                          FamilyData,
 	identity.ActionUnitRunPlan:                       FamilyData,
+	identity.ActionUnitRunApply:                      FamilyData,
+	identity.ActionUnitRunDestroy:                    FamilyData,
+	identity.ActionUnitWriteBack:                     FamilyData,
 	identity.ActionUnitWrite:                         FamilyData,
 	identity.ActionUnitManage:                        FamilyData,
 	identity.ActionUnitEncrypt:                       FamilyData,
 	identity.ActionUnitDecrypt:                       FamilyData,
 	identity.ActionUnitWriteForced:                   FamilyData,
+	identity.ActionUnitDeleteForced:                  FamilyData,
 	identity.ActionUnitWriteUnlocked:                 FamilyData,
 	identity.ActionUnitSetOverrides:                  FamilyData,
 	identity.ActionUnitReadSecrets:                   FamilyData,
@@ -234,8 +241,11 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitRedact:                        FamilyData,
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
+	identity.ActionCollectionSetContext:              FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
 	identity.ActionJobRead:                           FamilyData,
+	identity.ActionChangeOrderRead:                   FamilyData,
+	identity.ActionChangeOrderAuthor:                 FamilyData,
 	identity.ActionJobReadLogs:                       FamilyData,
 	identity.ActionJobReadPlans:                      FamilyData,
 	identity.ActionJobCancel:                         FamilyData,
@@ -249,6 +259,7 @@ var families = map[identity.Action]Family{
 	identity.ActionProfileWrite:                      FamilyData,
 	identity.ActionProfileOpen:                       FamilyData,
 	identity.ActionProfileManage:                     FamilyData,
+	identity.ActionProfilePurge:                      FamilyData,
 	identity.ActionNamespaceManageNotifications:      FamilyData,
 	identity.ActionViewCreate:                        FamilyData,
 	identity.ActionViewRead:                          FamilyData,

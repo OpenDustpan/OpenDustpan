@@ -76,10 +76,19 @@ type Reach struct {
 	settings    Settings
 }
 
-// reachEntry is the actions that a reach holds on one object.
+// reachEntry is the actions that a reach holds on one object, with the
+// grant that gives each action.
 type reachEntry struct {
 	object  identity.Object
 	actions map[identity.Action]bool
+	causes  map[identity.Action]reachCause
+}
+
+// reachCause is the grant that gives an action of a reach, and the act-as
+// path that leads to the holder of the grant.
+type reachCause struct {
+	grantID string
+	actAs   []string
 }
 
 // reachTarget returns the key of obj in a reach: unit:<stable ID> for a
@@ -324,11 +333,70 @@ func (r Reach) ActionsOn(ctx context.Context, obj identity.Object) ([]identity.A
 	return out, nil
 }
 
+// protection is the protected flag of a reach with one cause of the flag.
+// The cause is empty when the reach is not protected.
+type protection struct {
+	protected bool
+	cause     protectionCause
+}
+
+// protectionCause is one grant that makes a reach protected: the grant, the
+// sensitive action that it gives on its object, and the act-as path to the
+// principal that holds the grant.
+type protectionCause struct {
+	grantID string
+	held    HeldAction
+	actAs   []string
+}
+
+// compareCauses orders causes by the length of the act-as path, then by
+// grant ID, object and action.
+func compareCauses(a, b protectionCause) int {
+	if c := len(a.actAs) - len(b.actAs); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(a.grantID, b.grantID); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(a.held.Object.String(), b.held.Object.String()); c != 0 {
+		return c
+	}
+
+	return strings.Compare(string(a.held.Action), string(b.held.Action))
+}
+
+// ProtectedBy reports whether r holds a sensitive action on an object that
+// is not confined to one namespace, as Protected computes it for a group:
+// the same rules and the same errors. When r is protected, it calls cause
+// one time with one grant that makes r protected: the grant ID, the
+// sensitive action that the grant gives on its object, and the act-as path.
+// The act-as path holds the IDs of the service principals that r acts as to
+// reach the holder of the grant, in order. It is empty when r holds the
+// grant itself. Of several grants, it names the one with the shortest
+// act-as path, then the lowest grant ID, so the same reach names the same
+// grant on each call. A nil cause is not called.
+func (r Reach) ProtectedBy(
+	ctx context.Context, cause func(grantID string, held HeldAction, actAs []string),
+) (bool, error) {
+	p, err := r.protected(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	if p.protected && cause != nil {
+		cause(p.cause.grantID, p.cause.held, slices.Clone(p.cause.actAs))
+	}
+
+	return p.protected, nil
+}
+
 // protected reports whether r holds a sensitive action on an object that
 // is not confined to one namespace. An action that no family classifies
 // returns ErrUnknownAction, so that a new action fails closed.
-func (r Reach) protected(ctx context.Context) (bool, error) {
-	protected := false
+func (r Reach) protected(ctx context.Context) (protection, error) {
+	var causes []protectionCause
 
 	for key := range r.entries {
 		e := r.entries[key]
@@ -338,22 +406,33 @@ func (r Reach) protected(ctx context.Context) (bool, error) {
 
 		installWide, err := r.protectedObject(ctx, e.object)
 		if err != nil {
-			return false, err
+			return protection{}, err
 		}
 
 		for action := range e.actions {
-			family, known := FamilyOf(action)
-			if !known {
-				return false, fmt.Errorf("%w: %q", ErrUnknownAction, action)
+			// An action that no family classifies fails the check closed,
+			// also on an object that is confined to one namespace.
+			if _, known := FamilyOf(action); !known {
+				return protection{}, fmt.Errorf("%w: %q", ErrUnknownAction, action)
 			}
 
-			if installWide && sensitiveFamily(family) && !readOnlyServer(action) {
-				protected = true
+			if installWide && IsSensitive(action) {
+				c := e.causes[action]
+				held := HeldAction{Action: action, Object: e.object}
+				causes = append(causes, protectionCause{grantID: c.grantID, held: held, actAs: slices.Clone(c.actAs)})
 			}
 		}
 	}
 
-	return protected, nil
+	if len(causes) == 0 {
+		var none protection
+
+		return none, nil
+	}
+
+	// The first cause in a fixed order: the same group gives the same cause
+	// on each read.
+	return protection{protected: true, cause: slices.MinFunc(causes, compareCauses)}, nil
 }
 
 // protectedObject reports whether a sensitive action on obj makes a group
@@ -417,8 +496,9 @@ func (r Reach) entryHas(key string, action identity.Action) bool {
 	return ok && e != nil && e.actions[action]
 }
 
-// reachAdd puts action on obj in r.
-func reachAdd(r *Reach, obj identity.Object, action identity.Action) {
+// reachAdd puts action on obj in r, given by cause. The first cause of an
+// action stays.
+func reachAdd(r *Reach, obj identity.Object, action identity.Action, cause reachCause) {
 	if r.entries == nil {
 		r.entries = map[string]*reachEntry{}
 	}
@@ -427,7 +507,7 @@ func reachAdd(r *Reach, obj identity.Object, action identity.Action) {
 	e, ok := r.entries[key]
 
 	if !ok || e == nil {
-		e = &reachEntry{object: obj, actions: map[identity.Action]bool{}}
+		e = &reachEntry{object: obj, actions: map[identity.Action]bool{}, causes: map[identity.Action]reachCause{}}
 		r.entries[key] = e
 	}
 
@@ -436,6 +516,14 @@ func reachAdd(r *Reach, obj identity.Object, action identity.Action) {
 	}
 
 	e.actions[action] = true
+
+	if e.causes == nil {
+		e.causes = map[identity.Action]reachCause{}
+	}
+
+	if _, kept := e.causes[action]; !kept {
+		e.causes[action] = cause
+	}
 }
 
 // ReachOf returns the reach of the principal with the ID id: the actions
@@ -483,7 +571,7 @@ func walkPrincipal(ctx context.Context, cfg ReachConfig, id, excluded string) (R
 
 	w := newReachWalker(cfg, id)
 	w.excluded = excluded
-	w.enqueue(id)
+	w.enqueue(id, "")
 
 	if err := w.close(ctx); err != nil {
 		return Reach{}, err
@@ -567,7 +655,7 @@ func Protected(ctx context.Context, cfg ReachConfig, groupID string) (bool, erro
 		return false, err
 	}
 
-	return group.protected(ctx)
+	return group.ProtectedBy(ctx, nil)
 }
 
 // emptyReach returns the reach with no entries over cfg.
@@ -594,7 +682,14 @@ type reachWalker struct {
 	grants        map[string]Grant
 	roles         map[string]Role
 	namespaceBots map[namespace.Name][]string
-	namespaces    map[namespace.Name]bool
+	// namespaces holds the ID of the first grant that gives an act-as edge
+	// to the service principals of each namespace.
+	namespaces map[namespace.Name]string
+	// holders holds the ID of the principal whose grants the walk read for
+	// each grant ID: "" for a grant of the group of the walk.
+	holders map[string]string
+	// edges holds the ID of the grant that first queued each principal.
+	edges map[string]string
 }
 
 // newReachWalker returns a walker over cfg for the principal root.
@@ -603,17 +698,20 @@ func newReachWalker(cfg ReachConfig, root string) *reachWalker {
 		cfg: cfg, root: root, excluded: "", queue: nil,
 		visited: map[string]bool{}, queued: map[string]bool{}, disabled: map[string]bool{},
 		grants: map[string]Grant{}, roles: map[string]Role{},
-		namespaceBots: map[namespace.Name][]string{}, namespaces: map[namespace.Name]bool{},
+		namespaceBots: map[namespace.Name][]string{}, namespaces: map[namespace.Name]string{},
+		holders: map[string]string{}, edges: map[string]string{},
 	}
 }
 
-// enqueue adds id to the queue once.
-func (w *reachWalker) enqueue(id string) {
+// enqueue adds id to the queue once. grantID is the grant that gives the
+// act-as edge to id, or "" for the root.
+func (w *reachWalker) enqueue(id, grantID string) {
 	if id == "" || id == w.excluded || w.visited[id] || w.queued[id] {
 		return
 	}
 
 	w.queued[id] = true
+	w.edges[id] = grantID
 	w.queue = append(w.queue, id)
 }
 
@@ -700,7 +798,7 @@ func (w *reachWalker) visit(ctx context.Context, id string) error {
 		// here because the sweep runs on a timer and can fail.
 		grants = liveGrants(grants, w.now())
 
-		fresh = append(fresh, w.remember(grants)...)
+		fresh = append(fresh, w.remember(grants, id)...)
 	}
 
 	return w.follow(ctx, fresh)
@@ -737,7 +835,7 @@ func (w *reachWalker) seedGroup(ctx context.Context, groupID string) error {
 	// sweep.
 	grants = liveGrants(grants, w.now())
 
-	return w.follow(ctx, w.remember(grants))
+	return w.follow(ctx, w.remember(grants, ""))
 }
 
 // now returns the time of the walk clock. A nil clock reads time.Now.
@@ -762,9 +860,9 @@ func requireGrantSubject(subject Subject, grants []Grant) error {
 	return nil
 }
 
-// remember records grants that the walker does not hold yet and returns
-// them.
-func (w *reachWalker) remember(grants []Grant) []Grant {
+// remember records grants that the walker does not hold yet, read for the
+// principal holder ("" for the group of the walk), and returns them.
+func (w *reachWalker) remember(grants []Grant, holder string) []Grant {
 	fresh := make([]Grant, 0, len(grants))
 
 	for i := range grants {
@@ -773,6 +871,7 @@ func (w *reachWalker) remember(grants []Grant) []Grant {
 		}
 
 		w.grants[grants[i].ID] = grants[i]
+		w.holders[grants[i].ID] = holder
 		fresh = append(fresh, grants[i])
 	}
 
@@ -798,13 +897,13 @@ func (w *reachWalker) follow(ctx context.Context, grants []Grant) error {
 			obj := grants[i].Object
 
 			if obj.IsPrincipal() {
-				w.enqueue(obj.PrincipalID())
+				w.enqueue(obj.PrincipalID(), grants[i].ID)
 			}
 		}
 
 		if role.Has(identity.ActionNamespaceManagePrincipalTokens) {
 			if kind, _ := KindOf(grants[i].Object); kind == ObjectNamespace {
-				w.namespaces[grants[i].Object.Namespace()] = true
+				keepFirst(w.namespaces, grants[i].Object.Namespace(), grants[i].ID)
 			}
 		}
 	}
@@ -815,7 +914,7 @@ func (w *reachWalker) follow(ctx context.Context, grants []Grant) error {
 // expand queues the service principals of each namespace-wide act-as edge
 // found so far.
 func (w *reachWalker) expand(ctx context.Context) error {
-	for ns := range w.namespaces {
+	for ns, grantID := range w.namespaces {
 		if _, done := w.namespaceBots[ns]; done {
 			continue
 		}
@@ -828,7 +927,7 @@ func (w *reachWalker) expand(ctx context.Context) error {
 		w.namespaceBots[ns] = ids
 
 		for _, id := range ids {
-			w.enqueue(id)
+			w.enqueue(id, grantID)
 		}
 	}
 
@@ -900,6 +999,9 @@ func (w *reachWalker) finish(ctx context.Context) (Reach, error) {
 		grants = append(grants, w.grants[id])
 	}
 
+	// The order makes the cause of each action the same on each walk.
+	slices.SortFunc(grants, func(a, b Grant) int { return strings.Compare(a.ID, b.ID) })
+
 	roles, err := w.rolesOf(ctx, grants)
 	if err != nil {
 		return Reach{}, err
@@ -927,7 +1029,7 @@ func (w *reachWalker) finish(ctx context.Context) (Reach, error) {
 
 		for _, action := range role.Actions {
 			if givenOn(action, grants[i].Object) {
-				reachAdd(&out, grants[i].Object, action)
+				reachAdd(&out, grants[i].Object, action, w.causeOf(grants[i].ID))
 			}
 		}
 	}
@@ -1022,7 +1124,7 @@ func (w *reachWalker) liveCollection(ctx context.Context, obj identity.Object) (
 // namespace:manage-principal-tokens. A grant on the namespace gives no
 // other action on the principal.
 func (w *reachWalker) deriveNamespaceTokens(out *Reach, grants []Grant, roles map[string]Role) {
-	namespaces := map[namespace.Name]bool{}
+	namespaces := map[namespace.Name]string{}
 
 	for i := range grants {
 		role, ok := roles[grants[i].Role]
@@ -1032,18 +1134,45 @@ func (w *reachWalker) deriveNamespaceTokens(out *Reach, grants []Grant, roles ma
 
 		if role.Has(identity.ActionNamespaceManagePrincipalTokens) {
 			if kind, _ := KindOf(grants[i].Object); kind == ObjectNamespace {
-				namespaces[grants[i].Object.Namespace()] = true
+				keepFirst(namespaces, grants[i].Object.Namespace(), grants[i].ID)
 			}
 		}
 	}
 
-	for ns := range namespaces {
+	for ns, grantID := range namespaces {
 		for _, id := range w.namespaceBots[ns] {
 			if !w.disabled[id] {
-				reachAdd(out, identity.PrincipalObject(id), identity.ActionPrincipalManageTokens)
+				reachAdd(out, identity.PrincipalObject(id), identity.ActionPrincipalManageTokens, w.causeOf(grantID))
 			}
 		}
 	}
+}
+
+// keepFirst puts grantID for ns in m when m holds no grant for ns yet.
+func keepFirst(m map[namespace.Name]string, ns namespace.Name, grantID string) {
+	if _, kept := m[ns]; !kept {
+		m[ns] = grantID
+	}
+}
+
+// causeOf returns the cause of the actions of the grant with the ID
+// grantID: the grant and the act-as path from the root of the walk to the
+// principal that holds the grant. The path holds no principal twice: the
+// walk queues each principal once, so the edges make a tree.
+func (w *reachWalker) causeOf(grantID string) reachCause {
+	var path []string
+
+	seen := map[string]bool{}
+
+	for holder := w.holders[grantID]; holder != "" && holder != w.root && !seen[holder]; {
+		seen[holder] = true
+		path = append(path, holder)
+		holder = w.holders[w.edges[holder]]
+	}
+
+	slices.Reverse(path)
+
+	return reachCause{grantID: grantID, actAs: path}
 }
 
 // chain returns obj and every object that holds it, innermost first, as the
@@ -1115,11 +1244,11 @@ func ProtectedTokenGroups(
 		if err != nil {
 			return nil, err
 		}
-		protected, err := reach.protected(ctx)
+		protection, err := reach.protected(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if protected {
+		if protection.protected {
 			groups[subject.ID] = reach
 		}
 	}

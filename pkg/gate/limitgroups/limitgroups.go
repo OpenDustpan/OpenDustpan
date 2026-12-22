@@ -1,7 +1,8 @@
-// Package limitgroups reads the access limits, gates and approval rules that
-// a change of a group can widen access through. An access limit or a gate
-// that names a group holds for the members of that group, and an approval
-// rule names its approver groups by ID. So such a change needs a site
+// Package limitgroups reads the access limits, gates, approval rules and
+// approval defaults that a change of a group can widen access through. An
+// access limit or a gate that names a group holds for the members of that
+// group, and an approval rule or an approval default names its approver
+// groups by ID. So such a change needs a site
 // administrator.
 package limitgroups
 
@@ -46,12 +47,15 @@ func New(store gate.Store, groups Directory) *Reader {
 //
 // It reads every gate, whatever its decision point, mode or state: each gate
 // restricts its members at its own point, so a change that can lift any gate
-// widens access. It reads the approval rules only for an add of a member: an
-// add makes the member an approver, and a remove, a delete or a rename does
-// not widen access through a rule that names the group by its ID.
+// widens access. It reads the approval rules and the approval defaults only
+// for an add of a member: an add makes the member an approver, and a remove,
+// a delete or a rename does not widen access through a rule or a default that
+// names the group by its ID. A remove can only make a rule or a default that
+// no one can meet, and such a requirement denies.
 //
 // It returns an error when it cannot read the group, when it cannot read the
-// access limits, gates or approval rules, or when a clause does not parse or
+// access limits, gates, approval rules or approval defaults, or when a clause
+// does not parse or
 // names no group in a membership test of principal. A caller refuses the
 // change then.
 func (r *Reader) LimitLiftedBy(
@@ -86,7 +90,12 @@ func (r *Reader) LimitLiftedBy(
 		return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
 	}
 
-	return r.ruleLiftedBy(ctx, groupID)
+	ref, lifted, err = r.ruleLiftedBy(ctx, groupID)
+	if err != nil || lifted {
+		return ref, lifted, err
+	}
+
+	return r.defaultLiftedBy(ctx, groupID)
 }
 
 // accessLimitLiftedBy returns the access limit that the change can lift for the
@@ -164,6 +173,27 @@ func (r *Reader) ruleLiftedBy(ctx context.Context, groupID string) (access.Limit
 
 		return access.LimitRef{
 			ID: string(rules[i].ID), Scope: rules[i].Scope.String(), Kind: access.LimitKindApprovalRule,
+		}, true, nil
+	}
+
+	return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
+}
+
+// defaultLiftedBy returns the approval default whose approvers hold the group
+// with the ID groupID. A scope holds one default, so the ref has no ID.
+func (r *Reader) defaultLiftedBy(ctx context.Context, groupID string) (access.LimitRef, bool, error) {
+	defaults, err := r.store.Settings().ListApprovalDefaultsEveryScope(ctx)
+	if err != nil {
+		return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, fmt.Errorf("read the approval defaults: %w", err)
+	}
+
+	for i := range defaults {
+		if !slices.Contains(defaults[i].Approvers.GroupIDs, groupID) {
+			continue
+		}
+
+		return access.LimitRef{
+			ID: "", Scope: defaults[i].Scope.String(), Kind: access.LimitKindApprovalDefault,
 		}, true, nil
 	}
 

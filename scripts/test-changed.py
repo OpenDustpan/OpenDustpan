@@ -6,9 +6,9 @@ script does these steps:
 
 1. `go build ./...` for the full module. When it fails, the script stops.
 2. The checks of the full repository that take seconds: go mod tidy, sqlc
-   diff, clients-check, nolint-check, files-check, ignored-check and
-   subtestcheck.
-3. golangci-lint (also of the journal build) and nilaway on the packages
+   diff, sdk-surface, clients-check, nolint-check, files-check, ignored-check
+   and subtestcheck.
+3. golangci-lint and nilaway on the packages
    that hold a changed file. A nolintlint finding that a directive is unused
    does not fail the step: on a part of the packages a linter can stay
    silent where the full run reports, so the finding is not reliable.
@@ -173,17 +173,12 @@ def only_unused_directives(report):
 
 
 def lint_argv(args, report):
-    """Return args with the report flags. The text output stays on stdout,
-    so that the user sees each finding. A make target gets the flags through
-    LINT_FLAGS, because make does not pass a flag to its recipe."""
-    flags = ["--output.text.path=stdout", f"--output.json.path={report}"]
-    if args and args[0] == "make":
-        return [*args, "LINT_FLAGS=" + " ".join(flags)]
-    return [*args, *flags]
+    """Keep the text report on stdout and save the findings as JSON."""
+    return [*args, "--output.text.path=stdout", f"--output.json.path={report}"]
 
 
 def run_lint(args, root):
-    """Run golangci-lint, directly or through a make target. Return its
+    """Run golangci-lint, and return its
     status, or 0 when only nolintlint findings about an unused directive
     made it fail."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -211,6 +206,7 @@ def repo_checks(base):
     return [
         ("go mod tidy", "go", ["go", "mod", "tidy", "-diff"]),
         ("sqlc diff", "sqlc", ["sqlc", "diff"]),
+        ("sdk-surface", "make", make("sdk-surface")),
         ("clients-check", "make", make("clients-check")),
         ("nolint-check", "make", make("nolint-check", f"BASE={base}")),
         ("files-check", "make", make("files-check", f"FILES_BASE={base}")),
@@ -228,8 +224,6 @@ def package_checks(lint_dirs, test_dirs, timeout):
         pkgs = " ".join(lint)
         checks += [
             ("golangci-lint", "golangci-lint", ["golangci-lint", "run", *lint]),
-            ("golangci-lint of the journal build", "golangci-lint",
-             make("lint-journal-build", f"LINT_PKGS={pkgs}")),
             ("nilaway", "make", make("nilaway", f"NILAWAY_PKGS={pkgs}")),
         ]
     if test:
@@ -334,18 +328,13 @@ def selftest():
     names = [name for name, _, _ in package_checks([], ["b"], "1m")]
     assert names == ["go test"], names
     names = [name for name, _, _ in package_checks(["a"], ["a"], "1m")]
-    assert names == ["golangci-lint", "golangci-lint of the journal build", "nilaway", "go test"], names
+    assert names == ["golangci-lint", "nilaway", "go test"], names
 
-    # Both lint steps get the report flags: the journal step through LINT_FLAGS.
+    # The lint step gets both report flags.
     lint_steps = [argv for _, tool, argv in package_checks(["a"], [], "1m") if tool == "golangci-lint"]
-    assert len(lint_steps) == 2, lint_steps
+    assert len(lint_steps) == 1, lint_steps
     direct = lint_argv(lint_steps[0], "/t/r.json")
     assert direct[-2:] == ["--output.text.path=stdout", "--output.json.path=/t/r.json"], direct
-    journal = lint_argv(lint_steps[1], "/t/r.json")
-    assert journal[:3] == lint_steps[1][:3] and journal[-1] == (
-        "LINT_FLAGS=--output.text.path=stdout --output.json.path=/t/r.json"), journal
-    assert not any(a.startswith("--output") for a in journal), journal
-
     # A partial lint run does not fail on a nolintlint finding of an unused directive.
     # The marker is split, so that nolint-check does not read the text as a marker.
     MARK = "//" + "nolint"

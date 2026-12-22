@@ -5,6 +5,9 @@ import "fmt"
 // AccessCollectionUnitCap means that the export of a collection holds more units than its cap allows.
 const AccessCollectionUnitCap = "access.collection-unit-cap"
 
+// AccessGrantOutOfPurpose means that a grant to a housekeeping principal names a role that its purpose does not hold.
+const AccessGrantOutOfPurpose = "access.grant-out-of-purpose"
+
 // AccessLastSiteAdministrator means that the change would leave the installation with no site administrator.
 const AccessLastSiteAdministrator = "access.last-site-administrator"
 
@@ -29,6 +32,11 @@ func accessSpecs() []Spec {
 			Code:    AccessDenied,
 			Meaning: "the caller has no permission for the request",
 			Args:    nil,
+		},
+		{
+			Code:    AccessGrantOutOfPurpose,
+			Meaning: "a grant to a housekeeping principal names a role that its purpose does not hold",
+			Args:    []Arg{{Name: "purpose", Kind: KindIdentifier}},
 		},
 		{
 			Code:    AccessIPNotAllowed,

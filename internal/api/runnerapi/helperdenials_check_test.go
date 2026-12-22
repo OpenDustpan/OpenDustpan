@@ -2,6 +2,7 @@ package runnerapi_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,24 +19,21 @@ import (
 func TestCheckHelperDenialsNamesTheFailedCheck(t *testing.T) {
 	t.Parallel()
 
-	reasons := []protocol.HelperDeniedReason{
-		protocol.HelperDeniedPeer, protocol.HelperDeniedPeerCred, protocol.HelperDeniedRequest,
-		protocol.HelperDeniedLimit, protocol.HelperDeniedDeadline,
-	}
+	reasons := protocol.HelperDeniedReasons()
 
-	six := make([]protocol.HelperDenial, 0, len(reasons)+1)
+	tooMany := make([]protocol.HelperDenial, 0, len(reasons)+1)
 	for _, r := range reasons {
-		six = append(six, protocol.HelperDenial{Reason: r, Count: 1})
+		tooMany = append(tooMany, protocol.HelperDenial{Reason: r, Count: 1})
 	}
 
-	six = append(six, protocol.HelperDenial{Reason: protocol.HelperDeniedPeer, Count: 1})
+	tooMany = append(tooMany, protocol.HelperDenial{Reason: protocol.HelperDeniedPeer, Count: 1})
 
 	tests := []struct {
 		name    string
 		denials []protocol.HelperDenial
 		want    string
 	}{
-		{"six entries", six, "at most 5 helper denial entries"},
+		{"more entries than reasons", tooMany, "at most " + strconv.Itoa(len(reasons)) + " helper denial entries"},
 		{"a reason with LF", []protocol.HelperDenial{{Reason: "peer\n", Count: 1}}, "has a line break"},
 		{"a reason with CR", []protocol.HelperDenial{{Reason: "peer\r", Count: 1}}, "has a line break"},
 		{"an unknown reason", []protocol.HelperDenial{{Reason: "other", Count: 1}}, "is not valid"},
@@ -55,7 +53,7 @@ func TestCheckHelperDenialsNamesTheFailedCheck(t *testing.T) {
 		})
 	}
 
-	if err := runnerapi.RunHelperDenialsCheck(six[:5]); err != nil {
-		t.Fatalf("RunHelperDenialsCheck of 5 entries = %v, want nil", err)
+	if err := runnerapi.RunHelperDenialsCheck(tooMany[:len(reasons)]); err != nil {
+		t.Fatalf("RunHelperDenialsCheck of one entry for each reason = %v, want nil", err)
 	}
 }

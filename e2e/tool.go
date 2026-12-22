@@ -59,6 +59,8 @@ type Tool struct {
 	// from binary. When nil, the archive holds binary itself.
 	archiveBinary func(version, goos, arch string) string
 	defaults      []string
+	// journal lists the versions that the Journal label stands for.
+	journal []string
 }
 
 // Pulumi describes the Pulumi CLI.
@@ -106,6 +108,7 @@ func Pulumi() Tool {
 		binary:        "pulumi/pulumi",
 		archiveBinary: nil,
 		defaults:      []string{"3.262.0", "3.250.0", "3.200.0"},
+		journal:       []string{"3.268.0", "3.262.0", "3.250.0"},
 	}
 }
 
@@ -141,6 +144,7 @@ func OpenTofu() Tool {
 		binary:        "tofu",
 		archiveBinary: nil,
 		defaults:      []string{"1.12.12", "1.11.14", "1.10.10"},
+		journal:       nil,
 	}
 }
 
@@ -175,6 +179,7 @@ func Terragrunt() Tool {
 			return fmt.Sprintf("terragrunt_%s_%s", goos, arch)
 		},
 		defaults: []string{"1.2.1"},
+		journal:  nil,
 	}
 }
 
@@ -182,6 +187,11 @@ func Terragrunt() Tool {
 // default matrix. The default matrix holds no Latest. The nightly run uses it
 // to run the pinned versions and Latest as two separate jobs.
 const Pinned = "pinned"
+
+// Journal is the version label that stands for the verified journaling range
+// of the Pulumi CLI: the versions that the journaling gate lets through. The
+// journal tests (make e2e-journal) use it.
+const Journal = "journal"
 
 // Versions returns the matrix from the tool's environment variable
 // (E2E_PULUMI_VERSIONS or E2E_TOFU_VERSIONS). When the variable is not set it
@@ -311,6 +321,8 @@ func (t Tool) expandVersions(raw string) []string {
 					versions = append(versions, label)
 				}
 			}
+		case Journal:
+			versions = append(versions, t.journal...)
 		default:
 			versions = append(versions, v)
 		}

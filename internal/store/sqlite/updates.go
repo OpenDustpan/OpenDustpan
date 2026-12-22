@@ -15,9 +15,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -56,7 +58,10 @@ func (s *Store) CreateUpdate(
 			return keyErr
 		}
 
-		row := codec.ToUpdateRow(u, stack.ID(stackID))
+		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
+		if rowErr != nil {
+			return rowErr
+		}
 
 		err = q.CreateUpdate(ctx, db.CreateUpdateParams{
 			StackID:          row.StackID,
@@ -76,6 +81,7 @@ func (s *Store) CreateUpdate(
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CliVersion:       row.CLIVersion,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -120,7 +126,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		return stack.Update{}, fmt.Errorf("select update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromGetUpdateRow(row), ref)
+	return codec.FromUpdateRow(fromUpdateRow(row), ref)
 }
 
 // StartUpdate implements stack.UpdateStore. The write lock taken when the
@@ -139,20 +145,7 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 			return err
 		}
 
-		if u.Mutates() {
-			u.Version, err = allocateVersion(ctx, q, stackID)
-		} else {
-			u.Version, err = q.GetStackVersion(ctx, db.GetStackVersionParams{
-				Namespace: u.Ref.Namespace.String(),
-				Project:   u.Ref.Project.String(),
-				Name:      u.Ref.Stack.String(),
-			})
-			if errors.Is(err, sql.ErrNoRows) {
-				return stack.ErrUpdateNotFound
-			}
-		}
-
-		if err != nil {
+		if u.Version, err = startVersion(ctx, q, u, stackID); err != nil {
 			return err
 		}
 
@@ -171,6 +164,68 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	return u, nil
 }
 
+// startVersion returns the version of the update u that starts on the stack
+// stackID: a new version for a mutating update, which a manual lock refuses,
+// and the version of the stack for any other update.
+func startVersion(ctx context.Context, q *db.Queries, u stack.Update, stackID string) (int64, error) {
+	if u.Mutates() {
+		if err := refuseStartUnderManualLock(ctx, q, u.Ref); err != nil {
+			return 0, err
+		}
+
+		return allocateVersion(ctx, q, stackID)
+	}
+
+	version, err := q.GetStackVersion(ctx, db.GetStackVersionParams{
+		Namespace: u.Ref.Namespace.String(),
+		Project:   u.Ref.Project.String(),
+		Name:      u.Ref.Stack.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, stack.ErrUpdateNotFound
+	}
+
+	return version, err
+}
+
+// refuseStartUnderManualLock returns an error that matches
+// stack.ErrUpdateConflict and manuallock.ErrLocked while a manual lock covers
+// the stack ref, on the stack, on its collection or on its namespace. A phase
+// of a job that started before the manual lock passes it: the service puts the
+// start of the phase in ctx with stack.WithLockPass. The check runs in the
+// transaction of the start, so a manual lock that commits after the check of
+// the service is still seen.
+//
+// Defense in depth: the service checks the manual lock before the start. This
+// check stays so that the store does not rely on its caller.
+func refuseStartUnderManualLock(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	unit := collection.UnitRef{
+		Namespace: ref.Namespace, Tool: stack.InventoryTool, Name: stackUnitName(ref),
+	}
+
+	locks, err := coveringLocks(ctx, q, unit)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of stack: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, stack.LockPassFrom(ctx))
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("apply the phase of the job to the manual lock of stack: %w", err)
+	}
+
+	return fmt.Errorf("%w: %w", stack.ErrUpdateConflict, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounStack, Name: ref.String(),
+	})
+}
+
 // SaveUpdate implements stack.UpdateStore. When a mutating update ends, the
 // stack version moves and the inventory entry moves with it, in the same
 // transaction.
@@ -179,29 +234,55 @@ func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.
 	defer s.mu.RUnlock()
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		stackID, err := stackIDFor(ctx, q, u.Ref)
-		if errors.Is(err, stack.ErrNotFound) {
-			return stack.ErrUpdateNotFound
-		}
-
-		if err != nil {
-			return err
-		}
-
-		if saveErr := saveUpdate(ctx, q, u, stackID); saveErr != nil {
-			return saveErr
-		}
-
-		if journalErr := finishJournalEnd(ctx, q, stackID, u); journalErr != nil {
-			return journalErr
-		}
-
-		if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
-			return nil
-		}
-
-		return endMutatingUpdate(ctx, q, s.logger, u, stackID)
+		return s.saveUpdateTx(ctx, q, u, nil)
 	})
+}
+
+// SaveUpdateWithEntry implements stack.UpdateStore. It saves u as SaveUpdate
+// does and appends the audit entry e of the restore u in the same
+// transaction, after it checks e against u and the stack ID that the
+// transaction resolved.
+func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		return s.saveUpdateTx(ctx, q, u, &e)
+	})
+}
+
+// saveUpdateTx saves u in the transaction of q. When restore is set, it is the
+// audit entry of the restore u, and the save refuses it unless it fits u and
+// the stack of the transaction.
+func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update, restore *audit.Entry) error {
+	stackID, err := stackIDFor(ctx, q, u.Ref)
+	if errors.Is(err, stack.ErrNotFound) {
+		return stack.ErrUpdateNotFound
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if restore != nil {
+		if entryErr := stack.CheckRestoreEntry(u, stack.ID(stackID), *restore); entryErr != nil {
+			return entryErr
+		}
+	}
+
+	if saveErr := saveUpdate(ctx, q, u, stackID); saveErr != nil {
+		return saveErr
+	}
+
+	if journalErr := finishJournalEnd(ctx, q, stackID, u); journalErr != nil {
+		return journalErr
+	}
+
+	if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
+		return nil
+	}
+
+	return endMutatingUpdate(ctx, q, s.logger, u, stackID)
 }
 
 // endMutatingUpdate moves the stack version and the inventory entry of the
@@ -265,7 +346,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromActiveUpdateRow(row), ref)
+	return codec.FromUpdateRow(fromUpdateRow(db.GetUpdateRow(row)), ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -307,6 +388,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
 		}, ref)
@@ -360,7 +442,7 @@ func (s *Store) ListUpdates(ctx context.Context, ref stack.Ref, page stack.Page)
 
 	converted := make([]codec.UpdateRow, 0, len(rows))
 	for i := range rows {
-		converted = append(converted, fromListUpdateRow(rows[i]))
+		converted = append(converted, fromUpdateRow(db.GetUpdateRow(rows[i])))
 	}
 
 	return codec.FromUpdateRows(converted, ref)
@@ -1116,7 +1198,10 @@ func allocateVersion(ctx context.Context, q *db.Queries, stackID string) (int64,
 
 // saveUpdate writes u if the store holds u.Revision-1.
 func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID string) error {
-	row := codec.ToUpdateRow(u, stack.ID(stackID))
+	row, err := codec.ToUpdateRow(u, stack.ID(stackID))
+	if err != nil {
+		return err
+	}
 
 	n, err := q.SaveUpdate(ctx, db.SaveUpdateParams{
 		Status:           row.Status,
@@ -1129,6 +1214,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JournalVersion:   row.JournalVersion,
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
+		CliVersion:       row.CLIVersion,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,
@@ -1268,9 +1354,11 @@ func markSuperseded(
 	return nil
 }
 
-// fromGetUpdateRow converts a GetUpdate join row, with its history fields
-// and checkpoint size, into a codec row.
-func fromGetUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
+// fromUpdateRow converts a join row with the history fields and the
+// checkpoint size into a codec row. The GetUpdate, ActiveUpdate and
+// ListUpdates queries share one column list, so their row types convert to
+// each other.
+func fromUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 	return codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1290,58 +1378,7 @@ func fromGetUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
 		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
-	}
-}
-
-// fromActiveUpdateRow converts an ActiveUpdate join row, with its history
-// fields and checkpoint size, into a codec row.
-func fromActiveUpdateRow(row db.ActiveUpdateRow) codec.UpdateRow {
-	return codec.UpdateRow{
-		StackID:          row.StackID,
-		ID:               row.ID,
-		Kind:             row.Kind,
-		Status:           row.Status,
-		LeaseDigest:      row.LeaseDigest,
-		Version:          row.Version,
-		Revision:         row.Revision,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-		CreatedAtMs:      row.CreatedAtMs,
-		StartedAtMs:      row.StartedAtMs,
-		EndedAtMs:        row.EndedAtMs,
-		DryRun:           row.DryRun,
-		CreatedBy:        row.CreatedBy,
-		RestoredFrom:     row.RestoredFrom,
-		TokenID:          row.TokenID,
-		JobID:            row.JobID,
-		GitHead:          row.GitHead,
-		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
-	}
-}
-
-// fromListUpdateRow converts a ListUpdates join row, with its history fields
-// and checkpoint size, into a codec row.
-func fromListUpdateRow(row db.ListUpdatesRow) codec.UpdateRow {
-	return codec.UpdateRow{
-		StackID:          row.StackID,
-		ID:               row.ID,
-		Kind:             row.Kind,
-		Status:           row.Status,
-		LeaseDigest:      row.LeaseDigest,
-		Version:          row.Version,
-		Revision:         row.Revision,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-		CreatedAtMs:      row.CreatedAtMs,
-		StartedAtMs:      row.StartedAtMs,
-		EndedAtMs:        row.EndedAtMs,
-		DryRun:           row.DryRun,
-		CreatedBy:        row.CreatedBy,
-		RestoredFrom:     row.RestoredFrom,
-		TokenID:          row.TokenID,
-		JobID:            row.JobID,
-		GitHead:          row.GitHead,
-		JournalVersion:   row.JournalVersion,
+		CLIVersion:       row.CliVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}
 }

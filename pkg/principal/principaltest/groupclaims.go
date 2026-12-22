@@ -424,14 +424,8 @@ type GroupClaimsFixture struct {
 	BreakAuditAppends func(t *testing.T)
 }
 
-// protectionSkip is the reason of a case whose rule has no stored data yet.
-const (
-	skipTrustedData = "skipped: no data for trust exists yet: let-group-trust-identity-provider adds it"
-	skipFullSync    = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
-	skipSuspend     = "skipped: the suspension rule has no data yet: " +
-		"no protected group exists, so no removal can suspend a membership"
-	skipMassAlert = "skipped: the mass-suspension alert has no data yet: no counter of removals exists"
-)
+// skipFullSync is the reason of a case whose rule has no stored data yet.
+const skipFullSync = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
 
 // RunGroupClaims runs the conformance suite of a
 // principal.GroupClaimApplier. Each case names one rule. The cases of the
@@ -470,7 +464,18 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AProtectedCheckErrorWithAnAnswerRefusesTheAdd", "", testProtectedCheckErrorWithAnswerRefusesAdd},
 		{"AProtectedCheckWithNoAnswerRefusesTheAdd", "", testProtectedCheckMissingAnswerRefusesAdd},
 		{"AMissingProtectedCheckRefusesTheAdd", "", testNoProtectedCheckRefusesAdd},
-		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", skipTrustedData, nil},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", "", testTrustedProtectedAdd},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForSCIM", "", testTrustedProtectedAddSCIM},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForLDAP", "", testTrustedProtectedAddLDAP},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAdd", "", testTrustedClosedRefused},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForSCIM", "", testTrustedClosedRefusedSCIM},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForLDAP", "", testTrustedClosedRefusedLDAP},
+		{"AProtectedGroupWhoseTrustWasClearedRefusesTheAdd", "", testClearedTrustRefuses},
+		{"TheTrustOfOneGroupDoesNotOpenAnother", "", testTrustOfAnotherGroupRefuses},
+		{"TheCoverRuleHoldsForATrustedGroup", "", testTrustedCoverRefuses},
+		{"ARemovalFromATrustedProtectedGroupSuspendsTheMembership", "", testTrustedRemovalSuspends},
+		{"AnAddNeverFollowsAClearOfTheTrust", "", testTrustRace},
+		{"AnAddNeverFollowsACloseOfATrustedGroup", "", testCloseRace},
 		{"ACoverCheckThatRefusesKeepsTheMemberOut", "", testCoverRefusalKeepsMemberOut},
 		{"TheCoverCheckRunsAsTheMemberInTheWriteTransaction", "", testCoverRunsAsMemberInTx},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", "", testClosedGroupRefusesAdd},
@@ -480,10 +485,12 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"ARefusedProtectedAddWritesAuditAndKeepsLocalSource", "", testRefusedProtectedAddKeepsLocalSource},
 		{"ARefusedAddAuditFailureKeepsLocalSource", "", testRefusedAddAuditFailureKeepsLocalSource},
 		{"FullSyncAcceptsTheAddToAProtectedGroup", skipFullSync, nil},
-		{"ARemovalFromAProtectedGroupSuspendsTheMembership", skipSuspend, nil},
+		{"ARemovalFromAProtectedGroupSuspendsTheMembership", "", testProtectedRemovalSuspends},
 		{"ARemovalFromAProtectedGroupWithFullSyncIsFinal", skipFullSync, nil},
-		{"ASuspendedMembershipThatTheClaimsNameAgainStaysSuspended", skipSuspend, nil},
-		{"RemovalsCountForTheMassSuspensionAlert", skipMassAlert, nil},
+		{"ASuspendedMembershipThatTheClaimsNameAgainStaysSuspended", "", testSuspendedStaysSuspended},
+		{"ARemovalFromAGroupWhoseCheckFailsSuspendsTheMembership", "", testFailedCheckRemovalSuspends},
+		{"RemovalsCountForTheMassSuspensionAlert", "", testSuspensionsCount},
+		{"AClaimNeverSuspendsTheMembershipOfTheLastSiteAdministrator", "", testLastSiteAdminNotSuspended},
 		// Audit entries.
 		{"EachAddRemovalSuspensionAndRefusalWritesAnAuditEntry", "", testEachEffectAudited},
 		{"TheAuditEntriesAreInTheTransactionOfTheChanges", "", testAuditEntriesCarryTheCall},
@@ -507,6 +514,7 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AFailedMapperReadChangesNothingAndReturnsTheError", "", testFailedMapper},
 		{"AFailedWriteChangesNothingAndReturnsTheError", "", testFailedWrite},
 		{"AFailedAuditWriteChangesNothing", "", testFailedAudit},
+		{"AFailedAuditWriteChangesNoTrust", "", testFailedAuditTrust},
 	}
 
 	for _, tc := range cases {
@@ -1690,5 +1698,176 @@ func testCoverRunsAsMemberInTx(t *testing.T, fx GroupClaimsFixture) {
 	if !slices.Equal(calls[1].groups, []string{calls[0].group}) {
 		t.Fatalf("the second check saw the groups %v, want %s from the same transaction",
 			calls[1].groups, calls[0].group)
+	}
+}
+
+// protectedOps answers that grp-ops is protected and every other group of
+// ids is not.
+func protectedOps(_ context.Context, ids []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = id == opsGroup
+	}
+
+	return out, nil
+}
+
+// suspendOps adds the person to eng and ops through the claims, then sends
+// claims that name eng only to an applier that sees ops as protected, and
+// returns the result and the count of the audit entries before that call.
+func suspendOps(
+	t *testing.T, fx GroupClaimsFixture, check func(context.Context, []string) (map[string]bool, error),
+) (principal.GroupClaimResult, int) {
+	t.Helper()
+
+	claimsWorld(t, fx)
+	apply(t, fx, claims("eng-team", "ops-team"))
+
+	n := len(auditEntries(t, fx.Store))
+
+	res, err := fx.WithProtected(check).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	return res, n
+}
+
+// requireSuspendedOps fails unless the membership of the person in ops is
+// suspended at the time of the call, with one suspend entry that names the
+// reason.
+func requireSuspendedOps(
+	t *testing.T, fx GroupClaimsFixture, res principal.GroupClaimResult, n int, reason string,
+) {
+	t.Helper()
+
+	if !slices.Equal(res.Suspended, []string{opsGroup}) || len(res.Removed) != 0 {
+		t.Fatalf("result = %+v, want grp-ops suspended and nothing removed", res)
+	}
+
+	m, ok := memberOf(t, fx.Store, opsGroup)
+	if !ok || m.State != principal.MembershipStateSuspended || !m.SuspendedAt.Equal(entry().At) {
+		t.Fatalf("membership in grp-ops = %+v (present %t), want suspended at %v", m, ok, entry().At)
+	}
+
+	got := entriesAfter(t, fx.Store, n)
+	if len(got) != 1 || got[0].Action != principal.AuditActionClaimSuspend || got[0].Object != "group:"+opsGroup ||
+		got[0].Outcome != audit.OutcomeSuccess {
+		t.Fatalf("entries = %+v, want one suspend entry for grp-ops", got)
+	}
+
+	if !hasReason(got[0].Changes, reason) {
+		t.Fatalf("suspend entry changes = %+v, want the reason %q", got[0].Changes, reason)
+	}
+}
+
+func testProtectedRemovalSuspends(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+
+	res, n := suspendOps(t, fx, protectedOps)
+	requireSuspendedOps(t, fx, res, n, "the group is protected")
+
+	if eng, ok := memberOf(t, fx.Store, engGroup); !ok || eng.State != principal.MembershipStateActive {
+		t.Fatalf("membership in grp-eng = %+v (present %t), want active", eng, ok)
+	}
+}
+
+// testFailedCheckRemovalSuspends proves that a removal fails closed: when the
+// protected check fails, the membership is suspended and not ended.
+func testFailedCheckRemovalSuspends(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+
+	res, n := suspendOps(t, fx, func(_ context.Context, ids []string) (map[string]bool, error) {
+		out := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			out[id] = false
+		}
+
+		// The answer of grp-eng is false and grp-ops has no answer: the
+		// removal of grp-ops fails closed.
+		delete(out, opsGroup)
+
+		return out, nil
+	})
+	requireSuspendedOps(t, fx, res, n, "the group is protected (the protection check failed)")
+}
+
+func testSuspendedStaysSuspended(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+
+	suspendOps(t, fx, protectedOps)
+
+	n := len(auditEntries(t, fx.Store))
+	res := apply(t, fx, claims("eng-team", "ops-team"))
+
+	if len(res.Added) != 0 || len(res.Removed) != 0 || len(res.Suspended) != 0 {
+		t.Fatalf("result = %+v, want no change", res)
+	}
+
+	m, ok := memberOf(t, fx.Store, opsGroup)
+	if !ok || m.State != principal.MembershipStateSuspended {
+		t.Fatalf("membership in grp-ops = %+v (present %t), want suspended", m, ok)
+	}
+
+	// Claims that no longer name the group never end the suspended record.
+	apply(t, fx, claims("eng-team"))
+
+	if m, ok = memberOf(t, fx.Store, opsGroup); !ok || m.State != principal.MembershipStateSuspended {
+		t.Fatalf("membership in grp-ops after a second removal = %+v (present %t), want suspended", m, ok)
+	}
+
+	if got := entriesAfter(t, fx.Store, n); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+// testSuspensionsCount proves that the result lists each suspension, with the
+// removals, so that the caller counts both for the mass removal alert.
+func testSuspensionsCount(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+
+	claimsWorld(t, fx)
+	apply(t, fx, claims("eng-team", "ops-team"))
+
+	res, err := fx.WithProtected(protectedOps).ApplyGroupClaims(t.Context(), entry(), claims())
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	if !slices.Equal(res.Removed, []string{engGroup}) || !slices.Equal(res.Suspended, []string{opsGroup}) {
+		t.Fatalf("result = %+v, want grp-eng removed and grp-ops suspended", res)
+	}
+}
+
+// testLastSiteAdminNotSuspended proves that the store refuses a suspension
+// that would leave no site administrator: the membership stays active, and
+// the call writes one denied refusal.
+func testLastSiteAdminNotSuspended(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+
+	claimsWorld(t, fx)
+	fx.GrantSiteAdministrator(t, groupSubject(engGroup))
+	apply(t, fx, claims("eng-team"))
+
+	n := len(auditEntries(t, fx.Store))
+
+	res, err := fx.WithProtected(func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{engGroup: true}, nil
+	}).ApplyGroupClaims(t.Context(), entry(), claims())
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	if len(res.Suspended) != 0 || !slices.Equal(res.Refused, []string{engGroup}) {
+		t.Fatalf("result = %+v, want the suspension refused", res)
+	}
+
+	if m, ok := memberOf(t, fx.Store, engGroup); !ok || m.State != principal.MembershipStateActive {
+		t.Fatalf("membership of the last site administrator = %+v (present %t), want active", m, ok)
+	}
+
+	got := entriesAfter(t, fx.Store, n)
+	if len(got) != 1 || got[0].Action != principal.AuditActionClaimRefuse || got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denied refusal", got)
 	}
 }

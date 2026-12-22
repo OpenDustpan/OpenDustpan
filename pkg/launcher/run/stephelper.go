@@ -79,21 +79,33 @@ func (r *phaseRun) openToolHelper(
 		return nil, fmt.Errorf("ask for the credentials: %w", err)
 	}
 
+	// The git token goes to the masks first: no later line of this function
+	// runs with a git token that the log does not mask.
+	git, err := r.stepGitCredential(ctx, step, creds.Git, log)
+	if err != nil {
+		return nil, err
+	}
+
 	lines, err := prepareToolFiles(&creds, r.identity, sDir, log)
 	if err != nil {
 		return nil, err
 	}
 
-	helper, err := r.identity.startStepHelper(sDir, server, creds.Token)
-	if err != nil {
-		return nil, err
-	}
-
-	files := make(map[string]string, len(lines))
+	files := make(map[string]string, len(lines)+1)
 
 	for _, line := range lines {
 		name, path, _ := strings.Cut(line, "=")
 		files[name] = path
+	}
+
+	err = r.addToolFiles(sDir, step.Env, files)
+	if err != nil {
+		return nil, err
+	}
+
+	helper, err := r.identity.startStepHelper(sDir, server, creds.Token, git)
+	if err != nil {
+		return nil, err
 	}
 
 	env, err := r.stepEnv(step, &toolEnv{socket: filepath.Join(sDir, launcher.SocketHelper), files: files})

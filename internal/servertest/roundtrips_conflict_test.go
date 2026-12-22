@@ -32,10 +32,13 @@ import (
 // The swap decision reads the restore access setting at the start of each attempt, so
 // each attempt adds swapAccessSettingReadTrips. The dev strip counts the TOTP
 // factors, which adds totpStripClassTrips, and the step of the second factors
-// runs before the swap fails, which adds mfaFactorStepTrips.
+// runs before the swap fails, which adds mfaFactorStepTrips. Each attempt
+// counts its try on the restore row and runs the first pass of the copy of the
+// durable operations and steps before the lock fails, which adds
+// swapTryCountTrips and swapFirstPassTrips.
 const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
 	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
-	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips
+	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips + swapTryCountTrips + swapFirstPassTrips
 
 // swapAccessSettingReadTrips is the number of round trips of the reads of the
 // restore access setting in the swap decision of one attempt: readAccessSetting
@@ -130,8 +133,10 @@ func TestRoundTripsOfRestoreWithSwapConflict(t *testing.T) {
 		)
 	}
 
+	// The try after the first failed swap appends the audit entry of the first
+	// rollback once.
 	checkCount(t, fmt.Sprintf("restore of %s with %d failed swaps", size.name, attempts-1),
-		withoutTimerReads(withoutPrepares(run.restore)), want+(attempts-1)*swapRetryTrips)
+		withoutTimerReads(withoutPrepares(run.restore)), want+(attempts-1)*swapRetryTrips+swapRollbackEntryTrips)
 }
 
 // forceSwapConflict holds a write lock on the durable operations table, and

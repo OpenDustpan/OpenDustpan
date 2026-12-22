@@ -274,7 +274,9 @@ func TestListStateResourcesDecoderLayerOnly(t *testing.T) {
 
 	deep := deploymentWithInputs(nestedSecret(9000))
 
-	if _, err := stack.ListStateResources(deep, nil, "", 10, ""); !errors.Is(err, stack.ErrStateBound) {
+	query := stack.StateListQuery{Cursor: "", Limit: 10, Filter: ""}
+
+	if _, err := stack.ListStateResources(t.Context(), deep, nil, query); !errors.Is(err, stack.ErrStateBound) {
 		t.Fatalf("err = %v, want ErrStateBound", err)
 	}
 }
@@ -449,7 +451,12 @@ func TestListStateResourcesRefusesDeepPreviousState(t *testing.T) {
 
 	current := deploymentWithInputs(`{"a":1}`)
 
-	_, err := stack.ListStateResources(current, deploymentWithInputs(nestedSecret(9000)), "", 10, "")
+	_, err := stack.ListStateResources(
+		t.Context(),
+		current,
+		deploymentWithInputs(nestedSecret(9000)),
+		stack.StateListQuery{Cursor: "", Limit: 10, Filter: ""},
+	)
 	if !errors.Is(err, stack.ErrStateBound) {
 		t.Fatalf("err = %v, want ErrStateBound", err)
 	}
@@ -461,7 +468,12 @@ func TestListStateResourcesRefusesDeepPreviousState(t *testing.T) {
 func TestListStateResourcesListsAllAsChangedOnBrokenPreviousState(t *testing.T) {
 	t.Parallel()
 
-	page, err := stack.ListStateResources(deploymentWithInputs(`{"a":1}`), []byte(`{broken`), "", 10, "")
+	page, err := stack.ListStateResources(
+		t.Context(),
+		deploymentWithInputs(`{"a":1}`),
+		[]byte(`{broken`),
+		stack.StateListQuery{Cursor: "", Limit: 10, Filter: ""},
+	)
 	if err != nil {
 		t.Fatalf("err = %v, want none", err)
 	}

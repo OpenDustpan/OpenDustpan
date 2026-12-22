@@ -40,6 +40,7 @@ func coverageTrustRuleRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 	}
 
 	handler, err := trustrulesapi.NewHandler(trustrulesapi.Config{
+		AddressGate:    nil,
 		Exchanger:      exchanger,
 		MtlsExchanger:  nil,
 		MtlsGuard:      nil,

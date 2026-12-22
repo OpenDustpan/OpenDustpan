@@ -34,8 +34,9 @@ type svcStore struct {
 	applies []job.Change
 	// applyEntries holds the audit entries of each Apply, in the order of
 	// applies.
-	applyEntries [][]audit.Entry
-	createErrs   []error
+	applyEntries    [][]audit.Entry
+	createErrs      []error
+	onCreateFailure func()
 	// applyErr fails every Apply.
 	applyErr error
 	jobs     map[job.ID]job.Job
@@ -137,6 +138,7 @@ func newSvcStore() *svcStore {
 		applies:          nil,
 		applyEntries:     nil,
 		createErrs:       nil,
+		onCreateFailure:  nil,
 		applyErr:         nil,
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
@@ -184,6 +186,9 @@ func (s *svcStore) Create(
 		s.createErrs = s.createErrs[1:]
 
 		if err != nil {
+			if s.onCreateFailure != nil {
+				s.onCreateFailure()
+			}
 			return job.Job{}, false, err
 		}
 	}
@@ -765,8 +770,8 @@ func TestStartRecordsTheStarterID(t *testing.T) {
 				t.Fatalf("starter = %q with ID %q, want ada with ID %q", j.StartedBy, j.StartedByID, tc.want)
 			}
 
-			if got := tc.ids.asked; len(got) != 1 || got[0] != "ada" {
-				t.Fatalf("the principal store was asked for %v, want ada once", got)
+			if got := tc.ids.asked; len(got) != 2 || got[0] != "ada" || got[1] != "ada" {
+				t.Fatalf("principal reads = %v, want ada at job creation and before the write", got)
 			}
 		})
 	}

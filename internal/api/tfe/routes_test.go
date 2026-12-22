@@ -723,7 +723,7 @@ func stubSecondState() string {
 }
 
 func (stubWorkspaces) ReadResources(
-	_ context.Context, id workspace.StateVersionID, cursor string, size int, filter string,
+	ctx context.Context, id workspace.StateVersionID, q workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	raw, _, err := stubResourceBytes(id)
 	if err != nil {
@@ -736,7 +736,7 @@ func (stubWorkspaces) ReadResources(
 		return workspace.StatePage{}, fmt.Errorf("read resources of %s: %w", id, workspace.ErrClientEncrypted)
 	}
 
-	return workspace.ListStateResources(raw, nil, cursor, size, filter)
+	return workspace.ListStateResources(ctx, raw, nil, q)
 }
 
 func (stubWorkspaces) ReadResource(
@@ -799,7 +799,9 @@ func stubReadStateAt(ctx context.Context, req workspace.StateAtRequest) (workspa
 		Opaque:  false,
 	}
 
-	out.Page, err = stub.ReadResources(ctx, id, req.Cursor, req.Size, req.Filter)
+	out.Page, err = stub.ReadResources(
+		ctx, id, workspace.StateListQuery{Cursor: req.Cursor, Size: req.Size, Filter: req.Filter},
+	)
 	if errors.Is(err, workspace.ErrClientEncrypted) {
 		out.Page = workspace.StatePage{Resources: nil, NextCursor: "", Incomplete: false}
 		out.Opaque = true
@@ -863,7 +865,7 @@ func (stubWorkspaces) Open(_ context.Context, sv workspace.StateVersion) (io.Rea
 // Restore makes the stub state current again as a new, forced version, so
 // the route tests prove authorization, not the state rules.
 func (stubWorkspaces) Restore(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, _ string,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	src, err := stubWorkspaces{}.ReadState(ctx, from)
 	if err != nil {
@@ -913,18 +915,18 @@ func (stubWorkspaces) RestoreExpecting(
 	id workspace.ID,
 	from workspace.StateVersionID,
 	by string,
-	expectCurrent workspace.StateVersionID,
+	want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	cur, err := stubWorkspaces{}.Current(ctx, id)
 	if err != nil {
 		return workspace.StateVersion{}, err
 	}
 
-	if cur.ID != expectCurrent {
+	if cur.ID != want.Current {
 		return workspace.StateVersion{}, workspace.ErrConcurrentModification
 	}
 
-	return stubWorkspaces{}.Restore(ctx, id, from, by)
+	return stubWorkspaces{}.Restore(ctx, id, from, by, want.Entry)
 }
 
 // History serves the stub state of ws-test123 as a list of one, so the list
@@ -1970,7 +1972,7 @@ func (errorWorkspaces) ReadState(
 }
 
 func (errorWorkspaces) ReadResources(
-	_ context.Context, _ workspace.StateVersionID, _ string, _ int, _ string,
+	_ context.Context, _ workspace.StateVersionID, _ workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	return workspace.StatePage{}, errTestInternal
 }
@@ -2002,7 +2004,7 @@ func (errorWorkspaces) Open(_ context.Context, _ workspace.StateVersion) (io.Rea
 }
 
 func (errorWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, errTestInternal
 }
@@ -2014,7 +2016,7 @@ func (errorWorkspaces) ReadRollbackChange(
 }
 
 func (errorWorkspaces) RestoreExpecting(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.StateVersionID,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, errTestInternal
 }

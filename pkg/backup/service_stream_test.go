@@ -225,6 +225,7 @@ func restoreStreamedBackup(
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

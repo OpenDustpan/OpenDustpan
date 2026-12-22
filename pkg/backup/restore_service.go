@@ -21,9 +21,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // RestoreLive is the live store ports that a restore needs: the export that
@@ -32,6 +34,7 @@ import (
 // restore that runs as a durable operation. Every SQL store adapter serves
 // them from one database.
 type RestoreLive interface {
+	installation.MinimumChecker
 	PortableExporter
 	KeyPeeker
 	KindReader
@@ -154,6 +157,10 @@ type RestoreConfig struct {
 	// installation keeps no settings. A read error counts as not set, so the
 	// audit entry of the restore shows the change instead of dropping it.
 	AccessSettingStatic func(ctx context.Context) (bool, error)
+	// Guard is the rule of the settings of the configuration, for example
+	// that a sign-in path remains. The swap applies it to the restored rows.
+	// nil makes the store apply its strictest rule.
+	Guard setting.Guard
 }
 
 // DefaultCleanupLockWait bounds the wait of each drop of the cleanup step for
@@ -189,6 +196,8 @@ type RestoreService struct {
 	accessSetting func(ctx context.Context) (string, error)
 	// accessSettingStatic is AccessSettingStatic of the config.
 	accessSettingStatic func(ctx context.Context) (bool, error)
+	// guard is Guard of the config.
+	guard setting.Guard
 	// decide makes the swap decision. It is nil in production, and the swap
 	// step then uses swapDecision. A test sets it to prove that the step
 	// refuses a decision that ValidateSwapDecision refuses.
@@ -250,6 +259,7 @@ func NewRestoreService(cfg RestoreConfig) (*RestoreService, error) {
 		decide:       nil,
 
 		accessSetting: cfg.AccessSetting, accessSettingStatic: cfg.AccessSettingStatic,
+		guard: cfg.Guard,
 	}
 
 	runner, err := s.newRunner(cfg)
@@ -803,7 +813,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 			end = restoreEndCanceled
 		}
 
-		s.appendEvents(ctx, in, end)
+		s.appendEvents(ctx, in, end, "")
 
 		return
 	}
@@ -841,12 +851,14 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 //nolint:gochecknoglobals // A frozen list of sentinels, like the table lists of this package.
 var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
+	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,
 	ErrRestoreAccessMismatch,
 	principal.ErrNoWorkingBreakGlass,
+	localuser.ErrNoSignInPath,
 	principal.ErrBreakGlassPassword,
 	ErrProtectedKey,
 	ErrConflictingBlob,

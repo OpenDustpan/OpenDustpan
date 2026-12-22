@@ -16,6 +16,8 @@ type e2eSessionPolicy struct {
 	UpdatedAt        *string `json:"updatedAt"`
 	IdleSeconds      int64   `json:"idleSeconds"`
 	MaxLengthSeconds int64   `json:"maxLengthSeconds"`
+	FreshAuthSeconds int64   `json:"freshAuthSeconds"`
+	FreshAuthDefault bool    `json:"freshAuthDefault"`
 }
 
 // TestSessionPolicy drives the session policy routes through the real
@@ -70,13 +72,15 @@ func runSessionPolicyOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	var policy e2eSessionPolicy
 	principalCall(ctx, t, env, principalStep{http.MethodGet, "/api/server/session-policy", "", http.StatusOK}, &policy)
 
-	if policy.UpdatedAt != nil || policy.IdleSeconds != 900 || policy.MaxLengthSeconds != 43200 {
-		t.Fatalf("default policy = %+v, want 900 and 43200 with no update time", policy)
+	if policy.UpdatedAt != nil || policy.IdleSeconds != 900 || policy.MaxLengthSeconds != 43200 ||
+		policy.FreshAuthSeconds != 900 || !policy.FreshAuthDefault {
+		t.Fatalf("default policy = %+v, want 900 and 43200, the default freshAuthSeconds 900 and no update time",
+			policy)
 	}
 
 	for _, body := range []string{
 		`{}`, `{"other":1}`, `{"idleSeconds":60}`, `{"idleSeconds":-1}`, `{"maxLengthSeconds":600}`,
-		`{"maxLengthSeconds":604801}`,
+		`{"maxLengthSeconds":604801}`, `{"tokenFreshnessSeconds":60}`,
 	} {
 		principalCall(ctx, t, env, principalStep{
 			http.MethodPatch, "/api/server/session-policy", body, http.StatusBadRequest,

@@ -19,9 +19,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// GroupInfo is the part of a group record that the rules read.
+// GroupInfo is the part of a group record that the rules read. TrustedBy is
+// the subject that marked the group as trusted from the identity provider, or
+// "" for a group that is not trusted.
 type GroupInfo struct {
 	Source                   string
+	TrustedBy                string
 	ClosedToIdentityProvider bool
 }
 
@@ -96,6 +99,12 @@ type Tx interface {
 	// and returns access.ErrLastSiteAdministrator. The transaction stays
 	// usable.
 	EndMember(ctx context.Context, groupID, principalID string, at time.Time) (bool, error)
+	// SuspendMember suspends the active membership of the principal in the
+	// group at the time at: the member loses the rights of the group at once
+	// and the record stays. It returns false when no active membership was
+	// suspended, and access.ErrLastSiteAdministrator, with no change, when the
+	// suspension would leave the installation with no site administrator.
+	SuspendMember(ctx context.Context, groupID, principalID string, at time.Time) (bool, error)
 	// Append validates and appends one audit entry in the scope @server.
 	Append(ctx context.Context, e audit.Entry) error
 	// RunMemberCheck runs check with the reads of the transaction, the reads
@@ -236,7 +245,8 @@ func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups, co
 // ApplyGroupClaims implements principal.GroupClaimApplier. It applies the
 // closed-group rule, the protected-group rule and the cover rule for the
 // sources scim, claim and ldap. A closed group refuses the add. A protected
-// group refuses the add. The server derives "protected" from the reach of the
+// group refuses the add, unless a person marked the group as trusted from the
+// identity provider. The server derives "protected" from the reach of the
 // group. An error of that check counts as protected. The cover rule refuses
 // an add when the reach of the member does not cover the reach of each
 // delegation grant of the group, as a member add through the API does. It runs
@@ -283,7 +293,8 @@ func (a *Applier) ApplyGroupClaims(
 	err = a.runner.InTx(ctx, e, func(tx Tx) error {
 		protected, protectErr := a.protected(ctx, plan.groups)
 		r := &run{
-			tx: tx, e: e, c: c, protected: protected, protectErr: protectErr, member: member, checks: checks,
+			tx: tx, e: e, c: c, protected: protected, protectErr: protectErr, check: a.protected, member: member,
+			checks: checks,
 			res: &principal.GroupClaimResult{
 				Added: nil, Removed: nil, Suspended: nil, Refused: nil, Unmapped: nil, NoMapping: false,
 			},
@@ -340,7 +351,9 @@ func (a *Applier) noMapping(
 			return err
 		}
 
-		r := &run{tx: tx, e: e, c: c, protected: nil, protectErr: nil, member: "", checks: nil, res: nil}
+		r := &run{
+			tx: tx, e: e, c: c, protected: nil, protectErr: nil, check: nil, member: "", checks: nil, res: nil,
+		}
 
 		return tx.Append(ctx, r.entry(principal.AuditActionClaimNoMapping, audit.OutcomeDenied,
 			"principal:"+c.PrincipalID, change("valueCount", strconv.Itoa(len(values)))))
@@ -361,6 +374,9 @@ type run struct {
 	c          principal.GroupClaims
 	protected  map[string]bool
 	protectErr error
+	// check is the protected-groups check of the applier. remove calls it for
+	// the groups that the claims no longer name.
+	check ProtectedGroups
 	// member is the subject of the principal that the cover checks read,
 	// before the transaction.
 	member string
@@ -486,8 +502,11 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 		return r.refuse(ctx, gid, "the group is closed to the identity provider")
 	}
 
-	if reason := r.protectionReason(gid); reason != "" {
-		return r.refuse(ctx, gid, reason)
+	// The trust lifts the protected-group rule only. The closed switch is
+	// checked before it, and the cover rule after it.
+	protection := r.protectionReason(gid)
+	if protection != "" && info.TrustedBy == "" {
+		return r.refuse(ctx, gid, protection)
 	}
 
 	// A principal that is a member of the group already, from any source,
@@ -514,57 +533,150 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 
 	r.res.Added = append(r.res.Added, gid)
 
-	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimAdd, audit.OutcomeSuccess, "group:"+gid))
+	// The entry of an add that only the trust allows names the protection and
+	// the subject that set the trust.
+	var why []audit.Change
+	if protection != "" {
+		why = []audit.Change{change("reason", protection), change("trustedBy", info.TrustedBy)}
+	}
+
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimAdd, audit.OutcomeSuccess, "group:"+gid, why...))
 }
 
-// remove ends each membership of the source and the source ID that the
-// claims no longer name. It never ends a membership of another source or
-// source ID, or a pinned membership.
+// remove ends each active membership of the source and the source ID that
+// the claims no longer name. A membership in a protected group is suspended
+// in place of the end. It never changes a membership of another source or
+// source ID, a pinned membership, or a suspended membership.
 func (r *run) remove(ctx context.Context, current []Membership, desired []string) error {
+	var gone []*Membership
+
 	for i := range current {
 		m := &current[i]
 
 		// Defense in depth: the removal is for the source and the source ID of
 		// the claims only. The loop checks the pair again for each row, so a
 		// store that returns the memberships of another source never loses
-		// one.
-		if m.Source != r.c.Source || m.SourceID != r.c.SourceID || m.Pinned || slices.Contains(desired, m.GroupID) {
+		// one. A suspended membership stays suspended: only a person restores
+		// it, and the claims never end it.
+		if m.Source != r.c.Source || m.SourceID != r.c.SourceID || m.Pinned || slices.Contains(desired, m.GroupID) ||
+			m.State != principal.MembershipStateActive {
 			continue
 		}
 
-		ended, err := r.tx.EndMember(ctx, m.GroupID, r.c.PrincipalID, r.e.At)
-		if errors.Is(err, access.ErrLastSiteAdministrator) {
-			// The membership stays, because the end would leave the
-			// installation with no site administrator. The call carries on
-			// with the other groups.
-			r.res.Refused = append(r.res.Refused, m.GroupID)
+		gone = append(gone, m)
+	}
 
-			err = r.tx.Append(ctx, r.entry(principal.AuditActionClaimRefuse, audit.OutcomeDenied,
-				"group:"+m.GroupID, change("reason", "the removal would leave no site administrator")))
-			if err != nil {
+	if len(gone) == 0 {
+		return nil
+	}
+
+	reasons := r.removalProtection(ctx, gone)
+
+	for _, m := range gone {
+		if reason := reasons[m.GroupID]; reason != "" {
+			if err := r.suspend(ctx, m.GroupID, reason); err != nil {
 				return err
 			}
 
 			continue
 		}
 
-		if err != nil {
-			return fmt.Errorf("end the membership in %s: %w", m.GroupID, err)
-		}
-
-		if !ended {
-			continue
-		}
-
-		r.res.Removed = append(r.res.Removed, m.GroupID)
-
-		err = r.tx.Append(ctx, r.entry(principal.AuditActionClaimRemove, audit.OutcomeSuccess, "group:"+m.GroupID))
-		if err != nil {
+		if err := r.end(ctx, m.GroupID); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// removalProtection returns, for each group of gone, the reason to suspend the
+// membership in place of the end, or an empty string when the removal ends
+// it. It fails closed: a missing check, a failed check and a group with no
+// answer give a reason, so the membership is suspended and not ended. The
+// reason names the cause, for the audit entry of the suspension.
+func (r *run) removalProtection(ctx context.Context, gone []*Membership) map[string]string {
+	ids := make([]string, 0, len(gone))
+	for _, m := range gone {
+		ids = append(ids, m.GroupID)
+	}
+
+	out := make(map[string]string, len(ids))
+
+	var (
+		answer map[string]bool
+		err    error
+	)
+
+	if r.check != nil {
+		answer, err = r.check(ctx, ids)
+	}
+
+	for _, id := range ids {
+		protected, known := answer[id]
+
+		switch {
+		case r.check == nil || err != nil || !known:
+			out[id] = "the group is protected (the protection check failed)"
+		case protected:
+			out[id] = "the group is protected"
+		default:
+			out[id] = ""
+		}
+	}
+
+	return out
+}
+
+// suspend suspends the membership in the protected group gid for the reason.
+// The member loses the rights of the group at once, and the record stays.
+func (r *run) suspend(ctx context.Context, gid, reason string) error {
+	suspended, err := r.tx.SuspendMember(ctx, gid, r.c.PrincipalID, r.e.At)
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		return r.keepLastSiteAdministrator(ctx, gid)
+	}
+
+	if err != nil {
+		return fmt.Errorf("suspend the membership in %s: %w", gid, err)
+	}
+
+	if !suspended {
+		return nil
+	}
+
+	r.res.Suspended = append(r.res.Suspended, gid)
+
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimSuspend, audit.OutcomeSuccess, "group:"+gid,
+		change("reason", reason)))
+}
+
+// keepLastSiteAdministrator records that the membership in gid stays, because
+// its end or its suspension would leave the installation with no site
+// administrator. The call carries on with the other groups.
+func (r *run) keepLastSiteAdministrator(ctx context.Context, gid string) error {
+	r.res.Refused = append(r.res.Refused, gid)
+
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRefuse, audit.OutcomeDenied,
+		"group:"+gid, change("reason", "the removal would leave no site administrator")))
+}
+
+// end ends the membership in the group gid.
+func (r *run) end(ctx context.Context, gid string) error {
+	ended, err := r.tx.EndMember(ctx, gid, r.c.PrincipalID, r.e.At)
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		return r.keepLastSiteAdministrator(ctx, gid)
+	}
+
+	if err != nil {
+		return fmt.Errorf("end the membership in %s: %w", gid, err)
+	}
+
+	if !ended {
+		return nil
+	}
+
+	r.res.Removed = append(r.res.Removed, gid)
+
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRemove, audit.OutcomeSuccess, "group:"+gid))
 }
 
 // entry returns the audit entry of one effect of the claims, from the entry

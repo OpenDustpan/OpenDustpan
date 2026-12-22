@@ -84,7 +84,13 @@ A change that makes the scope less secure needs a fresh sign-in. The field
 token never gives a fresh sign-in, also the bootstrap admin token. Make the
 change in the console, or with a console session that signed in a short time
 ago. When the installation has no console sign-in, the change needs no fresh
-sign-in.
+sign-in. The field `consoleSignIn` of the capabilities document shows whether
+the installation has one, and why. The audit entry of such a change holds the
+change `freshStep` with the value `not asked: the installation has no console
+sign-in: <condition>`, for example `no-public-url`. The setting
+`freshAuthEnabled` is an exception: such an installation refuses the change from
+on to off
+([The setting freshAuthEnabled](approval-rules.md#the-setting-freshauthenabled)).
 
 For the key `signIn.localPassword.enabled`, the server counts a change to
 `"true"`, or to empty, as a change that reduces security. A change to
@@ -107,6 +113,19 @@ outcome `denied`.
 The other order is refused too: while the key is `"false"`, a disable or a
 delete of the last enabled identity provider gets 409 with the code
 `local-user.no-sign-in-path` (see [Console sign-in](console-sign-in.md)).
+
+The server checks this rule again in the database transaction of each
+change. So a change of the key to `"false"` and a disable of the last
+provider that run at the same time cannot both pass: one of them gets the
+refusal. An enabled provider counts also when the server cannot reach it.
+
+The server does not start when the static layer (a flag, a variable or the
+configuration file) sets the key to `"false"` and the installation has no
+identity provider. The start error names the key. Add an identity provider
+to the configuration, or delete the static value, then start the server
+again. The server writes an audit entry with the outcome `denied` for the
+refused start. A process that runs only the worker component serves no
+sign-in, so its start does not check the key.
 
 ## Refusals
 

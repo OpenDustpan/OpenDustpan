@@ -1227,3 +1227,33 @@ func TestExchangeAsksTheIssuerOfThisInstallation(t *testing.T) {
 		t.Fatalf("Exchange with an issuer of another party = %v, want a token", err)
 	}
 }
+
+// TestExchangeRefusesAHousekeepingPrincipal proves the layer of the exchange:
+// a rule that names a housekeeping principal, or a row that looks like one,
+// issues no token.
+func TestExchangeRefusesAHousekeepingPrincipal(t *testing.T) {
+	t.Parallel()
+
+	for id, p := range housekeepingLookalikes() {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+
+			f := newExchangeFixture(t)
+			f.people[id] = p
+			f.rules.rules[0].PrincipalID = id
+
+			if _, err := f.exchange(t, f.issuer.token(t, nil)); !errors.Is(err, trustrulesvc.ErrNoMatch) {
+				t.Fatalf("Exchange = %v, want ErrNoMatch", err)
+			}
+
+			if len(f.rules.exchanges) != 0 {
+				t.Fatal("the refused exchange issued a token")
+			}
+
+			entries := f.audit.all()
+			if len(entries) != 1 || !strings.Contains(entries[0].Reason, "housekeeping principal") {
+				t.Fatalf("refusal entries = %+v, want the reason of the housekeeping check", entries)
+			}
+		})
+	}
+}

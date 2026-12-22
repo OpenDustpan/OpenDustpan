@@ -582,6 +582,10 @@ func (h *Handler) sendPluginArchive(ctx context.Context, w http.ResponseWriter, 
 	header.Set("Content-Length", strconv.FormatInt(archive.Size(), 10))
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Digest", "sha-256="+base64.StdEncoding.EncodeToString(sum))
+	// The fallbacks of the plugin docs compare the archive with this value
+	// before the Pulumi CLI installs it.
+	header.Set(archiveSHA256Header, archive.SHA256())
+	header.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 
 	// Fail closed: a read that ends before the stored size is a send that is not

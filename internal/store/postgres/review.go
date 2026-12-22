@@ -116,12 +116,7 @@ func (s *Store) CallerGrants(ctx context.Context, cq access.CallerGrantsQuery) (
 			return fmt.Errorf("select caller grants: %w", listErr)
 		}
 
-		review := make([]db.ReviewGrantsRow, 0, len(rows))
-		for i := range rows {
-			review = append(review, db.ReviewGrantsRow(rows[i]))
-		}
-
-		if out, listErr = reviewRows(review); listErr != nil {
+		if out, listErr = callerGrantRows(rows); listErr != nil {
 			return listErr
 		}
 
@@ -150,54 +145,80 @@ func reviewRows(rows []db.ReviewGrantsRow) ([]access.ReviewRow, error) {
 	out := make([]access.ReviewRow, 0, len(rows))
 
 	for i := range rows {
-		r := &rows[i]
-
-		g, err := fromGrantRow(db.GetGrantRow{
-			ID: r.ID, Subject: r.Subject, SubjectKind: r.SubjectKind, SubjectID: r.SubjectID,
-			Role: r.Role, Object: r.Object, Target: r.Target, ObjectKind: "", Namespace: "", Condition: r.Condition,
-			CreatedAtMs: r.CreatedAtMs, CreatedBy: r.CreatedBy, ExpiresAtMs: r.ExpiresAtMs,
-		})
+		row, err := reviewRow(&rows[i])
 		if err != nil {
 			return nil, err
-		}
-
-		row := access.ReviewRow{
-			RevokedAt:    optionalTime(r.RevokedAtMs),
-			LastAccessAt: nil,
-			MemberCount:  nil,
-			Via:          nil,
-			SubjectName:  r.SubjectName,
-			RevokedBy:    r.RevokedBy,
-			Grant:        g,
-			// The service fills the last access with one lookup for the
-			// page.
-			LastAccessTracked: false,
-		}
-
-		if g.Subject.Kind == access.SubjectGroup {
-			n := r.MemberCount
-			row.MemberCount = &n
-		}
-
-		if r.MemberID != "" {
-			// Defense in depth: the write path validates the source too; this check stays so that
-			// a row written by another version or by hand cannot show as a known source.
-			source, parseErr := principal.ParseMembershipSource(r.MemberSource)
-			if parseErr != nil {
-				return nil, fmt.Errorf("%w: group %q", access.ErrStoredSource, r.SubjectID)
-			}
-
-			row.Via = &access.Membership{
-				AddedAt: codec.FromMillis(r.MemberAddedAtMs), RemovedAt: optionalTime(r.MemberRemovedAtMs),
-				PrincipalID: r.MemberID, PrincipalSubject: r.MemberSubject,
-				Source: string(source), SourceID: r.MemberSourceID, Suspended: r.MemberSuspended != 0,
-			}
 		}
 
 		out = append(out, row)
 	}
 
 	return out, nil
+}
+
+// callerGrantRows maps the rows of one page of the grants of a caller. A
+// caller-grants row has the columns of an export row, so each row maps in
+// place, with no copy of the page.
+func callerGrantRows(rows []db.CallerGrantsRow) ([]access.ReviewRow, error) {
+	out := make([]access.ReviewRow, 0, len(rows))
+
+	for i := range rows {
+		row, err := reviewRow((*db.ReviewGrantsRow)(&rows[i]))
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, row)
+	}
+
+	return out, nil
+}
+
+// reviewRow maps one row of an export page.
+func reviewRow(r *db.ReviewGrantsRow) (access.ReviewRow, error) {
+	g, err := fromGrantRow(db.GetGrantRow{
+		ID: r.ID, Subject: r.Subject, SubjectKind: r.SubjectKind, SubjectID: r.SubjectID,
+		Role: r.Role, Object: r.Object, Target: r.Target, ObjectKind: "", Namespace: "", Condition: r.Condition,
+		CreatedAtMs: r.CreatedAtMs, CreatedBy: r.CreatedBy, ExpiresAtMs: r.ExpiresAtMs,
+	})
+	if err != nil {
+		return access.ReviewRow{}, err
+	}
+
+	row := access.ReviewRow{
+		RevokedAt:    optionalTime(r.RevokedAtMs),
+		LastAccessAt: nil,
+		MemberCount:  nil,
+		Via:          nil,
+		SubjectName:  r.SubjectName,
+		RevokedBy:    r.RevokedBy,
+		Grant:        g,
+		// The service fills the last access with one lookup for the
+		// page.
+		LastAccessTracked: false,
+	}
+
+	if g.Subject.Kind == access.SubjectGroup {
+		n := r.MemberCount
+		row.MemberCount = &n
+	}
+
+	if r.MemberID != "" {
+		// Defense in depth: the write path validates the source too; this check stays so that
+		// a row written by another version or by hand cannot show as a known source.
+		source, parseErr := principal.ParseMembershipSource(r.MemberSource)
+		if parseErr != nil {
+			return access.ReviewRow{}, fmt.Errorf("%w: group %q", access.ErrStoredSource, r.SubjectID)
+		}
+
+		row.Via = &access.Membership{
+			AddedAt: codec.FromMillis(r.MemberAddedAtMs), RemovedAt: optionalTime(r.MemberRemovedAtMs),
+			PrincipalID: r.MemberID, PrincipalSubject: r.MemberSubject,
+			Source: string(source), SourceID: r.MemberSourceID, Suspended: r.MemberSuspended != 0,
+		}
+	}
+
+	return row, nil
 }
 
 // optionalTime maps a nullable time in Unix milliseconds.

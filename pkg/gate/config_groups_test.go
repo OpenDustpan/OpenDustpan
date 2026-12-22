@@ -88,7 +88,13 @@ func newGroupService(t *testing.T, dir gate.ApproverDirectory) (*gate.ConfigServ
 	st := &recordingStore{Store: nil, writes: nil, rule: nil, def: nil}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: st, Namespaces: fakeNamespaces{}, Approvers: dir, Users: fakeUsers{}, Engine: nil, Now: configNow,
+		Store:       st,
+		Namespaces:  fakeNamespaces{},
+		Approvers:   dir,
+		Users:       fakeUsers{},
+		Engine:      nil,
+		LimitGroups: allowReach,
+		Now:         configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)

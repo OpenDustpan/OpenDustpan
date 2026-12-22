@@ -47,7 +47,7 @@ func TestWarnNoBreakGlassNotice(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(&logs, nil))
 		warnNoBreakGlassNotice(logger, svc)
 
-		got := strings.Count(logs.String(), "level=WARN msg=\"break-glass disable notice:")
+		got := strings.Count(logs.String(), "level=WARN msg=\"break-glass notice:")
 		if got != tc.want || strings.Count(logs.String(), "\n") != tc.want {
 			t.Errorf("%s: %d Warn lines, want %d: %q", tc.name, got, tc.want, logs.String())
 		}

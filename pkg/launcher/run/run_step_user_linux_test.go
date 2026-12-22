@@ -226,7 +226,7 @@ case "$1" in
 mkdir) umask 077; /bin/mkdir -- "$2/$3";;
 write) umask 077; /bin/cat > "$2/$3/$4";;
 bind) exit 1;;
-group) ;;
+group|link) ;;
 remove) %s;;
 *) exit 1;;
 esac
@@ -338,7 +338,7 @@ func stepUserRun(t *testing.T, f *fakeServer, removeBody string) (runConfig, rec
 // credentialFile answers the credentials request with one file.
 func credentialFile(string) *session.Response {
 	return answer(200, &protocol.CredentialsResponse{
-		Token: stubBearer(), ExpiresAt: credentialExpiry(),
+		Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil,
 		Files: []protocol.CredentialFile{
 			{Name: "aws", Content: []byte("aws-secret-0123456789"), PathVariable: "AWS_SHARED_CREDENTIALS_FILE"},
 		},
@@ -376,6 +376,7 @@ func helperCallsOfAStepUser(t *testing.T) {
 
 	for _, want := range []string{
 		"3000:3001 mkdir s-0 profile", "3000:3001 write s-0 profile aws", "3000:3001 bind s-0 helper.sock",
+		"3000:3001 link home", "3000:3001 write s-0 . tofu.tfrc",
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("calls = %q, want %q", got, want)

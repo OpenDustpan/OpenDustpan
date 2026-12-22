@@ -24,7 +24,7 @@ func newPolicyFixture(t *testing.T, opts ...profile.Option) fixture {
 	svc, err := profile.NewService(profile.Config{
 		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
 		Authorizer: grants{"admin": {read, write, open, manage}, "writer": {read, write}},
-		Sessions:   memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Logger: nil,
+		Sessions:   memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	}, opts...)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -67,7 +67,7 @@ func TestRevealFollowsFreshPolicy(t *testing.T) {
 			before := len(f.m.entries[f.ns])
 
 			v, err := f.svc.Read(t.Context(), actor("admin"), f.target(profile.RefByID(p.ID)),
-				profile.ReadOptions{Fresh: nil, Revision: 0, Reveal: true})
+				profile.ReadOptions{Fresh: nil, Revision: 0, Tag: "", Reveal: true})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("reveal: error = %v, want %v", err, tc.want)
 			}

@@ -56,6 +56,7 @@ func (f updatesFixture) withTokens(t *testing.T, checker stack.TokenChecker) *st
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
@@ -122,7 +123,7 @@ func (f updatesFixture) startByToken(t *testing.T, svc *stack.Updates) stack.Sta
 		t.Fatalf("create: %v", err)
 	}
 
-	s, err := svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "tok-svc", JobID: ""}, 0)
+	s, err := svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "tok-svc", JobID: "", CLIVersion: ""}, 0)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

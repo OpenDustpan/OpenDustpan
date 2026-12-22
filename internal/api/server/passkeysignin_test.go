@@ -883,6 +883,48 @@ func TestPasskeySignInBreakGlass(t *testing.T) {
 	checkBreakGlassEntry(t, serverEntries(t, e.f.store), breakGlassReasonText)
 }
 
+// TestPasskeySignInBreakGlassLimitUnread checks that a break-glass sign-in
+// whose session limit cannot be read answers 503 with no session cookie, as
+// if the sessions service had not refused it, and that the read goes to the
+// recorder of the failed read. A sign-in of another person does not read the
+// limit and is not refused.
+func TestPasskeySignInBreakGlassLimitUnread(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+
+	var (
+		mu     sync.Mutex
+		failed int
+	)
+
+	read := func(context.Context) (time.Duration, error) { return 0, errSettingsRead }
+	record := func(context.Context, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		failed++
+	}
+
+	if err := e.f.sessions.SetBreakGlassLimit(read, record); err != nil {
+		t.Fatalf("SetBreakGlassLimit() = %v", err)
+	}
+
+	rec := e.signIn(t, e.ana, breakGlassReasonText, nil, nil)
+	want(t, "break-glass sign-in with an unread limit", rec, http.StatusServiceUnavailable,
+		errcode.BreakGlassLimitUnavailable)
+	noSession(t, "break-glass sign-in with an unread limit", rec)
+
+	signedIn(t, "sign-in of another person", e.signIn(t, e.lena, "", nil, nil))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if failed != 1 {
+		t.Fatalf("failed reads = %d, want 1", failed)
+	}
+}
+
 func TestPasskeySignInBreakGlassReasonLimits(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{"é", strings.Repeat("界", 500)} {

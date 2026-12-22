@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"opendustpan.org/opendustpan/internal/ctxread"
 )
 
 // Masked state read for the console: a paged resource list and one resource
@@ -113,8 +115,11 @@ func escapeTofuPointerToken(s string) string {
 }
 
 // decodeState decodes state into a generic object with numbers kept exact.
-func decodeState(state []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(state))
+// The decode reads the document through a reader that checks ctx once for
+// each chunk, so a canceled request stops the decode. It returns an error that
+// matches the error of ctx then.
+func decodeState(ctx context.Context, state []byte) (any, error) {
+	dec := json.NewDecoder(ctxread.NewReader(ctx, bytes.NewReader(state)))
 	dec.UseNumber()
 
 	var doc any
@@ -131,10 +136,17 @@ func decodeState(state []byte) (any, error) {
 // walk the values of a state call it, so a deep document ends before any walk.
 // A reader that only counts instances, such as the rollback change, calls
 // decodeState: it walks no value, so the depth is no risk for it.
-func decodeBoundedState(state []byte) (any, error) {
-	doc, err := decodeState(state)
+//
+// It checks ctx again before the depth walk, so a canceled request does not
+// walk the document.
+func decodeBoundedState(ctx context.Context, state []byte) (any, error) {
+	doc, err := decodeState(ctx, state)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("decode state: %w", err)
 	}
 
 	if !withinDepth(doc, 0) {
@@ -690,17 +702,19 @@ func tofuLimit(size int) (int, error) {
 // parses no resources. A previous state that nests deeper than MaxStateDepth
 // answers ErrStateBound: the list refuses, and does not read every resource
 // as new. A previous state that does not decode for another reason holds
-// nothing.
-func previousTofuFingerprints(previous []byte) (map[string][]string, error) {
+// nothing. The read checks ctx in the decode and before each entry, and stops
+// with the error of ctx when ctx has ended: a canceled read is not a previous
+// state that does not decode.
+func previousTofuFingerprints(ctx context.Context, previous []byte) (map[string][]string, error) {
 	marks := map[string][]string{}
 
 	if len(previous) == 0 {
 		return marks, nil
 	}
 
-	doc, err := decodeBoundedState(previous)
+	doc, err := decodeBoundedState(ctx, previous)
 	if err != nil {
-		if errors.Is(err, ErrStateBound) {
+		if errors.Is(err, ErrStateBound) || ctxread.Ended(err) {
 			return nil, fmt.Errorf("read previous state: %w", err)
 		}
 
@@ -710,6 +724,10 @@ func previousTofuFingerprints(previous []byte) (map[string][]string, error) {
 	entries, _ := tofuStateResources(doc)
 
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read previous state: %w", err)
+		}
+
 		base := tofuResourceBase(entry.obj)
 
 		for _, instance := range tofuInstances(entry.obj) {
@@ -755,7 +773,17 @@ func matchTofuFilter(address, typ, filter string) bool {
 	return strings.Contains(address, filter) || strings.Contains(typ, filter)
 }
 
-// ListStateResources returns one page of the masked resource list of the
+// StateListQuery names one page of a resource list: Cursor is "" or the
+// NextCursor of an earlier page, Size is the page size or zero for the default
+// page, and Filter is a substring of the address or of the resource type, or
+// "" for no filter.
+type StateListQuery struct {
+	Cursor string
+	Size   int
+	Filter string
+}
+
+// ListStateResources returns the page q of the masked resource list of the
 // current state. Previous is the state of the previous version, or nil when
 // there is none: every resource then counts as new. The list answers the
 // structure with no attribute value, so it needs no marks. Cursor is "" or
@@ -764,9 +792,13 @@ func matchTofuFilter(address, typ, filter string) bool {
 // type, or "" for no filter: it never matches attribute values. Resources
 // keep the order of the state; matching across versions uses the address.
 // Paging applies after the filter, so a page holds only matching resources.
-func ListStateResources(
-	current, previous []byte, cursor string, size int, filter string,
-) (StatePage, error) {
+//
+// The list checks ctx in the decode of each document and once for each
+// resource that it walks, so a canceled request stops the work. It returns an
+// error that matches the error of ctx then.
+func ListStateResources(ctx context.Context, current, previous []byte, q StateListQuery) (StatePage, error) {
+	cursor, size, filter := q.Cursor, q.Size, q.Filter
+
 	offset, err := tofuOffset(cursor)
 	if err != nil {
 		return StatePage{}, err
@@ -777,7 +809,7 @@ func ListStateResources(
 		return StatePage{}, err
 	}
 
-	doc, err := decodeBoundedState(current)
+	doc, err := decodeBoundedState(ctx, current)
 	if err != nil {
 		return StatePage{}, err
 	}
@@ -787,7 +819,7 @@ func ListStateResources(
 		return StatePage{Resources: []StateResource{}, NextCursor: "", Incomplete: true}, nil
 	}
 
-	fingerprints, err := previousTofuFingerprints(previous)
+	fingerprints, err := previousTofuFingerprints(ctx, previous)
 	if err != nil {
 		return StatePage{}, err
 	}
@@ -795,6 +827,10 @@ func ListStateResources(
 	summaries := make([]StateResource, 0, len(entries))
 
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return StatePage{}, fmt.Errorf("list resources: %w", err)
+		}
+
 		address := tofuResourceBase(entry.obj)
 		typ := tofuField(entry.obj, "type")
 
@@ -1888,7 +1924,7 @@ func findTofuResource(doc any, address string) (int, map[string]any, error) {
 func ReadStateResource(
 	ctx context.Context, state []byte, marks SensitiveMarks, address string,
 ) (StateDetail, error) {
-	doc, err := decodeBoundedState(state)
+	doc, err := decodeBoundedState(ctx, state)
 	if err != nil {
 		return StateDetail{}, err
 	}
@@ -2778,12 +2814,12 @@ func DiffStates(ctx context.Context, from, to StateWithMarks, cursor string, siz
 func diffMismatch(ctx context.Context, from, to StateWithMarks) (tofuDiffMismatch, bool, error) {
 	var none tofuDiffMismatch
 
-	fromDoc, err := decodeBoundedState(from.State)
+	fromDoc, err := decodeBoundedState(ctx, from.State)
 	if err != nil {
 		return none, false, err
 	}
 
-	toDoc, err := decodeBoundedState(to.State)
+	toDoc, err := decodeBoundedState(ctx, to.State)
 	if err != nil {
 		return none, false, err
 	}

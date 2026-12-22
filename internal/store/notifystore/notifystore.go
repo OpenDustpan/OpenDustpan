@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -143,7 +146,8 @@ func Notification(r NotificationRow) (notify.Notification, error) {
 }
 
 // SubscriptionRow is a subscription as the database holds it. Types and
-// Objects are JSON lists of text.
+// Tools are JSON lists of text. Objects is a JSON list of objects with the
+// fields kind, id and reference (see EntryRow).
 type SubscriptionRow struct {
 	ID          string
 	Scope       string
@@ -151,6 +155,7 @@ type SubscriptionRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -158,27 +163,84 @@ type SubscriptionRow struct {
 	Version     int64
 }
 
-// Filter is the text form of the type list and the object list of a
-// notify.Filter.
+// Filter is the text form of the type list, the object list and the tool
+// list of a notify.Filter.
 type Filter struct {
 	Types   string
 	Objects string
+	Tools   string
 }
 
-// EncodeFilter returns the text form of the type list and the object list of
-// f.
+// EntryRow is one object entry of a filter as the database holds it. ID is
+// the stable ID of a unit or a collection. Reference is the label at the save,
+// for people only.
+type EntryRow struct {
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	Reference string `json:"reference"`
+}
+
+// EncodeFilter returns the text form of the type list, the object list and
+// the tool list of f. It never stores the missing mark of an entry.
 func EncodeFilter(f notify.Filter) (Filter, error) {
 	t, err := json.Marshal(nonNil(f.Types))
 	if err != nil {
 		return Filter{}, fmt.Errorf("encode filter types: %w", err)
 	}
 
-	o, err := json.Marshal(nonNil(f.Objects))
+	entries := make([]EntryRow, 0, len(f.Objects))
+	for _, e := range f.Objects {
+		entries = append(entries, EntryRow{Kind: string(e.Kind()), ID: e.ID(), Reference: e.Reference()})
+	}
+
+	o, err := json.Marshal(entries)
 	if err != nil {
 		return Filter{}, fmt.Errorf("encode filter objects: %w", err)
 	}
 
-	return Filter{Types: string(t), Objects: string(o)}, nil
+	tools, err := json.Marshal(nonNil(f.Tools))
+	if err != nil {
+		return Filter{}, fmt.Errorf("encode filter tools: %w", err)
+	}
+
+	return Filter{Types: string(t), Objects: string(o), Tools: string(tools)}, nil
+}
+
+// decodeEntries returns the object entries of the stored text. It returns
+// ErrCorrupt for text that does not decode, and for an entry that
+// notify.NewObjectEntry refuses: an entry with no ID, with a name in place of
+// an ID, or with an unknown kind. A backup, a restore or another version can
+// write the row, so the codec trusts no stored entry.
+func decodeEntries(id, text string) ([]notify.ObjectEntry, error) {
+	var rows []EntryRow
+
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&rows); err != nil {
+		return nil, fmt.Errorf("%w: subscription %s: the objects do not decode", ErrCorrupt, id)
+	}
+
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	out := make([]notify.ObjectEntry, 0, len(rows))
+
+	for i, r := range rows {
+		e, err := notify.NewObjectEntry(notify.EntryKind(r.Kind), r.ID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: subscription %s: object entry %d: %w", ErrCorrupt, id, i, err)
+		}
+
+		if e, err = e.WithReference(r.Reference); err != nil {
+			return nil, fmt.Errorf("%w: subscription %s: object entry %d: %w", ErrCorrupt, id, i, err)
+		}
+
+		out = append(out, e)
+	}
+
+	return out, nil
 }
 
 func nonNil(s []string) []string {
@@ -193,35 +255,42 @@ func nonNil(s []string) []string {
 // with notify.Subscription.Validate. It returns ErrCorrupt for a row that
 // fails.
 func Subscription(r SubscriptionRow) (notify.Subscription, error) {
-	var types, objects []string
+	var types, tools []string
 
 	if err := json.Unmarshal([]byte(r.Types), &types); err != nil {
 		return notify.Subscription{}, fmt.Errorf("%w: subscription %s: the types do not decode", ErrCorrupt, r.ID)
 	}
 
-	if err := json.Unmarshal([]byte(r.Objects), &objects); err != nil {
-		return notify.Subscription{}, fmt.Errorf("%w: subscription %s: the objects do not decode", ErrCorrupt, r.ID)
+	objects, err := decodeEntries(r.ID, r.Objects)
+	if err != nil {
+		return notify.Subscription{}, err
+	}
+
+	if err = json.Unmarshal([]byte(r.Tools), &tools); err != nil {
+		return notify.Subscription{}, fmt.Errorf("%w: subscription %s: the tools do not decode", ErrCorrupt, r.ID)
 	}
 
 	if len(types) == 0 {
 		types = nil
 	}
 
-	if len(objects) == 0 {
-		objects = nil
+	if len(tools) == 0 {
+		tools = nil
 	}
 
 	s := notify.Subscription{
 		ID: r.ID, Scope: notify.StoredScope(r.Scope, r.ScopeName), Sink: r.SinkID,
-		Filter: notify.Filter{Types: types, Objects: objects, MinSeverity: notify.Severity(r.MinSeverity)},
-		State:  notify.SubscriptionState(r.State), Reason: r.Reason, CreatedBy: r.CreatedBy, Version: r.Version,
+		Filter: notify.Filter{
+			Types: types, Objects: objects, Tools: tools, MinSeverity: notify.Severity(r.MinSeverity),
+		},
+		State: notify.SubscriptionState(r.State), Reason: r.Reason, CreatedBy: r.CreatedBy, Version: r.Version,
 	}
 
 	if s.Version < 1 {
 		return notify.Subscription{}, fmt.Errorf("%w: subscription %s: version %d", ErrCorrupt, s.ID, s.Version)
 	}
 
-	if err := s.Validate(); err != nil {
+	if err = s.Validate(); err != nil {
 		return notify.Subscription{}, fmt.Errorf("%w: %w", ErrCorrupt, err)
 	}
 
@@ -361,11 +430,11 @@ func (r *NotificationRow) Check() (string, error) {
 }
 
 // Dest implements StagedRow for the columns id, scope, scope_name, sink_id,
-// types, objects, min_severity, state, reason, created_by and version.
+// types, objects, tools, min_severity, state, reason, created_by and version.
 func (r *SubscriptionRow) Dest() []any {
 	return []any{
-		&r.ID, &r.Scope, &r.ScopeName, &r.SinkID, &r.Types, &r.Objects, &r.MinSeverity, &r.State, &r.Reason,
-		&r.CreatedBy, &r.Version,
+		&r.ID, &r.Scope, &r.ScopeName, &r.SinkID, &r.Types, &r.Objects, &r.Tools, &r.MinSeverity, &r.State,
+		&r.Reason, &r.CreatedBy, &r.Version,
 	}
 }
 
@@ -393,4 +462,55 @@ func (r *DeliveryRow) Check() (string, error) {
 	_, err := Delivery(*r)
 
 	return r.ID, err
+}
+
+// FilterUnitRow is what a store reads of a unit for a notification filter.
+type FilterUnitRow struct {
+	Namespace    string
+	Tool         string
+	Name         string
+	UnitID       string
+	CollectionID string
+}
+
+// FilterUnit builds the unit of a stored row that the store read for the ID
+// id. It returns ErrCorrupt for a row of another ID, of a tool that a filter
+// cannot select, or with a collection ID that is not one.
+//
+// Defense in depth: the query reads the row by this ID and by the namespace
+// ID of the scope. These checks stay so that a row that another version or a
+// restore wrote never decides a match.
+func FilterUnit(id string, r FilterUnitRow) (notify.FilterUnit, error) {
+	switch {
+	case r.UnitID != id || !notify.ValidUnitID(r.UnitID):
+		return notify.FilterUnit{}, fmt.Errorf("%w: the unit row of %s has another ID", ErrCorrupt, id)
+	case !slices.Contains(notify.FilterTools(), r.Tool):
+		return notify.FilterUnit{}, fmt.Errorf("%w: the unit %s has an unknown tool", ErrCorrupt, id)
+	case r.CollectionID != "" && !notify.ValidCollectionID(r.CollectionID):
+		return notify.FilterUnit{}, fmt.Errorf("%w: the collection of the unit %s has no valid ID", ErrCorrupt, id)
+	}
+
+	return notify.FilterUnit{
+		ID: r.UnitID, Tool: r.Tool, Reference: r.Tool + ":" + r.Namespace + "/" + r.Name,
+		CollectionID: r.CollectionID,
+	}, nil
+}
+
+// FilterLookup returns ErrInvalid for the server scope, and ErrNotFound for an
+// ID that check refuses, before a store reads a row: a unit or a collection
+// of a filter is always in a namespace, and an ID of another grammar names
+// none.
+//
+// Defense in depth: the service and the router check the grammar of the ID
+// too. This check stays so that a new caller cannot send a name to the query.
+func FilterLookup(scope notify.Scope, id string, check func(string) bool) error {
+	if scope.IsServer() {
+		return fmt.Errorf("%w: the server scope has no units or collections", notify.ErrInvalid)
+	}
+
+	if !check(id) {
+		return fmt.Errorf("filter object %s: %w", ident.Echo(id), notify.ErrNotFound)
+	}
+
+	return nil
 }

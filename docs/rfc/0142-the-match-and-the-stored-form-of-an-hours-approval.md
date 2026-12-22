@@ -93,4 +93,13 @@ Read: `docs/adr/INDEX.md`, ADR 402 decisions 1, 3, 5, 7 and 8, RFC 139 items 7, 
 
 ## Outcome
 
-Empty until the RFC is accepted or dropped.
+The owner answered the open questions on 2026-12-19. The owner: "Yeah, I
+think it sounds good to me."
+
+1. The stored form: option 1.
+2. An unknown state at the use check: (a). Deny with `approval-unavailable`
+   and a denial entry.
+3. A separate use entry: add it, as Proposal item 6 says.
+
+The status stays `discussing`. The lead runs rev2 on this text before an
+ADR records the decisions.

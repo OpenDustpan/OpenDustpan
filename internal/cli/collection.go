@@ -98,10 +98,14 @@ type serverFlags struct {
 	allowTLS12 bool
 }
 
-func (f *serverFlags) register(fs *flag.FlagSet) {
+// register registers the server flags. It returns the error of the bool
+// variable of --allow-tls12 when it holds a value that is not a bool, so the
+// command stops before it sends a request.
+func (f *serverFlags) register(fs *flag.FlagSet) error {
 	ByFlag("server").String(fs, &f.server)
 	ByFlag("ca-file").String(fs, &f.caFile)
-	ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+
+	return ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 }
 
 // checkServer returns the trimmed server URL of the command. An empty value
@@ -652,7 +656,10 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -714,7 +721,10 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)

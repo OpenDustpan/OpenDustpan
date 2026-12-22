@@ -3,6 +3,9 @@ package accesstoken
 import (
 	"context"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // IssueTokenForTest calls the private record constructor of the service with a
@@ -23,4 +26,12 @@ func DecodeCursorForTest(cursor string) (string, error) {
 	_, id, err := decodeCursor(cursor)
 
 	return id, err
+}
+
+// SetIPAllowlistInScopeForTest calls the private list change of the service in
+// scope, so that a test can send a scope that no exported method takes.
+func SetIPAllowlistInScopeForTest(
+	s *Service, caller identity.Principal, e audit.Entry, scope Scope, id string,
+) (Token, error) {
+	return s.setIPAllowlist(context.Background(), caller, e, listTarget{scope: scope, id: id}, []string{"10.0.0.0/8"})
 }

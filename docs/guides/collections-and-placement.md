@@ -156,6 +156,21 @@ entry of the move names the source and the target.
 A move that finds a different source than the one the caller expects gets `409`
 with the code `collection.changed`. Read the unit again, and retry.
 
+A unit in a collection falls under the gate configuration of the collection. The
+move gets `409` with the code `collection.gate-conflict`, and changes nothing,
+in these cases:
+
+- The unit and the target collection both have an approval rule, or both have a
+  path set, with the same ID. A gate names a rule or a path set by its ID, so the
+  server cannot tell which of the two holds.
+- The unit has a gate with the ID of a `final` gate of the target collection.
+
+The audit log gets a denied entry of `unit:move` for the refused move. The
+message names the ID. To keep an object of the unit, save it with another ID
+first and change the gates that name it. Then delete the old object, and move
+the unit. See the
+[Gate configuration API](../reference/gate-config-api.md).
+
 ## Placement rules
 
 A placement rule names the collection of a new stack. A rule has a `tool`, a
@@ -189,6 +204,12 @@ CLI sends no collection, and you do not set one.
   stack again, add a last rule with the patterns `*` and `*`.
 - The server makes the stack and its place in the collection in one
   transaction. A stack never exists without its collection.
+- The same transaction writes one audit entry of the kind `change` with the
+  action `collection:create-unit`. The entry names the caller, the stack, its
+  stable stack ID and the rule that placed it. A refused create writes no
+  `change` entry. A change of the tags of a stack writes its own `change`
+  entry with the action `unit:manage`, which names each tag key that changed
+  and never a tag value.
 - A server that keeps no placement rules makes no stack. The answer is `501`
   with the code `placement.unavailable`.
 
@@ -344,6 +365,7 @@ stack.
 | `collection.not-empty` | `409` | The collection holds a live unit. |
 | `collection.rule-named` | `409` | A placement rule names the collection. Delete the rule first. |
 | `collection.changed` | `409` | The source collection of a move is not the one the caller expects. |
+| `collection.gate-conflict` | `409` | The gate configuration of the unit conflicts with the target collection of a move. |
 | `unit.no-collection` | `409` | A step needs a unit that is in a collection, and the unit is in none. |
 | `placement.collection-id-required` | `400` | The rule needs `collectionID`. A name in `collection` is not a write field. |
 | `placement.invalid-collection-id` | `400` | The ID has an invalid form. Read the collection to get its `id`. |

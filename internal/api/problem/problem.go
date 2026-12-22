@@ -72,6 +72,9 @@ type Problem struct {
 	// Units are the units that the answer names, in order, or nil. A refusal
 	// that lists the units of a loop sets them.
 	Units []Unit
+	// HeldLocks are the locks that the answer names, in order, or nil. The
+	// refusal of a gate save while locks are held sets them.
+	HeldLocks []HeldLock
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -88,6 +91,17 @@ type Unit struct {
 	Name string `json:"name"`
 }
 
+// HeldLock is a lock that an answer names: the unit, the subject of the
+// holder and the time when the holder took it, in RFC 3339.
+type HeldLock struct {
+	UnitID    string `json:"unitID"`
+	Tool      string `json:"tool"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Holder    string `json:"holder"`
+	Since     string `json:"since"`
+}
+
 // Body is the error body of the tool-neutral APIs. Code is the HTTP status;
 // ErrorCode is the stable machine code of the catalog.
 type Body struct {
@@ -97,6 +111,7 @@ type Body struct {
 	ErrorArgs      map[string]any `json:"errorArgs,omitempty"`
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
+	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -270,7 +285,7 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
-		Reauthenticate: p.Reauthenticate, Units: p.Units,
+		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
 	})
 }
 
@@ -544,7 +559,7 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 func answer(status int, code, message string) Problem {
 	return Problem{
 		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", Units: nil, answer: errcode.Answer{}, cause: "",
+		Reauthenticate: "", Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
 	}
 }
 

@@ -36,6 +36,7 @@ func TestMemConformance(t *testing.T) {
 
 		return jobtest.Harness{
 			Claims:     nil,
+			Outbox:     nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
@@ -962,6 +963,35 @@ func (m *memDB) RequireDefaults(
 	return nil
 }
 
+func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
+	if !holdEntryOf(q, &e) {
+		return job.ErrInvalid
+	}
+	if err := checkNamespace(f.Namespace, f, []audit.Entry{e}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkFence(f); err != nil {
+		return err
+	}
+	cur, ok := m.lookup(q.ID)
+	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
+		return job.ErrNotFound
+	}
+	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
+		return job.ErrConflict
+	}
+	if m.failAudit {
+		return errAuditAppend
+	}
+	cur.Wait = job.WaitApprovalDefaults
+	cur.Version++
+	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
+	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
+	return nil
+}
+
 // operationEnd is what Orphans reads of the durable operation of the current
 // phase of a job: whether it has ended, and whether the durable store does not
 // hold it.
@@ -1703,6 +1733,12 @@ func (m *memDB) appendAudit(stored *job.Job, e []audit.Entry, key string) (job.J
 func defaultEntryOf(q *job.Job, e *audit.Entry) bool {
 	return q != nil && e.JobID == string(q.ID) && e.Object == q.Spec.Unit.String() &&
 		e.ObjectID == q.Spec.Unit.UnitID() && e.Outcome == audit.OutcomeSuccess && e.Reason != ""
+}
+
+// holdEntryOf reports whether e is the denied entry of the recheck of q.
+func holdEntryOf(q *job.Job, e *audit.Entry) bool {
+	return q != nil && e.JobID == string(q.ID) && e.Object == q.Spec.Unit.String() &&
+		e.ObjectID == q.Spec.Unit.UnitID() && e.Outcome == audit.OutcomeDenied && e.Reason != ""
 }
 
 // staleQueued reports whether the stored job cur changed since the caller read q.

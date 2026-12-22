@@ -170,7 +170,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
-		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard}
+		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 		checks := route.Checks{
 			Namespace:     identity.NamespaceObject(t.ns.Name),
 			Reads:         rt.Reads,
@@ -195,7 +195,10 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 // result, also an invalid name, continues. An authorizer error stops the
 // request here and writes one entry, also for a namespace that does not exist.
 // A policy refusal continues, so that the later check records it once. It asks
-// through Decide, which writes no entry.
+// through Decide, which writes no entry. Before Decide, the address gate checks
+// the address with no policy, so that a principal without read on the
+// namespace, for example one with a grant on a collection or a unit only,
+// gets the same 403.
 //
 // Defense in depth: AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
@@ -203,30 +206,71 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 func (h *Handler) checkAddress(
 	ctx context.Context, r *http.Request, p identity.Principal,
 ) error {
-	action := identity.ActionNamespaceRead
-
 	// An invalid name names no namespace and has no allowlist: the lookup that
 	// follows answers 404 for it.
-	if name, parseErr := namespace.ParseName(r.PathValue("namespace")); parseErr == nil {
-		obj := identity.NamespaceObject(name)
-
-		err := h.guard.Decide(ctx, p, action, obj)
-		if errors.Is(err, ipallow.ErrAddressNotAllowed) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
-
-		if err != nil && !errors.Is(err, identity.ErrDenied) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
+	name, parseErr := namespace.ParseName(r.PathValue("namespace"))
+	if parseErr == nil {
+		return h.checkNamespaceAddress(ctx, r, p, name)
 	}
 
 	return nil
+}
+
+// checkNamespaceAddress is the address check of checkAddress for the
+// namespace name.
+func (h *Handler) checkNamespaceAddress(
+	ctx context.Context, r *http.Request, p identity.Principal, name namespace.Name,
+) error {
+	action := identity.ActionNamespaceRead
+	obj := identity.NamespaceObject(name)
+
+	if err := h.checkAddressGate(ctx, r, p, name); err != nil {
+		return err
+	}
+
+	// Defense in depth: the address gate above asks no policy. This
+	// decision stays so that a handler with no address gate still refuses
+	// an address that the allowlist gate of the authorizer refuses.
+	err := h.guard.Decide(ctx, p, action, obj)
+	if errors.Is(err, ipallow.ErrAddressNotAllowed) {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+		})
+
+		return fmt.Errorf("authorize %s: %w", action, err)
+	}
+
+	if err != nil && !errors.Is(err, identity.ErrDenied) {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+		})
+
+		return fmt.Errorf("authorize %s: %w", action, err)
+	}
+
+	return nil
+}
+
+// checkAddressGate checks the client address against the IP allowlist of the
+// namespace name with the address gate, which asks no policy. A refusal and an
+// error write one entry and stop the request. A handler with no address gate
+// skips this check.
+func (h *Handler) checkAddressGate(
+	ctx context.Context, r *http.Request, p identity.Principal, name namespace.Name,
+) error {
+	if h.addresses == nil {
+		return nil
+	}
+
+	err := h.addresses.CheckAddress(ctx, name)
+	if err == nil {
+		return nil
+	}
+
+	h.guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionNamespaceRead, Object: identity.NamespaceObject(name),
+		Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+	})
+
+	return fmt.Errorf("check address: %w", err)
 }

@@ -60,13 +60,13 @@ func TestRoleOutsideDataFamilyRefusedOnDataObjects(t *testing.T) {
 	// transaction of the grant; this service check stays so a new caller
 	// cannot skip it.
 	role := f.customRole(t, identity.ActionServerRestore)
-	// unit:run-apply stands in for an action of an unknown family: the
+	// runner:claim stands in for an action of an unknown family: the
 	// identity package defines it, but the family table does not classify
 	// it, so making a role that holds it fails closed with ErrInvalid.
 	// Defense in depth: role creation refuses it here even though
 	// FamilyOf also reports it as unclassified; this check stays so
 	// a new caller that skips the lookup cannot store it.
-	unknownActions := []identity.Action{identity.ActionUnitRunApply}
+	unknownActions := []identity.Action{identity.ActionRunnerClaim}
 	unknownInput := access.RoleInput{Name: "custom-unknown", Description: "", Actions: unknownActions}
 	_, err := f.svc.CreateRole(ctx, testEntry(), admin(), unknownInput)
 	if !errors.Is(err, access.ErrInvalid) {

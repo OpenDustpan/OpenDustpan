@@ -16,6 +16,11 @@ import (
 func inventoryCases() []suiteCase {
 	return []suiteCase{
 		{"QueryUnits requires a live phase claim for running", withInventory(testInventoryRunning)},
+		{"QueryUnits tracks a live claim across a namespace fence change", withInventory(testInventoryFence)},
+		{"QueryUnits drops active jobs after deletion and recreation", withInventory(testInventoryDelete)},
+		{"QueryUnits drops stack approval on deletion and recreation", withInventory(testStackApprovalDelete)},
+		{"QueryUnits drops workspace approval on deletion and recreation", withInventory(testWorkspaceApprovalDelete)},
+		{"QueryUnits drops active workspace jobs on deletion and recreation", withInventory(testWorkspaceActiveDelete)},
 		{"QueryUnits tracks queued siblings through cancellation and dispatch", withInventory(testInventoryQueue)},
 		{"QueryUnits tracks approval and queued jobs independently", withInventory(testInventoryApproval)},
 		{"QueryUnits filters jobs and locks before paging", withInventory(testInventoryPages)},
@@ -24,6 +29,7 @@ func inventoryCases() []suiteCase {
 		{"running needs a running operation", withInventory(testRunningNeedsRunningOperation)},
 		{"running needs a running job", withInventory(testRunningNeedsRunningJob)},
 		{"running needs the operation of the job and its phase", withInventory(testRunningNeedsOwnOperation)},
+		{"QueryUnits tracks final approval across a namespace fence change", withInventory(testInventoryApprovalFence)},
 	}
 }
 
@@ -498,4 +504,162 @@ func showsRunning(e *inventory.Entry) bool {
 	return slices.ContainsFunc(e.StatesOf(), func(st inventory.StateSince) bool {
 		return st.State == inventory.StateRunning
 	})
+}
+
+func testInventoryDelete(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createStack := func() fixture {
+		t.Helper()
+
+		unit, err := h.Domain.CreateUnit(t.Context(), fence, "pulumi", "web/prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fixture{fence: fence, unit: unit}
+	}
+
+	f := createStack()
+	a := liveRunning(t, h, s, f)
+	queued := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+	checkJobStates(t, s, f,
+		inventory.StateSince{State: inventory.StateRunning, Since: jobOf(t, h, a.Job.ID).StateChangedAt},
+		inventory.StateSince{State: inventory.StateQueued, Since: queued.StateChangedAt})
+
+	if err := h.Domain.RemoveUnit(t.Context(), fence, f.unit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetUnit(t.Context(), f.unit.UnitID()); !errors.Is(err, inventory.ErrUnitNotFound) {
+		t.Fatalf("GetUnit after deletion = %v, want ErrUnitNotFound", err)
+	}
+	checkForeignFilters(t, s, f)
+
+	next := createStack()
+	if next.unit.UnitID() == f.unit.UnitID() {
+		t.Fatal("the new stack reused the deleted stack ID")
+	}
+	assertState(t, h, queued.ID, job.StateQueued)
+	assertState(t, h, a.Job.ID, job.StateRunning)
+	checkJobStates(t, s, next)
+	checkForeignFilters(t, s, next)
+}
+
+func testStackApprovalDelete(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, err := h.Domain.CreateUnit(t.Context(), fence, "pulumi", "web/prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pending := newJob(unit, job.OperationPlan, "")
+	pending.Spec.Steps[0].Name = "preview"
+	pending.Spec.Steps[0].Args = []string{"pulumi", "preview", "--non-interactive", "--stack=acme/web/prod"}
+	pending.Phases[0].Gates = standardApprovalGates()
+	// The first phase has no previous plan to bind to the approval.
+	pending.Phases[0].Gates[0].BindPlan = false
+	checkApprovalDelete(t, h, s, fixture{fence: fence, unit: unit}, pending)
+}
+
+func testWorkspaceApprovalDelete(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	f := setUp(t, h)
+	// The plan fixture holds a workspace lock. Use the approval transition
+	// on an unlocked workspace so that the store can delete it.
+	pending := newJob(f.unit, job.OperationApply, "")
+	pending.Current = 1
+	pending.Phases[1].Gates = standardApprovalGates()
+	checkApprovalDelete(t, h, s, f, pending)
+}
+
+func checkApprovalDelete(t *testing.T, h Harness, s inventory.Reader, f fixture, pending *job.Job) {
+	t.Helper()
+
+	queued := create(t, h, f, pending, nil)
+	// Keep the creation time distinct from the approval transition.
+	if h.AgeJob != nil {
+		h.AgeJob(t, queued.ID, time.Hour)
+	}
+	j := apply(t, h, f, change(&queued, job.EventNeedApproval))
+	assertState(t, h, j.ID, job.StateAwaitingApproval)
+	checkJobStates(t, s, f, inventory.StateSince{State: inventory.StateAwaitingApproval, Since: j.StateChangedAt})
+
+	checkApprovalFilter(t, s, f, j.StateChangedAt)
+
+	if err := h.Domain.RemoveUnit(t.Context(), f.fence, f.unit); err != nil {
+		t.Fatal(err)
+	}
+	assertState(t, h, j.ID, job.StateAwaitingApproval)
+	checkWorkspaceDeleted(t, s, f)
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, f.unit.Tool(), f.unit.UnitName())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unit.UnitID() == "" || unit.UnitID() == f.unit.UnitID() || unit.UnitName() != f.unit.UnitName() {
+		t.Fatal("the replacement needs the same name and a new ID")
+	}
+	if _, err = s.GetUnit(t.Context(), f.unit.UnitID()); !errors.Is(err, inventory.ErrUnitNotFound) {
+		t.Fatalf("GetUnit of original unit after recreation = %v, want ErrUnitNotFound", err)
+	}
+	stored := jobOf(t, h, j.ID)
+	if stored.State != job.StateAwaitingApproval || stored.Spec.Unit.UnitID() != f.unit.UnitID() {
+		t.Fatalf("job %s = %s on %s, want awaiting approval on %s",
+			j.ID, stored.State, stored.Spec.Unit.UnitID(), f.unit.UnitID())
+	}
+	next := fixture{fence: f.fence, unit: unit}
+	checkJobStates(t, s, next)
+	checkForeignFilters(t, s, next)
+}
+
+func checkApprovalFilter(t *testing.T, s inventory.Reader, f fixture, since time.Time) {
+	t.Helper()
+
+	q := inventory.UnitQuery{
+		Namespace:      f.fence.Namespace,
+		After:          "",
+		Limit:          foreignPageLimit,
+		Labels:         nil,
+		Units:          nil,
+		RestrictUnits:  false,
+		States:         []inventory.State{inventory.StateAwaitingApproval},
+		RestrictStates: true,
+	}
+	rows, err := s.QueryUnits(t.Context(), q)
+	if err != nil || len(rows) != 1 || rows[0].UnitID != f.unit.UnitID() {
+		t.Fatalf("QueryUnits awaiting approval = %v, %v, want unit %s", rows, err, f.unit.UnitID())
+	}
+	states := rows[0].StatesOf()
+	if len(states) != 1 || states[0].State != inventory.StateAwaitingApproval || !states[0].Since.Equal(since) {
+		t.Fatalf("filtered states = %v, want awaiting approval since %v", states, since)
+	}
+}
+
+func checkWorkspaceDeleted(t *testing.T, s inventory.Reader, f fixture) {
+	t.Helper()
+
+	if _, err := s.GetUnit(t.Context(), f.unit.UnitID()); !errors.Is(err, inventory.ErrUnitNotFound) {
+		t.Fatalf("GetUnit after deletion = %v, want ErrUnitNotFound", err)
+	}
+	all, err := s.ListUnits(t.Context(), f.fence.Namespace)
+	if err != nil || len(all) != 0 {
+		t.Fatalf("ListUnits after deletion = %v, %v, want no units", all, err)
+	}
+	rows, err := s.QueryUnits(t.Context(), inventory.UnitQuery{
+		Namespace: f.fence.Namespace, After: "", Limit: foreignPageLimit, Labels: nil,
+		Units: nil, RestrictUnits: false, States: nil, RestrictStates: false,
+	})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("QueryUnits after deletion = %v, %v, want no units", rows, err)
+	}
+	checkForeignFilters(t, s, f)
 }

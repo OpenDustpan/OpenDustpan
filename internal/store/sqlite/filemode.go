@@ -98,10 +98,10 @@ func databaseFiles(path string) []string {
 // the last element, so a link in place of a file fails. A file that group or
 // other users can access fails too.
 //
-// Limit: the check is path-based (Lstat), not fstat on the descriptor that
-// SQLite opens, because database/sql gives no descriptor. A process that can
-// write to the directory can change a file between the check and the open.
-// The directory permissions are the layer that stops it.
+// The check is path-based (Lstat). A process that can write to the directory
+// can change a file between this check and the open. The private VFS
+// (privateVFS) checks the file that SQLite opens (fstat) with the same rule,
+// and the directory permissions are a third layer.
 func checkPrivateFiles(names ...string) error {
 	_, err := inspectFiles(refuseWide, names...)
 
@@ -125,45 +125,59 @@ func inspectFiles(policy widePolicy, names ...string) ([]WideFile, error) {
 			return nil, quotedPathError("check database file mode of", name, err)
 		}
 
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf(
-				"%w: %q is not a regular file: replace it with the database file or remove it", ErrFileMode, name,
-			)
-		}
-
-		// A second hard link keeps a path to the data that the mode check of
-		// this path does not see. The opt-out for a wide mode does not relax
-		// this rule.
-		if err := checkLinkCount(name, info); err != nil {
+		isWide, err := checkFileInfo(name, info, policy)
+		if err != nil {
 			return nil, err
 		}
 
-		perm := info.Mode().Perm()
-		if perm&groupOtherBits == 0 {
-			continue
+		if isWide {
+			wide = append(wide, WideFile{Path: name, Mode: info.Mode().Perm()})
 		}
-
-		if policy == listWide {
-			wide = append(wide, WideFile{Path: name, Mode: perm})
-
-			continue
-		}
-
-		return nil, fmt.Errorf(
-			"%w: group or other users can access %q (mode %04o): run chmod 600 %q, "+
-				"or change the mount permissions of the volume (Docker or Kubernetes) so that only the owner can access the file",
-			ErrFileMode, name, perm, name,
-		)
 	}
 
 	return wide, nil
 }
 
+// checkFileInfo checks the file name that info describes. A file that is not
+// a regular file, or that has more than one hard link, always fails. A file
+// that group or other users can access fails, unless policy is listWide: the
+// answer is then true. The path checks (Lstat) and the check of the open file
+// (fstat, see privateVFS) both use this function, so the two layers apply one
+// rule.
+func checkFileInfo(name string, info os.FileInfo, policy widePolicy) (bool, error) {
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf(
+			"%w: %q is not a regular file: replace it with the database file or remove it", ErrFileMode, name,
+		)
+	}
+
+	// A second hard link keeps a path to the data that the mode check of
+	// this path does not see. The opt-out for a wide mode does not relax
+	// this rule.
+	if err := checkLinkCount(name, info); err != nil {
+		return false, err
+	}
+
+	perm := info.Mode().Perm()
+	if perm&groupOtherBits == 0 {
+		return false, nil
+	}
+
+	if policy == listWide {
+		return true, nil
+	}
+
+	return false, fmt.Errorf(
+		"%w: group or other users can access %q (mode %04o): run chmod 600 %q, "+
+			"or change the mount permissions of the volume (Docker or Kubernetes) so that only the owner can access the file",
+		ErrFileMode, name, perm, name,
+	)
+}
+
 // checkLinkCount refuses the file name that info describes when it has more
-// than one hard link. Like the mode check, it reads the path (Lstat), not the
-// descriptor that SQLite opens: see checkPrivateFiles for that limit. A file
-// whose link count the platform does not give fails too, so the check fails
-// closed. Linux and macOS give the count.
+// than one hard link. info comes from the path (Lstat) or from the open file
+// (fstat): see checkFileInfo. A file whose link count the platform does not
+// give fails too, so the check fails closed. Linux and macOS give the count.
 func checkLinkCount(name string, info os.FileInfo) error {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat == nil {

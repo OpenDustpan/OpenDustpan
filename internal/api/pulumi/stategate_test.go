@@ -454,8 +454,9 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 	}
 
 	return pulumi.NewHandler(pulumi.Config{
-		Placer: nil,
-		Stacks: stacks, Updates: newEnforcingUpdates(t, namespaces), Secrets: newTestSecrets(t, namespaces),
+		Placer:   nil,
+		Registry: nil,
+		Stacks:   stacks, Updates: newEnforcingUpdates(t, namespaces), Secrets: newTestSecrets(t, namespaces),
 		Namespaces: namespaces, Authenticator: tokenAuthenticator{}, Authorizer: allowAll(), Sessions: nil,
 		SessionPolicy: nil, AddressGate: nil, Logger: slog.New(slog.DiscardHandler), BaseURL: baseurl.Resolver{},
 		MaxBodyBytesInFlight: 0, Gate: nil, Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil,
@@ -526,5 +527,70 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 			t.Errorf("%s: meets state.write %v, listed with no state.write %v: want exactly one",
 				key, guarded[key], listed)
 		}
+	}
+}
+
+// jobAuthenticator authenticates each token as the token of a job.
+type jobAuthenticator struct {
+	tokenAuthenticator
+
+	credential identity.Credential
+	job        string
+}
+
+func (a jobAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	p, err := a.tokenAuthenticator.AuthenticateToken(ctx, token)
+	p.Credential, p.JobID = a.credential, a.job
+
+	return p, err
+}
+
+// jobFixture returns an update fixture with guard, on which each access token is
+// the token of a job.
+func jobFixture(t *testing.T, guard stategate.Guard) updateFixture {
+	t.Helper()
+
+	return claimFixture(t, guard, identity.CredentialJobToken, "job-1")
+}
+
+// claimFixture is jobFixture for a principal with credential and job.
+func claimFixture(t *testing.T, guard stategate.Guard, credential identity.Credential, job string) updateFixture {
+	t.Helper()
+
+	auth := jobAuthenticator{tokenAuthenticator: tokenAuthenticator{}, credential: credential, job: job}
+
+	return newUpdateFixtureWithAuthenticator(t, allowAll(), auth, fixtureOptions{
+		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
+	})
+}
+
+// TestJobTokenStartFailsClosedOnAFailedRead starts an update with a job token
+// while the first read of the update fails. The server cannot say if a gate
+// holds for the update, so it gives no lease, and a later start works.
+func TestJobTokenStartFailsClosedOnAFailedRead(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard(gate.ResultAllow, nil)
+	f := jobFixture(t, guard)
+
+	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	start := accessRequest(http.MethodPost, "/api/stacks/"+f.ref.String()+"/update/"+string(u.ID), `{}`)
+
+	f.mem.failNextGet.Store(true)
+
+	status, body := f.doUpdate(t, start)
+	if status != http.StatusInternalServerError || strings.Contains(body, `"token"`) || len(guard.checks()) != 0 {
+		t.Fatalf("start with a failed read = %d %s after %d checks, want 500, no lease and no check",
+			status, body, len(guard.checks()))
+	}
+
+	if status, body = f.doUpdate(t, start); status != http.StatusOK || len(guard.checks()) != 1 {
+		t.Fatalf("next start = %d %s after %d checks, want 200 after one", status, body, len(guard.checks()))
 	}
 }

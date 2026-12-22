@@ -26,8 +26,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/reducingroute"
 	"opendustpan.org/opendustpan/pkg/idempotency"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 // Header is the request header that carries the key.
@@ -186,7 +186,7 @@ func (m *Middleware) Handle(w http.ResponseWriter, r *http.Request, c Call) erro
 }
 
 // HandleReducing is Handle for a route that only reduces access: it is on the
-// list of reducing routes (pkg/maintenance/reducing.go). The record of the
+// list of reducing routes (internal/reducingroute). The record of the
 // request is then written in maintenance mode too. The route picks this
 // method, so the request never sets it.
 //
@@ -208,9 +208,9 @@ func (m *Middleware) HandleReducing(w http.ResponseWriter, r *http.Request, c Ca
 var ErrNotReducingRoute = errors.New("idempotent: the route is not on the list of reducing routes")
 
 // onReducingList reports whether pattern, in the form "METHOD /path" of
-// http.Request.Pattern, is an entry of maintenance.ReducingRoutes.
+// http.Request.Pattern, is an entry of reducingroute.Routes.
 func onReducingList(pattern string) bool {
-	for _, route := range maintenance.ReducingRoutes() {
+	for _, route := range reducingroute.Routes() {
 		if pattern == route.Method+" "+route.Pattern {
 			return true
 		}

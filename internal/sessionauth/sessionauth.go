@@ -257,6 +257,15 @@ func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 		return fmt.Errorf("%w: a session cannot act as the namespace service principal", identity.ErrUnauthenticated)
 	}
 
+	// Defense in depth: the sign-in refuses a housekeeping subject, and the
+	// authenticator chain refuses it too. This check stays so that a session
+	// row of a restore or of another version never acts as a housekeeping
+	// principal.
+	if principal.IsHousekeepingSubject(subject) {
+		return fmt.Errorf("%w: a session cannot act as a housekeeping principal: %w", identity.ErrUnauthenticated,
+			principal.ErrHousekeepingPrincipal)
+	}
+
 	return nil
 }
 

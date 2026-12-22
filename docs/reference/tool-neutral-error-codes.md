@@ -78,6 +78,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 409 | `collection.already-exists` | A collection with this name exists |
 | 409 | `collection.not-empty` | The collection holds units |
 | 409 | `collection.changed` | The collection changed during the request |
+| 409 | `collection.gate-conflict` | The gate configuration of the unit conflicts with the target collection |
 | 409 | `unit.no-collection` | The unit is in no collection |
 | 409 | `collection.move-out-locked` | The unit cannot leave a locked collection |
 | 409 | `unit.name-taken` | A live unit holds the name: send a new name in the restore body |
@@ -108,7 +109,7 @@ Each error answer has the header `Cache-Control: no-store`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `organization` query value is missing, or the request holds `page[number]` or `page[size]`, which the list no longer reads |
+| 400 | `request.invalid-query` | The `organization` query value is missing. Or the request holds `page[number]` or `page[size]`, which the list no longer reads. Or `objectID` is not valid or repeated. Or the server cannot read a part of the query |
 | 400 | `request.page-size-invalid` | `pageSize` is not a decimal number from 1 to 200, or the request sends it twice |
 | 400 | `request.page-token-invalid` | `pageToken` does not decode, is longer than 4096 bytes, the request sends it twice, or comes from another scope |
 | 400 | `request.invalid-path` | The sequence in the path is not a positive number |
@@ -116,6 +117,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `audit.entry-not-found` | No entry at this sequence |
 | 501 | `audit.entry-read-unavailable` | The store cannot read one entry: list the entries |
+| 501 | `audit.object-list-unavailable` | The store cannot list the entries of one object: send the request without `objectID` |
 | 500 | `audit.export-not-recorded` | The server could not write the audit entry of the export, so it sent no entries |
 
 ## First administrator API
@@ -127,3 +129,21 @@ Each error answer has the header `Cache-Control: no-store`.
 | 400 | `first-administrator.reason-invalid` | The reason is blank, has more than 500 characters, is not UTF-8, or has a control or format character |
 | 409 | `first-administrator.already-made` | The server made the first administrator already, so the offer and the redeem do not work. To get an administrator again, run `opendustpan host create-temp-admin` on the server host |
 | 409 | `first-administrator.grant-exists` | The person holds the `site-administrator` role already. The code is not used |
+
+## Change order API
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 400 | `changeorder.invalid` | A field, a query value or a unit is not valid. The message names the first bad field. The message is the same for an unknown unit ID, a unit of another namespace and a unit that the caller cannot read. It names the index of the unit |
+| 400 | `changeorder.reason-required` | A close has no reason |
+| 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records: send the request without the header |
+| 403 | `access.denied` | The caller can read each unit and lacks `changeorder:author` on one of them. The message names the action |
+| 403 | `changeorder.not-author` | The caller is not an author of the change order |
+| 403 | `changeorder.agent-denied` | An agent asked for a create or a close |
+| 404 | `namespace.not-found` | No namespace with this name, or the caller cannot read it |
+| 404 | `changeorder.not-found` | No change order with this ID, or the caller cannot read one of its units with `changeorder:read` |
+| 409 | `changeorder.conflict` | The `version` of a close is not the current version: read the change order again |
+| 409 | `changeorder.transition` | The change order cannot do this in its current state |
+| 409 | `changeorder.finished` | The change order is closed, applied or expired |
+| 409 | `changeorder.applying` | The change order is applying |
+| 422 | `changeorder.limit` | The namespace has 1,000 open change orders, or a unit is in 16 open change orders |

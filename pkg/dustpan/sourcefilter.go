@@ -25,6 +25,7 @@ func newSourceFilterHandler(svc services, cfg *settings, onFailure func()) (http
 	}
 
 	handler, err := sourcefilter.NewHandler(sourcefilter.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Filters:        cfg.sourceFilters,
 		Authenticator:  cfg.authenticator,

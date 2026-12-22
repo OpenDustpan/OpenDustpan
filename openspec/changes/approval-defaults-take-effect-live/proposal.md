@@ -69,6 +69,7 @@ Depends on:
 
 - `add-job-service-routes-start-freeze-manage`
 - `several-approval-requirements-one-change` only for the second requirement. One requirement works without it.
+- The launcher of a runner reads the plan of an apply phase and uploads the plan of a plan phase. On main the launcher refuses an assignment with a plan ("this launcher release cannot read the plan of an apply phase", `pkg/launcher/run/run.go`), and no launcher code calls the plan upload routes. The server names the plan in the assignment since #5337 (issue #2086). Tasks 1.1, 1.2, 2.1, 4.1 and 4.2 wait for this work, because a lifted refusal would give a job that plans and waits, and then fails at its apply phase.
 
 ## Usability
 
@@ -140,7 +141,7 @@ The search `rg -i 'apply|destroy' docs/adr docs/rfc`, and the narrower `rg -i 'p
 
 ## Open questions
 
-none
+Open questions: none
 
 Questions considered and answered:
 

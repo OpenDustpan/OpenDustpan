@@ -16,6 +16,10 @@ package server
 //     collection:manage-access,
 //   - /api/server/namespaces/{namespace}/unit-grants?tool=&unit=:
 //     unit:manage-access. A unit name can hold '/', so the unit is a query.
+//   - /api/server/namespaces/{namespace}/profiles/{profile}/grants: one
+//     profile, by its prf- ID only, namespace:manage-access on the profile.
+//   - /api/server/namespaces/{namespace}/profile-folders/{folder}/grants: one
+//     profile folder, namespace:manage-access on the folder.
 //
 // A grant can give only actions that the granter holds on the object
 // (access.ErrEscalation, 403). A revoke ends a grant and keeps its row for
@@ -300,6 +304,12 @@ const (
 	namespaceGrantsPath  = "/api/server/namespaces/{namespace}/grants"
 	collectionGrantsPath = "/api/server/namespaces/{namespace}/collections/{collection}/grants"
 	unitGrantsPath       = "/api/server/namespaces/{namespace}/unit-grants"
+	// profileGrantsPath holds the grants on one profile. The path names the
+	// profile by its prf- ID only: the grant follows the ID, so a rename
+	// keeps it.
+	profileGrantsPath = "/api/server/namespaces/{namespace}/profiles/{profile}/grants"
+	// profileFolderGrantsPath holds the grants on one profile folder.
+	profileFolderGrantsPath = "/api/server/namespaces/{namespace}/profile-folders/{folder}/grants"
 	// principalGrantsPath holds the grants on one service principal. Their
 	// action is server:manage-access, which only a grant on the
 	// installation gives: a grant on a principal lets its holder act as
@@ -381,6 +391,8 @@ func (h *Handler) grantRoutes() []Route {
 		{resolveNamespacePath, namespaceGrantsPath, identity.ActionNamespaceManageAccess, true},
 		{resolveCollectionPath, collectionGrantsPath, identity.ActionCollectionManageAccess, true},
 		{resolveUnitQuery, unitGrantsPath, identity.ActionUnitManageAccess, false},
+		{resolveProfilePath, profileGrantsPath, identity.ActionNamespaceManageAccess, false},
+		{resolveProfileFolderPath, profileFolderGrantsPath, identity.ActionNamespaceManageAccess, false},
 		{resolvePrincipalPath, principalGrantsPath, identity.ActionServerManageAccess, true},
 	}
 
@@ -452,6 +464,30 @@ func resolveCollectionPath(_ http.ResponseWriter, r *http.Request) (identity.Obj
 	}
 
 	return obj, nil
+}
+
+// resolveProfilePath returns the profile that the path names by its prf- ID:
+// profile/<namespace>/<prf-ID>. A name, or any other text, answers
+// identity.ErrInvalidObject: a grant follows the ID, never the name.
+func resolveProfilePath(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil {
+		return identity.Object{}, err
+	}
+
+	return identity.ProfileObject(ns, r.PathValue("profile"))
+}
+
+// resolveProfileFolderPath returns the profile folder that the path names:
+// profile-folder/<namespace>/<folder>. A text that is not a folder name
+// answers identity.ErrInvalidObject.
+func resolveProfileFolderPath(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil {
+		return identity.Object{}, err
+	}
+
+	return identity.ProfileFolderObject(ns, r.PathValue("folder"))
 }
 
 // resolveUnitQuery returns the unit that the namespace in the path and the
@@ -852,14 +888,14 @@ func (h *Handler) resolveGrantObject(_ http.ResponseWriter, r *http.Request) (id
 	// grant by a text that is not a grant ID, and it does not rely on them.
 	// The refusal answers 404 like an unknown grant, and writes an entry.
 	if !access.ValidGrantID(id) {
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalInvalidID)
 
 		return identity.Object{}, errUnknownGrant()
 	}
 
 	g, err := h.access.GetGrant(r.Context(), id)
 	if errors.Is(err, access.ErrNotFound) {
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalUnknown)
 
 		return identity.Object{}, errUnknownGrant()
 	}
@@ -870,7 +906,7 @@ func (h *Handler) resolveGrantObject(_ http.ResponseWriter, r *http.Request) (id
 
 	actions, known := grantAccessActions(g.Object)
 	if !known {
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalNoActions)
 
 		return identity.Object{}, errUnknownGrant()
 	}
@@ -892,14 +928,65 @@ func errUnknownGrant() error {
 	return fmt.Errorf("revoke grant: %w", access.ErrNotFound)
 }
 
-// auditGrantRefusal writes the failure entry of a revoke by ID that found no
-// grant, in the installation scope. The object is "grant:<id>" for a valid
-// ID, and "grant:invalid" for any other text.
-func (h *Handler) auditGrantRefusal(r *http.Request, p identity.Principal, id string) {
-	h.appendServerChange(r, p, serverChange{
-		at: h.access.Now(), action: identity.ActionServerManageAccess, object: access.GrantIDRef(id),
-		outcome: audit.OutcomeFailure,
+// auditGrantRefusal writes the denied entry of a revoke by ID that found no
+// grant, in the installation scope, through the shared denial limiter. The
+// reason names "grant:<id>" for a valid ID, and "grant:invalid" for any other
+// text.
+func (h *Handler) auditGrantRefusal(r *http.Request, p identity.Principal, id string, cause grantRefusal) {
+	h.recordGrantRefusal(r, p, refusedGrant{
+		object: identity.ServerObject(), action: identity.ActionServerManageAccess, id: id, cause: cause,
 	})
+}
+
+// grantRefusal is the cause of a refused revoke by grant ID. Each cause is a
+// fixed code of the key of the denial limiter, so a flood of one cause cannot
+// hide another cause in the same window.
+type grantRefusal string
+
+// The causes of a refused revoke by grant ID.
+const (
+	// grantRefusalInvalidID is an ID that does not have the shape of a grant ID.
+	grantRefusalInvalidID grantRefusal = "grant-id-invalid"
+	// grantRefusalUnknown is a grant ID that names no grant.
+	grantRefusalUnknown grantRefusal = "grant-unknown"
+	// grantRefusalNoActions is a grant whose object has no grant actions.
+	grantRefusalNoActions grantRefusal = "grant-object-unknown"
+)
+
+// reason returns the fixed sentence of the cause.
+func (c grantRefusal) reason() string {
+	switch c {
+	case grantRefusalInvalidID:
+		return "the ID is not a grant ID"
+	case grantRefusalUnknown:
+		return "no grant has this ID"
+	case grantRefusalNoActions:
+		return "the object of the grant has no grant actions"
+	default:
+		return "the grant ID was refused"
+	}
+}
+
+// recordGrantRefusal writes the denied entry of a refused revoke by grant ID
+// through the shared denial limiter: a caller can repeat the refusal, so the
+// first refusal of a window for the caller, the action and the cause writes
+// the entry, and the next entry of that key holds the count of the others.
+// The reason names the grant as access.GrantIDRef gives it, so the entry
+// never holds request text that is not a grant ID.
+func (h *Handler) recordGrantRefusal(r *http.Request, p identity.Principal, g refusedGrant) {
+	h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
+		Action: g.action, Object: g.object, ReasonWithin: nil, Window: 0,
+		Reason: "revoke of " + access.GrantIDRef(g.id) + " refused: " + g.cause.reason(),
+	}, denials.KeyHint{Code: string(g.cause), ByClient: false})
+}
+
+// refusedGrant is one refused revoke by grant ID: the action and the object
+// that the entry names, the ID of the request and the cause.
+type refusedGrant struct {
+	object identity.Object
+	action identity.Action
+	id     string
+	cause  grantRefusal
 }
 
 // serveRevokeGrantByID serves DELETE /api/server/grants/{id}: it ends any
@@ -927,7 +1014,7 @@ func (h *Handler) serveRevokeGrantByID(
 		// The same refusal and the same failure entry as an ID that is not
 		// a grant ID. The object of the entry is the ID of the request.
 		h.writeError(ctx, w, errUnknownGrant())
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalNoActions)
 
 		return
 	}
@@ -936,9 +1023,8 @@ func (h *Handler) serveRevokeGrantByID(
 	// check the shape of the ID too. This check does not rely on them.
 	if !access.ValidGrantID(id) {
 		h.writeError(ctx, w, errUnknownGrant())
-		h.appendObjectChange(r, p, obj, serverChange{
-			at: h.access.Now(), action: actions.manage, object: access.GrantIDRef(id),
-			outcome: audit.OutcomeFailure,
+		h.recordGrantRefusal(r, p, refusedGrant{
+			object: obj, action: actions.manage, id: id, cause: grantRefusalInvalidID,
 		})
 
 		return
@@ -975,14 +1061,31 @@ func callerPageCode(err error) string {
 	}
 }
 
+// classifyAccessCoded maps a bad caller page to 400 and a grant to a
+// housekeeping principal of a role out of its purpose to 422 with the purpose.
+func classifyAccessCoded(err error) (failure, bool) {
+	if code := callerPageCode(err); code != "" {
+		return failCoded(http.StatusBadRequest, err.Error(), code), true
+	}
+
+	if out, ok := errors.AsType[*access.OutOfPurposeError](err); ok {
+		return failCoded(http.StatusUnprocessableEntity, out.Error(), errcode.AccessGrantOutOfPurpose,
+			errcode.Identifier("purpose", out.Purpose)), true
+	}
+
+	return fail(0, ""), false
+}
+
 // classifyAccess maps the role and grant errors to their status and
 // message: a bad body or role answers 400, an escalation 403, an unknown
 // role or grant 404, a taken name or grant, a built-in role, a role in use,
 // the end of the last site administrator and a unit that moved to another
 // collection during the request 409, and a store with no access or review port 501.
+// A grant to a housekeeping principal of a role out of its purpose answers 422
+// with the purpose.
 func classifyAccess(err error) (failure, bool) {
-	if code := callerPageCode(err); code != "" {
-		return failCoded(http.StatusBadRequest, err.Error(), code), true
+	if f, ok := classifyAccessCoded(err); ok {
+		return f, true
 	}
 
 	switch {

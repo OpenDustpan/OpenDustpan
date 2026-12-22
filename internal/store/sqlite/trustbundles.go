@@ -83,6 +83,11 @@ func writeBundleTx(ctx context.Context, q *db.Queries, req *bundleRequest) (trus
 		return trustrule.Bundle{}, fmt.Errorf("plan the trust bundle write: %w", err)
 	}
 
+	// The entry names the version that the write makes, the change of the
+	// active version and each version that it retires. The entry commits with
+	// the write, so it names what the write did.
+	req.entry.Changes = append(req.entry.Changes, trustrulestore.PlanChanges(bundleRow(stored), plan)...)
+
 	if stored == nil {
 		stored, err = insertBundleRow(ctx, q, req, &plan)
 	} else {
@@ -264,6 +269,7 @@ func (t TrustRules) DeleteBundleVersion(
 		}
 
 		e.ObjectID = stored.ID
+		e.Changes = append(e.Changes, trustrulestore.DeleteChanges(version)...)
 
 		n, err = q.UpdateTrustBundle(ctx, db.UpdateTrustBundleParams{
 			ActiveVersion: stored.ActiveVersion, Revision: stored.Revision + 1, ID: stored.ID,

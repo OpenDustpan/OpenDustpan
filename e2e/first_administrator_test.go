@@ -246,7 +246,7 @@ func runFirstAdministratorStaleSignIn(t *testing.T, env *e2e.Env) {
 
 	person := b.ownToken(t, `{"name":"first-administrator"}`).PrincipalID
 
-	// The same steps as the token freshness check: touch the session so it
+	// The same steps as the fresh-authentication check: touch the session so it
 	// does not go idle, and pass the window.
 	clock.Advance(10 * time.Minute)
 	b.session(t)

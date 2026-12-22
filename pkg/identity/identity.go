@@ -175,6 +175,11 @@ const (
 	// is a unit. The unit and namespace override switches must allow it too
 	// (ADR 44, decisions 4 and 6).
 	ActionUnitWriteForced Action = "unit:write-forced"
+	// ActionUnitDeleteForced allows the delete of a unit that still manages
+	// resources, as pulumi stack rm --force asks for a stack. Its object is a
+	// unit. A delete of a unit with no resources needs unit:manage only. The
+	// delete of an OpenTofu workspace does not check it yet.
+	ActionUnitDeleteForced Action = "unit:delete-forced"
 	// ActionUnitWriteUnlocked allows a write to an unlocked unit, as with
 	// apply -lock=false. Its object is a unit. The override switches must
 	// allow it too (ADR 44, decisions 5 and 6).
@@ -481,6 +486,14 @@ const (
 	// ActionServerExpireGrants allows the end of grants that are past their
 	// end time. Its object is the installation.
 	ActionServerExpireGrants Action = "server:expire-grants"
+	// ActionChangeOrderRead allows reading a change order. Its object is each
+	// unit of the change order: a caller reads a change order only when it
+	// can read each unit with this action.
+	ActionChangeOrderRead Action = "changeorder:read"
+	// ActionChangeOrderAuthor allows creating and closing a change order. Its
+	// object is each unit of the change order. Only an author of the change
+	// order closes it.
+	ActionChangeOrderAuthor Action = "changeorder:author"
 
 	// The actions below belong to features that have no routes yet. The
 	// access package classifies none of them, so the policy check denies
@@ -638,6 +651,10 @@ const (
 	// ActionProfileManage allows deleting a profile. Its object is the
 	// namespace that holds the profile.
 	ActionProfileManage Action = "profile:manage"
+	// ActionProfilePurge allows the final delete of a deleted profile whose
+	// recovery window ended. Only the housekeeping role of the purge of
+	// profiles holds it. Its object is the namespace that holds the profile.
+	ActionProfilePurge Action = "profile:purge"
 
 	// ActionNamespaceManageNotifications allows creating, changing, deleting
 	// and testing the notification sinks of a namespace. Its object is the
@@ -724,7 +741,7 @@ func Actions() []Action {
 	catalog := []Action{
 		ActionNamespaceRead, ActionNamespaceAdmin, ActionNamespaceReadAudit,
 		ActionUnitRead, ActionUnitWrite, ActionUnitManage, ActionUnitEncrypt,
-		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitWriteUnlocked,
+		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitDeleteForced, ActionUnitWriteUnlocked,
 		ActionNamespaceSetOverrides, ActionNamespaceManageIPAllowlist,
 		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceManageProxyRules,
 		ActionUnitManageProxyRules, ActionUnitSetOverrides, ActionUnitReadSecrets,
@@ -750,7 +767,7 @@ func Actions() []Action {
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
-		ActionServerExpireGrants,
+		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
@@ -762,7 +779,7 @@ func Actions() []Action {
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
 		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
 		ActionBlueprintRead, ActionBlueprintSetContext, ActionUnitRedact,
-		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage,
+		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
 		ActionNamespaceUseGitHostConnection, ActionServerReadGitHost, ActionServerManageGitHost,

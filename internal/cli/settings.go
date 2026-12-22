@@ -5,6 +5,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // retentionDefault is the default of the retention settings: 400 days. A
@@ -154,7 +155,10 @@ var Settings = []*Setting{
 			"the group or others can access the database file, `<path>-wal` or `<path>-shm`. The error names the "+
 			"file. Run `chmod 600` on each of the three files. You can also change the mount permissions of the "+
 			"volume (Docker or Kubernetes), so that only the owner can access the files. `serve` with "+
-			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag.",
+			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag."+
+			" The server also checks each file that SQLite opens (the database file, `<path>-wal` and each "+
+			"rollback journal) on the open file, not only on the path. So a file that another process puts at "+
+			"the path after the check is refused too.",
 	).WithFile("database").WithStaticCredentialHost().WithSensitive().WithNoPasswordInFile(),
 	boolSetting(
 		"database-allow-wide-file-mode", "DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE",
@@ -193,6 +197,17 @@ var Settings = []*Setting{
 			"on each route except the probes and the metrics route. An unknown name stops the start. "+
 			"See the several instances guide (docs/guides/several-instances.md)",
 	).WithFile("components"),
+	stringSetting(
+		"instance-name", "DUSTPAN_INSTANCE_NAME", "",
+		"stable name of this server process for its instance version row (DUSTPAN_INSTANCE_NAME)",
+		referenceNone+": the version row uses the instance ID, which each start makes new. 1 to 64 lowercase "+
+			"letters, digits, dots and dashes. The name starts and ends with a letter or a digit, and does not "+
+			"start with `ins-`. With a name, the version row of the process uses the name in place of the "+
+			"instance ID. So a restart after a crash replaces its own row. Give each process its own name, for "+
+			"example its pod name. Two processes that run with the same name replace and delete the row of the "+
+			"other. The leases and the claims of the process keep the instance ID of each start. "+
+			"See the several instances guide (docs/guides/several-instances.md)",
+	).WithFile("instance-name"),
 	stringSetting(
 		"listen", "DUSTPAN_LISTEN", ":8080",
 		"listen address of the server (DUSTPAN_LISTEN)",
@@ -314,6 +329,16 @@ var Settings = []*Setting{
 			"or every client reads as the address of the proxy. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile("ipAllowlist.enabled"),
+	boolSetting(
+		"fresh-auth-enabled", "DUSTPAN_FRESH_AUTH_ENABLED",
+		"lock the setting freshAuthEnabled, which asks a person for a fresh authentication, to on or to off "+
+			"(DUSTPAN_FRESH_AUTH_ENABLED)",
+		"(none: no lock). Without the option, an administrator changes the setting `freshAuthEnabled`, which is "+
+			"off by default. `true` locks the setting on and `false` locks it off, and the settings API then "+
+			"refuses a change of it. A server with no console sign-in refuses the change from on to off "+
+			"through the API. Use this option to turn the setting off there. "+
+			"See Recovery in docs/explanation/security-model.md for the recovery path.",
+	).WithFile(setting.SettingFreshAuthEnabled),
 	stringSetting(
 		"git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES", "",
 		"comma-separated CIDRs that a connection to a Git host may reach, in addition to public addresses "+
@@ -422,6 +447,13 @@ var Settings = []*Setting{
 	).WithFile("key-encryption-key-file").
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
+		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
+		"memory in KiB that the password hashes of one instance share, at least 65536 "+
+			"(DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB)",
+		"`81920` (80 MiB). At least `65536` (64 MiB), so one hash at the highest memory cost always fits. "+
+			"A password sign-in that finds no room waits at most 2 seconds and then answers `429`",
+	).WithFile("password.hashMemoryBudgetKiB"),
+	intSetting(
 		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "33554432",
 		"largest checkpoint in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_CHECKPOINT_BYTES)",
 		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",
@@ -465,7 +497,7 @@ var Settings = []*Setting{
 	).WithFile("max-plugin-spools-per-principal"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
-		"how long a deleted stack or workspace stays before its final delete, at least 1h "+
+		"how long a deleted stack, workspace or profile stays before its final delete, at least 1h "+
 			"(DUSTPAN_SOFT_DELETE_RETENTION)",
 		"`720h` (30 days). A Go duration of at least `1h`, for example `168h`. A delete records "+
 			"the end of its retention, so a change applies to later deletes",
@@ -678,8 +710,8 @@ var Settings = []*Setting{
 		"ldap-subject",
 		"DUSTPAN_LDAP_SUBJECT",
 		"entryUUID",
-		"attribute that gives the subject of a person: entryUUID, objectGUID, or the name of another attribute; never the DN, uid or email (DUSTPAN_LDAP_SUBJECT)",
-		"`entryUUID`. Use `objectGUID` for Active Directory. The subject must not change when a person changes a name or an email.",
+		"attribute that gives the subject of a person: entryUUID or objectGUID, and no other attribute (DUSTPAN_LDAP_SUBJECT)",
+		"`entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email.",
 	).WithFile("ldap.subject"),
 	intSetting(
 		"ldap-subject-failure-limit",

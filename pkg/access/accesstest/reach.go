@@ -1325,6 +1325,121 @@ func checkGroupProtectedEdges(t *testing.T, s reachStore, server identity.Object
 	}
 }
 
+// causeCase is the expected cause of the protected flag of one group. An
+// empty grant means that the group is not protected and has no cause.
+type causeCase struct {
+	group  string
+	grant  string
+	object string
+	// action is the action that the cause must name, or "" for any
+	// sensitive action.
+	action identity.Action
+}
+
+// causeAnswer is one answer of ProtectedBy: the flag and the cause.
+type causeAnswer struct {
+	protected bool
+	called    int
+	grantID   string
+	held      access.HeldAction
+	actAs     []string
+}
+
+// causeOfReach calls ProtectedBy on reach and returns its answer.
+func causeOfReach(t *testing.T, reach access.Reach) causeAnswer {
+	t.Helper()
+
+	var out causeAnswer
+
+	protected, err := reach.ProtectedBy(t.Context(), func(grantID string, held access.HeldAction, actAs []string) {
+		out.called++
+		out.grantID, out.held, out.actAs = grantID, held, actAs
+	})
+	if err != nil {
+		t.Fatalf("protected by: %v", err)
+	}
+
+	out.protected = protected
+
+	return out
+}
+
+// checkProtectionCauses proves that ProtectedBy, on the reach of GroupReachOf
+// and on the reach of GroupReaches, names the grant and the object that make
+// each group protected, with a sensitive action and no act-as path for a
+// grant of the group itself, and names no cause for a group that is not
+// protected. Each row of sensitive gets the grant of its one action.
+func checkProtectionCauses(t *testing.T, cfg access.ReachConfig, cases []causeCase, sensitive []protectedCase) {
+	t.Helper()
+
+	all := slices.Clone(cases)
+
+	for i, action := range access.SensitiveActions() {
+		if i >= len(sensitive) {
+			t.Fatalf("%d sensitive actions and %d rows of sensitive groups", i+1, len(sensitive))
+		}
+
+		all = append(all, causeCase{
+			group: sensitive[i].group, grant: "grt-" + sensitive[i].group, object: identity.ServerObject().String(),
+			action: action,
+		})
+	}
+
+	ids := make([]string, 0, len(all))
+	for i := range all {
+		ids = append(ids, all[i].group)
+	}
+
+	batch, err := access.GroupReaches(t.Context(), cfg, ids)
+	if err != nil {
+		t.Fatalf("group reaches: %v", err)
+	}
+
+	for i := range all {
+		tc := &all[i]
+
+		one, err := access.GroupReachOf(t.Context(), cfg, tc.group)
+		if err != nil {
+			t.Fatalf("group reach of %q: %v", tc.group, err)
+		}
+
+		for _, reach := range []access.Reach{one, batch[tc.group]} {
+			got := causeOfReach(t, reach)
+			checkCause(t, tc, got)
+
+			// The row of a sensitive action names that action.
+			if tc.action != "" && got.held.Action != tc.action {
+				t.Errorf("cause action of group %q = %q, want %q", tc.group, got.held.Action, tc.action)
+			}
+		}
+	}
+}
+
+// checkCause checks one answer of ProtectedBy against tc.
+func checkCause(t *testing.T, tc *causeCase, got causeAnswer) {
+	t.Helper()
+
+	if tc.grant == "" {
+		if got.protected || got.called != 0 {
+			t.Errorf("protection of group %q = %+v, want not protected with no cause", tc.group, got)
+		}
+
+		return
+	}
+
+	switch {
+	case !got.protected || got.called != 1:
+		t.Errorf("protection of group %q = %+v, want protected with one cause", tc.group, got)
+	case got.grantID != tc.grant || got.held.Object.String() != tc.object || len(got.actAs) != 0:
+		t.Errorf("cause of group %q = %+v, want grant %q on %q with no act-as path",
+			tc.group, got, tc.grant, tc.object)
+	case !access.IsSensitive(got.held.Action):
+		t.Errorf("cause action of group %q = %q, want a sensitive action", tc.group, got.held.Action)
+	default:
+		// The cause is the one that tc names.
+	}
+}
+
 // checkProtectedGroups reads the protected flag of every group of cases
 // with one ProtectedGroups call, and checks that it answers the flag that
 // Protected answers for each group alone.
@@ -1588,6 +1703,14 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	}
 
 	checkProtectedGroups(t, cfg, cases)
+	checkProtectionCauses(t, cfg, []causeCase{
+		{group: none.ID, grant: "", object: "", action: ""},
+		{group: data.ID, grant: "", object: "", action: ""},
+		{group: ofServer.ID, grant: "grt-principal", object: "principal:prn-deploy", action: ""},
+		// The edge grant is itself sensitive on a principal of the
+		// installation, and it is the shortest cause.
+		{group: actAs.ID, grant: "grt-act-as", object: "principal:prn-other", action: ""},
+	}, actions)
 
 	checkGroupProtectedObjects(t, rs, []protectedObjectCase{
 		{group: inNamespace.ID, obj: acme}, {group: collection.ID, obj: payments},

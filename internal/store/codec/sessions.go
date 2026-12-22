@@ -11,7 +11,7 @@ import (
 
 // SessionPolicyRow is the column representation of the session policy.
 // TokenFreshnessSet is false for a NULL token_freshness_ms: the policy then
-// has session.DefaultTokenFreshness.
+// has session.DefaultFreshAuth.
 type SessionPolicyRow struct {
 	IdleMs            int64
 	MaxLengthMs       int64
@@ -29,12 +29,12 @@ func FromSessionPolicyRow(row SessionPolicyRow) session.Policy {
 			Idle:      time.Duration(row.IdleMs) * time.Millisecond,
 			MaxLength: time.Duration(row.MaxLengthMs) * time.Millisecond,
 		},
-		TokenFreshness:        session.DefaultTokenFreshness,
-		TokenFreshnessDefault: !row.TokenFreshnessSet,
+		FreshAuth:        session.DefaultFreshAuth,
+		FreshAuthDefault: !row.TokenFreshnessSet,
 	}
 
 	if row.TokenFreshnessSet {
-		p.TokenFreshness = time.Duration(row.TokenFreshnessMs) * time.Millisecond
+		p.FreshAuth = time.Duration(row.TokenFreshnessMs) * time.Millisecond
 	}
 
 	return p
@@ -46,8 +46,8 @@ func ToSessionPolicyRow(p session.Policy) SessionPolicyRow {
 		IdleMs:            p.Limits.Idle.Milliseconds(),
 		MaxLengthMs:       p.Limits.MaxLength.Milliseconds(),
 		UpdatedAtMs:       OptionalMillis(p.UpdatedAt),
-		TokenFreshnessMs:  p.TokenFreshness.Milliseconds(),
-		TokenFreshnessSet: !p.TokenFreshnessDefault,
+		TokenFreshnessMs:  p.FreshAuth.Milliseconds(),
+		TokenFreshnessSet: !p.FreshAuthDefault,
 	}
 }
 

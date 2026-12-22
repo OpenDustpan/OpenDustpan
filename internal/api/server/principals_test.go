@@ -17,6 +17,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -321,6 +322,7 @@ func (options principalHandlerOptions) withPolicy(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -356,10 +358,12 @@ func (options principalHandlerOptions) withPolicy(
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Audit:              entries,
 		SignIn:             signIn,
+		ConsoleSignIn:      consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1675,6 +1679,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 	svc := newTestPrincipals(t)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1697,6 +1702,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Tokens:             nil,
 		Audit:              newTestAudit(),
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
@@ -1706,6 +1712,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Now:                nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		TempAdmins:         failingTempAdmins{err: errTempAdminList},
 		Authenticator:      tokenAuthenticator{},
 		Authorizer:         selectiveAuthorizer{deny: map[identity.Action]bool{}},
@@ -1777,6 +1784,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 	records := []tempadmin.TempAdmin{}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1799,6 +1807,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Tokens:             nil,
 		Audit:              newTestAudit(),
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
@@ -1808,6 +1817,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Now:                nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		TempAdmins:         fixedTempAdmins{records: &records},
 		Authenticator:      tokenAuthenticator{},
 		Authorizer:         selectiveAuthorizer{deny: map[identity.Action]bool{}},
@@ -1890,14 +1900,14 @@ func (allowAllReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ 
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 
+func (allowAllReach) GroupTrustCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
 // refuseInWriteReach is a principal.GroupReach whose check before the write
 // allows and whose check in the write transaction refuses: the reach changed
 // between the two checks.
-type refuseInWriteReach struct{}
-
-func (refuseInWriteReach) CheckGroupReach(context.Context, identity.Principal, string) error {
-	return nil
-}
+type refuseInWriteReach struct{ allowAllReach }
 
 func (refuseInWriteReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error {
@@ -1915,7 +1925,7 @@ func TestMemberAddRefusedInWriteWritesFailureEntry(t *testing.T) {
 	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
 
 	svc, err := principal.NewService(principal.Config{
-		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{},
+		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{allowAllReach{}},
 		Namespaces: nil, Tokens: nil, Now: nil, NewID: nil,
 	})
 	if err != nil {
