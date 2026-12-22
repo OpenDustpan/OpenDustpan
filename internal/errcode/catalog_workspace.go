@@ -109,6 +109,12 @@ func workspaceSpecs() []Spec {
 			Meaning: "the write needs an override that the workspace, its namespace or the permissions of the caller do not allow",
 			Args:    nil,
 		},
+	}
+}
+
+// workspaceDeleteSpecs are the codes of the guard of a workspace delete.
+func workspaceDeleteSpecs() []Spec {
+	return []Spec{
 		{
 			Code: WorkspaceDeleteOverride,
 			Meaning: "the workspace still manages resources, or the server cannot read its state, " +

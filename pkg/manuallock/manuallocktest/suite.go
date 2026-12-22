@@ -33,12 +33,17 @@ type Store interface {
 	manuallock.Store
 	collection.Store
 	namespace.Store
-	workspace.Store
-	workspace.StateStore
+	workspaceStores
 	stack.Store
 	stack.UpdateStore
 	inventory.Reader
 	audit.Store
+}
+
+// workspaceStores keeps workspaces and their state versions.
+type workspaceStores interface {
+	workspace.Store
+	workspace.StateStore
 }
 
 // testReason is a lock reason that a case does not care about.

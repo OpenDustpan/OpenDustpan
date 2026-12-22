@@ -141,8 +141,8 @@ func runWorkspaceDeleteGuard(t *testing.T, cli e2e.Install, store e2e.Store) {
 	g.must(t, g.maintainer, "init", "-input=false", "-no-color")
 
 	g.make(t, "full", guardedResource)
-	g.refused(t, g.maintainer, "-force", "full")
-	g.deleted(t, g.admin, "unit:delete-forced", "-force", "full")
+	g.refused(t, g.maintainer, "full", "-force")
+	g.deleted(t, g.admin, "unit:delete-forced", "full", "-force")
 
 	g.make(t, "empty", "")
 	g.deleted(t, g.maintainer, "unit:manage", "empty")
@@ -152,7 +152,7 @@ func runWorkspaceDeleteGuard(t *testing.T, cli e2e.Install, store e2e.Store) {
 	// another maintainer makes this refusal.
 	// OpenTofu sees no resources and asks for the delete with no -force.
 	g.refused(t, g.second, "sealed")
-	g.deleted(t, g.admin, "unit:delete-forced", "-force", "sealed")
+	g.deleted(t, g.admin, "unit:delete-forced", "sealed", "-force")
 }
 
 // createFirst creates the first workspace through the API: tofu init with a prefix
@@ -207,15 +207,18 @@ func (g *guardRun) make(t *testing.T, name, extra string) {
 	g.must(t, g.maintainer, "workspace", "select", "-no-color", "stay")
 }
 
+// deleteArgs returns the arguments of tofu for the delete of the workspace name.
+func deleteArgs(name string, flags []string) []string {
+	return slices.Concat([]string{"workspace", "delete", "-no-color"}, flags, []string{name})
+}
+
 // refused checks that the delete of p fails with the text of the server, that the
-// workspace stays, and that the log holds a denied entry. The last argument is the
-// name of the workspace.
-func (g *guardRun) refused(t *testing.T, p *refusalPerson, args ...string) {
+// workspace stays, and that the log holds a denied entry.
+func (g *guardRun) refused(t *testing.T, p *refusalPerson, name string, flags ...string) {
 	t.Helper()
 
-	name := args[len(args)-1]
 	before := g.entries(t, p, "denied", "unit:delete-forced")
-	res := g.run(t, p, append([]string{"workspace", "delete", "-no-color"}, args...)...)
+	res := g.run(t, p, deleteArgs(name, flags)...)
 
 	// OpenTofu breaks long lines.
 	text := strings.Join(strings.Fields(strings.ReplaceAll(res.Stdout+res.Stderr, "│", " ")), " ")
@@ -235,15 +238,13 @@ func (g *guardRun) refused(t *testing.T, p *refusalPerson, args ...string) {
 	}
 }
 
-// deleted deletes a workspace as p, and checks the action of the audit entry. The
-// last argument is the name of the workspace.
-func (g *guardRun) deleted(t *testing.T, p *refusalPerson, action string, args ...string) {
+// deleted deletes a workspace as p, and checks the action of the audit entry.
+func (g *guardRun) deleted(t *testing.T, p *refusalPerson, action, name string, flags ...string) {
 	t.Helper()
 
-	name := args[len(args)-1]
 	before := g.entries(t, p, "success", action)
 
-	g.must(t, p, append([]string{"workspace", "delete", "-no-color"}, args...)...)
+	g.must(t, p, deleteArgs(name, flags)...)
 
 	if got := g.status(t, name); got != http.StatusNotFound {
 		t.Fatalf("workspace %s after the delete: status %d, want 404", name, got)
