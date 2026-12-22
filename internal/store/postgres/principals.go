@@ -536,8 +536,8 @@ func (s *Store) UpdateGroup(
 		default:
 		}
 
-		if err = checkGroupOpen(ctx, q, g, check); err != nil {
-			return err
+		if openErr := checkGroupOpen(ctx, q, g, check); openErr != nil {
+			return openErr
 		}
 
 		n, err := q.UpdateGroup(ctx, db.UpdateGroupParams{
