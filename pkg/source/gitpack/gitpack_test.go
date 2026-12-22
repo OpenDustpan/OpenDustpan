@@ -52,7 +52,10 @@ func alone(t *testing.T) bool {
 		return true
 	}
 
-	if out, err := testchild.Run(t, "^"+t.Name()+"$", marker+"=1"); err != nil {
+	out, err := testchild.Run(t, "^"+t.Name()+"$", marker+"=1")
+
+	// A filter that matches no test gives no error, so the output must name the test.
+	if err != nil || !strings.Contains(out, "--- PASS: "+t.Name()+" ") {
 		t.Errorf("the test in its own process: %v\n%s", err, out)
 	}
 
