@@ -377,8 +377,10 @@ func TestCanceledPublishEndsItsHold(t *testing.T) {
 			}
 		}
 
-		if err := publish(ctx); !errors.Is(err, context.Canceled) {
-			t.Fatalf("publish of a request that ended = %v, want Canceled", err)
+		// The plugin publish hides the cause of an internal error.
+		err := publish(ctx)
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, service.ErrPublishFailed) {
+			t.Fatalf("publish of a request that ended = %v, want Canceled or ErrPublishFailed", err)
 		}
 
 		if err := e.takeDelete(t.Context(), e.deleteOf(t, hash)); err != nil {

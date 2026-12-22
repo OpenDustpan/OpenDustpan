@@ -64,11 +64,11 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The registry package exists with its tests (`pkg/registry/registry_test.go:54 (TestAddressValidate)`)
-- The registry upload route POST /api/dustpan/v1/namespaces/{namespace}/registry/uploads exists (`internal/api/registry/routes.go:60 (buildRoutes)`)
-- The registry error code registry.not-staged exists (`internal/errcode/catalog_registry.go:23 (RegistryNotStaged)`)
-- A sweep of unreferenced blobs exists for stack updates and is a model for the test (`pkg/stack/updates_test.go:1628 (TestSweepDeletesUnreferencedBlobs)`)
-- Components start background work by component (`pkg/dustpan/components_internal_test.go:71 (TestStartBackgroundByComponent)`)
+- The registry package exists with its tests (`pkg/registry/registry_test.go:57 (TestAddressValidate)`)
+- The registry upload route POST /api/dustpan/v1/namespaces/{namespace}/registry/uploads exists (`internal/api/registry/routes.go:78 (buildRoutes)`)
+- The registry error code registry.not-staged exists (`internal/errcode/catalog_registry.go:27 (RegistryNotStaged)`)
+- A sweep of unreferenced blobs exists for stack updates and is a model for the test (`pkg/stack/updates_test.go:1877 (TestSweepDeletesUnreferencedBlobs)`)
+- Components start background work by component (`pkg/dustpan/components_internal_test.go:73 (TestStartBackgroundByComponent)`)
 - The sweep of job artifacts is the model of a scheduled sweep with a principal, a cursor, an audit entry and a step output (`pkg/job/artifactsweep.go`)
 - A blob delete lease orders each blob delete and a restore (`pkg/backup/blobguard`), and a restore waits until no lease is live before it checks the named blobs (`pkg/backup/restore_steps.go`, `waitForBlobDeletes`)
 - `blob.SweepNow` refuses a sweep when the clock of the instance and the clock of the database differ by more than 2 minutes (`pkg/blob/attempt.go`)

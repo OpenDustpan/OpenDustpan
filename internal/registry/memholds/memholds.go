@@ -195,6 +195,10 @@ func (m *Holds) Commit(ns namespace.Name, hold registry.BlobHold, hashes []strin
 	return nil
 }
 
+// End ends hold. A Publish calls it for a repeat of a stored release, which
+// needs no live hold. The caller holds Lock.
+func (m *Holds) End(ns namespace.Name, hold registry.BlobHold) { m.drop(ns, hold.Holder()) }
+
 // Row is one hold of a namespace.
 type Row struct {
 	Hash   string

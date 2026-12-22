@@ -867,7 +867,8 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	}
 
 	f := homed(t, *h, acme)
-	d := h.deleteOf(t, acme, sumD, h.claim(t))
+	c := h.claim(t)
+	d := h.deleteOf(t, acme, sumD, c)
 
 	added := HoldRow{Hash: sumD, Holder: "suite-publish", Left: time.Minute, Delete: false}
 	if err := h.WhileLocked(t, acme, LockedChange{Add: added, End: false}, func() error {
@@ -898,6 +899,15 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	}
 
 	expectNoReleases(t, *h, r.Address)
+
+	// The hold of a delete that ends during the wait keeps no publish back.
+	h.mustTake(t, h.deleteOf(t, acme, hashNo(1), c), f)
+
+	if err := h.WhileLocked(t, acme, LockedChange{Add: none, End: true}, func() error {
+		return h.Store.HoldBlobs(t.Context(), holdOf(t, hashNo(1)), f)
+	}); err != nil {
+		t.Fatalf("HoldBlobs after the hold of a delete ended = %v, want nil", err)
+	}
 }
 
 // HoldCall is one call of the store that reads or writes a hold.

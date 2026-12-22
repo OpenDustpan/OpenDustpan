@@ -138,6 +138,8 @@ func (m *memStore) Publish(
 
 	if old, ok := m.releases[relKey(r.Address, r.Version)]; ok {
 		if old.SameContent(r) {
+			m.End(fence.Namespace, hold)
+
 			return nil
 		}
 

@@ -186,6 +186,11 @@ func (r registryStore) UnnamedBlobs(ctx context.Context, id namespace.ID, hashes
 
 // checkPublishHold returns registry.ErrHoldEnded unless hold is live on each
 // hash that rel names.
+//
+// Defense in depth: the statement counts only a hold of a publish, and a hold
+// with a live expiry. A holder is a random ID of one publish or one delete, and
+// each new hold deletes the holds that ended. The two conditions do not rely on
+// either, so a hold of a delete, or one that ended, never lets a publish commit.
 func checkPublishHold(ctx context.Context, q *db.Queries, rel registry.Release, hold registry.BlobHold) error {
 	hashes := rel.FileHashes()
 
@@ -206,6 +211,10 @@ func checkPublishHold(ctx context.Context, q *db.Queries, rel registry.Release, 
 // addRegistryBlobHolds takes the holds h and deletes the holds of the namespace
 // that ended. It returns false, and takes no hold, when a live hold of the other
 // purpose is on one of the hashes.
+//
+// Defense in depth: the statement that takes the holds ignores a hold that
+// ended. The delete of the ended holds stays, so that a hold of a server that
+// stopped does not keep its row. Neither step relies on the other.
 func addRegistryBlobHolds(ctx context.Context, q *db.Queries, ns namespace.Name, h registrystore.Holds) (bool, error) {
 	now, err := q.EndRegistryBlobHolds(ctx, ns.String())
 	if err != nil {

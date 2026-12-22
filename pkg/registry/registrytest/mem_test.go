@@ -58,6 +58,8 @@ func (m *mem) Publish(
 	k := key{r.Address, r.Version}
 	if old, ok := m.releases[k]; ok {
 		if old.SameContent(r) {
+			m.End(fence.Namespace, hold)
+
 			return nil
 		}
 
