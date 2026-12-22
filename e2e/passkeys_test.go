@@ -88,7 +88,7 @@ func runPasskeysOnStore(t *testing.T, env *e2e.Env) {
 		t.Fatalf("list = %s, want no passkey", empty.body)
 	}
 
-	key := addPasskey(t, c, alice, authenticator, cred)
+	key := addPasskey(t, c, &alice, authenticator, cred)
 
 	listed := c.send(t, http.MethodGet, "/api/dustpan/v1/me/passkeys", "", asBrowser(alice.csrf))
 	listed.want(t, "list after the add", http.StatusOK, "")
@@ -122,6 +122,18 @@ func runPasskeysOnStore(t *testing.T, env *e2e.Env) {
 
 	c.send(t, http.MethodDelete, "/api/dustpan/v1/me/passkeys/"+key.ID, "", asBrowser(alice.csrf)).
 		want(t, "remove", http.StatusNoContent, "")
+
+	// The remove renewed the session with no fresh step. A person with no factor
+	// gets one from the password.
+	alice.csrf = c.readSession(t, alice.subject)
+
+	c.send(t, http.MethodDelete, "/api/dustpan/v1/me/passkeys/"+key.ID, "", asBrowser(alice.csrf)).
+		want(t, "remove again from the renewed session", http.StatusForbidden, "mfa.fresh-step-required")
+	c.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
+		`{"userName":"alice","password":"`+e2ePassword+`"}`, asBrowser("")).
+		want(t, "sign in with the password again", http.StatusNoContent, "")
+
+	alice.csrf = c.readSession(t, alice.subject)
 
 	c.send(t, http.MethodDelete, "/api/dustpan/v1/me/passkeys/"+key.ID, "", asBrowser(alice.csrf)).
 		want(t, "remove again", http.StatusNotFound, "mfa.passkey-not-found")
@@ -204,9 +216,10 @@ func passkeysReadFreshAuth(t *testing.T, env *e2e.Env) (bool, string) {
 }
 
 // addPasskey runs a register ceremony of the person with the credential cred,
-// proves that the same response works once, and returns the new passkey.
+// proves that the same response works once, and returns the new passkey. It
+// stores the CSRF value of the new session cookie in person.
 func addPasskey(
-	t *testing.T, c localClient, person signedInPerson, authenticator *webauthntest.Authenticator,
+	t *testing.T, c localClient, person *signedInPerson, authenticator *webauthntest.Authenticator,
 	cred *webauthntest.Credential,
 ) passkeyDocument {
 	t.Helper()
@@ -238,6 +251,10 @@ func addPasskey(
 		key.Name != "e2e-key" {
 		t.Fatalf("passkey = %s (%v), want a passkey named e2e-key", finished.body, err)
 	}
+
+	// The add ended each session of the person, and this browser got a new
+	// cookie with a new CSRF value.
+	person.csrf = c.readSession(t, person.subject)
 
 	// The person now has a passkey, so the password alone of this session is
 	// no fresh step any more: the same response again is refused before the

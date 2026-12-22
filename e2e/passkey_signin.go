@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // The covering tests of the passkey sign-in routes. TestBreakGlassPasskey
@@ -151,6 +152,7 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		mfa.PasskeyStore
 		mfasvc.Auditor
 		access.Store
+		session.PrincipalStateStore
 	})
 	if !ok {
 		return errNoPasskeyRows
@@ -169,6 +171,11 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		return fmt.Errorf("passkey service: %w", err)
 	}
 
+	state, err := rows.PrincipalState(ctx, principalID)
+	if err != nil {
+		return fmt.Errorf("read the session generation: %w", err)
+	}
+
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	actor := mfasvc.Actor{
 		Entry:       freshAdminEntry(at, mfasvc.Object("seed")),
@@ -176,6 +183,7 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		Caller:     nil,
 		SignedInAt: time.Time{},
 		Fresh:      true,
+		Generation: state.Generation,
 	}
 	person := mfa.Person{ID: principalID, Name: principalID, DisplayName: principalID}
 
@@ -194,7 +202,7 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		return fmt.Errorf("register: %w", err)
 	}
 
-	if _, err := svc.FinishRegistration(ctx, actor, person, "e2e-key", response); err != nil {
+	if _, _, err := svc.FinishRegistration(ctx, actor, person, "e2e-key", response); err != nil {
 		return fmt.Errorf("finish the registration: %w", err)
 	}
 
