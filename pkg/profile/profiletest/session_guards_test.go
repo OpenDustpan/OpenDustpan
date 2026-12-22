@@ -334,7 +334,7 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 			before := len(fx.m.entries[fx.ns])
 			svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
 			checkEndLog(t, logs.String(), tc.step)
-			checkReasons(t, fx.m.entries[fx.ns][before:], tc.reason)
+			checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before), tc.reason)
 		})
 	}
 }
@@ -353,6 +353,15 @@ func checkEndLog(t *testing.T, text, step string) {
 			t.Errorf("log = %q holds %q", text, detail)
 		}
 	}
+}
+
+// entriesAfter returns the entries that follow the first n.
+func entriesAfter(entries []audit.Entry, n int) []audit.Entry {
+	if entries == nil || len(entries) < n {
+		return nil
+	}
+
+	return entries[n:]
 }
 
 // checkReasons checks that entries hold one denied entry with reason, or none
@@ -426,7 +435,7 @@ func TestEndDeniedSession(t *testing.T) {
 
 	before := len(fx.m.entries[fx.ns])
 	fx.svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
-	checkReasons(t, fx.m.entries[fx.ns][before:], "the server deletes the open session after a denied read")
+	checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before), "the server deletes the open session after a denied read")
 
 	if err := readIt(); !errors.Is(err, profile.ErrNotFound) {
 		t.Errorf("read after the end = %v, want ErrNotFound", err)
