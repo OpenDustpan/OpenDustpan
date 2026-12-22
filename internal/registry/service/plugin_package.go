@@ -516,7 +516,7 @@ func (s *Service) OpenSignedPluginArchive(
 
 	c.Principal = current
 
-	ref, err := s.resolvePluginArchive(ctx, c, req, &v)
+	ref, err := s.findPluginArchive(ctx, c, req, &v)
 	if err != nil {
 		return nil, req, err
 	}

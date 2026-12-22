@@ -137,12 +137,12 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 // the namespace, or in the installation scope when the request names no
 // namespace record.
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
-	return s.resolvePluginArchive(ctx, c, req, nil)
+	return s.findPluginArchive(ctx, c, req, nil)
 }
 
-// resolvePluginArchive is ResolvePluginArchive for the request of the signed
+// findPluginArchive is ResolvePluginArchive for the request of the signed
 // URL url, or for a request with a credential when url is nil.
-func (s *Service) resolvePluginArchive(
+func (s *Service) findPluginArchive(
 	ctx context.Context, c *Caller, req PluginRequest, url *pluginurl.Verified,
 ) (PluginRef, error) {
 	var none PluginRef
@@ -184,35 +184,9 @@ func (s *Service) resolvePluginArchive(
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
-	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
+	rec, err := s.pluginNamespace(ctx, c, req.Namespace, url)
 	if err != nil {
-		// A namespace that does not exist has no audit scope of its own, so the
-		// refusal is recorded in the installation scope, through the denial
-		// limiter, because a caller can repeat it.
-		if errors.Is(err, namespace.ErrNotFound) {
-			s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
-
-			return none, registry.ErrNotFound
-		}
-
-		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
-
-		// The cause goes to the log only: the error of the store can hold a host, a
-		// user or a statement.
-		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin read", slog.Any("cause", err))
-
-		return none, errReleaseRead
-	}
-
-	// The URL names the namespace by its stable ID. A namespace that was deleted
-	// and made again under the same name has another ID, and the URL opens
-	// nothing in it. The check comes before the authorization and the read of the
-	// release, so a URL of the old namespace writes no entry in the log of the
-	// new one: the entry is in the installation scope.
-	if url != nil && rec.ID != url.NamespaceID() {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
-
-		return none, registry.ErrNotFound
+		return none, err
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
@@ -252,6 +226,47 @@ func (s *Service) resolvePluginArchive(
 	}
 
 	return s.resolvePlugin(ctx, c, rec, req, addr)
+}
+
+// pluginNamespace reads the record of the namespace ns for a plugin read. For
+// the signed URL url it refuses a record with another ID than the ID in the
+// URL. A nil url is a request with a credential. Each refusal writes its audit
+// entry in the installation scope.
+func (s *Service) pluginNamespace(
+	ctx context.Context, c *Caller, ns namespace.Name, url *pluginurl.Verified,
+) (namespace.Namespace, error) {
+	rec, err := s.namespaces.GetNamespace(ctx, ns)
+	if err != nil {
+		// A namespace that does not exist has no audit scope of its own, so the
+		// refusal is recorded in the installation scope, through the denial
+		// limiter, because a caller can repeat it.
+		if errors.Is(err, namespace.ErrNotFound) {
+			s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
+
+			return namespace.Namespace{}, registry.ErrNotFound
+		}
+
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
+
+		// The cause goes to the log only: the error of the store can hold a host, a
+		// user or a statement.
+		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin read", slog.Any("cause", err))
+
+		return namespace.Namespace{}, errReleaseRead
+	}
+
+	// The URL names the namespace by its stable ID. A namespace that was deleted
+	// and made again under the same name has another ID, and the URL opens
+	// nothing in it. The check comes before the authorization and the read of the
+	// release, so a URL of the old namespace writes no entry in the log of the
+	// new one: the entry is in the installation scope.
+	if url != nil && rec.ID != url.NamespaceID() {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
+
+		return namespace.Namespace{}, registry.ErrNotFound
+	}
+
+	return rec, nil
 }
 
 func (s *Service) resolvePlugin(
