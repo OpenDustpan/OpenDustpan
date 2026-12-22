@@ -319,6 +319,8 @@ linters:
             - "**/pkg/blob/*.go"
             - "**/pkg/logsink/*.go"
             - "**/internal/unitimport/*.go"
+            - "**/internal/plansummary/**"
+            - "**/internal/planread/**"
             - "**/pkg/installation/**"
             - "**/internal/cron/**"
             - "**/pkg/idempotency/**"
