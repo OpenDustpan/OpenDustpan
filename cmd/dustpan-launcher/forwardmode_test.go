@@ -677,7 +677,12 @@ func (l *brokenAccept) Accept() (net.Conn, error) {
 		return nil, &net.OpError{Op: "accept", Net: "tcp", Source: nil, Addr: nil, Err: l.err}
 	}
 
-	return l.Listener.Accept() //nolint:wrapcheck // The forwarder must see the error of the listener.
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, fmt.Errorf("accept: %w", err)
+	}
+
+	return c, nil
 }
 
 // TestForwardModeAcceptErrors checks that the forwarder goes on after an accept
