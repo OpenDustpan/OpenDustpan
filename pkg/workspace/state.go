@@ -285,10 +285,11 @@ func (n NewState) follows(current StateVersion) error {
 
 // repeats reports whether sv is the write that made current, sent again: the
 // same holder sent the same bytes under the same lock. The bytes hold the
-// serial and the lineage, and both are compared also on their own. The client chooses the lock ID for each run, so
-// another run has another ID. A write under no lock never repeats: nothing ties
-// it to the first one. No client sent the bytes of a fence, a restore or an
-// import, so such a version has no receipt and nothing repeats it.
+// serial and the lineage, and both are compared also on their own. The client
+// chooses the lock ID for each run, so another run has another ID. A write
+// under no lock never repeats: nothing ties it to the first one. No client sent
+// the bytes of a fence, a restore or an import, so such a version has no
+// receipt and nothing repeats it.
 func (sv StateVersion) repeats(current StateVersion) bool {
 	none := UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}
 
