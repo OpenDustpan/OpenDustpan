@@ -63,10 +63,8 @@ func (l *look) run(ctx context.Context) error {
 		return l.failed(ctx, "find the review request", err)
 	}
 
-	if review != nil && review.State == forge.ReviewMerged {
-		e := l.entry("the cleanup changed nothing: " + reasonMerged + review.MergeCommit)
-
-		return l.keep(ctx, reasonMerged+review.MergeCommit, e)
+	if commit, ok := mergedAs(review); ok {
+		return l.keep(ctx, reasonMerged+commit, l.entry("the cleanup changed nothing: "+reasonMerged+commit))
 	}
 
 	commit, err := l.commit(ctx)
@@ -89,6 +87,16 @@ func (l *look) run(ctx context.Context) error {
 	}
 
 	return l.branch(ctx, commit)
+}
+
+// mergedAs returns the merge commit of review, and false when there is no review
+// request or it is not merged.
+func mergedAs(review *forge.Review) (string, bool) {
+	if review == nil || review.State != forge.ReviewMerged {
+		return "", false
+	}
+
+	return review.MergeCommit, true
 }
 
 // inState reports whether there is a review request and it has the state s.
