@@ -5,6 +5,7 @@ package samlreplaytest
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,9 @@ const (
 	twoMinutes  = 2 * time.Minute
 	endedCount  = 2
 )
+
+// longProvider is one more than the longest ID of a provider.
+const longProvider = 33
 
 // The numbers of the assertions of the cases.
 const (
@@ -382,10 +386,9 @@ func caseHostileInputIsErrMethodInput(t *testing.T, h Harness) {
 		digest   samlreplay.Digest
 	}{
 		{name: "empty provider", provider: "", digest: digestOf(second), until: until},
-		{
-			name: "long provider", provider: string(make([]byte, samlreplay.MaxProviderIDLength+1)), digest: digestOf(second),
-			until: until,
-		},
+		{name: "long provider", provider: strings.Repeat("p", longProvider), digest: digestOf(second), until: until},
+		{name: "provider with a space", provider: "corp idp", digest: digestOf(second), until: until},
+		{name: "provider that is not UTF-8", provider: "corp\xff", digest: digestOf(second), until: until},
 		{name: "zero digest", provider: suiteProvider, digest: samlreplay.Digest{}, until: until},
 		{name: "zero until", provider: suiteProvider, digest: digestOf(second), until: time.Time{}},
 		{name: "control character", provider: "corp\x00", digest: digestOf(second), until: until},

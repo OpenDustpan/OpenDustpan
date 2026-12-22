@@ -10,11 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/samlreplay"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -228,35 +226,6 @@ func maintenanceWrites(ctx context.Context, s Store, ns namespace.Namespace, exi
 	}
 }
 
-// oneUseWrites returns the writes of the one-use records of a sign-in. A restore
-// can replace the tables, so a use in maintenance mode could get lost, and the
-// ticket or the assertion would work again.
-func oneUseWrites(t *testing.T, s Store) []maintenanceWrite {
-	t.Helper()
-
-	tickets, hasTickets := any(s).(session.TicketStore)
-	assertions, hasAssertions := any(s).(samlreplay.Store)
-
-	if !hasTickets || !hasAssertions {
-		t.Fatal("the store keeps no used tickets or no used assertions")
-	}
-
-	return []maintenanceWrite{
-		{
-			name: "installation scope: use ticket",
-			run: func() error {
-				return tickets.UseTicket(t.Context(), "corp", session.TicketDigest{1}, now(), now().Add(time.Minute))
-			},
-		},
-		{
-			name: "installation scope: use assertion",
-			run: func() error {
-				return assertions.UseAssertion(t.Context(), "corp", samlreplay.Digest{1}, now(), now().Add(time.Minute))
-			},
-		},
-	}
-}
-
 // testMaintenanceRefusesWrites covers the write check: in maintenance mode a
 // write at namespace scope and a write at installation scope each fail with
 // maintenance.ErrInMaintenance and change nothing, reads keep working, and
@@ -276,7 +245,7 @@ func testMaintenanceRefusesWrites(t *testing.T, s Store) {
 		t.Fatalf("set installation state to maintenance: %v", err)
 	}
 
-	writes := append(maintenanceWrites(ctx, s, ns, existing), oneUseWrites(t, s)...)
+	writes := maintenanceWrites(ctx, s, ns, existing)
 
 	for _, w := range writes {
 		if err := w.run(); !errors.Is(err, maintenance.ErrInMaintenance) {

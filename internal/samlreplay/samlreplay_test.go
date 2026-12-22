@@ -66,9 +66,7 @@ func TestUseRefusesHostileInput(t *testing.T) {
 		provider, id string
 	}{
 		{name: "no provider", provider: "", id: "_a", end: end},
-		{
-			name: "a long provider", provider: strings.Repeat("p", samlreplay.MaxProviderIDLength+1), id: "_a", end: end,
-		},
+		{name: "a long provider", provider: strings.Repeat("p", 33), id: "_a", end: end},
 		{name: "no ID", provider: "corp", id: "", end: end},
 		{name: "a long ID", provider: "corp", id: strings.Repeat("a", samlreplay.MaxAssertionIDLength+1), end: end},
 		{name: "no end", provider: "corp", id: "_a", end: time.Time{}},

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -38,8 +37,6 @@ const (
 const (
 	// MaxAssertionIDLength is the largest length of the ID of an assertion.
 	MaxAssertionIDLength = 1024
-	// MaxProviderIDLength is the largest length of the ID of a provider.
-	MaxProviderIDLength = 256
 )
 
 // Digest is what a Store keeps in place of the ID of an assertion: its SHA-256.
@@ -81,9 +78,8 @@ type Store interface {
 // own boundary, before it writes.
 func Validate(providerID string, d Digest, at, until time.Time) error {
 	switch {
-	case providerID == "" || len(providerID) > MaxProviderIDLength || ident.HasHidden(providerID):
-		return fmt.Errorf("%w: the provider ID is empty, holds a hidden character or is longer than %d bytes",
-			session.ErrMethodInput, MaxProviderIDLength)
+	case !session.ValidProviderID(providerID):
+		return fmt.Errorf("%w: the provider ID does not have the form of a provider ID", session.ErrMethodInput)
 	case d == Digest{}:
 		return fmt.Errorf("%w: the assertion digest is zero", session.ErrMethodInput)
 	case until.IsZero() || until.UnixMilli() <= at.UnixMilli():
@@ -118,10 +114,10 @@ func New(store Store, now func() time.Time) (*Assertions, error) {
 // and not the Store, because it adds the clock skew and rounds the end up.
 //
 // id is the ID of the Assertion element, read from the signed bytes. The ID of the
-// Response can be unsigned, so an attacker can change it. notOnOrAfter is the last
-// time at which the method accepts the assertion, before the skew. When the
-// Conditions and the SubjectConfirmationData have different ends, that is the later
-// one, or the record ends too early. The record lives for ClockSkew longer.
+// Response can be unsigned, so an attacker can change it. notOnOrAfter is the time
+// at which the method stops to accept the assertion, before the skew. The method
+// checks the end of the Conditions and the end of the SubjectConfirmationData, so
+// that is the earlier of the two. The record lives for ClockSkew longer.
 //
 // It returns session.ErrReplay for an assertion that a server used before. It
 // returns session.ErrMethodInput for an empty or too long ID, for an assertion
@@ -132,8 +128,8 @@ func (a *Assertions) Use(ctx context.Context, providerID, id string, notOnOrAfte
 	// Defense in depth: the store checks the provider ID and the time again, and
 	// the SAML method checks the time of the assertion. This check stays so that
 	// neither can let a hostile value in alone.
-	if providerID == "" || len(providerID) > MaxProviderIDLength || id == "" || len(id) > MaxAssertionIDLength {
-		return fmt.Errorf("%w: the provider ID and the assertion ID are required and limited", session.ErrMethodInput)
+	if !session.ValidProviderID(providerID) || id == "" || len(id) > MaxAssertionIDLength {
+		return fmt.Errorf("%w: the provider ID or the assertion ID is not valid", session.ErrMethodInput)
 	}
 
 	now := a.now()

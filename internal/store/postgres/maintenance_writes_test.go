@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/samlreplay/samlreplaytest"
 	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -145,6 +146,23 @@ func TestAuditCheckSavesPassInMaintenance(t *testing.T) {
 	}
 
 	storetest.RunAuditCheckInMaintenance(t, func(t *testing.T) storetest.AuditCheckMaintenanceStore {
+		t.Helper()
+
+		return open(t, base)
+	})
+}
+
+// TestOneUseRecordsStopInMaintenance proves that no ticket and no assertion is
+// used in maintenance mode.
+func TestOneUseRecordsStopInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL suite", envURL)
+	}
+
+	samlreplaytest.RunInMaintenance(t, func(t *testing.T) samlreplaytest.MaintenanceStore {
 		t.Helper()
 
 		return open(t, base)
