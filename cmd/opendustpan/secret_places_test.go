@@ -101,20 +101,25 @@ func placeOutput(ctx context.Context, args []string) string {
 }
 
 // seen answers what do writes, and the text of its error or of its panic.
-func seen(do func(out io.Writer) error) (output string) {
-	var out lockedBuffer
+func seen(do func(out io.Writer) error) string {
+	var (
+		out     lockedBuffer
+		failure string
+	)
 
-	defer func() {
-		if p := recover(); p != nil {
-			output = out.String() + fmt.Sprint(p)
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				failure = fmt.Sprint(p)
+			}
+		}()
+
+		if err := do(&out); err != nil {
+			failure = err.Error()
 		}
 	}()
 
-	if err := do(&out); err != nil {
-		return out.String() + err.Error()
-	}
-
-	return out.String()
+	return out.String() + failure
 }
 
 // secretArgs answers the arguments that make the command of r read each of its
@@ -150,7 +155,11 @@ func secretArgs(t *testing.T, r secretRow) []string {
 
 	for _, name := range []string{"audit-sink", "log-sink"} {
 		if r.setting.Flag != name {
-			args = append(args, "--"+name+"=hook=webhook:https://hooks.example/x", "--"+name+"=otlp=otlp:https://otlp.example")
+			args = append(
+				args,
+				"--"+name+"=hook=webhook:https://hooks.example/x",
+				"--"+name+"=otlp=otlp:https://otlp.example",
+			)
 		}
 	}
 
@@ -238,6 +247,33 @@ func TestNoPlaceShowsASecret(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
+	for _, c := range secretCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
+
+			if c.content {
+				checkSecretContent(t, c.row, c.text)
+			} else {
+				checkSecretValue(t, c.row, c.text)
+			}
+		})
+	}
+}
+
+// secretCase is one text for one row of the table.
+type secretCase struct {
+	row  secretRow
+	name string
+	text string
+	// content reports that text is the content of a file, not the value.
+	content bool
+}
+
+// secretCases answers the cases of each row: the values for a setting that can
+// hold a secret, and the contents of a file for each setting.
+func secretCases() []secretCase {
+	var out []secretCase
+
 	for _, r := range secretRows() {
 		if r.setting.StepInput {
 			continue
@@ -247,14 +283,16 @@ func TestNoPlaceShowsASecret(t *testing.T) {
 
 		if r.setting.Sensitive {
 			for i, value := range malformedSecrets(r.setting) {
-				t.Run(name+"/value/"+strconv.Itoa(i), func(t *testing.T) { checkSecretValue(t, r, value) })
+				out = append(out, secretCase{r, name + "/value/" + strconv.Itoa(i), value, false})
 			}
 		}
 
 		for i, content := range secretContents() {
-			t.Run(name+"/content/"+strconv.Itoa(i), func(t *testing.T) { checkSecretContent(t, r, content) })
+			out = append(out, secretCase{r, name + "/content/" + strconv.Itoa(i), content, true})
 		}
 	}
+
+	return out
 }
 
 // checkSecretValue sends value for the setting of r through each place.
@@ -273,12 +311,24 @@ func checkSecretValue(t *testing.T, r secretRow, value string) {
 		assigned := "--" + name + "=" + value
 
 		checkPlace(t, "a flag before the command", placeOutput(ctx, append([]string{assigned}, args...)))
-		checkPlace(t, "a flag and its value before the command", placeOutput(ctx, append([]string{"--" + name, value}, args...)))
+		checkPlace(
+			t,
+			"a flag and its value before the command",
+			placeOutput(ctx, append([]string{"--" + name, value}, args...)),
+		)
 		checkPlace(t, "a value in the place of the command", placeOutput(ctx, append([]string{value}, args...)))
 		checkPlace(t, "the flag", placeOutput(ctx, slices.Concat(args, []string{assigned}, operands)))
-		checkPlace(t, "a value after an empty flag", placeOutput(ctx, slices.Concat(args, []string{"--" + name + "=", value})))
+		checkPlace(
+			t,
+			"a value after an empty flag",
+			placeOutput(ctx, slices.Concat(args, []string{"--" + name + "=", value})),
+		)
 		checkPlace(t, "the usage text after the flag", placeOutput(ctx, slices.Concat(args, []string{assigned, "-h"})))
-		checkPlace(t, "a wrong flag after the flag", placeOutput(ctx, slices.Concat(args, []string{assigned, "--databse"})))
+		checkPlace(
+			t,
+			"a wrong flag after the flag",
+			placeOutput(ctx, slices.Concat(args, []string{assigned, "--databse"})),
+		)
 	}
 
 	if name := r.setting.File; name != "" && strings.Join(r.command.Path, " ") == commandServe {
