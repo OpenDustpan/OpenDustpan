@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -260,6 +261,44 @@ func TestSecondFactorStopsBeforeTheGate(t *testing.T) {
 				e.gate.calls(), e.passwords.count(), e.denied(t)-before)
 		}
 	})
+}
+
+// closingBody is a request body whose client closes its connection after it.
+type closingBody struct {
+	io.Reader
+
+	closed context.CancelFunc
+}
+
+func (b closingBody) Read(p []byte) (int, error) {
+	b.closed()
+
+	return b.Reader.Read(p)
+}
+
+// TestClosedConnectionKeepsTheBodyDenial checks that a client cannot hide a bad
+// body from the audit log with a closed connection.
+func TestClosedConnectionKeepsTheBodyDenial(t *testing.T) {
+	t.Parallel()
+
+	e := newSecondFactorEnv(t, nil)
+	before := e.denied(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, secondFactorTarget,
+		closingBody{Reader: strings.NewReader(`{"method":1}`), closed: cancel})
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", signInBase)
+	r.Header.Set("Cookie", session.PendingCookie+"=sealed")
+
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, r)
+
+	if e.gate.calls() != 0 || e.denied(t) != before+1 {
+		t.Fatalf("%d gate calls, %d new denials; want none and 1", e.gate.calls(), e.denied(t)-before)
+	}
 }
 
 // TestSecondFactorPasskeyOptions checks the good start of a ceremony: the
