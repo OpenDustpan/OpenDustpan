@@ -101,8 +101,15 @@ front of each route, so no part of the server reads a header that a client
 forged. When two providers read the same header, a proxy of one of them is
 enough to keep it.
 
-The removal uses a change of a provider after at most 10 seconds. A sign-in
-uses the change at once.
+The removal reads the providers again after 10 seconds, so a new proxy can need
+10 seconds before a sign-in through it works. A sign-in refuses a removed proxy
+or a disabled provider at once.
+
+When the server cannot read the providers, it uses the last list that it read
+and writes a WARN line. A server that has never read them does not know which
+headers to remove. It answers 503 with the code
+`sign-in.providers-unavailable` to each request except the probes under
+`/health/`, and writes an ERROR line and an audit entry.
 
 A removed header writes a denied audit entry. Its reason starts with
 `sign-in.untrusted-proxy` and names the provider and the address of the

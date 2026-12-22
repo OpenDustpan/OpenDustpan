@@ -530,6 +530,56 @@ func (s *listFaultStore) ListProviderConfigs(ctx context.Context) ([]session.Pro
 	return s.ProviderConfigStore.ListProviderConfigs(ctx)
 }
 
+// TestNoRequestPassesBeforeTheFirstReadOfTheProviders proves that a server that
+// has never read the providers refuses each request except a probe, and serves
+// requests after the first good read.
+func TestNoRequestPassesBeforeTheFirstReadOfTheProviders(t *testing.T) {
+	t.Parallel()
+
+	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}}
+	e := newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
+		store.ProviderConfigStore = s
+
+		return store
+	})
+
+	store.down.Store(true)
+
+	send := func(path string) (int, bool) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+		rec, reached := httptest.NewRecorder(), false
+
+		e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			reached = true
+		})).ServeHTTP(rec, req)
+
+		return rec.Code, reached
+	}
+
+	for range 3 {
+		if code, reached := send("/api/user"); code != http.StatusServiceUnavailable || reached {
+			t.Fatalf(
+				"request before the first read = %d, reached the handler: %t; want 503 and no handler",
+				code,
+				reached,
+			)
+		}
+
+		e.clock.Add(2 * time.Second)
+	}
+
+	if _, reached := send("/health/ready"); !reached {
+		t.Fatal("a probe did not reach its handler")
+	}
+
+	store.down.Store(false)
+
+	if code, reached := send("/api/user"); code != http.StatusOK || !reached {
+		t.Fatalf("request after a good read = %d, reached the handler: %t; want 200", code, reached)
+	}
+}
+
 // TestRemovedHeadersKeepTheLastProviders proves that a read of the providers
 // that fails keeps the last list, so a forged header still reaches no handler.
 func TestRemovedHeadersKeepTheLastProviders(t *testing.T) {

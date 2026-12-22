@@ -442,7 +442,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		agent:      cfg.Agent,
 		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
 		mux:        newPatternMux(),
-		headers:    &headerRuleCache{last: atomic.Pointer[headerRules]{}, reading: sync.Mutex{}},
+		headers:    &headerRuleCache{failedAt: time.Time{}, last: atomic.Pointer[headerRules]{}, reading: sync.Mutex{}},
 		routes:     nil,
 	}
 
