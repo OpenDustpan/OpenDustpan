@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -420,4 +421,129 @@ func TestNewTOTPEnrollmentNeedsEachPort(t *testing.T) {
 	if _, err := mfasvc.NewTOTPEnrollment(full()); err != nil {
 		t.Errorf("full config: %v", err)
 	}
+}
+
+// activeTOTP gives alice an active factor and returns it with the generation of
+// her sessions.
+func (f *totpFixture) activeTOTP(t *testing.T) (mfasvc.NewTOTP, uint64) {
+	t.Helper()
+
+	n := f.enroll(t)
+
+	g, err := f.svc.Confirm(t.Context(), person(alice), in(n.ID, f.code(t, n), 1))
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	return n, g
+}
+
+// freshActor returns an actor of the person id with a fresh step.
+func freshActor(id string) *mfasvc.Actor {
+	a := person(id)
+	a.Fresh = true
+
+	return a
+}
+
+// TestTOTPRemove covers the remove of the active factor: the list shows it, the
+// remove ends the sessions of the person, and a second remove finds nothing.
+func TestTOTPRemove(t *testing.T) {
+	t.Parallel()
+
+	f := newTOTPFixture(t, nil)
+	n, g := f.activeTOTP(t)
+
+	want := []mfasvc.Factor{{ID: n.ID, Kind: mfasvc.FactorKindTOTP, Name: "", Suspended: false}}
+	if got, err := f.svc.Factors(t.Context(), person(alice)); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("factors = %+v, %v; want %+v", got, err, want)
+	}
+
+	next, err := f.svc.Remove(t.Context(), freshActor(alice), n.ID, g)
+	if err != nil || next != g+1 {
+		t.Fatalf("remove = generation %d, %v; want %d", next, err, g+1)
+	}
+
+	if got, listErr := f.svc.Factors(t.Context(), person(alice)); listErr != nil || len(got) != 0 {
+		t.Fatalf("factors after the remove = %+v, %v; want none", got, listErr)
+	}
+
+	entries := f.entries(t, mfasvc.ActionTOTPRemoved)
+	if len(entries) != 1 || len(entries[0].Changes) != 1 || entries[0].Changes[0].Old == nil ||
+		*entries[0].Changes[0].Old != n.ID {
+		t.Fatalf("entries of the remove = %+v, want one that names the factor", entries)
+	}
+
+	if _, err = f.svc.Remove(t.Context(), freshActor(alice), n.ID, next); !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("second remove: err = %v, want ErrNotFound", err)
+	}
+
+	f.wantTOTPRefusals(t, 1, audit.OutcomeDenied)
+}
+
+// TestTOTPRemoveRefusals sends hostile calls to the service. Each one keeps the
+// factor and writes one denial entry.
+func TestTOTPRemoveRefusals(t *testing.T) {
+	t.Parallel()
+
+	f := newTOTPFixture(t, nil)
+	n, g := f.activeTOTP(t)
+
+	noSession := freshActor(alice)
+	noSession.SessionID = ""
+
+	for i, tc := range []struct {
+		name       string
+		a          *mfasvc.Actor
+		id         string
+		generation uint64
+		want       error
+	}{
+		{"no fresh step", person(alice), n.ID, g, mfa.ErrFreshStep},
+		{"no session", noSession, n.ID, g, mfa.ErrWrongPerson},
+		{"no generation", freshActor(alice), n.ID, 0, session.ErrGenerationChanged},
+		{"an ended sign-in", freshActor(alice), n.ID, g - 1, session.ErrGenerationChanged},
+		{"another ID", freshActor(alice), "tot-other", g, mfa.ErrNotFound},
+		{"a hostile ID", freshActor(alice), "tot-a\r\nX", g, mfa.ErrNotFound},
+		{"another person", freshActor(bob), n.ID, 1, mfa.ErrNotFound},
+	} {
+		if _, err := f.svc.Remove(t.Context(), tc.a, tc.id, tc.generation); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+
+		f.wantTOTPRefusals(t, i+1, audit.OutcomeDenied)
+	}
+
+	if got, err := f.store.TOTP(t.Context(), alice); err != nil || got.ID != n.ID {
+		t.Fatalf("factor after the refusals = %+v, %v; want %s", got, err, n.ID)
+	}
+}
+
+// downTOTP is a store whose removes and reads fail.
+type downTOTP struct{ stepup.TOTPStore }
+
+func (downTOTP) TOTP(context.Context, string) (stepup.TOTP, error) {
+	return stepup.TOTP{}, errStoreDown
+}
+
+func (downTOTP) RemoveTOTP(context.Context, stepup.TOTPRemoval, audit.Entry, audit.Entry) (uint64, error) {
+	return 0, errStoreDown
+}
+
+// TestTOTPRemoveFailsClosed proves that a store that is down gives
+// ErrUnavailable and one failure entry for a list and for a remove.
+func TestTOTPRemoveFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newTOTPFixture(t, func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.TOTP = downTOTP{TOTPStore: cfg.TOTP} })
+
+	if _, err := f.svc.Factors(t.Context(), person(alice)); !errors.Is(err, mfa.ErrUnavailable) {
+		t.Errorf("list: err = %v, want ErrUnavailable", err)
+	}
+
+	if _, err := f.svc.Remove(t.Context(), freshActor(alice), "tot-x", 1); !errors.Is(err, mfa.ErrUnavailable) {
+		t.Errorf("remove: err = %v, want ErrUnavailable", err)
+	}
+
+	f.wantTOTPRefusals(t, 2, audit.OutcomeFailure)
 }

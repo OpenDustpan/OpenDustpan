@@ -4,6 +4,7 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -22,7 +23,10 @@ import (
 // aliceID is the principal ID of the person alice.
 const aliceID = "prn-alice"
 
-const totpTarget = "/api/dustpan/v1/me/factors/totp/"
+const (
+	factorsTarget = "/api/dustpan/v1/me/factors"
+	totpTarget    = factorsTarget + "/totp/"
+)
 
 // totpDoc is the answer of an enroll.
 type totpDoc struct {
@@ -188,16 +192,79 @@ func TestTOTPFactorRefusals(t *testing.T) {
 	}
 }
 
-// TestTOTPFactorNeedsASession proves that an access token adds no factor.
+// TestTOTPFactorNeedsASession proves that an access token adds, lists and
+// removes no factor.
 func TestTOTPFactorNeedsASession(t *testing.T) {
 	t.Parallel()
 
 	f := newTOTPFactorFixture(t)
 
-	for _, target := range []string{totpTarget + "enroll", totpTarget + "tot-x/confirm"} {
-		rec := f.asToken(t, "alice", http.MethodPost, target, []byte(`{"code":"123456"}`))
-		if doc := expectPasskeyStatus(t, rec, http.StatusForbidden); doc.ErrorCode != "mfa.session-required" {
-			t.Errorf("%s with a token = %q, want mfa.session-required", target, doc.ErrorCode)
+	for _, tc := range []struct{ method, target, code string }{
+		{http.MethodPost, totpTarget + "enroll", "mfa.session-required"},
+		{http.MethodPost, totpTarget + "tot-x/confirm", "mfa.session-required"},
+		{http.MethodDelete, totpTarget + "tot-x", "mfa.fresh-step-required"},
+		{http.MethodGet, factorsTarget, "mfa.session-required"},
+	} {
+		rec := f.asToken(t, "alice", tc.method, tc.target, []byte(`{"code":"123456"}`))
+		if doc := expectPasskeyStatus(t, rec, http.StatusForbidden); doc.ErrorCode != tc.code {
+			t.Errorf("%s %s with a token = %q, want %s", tc.method, tc.target, doc.ErrorCode, tc.code)
 		}
+	}
+}
+
+// TestTOTPFactorRemove covers the list and the remove over HTTP: the list shows
+// no secret, a session with no fresh step and another person remove nothing,
+// and the remove ends the other sign-ins.
+func TestTOTPFactorRemove(t *testing.T) {
+	t.Parallel()
+
+	f := newTOTPFactorFixture(t)
+	first := f.freshPasskeyClient(t, "alice")
+	doc := enrollTOTP(t, first, `{}`)
+	expectPasskeyStatus(t, first.do(http.MethodPost, totpTarget+doc.ID+"/confirm",
+		[]byte(`{"code":"`+appCode(t, doc)+`"}`)), http.StatusNoContent)
+
+	old := f.passkeyClientOf(t, "alice", f.oldSignIn())
+	bob := f.freshPasskeyClient(t, "bob")
+	fresh := f.freshPasskeyClient(t, "alice")
+
+	listed := fresh.do(http.MethodGet, factorsTarget, nil)
+	expectPasskeyStatus(t, listed, http.StatusOK)
+
+	want := `{"factors":[{"id":"` + doc.ID + `","kind":"totp","name":"","suspended":false}]}`
+	if got := strings.TrimSpace(listed.Body.String()); got != want {
+		t.Errorf("factors = %s, want %s", got, want)
+	}
+
+	target := totpTarget + doc.ID
+	wantFreshRefusal(t, "an old sign-in", old.do(http.MethodDelete, target, nil))
+
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"another person": bob.do(http.MethodDelete, target, nil),
+		"hostile ID":     fresh.do(http.MethodDelete, totpTarget+"tot-a%0d%0aX", nil),
+		"unknown ID":     fresh.do(http.MethodDelete, totpTarget+"tot-x", nil),
+	} {
+		if got := expectPasskeyStatus(t, rec, http.StatusNotFound); got.ErrorCode != "mfa.factor-not-found" {
+			t.Errorf("%s = %q, want mfa.factor-not-found", name, got.ErrorCode)
+		}
+	}
+
+	if got := countOf(serverActions(t, f.store, audit.OutcomeDenied), mfasvc.ActionTOTPRefused); got != 3 {
+		t.Errorf("denial entries = %d, want 3", got)
+	}
+
+	removed := fresh.do(http.MethodDelete, target, nil)
+	expectPasskeyStatus(t, removed, http.StatusNoContent)
+
+	if len(removed.Result().Cookies()) == 0 {
+		t.Error("the browser of the remove got no new session")
+	}
+
+	if rec := old.do(http.MethodGet, factorsTarget, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the other sign-in = %d, want 401", rec.Code)
+	}
+
+	if _, err := f.store.TOTP(t.Context(), aliceID); err == nil {
+		t.Error("the factor is still active")
 	}
 }

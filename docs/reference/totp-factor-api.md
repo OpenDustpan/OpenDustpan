@@ -1,8 +1,8 @@
 # TOTP factor API
 
 A person can add an authenticator app as a second factor. The app shows a new
-code of 6 digits every 30 seconds. This page describes the two routes that add
-the factor. This version has no route that lists or removes it.
+code of 6 digits every 30 seconds. This page describes the routes that add,
+list and remove the factor.
 
 The paths of the API start with `/api/dustpan/v1`.
 
@@ -12,9 +12,11 @@ The paths of the API start with `/api/dustpan/v1`.
 | --- | --- |
 | `POST /me/factors/totp/enroll` | 201 with the secret of a pending factor |
 | `POST /me/factors/totp/{id}/confirm` | 204, and the factor is active |
+| `GET /me/factors` | 200 with the passkeys and the active TOTP factor of the caller |
+| `DELETE /me/factors/totp/{id}` | 204, and the factor is gone |
 
-Each route needs the action `caller:manage-sign-in`, which every person who
-signs in holds with no grant. Each route needs the console session of a person.
+The `GET` needs the action `caller:read`, and each other route needs
+`caller:manage-sign-in`. Every person who signs in holds both with no grant. Each route needs the console session of a person.
 A request with an access token gets 403 with `mfa.session-required`.
 
 The routes are present only when the server has a console sign-in, settings and
@@ -63,6 +65,32 @@ every session of the person. The browser that sent the request gets a new sessio
 cookie. This session has no fresh step. The code of the confirm does not work
 again at a sign-in, so wait for the next code.
 
+## List
+
+The list holds no secret. A pending factor is not in the list. `suspended` is
+`true` for a factor that the server refuses:
+
+```json
+{
+  "factors": [
+    { "id": "pky-...", "kind": "passkey", "name": "Laptop", "suspended": false },
+    { "id": "tot-...", "kind": "totp", "name": "", "suspended": false }
+  ]
+}
+```
+
+To remove a passkey, use `DELETE /me/passkeys/{id}`.
+
+## Remove
+
+The remove needs a fresh step of the session, also when `freshAuthEnabled` is
+off. An enrollment code is not enough. The remove ends every session of the
+person, and the browser that sent the request gets a new session cookie. This
+session has no fresh step.
+
+A person who removes the last factor needs a new enrollment code, or a sign-in
+that gives a fresh step, to add the next one.
+
 ## Errors
 
 | Status | Error code | Cause |
@@ -71,6 +99,7 @@ again at a sign-in, so wait for the next code.
 | 403 | `mfa.fresh-step-required` | The request has no fresh step and no enrollment code, or the sign-in ended. |
 | 403 | `mfa.second-factor-failed` | The code is wrong or expired, the ID names no pending factor of the person, or the factors are locked. |
 | 403 | `mfa.session-required` | The request has no console session of a person. |
+| 404 | `mfa.factor-not-found` | The ID names no active TOTP factor of the caller. |
 | 503 | `mfa.unavailable` | A store cannot answer. |
 
 Each code counts as one attempt in the lock of the factors, also a correct one.
@@ -82,6 +111,7 @@ Each code counts as one attempt in the lock of the factors, also a correct one.
 | --- | --- |
 | `totp.enrolled` | The server made a pending factor. |
 | `totp.confirmed` | The first code made the factor active. |
+| `totp.removed` | The person removed the factor. The entry names it. |
 | `totp.refused` | The server refused a request. The entry has the reason. |
 
 No entry holds a code or a secret.
