@@ -49,6 +49,7 @@ func newSessionPolicyHandler(t *testing.T, authz identity.Authorizer) (*sqlite.S
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

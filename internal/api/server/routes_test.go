@@ -372,6 +372,7 @@ func newServiceBackedHandlerAt(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:      nil,
 		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
@@ -1462,6 +1463,8 @@ func freshAuthRoutes() []string {
 		"POST /api/server/groups/{id}/members",
 		"DELETE /api/server/groups/{id}/members/{principal}",
 		"DELETE /api/server/groups/{id}",
+		"PUT /api/server/groups/{id}/trust",
+		"DELETE /api/server/groups/{id}/trust",
 		"POST /api/dustpan/v1/audit/chain",
 		"POST /api/dustpan/v1/local-users/reset",
 		"POST /api/dustpan/v1/me/password",
@@ -1827,6 +1830,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 	}
 
 	full := &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2023,6 +2027,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2081,6 +2086,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	without, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

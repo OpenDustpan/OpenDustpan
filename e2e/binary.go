@@ -171,6 +171,9 @@ type backendConfig struct {
 	// auditChain passes --audit-chain with this value when set, so a test
 	// restarts the server with another setting of the audit chain.
 	auditChain string
+	// freshAuthEnabled passes --fresh-auth-enabled with this value when set, so
+	// a test restarts the server with a lock of the setting.
+	freshAuthEnabled string
 	// components passes --components with this value when set, so a test
 	// runs servers that have only some components. Empty keeps the default,
 	// which runs all of them.
@@ -598,6 +601,10 @@ func serveArgs(cfg backendConfig, port string) []string {
 		args = append(args, "--audit-chain", cfg.auditChain)
 	}
 
+	if cfg.freshAuthEnabled != "" {
+		args = append(args, "--fresh-auth-enabled="+cfg.freshAuthEnabled)
+	}
+
 	if cfg.components != "" {
 		args = append(args, "--components", cfg.components)
 	}
@@ -886,6 +893,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 		tokens:            e.backendCfg.tokens,
 		deltaCutoff:       0,
 		auditChain:        "",
+		freshAuthEnabled:  "",
 		components:        "",
 		instanceName:      "",
 		publicURL:         "",
@@ -1393,6 +1401,7 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		deltaCutoff:       in.deltaCutoff,
 		disableJournaling: in.disableJournaling,
 		auditChain:        "",
+		freshAuthEnabled:  "",
 		components:        "",
 		instanceName:      "",
 		signIn:            nil,

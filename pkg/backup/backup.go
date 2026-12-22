@@ -283,6 +283,7 @@ var Tables = []string{
 	"notification_sinks",
 	"notification_sink_secrets",
 	"notification_sink_refs",
+	"agent_probe_usage",
 	"agent_secret_items",
 	"agent_connection_current",
 	"agent_secret_refs",

@@ -60,7 +60,7 @@ Package `pkg/installation`:
   - `DeleteBootstrapToken(ctx context.Context, id string, e audit.Entry) error`: `ErrTokenRecordNotFound`, `ErrInvalidAgreement`, `ErrUnavailable`.
 - `type TokenPlan struct { Add []StoredToken; Drop []RecordedToken }`.
 
-Each method that writes also returns the error of the binary minimum. `RecordedAt` is the time of the entry `e`.
+Each method that writes also returns the error of the binary minimum. `RecordedAt` is the time that the caller gives in `e`. The store can give the stored entry another time, from its own clock.
 
 Package `pkg/dustpan`: `func WithAgreementStore(installation.AgreementStore) Option`. A built-in store sets it. Without it, the server compares nothing.
 

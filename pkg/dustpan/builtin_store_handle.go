@@ -72,12 +72,18 @@ type workspaceStorePorts interface {
 type AccessStorePorts interface {
 	inventory.Reader
 	ipallow.Store
-	audit.ServerStore
-	audit.MultiAppender
+	auditStorePorts
 	principalStorePorts
 	accesstoken.Store
 	hostRecoveryStorePorts
 	tempadmin.Store
+}
+
+// auditStorePorts holds the ports of the audit log.
+type auditStorePorts interface {
+	audit.ServerStore
+	audit.MultiAppender
+	audit.ObjectLister
 }
 
 // principalStorePorts holds the principal records, the transactional disable

@@ -361,18 +361,18 @@ func testAgreementTokens(t *testing.T, s AgreementStore) {
 
 	requireAgreementPositions(t, s)
 
-	if plan := recordAgreementTokens(t, s, 0, "va", "vb"); len(plan.Add) != 2 {
+	if plan := recordAgreementTokens(t, s, 0, "VA", "VB"); len(plan.Add) != 2 {
 		t.Errorf("first plan = %+v, want two new tokens", plan)
 	}
 
-	if plan := recordAgreementTokens(t, s, 1, "va", "vb"); !plan.Empty() {
+	if plan := recordAgreementTokens(t, s, 1, "VA", "VB"); !plan.Empty() {
 		t.Errorf("second plan = %+v, want no change", plan)
 	}
 
-	recordAgreementTokens(t, s, 2, "va", "vc")
+	recordAgreementTokens(t, s, 2, "VA", "VC")
 
 	// The instance that still has the earlier token of the position starts.
-	if plan := recordAgreementTokens(t, s, 3, "va", "vb"); !plan.Empty() {
+	if plan := recordAgreementTokens(t, s, 3, "VA", "VB"); !plan.Empty() {
 		t.Errorf("plan of the earlier list = %+v, want no change", plan)
 	}
 
@@ -386,8 +386,9 @@ func testAgreementTokens(t *testing.T, s AgreementStore) {
 		t.Errorf("changes of the newest entry = %+v, want the row %s", entries[0].Changes, rows[2].ID)
 	}
 
+	// The verifiers are uppercase, because a random row ID and a hash are not.
 	for i := range entries {
-		if text := fmt.Sprintf("%+v", entries[i]); strings.Contains(text, "vb") || strings.Contains(text, "vc") {
+		if text := fmt.Sprintf("%+v", entries[i]); strings.Contains(text, "VB") || strings.Contains(text, "VC") {
 			t.Errorf("the entry %s holds a verifier", text)
 		}
 	}

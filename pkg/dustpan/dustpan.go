@@ -69,6 +69,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -209,6 +210,7 @@ type settings struct {
 	secretKeys      secret.KeyStore
 	secretWrapper   secret.Wrapper
 	streamStop      *streamStop
+	pollStop        *pollStop
 	workspaceStore  workspace.Store
 	stateStore      workspace.StateStore
 	blobStore       blob.Store
@@ -734,6 +736,9 @@ type Server struct {
 	// starts. drainPeriod is the length of the drain.
 	ready       *readiness
 	drainPeriod time.Duration
+	// polls ends the waiting polls of the runners when Run shuts down the HTTP
+	// server.
+	polls *pollStop
 	// auditChainEvery is the period of the audit chain check: the schedule
 	// audit-chain-check, or the loop of each instance without a durable
 	// store.
@@ -879,6 +884,7 @@ func defaultSettings() *settings {
 		secretKeys:              nil,
 		secretWrapper:           nil,
 		streamStop:              &streamStop{stopped: atomic.Bool{}},
+		pollStop:                newPollStop(),
 		workspaceStore:          nil,
 		stateStore:              nil,
 		blobStore:               nil,
@@ -1339,7 +1345,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
 		observed: observed,
 		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
+		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
@@ -1963,6 +1969,7 @@ func newTofuHTTPHandler(
 	}
 
 	handler, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Authenticator: cfg.authenticator,
 		Authorizer:    cfg.authorizer,
 		Logger:        cfg.logger,
@@ -2048,8 +2055,10 @@ func newTFEHandler(
 		return nil, err
 	}
 
+	grants := grantHolders{access: svc.access}
+
 	registryProtocol, err := newRegistryProtocol(
-		cfg, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
+		cfg, grants, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
 	)
 	if err != nil {
 		return nil, err
@@ -2527,7 +2536,9 @@ func newSessionPolicyService(cfg *settings) (*session.Policies, error) {
 // in this time. A forgotten Start so fails at the first request, and not
 // open. A backup that a request starts waits for a worker. An SDK user who
 // serves Handler without Run must call Work on the service that Backups
-// returns, or no instance runs the backup.
+// returns, or no instance runs the backup. Only Run ends the waiting polls of
+// the runners at a stop: http.Server.Shutdown of your own server can wait up to
+// 50 seconds for each of them.
 func (s *Server) Handler() http.Handler {
 	return s.handler
 }
@@ -2652,7 +2663,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 // newHTTPServer returns the HTTP server that serves the handler on ln.
 func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server {
-	return &http.Server{
+	srv := &http.Server{
 		Addr:              ln.Addr().String(),
 		Handler:           s.handler,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -2660,6 +2671,12 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		MaxHeaderBytes:    maxHeaderBytes,
 		TLSConfig:         tlsCfg,
 	}
+
+	if s.polls != nil {
+		srv.RegisterOnShutdown(s.polls.stop)
+	}
+
+	return srv
 }
 
 // startBackupWorker claims and runs backup, restore and store check operations
@@ -3233,7 +3250,14 @@ func newPulumiHandler(
 		sessionPolicy = policies
 	}
 
-	regSvc, err := newRegistryService(cfg, deps.console.ring, func() { observed.IncAuditAppendFailure() })
+	grants := grantHolders{access: svc.access}
+
+	regSvc, err := newRegistryService(
+		cfg,
+		grants,
+		deps.console.ring,
+		func() { observed.IncAuditAppendFailure() },
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -3299,11 +3323,19 @@ func newAuditHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		reader = nil
 	}
 
+	// A store that keeps no ObjectLister answers 501 on a list with objectID;
+	// the SQL stores keep one.
+	objects, ok := cfg.namespaceStore.(audit.ObjectLister)
+	if !ok {
+		objects = nil
+	}
+
 	handler, err := auditapi.NewHandler(auditapi.Config{
 		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Entries:       entries,
 		EntryReader:   reader,
+		ObjectLister:  objects,
 		Authenticator: cfg.authenticator,
 		Authorizer:    cfg.authorizer,
 		Sessions:      cfg.sessionCookies,
@@ -3602,7 +3634,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 
 	serverAPI, err := newServerHandler(&serverHandlerInputs{
 		lockStatic:    ipAllowlistStatic(cfg),
-		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
+		authenticator: cfg.authenticator, authorizer: cfg.authorizer, addressGate: routeAddressGate(cfg),
 		store: cfg.namespaceStore, namespaces: deps.services.namespaces, access: deps.services.access,
 		reach:  reach,
 		tokens: deps.services.tokens, deleted: deps.services.deleted, stateWrite: deps.services.stateWrite.effective(),
@@ -3800,6 +3832,17 @@ func newPrincipalService(cfg *settings, grants *access.Service) (*principal.Serv
 		svc = svc.WithInstallationReach(installationReach)
 	} else {
 		svc = svc.WithInstallationReach(noInstallationReach{})
+	}
+
+	// Without grants there is no reach to compare, so the service has no trust
+	// port and refuses each trust change.
+	if grants != nil {
+		fresh, err := tokenFreshGuardOf(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("group trust freshness: %w", err)
+		}
+
+		svc = svc.WithGroupTrust(grants, fresh)
 	}
 
 	if settingsSvc := newSettingService(cfg, cfg.namespaceStore); settingsSvc != nil {
@@ -4360,6 +4403,9 @@ func withRequestLog(
 
 		ctx = requestid.WithContext(ctx, id)
 		ctx = authgate.WithRequest(ctx, gateSource(resolved))
+		// The gate answers the adapter from memory, so the check of the durable
+		// claim must have its place before this first authentication.
+		ctx = jobclaim.WithRequest(ctx)
 		// The request log and the adapter resolve the token separately. The
 		// scope keeps one sign-in entry of a temporary administrator for
 		// the request.
