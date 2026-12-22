@@ -84,14 +84,15 @@ An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
 `rejoinCommand`, with the URL, the pool and the name filled in.
 
 The field `network` names the network that a step uses. The server gets it
-from the isolation:
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
 
 - `host`: the network of the machine, for the isolation `process`. A step can
   reach the services on localhost, the local network, and the metadata service
   of a cloud machine.
 - `separate`: a network of the sandbox or the pod, for `kubernetes`,
-  `firecracker` and `gvisor`. This is not an egress limit. The network can have
-  a route to other networks.
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each

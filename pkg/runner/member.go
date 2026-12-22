@@ -44,8 +44,8 @@ const (
 	// machine coordinator.
 	IsolationGVisor Isolation = "gvisor"
 	// IsolationProcess is a child process of the machine coordinator in
-	// its own namespaces, with no kernel boundary. It is weaker than the
-	// other kinds and is for tests. A pool allows it only when its
+	// its own namespaces, with no kernel boundary and on the network of the
+	// host. It is weaker than the other kinds and is for tests. A pool allows it only when its
 	// Isolation lists it.
 	IsolationProcess Isolation = "process"
 )

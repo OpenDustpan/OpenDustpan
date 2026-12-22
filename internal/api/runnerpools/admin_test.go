@@ -355,11 +355,29 @@ func TestRunnerManagement(t *testing.T) {
 	}
 }
 
+// unknownIsolation is a store with one more runner. This server does not know its
+// isolation.
+type unknownIsolation struct{ runner.MemberStore }
+
+func (s unknownIsolation) Runners(ctx context.Context, pool string) ([]runner.Runner, error) {
+	all, err := s.MemberStore.Runners(ctx, pool)
+	if err != nil || len(all) == 0 {
+		return all, err
+	}
+
+	other := all[0]
+	other.ID, other.Name, other.Isolation = "rnr_other", "other", "vm"
+
+	return append(all, other), nil
+}
+
 // TestRunnerListNamesTheNetwork joins a runner of each isolation of a machine.
 func TestRunnerListNamesTheNetwork(t *testing.T) {
 	t.Parallel()
 
-	e := newEnv(t)
+	e := newEnvServing(t, openSQLite, func(_ stores, opts *serveOptions) {
+		opts.mutate = func(cfg *runnerpools.Config) { cfg.Members = unknownIsolation{cfg.Members} }
+	})
 
 	status, body := e.admin(http.MethodPost, "/api/dustpan/v1/namespaces/acme/runner-pools",
 		map[string]any{"name": "prod", "purpose": "jobs", "isolation": []string{"gvisor", "process"}})
@@ -399,6 +417,7 @@ func TestRunnerListNamesTheNetwork(t *testing.T) {
 
 	decode(t, body, &list)
 
+	want["vm"] = "host"
 	got := map[string]string{}
 	for _, r := range list.Runners {
 		got[r.Isolation] = r.Network
