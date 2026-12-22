@@ -184,7 +184,9 @@ func endAfterTakeover(t *testing.T, h Harness, f fixture, tc *endCall, unit stri
 		t.Fatalf("Renew by the new holder after %s = %v", tc.name, err)
 	}
 
-	record(t, h, &b, beginApply(&b))
+	record(t, h, &b, endApply(&b))
+
+	endSteps(t, h, &b)
 
 	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish by the new holder after %s = %v", tc.name, err)
@@ -207,6 +209,8 @@ func testEndFenceChanges(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
+
 		before := jobOf(t, h, j.ID)
 		fence := f.fence
 
@@ -263,6 +267,7 @@ func testEndCancelBetween(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		// A cancel changes the job between the read and the end: the claimer reads
 		// the job again, and ends the operation and the job in one write.
@@ -460,6 +465,7 @@ func testEndSurvivesRequest(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		// The runner dropped its connection: the context of the request ended.
 		ctx, cancel := context.WithCancel(t.Context())
@@ -512,6 +518,8 @@ func testClaimAudit(t *testing.T, h Harness) {
 		t.Fatalf("entries after the claim of a plan phase = %d, want 0", len(got))
 	}
 
+	endSteps(t, h, &p)
+
 	if err := h.Claimer.Finish(t.Context(), p.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish of the plan phase = %v", err)
 	}
@@ -555,6 +563,8 @@ func testClaimAudit(t *testing.T, h Harness) {
 	if got = claimEntriesOf(t, h, f); len(got) != 2 || got[1].Subject != runnerTwo {
 		t.Fatalf("entries after the second claim = %d; want 2, the second for runner-2", len(got))
 	}
+
+	endSteps(t, h, &b)
 
 	before = len(allEntries(t, h, f))
 

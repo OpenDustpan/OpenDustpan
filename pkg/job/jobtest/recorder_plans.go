@@ -640,6 +640,8 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 	p := putPlan(t, h, a)
 
+	endSteps(t, h.Harness, a)
+
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}

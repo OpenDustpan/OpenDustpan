@@ -60,6 +60,14 @@ func newSessionJobs() *sessionJobs {
 	}
 }
 
+// endPlan records the end of each step of the plan phase, with no call.
+func (f *sessionJobs) endPlan() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ended["init"], f.ended["plan"] = 0, 0
+}
+
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -192,7 +200,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		}
 
 		records = append(records, job.StepRecord{
-			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
+			Name: name, Token: 1, ExitCode: code, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0), Log: ref,
 			Earlier:     nil,
 			CleanupMode: "",
 			RunAs:       nil,
