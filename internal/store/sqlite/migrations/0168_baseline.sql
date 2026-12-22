@@ -217,7 +217,8 @@ CREATE TABLE principals (
     name          TEXT,
     CONSTRAINT principals_name CHECK (CASE
         WHEN kind = 'service' AND namespace_id IS NOT NULL
-            THEN name IS NOT NULL AND name <> '' AND subject = 'namespace-principal:' || id
+            THEN name IS NOT NULL AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND length(name) = length(CAST(name AS BLOB))
+                AND name GLOB '[A-Za-z0-9]*' AND name NOT GLOB '*[^A-Za-z0-9._@+-]*' AND subject = 'namespace-principal:' || id
         ELSE name IS NULL AND lower(substr(subject, 1, 20)) <> 'namespace-principal:'
     END)) STRICT;
 

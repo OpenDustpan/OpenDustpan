@@ -242,7 +242,8 @@ const jsonMediaType = "application/json"
 // refuseOwner returns identity.ErrUnauthenticated, wrapped, for the owner of a
 // session that no session can act as. A dev person is refused when the Checker
 // has the option RefuseDevSubjects. The namespace service principal is refused
-// for each kind of installation: the sign-in refuses its subject too.
+// for each kind of installation: the sign-in refuses its subject too. So is a
+// housekeeping principal and a service principal of a namespace.
 func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 	if c.refuse && principal.IsDevSubject(subject) {
 		if c.onRefused != nil {
@@ -264,6 +265,14 @@ func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 	if principal.IsHousekeepingSubject(subject) {
 		return fmt.Errorf("%w: a session cannot act as a housekeeping principal: %w", identity.ErrUnauthenticated,
 			principal.ErrHousekeepingPrincipal)
+	}
+
+	// Defense in depth: the sign-in refuses the subject of a service principal
+	// of a namespace too. This check stays so that a session row of a restore
+	// never acts as such a principal, and it does not rely on the sign-in.
+	if principal.IsNamespaceSubject(subject) {
+		return fmt.Errorf("%w: a session cannot act as a service principal of a namespace",
+			identity.ErrUnauthenticated)
 	}
 
 	return nil

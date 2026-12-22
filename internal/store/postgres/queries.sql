@@ -3597,14 +3597,16 @@ ON CONFLICT DO NOTHING;
 SELECT principal_id, subject, expires_at_ms, created_at_ms, created_by, reason, ended_at_ms, review_opened_at_ms
 FROM temp_admins WHERE principal_id = $1;
 
--- name: GetTempAdminBySubject :one
+-- name: GetTempAdminBySubject :many
 -- Answers the record of the live principal with the subject. A record of a
 -- deleted principal never answers, so a new person with a reused subject
--- is not the old temporary administrator.
+-- is not the old temporary administrator. Reads two rows at most, so that the
+-- adapter refuses a subject of two principals.
 SELECT t.principal_id, t.subject, t.expires_at_ms, t.created_at_ms, t.created_by, t.reason, t.ended_at_ms, t.review_opened_at_ms
 FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
-WHERE p.subject = $1 AND p.deleted_at_ms IS NULL;
+WHERE p.subject = $1 AND p.deleted_at_ms IS NULL
+LIMIT 2;
 
 -- name: ListTempAdmins :many
 SELECT principal_id, subject, expires_at_ms, created_at_ms, created_by, reason, ended_at_ms, review_opened_at_ms

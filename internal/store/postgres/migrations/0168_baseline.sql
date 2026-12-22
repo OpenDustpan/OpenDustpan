@@ -1296,7 +1296,7 @@ CREATE TABLE principals (
     name text,
     CONSTRAINT principals_name CHECK (CASE
         WHEN kind = 'service' AND namespace_id IS NOT NULL
-            THEN name IS NOT NULL AND name <> '' AND subject = 'namespace-principal:' || id
+            THEN name IS NOT NULL AND name ~ '^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$' AND subject = 'namespace-principal:' || id
         ELSE name IS NULL AND lower(substr(subject, 1, 20) COLLATE "C") <> 'namespace-principal:'
     END)
 );
