@@ -566,8 +566,8 @@ func deleteJobsPool(t *testing.T, p *followsPlan) {
 		t.Fatalf("no runner pools for %T", s)
 	}
 
-	namespace := identity.NamespaceObject(p.row.Unit.Namespace)
-	f, e := storetest.GrantWrite(t, p.records, namespace, followsNow(), "runner-pool:test")
+	object := identity.NamespaceObject(p.row.Unit.Namespace)
+	f, e := storetest.GrantWrite(t, p.records, object, followsNow(), "runner-pool:test")
 	if err := pools.DeletePool(t.Context(), p.pool, f, []audit.Entry{e}); err != nil {
 		t.Fatal(err)
 	}
