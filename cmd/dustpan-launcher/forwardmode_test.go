@@ -886,3 +886,49 @@ func TestForwardModeWaitsAfterAcceptErrors(t *testing.T) {
 		}
 	})
 }
+
+// someAccept is a listener that gives a connection after each nine errors.
+type someAccept struct{ fullAccept }
+
+func (l *someAccept) Accept() (net.Conn, error) {
+	c, err := l.fullAccept.Accept()
+	if l.calls.Load()%10 != 0 {
+		return c, err
+	}
+
+	conn, peer := net.Pipe()
+	if err = peer.Close(); err != nil {
+		return nil, fmt.Errorf("close the peer: %w", err)
+	}
+
+	return conn, nil
+}
+
+// TestForwardModeAcceptResetsTheWait checks that a good accept starts the waits
+// again from the shortest one.
+//
+// Guard under test: the reset of the wait in serve.
+func TestForwardModeAcceptResetsTheWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		ln := &someAccept{calls: atomic.Int64{}}
+		if err = f.serve(ctx, ln); err != nil {
+			t.Fatalf("serve = %v, want nil at the end of the context", err)
+		}
+
+		// Nine waits take about 2.3 seconds. With no reset, almost each wait
+		// takes one second.
+		if got := ln.calls.Load(); got < 200 {
+			t.Errorf("%d accepts in one minute, want 200 or more", got)
+		}
+	})
+}
