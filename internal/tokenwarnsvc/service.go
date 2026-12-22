@@ -44,7 +44,7 @@ type NamespaceReader interface {
 // Config holds the dependencies of the hourly job. The outbox must also
 // implement notify.Fetcher to count only the rows that this run inserted.
 // Principal is the housekeeping principal of the job. The job has no default
-// principal: Authorizer must allow it AuditAction on the installation.
+// principal: Authorizer must allow it Action on the installation.
 type Config struct {
 	Tokens     TokenLister
 	Owners     OwnerReader
@@ -81,8 +81,11 @@ var (
 	errHome   = errors.New("token warnings: namespace failed")
 	errAppend = errors.New("token warnings: append failed")
 	errCount  = errors.New("token warnings: count failed")
-	errAudit  = errors.New("token warnings: audit failed")
 )
+
+// ErrAudit reports a denied run whose audit entry was not written. The caller
+// can run the job again to write the entry.
+var ErrAudit = errors.New("token warnings: audit failed")
 
 // New checks the dependencies before the scheduler starts.
 func New(cfg Config) (*Service, error) {
@@ -99,7 +102,9 @@ func New(cfg Config) (*Service, error) {
 // Before it reads a token, the run asks the authorizer whether its principal
 // may do Action on the installation. A denial, or an authorizer that cannot
 // decide, reads and writes nothing: the run appends one audit entry with the
-// outcome denied and returns an error that wraps identity.ErrDenied.
+// outcome denied and returns an error that wraps identity.ErrDenied. Each run
+// that is denied writes its own entry, so a caller must not retry it, unless the
+// error wraps ErrAudit too: then the entry was not written.
 func (s *Service) Run(ctx context.Context) (int, error) {
 	if err := s.authorize(ctx); err != nil {
 		return 0, err
@@ -365,7 +370,7 @@ func (s *Service) authorize(ctx context.Context) error {
 	}
 
 	if auditErr := s.recordDenied(ctx, reason); auditErr != nil {
-		return errors.Join(denied, errAudit)
+		return errors.Join(denied, auditErr)
 	}
 
 	return denied
@@ -385,8 +390,13 @@ func (s *Service) recordDenied(ctx context.Context, reason string) error {
 		Reason: reason, Origin: nil,
 	}
 
-	if _, err := s.cfg.Audit.AppendServer(ctx, entry); err != nil {
-		return errAudit
+	_, err := s.cfg.Audit.AppendServer(ctx, entry)
+	if errors.Is(err, maintenance.ErrInMaintenance) {
+		return errors.Join(ErrAudit, maintenance.ErrInMaintenance)
+	}
+
+	if err != nil {
+		return ErrAudit
 	}
 
 	return nil
