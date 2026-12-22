@@ -1092,6 +1092,14 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Checks:   "Check of an access limit with the effect permit returns one diagnostic for it and a nil error.",
 		},
 		{
+			Name:     "check-refuses-whole-context",
+			Method:   gate.Engine.Check,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "unless"), pid(fx.acme, "limit")},
+			Want:     nil,
+			Checks:   "Check refuses a gate whose unless uses context as a whole value, and an access limit that does so.",
+		},
+		{
 			Name:     "check-refuses-second-policy",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.acme},

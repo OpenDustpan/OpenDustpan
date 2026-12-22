@@ -47,7 +47,9 @@ gate reads the keys.
 3. **The save refuses, it does not only warn.** A condition that reads a field
    names the flag of that field in the same clause. A condition cannot use
    `context` as a whole value, because the save then cannot see which facts it
-   reads. The save does not prove that the flag has an effect on the result.
+   reads. The rule for `context` holds for each gate, at `state.write` too, and
+   for each access limit. The save does not prove that the flag has an effect on
+   the result.
 4. **A built-in gate or a starter pack that reads the keys fails closed.** It
    treats `change.available == false` as a match of its deny or approval
    outcome, as ADR 226 decision 3 says.

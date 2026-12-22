@@ -38,10 +38,14 @@ If a clause reads a field of the group `change` or of the group `paths` and does
 
 ### Requirement: Refuse the whole context
 
-If a condition uses `context` in another form than `context` with the name of a group, then the server SHALL refuse the save.
+If a condition of a gate, the `unless` of a gate or an access limit uses `context` in another form than `context` with the name of a fact or a group, then the server SHALL refuse the save.
 
 #### Scenario: Context in a record
 - **WHEN** a caller saves a gate whose condition is `{"a": context}.a.change.inputKeys.contains("cidr")`
+- **THEN** the save is refused with `gate.ErrInvalid`
+
+#### Scenario: Context in an access limit
+- **WHEN** a caller saves an access limit whose clause reads `{"a": context}.a.principal.credential`
 - **THEN** the save is refused with `gate.ErrInvalid`
 
 ### Requirement: Hold the changed paths in the group paths

@@ -78,6 +78,10 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 // independentOfState checks both clauses, including branches that short-circuit.
 // Stop at a read of the flag or of another group. A use of the whole context
 // or state record can read the contents indirectly.
+//
+// Defense in depth: checkReads refuses the whole context first. The check here
+// stays and does not rely on it, so that such a policy never counts as
+// independent of the state.
 func independentOfState(p *xast.Policy) bool {
 	independent := true
 	visit := func(n xast.IsNode) bool {
@@ -305,7 +309,7 @@ func checkWholeContext(body xast.Node) error {
 	})
 
 	if contexts > groups {
-		return fmt.Errorf("%w: name the group of the fact after context, for example context.plan", errPolicy)
+		return fmt.Errorf("%w: name one fact or group after context, for example context.principal", errPolicy)
 	}
 
 	return nil

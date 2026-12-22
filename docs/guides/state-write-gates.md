@@ -250,6 +250,10 @@ also read `context.state.available`. When the flag is `false`, the two facts
 hold the zero value, and a condition such as `context.state.removed.contains("x")`
 never matches. The condition does not fail and the server does not warn.
 
+Name one fact or group after `context`. The server refuses a gate and an access
+limit that use `context` as a whole value, for example `context == context`, with
+the code `gate.invalid`.
+
 ### Which write fills which fact
 
 | Write | `state.available` | `state.resources` and `state.removed` |

@@ -705,6 +705,19 @@ func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 	}
 }
 
+// runCheckRefusesWholeContext checks the two places that the condition of a gate
+// does not cover: the unless clause and an access limit.
+func runCheckRefusesWholeContext(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	fx := newFixtures()
+
+	checkRefused(t, e, plannedSchema(), gatePolicy(pid(fx.acme, "unless"), pointPlanned, "true",
+		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`))
+	checkRefused(t, e, accessSchema(), limitPolicy(pid(fx.acme, "limit"),
+		`forbid (principal, action, resource) when { {"a": context}.a.principal.credential == "job-token" };`))
+}
+
 func runCheckRefusesTypeError(t *testing.T, e gate.Engine) {
 	t.Helper()
 
@@ -801,6 +814,7 @@ func engineRunners() map[string]engineRunner {
 		"canceled-context":                      runCanceledContext,
 		"check-accepts-valid":                   runCheckAcceptsValid,
 		"check-refuses-permit-limit":            runCheckRefusesPermitLimit,
+		"check-refuses-whole-context":           runCheckRefusesWholeContext,
 		"check-refuses-second-policy":           runCheckRefusesSecondPolicy,
 		"check-refuses-action":                  runCheckRefusesAction,
 		"check-refuses-unknown-attribute":       runCheckRefusesUnknownAttribute,

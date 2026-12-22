@@ -19,6 +19,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | 422 `gate.invalid` when a condition reads the keys or the changed paths and does not read the flag of the group | Each clause that reads `context.change` must read `context.change.available`. | `PUT /api/dustpan/v1/namespaces/{namespace}/gates/{id}` |
+| 422 `gate.invalid` when a gate or an access limit uses `context` as a whole value | Name one fact or group after `context`, for example `context.principal`. | `PUT /api/dustpan/v1/namespaces/{namespace}/gates/{id}` |
 
 Evidence for the claims above:
 
@@ -30,6 +31,7 @@ Evidence for the claims above:
 - The fact group `change` gets the field `available`.
 - The field `change.paths` moves to `paths.changed`, because `paths.available` already says whether the server knows the changed paths.
 - The evaluation of a change goes on when the server does not know the input keys.
+- The save refuses each gate and each access limit that uses `context` as a whole value.
 - The fact schemas of `change.propose`, `change.planned` and `change.apply` have the version 1.1.
 
 Out of scope:
