@@ -135,6 +135,13 @@ func TestPathSetValidation(t *testing.T) {
 		"three stars":          {pathSet(acme, id, "a/***"), gate.ErrInvalid, "whole segment"},
 		"line break":           {pathSet(acme, id, "a\nb"), gate.ErrInvalid, "control character"},
 		"NUL":                  {pathSet(acme, id, "a\x00b"), gate.ErrInvalid, "control character"},
+		"zero-width space":     {pathSet(acme, id, "a\u200bb"), gate.ErrInvalid, "hidden character"},
+		"right-to-left mark":   {pathSet(acme, id, "a\u202eb"), gate.ErrInvalid, "hidden character"},
+		"line separator":       {pathSet(acme, id, "a\u2028b"), gate.ErrInvalid, "hidden character"},
+		"DEL":                  {pathSet(acme, id, "a\x7fb"), gate.ErrInvalid, "hidden character"},
+		"replacement":          {pathSet(acme, id, "a\ufffdb"), gate.ErrInvalid, "U+FFFD"},
+		"one closing bracket":  {pathSet(acme, id, "a]b"), gate.ErrInvalid, "holds one of"},
+		"one closing brace":    {pathSet(acme, id, "a}b"), gate.ErrInvalid, "holds one of"},
 		"text that is no UTF8": {pathSet(acme, id, "a\xffb"), gate.ErrInvalid, "UTF-8"},
 	}
 
@@ -333,12 +340,19 @@ func TestPathSetServiceRefusesTheScopeFirst(t *testing.T) {
 func TestPathSetErrorIsShort(t *testing.T) {
 	t.Parallel()
 
-	err := pathSet(gate.NamespaceScope("acme"), "x", strings.Repeat("\x01", 8000)).Validate()
-	if err == nil || !errors.Is(err, gate.ErrInvalid) {
-		t.Fatalf("Validate() = %v, want ErrInvalid", err)
-	}
+	twice := strings.Repeat("é", gate.MaxPathSetBytes/4)
 
-	if size := len(err.Error()); size > 2048 {
-		t.Errorf("the error has %d bytes, want at most 2048", size)
+	for name, globs := range map[string][]string{
+		"hidden characters": {strings.Repeat("\x01", 8000)},
+		"the same glob":     {twice, twice},
+	} {
+		err := pathSet(gate.NamespaceScope("acme"), "x", globs...).Validate()
+		if err == nil || !errors.Is(err, gate.ErrInvalid) {
+			t.Fatalf("%s: Validate() = %v, want ErrInvalid", name, err)
+		}
+
+		if size := len(err.Error()); size > 2048 {
+			t.Errorf("%s: the error has %d bytes, want at most 2048", name, size)
+		}
 	}
 }
