@@ -15,31 +15,52 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/testchild"
 	"opendustpan.org/opendustpan/pkg/launcher/checkout"
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
 
-// git runs git in dir with no configuration of the host, and returns its output.
-func git(t *testing.T, dir, input string, args ...string) []byte {
+// git runs the git command cmd in dir with no configuration of the host, and
+// returns its output. Each command has fixed arguments: the values of a test go in
+// through the directory, the environment and the input.
+func git(t *testing.T, cmd *exec.Cmd, dir string) []byte {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // The arguments are of the tests.
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(input)
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1",
+	cmd.Env = append(cmd.Env,
+		"PATH="+os.Getenv("PATH"), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_AUTHOR_DATE=1700000000 +0000",
 		"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com", "GIT_COMMITTER_DATE=1700000000 +0000",
-	}
+	)
 
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+		t.Fatalf("%s: %v", strings.Join(cmd.Args, " "), err)
 	}
 
 	return out
+}
+
+// alone reports whether the test runs in a process of its own. If it does not,
+// alone runs it again in a child process: the test measures or changes something
+// that belongs to the whole process.
+func alone(t *testing.T) bool {
+	t.Helper()
+
+	const marker = "DUSTPAN_TEST_ALONE"
+
+	if os.Getenv(marker) != "" {
+		return true
+	}
+
+	if out, err := testchild.Run(t, "^"+t.Name()+"$", marker+"=1"); err != nil {
+		t.Errorf("the test in its own process: %v\n%s", err, out)
+	}
+
+	return false
 }
 
 // repository makes a repository with each kind of entry and returns its
@@ -48,7 +69,9 @@ func repository(t *testing.T, format gitpack.Format) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	git(t, dir, "", "init", "-q", "--object-format="+string(format), "-b", "main")
+	start := exec.CommandContext(t.Context(), "git", "init", "-q", "-b", "main")
+	start.Env = []string{"GIT_DEFAULT_HASH=" + string(format)}
+	git(t, start, dir)
 
 	for _, end := range []string{"", "one", "two"} {
 		for _, f := range []struct {
@@ -72,21 +95,23 @@ func repository(t *testing.T, format gitpack.Format) string {
 			}
 		}
 
-		git(t, dir, "", "add", "main.tf", "empty", "bin", "a")
-		git(t, dir, "", "commit", "-q", "-m", "version "+end)
+		git(t, exec.CommandContext(t.Context(), "git", "add", "main.tf", "empty", "bin", "a"), dir)
+		git(t, exec.CommandContext(t.Context(), "git", "commit", "-q", "-m", "a version"), dir)
 	}
 
 	for name, to := range map[string]string{"a/b/up": "../../main.tf", "top": "a/b", "lost": "no/file"} {
 		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
 			t.Fatalf("make a link: %v", err)
 		}
-
-		git(t, dir, "", "add", name)
 	}
 
-	head := strings.TrimSpace(string(git(t, dir, "", "rev-parse", "HEAD")))
-	git(t, dir, "", "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", len(head))+",module")
-	git(t, dir, "", "commit", "-q", "-m", "links and a module")
+	head := strings.TrimSpace(string(git(t, exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD"), dir)))
+	module := exec.CommandContext(t.Context(), "git", "update-index", "--index-info")
+	module.Stdin = strings.NewReader("160000 " + strings.Repeat("1", len(head)) + "\tmodule\n")
+
+	git(t, exec.CommandContext(t.Context(), "git", "add", "a/b/up", "top", "lost"), dir)
+	git(t, module, dir)
+	git(t, exec.CommandContext(t.Context(), "git", "commit", "-q", "-m", "links and a module"), dir)
 
 	return dir
 }
@@ -99,12 +124,25 @@ func TestWriteFromGit(t *testing.T) {
 			t.Parallel()
 
 			dir := repository(t, format)
-			commit := strings.TrimSpace(string(git(t, dir, "", "rev-parse", "HEAD")))
-			pack := git(t, dir, commit+"\n", "pack-objects", "--revs", "--stdout", "-q", "--delta-base-offset")
+			commit := strings.TrimSpace(
+				string(git(t, exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD"), dir)),
+			)
+			packer := exec.CommandContext(
+				t.Context(),
+				"git",
+				"pack-objects",
+				"--revs",
+				"--stdout",
+				"-q",
+				"--delta-base-offset",
+			)
+			packer.Stdin = strings.NewReader(commit + "\n")
+			pack := git(t, packer, dir)
 
 			// The checkout of git itself, with the umask of the modes.
-			other := filepath.Join(t.TempDir(), "clone")
-			git(t, dir, "", "-c", "core.sharedRepository=0644", "clone", "-q", "--no-local", dir, other)
+			other := filepath.Join(dir, "clone")
+			git(t, exec.CommandContext(t.Context(), "git", "-c", "core.sharedRepository=0644", "clone", "-q",
+				"--no-local", ".", "clone"), dir)
 
 			if err := os.RemoveAll(filepath.Join(other, ".git")); err != nil {
 				t.Fatalf("remove .git: %v", err)
@@ -185,7 +223,7 @@ func (r refusal) check(t *testing.T, p *packer, commit string, l checkout.Limits
 	t.Helper()
 
 	got, err := write(t, p, commit, l)
-	if !errors.Is(err, r.want) || !strings.Contains(err.Error(), r.text) {
+	if !errors.Is(err, r.want) || !strings.Contains(fmt.Sprint(err), r.text) {
 		t.Errorf("%s: Write = %v, want %v with %q", r.name, err, r.want, r.text)
 	}
 
@@ -467,6 +505,12 @@ func TestLengthLimits(t *testing.T) {
 		t, p, commit(p, name[:240], 16, name[:241]), checkout.DefaultLimits(),
 	)
 
+	// The error of a long path has the name of the file too.
+	p = newPacker(t)
+	last := p.tree(item{"100644", "bad.tf", strings.Repeat("ab", 32)})
+	missing := p.commit(p.tree(item{"40000", name[:240], last}))
+	refusal{"long path", checkout.ErrCorrupt, "/bad.tf"}.check(t, p, missing, checkout.DefaultLimits())
+
 	p = newPacker(t)
 	if _, err = write(t, p, commit(p, "d", 128, "f"), checkout.DefaultLimits()); err != nil {
 		t.Errorf("Write of a file in 128 directories = %v", err)
@@ -547,7 +591,7 @@ func (b *brokenSpool) ReadAt(p []byte, off int64) (int, error) {
 	return n, eof(err)
 }
 
-var errDisk = errors.New("a disk error")
+var errDisk error = &os.PathError{Op: "read", Path: "/work/spool", Err: syscall.EIO}
 
 // TestSpoolErrors has a commit whose objects are all in the spool. It stops the
 // context, gives a disk error and changes the content at each read of the spool.
@@ -622,6 +666,10 @@ func checkSpoolError(t *testing.T, name string, err, want error) {
 		return
 	}
 
+	if errors.Is(want, errDisk) && !strings.Contains(fmt.Sprint(err), "read the pack or the spool") {
+		t.Errorf("%s: Write = %v, want the text of a read", name, err)
+	}
+
 	if !errors.Is(err, want) || errors.Is(err, checkout.ErrCorrupt) != errors.Is(want, checkout.ErrCorrupt) {
 		t.Errorf("%s: Write = %v, want %v", name, err, want)
 	}
@@ -638,7 +686,7 @@ func TestShortSize(t *testing.T) {
 	s.PackSize--
 
 	err := checkout.Write(t.Context(), input(t, s, bytes.NewReader(pack)), newTarget(t).root, checkout.DefaultLimits())
-	if !errors.Is(err, checkout.ErrCorrupt) || !strings.Contains(err.Error(), "that the server recorded") {
+	if !errors.Is(err, checkout.ErrCorrupt) || !strings.Contains(fmt.Sprint(err), "that the server recorded") {
 		t.Errorf("Write = %v, want ErrCorrupt for the size", err)
 	}
 }
@@ -758,9 +806,13 @@ func (a *atOffset) ReadAt(p []byte, off int64) (int, error) {
 
 // TestPlanMemory has a small commit whose paths and link targets are 80 MB
 // together. The plan must not hold them.
-//
-//nolint:paralleltest // The size of the heap is for the process.
 func TestPlanMemory(t *testing.T) {
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
 	p := newPacker(t)
 	target := p.blob(strings.Repeat("t/", 2047))
 	links, dirs := make([]item, 100), make([]item, 101)
@@ -805,5 +857,73 @@ func TestPlanMemory(t *testing.T) {
 
 	if during.HeapAlloc > before.HeapAlloc+16<<20 {
 		t.Errorf("the plan of 10,000 links holds %d bytes", during.HeapAlloc-before.HeapAlloc)
+	}
+}
+
+// TestModes proves that the umask of the process does not change a mode.
+func TestModes(t *testing.T) {
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
+	p := newPacker(t)
+	blob := p.blob("x")
+	commit := p.commit(p.tree(
+		item{"100644", "f", blob}, item{"100755", "x", blob}, item{"40000", "d", p.tree()},
+		item{"160000", "m", strings.Repeat("ab", 32)},
+	))
+
+	defer syscall.Umask(syscall.Umask(0o077))
+
+	got, err := write(t, p, commit, checkout.DefaultLimits())
+	want := map[string]string{"f": "-rw-r--r-- x", "x": "-rwxr-xr-x x", "d": "drwxr-xr-x ", "m": "drwxr-xr-x "}
+
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("Write = %v, %q, want %q", err, got, want)
+	}
+}
+
+// otherTree is a spool that gives the ID to in place of the ID from.
+type otherTree struct {
+	*os.File
+
+	from, to string
+}
+
+func (o *otherTree) ReadAt(p []byte, off int64) (int, error) {
+	n, err := o.File.ReadAt(p, off)
+	copy(p, bytes.Replace(p[:n], []byte(o.from), []byte(o.to), 1))
+
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("a read of the test: %w", err)
+	}
+
+	return n, eof(err)
+}
+
+// TestCommitChangesAfterRead gives a commit that names another tree of the pack,
+// after the reader computed its ID.
+func TestCommitChangesAfterRead(t *testing.T) {
+	t.Parallel()
+
+	p := newPacker(t)
+	good, other := p.tree(item{"100644", "good", p.blob("x")}), p.tree(item{"100644", "other", p.blob("y")})
+	commit := p.delta(gitpack.Commit, p.add(gitpack.Commit, "base"), "base",
+		"tree "+good+"\n"+strings.Repeat("a message\n", 10_000))
+	pack := p.pack()
+	to := newTarget(t)
+
+	err := checkout.Write(t.Context(), checkout.Input{
+		Source: sourceOf(commit, gitpack.SHA256, pack), Pack: bytes.NewReader(pack),
+		Spool: &otherTree{File: spool(t), from: good, to: other},
+	}, to.root, checkout.DefaultLimits())
+	if !errors.Is(err, checkout.ErrCorrupt) {
+		t.Errorf("Write = %v, want ErrCorrupt", err)
+	}
+
+	if got := files(t, to.path); len(got) != 0 {
+		t.Errorf("Write made %v", got)
 	}
 }

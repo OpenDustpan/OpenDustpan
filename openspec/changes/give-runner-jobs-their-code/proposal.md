@@ -54,7 +54,7 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 - Decision 5: "with their modes: regular, executable and symbolic link. It writes no `.git` directory." No conflict.
 - Decision 8: "A pack has at most 2 GiB, a checkout at most 8 GiB and 500,000 files" and "A limit fails [...] the checkout with `source.ErrTooLarge`." The limits have the same values. This change counts links and directories in the 500,000 too. `design.md` adds limits for what ADR 135 does not name, for example the length of a path and the number of the objects. The launcher cannot import `internal/source` (the depguard rule `launcher`), so the new packages have their own error values with the same meaning. No conflict.
 
-- Decision 2 (owner): "the job store starts one durable operation of the kind `source.fetch`, with the snapshot key as its start key, in the transaction of the start." This change starts it in that transaction, but with the start key `source.fetch/<snapshot ID>`. ADR 441 changes this point and gives the reason. Decision 2 has the mark (owner), so the pull request asks for the confirmation of the owner.
+- Decision 2 (owner): "the job store starts one durable operation of the kind `source.fetch`, with the snapshot key as its start key, in the transaction of the start." This change starts it in that transaction, but with the start key `source.fetch/<snapshot ID>`. ADR 441 changes this point and gives the reason. Decision 2 has the mark (owner), and the owner accepted ADR 441 on 22 December 2026. No conflict.
 - Decision 3: "A snapshot that is not ready answers `source-not-ready` with `Retry-After`. The launcher waits up to 10 minutes. A snapshot that failed fails the phase with the reason of the `source.fetch` operation". The route and the launcher do this. No conflict.
 - Decision 9, changed by ADR 220: the blob key is `namespaces/<namespace ID>/source/<snapshot ID>/...`, and the server deletes the blobs "7 days after the end of the last job that names the snapshot". A backup does not hold the blobs, so it does not hold the rows. No conflict.
 - Decision 10: "with the data key of the namespace". The handler seals the pack as a stream. No conflict.
@@ -77,7 +77,7 @@ none
 
 Questions that were considered and have an answer:
 
-- Which start key does `source.fetch` have? `source.fetch/<snapshot ID>`, decided by the project lead in ADR 441. With the snapshot key, a failed fetch would block its commit forever.
+- Which start key does `source.fetch` have? `source.fetch/<snapshot ID>`, decided by the project owner in ADR 441. With the snapshot key, a failed fetch would block its commit forever.
 - Where does a delta result go, in memory or on disk? On disk, in a spool file that the caller gives. A chain of deltas of large objects in memory has no useful bound.
 - Which symbolic link is "inside the work directory" when a target passes through another link? The rule accepts `..` only at the start of a target. Then the check needs no simulation of other links (see `design.md`). A target such as `a/../b` is refused, with a reason that names the rule. ADR 135 asks for a link that points inside; this rule is stricter for a target form that is rare.
 - What does a loop of links do? Nothing: it points nowhere, inside the directory. The checkout writes it.

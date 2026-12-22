@@ -1,6 +1,7 @@
 package gitpack_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,27 +15,48 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/testchild"
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
 
-// git runs git in dir with no configuration of the host, and returns its output.
-func git(t *testing.T, dir string, args ...string) []byte {
+// git runs the git command cmd in dir with no configuration of the host, and
+// returns its output. Each command has fixed arguments: the values of a test go in
+// through the directory, the environment and the input.
+func git(t *testing.T, cmd *exec.Cmd, dir string) []byte {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // The arguments are of the tests.
 	cmd.Dir = dir
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1",
+	cmd.Env = append(cmd.Env,
+		"PATH="+os.Getenv("PATH"), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_AUTHOR_DATE=1700000000 +0000",
 		"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com", "GIT_COMMITTER_DATE=1700000000 +0000",
-	}
+	)
 
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+		t.Fatalf("%s: %v", strings.Join(cmd.Args, " "), err)
 	}
 
 	return out
+}
+
+// alone reports whether the test runs in a process of its own. If it does not,
+// alone runs it again in a child process: the test measures or changes something
+// that belongs to the whole process.
+func alone(t *testing.T) bool {
+	t.Helper()
+
+	const marker = "DUSTPAN_TEST_ALONE"
+
+	if os.Getenv(marker) != "" {
+		return true
+	}
+
+	if out, err := testchild.Run(t, "^"+t.Name()+"$", marker+"=1"); err != nil {
+		t.Errorf("the test in its own process: %v\n%s", err, out)
+	}
+
+	return false
 }
 
 // repository makes a repository with several versions of a large file, so that
@@ -43,7 +65,9 @@ func repository(t *testing.T, format gitpack.Format) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	git(t, dir, "init", "-q", "--object-format="+string(format), "-b", "main")
+	start := exec.CommandContext(t.Context(), "git", "init", "-q", "-b", "main")
+	start.Env = []string{"GIT_DEFAULT_HASH=" + string(format)}
+	git(t, start, dir)
 
 	for version := range 6 {
 		var text strings.Builder
@@ -68,11 +92,11 @@ func repository(t *testing.T, format gitpack.Format) string {
 			}
 		}
 
-		git(t, dir, "add", "main.tf", "empty", "modules")
-		git(t, dir, "commit", "-q", "-m", fmt.Sprintf("version %d", version))
+		git(t, exec.CommandContext(t.Context(), "git", "add", "main.tf", "empty", "modules"), dir)
+		git(t, exec.CommandContext(t.Context(), "git", "commit", "-q", "-m", "a version"), dir)
 	}
 
-	git(t, dir, "tag", "-a", "-m", "a tag", "v1")
+	git(t, exec.CommandContext(t.Context(), "git", "tag", "-a", "-m", "a tag", "v1"), dir)
 
 	return dir
 }
@@ -95,18 +119,34 @@ func typeOf(t *testing.T, name string) gitpack.Type {
 func checkObjects(t *testing.T, dir string, p *gitpack.Pack) {
 	t.Helper()
 
-	list := strings.Fields(string(git(t, dir, "cat-file", "--batch-all-objects",
-		"--batch-check=%(objectname) %(objecttype)")))
-	if len(list) < 40 {
-		t.Fatalf("git lists %d fields, want at least 20 objects", len(list))
-	}
+	out := bufio.NewReader(
+		bytes.NewReader(git(t, exec.CommandContext(t.Context(), "git", "cat-file", "--batch-all-objects",
+			"--batch"), dir)),
+	)
 
-	for i := 0; i < len(list); i += 2 {
-		id, typ := list[i], list[i+1]
-		want := string(git(t, dir, "cat-file", typ, id))
+	for objects := 0; ; objects++ {
+		var (
+			id, typ string
+			size    int
+		)
 
-		if got := content(t, p, id, typeOf(t, typ)); got != want {
-			t.Errorf("%s %s has %d bytes, want the %d bytes of git", typ, id, len(got), len(want))
+		// Each object is a line with its ID, type and size, its content, and a line
+		// feed.
+		if _, err := fmt.Fscanf(out, "%s %s %d\n", &id, &typ, &size); err != nil {
+			if !errors.Is(err, io.EOF) || objects < 20 {
+				t.Errorf("git lists %d objects and then %v, want at least 20 and the end", objects, err)
+			}
+
+			return
+		}
+
+		want := make([]byte, size+1)
+		if _, err := io.ReadFull(out, want); err != nil {
+			t.Fatalf("read the object %s of git: %v", id, err)
+		}
+
+		if got := content(t, p, id, typeOf(t, typ)); got != string(want[:size]) {
+			t.Errorf("%s %s has %d bytes, want the %d bytes of git", typ, id, len(got), size)
 		}
 	}
 }
@@ -115,17 +155,19 @@ func TestReadFromGit(t *testing.T) {
 	t.Parallel()
 
 	for _, format := range []gitpack.Format{gitpack.SHA1, gitpack.SHA256} {
-		for name, flags := range map[string][]string{
-			"offset deltas":    {"--delta-base-offset"},
-			"reference deltas": {"--no-delta-base-offset"},
-			"no deltas":        {"--depth=0"},
+		for name, cmd := range map[string]*exec.Cmd{
+			"offset deltas": exec.CommandContext(t.Context(), "git", "pack-objects", "--stdout", "--all", "--window=50", "-q",
+				"--delta-base-offset"),
+			"reference deltas": exec.CommandContext(t.Context(), "git", "pack-objects", "--stdout", "--all", "--window=50",
+				"-q", "--no-delta-base-offset"),
+			"no deltas": exec.CommandContext(t.Context(), "git", "pack-objects", "--stdout", "--all", "--window=50", "-q",
+				"--depth=0"),
 		} {
 			t.Run(string(format)+" "+name, func(t *testing.T) {
 				t.Parallel()
 
 				dir := repository(t, format)
-				args := append([]string{"pack-objects", "--stdout", "--all", "--window=50", "-q"}, flags...)
-				raw := git(t, dir, args...)
+				raw := git(t, cmd, dir)
 
 				p, err := gitpack.Read(
 					t.Context(),
@@ -140,7 +182,12 @@ func TestReadFromGit(t *testing.T) {
 				checkObjects(t, dir, p)
 
 				// The ID of an object in SHA-1 has the same first bytes as this one.
-				long := strings.TrimSpace(string(git(t, dir, "rev-parse", "HEAD"))) + strings.Repeat("0", 24)
+				long := strings.TrimSpace(
+					string(git(t, exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD"), dir)),
+				) + strings.Repeat(
+					"0",
+					24,
+				)
 				if _, err = p.Open(long, gitpack.Commit); !errors.Is(err, gitpack.ErrCorrupt) {
 					t.Errorf("Open of zeros after the ID = %v, want ErrCorrupt", err)
 				}
@@ -217,8 +264,12 @@ func TestDeltaSpool(t *testing.T) {
 	}
 
 	info, err := file.Stat()
-	if err != nil || info.Size() > 1<<16 {
-		t.Errorf("the spool has %d bytes, %v, want at most %d", info.Size(), err, 1<<16)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+
+	if info.Size() > 1<<16 {
+		t.Errorf("the spool has %d bytes, want at most %d", info.Size(), 1<<16)
 	}
 }
 

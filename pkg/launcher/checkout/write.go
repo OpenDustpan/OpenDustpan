@@ -128,14 +128,17 @@ func (p *plan) fill(f *os.File, e *entry, mode os.FileMode) error {
 
 // fileError returns err with the operation op and the path. It takes the cause out
 // of the errors of the package os, because their text has the path and the target
-// of a link as the commit gives them.
+// of a link as the commit gives them. An error of the pack or the spool stays as it
+// is: its path is of the launcher.
 func fileError(op, path string, err error) error {
-	if e, ok := errors.AsType[*os.PathError](err); ok {
-		err = e.Err
-	}
+	if !errors.Is(err, errRead) {
+		if e, ok := errors.AsType[*os.PathError](err); ok {
+			err = e.Err
+		}
 
-	if e, ok := errors.AsType[*os.LinkError](err); ok {
-		err = e.Err
+		if e, ok := errors.AsType[*os.LinkError](err); ok {
+			err = e.Err
+		}
 	}
 
 	return fmt.Errorf("%s of the commit at %s: %w", op, quote(path), err)

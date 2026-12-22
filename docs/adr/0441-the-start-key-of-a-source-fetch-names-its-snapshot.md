@@ -1,6 +1,6 @@
 # 441. The start key of a source fetch names its snapshot
 
-Status: accepted · 2026-12-22. A decision of the project lead. It keeps the owner's points of ADR 135 decision 2: the pack comes from the server, and two jobs on one commit share one snapshot.
+Status: accepted · 2026-12-22, by the project owner. It answers the question "Let the server retry a failed download of a commit". It keeps the other points of ADR 135 decision 2: the pack comes from the server, and two jobs on one commit share one snapshot.
 
 Changes:
 
