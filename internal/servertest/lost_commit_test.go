@@ -275,12 +275,10 @@ func loseEachCommit(t *testing.T, write lostWrite) {
 	lab := newLostLab(t)
 	tally := lostTally{unavailable: 0, refused: 0}
 
-	n := 1
-	for ; n <= maxLostCommits && loseCommit(lab, write, n, &tally); n++ {
-	}
-
-	if n > maxLostCommits {
-		t.Fatalf("the request commits more than %d times", maxLostCommits)
+	for n := 1; loseCommit(lab, write, n, &tally); n++ {
+		if n == maxLostCommits {
+			t.Fatalf("the request commits %d times or more", maxLostCommits)
+		}
 	}
 
 	if tally.unavailable == 0 {
