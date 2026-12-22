@@ -160,7 +160,11 @@ func TestProxyPathsOfADamagedRuleSet(t *testing.T) {
 			p.saveProxyRule()
 
 			status, body := call(p, func() {
-				p.exec(`UPDATE proxy_rule_sets SET document = ? WHERE unit_id = ?`, `{"rules":[{"id":"x"}]}`, proxyUnitID)
+				p.exec(
+					`UPDATE proxy_rule_sets SET document = ? WHERE unit_id = ?`,
+					`{"rules":[{"id":"x"}]}`,
+					proxyUnitID,
+				)
 			})
 			if status != http.StatusUnprocessableEntity || codeOf(t, body) != protocol.ErrorRulesNotRenderable {
 				t.Errorf("answer = %d, want 422 rules-not-renderable", status)

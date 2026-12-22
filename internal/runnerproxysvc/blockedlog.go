@@ -227,7 +227,7 @@ func safePathWith(path string, canon func(string) (string, bool)) string {
 // knownReasons are the fixed reasons that a blocked line may carry: the reasons of the
 // proxy and of the coordinator, and each code of openReasons.
 func knownReasons() []proxy.Reason {
-	known := []proxy.Reason{
+	fixed := []proxy.Reason{
 		proxy.ReasonBadTarget, proxy.ReasonBadRequest, proxy.ReasonNoRuleHost, proxy.ReasonNoRuleMatched,
 		proxy.ReasonPathNotCanonical, proxy.ReasonAuthOverHTTP, proxy.ReasonHostMismatch,
 		proxy.ReasonModeNotAllowed, proxy.ReasonGuardRefused, proxy.ReasonResolveFailed,
@@ -237,7 +237,10 @@ func knownReasons() []proxy.Reason {
 		ReasonStartFailed, ReasonProxyLost, ReasonUnavailable,
 	}
 
-	for _, code := range openReasons() {
+	codes := openReasons()
+	known := append(make([]proxy.Reason, 0, len(fixed)+len(codes)), fixed...)
+
+	for _, code := range codes {
 		known = append(known, proxy.Reason(code))
 	}
 
