@@ -133,7 +133,14 @@ func pid(scope gate.Scope, id gate.ID) gate.PolicyID {
 func StoreCases() []StoreCase {
 	fx := newFixtures()
 
-	return slices.Concat(objectCases(&fx), objectRuleCases(&fx), unitCases(&fx), settingsCases(&fx), recordCases(&fx))
+	return slices.Concat(
+		objectCases(&fx),
+		objectRuleCases(&fx),
+		ownershipAndPathCases(&fx),
+		unitCases(&fx),
+		settingsCases(&fx),
+		recordCases(&fx),
+	)
 }
 
 // unitCases returns the cases of the configuration of a unit: it keys on the
@@ -552,6 +559,13 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Want:     gate.ErrFinal,
 			Checks:   "Put of an approval rule that a final gate names, with no reason in the audit entry, returns ErrFinal. With a reason it commits.",
 		},
+	}
+}
+
+// ownershipAndPathCases returns the cases of the ownership rules and of the path
+// sets.
+func ownershipAndPathCases(fx *fixtures) []StoreCase {
+	return []StoreCase{
 		{
 			Name:     "ownership-rule-fields-must-be-valid",
 			Port:     PortObjects,
@@ -561,6 +575,26 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Policies: nil,
 			Want:     gate.ErrInvalid,
 			Checks:   "Put of an ownership rule that gate.OwnershipRule.Validate refuses returns the same sentinel, ErrInvalid or ErrLimit, stores nothing and appends no entry. A rule with entries reads back with the same entries in the same order.",
+		},
+		{
+			Name:     "ownership-rule-of-wider-scope-shadow",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.OwnershipRule].Put,
+			Kinds:    []Kind{KindOwnershipRule},
+			Scopes:   []gate.Scope{fx.acme, fx.prod},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "An ownership rule with the ID of an ownership rule of a wider scope returns ErrInvalid, and the error names that scope.",
+		},
+		{
+			Name:     "ownership-rule-over-narrower-rule",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.OwnershipRule].Put,
+			Kinds:    []Kind{KindOwnershipRule},
+			Scopes:   []gate.Scope{fx.acme, fx.prod},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "An ownership rule at acme with the ID of an ownership rule of a narrower scope returns ErrInvalid, and the error names that scope.",
 		},
 		{
 			Name:     "path-set-fields-must-be-valid",

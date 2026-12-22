@@ -377,7 +377,7 @@ func validateGate(g Gate) error {
 		return err
 	}
 
-	if _, err := ParseMode(string(g.Mode)); err != nil {
+	if err := g.Mode.validate(); err != nil {
 		return err
 	}
 

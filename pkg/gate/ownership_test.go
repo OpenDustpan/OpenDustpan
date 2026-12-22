@@ -55,6 +55,12 @@ func TestOwnershipRuleValidation(t *testing.T) {
 		"entry with no condition": {func(r *gate.OwnershipRule) {
 			r.When = []gate.OwnershipEntry{{If: " \n", Result: gate.ResultAuto}}
 		}, gate.ErrInvalid, "when[0] has no if"},
+		"condition with a direction override": {func(r *gate.OwnershipRule) {
+			r.When = []gate.OwnershipEntry{{If: "true \u202E&& false", Result: gate.ResultAuto}}
+		}, gate.ErrInvalid, "when[0] holds a hidden character"},
+		"condition with a line break": {func(r *gate.OwnershipRule) {
+			r.When = []gate.OwnershipEntry{{If: "true &&\n\ttrue", Result: gate.ResultNever}}
+		}, nil, ""},
 		"condition over the limit": {func(r *gate.OwnershipRule) {
 			r.When = []gate.OwnershipEntry{{If: strings.Repeat("a", gate.MaxConditionBytes+1), Result: gate.ResultNever}}
 		}, gate.ErrLimit, "when[0]"},

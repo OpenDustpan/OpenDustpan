@@ -17,7 +17,8 @@ var pathSetRead = regexp.MustCompile(
 	`\b(?:touches|only)(?:"\s*\])?\s*(?:\[\s*"([a-z0-9][a-z0-9-]{0,62})"\s*\]|\.\s*([a-z][a-z0-9]{0,62})\b)`,
 )
 
-// checkGateReads checks the policy p of a gate against the fact schema version,
+// checkGateReads checks the policy p, of a gate or of an entry of an ownership
+// rule, against the fact schema version,
 // and returns the IDs of the path sets that p reads, in order. The store refuses
 // an ID that does not resolve at the scope of the gate, in the transaction of
 // the write. It returns a *CheckError for a policy that the engine refuses, and

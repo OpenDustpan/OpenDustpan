@@ -3,6 +3,9 @@ package gate
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
+
+	"opendustpan.org/opendustpan/internal/ident"
 )
 
 const (
@@ -46,7 +49,7 @@ func (r OwnershipRule) Validate() error {
 		return err
 	}
 
-	if _, err := ParseMode(string(r.Mode)); err != nil {
+	if err := r.Mode.validate(); err != nil {
 		return err
 	}
 
@@ -81,6 +84,12 @@ func (r OwnershipRule) Validate() error {
 	return validateFresh(r.FreshAuth)
 }
 
+// hiddenInCondition reports whether r can make a condition look different from
+// what it does. A condition can hold line breaks and tabs.
+func hiddenInCondition(r rune) bool {
+	return ident.IsHiddenRuneExcept(r, '\n', '\r', '\t')
+}
+
 // validateEntries checks the when of an ownership rule. The message names the
 // position of the entry.
 func validateEntries(entries []OwnershipEntry) error {
@@ -96,6 +105,8 @@ func validateEntries(entries []OwnershipEntry) error {
 			return fmt.Errorf("%w: when[%d] has the result %.64q: give auto or never", ErrInvalid, i, e.Result)
 		case strings.TrimSpace(e.If) == "":
 			return fmt.Errorf("%w: when[%d] has no if: give a condition, or true for each change", ErrInvalid, i)
+		case !utf8.ValidString(e.If) || strings.ContainsFunc(e.If, hiddenInCondition):
+			return fmt.Errorf("%w: the if of when[%d] holds a hidden character", ErrInvalid, i)
 		case len(e.If) > MaxConditionBytes:
 			return fmt.Errorf("%w: the if of when[%d] is %d bytes, above %d", ErrLimit, i, len(e.If), MaxConditionBytes)
 		}

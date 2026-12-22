@@ -12,29 +12,31 @@ import (
 // ruleRunners returns the runners of the cases of the rules across scopes.
 func ruleRunners() map[string]runner {
 	return map[string]runner{
-		"final-gate-of-wider-scope-shadow":    once(caseFinalShadow),
-		"final-gate-of-unrelated-collection":  once(caseFinalUnrelated),
-		"non-final-gate-of-wider-scope":       once(caseNonFinalWider),
-		"final-gate-over-narrower-gate":       once(caseFinalOverNarrower),
-		"gate-rule-must-resolve":              once(caseGateRuleResolves),
-		"gate-path-sets-must-resolve":         once(caseGatePathSetsResolve),
-		"final-gate-weaker-needs-reason":      once(caseFinalWeaker),
-		"gate-state-not-stored":               once(caseGateState),
-		"rule-of-wider-scope-shadow":          once(caseRuleWiderShadow),
-		"rule-fields-must-be-valid":           once(caseRuleFieldsValid),
-		"rule-over-narrower-rule":             once(caseRuleOverNarrower),
-		"rule-named-by-gate-delete":           once(caseRuleNamedDelete),
-		"rule-of-final-gate-needs-reason":     once(caseRuleOfFinalGate),
-		"ownership-rule-fields-must-be-valid": once(caseOwnershipFieldsValid),
-		"path-set-fields-must-be-valid":       once(casePathSetFieldsValid),
-		"path-set-of-wider-scope-shadow":      once(casePathSetWiderShadow),
-		"path-set-over-narrower-path-set":     once(casePathSetOverNarrower),
-		"path-set-read-delete":                once(casePathSetReadDelete),
-		"path-set-of-final-gate-needs-reason": once(casePathSetOfFinalGate),
-		"ownership-path-sets-must-resolve":    once(caseOwnershipResolves),
-		"concurrent-shadow":                   once(caseConcurrentShadow),
-		"concurrent-path-set-shadow":          once(caseConcurrentPathSetShadow),
-		"concurrent-path-set-read-delete":     once(caseConcurrentPathSetReadDelete),
+		"final-gate-of-wider-scope-shadow":     once(caseFinalShadow),
+		"final-gate-of-unrelated-collection":   once(caseFinalUnrelated),
+		"non-final-gate-of-wider-scope":        once(caseNonFinalWider),
+		"final-gate-over-narrower-gate":        once(caseFinalOverNarrower),
+		"gate-rule-must-resolve":               once(caseGateRuleResolves),
+		"gate-path-sets-must-resolve":          once(caseGatePathSetsResolve),
+		"final-gate-weaker-needs-reason":       once(caseFinalWeaker),
+		"gate-state-not-stored":                once(caseGateState),
+		"rule-of-wider-scope-shadow":           once(caseRuleWiderShadow),
+		"rule-fields-must-be-valid":            once(caseRuleFieldsValid),
+		"rule-over-narrower-rule":              once(caseRuleOverNarrower),
+		"rule-named-by-gate-delete":            once(caseRuleNamedDelete),
+		"rule-of-final-gate-needs-reason":      once(caseRuleOfFinalGate),
+		"ownership-rule-fields-must-be-valid":  once(caseOwnershipFieldsValid),
+		"ownership-rule-of-wider-scope-shadow": once(caseOwnershipWiderShadow),
+		"ownership-rule-over-narrower-rule":    once(caseOwnershipOverNarrower),
+		"path-set-fields-must-be-valid":        once(casePathSetFieldsValid),
+		"path-set-of-wider-scope-shadow":       once(casePathSetWiderShadow),
+		"path-set-over-narrower-path-set":      once(casePathSetOverNarrower),
+		"path-set-read-delete":                 once(casePathSetReadDelete),
+		"path-set-of-final-gate-needs-reason":  once(casePathSetOfFinalGate),
+		"ownership-path-sets-must-resolve":     once(caseOwnershipResolves),
+		"concurrent-shadow":                    once(caseConcurrentShadow),
+		"concurrent-path-set-shadow":           once(caseConcurrentPathSetShadow),
+		"concurrent-path-set-read-delete":      once(caseConcurrentPathSetReadDelete),
 	}
 }
 
@@ -112,6 +114,32 @@ func (e *env) mustPutPathSet(scope gate.Scope, id gate.ID) int64 {
 	mustNil(e.t, "Put(path set "+string(id)+")", err)
 
 	return v
+}
+
+// wantOwnershipShadow stores a rule at first, and proves that the store refuses
+// a rule with the same ID at second.
+func (e *env) wantOwnershipShadow(first, second gate.Scope) {
+	e.t.Helper()
+
+	rules := e.h.Store.OwnershipRules()
+
+	_, err := rules.Put(
+		e.t.Context(),
+		sample[gate.OwnershipRule](e.t, first, "net", "one"),
+		0,
+		e.fence(first),
+		e.entry(first),
+	)
+	mustNil(e.t, "Put(ownership rule)", err)
+
+	_, err = rules.Put(
+		e.t.Context(),
+		sample[gate.OwnershipRule](e.t, second, "net", "two"),
+		0,
+		e.fence(second),
+		e.entry(second),
+	)
+	wantErrText(e.t, "Put(ownership rule with the same ID)", err, gate.ErrInvalid, first.Key())
 }
 
 func caseFinalShadow(t *testing.T, e *env) {
@@ -429,7 +457,11 @@ func caseOwnershipFieldsValid(t *testing.T, e *env) {
 			r.When = slices.Repeat([]gate.OwnershipEntry{entry1}, gate.MaxOwnershipEntries+1)
 		}, gate.ErrInvalid},
 		{"an unknown mode", func(r *gate.OwnershipRule) { r.Mode = "warn" }, gate.ErrInvalid},
-		{"no approver", func(r *gate.OwnershipRule) { r.Approvers = gate.Approvers{} }, gate.ErrInvalid},
+		{
+			"no approver",
+			func(r *gate.OwnershipRule) { r.Approvers.Groups, r.Approvers.GroupIDs = nil, nil },
+			gate.ErrInvalid,
+		},
 		{"unit owners", func(r *gate.OwnershipRule) { r.Approvers.UnitOwners = true }, gate.ErrInvalid},
 		{"no count", func(r *gate.OwnershipRule) { r.Count = 0 }, gate.ErrInvalid},
 		{
@@ -507,6 +539,18 @@ func casePathSetFieldsValid(t *testing.T, e *env) {
 	}
 
 	e.wantEntries("acme", 0)
+}
+
+func caseOwnershipWiderShadow(t *testing.T, e *env) {
+	t.Helper()
+
+	e.wantOwnershipShadow(e.fx.acme, e.fx.prod)
+}
+
+func caseOwnershipOverNarrower(t *testing.T, e *env) {
+	t.Helper()
+
+	e.wantOwnershipShadow(e.fx.prod, e.fx.acme)
 }
 
 func casePathSetWiderShadow(t *testing.T, e *env) {

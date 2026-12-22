@@ -147,7 +147,17 @@ func checkPut(ctx context.Context, tx Tx, obj any, previous *gate.Gate, reason s
 			scope: v.Scope, ref: Ref{Kind: RefApprovalRule, ID: string(v.ID)}, widerErr: gate.ErrFinal, reason: reason,
 		})
 	case gate.OwnershipRule:
-		return requireReads(ctx, tx, v.Scope, v.Reads)
+		if err := requireReads(ctx, tx, v.Scope, v.Reads); err != nil {
+			return err
+		}
+
+		// One ID gives one requirement, so two scopes of a chain cannot hold it.
+		return checkPutShadowing(ctx, tx, shadow{
+			scope:    v.Scope,
+			ref:      Ref{Kind: KindOwnershipRule, ID: string(v.ID)},
+			widerErr: gate.ErrInvalid,
+			reason:   reason,
+		})
 	case gate.PathSet:
 		return checkPutShadowing(ctx, tx, shadow{
 			scope: v.Scope, ref: Ref{Kind: RefPathSet, ID: string(v.ID)}, widerErr: gate.ErrInvalid, reason: reason,

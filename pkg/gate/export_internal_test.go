@@ -34,3 +34,18 @@ func (s *ConfigService) PrepareApprovalDefaultForTest(
 ) (namespace.Fence, audit.Entry, error) {
 	return s.prepare(ctx, scope, e, scope.Key()+"/approval-default", writeSetApprovalDefault)
 }
+
+// OwnershipStep exposes the step of a write of an ownership rule to black-box
+// tests.
+type OwnershipStep = ownershipStep
+
+// OwnershipCreateStep exposes the rule of a create.
+func OwnershipCreateStep(next OwnershipRule) OwnershipStep { return ownershipCreateStep(next) }
+
+// OwnershipChangeStep exposes the rule of a change.
+func OwnershipChangeStep(stored, next OwnershipRule) OwnershipStep {
+	return ownershipChangeStep(stored, next)
+}
+
+// OwnershipDeleteStep exposes the rule of a delete.
+func OwnershipDeleteStep(stored OwnershipRule) OwnershipStep { return ownershipDeleteStep(stored) }
