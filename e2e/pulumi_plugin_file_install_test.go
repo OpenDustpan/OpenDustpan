@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,13 +128,17 @@ func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	}))
 	defer proxy.Close()
 
-	script := filepath.Join(t.TempDir(), "pulumi")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexport HTTPS_PROXY='"+proxy.URL+"' HTTP_PROXY='"+proxy.URL+
-		"'\nexec '"+filepath.Join(cli.Dir, "pulumi")+"' \"$@\"\n"), 0o600); err != nil {
+	script := "#!/bin/sh\nexport HTTPS_PROXY='" + proxy.URL + "' HTTP_PROXY='" + proxy.URL +
+		"'\nexec '" + filepath.Join(cli.Dir, "pulumi") + "' \"$@\"\n"
+	scripts := t.TempDir()
+
+	root, err := os.OpenRoot(scripts)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.Chmod(script, 0o700); err != nil {
+	err = errors.Join(root.WriteFile("pulumi", []byte(script), 0o700), root.Close())
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -146,7 +151,8 @@ func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	}
 
 	res := env.RunBinaryWithEnv(t.Context(), t, append(vars, "DUSTPAN_ADMIN_TOKEN="+env.TokenA()),
-		"registry", "plugin", "install", "--server", env.URL, "--ca-file", env.CABundle(), "--pulumi", script,
+		"registry", "plugin", "install", "--server", env.URL, "--ca-file", env.CABundle(),
+		"--pulumi", filepath.Join(scripts, "pulumi"),
 		e2e.Namespace+"/"+pluginName, "1.0.0")
 	if res.ExitCode != 0 || requests.Load() != 0 {
 		t.Fatalf("the install behind the proxy exits %d with %d requests: %s", res.ExitCode, requests.Load(), res.Stderr)
@@ -158,7 +164,8 @@ func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
 		t.Fatalf("the directory behind the link holds %v, %v; want the plugin", left, err)
 	}
 
-	control := exec.CommandContext(t.Context(), script, "plugin", "install", "resource", "random", "4.16.0")
+	control := exec.CommandContext(t.Context(), "sh", "-s", "plugin", "install", "resource", "random", "4.16.0")
+	control.Stdin = strings.NewReader(script)
 	control.Dir = t.TempDir()
 	control.Env = vars
 
@@ -176,7 +183,7 @@ func installWithCurl(t *testing.T, env *e2e.Env, cli e2e.Install, block string) 
 	cmd := exec.CommandContext(t.Context(), "bash", "-s")
 	cmd.Dir = t.TempDir()
 	cmd.Stdin = strings.NewReader(strings.ReplaceAll(block, docsHost, env.URL))
-	cmd.Env = append(vars, "TOKEN="+env.TokenA(), "CURL_CA_BUNDLE="+env.CABundle(), "NO_PROXY=*")
+	cmd.Env = slices.Concat(vars, []string{"TOKEN=" + env.TokenA(), "CURL_CA_BUNDLE=" + env.CABundle(), "NO_PROXY=*"})
 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the curl commands of the page failed: %v: %s", err, out)

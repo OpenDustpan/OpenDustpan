@@ -120,29 +120,29 @@ type pluginInstallFlags struct {
 // parse reads the arguments and checks each one with its allowlist, before the
 // command sends a request or starts a process.
 func (f *pluginInstallFlags) parse(args []string, stderr io.Writer) error {
-	fs := flag.NewFlagSet(pluginInstallName, flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	flags := flag.NewFlagSet(pluginInstallName, flag.ContinueOnError)
+	flags.SetOutput(stderr)
 
-	if err := f.register(fs); err != nil {
+	if err := f.register(flags); err != nil {
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	fs.StringVar(&f.goos, "os", runtime.GOOS, "Operating system of the archive")
-	fs.StringVar(&f.arch, "arch", runtime.GOARCH, "Architecture of the archive")
-	fs.StringVar(&f.pulumi, "pulumi", "pulumi", "Pulumi CLI to run: a name in PATH or a file path")
+	flags.StringVar(&f.goos, "os", runtime.GOOS, "Operating system of the archive")
+	flags.StringVar(&f.arch, "arch", runtime.GOARCH, "Architecture of the archive")
+	flags.StringVar(&f.pulumi, "pulumi", "pulumi", "Pulumi CLI to run: a name in PATH or a file path")
 
-	if err := fs.Parse(args); err != nil {
+	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
 	const operands = 2
-	if fs.NArg() != operands {
+	if flags.NArg() != operands {
 		return argumentError(pluginInstallName, "a plugin and a version", "<namespace>/<name> <version>")
 	}
 
-	ns, name, _ := strings.Cut(fs.Arg(0), "/")
+	ns, name, _ := strings.Cut(flags.Arg(0), "/")
 	f.plugin = registry.Address{Namespace: namespace.Name(ns), Kind: registry.KindPlugin, Name: name, System: ""}
-	f.version = fs.Arg(1)
+	f.version = flags.Arg(1)
 
 	return f.check()
 }
@@ -188,7 +188,7 @@ func (f *pluginInstallFlags) again() string {
 
 func (f *pluginInstallFlags) run(
 	ctx context.Context, host pluginInstallHost, stdout, stderr io.Writer,
-) (err error) {
+) error {
 	pulumi, err := pulumiPath(f.pulumi)
 	if err != nil {
 		return fmt.Errorf("find the Pulumi CLI: %w: set --pulumi to its full path, then %s", err, f.again())
@@ -199,7 +199,7 @@ func (f *pluginInstallFlags) run(
 		return err
 	}
 
-	token, err := inventoryToken(pluginInstallName)
+	token, err := inventoryToken(ctx, pluginInstallName)
 	if err != nil {
 		return err
 	}
@@ -209,6 +209,20 @@ func (f *pluginInstallFlags) run(
 		return fmt.Errorf("make the environment of the Pulumi CLI: %w: %s", err, f.again())
 	}
 
+	conn := inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token}
+	child := pulumiRun{program: pulumi, archive: "", file: nil, env: env, stop: host.stop}
+
+	return f.downloadAndInstall(ctx, conn, host, child, commandOutput{stdout: stdout, stderr: stderr})
+}
+
+// commandOutput is the output of the command.
+type commandOutput struct{ stdout, stderr io.Writer }
+
+// downloadAndInstall downloads the archive to a new directory, gives it to the
+// Pulumi CLI of child and deletes the directory.
+func (f *pluginInstallFlags) downloadAndInstall(
+	ctx context.Context, conn inventoryConn, host pluginInstallHost, child pulumiRun, out commandOutput,
+) (err error) {
 	dir, err := newArchiveDir()
 	if err != nil {
 		return err
@@ -231,33 +245,30 @@ func (f *pluginInstallFlags) run(
 		}
 	}()
 
-	conn := inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token}
-
 	sum, err := f.download(ctx, conn, file, host)
 	if err != nil {
 		return err
 	}
 
-	if err := writeLine(stderr, pluginInstallName, "downloaded %s, sha256 %s\n", f.label(), sum); err != nil {
+	err = writeLine(out.stderr, pluginInstallName, "downloaded %s, sha256 %s\n", f.label(), sum)
+	if err != nil {
 		return err
 	}
 
-	arg, err := dir.archiveArgument(file, f.archiveName(), host.goos)
+	child.file = file
+
+	child.archive, err = dir.archiveArgument(file, f.archiveName(), host.goos)
 	if err != nil {
 		return err
 	}
 
 	// The quoted form shows a hidden character of the path.
-	if err := writeLine(stderr, pluginInstallName, "running %q\n", pulumi); err != nil {
+	err = writeLine(out.stderr, pluginInstallName, "running %q\n", child.program)
+	if err != nil {
 		return err
 	}
 
-	return f.install(
-		ctx,
-		pulumiRun{program: pulumi, archive: arg, file: file, env: env, stop: host.stop},
-		stdout,
-		stderr,
-	)
+	return f.install(ctx, child, out.stdout, out.stderr)
 }
 
 // pulumiPath returns the full path of the Pulumi CLI that name selects.

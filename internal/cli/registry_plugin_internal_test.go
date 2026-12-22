@@ -97,16 +97,19 @@ for name in DUSTPAN_ADMIN_TOKEN DUSTPAN_ADMIN_TOKEN_FILE DUSTPAN_KEY_ENCRYPTION_
 done > "$FAKE_PULUMI_OUT/names"
 ` + r.body + "\n"
 
-	path := filepath.Join(t.TempDir(), "pulumi")
-	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+	dir := t.TempDir()
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.Chmod(path, 0o700); err != nil {
+	err = errors.Join(root.WriteFile("pulumi", []byte(script), 0o700), root.Close())
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	return path
+	return filepath.Join(dir, "pulumi")
 }
 
 func (r *installRun) read(t *testing.T, name string) string {
@@ -187,7 +190,9 @@ func TestRegistryPluginInstall_Success(t *testing.T) {
 func TestRegistryPluginInstall_ExitCode(t *testing.T) {
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
 
-	r := installRun{exit: 7}
+	var r installRun
+
+	r.exit = 7
 
 	pulumi := r.fakePulumi(t)
 	srv := installServer(t, &r, archiveSum())
@@ -387,18 +392,9 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 		"no token":                     {"test-token", "", "", "/a/other", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := ""
-
-			if tc.file != "" {
-				path = filepath.Join(t.TempDir(), "token")
-				if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-
 			t.Setenv("DUSTPAN_ADMIN_TOKEN", tc.variable)
 			t.Setenv("DUSTPAN_DEV_ADMIN_TOKEN", tc.dev)
-			t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", path)
+			t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", writeTokenFile(t, tc.file))
 			t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", "not-a-key")
 			t.Setenv("PULUMI_ACCESS_TOKEN", "a-pulumi-token")
 			t.Setenv("PULUMI_HOME", tc.dir)
@@ -419,15 +415,44 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 				return
 			}
 
-			if !errors.Is(err, errEnvToken) || !strings.Contains(err.Error(), "PULUMI_HOME holds") ||
-				strings.Contains(err.Error(), tc.dir) {
-				t.Errorf("install = %v, want errEnvToken with the name and not the value", err)
-			}
+			wantVariableRefused(t, err, tc.dir)
 
 			if r.requests.Load() != 0 || r.read(t, "args") != "" {
 				t.Errorf("%d requests, and the Pulumi CLI got %q; want none", r.requests.Load(), r.read(t, "args"))
 			}
 		})
+	}
+}
+
+// writeTokenFile writes a token file and returns its path, or no path for no
+// content.
+func writeTokenFile(t *testing.T, content string) string {
+	t.Helper()
+
+	if content == "" {
+		return ""
+	}
+
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// wantVariableRefused fails t unless err refuses PULUMI_HOME by its name and
+// does not hold value.
+func wantVariableRefused(t *testing.T, err error, value string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("install = nil, want a refusal of the variable")
+	}
+
+	if text := err.Error(); !errors.Is(err, errEnvToken) || !strings.Contains(text, "PULUMI_HOME holds") ||
+		strings.Contains(text, value) {
+		t.Errorf("install = %v, want errEnvToken with the name and not the value", err)
 	}
 }
 
@@ -437,7 +462,7 @@ func TestCheckNoToken(t *testing.T) {
 
 	for _, name := range []string{"PATH", "HOME", "TMPDIR", "PULUMI_HOME"} {
 		err := checkNoToken([]string{"FIRST=a", name + "=/x/a-token"}, []string{"", " a-token "})
-		if !errors.Is(err, errEnvToken) || !strings.HasPrefix(err.Error(), name+" ") {
+		if err == nil || !errors.Is(err, errEnvToken) || !strings.HasPrefix(err.Error(), name+" ") {
 			t.Errorf("%s = %v, want errEnvToken with the name", name, err)
 		}
 	}
@@ -450,6 +475,8 @@ func TestCheckNoToken(t *testing.T) {
 // TestPulumiEnv_FixedList proves that the environment holds the variables of
 // the docs page and no other one.
 func TestPulumiEnv_FixedList(t *testing.T) {
+	t.Setenv("DUSTPAN_SERVER", "a value")
+
 	want := []string{
 		"PATH", "HOME", "TMPDIR", "PULUMI_HOME", "PULUMI_SKIP_UPDATE_CHECK",
 	}
@@ -458,7 +485,7 @@ func TestPulumiEnv_FixedList(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"DUSTPAN_SERVER", "PULUMI_ACCESS_TOKEN", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD",
+		"PULUMI_ACCESS_TOKEN", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD",
 		"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
 		"SSL_CERT_FILE", "SSL_CERT_DIR",
 	} {
@@ -500,11 +527,11 @@ const proxyChildEnv = "DUSTPAN_TEST_PLUGIN_PROXY_CHILD"
 // a proxy does not print the password of the proxy. net/http reads the proxy
 // variables one time in a process, so each case runs in a child process.
 func TestRegistryPluginInstall_ProxyPassword(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
 	const password = "proxy-password-0123456789"
 
 	if os.Getenv(proxyChildEnv) != "" {
-		t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
-
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://dustpan.invalid", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
@@ -542,13 +569,8 @@ func TestRegistryPluginInstall_ProxyPassword(t *testing.T) {
 		}
 
 		// The docs page says that a bad % code gives a direct connection.
-		if direct := strings.Contains(
-			out,
-			"uses the proxy: false, error: false",
-		); direct != strings.Contains(
-			address,
-			"%zz",
-		) {
+		direct := strings.Contains(out, "uses the proxy: false, error: false")
+		if direct != strings.Contains(address, "%zz") {
 			t.Errorf("%s: a connection with no proxy = %t", name, direct)
 		}
 
@@ -562,8 +584,6 @@ func TestRegistryPluginInstall_ProxyPassword(t *testing.T) {
 // answer stops the command at its time limit and at a cancel, and that the
 // Pulumi CLI does not run.
 func TestRegistryPluginInstall_DownloadStops(t *testing.T) {
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
-
 	for name, tc := range map[string]struct {
 		timeout time.Duration
 		cancel  bool
@@ -573,10 +593,14 @@ func TestRegistryPluginInstall_DownloadStops(t *testing.T) {
 		"a cancel":       {0, true, context.Canceled},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			r := installRun{timeout: tc.timeout}
+			var r installRun
+
+			r.timeout = tc.timeout
 			pulumi := r.fakePulumi(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
 				if tc.cancel {
@@ -601,7 +625,6 @@ func TestRegistryPluginInstall_DownloadStops(t *testing.T) {
 // its line "started".
 func (r *installRun) runAndCancel(t *testing.T, stop time.Duration) error {
 	t.Helper()
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -642,10 +665,14 @@ func (r *installRun) runAndCancel(t *testing.T, stop time.Duration) error {
 // TestRegistryPluginInstall_CancelInterruptsPulumi proves that a cancel sends
 // an interrupt to the Pulumi CLI, and that the command deletes the archive.
 func TestRegistryPluginInstall_CancelInterruptsPulumi(t *testing.T) {
-	r := installRun{body: `trap 'echo cleaned > "$FAKE_PULUMI_OUT/interrupted"; exit 130' INT
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	var r installRun
+
+	r.body = `trap 'echo cleaned > "$FAKE_PULUMI_OUT/interrupted"; exit 130' INT
 echo started
 n=0
-while [ "$n" -lt 600 ]; do sleep 0.1; n=$((n+1)); done`}
+while [ "$n" -lt 600 ]; do sleep 0.1; n=$((n+1)); done`
 	err := r.runAndCancel(t, pulumiStopTimeout)
 
 	var exit *PulumiExitError
@@ -659,12 +686,16 @@ while [ "$n" -lt 600 ]; do sleep 0.1; n=$((n+1)); done`}
 // TestRegistryPluginInstall_CancelKillsPulumi proves that the command kills a
 // Pulumi CLI that ignores the interrupt, and deletes the archive.
 func TestRegistryPluginInstall_CancelKillsPulumi(t *testing.T) {
-	r := installRun{body: "trap '' INT\necho started\nexec sleep 60"}
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	var r installRun
+
+	r.body = "trap '' INT\necho started\nexec sleep 60"
 
 	err := r.runAndCancel(t, 50*time.Millisecond)
 
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || !strings.Contains(err.Error(), "killed") {
+	if err == nil || !errors.As(err, &exit) || !strings.Contains(err.Error(), "killed") {
 		t.Errorf("install = %v, want a killed Pulumi CLI", err)
 	}
 
@@ -678,7 +709,9 @@ func TestRegistryPluginInstall_HiddenCharacterInPath(t *testing.T) {
 
 	var r installRun
 
-	hidden := filepath.Join(t.TempDir(), "pul\u200bumi\x1b[2K")
+	const name = "pul\u200bumi\x1b[2K"
+
+	hidden := filepath.Join(t.TempDir(), name)
 	if err := os.Rename(r.fakePulumi(t), hidden); err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +736,9 @@ func TestRegistryPluginInstall_ArchiveCannotBeSwapped(t *testing.T) {
 		"linux":  "",
 		"darwin": "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz\n",
 	} {
-		r := installRun{goos: goos}
+		var r installRun
+
+		r.goos = goos
 		pulumi := r.fakePulumi(t)
 		srv := installServer(t, &r, archiveSum())
 
@@ -862,22 +897,19 @@ func TestOpenArchiveDir(t *testing.T) {
 			t.Errorf("openArchiveDir(%s, %d) = %v, want ok %t", tc.name, tc.uid, err, tc.ok)
 		}
 
-		if err == nil {
-			if err := dir.root.Close(); err != nil {
-				t.Fatal(err)
-			}
+		if err != nil {
+			continue
+		}
+
+		if err := dir.root.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
 
-// TestArchiveDir_AnotherDirectoryAtThePath proves that the command deletes its
-// archive through the open directory: a directory that replaced it at the
-// path keeps its file.
-func TestArchiveDir_AnotherDirectoryAtThePath(t *testing.T) {
-	t.Parallel()
-
-	base := t.TempDir()
-	path := filepath.Join(base, "run")
+// openTestArchive makes the archive directory path with the file "archive".
+func openTestArchive(t *testing.T, path string) (*archiveDir, *os.File) {
+	t.Helper()
 
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
@@ -892,6 +924,19 @@ func TestArchiveDir_AnotherDirectoryAtThePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return dir, file
+}
+
+// TestArchiveDir_AnotherDirectoryAtThePath proves that the command deletes its
+// archive through the open directory: a directory that replaced it at the
+// path keeps its file.
+func TestArchiveDir_AnotherDirectoryAtThePath(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	path := filepath.Join(base, "run")
+	dir, file := openTestArchive(t, path)
 
 	moved := filepath.Join(base, "moved")
 	if err := os.Rename(path, moved); err != nil {
