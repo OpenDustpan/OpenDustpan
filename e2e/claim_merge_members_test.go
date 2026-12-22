@@ -13,9 +13,11 @@ import (
 
 // Configurations of the step. A changed trigger replaces terraform_data.a, and
 // OpenTofu creates the new object first. In the second configuration, the
-// resource gate needs the new object, and its precondition can be checked only
-// during the apply. It fails there, so OpenTofu does not destroy the old object
-// and keeps it in the state as a deposed one.
+// resource gate reads a file whose name has the ID of the new object, so OpenTofu
+// can read it only during the apply. The file is missing. OpenTofu stops there,
+// does not destroy the old object and keeps it in the state as a deposed one. A
+// precondition would also stop the apply, but it writes a top-level member of the
+// state, which needs the whole workspace lock.
 const (
 	memberConfig = mergeBaseConfig + `
 resource "terraform_data" "a" {
@@ -31,13 +33,7 @@ resource "terraform_data" "a" {
   lifecycle { create_before_destroy = true }
 }
 resource "terraform_data" "gate" {
-  input = terraform_data.a.id
-  lifecycle {
-    precondition {
-      condition     = terraform_data.a.id == ""
-      error_message = "The step stops the apply here."
-    }
-  }
+  input = file("${path.module}/missing-${terraform_data.a.id}")
 }
 `
 )
