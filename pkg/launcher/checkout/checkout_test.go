@@ -223,7 +223,7 @@ func (r refusal) check(t *testing.T, p *packer, commit string, l checkout.Limits
 	t.Helper()
 
 	got, err := write(t, p, commit, l)
-	if !errors.Is(err, r.want) || !strings.Contains(err.Error(), r.text) {
+	if !errors.Is(err, r.want) || !strings.Contains(fmt.Sprint(err), r.text) {
 		t.Errorf("%s: Write = %v, want %v with %q", r.name, err, r.want, r.text)
 	}
 
@@ -666,7 +666,7 @@ func checkSpoolError(t *testing.T, name string, err, want error) {
 		return
 	}
 
-	if errors.Is(want, errDisk) && !strings.Contains(err.Error(), "read the pack or the spool") {
+	if errors.Is(want, errDisk) && !strings.Contains(fmt.Sprint(err), "read the pack or the spool") {
 		t.Errorf("%s: Write = %v, want the text of a read", name, err)
 	}
 
@@ -686,7 +686,7 @@ func TestShortSize(t *testing.T) {
 	s.PackSize--
 
 	err := checkout.Write(t.Context(), input(t, s, bytes.NewReader(pack)), newTarget(t).root, checkout.DefaultLimits())
-	if !errors.Is(err, checkout.ErrCorrupt) || !strings.Contains(err.Error(), "that the server recorded") {
+	if !errors.Is(err, checkout.ErrCorrupt) || !strings.Contains(fmt.Sprint(err), "that the server recorded") {
 		t.Errorf("Write = %v, want ErrCorrupt for the size", err)
 	}
 }

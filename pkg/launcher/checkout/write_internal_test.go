@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -197,7 +198,7 @@ func TestErrorText(t *testing.T) {
 			t.Fatalf("write = %v, want ErrExist", err)
 		}
 
-		if text := err.Error(); strings.ContainsAny(text, "\x1b\x01\a\n") || len(text) > 900 {
+		if text := fmt.Sprint(err); strings.ContainsAny(text, "\x1b\x01\a\n") || len(text) > 900 {
 			t.Errorf("the text of the error has %d bytes: %q", len(text), text)
 		}
 	}
