@@ -2105,31 +2105,36 @@ func TestRestoreKeptAccessCheckRunsBeforeAnyChange(t *testing.T) {
 
 			row := waitRestoreEnd(t, setup.regs, id)
 
-			setup.live.mu.Lock()
-			checks, entered := setup.live.keptChecks, setup.live.entered[id]
-			setup.live.mu.Unlock()
-
-			if checks != tc.wantChecks {
+			if checks := setup.live.keptCheckCount(); checks != tc.wantChecks {
 				t.Errorf("checks of the kept access rows = %d, want %d", checks, tc.wantChecks)
 			}
 
-			if !tc.wantFailed {
-				if row.State != backup.RestoreSucceeded {
-					t.Fatalf("restore = %q (%q), want succeeded", row.State, row.Error)
-				}
-
-				return
-			}
-
-			if row.State != backup.RestoreFailed || row.Error != mismatch.Error() {
-				t.Fatalf("restore = %q with %q, want failed with %q", row.State, row.Error, mismatch.Error())
-			}
-
-			if entered || row.PreBackupID != "" || setup.live.counts().applied != 0 {
-				t.Errorf("entered maintenance = %t, pre-backup = %q, applied = %d; want no change",
-					entered, row.PreBackupID, setup.live.counts().applied)
+			if tc.wantFailed {
+				mustRefuseUnchanged(t, setup, id, mismatch.Error())
+			} else if row.State != backup.RestoreSucceeded {
+				t.Fatalf("restore = %q (%q), want succeeded", row.State, row.Error)
 			}
 		})
+	}
+}
+
+// mustRefuseUnchanged fails unless the restore id failed with text before it
+// entered maintenance mode, made a backup or swapped.
+func mustRefuseUnchanged(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID, text string) {
+	t.Helper()
+
+	row := waitRestoreEnd(t, setup.regs, id)
+	if row.State != backup.RestoreFailed || row.Error != text {
+		t.Fatalf("restore = %q with %q, want failed with %q", row.State, row.Error, text)
+	}
+
+	setup.live.mu.Lock()
+	entered := setup.live.entered[id]
+	setup.live.mu.Unlock()
+
+	if applied := setup.live.counts().applied; entered || row.PreBackupID != "" || applied != 0 {
+		t.Errorf("entered maintenance = %t, pre-backup = %q, applied = %d; want no change",
+			entered, row.PreBackupID, applied)
 	}
 }
 
@@ -2223,6 +2228,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		kept:          0,
 		bumped:        0,
 		keepingErr:    nil,
+		keptChecks:    0,
+		keptCheckErr:  nil,
 		applyErr:      nil,
 		swapHook:      nil,
 		cleanupErr:    nil,

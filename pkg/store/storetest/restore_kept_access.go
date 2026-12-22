@@ -54,19 +54,12 @@ func testRestoreKeepAccessComparesIDs(t *testing.T, newStore RestoreFactory) {
 func runKeptIDCase(t *testing.T, newStore RestoreFactory, tc *keptIDCase) {
 	t.Helper()
 
-	ctx := t.Context()
-
 	var held namespace.Namespace
 
 	r := newStagedRestoreWith(t, newStore, func(t *testing.T, src BackupStore) {
 		t.Helper()
 
-		got, err := src.GetNamespace(t.Context(), "acme")
-		if err != nil {
-			t.Fatalf("get the namespace of the backup: %v", err)
-		}
-
-		held = got
+		held = mustNamespace(t, src, "acme")
 	})
 
 	live := namespace.Namespace{
@@ -77,12 +70,43 @@ func runKeptIDCase(t *testing.T, newStore RestoreFactory, tc *keptIDCase) {
 		live.ID = held.ID
 	}
 
-	if err := r.dst.CreateNamespace(ctx, live); err != nil {
+	if err := r.dst.CreateNamespace(t.Context(), live); err != nil {
 		t.Fatalf("create the live namespace: %v", err)
 	}
 
 	tc.change(t, r.dst, live)
 
+	checkErr, swapErr := checkAndSwapKept(t, r)
+	after := mustNamespace(t, r.dst, "acme")
+
+	if tc.refuse {
+		// The swap makes the check on its own: it does not rely on the first.
+		want := backup.NamespaceMismatchError{Name: "acme", LiveID: live.ID.String(), BackupID: held.ID.String()}
+		mustNameMismatch(t, "check", checkErr, want)
+		mustNameMismatch(t, "swap", swapErr, want)
+
+		if after.ID != live.ID {
+			t.Fatalf("acme after a refused swap has the ID %s, want %s", after.ID, live.ID)
+		}
+
+		return
+	}
+
+	if checkErr != nil || swapErr != nil {
+		t.Fatalf("check = %v, swap = %v, want nil", checkErr, swapErr)
+	}
+
+	if after.ID != held.ID {
+		t.Fatalf("acme after the swap has the ID %s, want %s of the backup", after.ID, held.ID)
+	}
+}
+
+// checkAndSwapKept stages the backup of r, and returns the error of the check
+// of the area and then the error of the swap that keeps the access tables.
+func checkAndSwapKept(t *testing.T, r *stagedRestore) (error, error) {
+	t.Helper()
+
+	ctx := t.Context()
 	area := r.stage(t, r.held.Claim.Token)
 
 	if err := r.dst.SetState(ctx, maintenance.StateMaintenance); err != nil {
@@ -95,38 +119,32 @@ func runKeptIDCase(t *testing.T, newStore RestoreFactory, tc *keptIDCase) {
 	d.KeepSettingKeys = backup.KeptSettingKeys()
 	_, swapErr := r.staging.ApplyRestoreArea(ctx, r.held.Claim.Step(backup.RestoreStepSwap), area, d)
 
-	after, err := r.dst.GetNamespace(ctx, "acme")
+	return checkErr, swapErr
+}
+
+// mustNamespace returns the namespace name of s.
+func mustNamespace(t *testing.T, s namespace.Store, name namespace.Name) namespace.Namespace {
+	t.Helper()
+
+	ns, err := s.GetNamespace(t.Context(), name)
 	if err != nil {
-		t.Fatalf("get acme after the swap: %v", err)
+		t.Fatalf("get the namespace %s: %v", name, err)
 	}
 
-	if !tc.refuse {
-		if checkErr != nil || swapErr != nil {
-			t.Fatalf("check = %v, swap = %v, want nil", checkErr, swapErr)
-		}
+	return ns
+}
 
-		if after.ID != held.ID {
-			t.Fatalf("acme after the swap has the ID %s, want %s of the backup", after.ID, held.ID)
-		}
+// mustNameMismatch fails unless err, the answer of call, names only want.
+func mustNameMismatch(t *testing.T, call string, err error, want backup.NamespaceMismatchError) {
+	t.Helper()
 
-		return
+	mismatch, ok := errors.AsType[*backup.AccessMismatchError](err)
+	if !ok || !errors.Is(err, backup.ErrRestoreAccessMismatch) {
+		t.Fatalf("%s = %v, want an AccessMismatchError", call, err)
 	}
 
-	// The swap makes the check on its own: it does not rely on the first one.
-	for call, got := range map[string]error{"check": checkErr, "swap": swapErr} {
-		mismatch, ok := errors.AsType[*backup.AccessMismatchError](got)
-		if !ok || !errors.Is(got, backup.ErrRestoreAccessMismatch) {
-			t.Fatalf("%s = %v, want an AccessMismatchError", call, got)
-		}
-
-		want := backup.NamespaceMismatchError{Name: "acme", LiveID: live.ID.String(), BackupID: held.ID.String()}
-		if len(mismatch.Namespaces) != 1 || mismatch.Namespaces[0] != want {
-			t.Fatalf("%s names %+v, want %+v", call, mismatch.Namespaces, want)
-		}
-	}
-
-	if after.ID != live.ID {
-		t.Fatalf("acme after a refused swap has the ID %s, want %s", after.ID, live.ID)
+	if len(mismatch.Namespaces) != 1 || mismatch.Namespaces[0] != want {
+		t.Fatalf("%s names %+v, want %+v", call, mismatch.Namespaces, want)
 	}
 }
 
@@ -179,9 +197,8 @@ func assignKeptID(t *testing.T, s RestoreStore, acme namespace.Namespace) {
 	a := forge.Assignment{
 		CreatedAt: now(), UpdatedAt: now(), InstallationID: keepLiveInstallation, Namespace: acme.Name, Version: 1,
 	}
-	if _, err := ports.store.PutAssignment(
-		t.Context(), a, 0, keepGitHostEntry("git-host-installation:assign"),
-	); err != nil {
+	_, err := ports.store.PutAssignment(t.Context(), a, 0, keepGitHostEntry("git-host-installation:assign"))
+	if err != nil {
 		t.Fatalf("assign the live installation: %v", err)
 	}
 }

@@ -142,7 +142,7 @@ func lockLiveAccessTables(ctx context.Context, tx pgx.Tx, live string) error {
 // caller stop each write to the kept tables until the swap ends, so no row
 // that the check did not read can come in.
 func keepAccessTables(ctx context.Context, tx pgx.Tx, live, staging string) error {
-	if err := checkKeptAccess(ctx, tx, live, staging); err != nil {
+	if err := compareKeptAccess(ctx, tx, live, staging); err != nil {
 		return err
 	}
 
@@ -257,9 +257,9 @@ func copyAccessTable(ctx context.Context, tx pgx.Tx, live, staging, table string
 	return nil
 }
 
-// checkKeptAccess compares the kept rows of the live schema with the staged
+// compareKeptAccess compares the kept rows of the live schema with the staged
 // schema, by stable ID, in tx.
-func checkKeptAccess(ctx context.Context, tx pgx.Tx, live, staging string) error {
+func compareKeptAccess(ctx context.Context, tx pgx.Tx, live, staging string) error {
 	return keptaccess.Check(ctx, keptaccess.Sides{
 		Live: keptAccessRead(tx, live), Staged: keptAccessRead(tx, staging),
 	})
@@ -286,29 +286,39 @@ func keptAccessRead(tx pgx.Tx, schema string) keptaccess.Read {
 
 		defer rows.Close()
 
-		var out [][]*string
-
-		for rows.Next() {
-			values := make([]*string, len(q.Columns))
-			pointers := make([]any, len(q.Columns))
-
-			for i := range values {
-				pointers[i] = &values[i]
-			}
-
-			if scanErr := rows.Scan(pointers...); scanErr != nil {
-				return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
-			}
-
-			out = append(out, values)
-		}
-
-		if err := rows.Err(); err != nil {
+		out, err := scanTexts(rows, len(q.Columns))
+		if err != nil {
 			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
 		}
 
 		return out, nil
 	}
+}
+
+// scanTexts reads all rows of n columns as text. A NULL is nil.
+func scanTexts(rows pgx.Rows, n int) ([][]*string, error) {
+	var out [][]*string
+
+	for rows.Next() {
+		values := make([]*string, n)
+		pointers := make([]any, n)
+
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, fmt.Errorf("scan a row: %w", err)
+		}
+
+		out = append(out, values)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the rows: %w", err)
+	}
+
+	return out, nil
 }
 
 // CheckKeptAccess implements backup.RestoreStaging.
@@ -334,7 +344,7 @@ func (s *Store) CheckKeptAccess(ctx context.Context, a backup.StagingArea) error
 			return fmt.Errorf("read live schema: %w", backup.ErrExportRead)
 		}
 
-		return checkKeptAccess(ctx, tx, live, staging)
+		return compareKeptAccess(ctx, tx, live, staging)
 	})
 }
 

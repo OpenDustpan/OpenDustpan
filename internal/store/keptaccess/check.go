@@ -121,6 +121,10 @@ func readKept(ctx context.Context, live Read) (keptRefs, error) {
 			into = refs.ids
 		case NoRef, KeptRow, GrantObject:
 			continue
+		default:
+			// A column with no known kind is a defect of the list: fail closed.
+			return keptRefs{}, fmt.Errorf("check the kept access rows, column %s.%s has no kind: %w",
+				column.Table, column.Name, backup.ErrExportRead)
 		}
 
 		rows, err := read(ctx, live, Query{

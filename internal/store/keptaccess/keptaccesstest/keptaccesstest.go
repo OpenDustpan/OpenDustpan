@@ -105,6 +105,7 @@ func checkTable(
 			// A key of two columns names the namespace of a kept row too.
 			t.Errorf("%s.%s names the kept table %s, and the list says that it names nothing",
 				table, key.Column, key.Parent)
+		default:
 		}
 	}
 }

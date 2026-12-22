@@ -62,7 +62,7 @@ func (s *Store) keepLiveAccessTables(ctx context.Context, path string) error {
 		s.keepAccessHook(ctx)
 	}
 
-	if err := s.checkKeptAccess(ctx, path); err != nil {
+	if err := s.compareKeptAccess(ctx, path); err != nil {
 		return err
 	}
 
@@ -182,9 +182,9 @@ func scanAllRows(rows *sql.Rows, table string) ([][]any, error) {
 	return out, nil
 }
 
-// checkKeptAccess compares the kept rows of the live database with the staged
+// compareKeptAccess compares the kept rows of the live database with the staged
 // file at path, by stable ID.
-func (s *Store) checkKeptAccess(ctx context.Context, path string) error {
+func (s *Store) compareKeptAccess(ctx context.Context, path string) error {
 	staged, err := openStagedAccess(ctx, path)
 	if err != nil {
 		return err
@@ -218,8 +218,16 @@ func keptAccessRead(conn queryRunner) keptaccess.Read {
 			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
 		}
 
-		out, scanErr := scanTexts(rows, len(q.Columns))
-		if closeErr := rows.Close(); scanErr != nil || closeErr != nil {
+		defer func() {
+			if closeErr := rows.Close(); closeErr != nil {
+				// The rows are read to their end, and scanTexts reports each
+				// read error.
+				_ = closeErr
+			}
+		}()
+
+		out, err := scanTexts(rows, len(q.Columns))
+		if err != nil {
 			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
 		}
 
@@ -267,7 +275,7 @@ func (s *Store) CheckKeptAccess(ctx context.Context, a backup.StagingArea) error
 		return fmt.Errorf("check staging area %s: %w", a, backup.ErrCorrupt)
 	}
 
-	return s.checkKeptAccess(ctx, path)
+	return s.compareKeptAccess(ctx, path)
 }
 
 // overwriteStagedAccessTables replaces the access tables of the staged file

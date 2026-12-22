@@ -105,24 +105,31 @@ VALUES ('tr-1', 'acme', 'ci', 'https://issuer.example', 'aud', 'discovery', '', 
 
 			s := openSeededKeepStore(t)
 
-			for _, stmt := range tc.stmts {
-				if _, err := s.conn.ExecContext(t.Context(), stmt); err != nil {
-					t.Fatalf("prepare the live data: %v", err)
-				}
-			}
+			mustPrepareLive(t, s, tc.stmts)
 
 			_, err := s.ApplyStagingKeepingAccess(t.Context())
-			if tc.want == "" {
-				if err != nil {
-					t.Fatalf("apply = %v, want nil", err)
-				}
 
-				return
+			got := ""
+			if errors.Is(err, backup.ErrRestoreAccessMismatch) {
+				got = err.Error()
+			} else if err != nil {
+				t.Fatalf("apply = %v, want nil or ErrRestoreAccessMismatch", err)
 			}
 
-			if !errors.Is(err, backup.ErrRestoreAccessMismatch) || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("apply = %v, want ErrRestoreAccessMismatch with %q", err, tc.want)
+			if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+				t.Fatalf("refusal = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// mustPrepareLive runs stmts on the live data.
+func mustPrepareLive(t *testing.T, s *Store, stmts []string) {
+	t.Helper()
+
+	for _, stmt := range stmts {
+		if _, err := s.conn.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatalf("prepare the live data: %v", err)
+		}
 	}
 }

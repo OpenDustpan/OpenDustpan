@@ -499,6 +499,14 @@ func (l *restoreServiceLive) CheckKeptAccess(_ context.Context, a backup.Staging
 	return l.keptCheckErr
 }
 
+// keptCheckCount returns the count of the CheckKeptAccess calls.
+func (l *restoreServiceLive) keptCheckCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.keptChecks
+}
+
 // applyMode says how the fake swaps a staging area.
 type applyMode struct {
 	keepAccess bool

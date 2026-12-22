@@ -118,7 +118,8 @@ func keptNamespaceScenario(t *testing.T, store e2e.Store) {
 	// Back to the second namespace. With no grant left on the name, the
 	// operator restore runs. The first namespace comes back with no holder:
 	// only the installation administers it.
-	if got := endKeptRestore(ctx, t, env, env.TokenA(), `{"backupID":"`+back.PreBackupID+`"}`); got.State != "succeeded" {
+	again := `{"backupID":"` + back.PreBackupID + `"}`
+	if got := endKeptRestore(ctx, t, env, env.TokenA(), again); got.State != "succeeded" {
 		t.Fatalf("restore of the second namespace = %+v, want succeeded", got)
 	}
 

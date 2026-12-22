@@ -100,8 +100,8 @@ func table(name string, groups ...[]Column) []Column {
 	return out
 }
 
-// columns returns one column of the kind ref with the reason why for each name.
-func columns(ref Ref, why string, names ...string) []Column {
+// refs returns one column of the kind ref with the reason why for each name.
+func refs(ref Ref, why string, names ...string) []Column {
 	out := make([]Column, 0, len(names))
 	for _, name := range names {
 		out = append(out, Column{Table: "", Name: name, Ref: ref, Why: why})
@@ -112,12 +112,12 @@ func columns(ref Ref, why string, names ...string) []Column {
 
 // none returns columns that refer to nothing, for the reason why.
 func none(why string, names ...string) []Column {
-	return columns(NoRef, why, names...)
+	return refs(NoRef, why, names...)
 }
 
 // kept returns columns that name a row of the kept table to.
 func kept(to string, names ...string) []Column {
-	return columns(KeptRow, to, names...)
+	return refs(KeptRow, to, names...)
 }
 
 // joined returns the columns of all groups.
@@ -138,7 +138,7 @@ func principalColumns() []Column {
 			none(ownData, "subject", "display_name", "kind", "source", "break_glass"),
 			none(timeText, "created_at_ms", "updated_at_ms", "deleted_at_ms", "disabled_at_ms", "last_active_at_ms",
 				"last_sign_in_at_ms"),
-			columns(NamespaceID, "the namespace that owns the principal", "namespace_id"),
+			refs(NamespaceID, "the namespace that owns the principal", "namespace_id"),
 		),
 		table(
 			backup.TableTempAdmins,
@@ -260,12 +260,12 @@ func grantColumns() []Column {
 		table(
 			backup.TableGrants,
 			none(ownID, "id"),
-			columns(KeptRow, backup.TablePrincipals+" or "+backup.TablePrincipalGroups, "subject", "subject_id"),
+			refs(KeptRow, backup.TablePrincipals+" or "+backup.TablePrincipalGroups, "subject", "subject_id"),
 			none("the kind of the holder: principal or group", "subject_kind"),
-			columns(KeptRow, backup.TableRoles+", or a built-in role of the code", "role"),
-			columns(GrantObject, "the object of the grant, by name and by what the grant matches", "object", "target"),
+			refs(KeptRow, backup.TableRoles+", or a built-in role of the code", "role"),
+			refs(GrantObject, "the object of the grant, by name and by what the grant matches", "object", "target"),
 			none("the kind of the object, which the target holds too", "object_kind"),
-			columns(NamespaceName, "the namespace of the object, empty for the installation", "namespace"),
+			refs(NamespaceName, "the namespace of the object, empty for the installation", "namespace"),
 			none("room for a condition: the server writes none and no decision reads one", "condition"),
 			none(byText, "created_by", "revoked_by"),
 			none(timeText, "created_at_ms", "revoked_at_ms", "expires_at_ms"),
@@ -335,7 +335,7 @@ func gitHostColumns() []Column {
 		table(
 			backup.TableGitHostInstallations,
 			none(external, "installation_id"),
-			columns(NamespaceID, "the namespace that may use the installation of the app", "namespace_id"),
+			refs(NamespaceID, "the namespace that may use the installation of the app", "namespace_id"),
 			none(ownData, "version"),
 			none(timeText, "created_at_ms", "updated_at_ms"),
 		),
@@ -360,7 +360,7 @@ func trustColumns() []Column {
 		table(
 			backup.TableTrustRules,
 			none(ownID, "id"),
-			columns(NamespaceName, "the namespace whose administrators manage the rule", "namespace"),
+			refs(NamespaceName, "the namespace whose administrators manage the rule", "namespace"),
 			none(ownData, "name", "key_source", "static_keys", "revision"),
 			none(external, "issuer", "audience", "spiffe_id_pattern"),
 			none("claims of the token of an external issuer and their values", "conditions_json"),
@@ -372,7 +372,7 @@ func trustColumns() []Column {
 		table(
 			backup.TableTrustBundles,
 			none(ownID, "id"),
-			columns(NamespaceName, "the namespace whose workloads the bundle checks", "namespace"),
+			refs(NamespaceName, "the namespace whose workloads the bundle checks", "namespace"),
 			kept(backup.TableTrustBundleVersions, "active_version"),
 			none(ownData, "revision"),
 			none(timeText, "created_at_ms"),

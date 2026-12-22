@@ -126,7 +126,8 @@ func TestCheckRefusesAnotherEntity(t *testing.T) {
 		},
 		{
 			name: "grant on a unit, other ID", table: "grants",
-			row: grantRow("acme", "pulumi:acme/web/prod", "unit:u1"), staged: other, want: `"ns-other"`,
+			row:    grantRow("acme", "pulumi:acme/web/prod", "unit:u1"),
+			staged: other, want: `"ns-other"`,
 		},
 		{
 			name: "grant on a collection", table: "grants",
@@ -146,7 +147,8 @@ func TestCheckRefusesAnotherEntity(t *testing.T) {
 		},
 		{
 			name: "grant on a profile folder, other ID", table: "grants",
-			row: grantRow("acme", "profile-folder/acme/net", "profile-folder/acme/net"), staged: other, want: `"ns-other"`,
+			row:    grantRow("acme", "profile-folder/acme/net", "profile-folder/acme/net"),
+			staged: other, want: `"ns-other"`,
 		},
 		{name: "trust rule, same ID", table: "trust_rules", row: row{"namespace": "acme"}, staged: same, want: ""},
 		{
