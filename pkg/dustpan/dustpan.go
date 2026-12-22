@@ -319,6 +319,10 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// requireForAllAllowed lets the settings take mfa.requireForAll. No option
+	// of the package sets it: only a test does, to drive the gate. False, the
+	// zero value, refuses the setting.
+	requireForAllAllowed bool
 	// consoleSignIn is the condition that decides whether the server has a
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
@@ -925,6 +929,7 @@ func defaultSettings() *settings {
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		requireForAllAllowed:        false,
 		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,

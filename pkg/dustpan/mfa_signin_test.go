@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
 const (
@@ -275,7 +277,7 @@ func recoveryBody(code string) string { return `{"method":"recovery-code","code"
 func TestMfaLocalPasswordNeedsSecondFactor(t *testing.T) {
 	t.Parallel()
 
-	s := newMFAServer(t)
+	s := newMFAServer(t, dustpan.AllowRequireForAll())
 
 	wantAnswer(t, "MFA off", s.password(t), http.StatusNoContent, "")
 
@@ -413,13 +415,65 @@ func TestSecondFactorLockAfterWrongFactors(t *testing.T) {
 	}
 }
 
+// TestServerRefusesRequireForAll proves that a server takes the value from no
+// layer: the settings route, a stored row and the static layer.
+func TestServerRefusesRequireForAll(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t)
+	s.set(t, `{"mfa.enabled":true}`)
+
+	ts := httptest.NewServer(s.handler)
+	defer ts.Close()
+
+	_, etag := readSettings(t, ts.URL)
+
+	status, body := patchSettings(t, ts.URL, etag, `{"mfa.requireForAll":true}`)
+	if status != http.StatusBadRequest || !strings.Contains(body, "cannot enroll one at the sign-in") {
+		t.Errorf("PATCH = %d %s, want 400 with the reason", status, body)
+	}
+
+	wantAnswer(t, "password of a person with no factor", s.password(t), http.StatusNoContent, "")
+
+	st, blobs, authn := requireServerPorts(t)
+
+	_, err := dustpan.NewServer(append(fullServerOptions(t, st, blobs, authn), dustpan.WithSettings(
+		st.SettingStore(), nil, settingtest.StaticMap{mfa.SettingRequireForAll: settingtest.File("true")}))...)
+	if !errors.Is(err, dustpan.ErrInvalidOption) || !strings.Contains(err.Error(), mfa.SettingRequireForAll) {
+		t.Errorf("NewServer with a static value = %v, want ErrInvalidOption that names the setting", err)
+	}
+}
+
+// TestStoredRequireForAllIsIgnored stores the value through a server that takes
+// it, as a restored backup or another version does, and then starts a server
+// that refuses it.
+func TestStoredRequireForAllIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	old := newMFAServer(t, dustpan.AllowRequireForAll())
+	old.set(t, `{"mfa.enabled":true,"mfa.requireForAll":true}`)
+	old.pending(t, "a server that takes the value")
+
+	_, blobs, authn := requireServerPorts(t)
+
+	srv, err := dustpan.NewServer(append(fullServerOptions(t, old.st, blobs, authn),
+		localUserSettings(old.st), dustpan.WithPublicURL(localPublicURL),
+		dustpan.WithIdempotencyStore(old.st.Idempotency(testWrapper(t))))...)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	next := mfaServer{handler: startedHandler(t, srv), st: old.st, person: old.person}
+	wantAnswer(t, "password of a person with no factor", next.password(t), http.StatusNoContent, "")
+}
+
 // TestRequireForAllWithMFAOffAsksForNoFactor checks that a person with no
 // factor can enroll the first one while mfa.enabled is off, also with
 // mfa.requireForAll on.
 func TestRequireForAllWithMFAOffAsksForNoFactor(t *testing.T) {
 	t.Parallel()
 
-	s := newMFAServer(t)
+	s := newMFAServer(t, dustpan.AllowRequireForAll())
 	s.set(t, `{"mfa.requireForAll":true}`)
 
 	signIn := s.password(t)
