@@ -5,6 +5,7 @@ Status: proposed · 2026-12-22. The lead proposes it. The project owner did not 
 Changes:
 
 - Extends ADR 38 decision 5: the jobs, the wait, the hold of new changes, the skip, and the lock after the swap.
+- Changes ADR 213 decision 10, with option B of question 1: the server can set a manual lock, and its release needs `unit:write-forced`.
 
 ## Context
 
@@ -20,17 +21,19 @@ Decisions 1 to 9 need one yes. The two gaps below need an answer.
 
 **Question 1. What holds a Pulumi stack after the restore?** ADR 439 decision 1 asks for a
 lock until a person examined the infrastructure. A workspace gets it (decision 9). A stack has no
-such lock: a running update or a manual lock stops a new update. When the backup is older
+such lock: only a running update or a manual lock stops a new update. When the backup is older
 than the update of the job, no update holds the stack.
 
 | Option | Effect |
 | --- | --- |
-| A. A warning only (recommended) | The restore names the stack and the job. The next update can run on the old checkpoint and create resources again. |
-| B. A manual lock from the server | No update starts. But a person with `unit:manage` removes it, and not `unit:write-forced`. A stack that has a manual lock already gets no second one. |
+| A. A warning only | The restore names the stack and the job. The next update can run on the old checkpoint and create resources again. |
+| B. A manual lock from the server (recommended) | No update starts, also not from the old job. The lock names the restore and the job. Only a force-unlock with `unit:write-forced` removes it. |
 
-The lead recommends A because B gives the lock to people whom ADR 439 decision 17 excludes, and
-the operator of a restore must compare every unit with the restored state anyway. B is the choice when a
-second creation costs more than a stopped team.
+The lead recommends B. When the outcome is not known, the safe side is a stack that a person must release.
+The cost is a stopped team until a person examines the stack. B changes ADR 213 decision 10, an owner decision, in two points: the
+server and not a person sets this lock, and `unit:manage` is not enough to remove it. An object has at most one
+manual lock. When the stack has one from a person, that lock keeps its holder and its reason and gets the same mark, so
+its holder cannot remove it alone.
 
 **Question 2. Can a restore lose the record of the job?** ADR 439 decisions 15, 16.2 and 16.3 ask for an alert, for
 banners on the unit and on the job, and for the record of a late result. When the backup does not hold
@@ -60,7 +63,8 @@ Each decision is from the lead (2026-12-22, owner to confirm).
 9. **The lock of a job with no result.** The enter does not release the workspace lock of a job whose phase changes
    the unit, and does not cancel the Pulumi update of such a job. The swap then sets a marked lock on the restored
    workspace, from the old data and from the backup. No tool, no holder and no later restore ends a marked
-   lock. Only a force-unlock with `unit:write-forced` does. The restore names each unit that cannot have the lock.
+   lock. Only a force-unlock with `unit:write-forced` does. A Pulumi stack gets what the answer to question 1 says.
+   The restore names each unit that cannot have the lock.
 
 ## Consequences
 

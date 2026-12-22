@@ -63,7 +63,7 @@ The user path after this change:
 - `POST /maintenance/enter` never cancels a job. It refuses and names the jobs, also with `force`.
 - The restore shows the wait in the API and in the CLI.
 - The swap of each restore sets a marked lock on a restored workspace that a job with no result held, in the old data or in the
-  backup. Only a force-unlock releases it. A Pulumi stack gets no such lock, and a warning names it.
+  backup. Only a force-unlock releases it. A Pulumi stack gets a manual lock with the same mark. A unit that the backup does not hold gets no lock, and a warning names it.
 - A lock that a job takes through the OpenTofu HTTP backend stores the job. This is a bug fix of its own (issue #5941), and it goes first.
 - The TFE API shows the reason of a marked lock, and writes a denial entry for each unlock that another holder stops.
 - NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
@@ -99,7 +99,7 @@ Not in this change:
   outcome or of a result after the lease needs `unit:write-forced`, for OpenTofu
   and for Pulumi." So this change takes no lock of a job away and cancels no Pulumi update of a job, not before the
   deadline and not after it, and the swap sets the lock of a workspace again (design, decisions 6 and 15). For a Pulumi
-  stack nothing equal exists. ADR 459 question 1 asks the owner about this gap.
+  stack nothing equal exists on main. The swap sets a marked manual lock on it, and ADR 459 question 1 asks the owner about this.
 - **ADR 439 decisions 5, 6, 16.1 and 16.2**: Decision 5 (owner): "the server waits at most 15 minutes for the evidence". Decision 6
   (lead): "The wait starts when the lease of the claim expires." Decision 16.1 (lead): "The server accepts the signed
   result until the deadline of decision 6". Decision 16.2 (owner): "The server records this result, but the state
@@ -126,7 +126,7 @@ Not in this change:
 - **ADR 439 decision 9** (owner): "The runner pool sets the
   grace". The design follows the longest grace in use, so the two fit.
 
-Two gaps against owner-tagged decisions: a Pulumi stack after the swap (ADR 439 decision 1), and the banner and the late result of a job that
+One change of an owner-tagged decision and one gap: the marked manual lock on a Pulumi stack, which the server sets and which needs `unit:write-forced` (ADR 213 decision 10, for ADR 439 decision 1), and the banner and the late result of a job that
 the backup does not hold (ADR 439 decisions 15, 16.2 and 16.3). ADR 459 asks the owner about both, and no code of this change merges before the answers.
 
 ## Open questions

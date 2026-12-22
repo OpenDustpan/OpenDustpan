@@ -122,8 +122,19 @@ starts a new wait. So the bound belongs to the restore.
     - **A workspace with no lock.** When the restored data does not hold the ID, the warning `job-locks-lost` names the workspace and the job, and says
       when another workspace with this name exists in the restored data.
     - **A Pulumi stack.** A running update that the backup holds stays `running` and holds its stack, as on main. When the backup is older than the update,
-      nothing holds the stack, and `job-locks-lost` names it. A manual lock on the stack, its collection or its namespace would stop a new update. ADR 459 question 1 asks the owner.
+      nothing holds the stack. In both cases the swap sets a manual lock with a mark on the restored stack (ADR 459 question 1, option B, asks the owner).
       The swap makes no update, because history would then show an operation that never ran.
+      - **The mark.** `manual_locks` gets the columns `restore_id` and `job_id`, empty for each other lock. The holder and the reason are those of the workspace lock. The time is the time of the swap.
+      - **What it stops.** Each start of an update that changes the stack, with its import and the restore of an old version, in the service and in the transaction of the start
+        (`refuseManualLock`, `refuseStartUnderManualLock`), and also the delete, the rename and each new phase. A save under a lease is not stopped on main. After the swap
+        the lease of an update in the backup is expired, so nobody can save under it. A preview and an edit of the tags pass.
+      - **The old job.** On main, `LockForPhase` passes a job whose phase started before the lock. The backup can hold the old job as running, so it would pass. A marked lock
+        never passes, whatever the clock answers.
+      - **The release.** `ForceUnlock` needs `unit:manage` on main. For a marked lock it also needs `unit:write-forced`. The store refuses the removal of a marked lock unless the service
+        says that it checked this, in the transaction that reads the lock, so a mark that comes between the check and the delete is not lost. `RemoveLock` refuses a marked lock also for its holder.
+      - **One lock for each object.** The key is the kind and the ID, so a lock on the collection or on the namespace does not prevent the lock on the stack. When the stack has a manual lock
+        in the restored data, that lock keeps its holder, reason and time, and gets the mark. The warning names the job. A lock that had a mark keeps its first restore and job.
+      - **A stack that the backup does not hold** gets no lock, and `job-locks-lost` names it, as for a workspace.
     - This applies to each restore that swaps, also with no `force`.
     - The swap returns the lists. The step stores them in its result, and the warnings, the alerts and the audit entries read them there.
 16. **The lock of a job through the HTTP backend.** On main, `LockWithIDForJob` gets the job and stores none (`lockAs` writes `JobID: ""`), so only a

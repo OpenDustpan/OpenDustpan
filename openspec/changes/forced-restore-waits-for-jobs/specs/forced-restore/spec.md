@@ -118,11 +118,27 @@ When the old live data or the restored data holds the workspace lock of a job wh
 
 #### Scenario: Pulumi stack
 - **WHEN** a Pulumi update of a job still ran at the deadline, and the backup is older than the update
-- **THEN** the server sets no lock on the restored stack, and the warning `job-locks-lost` and an audit entry name the stack and the job
+- **THEN** the restored stack has a manual lock with a mark, and its reason names the restore and the job
+
+#### Scenario: Old job of a Pulumi stack
+- **WHEN** the backup holds the job as running, and the job starts an update of the stack with its old token
+- **THEN** the server refuses the start, although the phase started before the lock
+
+#### Scenario: Pulumi stack with a manual lock of a person
+- **WHEN** the restored stack already has a manual lock
+- **THEN** the lock keeps its holder and its reason and gets the mark, and the warning names the stack and the job
+
+#### Scenario: Pulumi stack in a locked collection
+- **WHEN** the collection or the namespace of the stack has a manual lock
+- **THEN** the stack gets its own marked lock
+
+#### Scenario: Pulumi stack that is not in the backup
+- **WHEN** the backup does not hold the stack
+- **THEN** the server sets no lock, and the warning `job-locks-lost` and an audit entry name the stack and the job
 
 #### Scenario: Pulumi update in the backup
 - **WHEN** the backup holds the running update of a job
-- **THEN** the update stays `running` with an expired lease and holds its stack
+- **THEN** the update stays `running` with an expired lease and holds its stack, and the stack has a manual lock with a mark
 
 #### Scenario: Plan lock
 - **WHEN** a job in its plan phase holds the lock of a workspace at the swap
@@ -131,6 +147,10 @@ When the old live data or the restored data holds the workspace lock of a job wh
 ### Requirement: Only a force-unlock ends a marked lock
 
 The server SHALL refuse a normal unlock and each state write under a marked lock, whoever asks, with a denial entry. Only a force-unlock with `unit:write-forced` SHALL release the lock.
+
+#### Scenario: Release of a marked manual lock
+- **WHEN** a person with `unit:manage` and without `unit:write-forced`, or the holder of the lock, removes the marked manual lock of a stack
+- **THEN** the server refuses the removal with a denial entry, and the lock stays
 
 #### Scenario: Apply after the restore
 - **WHEN** a person runs `tofu apply` on a workspace with a marked lock
