@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -494,8 +495,11 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 	if c.jobs == nil {
 		return false, nil
 	}
-	current, err := c.jobUnit(ctx, p)
-	if err != nil || current.Namespace() != u.Namespace() {
+	// Defense in depth: the claim checked at authentication can change
+	// before the TFE route checks the grants of the starter.
+	j, err := c.liveJob(ctx, p)
+	if err != nil || j.Spec.Unit.Namespace() != u.Namespace() ||
+		j.Source == job.SourceTrigger && jobclaim.Recheck(ctx, p, j) != nil {
 		c.writeJobRefusal(
 			ctx,
 			p,
@@ -505,5 +509,5 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 		)
 		return false, outputshare.ErrUnknownProducer
 	}
-	return current.UnitID() != u.UnitID(), nil
+	return j.Spec.Unit.UnitID() != u.UnitID(), nil
 }
