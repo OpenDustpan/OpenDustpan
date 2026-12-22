@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -88,9 +89,21 @@ func TestBeforeCommitRefusesALateWrite(t *testing.T) {
 // time and commits after the deadline, with no check before the commit, as if
 // that check had failed. The deadline of the context of the attempt alone
 // must end it, and the error maps to ErrItemKeyAttemptExpired.
-// Real time: it proves that a real context deadline ends a late commit.
+// It runs in a synctest bubble, so a slow machine cannot use up the time
+// before the write.
 func TestTheContextEndsALateCommit(t *testing.T) {
 	t.Parallel()
+
+	// The template must exist before a bubble starts: every test shares it.
+	if _, err := internalTemplate(); err != nil {
+		t.Fatalf("build store template: %v", err)
+	}
+
+	synctest.Test(t, testTheContextEndsALateCommit)
+}
+
+func testTheContextEndsALateCommit(t *testing.T) {
+	t.Helper()
 
 	s := openInternalTemplated(t)
 	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
