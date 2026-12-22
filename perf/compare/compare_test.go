@@ -704,6 +704,8 @@ func TestExtractSoakLongRun(t *testing.T) {
 		{"6 of 120 samples", 60, 66, false, nil},
 		{"7 of 120 samples", 60, 67, false, compare.ErrMissingField},
 		{"the server stopped", 63, 180, true, compare.ErrMissingField},
+		{"one of the last 4 samples", 176, 177, false, compare.ErrMissingField},
+		{"the sample before the last 4", 175, 176, false, nil},
 	} {
 		samples := soakSamples(180)
 		for i := tc.first; i < tc.beyond; i++ {

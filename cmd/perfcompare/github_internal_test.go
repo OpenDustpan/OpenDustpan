@@ -467,11 +467,31 @@ func TestGitHubFromEnvironment(t *testing.T) {
 	// The loopback server stands for an address that the rules refuse.
 	server := newFakeGitHub(t)
 
-	for _, address := range []string{server.server.URL, "http://api.github.com"} {
-		client.issues = address
+	client.issues = server.server.URL
 
-		if _, err := client.Find(t.Context(), "x"); !errors.Is(err, egress.ErrRefused) || len(server.calls) != 0 {
-			t.Errorf("%s: err = %v after %d requests, want a refusal", address, err, len(server.calls))
-		}
+	if _, err := client.Find(t.Context(), "x"); !errors.Is(err, egress.ErrRefused) || len(server.calls) != 0 {
+		t.Errorf("err = %v after %d requests, want a refusal", err, len(server.calls))
+	}
+}
+
+// Plain http would send the token in clear text. The loopback address is open
+// here, so only the scheme can stop the request.
+func TestHostilePlainHTTP(t *testing.T) {
+	t.Parallel()
+
+	requests := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests <- struct{}{} }))
+	t.Cleanup(server.Close)
+
+	rules := egress.Rules{Allow: nil, LoopbackForTests: true}
+
+	client, err := newGitHub(httpClient(rules, nil), server.URL, "o/r", fakeAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.client.CloseIdleConnections()
+
+	if _, err := client.Find(t.Context(), "x"); !errors.Is(err, egress.ErrRefused) || len(requests) != 0 {
+		t.Errorf("err = %v after %d requests, want a refusal", err, len(requests))
 	}
 }
