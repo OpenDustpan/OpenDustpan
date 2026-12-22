@@ -157,6 +157,7 @@ func TestStateFactsDifferByTool(t *testing.T) {
 	t.Parallel()
 
 	units := swUnits{
+		ids:         nil,
 		collections: map[string]collection.Name{"opentofu:acme/web": "prod", "pulumi:acme/web/prod": "prod"},
 		labels:      nil,
 	}

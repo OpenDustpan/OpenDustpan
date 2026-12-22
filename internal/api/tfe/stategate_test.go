@@ -872,3 +872,41 @@ func routeIsGated(method, pattern string, gated map[string]bool) bool {
 
 	return false
 }
+
+// TestStateWriteGivesThePassHeader checks that each guarded write gives the
+// pass of the request to the guard, and that a header that is not one pass is
+// refused with 403 and an audit entry before the guard is asked.
+func TestStateWriteGivesThePassHeader(t *testing.T) {
+	t.Parallel()
+
+	id := gate.NewPassID()
+
+	for _, rt := range guardRoutes() {
+		for value, status := range map[string]int{id: rt.ok, "bgp-nope": http.StatusForbidden} {
+			guard, ws, entries := newFakeGuard(nil), newWriteCounter(), &testAudit{mu: sync.Mutex{}, entries: nil}
+
+			req := httptest.NewRequestWithContext(t.Context(), rt.method, rt.target, strings.NewReader(rt.body))
+			req.Header.Set("Authorization", "Bearer test-token")
+			req.Header.Set(stategate.BreakGlassHeader, value)
+
+			rec := httptest.NewRecorder()
+			newAuditedHandler(t, ws, guard, entries).ServeHTTP(rec, req)
+
+			if rec.Code != status {
+				t.Errorf("%s with %q = %d %s, want %d", rt.name, value, rec.Code, rec.Body, status)
+			}
+
+			if value == id && (len(guard.seen) != 1 || guard.seen[0].BreakGlass != id) {
+				t.Errorf("%s: the guard saw %+v, want the pass %s", rt.name, guard.seen, id)
+			}
+
+			if value != id {
+				if len(guard.seen) != 0 || ws.count() != 0 {
+					t.Errorf("%s: a bad pass reached the guard or the workspace", rt.name)
+				}
+
+				checkDenied(t, entries, rt.action)
+			}
+		}
+	}
+}

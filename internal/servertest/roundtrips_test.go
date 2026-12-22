@@ -535,6 +535,9 @@ type rtHarness struct {
 	// sweepSeq numbers the sweep targets of the flow: each run makes a new
 	// target.
 	sweepSeq int
+	// person is the person of the break-glass flows, after the first run made
+	// them.
+	person *rtPerson
 }
 
 // newRoundTripHarness starts a cluster whose store has the tracer, and a client
@@ -573,6 +576,7 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		sweepTarget: "",
 		sweepRunner: poolRunner{key: nil, id: ""},
 		sweepSeq:    0,
+		person:      nil,
 	}
 
 	h.call(http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
@@ -1174,7 +1178,7 @@ type requestFlow struct {
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
 func requestFlows() []requestFlow {
-	return []requestFlow{
+	return append(breakGlassFlows(), []requestFlow{
 		{
 			"opentofu upload",
 			51 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
@@ -1406,7 +1410,7 @@ func requestFlows() []requestFlow {
 			sweepID := h.startSweepScan()
 			h.measure(func() { h.pollAndReportSweep(sweepID) })
 		}},
-	}
+	}...)
 }
 
 // TestRoundTripsOfRequests counts the round trips of each request flow on a

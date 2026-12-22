@@ -87,6 +87,9 @@ type SubjectSource interface {
 // UnitInfo is what the server keeps about a unit for the gates and the
 // access limits: its collection and its labels.
 type UnitInfo struct {
+	// ID is the stable ID of the unit. The key of a break-glass pass names the
+	// unit by it.
+	ID string
 	// Collection is the collection of the unit, or the empty name for a unit
 	// in no collection.
 	Collection collection.Name

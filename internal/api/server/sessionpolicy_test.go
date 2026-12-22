@@ -62,6 +62,7 @@ func newSessionPolicyHandler(t *testing.T, authz identity.Authorizer) (*sqlite.S
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		Now:                nil,
 		TempAdmins:         nil,

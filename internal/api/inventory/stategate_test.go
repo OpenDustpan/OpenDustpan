@@ -660,3 +660,42 @@ func noStateWrite() map[string]string {
 		"PUT " + ns + "/output-sharing":                              "writes the output sharing setting of a namespace; it writes no state",
 	}
 }
+
+// TestStateWriteGivesThePassHeader checks that each guarded write gives the
+// pass of the request to the guard, and that a header that is not one pass is
+// refused with an audit entry before the guard is asked.
+func TestStateWriteGivesThePassHeader(t *testing.T) {
+	t.Parallel()
+
+	id := gate.NewPassID()
+
+	for _, rt := range guardRoutes() {
+		for value, status := range map[string]int{id: rt.ok, "bgp-nope": http.StatusForbidden} {
+			guard, entries := newRecordingGuard(nil), &testAudit{mu: sync.Mutex{}, entries: nil}
+			f := auditedFixture(t, guard, entries)
+
+			req := httptest.NewRequestWithContext(t.Context(), rt.method, rt.target, strings.NewReader(rt.body))
+			req.Header.Set("Authorization", "token test-token")
+			req.Header.Set(stategate.BreakGlassHeader, value)
+
+			rec := httptest.NewRecorder()
+			f.handler.ServeHTTP(rec, req)
+
+			if rec.Code != status {
+				t.Errorf("%s with %q = %d %s, want %d", rt.name, value, rec.Code, rec.Body, status)
+			}
+
+			if value == id && (len(guard.seen) != 1 || guard.seen[0].BreakGlass != id) {
+				t.Errorf("%s: the guard saw %+v, want the pass %s", rt.name, guard.seen, id)
+			}
+
+			if value != id {
+				if len(guard.seen) != 0 || len(f.pulumi.calls) != 0 {
+					t.Errorf("%s: a bad pass reached the guard or the unit", rt.name)
+				}
+
+				checkGuardDenied(t, entries, rt.action)
+			}
+		}
+	}
+}

@@ -49,6 +49,7 @@ func (s *Store) IssueBreakGlassPass(
 	row := PassRow{
 		ID: pass.ID(), Holder: key.Holder, UnitID: key.UnitID, Kind: string(key.Kind),
 		Record: string(pass.Record()), Reason: pass.Reason(), IssuedAtMs: pass.IssuedAt().UnixMilli(),
+		PassesFinal: pass.PassesFinal(),
 	}
 
 	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) error {
@@ -113,6 +114,10 @@ func (s *Store) UseBreakGlassPass(
 		if loadErr != nil {
 			// A stored row that is not a valid pass passes nothing.
 			return fmt.Errorf("%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, loadErr)
+		}
+
+		if found.PassesFinal {
+			loaded = loaded.WithFinalGates()
 		}
 
 		if checkErr := check(loaded); checkErr != nil {

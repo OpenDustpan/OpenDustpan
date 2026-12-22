@@ -67,6 +67,7 @@ func newEpochHandler(t *testing.T, epochs apiserver.CheckpointEpochs, st *sqlite
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		TempAdmins:         nil,
 		Now:                nil,

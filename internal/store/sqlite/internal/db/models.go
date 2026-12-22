@@ -400,6 +400,7 @@ type GateBreakGlassPass struct {
 	Reason        string
 	IssuedAtMs    int64
 	ExpiresAtMs   int64
+	PassesFinal   int64
 	UsedAtMs      int64
 	UsedRecordID  string
 }

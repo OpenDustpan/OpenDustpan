@@ -130,11 +130,26 @@ func newBGEnv(t *testing.T) bgEnv {
 func newBGEnvWith(t *testing.T, wrap func(*sqlite.Store) gate.Store, setup func(*bgPasses)) bgEnv {
 	t.Helper()
 
+	return newBGEnvFrom(t, swUnits{ids: nil, collections: nil, labels: nil}, wrap, setup)
+}
+
+// newBGEnvUnits is newBGEnv with the unit source units.
+func newBGEnvUnits(t *testing.T, units gate.UnitSource) bgEnv {
+	t.Helper()
+
+	return newBGEnvFrom(t, units, nil, nil)
+}
+
+func newBGEnvFrom(
+	t *testing.T, units gate.UnitSource, wrap func(*sqlite.Store) gate.Store, setup func(*bgPasses),
+) bgEnv {
+	t.Helper()
+
 	now := bgNow()
 	passes := newBGPasses(nil)
 
 	e := newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil, wrap: wrap, kinds: fixedKind("production"),
+		units: units, engineErr: nil, wrap: wrap, kinds: fixedKind("production"),
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
 			passes.inner = st
 			if setup != nil {
@@ -513,7 +528,7 @@ func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	passes := newBGPasses(nil)
 	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, wrap: nil,
+		units: swUnits{ids: nil, collections: nil, labels: nil}, engineErr: errEngineDown, wrap: nil,
 		kinds: fixedKind("production"),
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
 			passes.inner = st
@@ -901,12 +916,14 @@ func TestBreakGlassUseStoresRecordAndEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if recs := e.records(t); len(recs) != 1 || recs[0].ID != d.Record || recs[0].BreakGlass != p.ID() {
+	recs := e.records(t)
+	if len(recs) != 1 || recs[0].ID != d.Record || recs[0].BreakGlass != p.ID() {
 		t.Fatalf("records = %+v, want the one record %q that names the pass", recs, d.Record)
 	}
 
 	checkUseEntry(t, e, map[string]string{
 		"pass.id": p.ID(), "record.id": string(d.Record), "operation.kind": "apply",
+		"gates.passed": recs[0].Units[0].Gates[0].Policy.String(),
 	})
 }
 
@@ -943,5 +960,122 @@ func checkUseEntry(t *testing.T, e bgEnv, want map[string]string) {
 
 	if len(want) != 0 {
 		t.Errorf("entry lacks the changes %v", want)
+	}
+}
+
+// TestBreakGlassNamedUnitUsesItsStableID checks the unit that a tool adapter
+// names by name only: the service reads the stable ID of the unit from the unit
+// source, and the pass is for that ID. A unit that has another ID now, or none,
+// passes nothing.
+func TestBreakGlassNamedUnitUsesItsStableID(t *testing.T) {
+	t.Parallel()
+
+	const ref = "opentofu:acme/web"
+
+	for name, tc := range map[string]struct {
+		ids  map[string]string
+		want error
+	}{
+		"the unit of the pass":                    {map[string]string{ref: "ws-test-web"}, nil},
+		"a unit made again under the same name":   {map[string]string{ref: "ws-test-new"}, gate.ErrRuleFailed},
+		"a unit that the source knows with no ID": {nil, gate.ErrInvalid},
+	} {
+		e := newBGEnvUnits(t, swUnits{ids: tc.ids, collections: nil, labels: nil})
+		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
+		e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+
+		c := e.change(t)
+		c.Units = []identity.Object{swUnit(t, "web")}
+
+		if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Evaluate = %v, want %v", name, err, tc.want)
+		}
+
+		if used := e.store.unused() == 0; used != (tc.want == nil) {
+			t.Errorf("%s: pass used = %v, want %v", name, used, tc.want == nil)
+		}
+	}
+}
+
+// TestBreakGlassUnitSourceErrorRefuses checks that a unit source that does not
+// answer refuses a write that names its unit by name and names a pass.
+func TestBreakGlassUnitSourceErrorRefuses(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		units gate.UnitSource
+		want  error
+	}{
+		"the source does not answer": {swFailingUnits{}, errUnitsDown},
+		"the unit is unknown":        {swUnknownUnits{swUnits{ids: nil, collections: nil, labels: nil}}, gate.ErrInvalid},
+	} {
+		e := newBGEnvUnits(t, tc.units)
+		e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+
+		c := e.change(t)
+		c.Units = []identity.Object{swUnit(t, "web")}
+
+		if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Evaluate = %v, want %v", name, err, tc.want)
+		}
+
+		if e.store.unused() != 1 || e.store.calls.Load() != 0 {
+			t.Errorf("%s: the pass was used or the pass store was read", name)
+		}
+	}
+}
+
+// TestBreakGlassFinalGateNeedsItsPass checks a gate of the installation in
+// error at the use: a pass that does not pass a final gate leaves the refusal
+// of the gate and stays unused, and a gate that is not final needs no more than
+// a plain pass.
+func TestBreakGlassFinalGateNeedsItsPass(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		at     string
+		passes bool
+		want   error
+	}{
+		"a final gate and a plain pass":     {atFinal, false, gate.ErrRuleFailed},
+		"a final gate and its pass":         {atFinal, true, nil},
+		"a gate that is not final":          {atInstallation, false, nil},
+		"a gate of the unit and final pass": {atUnit, true, nil},
+	} {
+		e := newBGEnv(t)
+		e.putGate(t, newSWGate(tc.at, "broken", bgBroken, gate.OutcomeDeny, "x"))
+
+		p, err := gate.NewBreakGlassPass(
+			"incident 42", bgPass(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"), bgNow()).Key(),
+			gate.NewRecordID(), bgNow(),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if tc.passes {
+			p = p.WithFinalGates()
+		}
+
+		if err = e.store.IssueBreakGlassPass(t.Context(), p, e.fence, bgIssueEntry()); err != nil {
+			t.Fatal(err)
+		}
+
+		*e.last = p.ID()
+
+		_, err = e.svc.Evaluate(t.Context(), e.change(t))
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: Evaluate = %v, want %v", name, err, tc.want)
+		}
+
+		if used := e.store.unused() == 0; used != (tc.want == nil) {
+			t.Errorf("%s: pass used = %v, want %v", name, used, tc.want == nil)
+		}
+
+		var refusal *gate.RefusalError
+		if errors.As(err, &refusal) && !slices.Contains(refusal.Messages,
+			"The break-glass pass does not pass a final gate of the installation. The pass is not used.") {
+			t.Errorf("%s: messages = %q, want the message of a final gate", name, refusal.Messages)
+		}
 	}
 }

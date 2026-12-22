@@ -202,6 +202,10 @@ const (
 	// the administrator holds it. The account administrator and the site
 	// administrator hold it as data actions.
 	ActionNamespaceManageGates Action = "namespace:manage-gates"
+	// ActionNamespaceBreakGateError allows the break-glass for the gates in
+	// error of a change in the namespace, except a final gate of the
+	// installation. Its object is a namespace. No built-in role holds it.
+	ActionNamespaceBreakGateError Action = "namespace:break-gate-error"
 	// ActionNamespaceManageProxyRules allows saving the proxy rule set of a
 	// namespace. Its object is a namespace. A read of the set needs
 	// ActionNamespaceRead.
@@ -278,6 +282,10 @@ const (
 	// every namespace. Its object is ServerObject. The audit entry of a write
 	// has the action installation:set-<kind> or installation:delete-<kind>.
 	ActionInstallationManageGates Action = "installation:manage-gates"
+	// ActionInstallationBreakGateError allows the break-glass for a final gate
+	// of the installation in error. Its object is ServerObject. No built-in
+	// role holds it.
+	ActionInstallationBreakGateError Action = "installation:break-gate-error"
 	// ActionServerManageSettings allows changing the installation settings
 	// through the settings resource. Its object is ServerObject. The audit
 	// entries of the settings name it: the start entry and the entry of a
@@ -743,12 +751,14 @@ func Actions() []Action {
 		ActionUnitRead, ActionUnitWrite, ActionUnitManage, ActionUnitEncrypt,
 		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitDeleteForced, ActionUnitWriteUnlocked,
 		ActionNamespaceSetOverrides, ActionNamespaceManageIPAllowlist,
-		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceManageProxyRules,
+		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceBreakGateError,
+		ActionNamespaceManageProxyRules,
 		ActionUnitManageProxyRules, ActionUnitSetOverrides, ActionUnitReadSecrets,
 		ActionUnitReadOutputs, ActionUnitManageSharing, ActionUnitClaimRegister, ActionCallerRead,
 		ActionServerBackup, ActionServerObserve, ActionServerReadInstances, ActionServerDeleteInstance,
 		ActionServerReadAudit, ActionServerMaintenance, ActionServerRestore, ActionServerReadSettings,
 		ActionInstallationStoreCheck, ActionInstallationReadGates, ActionInstallationManageGates,
+		ActionInstallationBreakGateError,
 		ActionServerManageSettings,
 		ActionNamespaceReadSettings, ActionNamespaceManageSettings,
 		ActionServerSetAuditChain, ActionServerDisableAuditChain,

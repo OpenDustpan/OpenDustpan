@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -59,6 +60,7 @@ func (h *Handler) guardStateWrite(
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceAPI,
 		State: nil, StateErr: nil,
+		BreakGlass: apidesc.HeaderValues(r, stategate.BreakGlassHeader),
 	}, func(ctx context.Context, reason string) {
 		h.guard.Record(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,

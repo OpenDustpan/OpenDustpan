@@ -57,6 +57,7 @@ func newAuditSinkHandler(t *testing.T, source apiserver.AuditSinkSource) testHan
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		TempAdmins:         nil,
 		Now:                nil,

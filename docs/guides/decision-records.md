@@ -12,6 +12,9 @@ When a gate refuses a state write, the refusal text names the record ID and the
 read route. The ID starts with `gdr-`. An approval at a CLI cannot wait, so the
 server refuses the write and names the record ID in the same way.
 
+When a gate in error refused the write, the record ID is also what you need to
+[pass the gate in error](state-write-gates.md#pass-a-gate-in-error).
+
 ## Read a record of a namespace
 
 Set `SERVER` to the base URL of the server, `TOKEN` to an access token and

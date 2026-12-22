@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/gatepasssvc"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -688,6 +689,10 @@ func (h *Handler) existingVersion(r *http.Request, stored func() (int64, error))
 // namespace error, which classifyNamespace maps.
 func classifyGateConfig(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, gatepasssvc.ErrNoRecord):
+		return failCoded(
+			http.StatusNotFound, "no decision record of the namespace has this ID", errcode.GateNotFound,
+		), true
 	case errors.Is(err, gate.ErrUnitNotFound):
 		return failCoded(http.StatusNotFound, gateUnitNotFoundMsg, errcode.UnitNotFound), true
 	case errors.Is(err, gate.ErrNotFound):

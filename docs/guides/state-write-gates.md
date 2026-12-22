@@ -576,6 +576,124 @@ requirements, the warnings and the result: `allow`, `warn`, `awaiting-approval`,
 refusals of the same principal, action and limit within 60 seconds. The record
 keeps a count.
 
+## Pass a gate in error
+
+A gate in `enforce` mode that fails refuses each write that it covers, with
+the error code `gate.rule-failed`. Fix the condition and save the gate again
+when you can. When a write cannot wait, a person can pass the gate in error one
+time with a break-glass pass.
+
+A pass has these limits:
+
+- It passes gates in error only. It never passes a gate that denies, an
+  approval requirement, an access limit, a lock or a freeze.
+- It is for the person whose write was refused, for the same unit and for the
+  same operation kind.
+- It is for one write, and it ends 15 minutes after its issue.
+- Only a console session with a recent sign-in gets one. An access token never
+  does, and the setting `freshAuthEnabled` does not change this.
+
+### Give a person the action
+
+No built-in role holds the action `namespace:break-gate-error`. Make a custom
+role for it and grant the role on the namespace. A person can give only the
+actions that they hold, so use the bootstrap admin token for the first grant:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"gate-breaker","actions":["namespace:break-gate-error"]}' \
+  http://127.0.0.1:8080/api/server/roles
+```
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"subject":"principal:<principal ID>","role":"<role ID>"}' \
+  http://127.0.0.1:8080/api/server/namespaces/dev/grants
+```
+
+When the setting `freshAuthEnabled` is on, the server refuses both commands
+with `mfa.fresh-step-required`, because a token never gives a recent sign-in.
+Make the role and the first grant before you turn the setting on.
+
+A gate of the installation with `final: true` needs one more action,
+`installation:break-gate-error`, in a custom role that you grant on the
+installation.
+
+### Get a pass
+
+The text of the refusal holds the ID of the decision record. OpenTofu does not
+print it for the HTTP backend. Find it in the line `state write refused` of the
+server log.
+
+Ask for the pass with the session of the person whose write was refused. The
+section [What you need](#what-you-need) shows the sign-in. The reason is one
+line of at most 500 characters, and it goes into the audit log. Do not put a
+secret in it.
+
+```sh
+curl -b session.txt -X POST \
+  -H "Origin: http://127.0.0.1:8080" \
+  -H "X-Dustpan-Csrf: <csrfToken>" \
+  -H "Content-Type: application/json" \
+  -d '{"reason":"incident 42: the gate condition fails"}' \
+  http://127.0.0.1:8080/api/dustpan/v1/namespaces/dev/decision-records/<record ID>/break-glass
+```
+
+The answer is `201`:
+
+```json
+{
+  "id": "bgp-4k2m8q6s0u1w3y5a7c9e",
+  "record": "gdr-yzimt6xg4xkiu4ewx7ng",
+  "operation": "lock",
+  "expiresAt": "2026-12-22T10:15:00Z"
+}
+```
+
+The field `operation` is the operation kind that the pass is for.
+
+| Answer | Cause | What to do |
+| --- | --- | --- |
+| `403` with `mfa.fresh-step-required` | The sign-in is too old, or the request has an access token. | Sign in again. |
+| `403` | You do not hold the action, or the refused write was not yours. | Ask an administrator for the role, or ask the person of the refused write. |
+| `404` | The namespace has no decision record with this ID. | Check the ID and the namespace. |
+| `422` | No gate in error refused the write of this record, the unit is gone, or the reason is not valid. | Read [the decision record](decision-records.md). |
+
+### Send the pass
+
+Send the ID of the pass in the request header `X-Dustpan-Break-Glass-Pass`. The
+HTTP backend of OpenTofu adds the headers of its setting `headers` to each
+request. Put the setting in a file, for example `break-glass.tfbackend`:
+
+```hcl
+headers = { "X-Dustpan-Break-Glass-Pass" = "<pass ID>" }
+```
+
+```sh
+tofu init -reconfigure -backend-config=break-glass.tfbackend
+tofu apply
+```
+
+`tofu apply` uses the pass when it takes the lock. A `tofu plan` that takes the
+lock uses it too, so run `tofu apply` directly. After the run, delete the file and
+run `tofu init -reconfigure` again. A used pass does not pass a gate again.
+
+The `cloud` block of OpenTofu and the Pulumi CLI have no setting for a request
+header, so they cannot send a pass. For their units, save the gate again. A
+client of the API can send the header on each state write that the gates check.
+
+A header that holds more than one value, or a value that is not a pass ID,
+refuses the write with `403` and the code `gate.invalid`.
+
+### See who passed a gate
+
+The audit log has one entry of the kind `override` for the issue of a pass and
+one for its use. Both have the action `namespace:break-gate-error`. The entry of
+the issue holds the reason, the pass, the decision record and the gates in
+error. The entry of the use holds the gates that the write passed. The decision
+record of the write has the result `warn` and names the pass. Each refused
+request for a pass has an entry too.
+
 ## Check that the gates are on
 
 The capabilities document shows the effective value of the gates to a
@@ -674,7 +792,10 @@ still in the audit log. Retry the write after the server recovers.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.
-- A break-glass for a gate in error is not reachable yet. No route issues a
-  pass, so the write stays refused. Read the gate with
-  `GET /api/dustpan/v1/namespaces/{namespace}/gates/{id}` and save it again.
+- A break-glass pass has no review step. Read the entries of the kind `override`
+  in the audit log.
+- When you revoke the grant after the issue, the pass stays valid. It ends after
+  its use or after 15 minutes.
+- A decision record names its unit by name. When you delete a unit and make it
+  again with the same name, a pass from the old record is for the new unit.
 - An approval default does not apply at `state.write`.

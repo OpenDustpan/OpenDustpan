@@ -849,6 +849,7 @@ func TestFreshAuthFailsClosedWhenThePolicyReadFails(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, idempotency: false, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 		failPolicyRead: func() error {

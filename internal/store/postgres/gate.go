@@ -429,6 +429,7 @@ func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.
 		ID: p.ID, NamespaceID: nsID, Holder: p.Holder, UnitID: p.UnitID, OperationKind: p.Kind,
 		RecordID: p.Record, Reason: p.Reason, IssuedAtMs: p.IssuedAtMs,
 		ExpiresAtMs: p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(),
+		PassesFinal: p.PassesFinal,
 	})
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
@@ -463,7 +464,7 @@ func (t *gateTx) UsePass(ctx context.Context, ns namespace.Name, u gatestore.Pas
 
 	return gatestore.PassRow{
 		ID: row.ID, Holder: row.Holder, UnitID: row.UnitID, Kind: row.OperationKind, Record: row.RecordID,
-		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs,
+		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs, PassesFinal: row.PassesFinal,
 	}, true, nil
 }
 

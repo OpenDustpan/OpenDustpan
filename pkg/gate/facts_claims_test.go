@@ -83,7 +83,7 @@ func newClaimEnv(t *testing.T, subjects gate.SubjectSource) swEnv {
 		Engine:     cedargo.New(cedargo.WithAccessActions("unit:read", "unit:write")),
 		Store:      st,
 		Producers:  nil,
-		Units:      swUnits{collections: nil, labels: nil},
+		Units:      swUnits{ids: nil, collections: nil, labels: nil},
 		Subjects:   subjects,
 		Fences:     swFences{nss: nss},
 		KindReader: fixedKind("production"),

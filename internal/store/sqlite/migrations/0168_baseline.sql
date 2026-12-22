@@ -802,6 +802,7 @@ CREATE TABLE gate_break_glass_passes (
     reason         TEXT    NOT NULL,
     issued_at_ms   INTEGER NOT NULL,
     expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms - issued_at_ms = 900000),
+    passes_final   INTEGER NOT NULL CHECK (passes_final IN (0, 1)),
     used_at_ms     INTEGER NOT NULL DEFAULT 0,
     used_record_id TEXT    NOT NULL DEFAULT '',
     CHECK ((used_at_ms = 0) = (used_record_id = ''))

@@ -56,6 +56,7 @@ func (h *Handler) admitStateWrite(
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
+		BreakGlass: r.Header.Values(stategate.BreakGlassHeader),
 	}, func(ctx context.Context, reason string) {
 		h.guard.Record(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,

@@ -78,6 +78,7 @@ type serverHandlerInputs struct {
 	// The parts that the assembly builds after the principals.
 	principals   *principal.Service
 	gates        *gate.ConfigService
+	passes       serverapi.BreakGlassPasses
 	proxyRules   *jobproxysvc.Service
 	agent        *agentsvc.Service
 	forgeService *forge.Service
@@ -149,6 +150,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		Reach:              in.reach,
 		Tokens:             in.tokens,
 		Gates:              gatesPort(in.gates),
+		BreakGlassPasses:   in.passes,
 		UnitLocks:          nil,
 		SessionPolicy:      in.policies,
 		SessionKeys:        in.sessionKeys,

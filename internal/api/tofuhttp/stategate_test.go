@@ -589,3 +589,40 @@ func TestStateWriteGuardRunsForALockThatTheCallerDoesNotHold(t *testing.T) {
 		})
 	}
 }
+
+// TestStateWriteGivesThePassHeader checks that each guarded write gives the
+// pass of the request to the guard, and that a header that is not one pass is
+// refused with 403 and an audit entry before the guard is asked.
+func TestStateWriteGivesThePassHeader(t *testing.T) {
+	t.Parallel()
+
+	id := gate.NewPassID()
+
+	for _, route := range stateWriteRoutes() {
+		for value, status := range map[string]int{id: route.okStatus, "bgp-nope": http.StatusForbidden} {
+			g := newGuardedHandler(t, newFakeGuard(gate.ResultAllow, nil))
+			route.prepare(g.units.fakeUnits)
+
+			headers := bearer(route.token)
+			headers[stategate.BreakGlassHeader] = value
+
+			rec := do(g.h, route.method, route.target, route.body, headers)
+			if rec.Code != status {
+				t.Errorf("%s with %q = %d %s, want %d", route.name, value, rec.Code, rec.Body, status)
+			}
+
+			seen := g.guard.checks()
+			if value == id && (len(seen) != 1 || seen[0].BreakGlass != id) {
+				t.Errorf("%s: the guard saw %+v, want the pass %s", route.name, seen, id)
+			}
+
+			if value != id {
+				if len(seen) != 0 || g.units.reached() != 0 {
+					t.Errorf("%s: a bad pass reached the guard or the workspace", route.name)
+				}
+
+				checkDenialEntry(t, g, route.action)
+			}
+		}
+	}
+}

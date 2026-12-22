@@ -221,6 +221,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			PasskeyLimiter:      nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		InstallationKind:  parts.kind,
+		BreakGlassPasses:  nil,
 		StateWriteGates:   parts.stateWrite,
 		Workers:           nil,
 		DenialLimiter:     nil,

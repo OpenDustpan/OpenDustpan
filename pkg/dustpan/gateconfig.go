@@ -221,6 +221,7 @@ func (d groupDirectory) group(ctx context.Context, name string) (principal.Group
 // server handler needs next to the stores and the chain.
 type installationServices struct {
 	gates      *gate.ConfigService
+	passes     serverapi.BreakGlassPasses
 	proxyRules *jobproxysvc.Service
 	gitHost    gitHostParts
 	agent      *agentsvc.Service
@@ -236,6 +237,11 @@ func newInstallationServices(
 	var none installationServices
 
 	gates, err := newGateConfigService(cfg, deps.services.namespaces, principals)
+	if err != nil {
+		return none, err
+	}
+
+	passes, err := newBreakGlassPasses(cfg, deps.services.namespaces)
 	if err != nil {
 		return none, err
 	}
@@ -269,6 +275,6 @@ func newInstallationServices(
 	}
 
 	return installationServices{
-		gates: gates, proxyRules: proxyRules, gitHost: gitHost, agent: agentSvc, extras: extras,
+		gates: gates, passes: passes, proxyRules: proxyRules, gitHost: gitHost, agent: agentSvc, extras: extras,
 	}, nil
 }

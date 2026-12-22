@@ -29,7 +29,7 @@ func (stubFences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, 
 type stubUnits struct{}
 
 func (stubUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, nil
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, nil
 }
 
 // subjects gives the Subject of each principal by its subject, with the
@@ -283,7 +283,7 @@ func TestLimitedAuthorizerKeepsAnInfrastructureFailure(t *testing.T) {
 func TestLimitedAuthorizerErrorKinds(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putLimit(t, swUnitScope(t, "web"), "limit-1", forbidServices)
 
 	auth := gate.LimitedAuthorizer(grants{allow: map[string]bool{"ci": true}}, e.svc)

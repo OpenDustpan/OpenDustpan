@@ -24,14 +24,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// swUnits gives the collection and the labels of the units of a test.
+// swUnits gives the stable ID, the collection and the labels of the units of a
+// test.
 type swUnits struct {
+	ids         map[string]string
 	collections map[string]collection.Name
 	labels      map[string][]string
 }
 
 func (u swUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: u.collections[unit.String()], Labels: u.labels[unit.String()]}, nil
+	name := unit.String()
+
+	return gate.UnitInfo{ID: u.ids[name], Collection: u.collections[name], Labels: u.labels[name]}, nil
 }
 
 // swSubjects gives the Subject of a principal by its subject: "alice" is a
@@ -283,6 +287,10 @@ const (
 	atUnit      = "unit"
 	atNamespace = "namespace"
 	atOtherUnit = "other-unit"
+	// atFinal is the installation, and the gate is a final gate there.
+	atFinal = "final"
+	// atInstallation is the installation, and the gate is not final.
+	atInstallation = "installation"
 )
 
 // swGate is a gate at state.write with the given behavior.
@@ -325,6 +333,8 @@ func scopeAt(t *testing.T, at string) gate.Scope {
 	switch at {
 	case atNamespace:
 		return gate.NamespaceScope("acme")
+	case atFinal, atInstallation:
+		return gate.InstallationScope()
 	case atOtherUnit:
 		return swUnitScope(t, "other")
 	default:
@@ -354,7 +364,7 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		Message:       g.message,
 		Mode:          g.mode,
 		OnError:       g.onError,
-		Final:         false,
+		Final:         g.at == atFinal,
 		CheckedWith: gate.CheckedWith{
 			Engine: "test/1", Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
 		},
@@ -362,7 +372,12 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		Reads: nil,
 	}
 
-	if _, err := e.store.Gates().Put(t.Context(), obj, 0, e.fence, swEntry()); err != nil {
+	fence, entry := e.fence, swEntry()
+	if obj.Scope.Level() == gate.LevelInstallation {
+		fence, entry.Namespace = namespace.Fence{Namespace: "", FailoverVersion: 0}, audit.ServerScope
+	}
+
+	if _, err := e.store.Gates().Put(t.Context(), obj, 0, fence, entry); err != nil {
 		t.Fatalf("put gate %s: %v", g.id, err)
 	}
 }
@@ -427,6 +442,7 @@ func swUnitScope(t *testing.T, name string) gate.Scope {
 // swUnitsOfTests are the collection and the labels of the unit web.
 func swUnitsOfTests() swUnits {
 	return swUnits{
+		ids:         nil,
 		collections: map[string]collection.Name{"opentofu:acme/web": "prod"},
 		labels:      map[string][]string{"opentofu:acme/web": {"team=core"}},
 	}
@@ -657,7 +673,7 @@ func TestGuardStateWriteGates(t *testing.T) {
 func TestEvaluateModeGateIsInTheRecord(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putGate(t, newSWGate(atUnit, "watch", "", gate.OutcomeDeny, "would stop").inEvaluate())
 
 	if _, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock)); err != nil {
@@ -673,7 +689,7 @@ func TestEvaluateModeGateIsInTheRecord(t *testing.T) {
 func TestEngineErrorFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, errEngineDown)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, errEngineDown)
 	e.putGate(t, newSWGate(atUnit, "any", "", gate.OutcomeDeny, "x").skippingErrors())
 
 	_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
@@ -690,7 +706,7 @@ func TestEngineErrorFailsClosed(t *testing.T) {
 func TestEngineErrorWithoutEnforcedGateAllows(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, errEngineDown)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, errEngineDown)
 	e.putGate(t, newSWGate(atUnit, "watch", "", gate.OutcomeDeny, "x").inEvaluate())
 
 	if _, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock)); err != nil {
@@ -701,7 +717,7 @@ func TestEngineErrorWithoutEnforcedGateAllows(t *testing.T) {
 func TestEachEvaluationWritesOneRecord(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 
 	for _, op := range []gate.OperationKind{
 		gate.OperationLock, gate.OperationUnlock, gate.OperationRollback, gate.OperationDelete,
@@ -729,7 +745,7 @@ func TestEachEvaluationWritesOneRecord(t *testing.T) {
 func TestEvaluationAfterPruneRecords(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 
 	if _, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock)); err != nil {
 		t.Fatalf("GuardStateWrite(first) = %v", err)
@@ -783,7 +799,7 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 func TestBreakGlassChangeFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 
 	c := swChange(t, e.fence)
@@ -801,7 +817,7 @@ func TestBreakGlassChangeFailsClosed(t *testing.T) {
 func TestEvaluateRefusesAFenceOfAnotherNamespace(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	c := swChange(t, namespace.Fence{Namespace: "globex", FailoverVersion: 1})
 
 	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrInvalid) {
@@ -865,7 +881,7 @@ func swLimitCases(t *testing.T) []swLimitCase {
 func (tc swLimitCase) run(t *testing.T) {
 	t.Helper()
 
-	units := swUnits{collections: map[string]collection.Name{"opentofu:acme/web": "prod"}, labels: nil}
+	units := swUnits{ids: nil, collections: map[string]collection.Name{"opentofu:acme/web": "prod"}, labels: nil}
 	e := newSWEnv(t, units, nil)
 	e.putLimit(t, tc.scope(), "limit-1", tc.policy)
 
@@ -907,7 +923,7 @@ func TestAccessLimits(t *testing.T) {
 func TestLimitRefusalsShareOneRecord(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putLimit(t, swUnitScope(t, "web"), "limit-1", forbidServices)
 
 	var first gate.RecordID
@@ -963,7 +979,7 @@ func TestJobTokenWritesOnlyWhatTheJobModelAllows(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 			e.putGate(t, newSWGate(atUnit, "deny-all", "", gate.OutcomeDeny, "x"))
 
 			w := swWrite(t, tt.subject, "web", gate.OperationLock)
@@ -985,7 +1001,7 @@ func TestJobTokenWritesOnlyWhatTheJobModelAllows(t *testing.T) {
 func TestMessageTemplateNeverRendersEmpty(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putGate(t, newSWGate(atUnit, "plain", "", gate.OutcomeDeny,
 		"Stopped by line one.\nline two {{principal.kind}}"))
 
@@ -1145,7 +1161,7 @@ var errUnitsDown = errors.New("units down")
 type swFailingUnits struct{}
 
 func (swFailingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, errUnitsDown
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errUnitsDown
 }
 
 // TestGuardFailsClosedWhenTheUnitFactsCannotBeRead checks that a unit source
@@ -1168,7 +1184,7 @@ func TestHugeLabelSetIsTruncatedInTheFactDocument(t *testing.T) {
 	t.Parallel()
 
 	huge := strings.Repeat("x", gate.MaxFactDocumentBytes)
-	units := swUnits{collections: nil, labels: map[string][]string{"opentofu:acme/web": {"big=" + huge}}}
+	units := swUnits{ids: nil, collections: nil, labels: map[string][]string{"opentofu:acme/web": {"big=" + huge}}}
 	e := newSWEnv(t, units, nil)
 	e.putGate(t, newSWGate(atUnit, "watch", "", gate.OutcomeWarn, "careful"))
 
@@ -1189,7 +1205,7 @@ type swUnknownUnits struct {
 }
 
 func (swUnknownUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, gate.ErrNotFound
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, gate.ErrNotFound
 }
 
 // A unit reference that resolves to nothing fails closed at state.write. The
@@ -1199,7 +1215,7 @@ func (swUnknownUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, err
 func TestUnknownUnitFailsClosedAtStateWrite(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnknownUnits{swUnits{collections: nil, labels: nil}}, nil)
+	e := newSWEnv(t, swUnknownUnits{swUnits{ids: nil, collections: nil, labels: nil}}, nil)
 
 	_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
 	if !errors.Is(err, gate.ErrUnavailable) {
@@ -1214,7 +1230,7 @@ func TestUnknownUnitFailsClosedAtStateWrite(t *testing.T) {
 func TestStateWriteGateStaysWithTheUnit(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putGate(t, newSWGate(atUnit, "no-writes", "", gate.OutcomeDeny, "frozen"))
 
 	_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
@@ -1343,7 +1359,7 @@ func TestDeletedUnitWriteChecksItsOwnGates(t *testing.T) {
 func (tc swDeletedCase) checkGate(t *testing.T) {
 	t.Helper()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	e.putGate(t, newSWGate(atUnit, "old-deny", "", gate.OutcomeDeny, "old unit"))
 	e.deleteSWWeb(t)
 
@@ -1368,7 +1384,7 @@ func (tc swDeletedCase) checkGate(t *testing.T) {
 func (tc swDeletedCase) checkLimit(t *testing.T) {
 	t.Helper()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 
 	if !tc.reuse {
 		e.putLimit(t, swUnitScope(t, "web"), "old-limit", forbidServices)
@@ -1403,7 +1419,7 @@ func TestStateWriteGateNamesThePrincipalByID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 			condition := `principal == OpenDustpan::Principal::"` + tc.id + `"`
 			e.putGate(t, newSWGate(atUnit, "who", condition, gate.OutcomeDeny, "not this principal"))
 

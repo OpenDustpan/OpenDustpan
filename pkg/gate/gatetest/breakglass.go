@@ -29,6 +29,7 @@ func RunBreakGlassStore(t *testing.T, newHarness Factory) {
 		run  func(t *testing.T, e *bgEnv)
 	}{
 		{"an issue stores the pass with its audit entry", bgIssueStores},
+		{"a pass keeps its answer for final gates", bgKeepsFinal},
 		{"a use stores the record and the entry of the use", bgUseStores},
 		{"a pass is used once", bgUsedOnce},
 		{"the window is 15 minutes", bgWindow},
@@ -264,6 +265,44 @@ func bgIssueStores(t *testing.T, e *bgEnv) {
 	if found.ID() != p.ID() || found.Key() != p.Key() || found.Reason() != p.Reason() ||
 		found.Record() != p.Record() || !found.IssuedAt().Equal(p.IssuedAt()) {
 		t.Errorf("the check got %+v, want the issued pass %+v", found, p)
+	}
+}
+
+// bgKeepsFinal checks that the check of a use reads what the issue stored about
+// the final gates of the installation: a pass that does not pass them never
+// reads as one that does, and the other way around.
+func bgKeepsFinal(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	for _, final := range []bool{false, true} {
+		p, err := gate.NewBreakGlassPass("incident 42", e.key("acme"), gate.NewRecordID(), bgT0())
+		if err != nil {
+			t.Fatalf("NewBreakGlassPass = %v", err)
+		}
+
+		if final {
+			p = p.WithFinalGates()
+		}
+
+		if err = e.passes.IssueBreakGlassPass(t.Context(), p, e.acme, bgEntry("acme")); err != nil {
+			t.Fatalf("IssueBreakGlassPass = %v", err)
+		}
+
+		seen := !final
+		rec := e.record("acme", p.ID(), bgT0().Add(time.Minute))
+
+		got, err := e.passes.UseBreakGlassPass(t.Context(), p.Key(), rec, e.acme, func(q gate.BreakGlassPass) error {
+			seen = q.PassesFinal()
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UseBreakGlassPass = %v", err)
+		}
+
+		if seen != final || got.PassesFinal() != final {
+			t.Errorf("PassesFinal = %v in the check and %v in the answer, want %v", seen, got.PassesFinal(), final)
+		}
 	}
 }
 

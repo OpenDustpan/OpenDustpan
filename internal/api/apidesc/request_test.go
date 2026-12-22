@@ -21,17 +21,18 @@ func TestRequestHeadersAreTheListed(t *testing.T) {
 	t.Parallel()
 
 	wantHeaders := map[string]string{
-		"Authorization":   "the security scheme bearerAuth",
-		"Content-Type":    "the media type of the request body",
-		"Idempotency-Key": "the shared parameter IdempotencyKey",
-		"If-Match":        "the shared parameters IfMatch and IfMatchRequired",
-		"X-Dustpan-Csrf":  "the security scheme csrfHeader",
-		"Dustpan-Channel": "not described: the audit record only",
-		"User-Agent":      "not described: the audit record only",
-		"Origin":          "not described: set by the browser; the server checks it against the allowed origins",
-		"Sec-Fetch-Site":  "not described: set by the browser; the server refuses a cross-site request with a session",
-		"Forwarded":       "not described: set by the proxy that the server trusts, for the address of the client",
-		"X-Forwarded-For": "not described: set by the proxy that the server trusts, for the address of the client",
+		"Authorization":              "the security scheme bearerAuth",
+		"Content-Type":               "the media type of the request body",
+		"Idempotency-Key":            "the shared parameter IdempotencyKey",
+		"If-Match":                   "the shared parameters IfMatch and IfMatchRequired",
+		"X-Dustpan-Csrf":             "the security scheme csrfHeader",
+		"Dustpan-Channel":            "not described: the audit record only",
+		"User-Agent":                 "not described: the audit record only",
+		"Origin":                     "not described: set by the browser; the server checks it against the allowed origins",
+		"Sec-Fetch-Site":             "not described: set by the browser; the server refuses a cross-site request with a session",
+		"Forwarded":                  "not described: set by the proxy that the server trusts, for the address of the client",
+		"X-Forwarded-For":            "not described: set by the proxy that the server trusts, for the address of the client",
+		"X-Dustpan-Break-Glass-Pass": "not described: only state writes outside the description read it",
 	}
 	if got := apidesc.RequestHeaders(); !maps.Equal(got, wantHeaders) {
 		t.Errorf("RequestHeaders() = %v, want %v", got, wantHeaders)

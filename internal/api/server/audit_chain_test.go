@@ -103,6 +103,7 @@ func newAuditChainHandlerWorkers(
 		Idempotency:        nil,
 		Workers:            workers,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		TempAdmins:         nil,
 		Now:                nil,

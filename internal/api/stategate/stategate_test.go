@@ -105,7 +105,7 @@ func write(t *testing.T, op gate.OperationKind, p identity.Principal) stategate.
 
 	return stategate.Write{
 		Principal: p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
-		State: nil, StateErr: nil,
+		State: nil, StateErr: nil, BreakGlass: nil,
 	}
 }
 

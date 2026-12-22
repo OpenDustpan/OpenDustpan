@@ -469,7 +469,7 @@ type grantedByWant struct {
 
 // checkGrantedBy checks the missing action of got against want. It also
 // checks that every missing action is sorted and lists at least one
-// built-in role.
+// built-in role, except the actions that only a custom role gives.
 func checkGrantedBy(t *testing.T, got callerAccessFullDoc, want grantedByWant) {
 	t.Helper()
 
@@ -483,8 +483,10 @@ func checkGrantedBy(t *testing.T, got callerAccessFullDoc, want grantedByWant) {
 		m := &got.MissingActions[i]
 		names = append(names, m.Action)
 
-		if len(m.GrantedBy.BuiltInRoles) == 0 {
-			t.Errorf("missing %s lists no built-in role", m.Action)
+		// Only a custom role gives an action that passes a gate in error.
+		customOnly := strings.HasSuffix(m.Action, ":break-gate-error")
+		if customOnly != (len(m.GrantedBy.BuiltInRoles) == 0) {
+			t.Errorf("missing %s lists the built-in roles %q", m.Action, m.GrantedBy.BuiltInRoles)
 		}
 
 		if m.Action != want.action {

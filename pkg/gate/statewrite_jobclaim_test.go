@@ -89,7 +89,7 @@ func TestStateWriteJobClaim(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 			if tt.denyGate {
 				e.putGate(t, newSWGate(atUnit, "deny-jobs", "", gate.OutcomeDeny, "No job writes this unit."))
 			}
@@ -194,7 +194,7 @@ func TestStateWriteRefusalCarriesTheJobClaim(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 			if tt.denyGate {
 				e.putGate(t, newSWGate(atUnit, "deny-jobs", "", gate.OutcomeDeny, "No job writes this unit."))
 			}
@@ -240,7 +240,7 @@ func checkRefusalJob(t *testing.T, err error, wantJob string) {
 func TestStateWriteClaimlessDenialIsNotWrapped(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 
 	w := swWrite(t, "runner", "web", gate.OperationLock)
 	w.PlanLock = true
@@ -276,13 +276,13 @@ func (nilRefusalFences) Fence(context.Context, namespace.Name) (namespace.Fence,
 func TestStateWriteTypedNilRefusal(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 
 	svc, err := gate.NewService(gate.ServiceConfig{
 		Store:      e.store,
 		Engine:     cedargo.New(cedargo.WithAccessActions("unit:write", "unit:read")),
 		Producers:  nil,
-		Units:      swUnits{collections: nil, labels: nil},
+		Units:      swUnits{ids: nil, collections: nil, labels: nil},
 		Subjects:   swSubjects{},
 		Fences:     nilRefusalFences{},
 		KindReader: fixedKind("production"),
@@ -310,7 +310,7 @@ func TestStateWriteTypedNilRefusal(t *testing.T) {
 func TestStateWriteJobClaimSetsNoBreakGlass(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, nil)
 	unit := swUnit(t, "web")
 
 	subject, err := swSubjects{}.Subject(t.Context(), principal("runner-apply", false))

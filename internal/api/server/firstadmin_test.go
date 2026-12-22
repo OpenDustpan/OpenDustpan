@@ -291,6 +291,7 @@ func newFAFixture(t *testing.T) faFixture {
 		Idempotency:      nil,
 		Workers:          nil,
 		InstallationKind: "",
+		BreakGlassPasses: nil,
 		StateWriteGates:  stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		Now:              faClock(),
 		TempAdmins:       nil,

@@ -268,11 +268,12 @@ const CSRFHeader = "X-Dustpan-Csrf"
 //
 //nolint:gochecknoglobals // A fixed table; Go has no constant maps.
 var requestHeaders = map[string]string{
-	"Authorization":   "the security scheme bearerAuth",
-	"Content-Type":    "the media type of the request body",
-	"Idempotency-Key": "the shared parameter IdempotencyKey",
-	"If-Match":        "the shared parameters IfMatch and IfMatchRequired",
-	CSRFHeader:        "the security scheme csrfHeader",
+	"Authorization":              "the security scheme bearerAuth",
+	"Content-Type":               "the media type of the request body",
+	"Idempotency-Key":            "the shared parameter IdempotencyKey",
+	"If-Match":                   "the shared parameters IfMatch and IfMatchRequired",
+	CSRFHeader:                   "the security scheme csrfHeader",
+	"X-Dustpan-Break-Glass-Pass": "not described: the guide of the state write gates describes it",
 	// The headers below change no answer of a route, or only name where the
 	// request comes from. The description has no place for them.
 	"Dustpan-Channel": "not described: the audit record only",

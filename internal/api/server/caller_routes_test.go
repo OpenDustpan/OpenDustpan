@@ -202,6 +202,7 @@ func TestCallerIdempotency(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})
@@ -333,6 +334,7 @@ func TestCallerHostile(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: nil, hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})
@@ -614,6 +616,7 @@ func TestCallerTokenManageOwnRefused(t *testing.T) {
 		idempotency:       false,
 		failTempAdminRead: false,
 		wrapGates:         nil,
+		passes:            nil,
 		wrapUnitLocks:     nil,
 		lockout:           nil,
 	})
@@ -693,6 +696,7 @@ func ownTokenScenarios() map[string]headertest.Scenario {
 				idempotency:       true,
 				failTempAdminRead: false,
 				wrapGates:         nil,
+				passes:            nil,
 				wrapUnitLocks:     nil,
 				lockout:           nil,
 			})

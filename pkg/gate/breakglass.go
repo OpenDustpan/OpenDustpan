@@ -34,7 +34,11 @@ const (
 	// BreakGateErrorAction is the action of a break-glass for the gates in
 	// error of a change in a namespace. The audit entries of the issue and
 	// of the use of a pass name it.
-	BreakGateErrorAction = "namespace:break-gate-error"
+	BreakGateErrorAction = string(identity.ActionNamespaceBreakGateError)
+
+	// BreakInstallationGateErrorAction is the action of a break-glass for a
+	// final gate of the installation in error. Its object is the installation.
+	BreakInstallationGateErrorAction = string(identity.ActionInstallationBreakGateError)
 )
 
 // NewPassID returns a new random pass ID: "bgp-" and 20 lowercase letters
@@ -81,11 +85,14 @@ type BreakGlassPass struct {
 	key      BreakGlassKey
 	record   RecordID
 	issuedAt time.Time
+	// passesFinal is true when the pass passes a final gate of the
+	// installation in error too.
+	passesFinal bool
 }
 
 // NewBreakGlassPass returns a new pass with a new ID, for key, that names the
-// decision record that the break-glass passes, issued at at. It returns an
-// error that wraps ErrInvalid when the reason is empty, longer than 500
+// decision record that the break-glass passes, issued at at. The pass passes no
+// final gate of the installation: see WithFinalGates. It returns an error that wraps ErrInvalid when the reason is empty, longer than 500
 // characters or holds a control character, when NewBreakGlassKey would refuse
 // the key, when the record ID is not valid, or when at is the zero time.
 func NewBreakGlassPass(reason string, key BreakGlassKey, record RecordID, at time.Time) (BreakGlassPass, error) {
@@ -95,7 +102,9 @@ func NewBreakGlassPass(reason string, key BreakGlassKey, record RecordID, at tim
 // LoadBreakGlassPass returns the pass id of stored fields. It checks each
 // field as NewBreakGlassPass does, and returns an error that wraps ErrInvalid
 // for a field that is not valid, so that a changed row never becomes a pass.
-func LoadBreakGlassPass(id, reason string, key BreakGlassKey, record RecordID, at time.Time) (BreakGlassPass, error) {
+func LoadBreakGlassPass(
+	id, reason string, key BreakGlassKey, record RecordID, at time.Time,
+) (BreakGlassPass, error) {
 	if err := CheckPassID(id); err != nil {
 		return BreakGlassPass{}, err
 	}
@@ -104,7 +113,7 @@ func LoadBreakGlassPass(id, reason string, key BreakGlassKey, record RecordID, a
 		return BreakGlassPass{}, err
 	}
 
-	if err := checkBreakGlassText("the reason", reason, breakGlassReasonMax); err != nil {
+	if err := CheckBreakGlassReason(reason); err != nil {
 		return BreakGlassPass{}, err
 	}
 
@@ -116,7 +125,18 @@ func LoadBreakGlassPass(id, reason string, key BreakGlassKey, record RecordID, a
 		return BreakGlassPass{}, fmt.Errorf("%w: a break-glass pass needs the time of its issue", ErrInvalid)
 	}
 
-	return BreakGlassPass{id: id, reason: reason, key: key, record: record, issuedAt: at}, nil
+	return BreakGlassPass{
+		id: id, reason: reason, key: key, record: record, issuedAt: at, passesFinal: false,
+	}, nil
+}
+
+// WithFinalGates returns p as a pass that passes a final gate of the
+// installation in error too. Call it only for a holder whose action
+// BreakInstallationGateErrorAction was checked at the issue.
+func (p BreakGlassPass) WithFinalGates() BreakGlassPass {
+	p.passesFinal = true
+
+	return p
 }
 
 // NewBreakGlassKey returns the key of holder, the stable ID of unit and kind.
@@ -157,6 +177,13 @@ func checkBreakGlassKey(k BreakGlassKey) error {
 	}
 
 	return nil
+}
+
+// CheckBreakGlassReason returns an error that wraps ErrInvalid when reason
+// cannot be the reason of a break-glass pass: an empty text, more than 500
+// characters, bytes that are not valid UTF-8, or a control or hidden character.
+func CheckBreakGlassReason(reason string) error {
+	return checkBreakGlassText("the reason", reason, breakGlassReasonMax)
 }
 
 // checkBreakGlassText refuses an empty text, a text of more than max
@@ -202,6 +229,10 @@ func (p BreakGlassPass) Key() BreakGlassKey { return p.key }
 // Record returns the ID of the decision record that the break-glass passed.
 func (p BreakGlassPass) Record() RecordID { return p.record }
 
+// PassesFinal is true when the pass passes a final gate of the installation in
+// error too. A pass without it never passes such a gate.
+func (p BreakGlassPass) PassesFinal() bool { return p.passesFinal }
+
 // Reason returns the reason of the pass.
 func (p BreakGlassPass) Reason() string { return p.reason }
 
@@ -225,8 +256,9 @@ func (p BreakGlassPass) Valid() bool {
 
 // BreakGlassUseEntry returns the audit entry of the use of the pass that rec
 // names, by the write of rec with key: the kind override, the action of a
-// break-glass, the unit of the record, and the changes pass.id, record.id and
-// operation.kind. A store appends it in the transaction of the use.
+// break-glass, the unit of the record, and the changes gates.passed, pass.id,
+// record.id and operation.kind. gates.passed names each gate that the pass let
+// the write through. A store appends it in the transaction of the use.
 func BreakGlassUseEntry(rec Record, key BreakGlassKey) audit.Entry {
 	object := ""
 	if len(rec.Units) > 0 {
@@ -240,12 +272,24 @@ func BreakGlassUseEntry(rec Record, key BreakGlassKey) audit.Entry {
 			{Key: "pass.id", Old: nil, New: rec.BreakGlass, Layer: "", TakesEffect: ""},
 			{Key: "record.id", Old: nil, New: string(rec.ID), Layer: "", TakesEffect: ""},
 			{Key: "operation.kind", Old: nil, New: string(key.Kind), Layer: "", TakesEffect: ""},
+			{Key: "gates.passed", Old: nil, New: PolicyIDsText(rec.GatesInError()), Layer: "", TakesEffect: ""},
 		},
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindOverride,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: key.UnitID, PrevHash: "", Hash: "",
 		Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindPerson, JobID: "", Reason: "",
 		Origin: nil,
 	}
+}
+
+// PolicyIDsText returns the text of ids in an audit entry: each ID on its own
+// line.
+func PolicyIDsText(ids []PolicyID) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+
+	return strings.Join(out, "\n")
 }
 
 // BreakGlassStore keeps the passes of break-glass for gates in error.

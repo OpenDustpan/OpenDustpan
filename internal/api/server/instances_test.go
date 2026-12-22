@@ -47,6 +47,7 @@ func newInstanceHandler(
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		TempAdmins:         nil,
 		Now:                nil,

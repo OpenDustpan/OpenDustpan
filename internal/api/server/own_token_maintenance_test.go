@@ -20,6 +20,7 @@ func TestOwnTokenRevokeInMaintenanceMode(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})
@@ -97,6 +98,7 @@ func TestOwnTokenCreateRefusedInMaintenanceMode(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})

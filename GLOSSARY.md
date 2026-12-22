@@ -1386,6 +1386,14 @@ _Avoid_: Gate, policy
 A gate with `final: true` (ADR 224 decision 12). A narrower scope cannot save a gate with its ID or an approval rule with the ID that it names. It cannot pass the gate with a break-glass. Each of these fails with `gate.ErrFinal`. The owner of the gate's own scope can make it weaker only with a reason, a fresh authentication and an audit entry. No gate, final or not, can be changed from a narrower scope.
 _Avoid_: Locked gate, mandatory gate
 
+**Gate in error**:
+A gate whose evaluation fails, for example because its condition overflows (ADR 224 decision 13). In `enforce` mode it refuses the change with `gate.rule-failed`. A gate that matches and denies is not in error.
+_Avoid_: Broken gate, failed gate
+
+**Break-glass pass**:
+A stored proof that lets one person write state one time through a gate in error (ADR 224 decision 13, ADR 373 decision 3). Its ID prefix is `bgp-`. It is for one unit and one operation kind, and it ends after 15 minutes. A person gets it with a reason and a fresh authentication, and needs the action `namespace:break-gate-error`. The request header `X-Dustpan-Break-Glass-Pass` carries its ID. It never passes a gate that denies, an approval requirement or a fixed control.
+_Avoid_: Override token, bypass, break-glass account (that is a sign-in account)
+
 **Path set**:
 A stored set of glob patterns of a scope, with an ID (ADR 226 decision 13). Go matches the globs against the changed paths, and gives the facts `paths.touches["<set>"]` (at least one changed path matches) and `paths.only["<set>"]` (each changed path matches). Cedar reads the booleans.
 _Avoid_: Path filter, path prefix

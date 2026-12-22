@@ -201,6 +201,9 @@ type PassRow struct {
 	Record     string
 	Reason     string
 	IssuedAtMs int64
+	// PassesFinal is true for a pass that passes a final gate of the
+	// installation in error too.
+	PassesFinal bool
 }
 
 // PassUse is the use of a pass that UsePass looks for: the ID, the whole

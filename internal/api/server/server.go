@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
+	"opendustpan.org/opendustpan/internal/gatepasssvc"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -116,6 +117,9 @@ type Config struct {
 	// namespace. Nil means the store keeps none: the approval default and
 	// approval rule routes are not mounted.
 	Gates GateConfig
+	// BreakGlassPasses issues the break-glass passes of the gates in error. Nil
+	// means that the store keeps none: the route is not mounted.
+	BreakGlassPasses BreakGlassPasses
 	// UnitLocks reads the tool locks that are held on units. The save of a
 	// gate at state.write reads it. Nil means no reader: such a save answers
 	// 503.
@@ -291,6 +295,7 @@ type Handler struct {
 	lostMakerTimeout time.Duration
 	audit            audit.ServerStore
 	gates            GateConfig
+	breakGlassPasses BreakGlassPasses
 	unitLocks        UnitLocks
 	sessions         *session.Policies
 	// sessionKeys is the session key ring of this replica, or nil.
@@ -401,6 +406,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		auditChain:       cfg.AuditChain,
 		audit:            cfg.Audit,
 		gates:            cfg.Gates,
+		breakGlassPasses: cfg.BreakGlassPasses,
 		unitLocks:        cfg.UnitLocks,
 		sessions:         cfg.SessionPolicy,
 		sessionKeys:      cfg.SessionKeys,
@@ -767,6 +773,12 @@ func keepDenied(err error) (problem.Problem, bool) {
 		}
 
 		return keptForbidden(err, text), true
+	case errors.Is(err, gatepasssvc.ErrNotPerson):
+		return keptForbidden(err, gatepasssvc.ErrNotPerson.Error()), true
+	case errors.Is(err, gatepasssvc.ErrNotHolder):
+		return keptForbidden(err, gatepasssvc.ErrNotHolder.Error()), true
+	case errors.Is(err, gatepasssvc.ErrFinalDenied):
+		return keptForbidden(err, gatepasssvc.ErrFinalDenied.Error()), true
 	default:
 		return problem.Internal(), false
 	}

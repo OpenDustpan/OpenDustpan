@@ -51,7 +51,8 @@ const (
 	// principal has now or gets later.
 	RoleAccountAdministrator = "account-administrator"
 	// RoleSiteAdministrator holds the actions of every family except the
-	// housekeeping actions, which only the housekeeping roles hold. A
+	// housekeeping actions, which only the housekeeping roles hold, and the
+	// break-glass actions for gates in error, which no built-in role holds. A
 	// self-hosted installation can use it. Like RoleAccountAdministrator,
 	// it can act as any service principal.
 	RoleSiteAdministrator = "site-administrator"
@@ -127,7 +128,10 @@ var builtInDescriptions = []struct {
 		RoleMaintainer,
 		"Writes, and makes, renames, deletes, restores, unlocks and moves units, manages collections and runner pools, and defines custom steps.",
 	},
-	{RoleAdmin, "Holds every action inside its object, access management included."},
+	{
+		RoleAdmin,
+		"Holds every action inside its object, access management included, except the break-glass for gates in error.",
+	},
 	{
 		RoleInstallationOperator,
 		"Operates the installation: backups, restores, maintenance, metrics and the installation audit log. Reads no namespace data.",
@@ -138,7 +142,7 @@ var builtInDescriptions = []struct {
 	},
 	{
 		RoleSiteAdministrator,
-		"Holds every action of the installation except the housekeeping actions, which only the housekeeping roles hold.",
+		"Holds every action of the installation except the housekeeping actions, which only the housekeeping roles hold, and the break-glass actions for gates in error, which only a custom role holds.",
 	},
 	{
 		RoleTokenManager,
@@ -300,10 +304,18 @@ func housekeepingOnlyActions() []identity.Action {
 	}
 }
 
+// customRoleOnlyActions are the actions that no built-in role holds: a person
+// gets one only through a grant of a custom role that names it. They pass a
+// gate in error, so no role gives them by default.
+func customRoleOnlyActions() []identity.Action {
+	return []identity.Action{identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError}
+}
+
 // familyActions returns the actions of the family f without the actions that
-// only the housekeeping roles hold.
+// only the housekeeping roles hold and without the actions that no built-in
+// role holds.
 func familyActions(f Family) []identity.Action {
-	only := housekeepingOnlyActions()
+	only := append(housekeepingOnlyActions(), customRoleOnlyActions()...)
 
 	return slices.DeleteFunc(Actions(f), func(a identity.Action) bool {
 		return slices.Contains(only, a)

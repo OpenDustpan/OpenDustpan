@@ -35,6 +35,11 @@ type Guard interface {
 	GuardStateWrite(ctx context.Context, w gate.StateWrite) (gate.Decision, error)
 }
 
+// BreakGlassHeader is the request header that names the break-glass pass of a
+// write that a gate in error refuses. Each adapter gives its values to the
+// Admitter as they came.
+const BreakGlassHeader = "X-Dustpan-Break-Glass-Pass"
+
 // ErrNoGuard means that an adapter got no guard. A server whose store keeps
 // gates must give the gate service. A server whose store keeps no gates must
 // give the guard of Off, which names the reason.
@@ -205,6 +210,9 @@ type Write struct {
 	// that the write changes, and the write needs it. The Admitter refuses
 	// the write and writes the audit entry. State must be nil then.
 	StateErr error
+	// BreakGlass holds the values of the request header BreakGlassHeader as
+	// they came. Nil means that the request names no break-glass pass.
+	BreakGlass []string
 }
 
 // Recorder writes the audit entry of a refused write. The adapter binds it to
@@ -247,6 +255,9 @@ const (
 	// NoRecorderText is the message when the adapter cannot write the audit
 	// entry of a refusal.
 	NoRecorderText = "The server cannot record a refusal of this write, so the write is refused."
+	// BadPassText is the message when the header of the break-glass pass is not
+	// one pass ID.
+	BadPassText = "The header " + BreakGlassHeader + " is not one break-glass pass, so the write is refused."
 	// StateUnreadableText is the message when the server could not read the
 	// state that the write changes.
 	StateUnreadableText = "The server could not read the state that this write changes, so the write is refused."
@@ -296,10 +307,9 @@ func StateWrite(w Write) gate.StateWrite {
 		Principal: w.Principal, Unit: w.Unit, Operation: w.Operation, Action: w.Action, Source: w.Source,
 		// A job token takes the lock of its plan with the operation kind
 		// lock. Every adapter computes the flag here, in the same way.
-		PlanLock: w.Operation == gate.OperationLock && w.Principal.JobTokenID() != "",
-		State:    w.State,
-		// No adapter reads the header of a break-glass pass yet.
-		BreakGlass: "",
+		PlanLock:   w.Operation == gate.OperationLock && w.Principal.JobTokenID() != "",
+		State:      w.State,
+		BreakGlass: strings.Join(w.BreakGlass, ","),
 	}
 }
 
@@ -375,7 +385,31 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 		return refuse(ctx, log, w, record, stateUnreadable(w.StateErr)), true
 	}
 
+	if err := checkPassHeader(w.BreakGlass); err != nil {
+		return refuse(ctx, log, w, record, &gate.RefusalError{
+			Err: err, Record: "", Messages: []string{BadPassText}, Job: nil,
+		}), true
+	}
+
 	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
+}
+
+// checkPassHeader checks the values of BreakGlassHeader by allowlist: no value,
+// or one pass ID. It returns an error that wraps gate.ErrInvalid for an empty
+// value, a second value and any other text.
+//
+// Defense in depth: the gate service checks the pass ID too, and the store
+// reads it by a placeholder. This check stays so that no guard gets a header
+// that is not one pass ID. It does not rely on the service or on the store.
+func checkPassHeader(values []string) error {
+	switch len(values) {
+	case 0:
+		return nil
+	case 1:
+		return gate.CheckPassID(values[0])
+	default:
+		return fmt.Errorf("%w: %d values name a break-glass pass, not one", gate.ErrInvalid, len(values))
+	}
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could

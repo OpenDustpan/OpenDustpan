@@ -380,6 +380,7 @@ CREATE TABLE gate_break_glass_passes (
     reason text NOT NULL,
     issued_at_ms bigint NOT NULL,
     expires_at_ms bigint NOT NULL,
+    passes_final boolean NOT NULL,
     used_at_ms bigint DEFAULT 0 NOT NULL,
     used_record_id text DEFAULT ''::text NOT NULL,
     CONSTRAINT gate_break_glass_passes_check CHECK (((expires_at_ms - issued_at_ms) = 900000)),

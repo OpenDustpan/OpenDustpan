@@ -135,6 +135,7 @@ func newSignInEnv(t *testing.T, autoCreate bool) signInEnv {
 		autoCreate: autoCreate, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})
@@ -173,6 +174,8 @@ type signInEnvOptions struct {
 	// wrapGates, when set, wraps the gate configuration port of the handler,
 	// for example to make one of its writes fail.
 	wrapGates func(apiserver.GateConfig) apiserver.GateConfig
+	// passes issues the break-glass passes. With nil, the route is not mounted.
+	passes apiserver.BreakGlassPasses
 	// wrapUnitLocks, when set, wraps the reader of the unit locks of the
 	// handler, for example to make its read fail.
 	wrapUnitLocks func(apiserver.UnitLocks) apiserver.UnitLocks
@@ -442,6 +445,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		SessionPolicy:      policyRoutes,
 		SessionKeys:        nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   opts.passes,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn:             signIn,
 		ConsoleSignIn:      consolesignin.Stored,
@@ -1390,6 +1394,7 @@ func TestSignInProviderDown(t *testing.T) {
 		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{
 			Service:      newTestSignInService(t, st, sessions, principals),
@@ -1546,6 +1551,7 @@ func TestSignInFreshnessWithNoPolicyService(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: true, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})
@@ -1963,6 +1969,7 @@ func TestSignInCallbackRefusesAHostileAssertion(t *testing.T) {
 				idempotency:       false,
 				failTempAdminRead: false,
 				wrapGates:         nil,
+				passes:            nil,
 				wrapUnitLocks:     nil,
 				lockout:           nil,
 			})
@@ -2052,6 +2059,7 @@ func TestSignInCallbackRefusesAFailedTempAdminRead(t *testing.T) {
 		namespaces: nil, hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false,
 		failTempAdminRead: true,
 		wrapGates:         nil,
+		passes:            nil,
 		wrapUnitLocks:     nil,
 		lockout:           nil,
 	})

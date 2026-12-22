@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/gatepasssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -160,6 +161,12 @@ func gateObjectAllowEntries() []AllowEntry {
 		Path:         namespacePath + "/gate-packs",
 		CoveringTest: "TestGatePackCatalog",
 		Reason:       "Neither CLI lists starter gate packs. The test calls the route on each store.",
+	}, AllowEntry{
+		Method:       http.MethodPost,
+		Path:         namespacePath + "/decision-records/{id}/break-glass",
+		CoveringTest: "TestTofuHTTPBreakGlassPass",
+		Reason: "A person gets the pass in a console session. The test calls the route on each store, and the " +
+			"OpenTofu CLI sends the pass.",
 	})
 
 	for _, base := range bases {
@@ -178,4 +185,12 @@ func gateObjectAllowEntries() []AllowEntry {
 	}
 
 	return out
+}
+
+// coverageBreakGlassPasses issues no pass. It exists only to mount the route,
+// and the coverage gate never serves a request.
+type coverageBreakGlassPasses struct{}
+
+func (coverageBreakGlassPasses) Issue(context.Context, *gatepasssvc.Request) (gate.BreakGlassPass, error) {
+	return gate.BreakGlassPass{}, gate.ErrUnavailable
 }

@@ -85,6 +85,7 @@ func newAgentFixture(t *testing.T, authz identity.Authorizer) agentFixture {
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		Now:                nil,
 		TempAdmins:         nil,

@@ -193,6 +193,7 @@ func newProviderEnvLockout(
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, authz: nil, namespaces: nil, hostile: nil,
 		passwords: passwords, failPolicyRead: nil, idempotency: lockout != nil, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       lockout,
 		stored: func(st *sqlite.Store, clock *envClock) (*session.ProviderAdmin, apiserver.StoredProviders) {

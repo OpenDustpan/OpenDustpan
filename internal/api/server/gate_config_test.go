@@ -137,6 +137,7 @@ func newGateEnvLocks(
 		idempotency:       false,
 		failTempAdminRead: false,
 		wrapGates:         wrap,
+		passes:            nil,
 		wrapUnitLocks:     wrapLocks,
 		lockout:           nil,
 		noPolicyRoutes:    false,
@@ -273,6 +274,7 @@ func gateHandler(
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		Now:                nil,
 		TempAdmins:         nil,
@@ -1865,6 +1867,7 @@ func guardStaleSession(t *testing.T, level string) {
 		namespaces: []namespace.Name{"acme"}, hostile: nil, passwords: nil, failPolicyRead: nil,
 		idempotency: false, failTempAdminRead: false,
 		wrapGates:     nil,
+		passes:        nil,
 		wrapUnitLocks: nil,
 		lockout:       nil,
 	})

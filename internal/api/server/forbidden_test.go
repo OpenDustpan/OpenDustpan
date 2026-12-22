@@ -46,6 +46,7 @@ func forbiddenHandler(t *testing.T, err error) testHandler {
 		Idempotency:        nil,
 		Workers:            nil,
 		InstallationKind:   "",
+		BreakGlassPasses:   nil,
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		Now:                nil,
 		TempAdmins:         nil,

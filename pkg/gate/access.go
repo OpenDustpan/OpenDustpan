@@ -354,7 +354,7 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		read = unitRead{info: UnitInfo{Collection: "", Labels: []string{}}, known: false}
+		read = unitRead{info: UnitInfo{ID: "", Collection: "", Labels: []string{}}, known: false}
 	case err != nil:
 		return unitRead{}, fmt.Errorf("%w: facts of %s: %w", ErrUnavailable, unit, err)
 	default:

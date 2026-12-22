@@ -749,6 +749,26 @@ func TestBuiltInRoleFamilies(t *testing.T) {
 	checkBreakFreezeHolders(t)
 }
 
+// TestNoBuiltInRoleBreaksAGateError proves that no built-in role holds an
+// action that passes a gate in error. The two actions are written out here, so
+// the test does not follow the code that it checks.
+func TestNoBuiltInRoleBreaksAGateError(t *testing.T) {
+	t.Parallel()
+
+	roles := access.BuiltInRoles()
+	if len(roles) == 0 {
+		t.Fatal("no built-in roles")
+	}
+
+	for _, r := range roles {
+		for _, a := range []identity.Action{"namespace:break-gate-error", "installation:break-gate-error"} {
+			if r.Has(a) {
+				t.Errorf("the built-in role %q holds %s, want no built-in role with it", r.Name, a)
+			}
+		}
+	}
+}
+
 // checkBreakFreezeHolders checks the holders of the break-freeze action with
 // fixed answers, so that the check does not follow the code that it checks:
 // the installation operator does not hold it, and the freeze breaker and the
@@ -798,6 +818,11 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionProfilePurge,
 	}
 
+	// TestNoBuiltInRoleBreaksAGateError checks that no built-in role holds these actions.
+	customOnly := []identity.Action{
+		identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
+	}
+
 	// unit:redact is not in the list: the data family holds it, so the site
 	// administrator holds it too, and the loop below fails when it does not.
 	site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
@@ -811,6 +836,10 @@ func checkSiteAdministratorActions(t *testing.T) {
 					t.Errorf("site administrator holds the housekeeping action %s", a)
 				}
 
+				continue
+			}
+
+			if slices.Contains(customOnly, a) {
 				continue
 			}
 

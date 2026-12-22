@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/gatepasssvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -128,15 +130,63 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		Units: facts, Subjects: newJobClaimSubjects(cfg.jobStore, principalSubjects{principals: principals}),
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
-		// No pass store is wired here, so a break-glass fails closed with
-		// ErrUnavailable.
-		BreakGlass: nil,
+		BreakGlass: breakGlassStoreOf(store),
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
 	}
 
 	return stateWriteGates{svc: svc, guard: svc}, nil
+}
+
+// breakGlassStoreOf returns the store of the break-glass passes that store
+// keeps, or nil when it keeps none. With nil, each write that names a pass
+// fails closed, and the server mounts no route that issues one. Both SQL
+// adapters keep the passes.
+//
+//nolint:ireturn // The gate service takes the port, and nil must stay an untyped nil.
+func breakGlassStoreOf(store gate.Store) gate.BreakGlassStore {
+	passes, ok := store.(gate.BreakGlassStore)
+	if !ok {
+		return nil
+	}
+
+	return passes
+}
+
+// newBreakGlassPasses returns the service that issues the break-glass passes, as
+// the port of the server API. It is nil when the store keeps no gates or no
+// passes. It reads the subject, the unit and the fence from the same sources as
+// the gate service, so the holder and the unit of a pass are those that the use
+// of the pass meets.
+//
+//nolint:ireturn // The server API takes the port, and nil must stay an untyped nil.
+func newBreakGlassPasses(cfg *settings, namespaces *namespace.Service) (serverapi.BreakGlassPasses, error) {
+	store, ok := cfg.namespaceStore.(gate.Store)
+	if !ok || breakGlassStoreOf(store) == nil {
+		return nil, nil //nolint:nilnil // A store with no passes is a valid setup: the route stays unmounted.
+	}
+
+	principals := principalStoreOf(cfg)
+	if cfg.inventoryReader == nil || namespaces == nil || principals == nil {
+		return nil, fmt.Errorf("%w: %w", ErrMissingOption, errGateParts)
+	}
+
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
+
+	svc, err := gatepasssvc.New(gatepasssvc.Config{
+		Records: store.Records(), Gates: store.Gates(), Passes: breakGlassStoreOf(store),
+		Subjects: principalSubjects{principals: principals}, Units: newInventoryFacts(cfg),
+		Fences: namespaceFences{namespaces: namespaces}, Authorizer: cfg.authorizer, Now: now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("break-glass passes: %w", err)
+	}
+
+	return svc, nil
 }
 
 // installationKindReader reads the installation kind of a store. The SQL
@@ -252,10 +302,10 @@ func (f inventoryFacts) Collection(ctx context.Context, unit identity.Object) (c
 func (f inventoryFacts) Unit(ctx context.Context, unit identity.Object) (gate.UnitInfo, error) {
 	e, err := f.entry(ctx, unit)
 	if err != nil {
-		return gate.UnitInfo{Collection: "", Labels: nil}, err
+		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, err
 	}
 
-	return gate.UnitInfo{Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
+	return gate.UnitInfo{ID: e.UnitID, Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
 }
 
 // entryLabels returns the labels of e as sorted key=value strings.

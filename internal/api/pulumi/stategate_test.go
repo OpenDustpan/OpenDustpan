@@ -529,3 +529,42 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 		}
 	}
 }
+
+// TestStateWriteGivesThePassHeader checks that a guarded write gives the pass of
+// the request to the guard, and that a header that is not one pass is refused
+// with 403 and an audit entry before the guard is asked. Each guarded route
+// asks the guard through one function, so one route shows it.
+func TestStateWriteGivesThePassHeader(t *testing.T) {
+	t.Parallel()
+
+	id := gate.NewPassID()
+
+	for value, refused := range map[string]bool{id: false, "bgp-nope": true} {
+		guard := newStateGuard(gate.ResultAllow, nil)
+		entries := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+		handler, stores := newGuardedEnforcingHandler(t, allowAll(), entries, guard)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/stacks/acme/web/prod", http.NoBody)
+		req.Header.Set("Authorization", "token test-token")
+		req.Header.Set(stategate.BreakGlassHeader, value)
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		seen := guard.checks()
+
+		if !refused {
+			if len(seen) != 1 || seen[0].BreakGlass != id || len(stores.deleted) != 1 {
+				t.Errorf("the guard saw %+v and %d deletes, want the pass %s and 1", seen, len(stores.deleted), id)
+			}
+
+			continue
+		}
+
+		if rec.Code != http.StatusForbidden || len(seen) != 0 || len(stores.deleted) != 0 ||
+			len(deniedEntries(entries)) != 1 {
+			t.Errorf("a bad pass = %d %s with %d checks, want 403, no check, no delete and one denied entry",
+				rec.Code, rec.Body, len(seen))
+		}
+	}
+}
