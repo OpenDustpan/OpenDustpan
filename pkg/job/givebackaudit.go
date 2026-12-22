@@ -23,7 +23,8 @@ const (
 	// cannot read the gates of the unit.
 	GiveBackGatesUnread = "gates-unread"
 	// GiveBackJobUnwritten is the code of a give-back after the server cannot
-	// write the claim, or the end of the phase, of a job that it can read.
+	// write the claim or the end of the phase, or the end of an operation whose
+	// job does not run it.
 	GiveBackJobUnwritten = "job-unwritten"
 )
 
@@ -120,7 +121,7 @@ func FlushGiveBacks(
 }
 
 // record writes, or counts, the denied entry of one give-back of the claim of
-// job on the read error with code. A failed append is logged and the count goes
+// job on the error with code. A failed append is logged and the count goes
 // back to the counter, so a failed write never hides a give-back. ctx has the
 // deadline of all the entries of the poll.
 //
@@ -164,7 +165,7 @@ func (g *giveBackAudit) write(ctx context.Context, at time.Time, job ID, code st
 }
 
 // giveBackEntry returns the denied audit entry of count give-backs of the claim
-// of job on the read error with code.
+// of job on the error with code.
 func giveBackEntry(at time.Time, job ID, code string, count int) audit.Entry {
 	return audit.Entry{
 		At: at.UTC(), Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
@@ -176,7 +177,7 @@ func giveBackEntry(at time.Time, job ID, code string, count int) audit.Entry {
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: string(job),
-		Reason: "claim given back after a read error: " + code + ", " + strconv.Itoa(count) + " in the window",
+		Reason: "claim given back after an error: " + code + ", " + strconv.Itoa(count) + " in the window",
 		Origin: nil,
 	}
 }

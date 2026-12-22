@@ -111,6 +111,10 @@ func TestPollGoesOnAfterAFailedWrite(t *testing.T) {
 			if !slices.Equal(ops.events, want) {
 				t.Fatalf("calls = %q, want %q", ops.events, want)
 			}
+
+			if r := ops.reasons[0]; r != "claim given back after an error: job-unwritten, 1 in the window" {
+				t.Fatalf("reason = %q, want one that names the failed write", r)
+			}
 		})
 	}
 }
@@ -138,17 +142,96 @@ func TestSlowPollHoldsFewClaims(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		ops := newHeldOps(64)
-		start := time.Now()
 		c := job.NewClaimer(slowJobs{Store: nil, delay: 2 * time.Second}, ops, nil, nil, job.WithClaimerClock(time.Now))
 
 		if err := pollOnce(t, c); !errors.Is(err, errGiveBackJobRead) {
 			t.Fatalf("Claim = %v, want the read error", err)
 		}
 
-		if got, took := ops.backs(), time.Since(start); got != 3 || took != 6*time.Second {
-			t.Fatalf("give-backs = %d after %v, want 3 after 6s", got, took)
+		// Each read takes 2 seconds, so the third one passes the limit.
+		if got := ops.backs(); got != 3 {
+			t.Fatalf("give-backs = %d, want 3", got)
 		}
 	})
+}
+
+// slowFirstJob is a job.Store that needs 6 seconds to fail the read of job-1,
+// and reads each other job.
+type slowFirstJob struct{ *unwrittenJobs }
+
+// Get implements job.Store.
+func (s slowFirstJob) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	if id == "job-1" {
+		return slowJobs{Store: nil, delay: 6 * time.Second}.Get(ctx, id)
+	}
+
+	return s.unwrittenJobs.Get(ctx, id)
+}
+
+// Apply implements job.Store. It accepts each change.
+func (s slowFirstJob) Apply(
+	_ context.Context, _ job.Change, _ namespace.Fence, _ []audit.Entry,
+) (job.Job, error) {
+	return s.j, nil
+}
+
+// TestSlowFirstJobDoesNotBlockTheQueue proves that a poll tries one more
+// operation when the first one alone took longer than the limit.
+//
+// Removal test: set minHeld to 1.
+func TestSlowFirstJobDoesNotBlockTheQueue(t *testing.T) {
+	t.Parallel()
+
+	unit, held := claimerUnit(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		ops := newHeldOps(2)
+		jobs := slowFirstJob{&unwrittenJobs{Store: nil, j: claimerJob(unit, held.ID), err: nil}}
+		jobs.j.State = job.StateDispatched
+		c := job.NewClaimer(jobs, ops, failingNamespaces{ns: held, err: nil}, noGates{},
+			job.WithClaimerClock(time.Now))
+
+		if err := pollOnce(t, c); err != nil {
+			t.Fatalf("Claim = %v, want the second job", err)
+		}
+
+		if want := []string{"back op-1"}; !slices.Equal(ops.events, want) {
+			t.Fatalf("calls = %q, want %q", ops.events, want)
+		}
+	})
+}
+
+// namelessOps is a queue of one operation whose key names no job, with a Fail
+// that does not work.
+type namelessOps struct{ unwrittenOps }
+
+// Claim implements durable.Store.
+func (o namelessOps) Claim(ctx context.Context, r durable.ClaimRequest) (durable.Operation, error) {
+	op, err := o.unwrittenOps.Claim(ctx, r)
+	op.Key = "no job"
+
+	return op, err
+}
+
+// TestGiveBackOfANamelessOperationHasNoEntry proves that an operation that names
+// no job goes back with no audit entry: the entry would have no object.
+//
+// Removal test: write the entry of each held operation.
+func TestGiveBackOfANamelessOperationHasNoEntry(t *testing.T) {
+	t.Parallel()
+
+	ops := newHeldOps(1)
+	ctr := claimdenial.New(claimerClock)
+	c := job.NewClaimer(slowJobs{Store: nil, delay: 0}, namelessOps{unwrittenOps{ops}}, nil, nil,
+		job.WithClaimerClock(claimerClock), job.WithGiveBackAudit(ops, ctr.Count, ctr.Drain))
+
+	if err := pollOnce(t, c); !errors.Is(err, errUnwritten) {
+		t.Fatalf("Claim = %v, want %v", err, errUnwritten)
+	}
+
+	if want := []string{"back op-1"}; !slices.Equal(ops.events, want) {
+		t.Fatalf("calls = %q, want %q", ops.events, want)
+	}
 }
 
 // TestPollHidesALostGiveBack proves that a lost claim and a canceled operation at

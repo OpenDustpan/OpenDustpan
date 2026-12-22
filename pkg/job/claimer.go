@@ -59,6 +59,11 @@ const maxSkippedClaims = 64
 // is 30 seconds.
 const holdLimit = 5 * time.Second
 
+// minHeld is the number of operations that a poll holds before holdLimit stops
+// it: with one slow operation at the head of the queue, the poll still tries the
+// next one.
+const minHeld = 2
+
 // pollCountLimit is the most matching candidates that one poll counts. The
 // count runs before each runner poll, so the limit keeps its cost bounded
 // when the queue is long. One poll adds at most pollCountLimit minus
@@ -619,7 +624,7 @@ func (c *DurableClaimer) claimRunnable(
 	start := c.now()
 
 	for range maxSkippedClaims {
-		if held := len(*held); held > 0 && c.now().Sub(start) >= holdLimit {
+		if held := len(*held); held >= minHeld && c.now().Sub(start) >= holdLimit {
 			c.log.WarnContext(
 				ctx,
 				"the claim stopped: the stores are slow, and the poll holds operations that it cannot run",
@@ -1121,7 +1126,7 @@ func (c *DurableClaimer) giveBackOrEnd(ctx context.Context, j *Job, claim durabl
 }
 
 // auditGiveBack writes, through the denial limiter, the denied audit entry of
-// a give-back on the read error with code. It does nothing for a claimer that
+// a give-back on the error with code. It does nothing for a claimer that
 // has no give-back auditor, and it never changes the give-back.
 func (c *DurableClaimer) auditGiveBack(ctx context.Context, id ID, code string) {
 	if c.giveBacks == nil {

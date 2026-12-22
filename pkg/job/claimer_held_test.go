@@ -30,8 +30,10 @@ type heldOps struct {
 
 	mu     sync.Mutex
 	events []string
-	claims int
-	queue  int
+	// reasons holds the reason of each entry.
+	reasons []string
+	claims  int
+	queue   int
 	// afterClaim runs after each claim, with the number of claims. An error is
 	// the answer of the store.
 	afterClaim func(n int) error
@@ -43,7 +45,7 @@ type heldOps struct {
 
 func newHeldOps(queue int) *heldOps {
 	return &heldOps{
-		Store: nil, mu: sync.Mutex{}, events: nil, claims: 0, queue: queue,
+		Store: nil, mu: sync.Mutex{}, events: nil, reasons: nil, claims: 0, queue: queue,
 		afterClaim: func(int) error { return nil }, giveBack: nil, stuck: false,
 	}
 }
@@ -97,6 +99,10 @@ func (o *heldOps) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry,
 	}
 
 	o.add("audit " + e.JobID)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.reasons = append(o.reasons, e.Reason)
 
 	return e, nil
 }

@@ -83,13 +83,15 @@ curl -q -fsS -H @access.header "$api/jobs/$job/logs/plan"
 When a runner polls and the server cannot read the job, the namespace of the
 job or the gates of its unit, or cannot write the claim, the server gives the
 phase back. The phase stays unclaimed, and a later poll tries again. The poll
-goes on to the next phase in the queue. It answers with an error only when it
-finds no phase that can run.
+goes on to the next phase in the queue. It answers with the error when it finds
+no phase that can run. A failure of the queue itself ends the poll with an error.
 
-One poll tries at most 64 phases. When it holds a phase that it cannot run, it
-also stops after 5 seconds. The queue goes by age, so 64 such phases at its head
-keep each later phase of the pool waiting until the server can read them again
-or their jobs end. The entries below name the jobs.
+One poll tries at most 64 phases. When it holds two or more phases that it cannot
+run and 5 seconds passed, it tries no further phase. The queue goes by age, so 64
+such phases at its head keep each later phase of the pool waiting until the
+server can read them again or their jobs end. With a slow store, a smaller
+number of such phases, two or more, has the same effect. The entries below name
+the jobs.
 
 The server writes one audit entry for each job, cause and minute. The entry has
 the outcome `denied`, the action `runner:claim` and the scope `@server`. Its
