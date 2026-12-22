@@ -84,6 +84,11 @@ func TestTokenFreshCheck(t *testing.T) {
 // silentSessions is a session service that no test reaches.
 type silentSessions struct{}
 
+// Now returns the fixed time of the cases.
+func (silentSessions) Now() time.Time {
+	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+}
+
 func (silentSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
 }
@@ -109,11 +114,11 @@ func TestTokenFreshCheckAsksTheRule(t *testing.T) {
 		)
 
 		check := tokenFreshCheck(
-			nil, func() *sessionauth.Checker { return checker }, time.Now, slog.New(slog.DiscardHandler),
+			nil, func() *sessionauth.Checker { return checker }, silentSessions{}.Now, slog.New(slog.DiscardHandler),
 		)
 
 		ctx := sessionauth.WithSignIn(sessionauth.WithSession(t.Context()), sessionauth.SignIn{
-			At: time.Now(), Provider: "local",
+			At: silentSessions{}.Now(), Provider: "local",
 			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
 			Owner: session.Owner{
 				ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",

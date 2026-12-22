@@ -228,7 +228,7 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 
 	var ahead atomic.Int64
 
-	s := newMFAServer(t, dustpan.WithClock(func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }))
+	s := newMFAServer(t, dustpan.WithClock(func() time.Time { return mfaNow().Add(time.Duration(ahead.Load())) }))
 	routes := s.seedReveal(t)
 	reveals := routes[1:]
 
@@ -254,7 +254,7 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	wantAnswer(t, "recovery code", recovery, http.StatusNoContent, "")
 	s.wantNoStep(t, "a recovery code", 0, recovery, routes)
 
-	code := totp.Code(key, totp.StepOf(time.Now()))
+	code := totp.Code(key, totp.StepOf(mfaNow()))
 	factor := s.factor(t, s.pending(t, "TOTP"), totpBody(code), nil)
 	wantAnswer(t, "TOTP", factor, http.StatusNoContent, "")
 	s.wantStep(t, "a new second factor", factor, routes)
