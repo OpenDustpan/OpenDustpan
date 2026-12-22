@@ -454,11 +454,14 @@ A client that sends many refused values must not fill the log. These entries hav
 - The first refusal of a window writes its entry. The server counts each other refusal of the window.
 - The next entry gives the count at the end of its `reason`: `N further refusals since the last entry`.
 - When the client stops, the next refused token of any client after the window writes an entry with the count: `N further refusals in the last window were not recorded one by one; client 192.0.2.9`. This entry has no `requestID`.
+- In an entry with a count, the `reason` starts with the value of the table and holds more text. Search for the start of the `reason`, not for the full text.
 - For unknown values, the server tracks 512 single clients. A new client after that joins an entry for its network (an IPv4 `/24` or an IPv6 `/48`), and the `reason` names the network. After 512 networks, one entry with the subject `token:unknown` gives the count of all the others.
+
+For example, a job sends an expired token 5,000 times in one minute from one address, and then stops. The log gets one entry with the reason `expired`. The next refused token after that minute adds an entry with the count of the others. Each request that got the rate-limit answer is not in the count.
 
 When the server stops with a signal, it writes the counts that it still holds, within 5 seconds. A server that ends in another way loses these counts. Each server process has its own counts.
 
-To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.
+To find the refusals of one token, read the entries of `@server` and look for the `tokenID`. This needs the action `server:read-audit` on the installation. The newest entries come first, in pages: see [Read the entries](#read-the-entries).
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
