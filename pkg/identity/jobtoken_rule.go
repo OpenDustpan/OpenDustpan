@@ -46,7 +46,8 @@ const JobTokenPhaseText = "job token may not do this in the current phase of the
 // each state write of such a phase.
 //
 // ActionUnitClaimRegister is in the list because a job registers the apply claim
-// of its plan before the apply phase opens. The claim ends with the job.
+// of an OpenTofu plan before the apply phase opens. The claim ends with the job,
+// or when the operation of the current phase of the job no longer runs.
 func JobTokenPlanActions() []Action {
 	return []Action{
 		ActionUnitRead, ActionUnitReadOutputs, ActionUnitReadSecrets, ActionUnitDecrypt,

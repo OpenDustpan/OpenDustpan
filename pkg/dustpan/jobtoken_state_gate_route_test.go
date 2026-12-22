@@ -793,7 +793,7 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 			status, body := env.send(t, env.token, tc.req(t, env))
 
 			if refusedByTheRule(tc.name) {
-				checkRuleAnswer(t, tc.name, status, body)
+				checkRuleAnswer(t, status, body)
 
 				return
 			}
@@ -812,16 +812,15 @@ func refusedByTheRule(name string) bool {
 }
 
 // checkRuleAnswer fails the test when the answer of the route is not the refusal
-// of the rule of job tokens. The force-unlock of the HTTP backend asks the grants
-// with no action of a route, so its answer names no phase.
-func checkRuleAnswer(t *testing.T, name string, status int, body string) {
+// of the rule of job tokens, with the text that names the phase.
+func checkRuleAnswer(t *testing.T, status int, body string) {
 	t.Helper()
 
 	if status != http.StatusForbidden || strings.Contains(body, gateDeniedCode) {
 		t.Fatalf("status %d, body %s, want the 403 of the rule", status, body)
 	}
 
-	if name != "opentofu force unlock" && !strings.Contains(body, identity.JobTokenPhaseText) {
+	if !strings.Contains(body, identity.JobTokenPhaseText) {
 		t.Fatalf("body %s, want the text that names the phase", body)
 	}
 }
@@ -844,7 +843,7 @@ func TestJobTokenStateGateApplyPhase(t *testing.T) {
 
 			switch {
 			case refusedByTheRule(tc.name):
-				checkRuleAnswer(t, tc.name, status, body)
+				checkRuleAnswer(t, status, body)
 			case tc.name == "opentofu unlocked state write":
 				// The unlocked write is an override, and no job token gets it.
 				if status != http.StatusForbidden || !strings.Contains(body, "not locked") {

@@ -361,8 +361,8 @@ records `unit:write` with outcome `denied` in the audit log.
   `unit:claim-register`, `job:read`, `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
   lock of the plan, or for the lease of a Pulumi preview: the server refuses
   each state write of such a phase. The job registers the apply claim of its plan
-  with `unit:claim-register`, because the apply phase opens only with an
-  accepted claim. After the apply decision, the list also has
+  with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an
+  accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
   `unit:encrypt`, and the job can write state. The
   reason: a plan runs code of the unit before a person approves a change, and
   no job can approve itself, start a job, give access or change the settings of
