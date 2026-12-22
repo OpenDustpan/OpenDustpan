@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -72,15 +73,25 @@ func TestJobProxyRecords(t *testing.T) {
 }
 
 // jobProxyRecord returns one part of the record of a request.
-func jobProxyRecord(id int64, part jobproxy.RecordPart, host string, status int) jobproxy.Record {
-	reason := jobproxy.RecordReasonNone
-	if part == jobproxy.PartRefused {
-		reason = jobproxy.RecordReason(proxy.ReasonNoRuleHost)
+func jobProxyRecord(id int64, part proxyrecord.RecordPart, host string, status int) proxyrecord.Record {
+	reason := proxyrecord.RecordReasonNone
+	if part == proxyrecord.PartRefused {
+		reason = proxyrecord.RecordReason(proxy.ReasonNoRuleHost)
 	}
 
-	return jobproxy.Record{
-		ID: id, Part: part, Time: time.Now().UTC(), Operation: jobproxy.OperationPlan, Mode: jobproxy.ModeInspect,
-		Method: http.MethodGet, Host: host, Path: "/v1/items", Rule: "", Reason: reason, Status: status, Bytes: 0,
+	return proxyrecord.Record{
+		ID:        id,
+		Part:      part,
+		Time:      time.Now().UTC(),
+		Operation: proxyrecord.Operation(jobproxy.OperationPlan),
+		Mode:      proxyrecord.Mode(jobproxy.ModeInspect),
+		Method:    http.MethodGet,
+		Host:      host,
+		Path:      "/v1/items",
+		Rule:      "",
+		Reason:    reason,
+		Status:    status,
+		Bytes:     0,
 	}
 }
 
@@ -104,14 +115,14 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 
 	sender := opened.Records()
 
-	for seq, batch := range [][]jobproxy.Record{
+	for seq, batch := range [][]proxyrecord.Record{
 		{
-			jobProxyRecord(1, jobproxy.PartStart, "api.example.com", 0),
-			jobProxyRecord(2, jobproxy.PartRefused, "other.example.com", http.StatusForbidden),
+			jobProxyRecord(1, proxyrecord.PartStart, "api.example.com", 0),
+			jobProxyRecord(2, proxyrecord.PartRefused, "other.example.com", http.StatusForbidden),
 		},
 		{
-			jobProxyRecord(1, jobproxy.PartEnd, "api.example.com", http.StatusOK),
-			jobProxyRecord(3, jobproxy.PartStart, "last.example.com", 0),
+			jobProxyRecord(1, proxyrecord.PartEnd, "api.example.com", http.StatusOK),
+			jobProxyRecord(3, proxyrecord.PartStart, "last.example.com", 0),
 		},
 	} {
 		if err := sender.SendRecords(ctx, seq, batch); err != nil {
@@ -123,7 +134,7 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 		return launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: "stop"})
 	})
 
-	late := []jobproxy.Record{jobProxyRecord(3, jobproxy.PartEnd, "last.example.com", http.StatusOK)}
+	late := []proxyrecord.Record{jobProxyRecord(3, proxyrecord.PartEnd, "last.example.com", http.StatusOK)}
 	if err := sender.SendRecords(ctx, 2, late); !errors.Is(err, proxy.ErrRecordsEnded) {
 		t.Fatalf("send a batch after the end of the phase = %v, want %v", err, proxy.ErrRecordsEnded)
 	}

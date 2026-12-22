@@ -12,7 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -251,7 +251,7 @@ func (h *Handler) readProxyLog(ctx context.Context, t *target, version string, p
 			return fmt.Errorf("read proxy log: %w", readErr)
 		}
 
-		recs, parseErr := jobproxy.ParseRecordLines(line)
+		recs, parseErr := proxyrecord.ParseRecordLines(line)
 		if parseErr != nil {
 			return fmt.Errorf("read proxy log: %w", parseErr)
 		}
@@ -283,12 +283,12 @@ func (p *recordsPage) full() bool { return p.out.More }
 func (p *recordsPage) done() bool { return p.full() && len(p.open) == 0 }
 
 // add adds one part of a request.
-func (p *recordsPage) add(r *jobproxy.Record) {
+func (p *recordsPage) add(r *proxyrecord.Record) {
 	if p.full() {
 		p.past++
 	}
 
-	if r.Part == jobproxy.PartEnd {
+	if r.Part == proxyrecord.PartEnd {
 		// The start of the request can be on another page.
 		if i, ok := p.open[r.ID]; ok {
 			rec := &p.out.Records[i]
@@ -312,7 +312,7 @@ func (p *recordsPage) add(r *jobproxy.Record) {
 	default:
 	}
 
-	allowed := r.Part == jobproxy.PartStart
+	allowed := r.Part == proxyrecord.PartStart
 	if allowed {
 		p.open[r.ID] = len(p.out.Records)
 	}
@@ -345,6 +345,6 @@ func (p *recordsPage) giveUp() {
 }
 
 // setEnd takes the status and the bytes of the part that ends the request.
-func (r *proxyRecordResponse) setEnd(end *jobproxy.Record) {
+func (r *proxyRecordResponse) setEnd(end *proxyrecord.Record) {
 	r.End, r.Status, r.Bytes = endRecorded, new(end.Status), new(end.Bytes)
 }

@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -60,29 +61,40 @@ func (r recordAnswer) text() string {
 }
 
 // recordPart returns one part of the request id to the host.
-func recordPart(id int64, part jobproxy.RecordPart, host string) jobproxy.Record {
-	r := jobproxy.Record{
-		ID: id, Part: part, Time: time.Date(2026, time.December, 22, 10, 0, 0, 0, time.UTC),
-		Operation: jobproxy.OperationPlan, Mode: jobproxy.ModeInspect, Method: http.MethodGet, Host: host, Path: "/v1",
-		Rule: "r", Reason: jobproxy.RecordReasonNone, Status: 0, Bytes: 0,
+func recordPart(id int64, part proxyrecord.RecordPart, host string) proxyrecord.Record {
+	r := proxyrecord.Record{
+		ID:   id,
+		Part: part,
+		Time: time.Date(2026, time.December, 22, 10, 0, 0, 0, time.UTC),
+		Operation: proxyrecord.Operation(
+			jobproxy.OperationPlan,
+		),
+		Mode:   proxyrecord.Mode(jobproxy.ModeInspect),
+		Method: http.MethodGet,
+		Host:   host,
+		Path:   "/v1",
+		Rule:   "r",
+		Reason: proxyrecord.RecordReasonNone,
+		Status: 0,
+		Bytes:  0,
 	}
 
-	if part == jobproxy.PartEnd {
+	if part == proxyrecord.PartEnd {
 		r.Status, r.Bytes = http.StatusOK, 7
 	}
 
-	if part == jobproxy.PartRefused {
-		r.Reason = jobproxy.RecordReasonNoRuleHost
+	if part == proxyrecord.PartRefused {
+		r.Reason = proxyrecord.RecordReasonNoRuleHost
 	}
 
 	return r
 }
 
 // proxyLines returns the stored form of the records.
-func proxyLines(t *testing.T, records ...jobproxy.Record) string {
+func proxyLines(t *testing.T, records ...proxyrecord.Record) string {
 	t.Helper()
 
-	b, err := jobproxy.NewRecordBatch(records)
+	b, err := proxyrecord.NewRecordBatch(records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +119,7 @@ func proxiedJob(t *testing.T, versions ...string) job.Job {
 			RulesDigest: strings.Repeat("ab", 32),
 			OpenedAt:    log.CreatedAt,
 			EndedAt:     log.ClosedAt,
-			Counts:      jobproxy.RecordCounts{Allowed: 2, Refused: 1},
+			Counts:      proxyrecord.RecordCounts{Allowed: 2, Refused: 1},
 			Log:         &log,
 		})
 	}
@@ -134,7 +146,7 @@ func readRecords(t *testing.T, h testHandler, query string) (int, recordsAnswer)
 func twoLogs(t *testing.T) *fakeLogs {
 	t.Helper()
 
-	const start, end, refused = jobproxy.PartStart, jobproxy.PartEnd, jobproxy.PartRefused
+	const start, end, refused = proxyrecord.PartStart, proxyrecord.PartEnd, proxyrecord.PartRefused
 
 	logs := newFakeLogs(fakeLog{data: "a step log\n", bad: "", err: nil})
 	logs.put("jlv-p1", fakeLog{data: proxyLines(t,
@@ -198,7 +210,7 @@ func TestProxyRecordsOfAPhaseWithNoProxy(t *testing.T) {
 
 	empty := proxiedJob(t, "jlv-p1")
 	empty.Phases[0].ProxyLogs[0].Log = nil
-	empty.Phases[0].ProxyLogs[0].Counts = jobproxy.RecordCounts{Allowed: 0, Refused: 0}
+	empty.Phases[0].ProxyLogs[0].Counts = proxyrecord.RecordCounts{Allowed: 0, Refused: 0}
 
 	for name, tt := range map[string]struct {
 		job     job.Job
@@ -283,7 +295,7 @@ func TestProxyRecordsRefusesBadQueries(t *testing.T) {
 func TestProxyRecordsBadLogs(t *testing.T) {
 	t.Parallel()
 
-	good := proxyLines(t, recordPart(1, jobproxy.PartRefused, "a.example.com"))
+	good := proxyLines(t, recordPart(1, proxyrecord.PartRefused, "a.example.com"))
 
 	for name, tt := range map[string]struct {
 		log    fakeLog
@@ -431,9 +443,9 @@ func TestProxyRecordsStopLookingForAnEnd(t *testing.T) {
 
 	const past = 50_000
 
-	open := proxyLines(t, recordPart(1, jobproxy.PartStart, "a.example.com"))
-	end := proxyLines(t, recordPart(1, jobproxy.PartEnd, "a.example.com"))
-	other := proxyLines(t, recordPart(2, jobproxy.PartRefused, "b.example.com"))
+	open := proxyLines(t, recordPart(1, proxyrecord.PartStart, "a.example.com"))
+	end := proxyLines(t, recordPart(1, proxyrecord.PartEnd, "a.example.com"))
+	other := proxyLines(t, recordPart(2, proxyrecord.PartRefused, "b.example.com"))
 
 	for _, tt := range []struct {
 		name  string
@@ -463,7 +475,7 @@ func TestProxyRecordsStopLookingForAnEnd(t *testing.T) {
 func TestProxyRecordsFullPageOpensNoLaterLog(t *testing.T) {
 	t.Parallel()
 
-	const refused = jobproxy.PartRefused
+	const refused = proxyrecord.PartRefused
 
 	logs := newFakeLogs(fakeLog{data: "a step log\n", bad: "", err: nil})
 	logs.put("jlv-p1", fakeLog{data: proxyLines(t,
