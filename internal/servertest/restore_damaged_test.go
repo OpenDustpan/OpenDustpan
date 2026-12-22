@@ -112,6 +112,51 @@ type findingsDoc struct {
 	Missing int      `json:"missing"`
 	Damaged int      `json:"damaged"`
 	Keys    []string `json:"keys"`
+	Files   []struct {
+		Kind      string `json:"kind"`
+		State     string `json:"state"`
+		Key       string `json:"key"`
+		Text      string `json:"text"`
+		Namespace string `json:"namespace"`
+		Unit      string `json:"unit"`
+		Number    int64  `json:"number"`
+	} `json:"files"`
+}
+
+// mustNameState checks that found names one file: the state of a workspace of
+// the namespace acme at key, with the state want.
+func mustNameState(t *testing.T, name string, found *findingsDoc, key, want string) {
+	t.Helper()
+
+	if found == nil || len(found.Files) != 1 {
+		t.Fatalf("%s: findings = %+v, want one file", name, found)
+	}
+
+	file := found.Files[0]
+	if file.Kind != string(backup.LiveFileState) || file.State != want || file.Key != key ||
+		file.Namespace != "acme" || file.Unit == "" || file.Number != 1 ||
+		!strings.HasPrefix(file.Text, "state of workspace "+strconv.Quote(file.Unit)+` in namespace "acme", version `) {
+		t.Fatalf("%s: file = %+v, want the %s state of a workspace of acme at %s", name, file, want, key)
+	}
+}
+
+// getHeld reads path on server 0 and returns the notHeld value of the answer.
+func getHeld(t *testing.T, c *servertest.Cluster, path string) *findingsDoc {
+	t.Helper()
+
+	status, body := c.Do(t, 0, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET %s: status %d, body %s", path, status, body)
+	}
+
+	var doc struct {
+		NotHeld *findingsDoc `json:"notHeld"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("GET %s answer %q: %v", path, body, err)
+	}
+
+	return doc.NotHeld
 }
 
 // limitDoc is the bound on missing live blobs in a restore answer.
@@ -130,6 +175,7 @@ type restoreDoc struct {
 	Error            string              `json:"error"`
 	Warnings         []restoreWarningDoc `json:"warnings"`
 	PreBackupFound   *findingsDoc        `json:"preBackupFound"`
+	NotHeld          *findingsDoc        `json:"notHeld"`
 	MissingBlobLimit limitDoc            `json:"missingBlobLimit"`
 	Cleanup          cleanupDoc          `json:"cleanup"`
 }
@@ -341,6 +387,27 @@ func TestRestoreWritesAMissingStateBlob(t *testing.T) {
 	}
 
 	r.mustStatesRead(t, "a live blob that is absent")
+
+	mustNameState(t, "preBackupFound", doc.PreBackupFound, r.victim, string(backup.DamageMissing))
+
+	pre := "/api/dustpan/v1/backups/" + doc.PreBackupID
+	for _, path := range []string{pre, pre + "/check"} {
+		mustNameState(t, path, getHeld(t, r.c, path), r.victim, string(backup.DamageMissing))
+	}
+
+	first := "/api/dustpan/v1/backups/" + r.backupID
+	for _, path := range []string{first, first + "/check"} {
+		if held := getHeld(t, r.c, path); held != nil {
+			t.Fatalf("%s: notHeld = %+v, want none for a full backup", path, held)
+		}
+	}
+
+	undo := runRestore(t, r.c, doc.PreBackupID)
+	if undo.State != string(backup.RestoreSucceeded) {
+		t.Fatalf("restore of the backup before the restore = %q (%s), want succeeded", undo.State, undo.Error)
+	}
+
+	mustNameState(t, "notHeld", undo.NotHeld, r.victim, string(backup.DamageMissing))
 }
 
 // TestRestoreStopsWhenTooManyStateBlobsAreMissing deletes both live state
@@ -414,6 +481,12 @@ func TestRestoreStopsAtSealedStateThatDoesNotOpen(t *testing.T) {
 
 		if doc.PreBackupFound == nil || doc.PreBackupFound.Damaged != 1 {
 			t.Fatalf("%s: preBackupFound = %+v, want 1 damaged", tc.name, doc.PreBackupFound)
+		}
+
+		mustNameState(t, tc.name, doc.PreBackupFound, r.victim, string(backup.DamageMismatch))
+
+		if !strings.Contains(doc.Error, "Lost state: "+doc.PreBackupFound.Files[0].Text) {
+			t.Fatalf("%s: error = %q, want the lost state", tc.name, doc.Error)
 		}
 
 		if got := readFile(t, r.root, r.victim); !bytes.Equal(got, tc.bytes) {

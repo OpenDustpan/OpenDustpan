@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -24,8 +25,32 @@ type lostFilesRig struct {
 	restores *backup.RestoreService
 	live     blob.Store
 	target   blob.Store
+	// store reads the audit events of a restore.
+	store restoreEventReader
 	// victims holds one live key of each kind that the seed wrote.
 	victims map[backup.LiveFileKind]string
+}
+
+// restoreEventReader reads the audit events of a restore.
+type restoreEventReader interface {
+	RestoreEvents(ctx context.Context, id backup.RestoreID) ([]string, error)
+}
+
+// mustRecord checks that the restore id wrote one audit event that holds each of
+// want.
+func (r *lostFilesRig) mustRecord(t *testing.T, id backup.RestoreID, want ...string) {
+	t.Helper()
+
+	events, err := r.store.RestoreEvents(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the audit events of restore %s: %v", id, err)
+	}
+
+	if !slices.ContainsFunc(events, func(event string) bool {
+		return !slices.ContainsFunc(want, func(part string) bool { return !strings.Contains(event, part) })
+	}) {
+		t.Fatalf("audit events of restore %s = %q, want one with %q", id, events, want)
+	}
 }
 
 // lostFilesFactory returns a rig with seeded data.
@@ -216,6 +241,7 @@ func testRestoreLostFile(t *testing.T, r *lostFilesRig, kind backup.LiveFileKind
 	named := liveFile(kind, backup.DamageMissing, text)
 	mustName(t, row.DevReport.PreBackupFound, key, named)
 	mustName(t, r.notHeld(t, row.PreBackupID), key, named)
+	r.mustRecord(t, row.ID, "found 1 missing", key, text)
 
 	if err := r.live.Delete(t.Context(), mustBlobKey(t, key)); err != nil {
 		t.Fatalf("delete the live file again: %v", err)
@@ -227,6 +253,7 @@ func testRestoreLostFile(t *testing.T, r *lostFilesRig, kind backup.LiveFileKind
 	}
 
 	mustName(t, undo.DevReport.NotHeld, key, named)
+	r.mustRecord(t, undo.ID, "leaves out 1 blobs", key, text)
 
 	if !slices.Contains(warningCodes(undo), backup.WarnBlobsNotHeld) {
 		t.Fatalf("warnings = %v, want %q", warningCodes(undo), backup.WarnBlobsNotHeld)
@@ -411,8 +438,13 @@ func newLostJobRig(t *testing.T, newRig StoredBlobBackupFactory) *lostFilesRig {
 	seed := seedStoredBlobs(t, rig, in.Key)
 	live := rig.Recorder.Blobs
 
+	events, ok := rig.Keys.(restoreEventReader)
+	if !ok {
+		t.Fatalf("store %T does not read the audit events of a restore", rig.Keys)
+	}
+
 	return &lostFilesRig{
-		backups: rig.Backups, restores: rig.Restores, live: live, target: in.Target,
+		backups: rig.Backups, restores: rig.Restores, live: live, target: in.Target, store: events,
 		victims: map[backup.LiveFileKind]string{
 			backup.LiveFileItemKey:  liveKeyOf(t, live, "/item-keys/"),
 			backup.LiveFilePlan:     liveKeyOf(t, live, "/plan/"),
@@ -452,7 +484,7 @@ func newLostUnitRig(t *testing.T, store BlobDeleteStore) *lostFilesRig {
 	}
 
 	return &lostFilesRig{
-		backups: r.backups, restores: restores, live: r.live, target: r.target,
+		backups: r.backups, restores: restores, live: r.live, target: r.target, store: st,
 		victims: map[backup.LiveFileKind]string{
 			backup.LiveFileState:      liveKeyOf(t, r.live, "/tofu/"),
 			backup.LiveFileCheckpoint: r.liveCheckpoint(t),

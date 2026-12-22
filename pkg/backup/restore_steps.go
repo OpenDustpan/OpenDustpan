@@ -1657,34 +1657,63 @@ func differingBlobAuditObject(in restoreInput, key string) string {
 // found at the live blobs, for its audit entry: the counts and the first
 // keys. The keys come from checked entries of the manifest, quoted.
 func preBackupFindingsAuditObject(in restoreInput, pre ID, found BlobFindings) string {
-	return "backup " + pre.String() + " before restore " + in.ID.String() + " found " +
-		strconv.Itoa(found.Missing) + " missing and " + strconv.Itoa(found.Damaged) + " damaged live blobs of " +
-		strconv.Itoa(found.Named) + ", first " + firstFindings(found)
+	return firstFindings("backup "+pre.String()+" before restore "+in.ID.String()+" found "+
+		strconv.Itoa(found.Missing)+" missing and "+strconv.Itoa(found.Damaged)+" damaged live blobs of "+
+		strconv.Itoa(found.Named)+", first ", found)
 }
 
 // notHeldAuditObject names the blobs that the backup of restore in holds no
 // copy of, for its audit entry: the counts, the first keys and the first files.
 func notHeldAuditObject(in restoreInput, found BlobFindings) string {
-	return "restore " + in.ID.String() + " leaves out " + strconv.Itoa(found.Missing+found.Damaged) +
-		" blobs that backup " + in.BackupID.String() + " names and does not hold, first " + firstFindings(found)
+	return firstFindings("restore "+in.ID.String()+" leaves out "+strconv.Itoa(found.Missing+found.Damaged)+
+		" blobs that backup "+in.BackupID.String()+" names and does not hold, first ", found)
 }
 
-// firstFindings returns the first keys of found, quoted, and the texts of its
-// first files.
-func firstFindings(found BlobFindings) string {
-	quoted := make([]string, 0, len(found.Keys))
-	for _, key := range found.Keys {
-		quoted = append(quoted, strconv.Quote(key))
+// firstFindings adds the first files of found to head, an audit text: each key,
+// quoted, with the text of its file. It stops before the text is longer than
+// an audit event allows, and then gives the count of the files that it left
+// out: long names or many files never stop a restore at its own audit entry.
+func firstFindings(head string, found BlobFindings) string {
+	total := found.Missing + found.Damaged
+	parts := make([]string, 0, MaxReportedBlobKeys)
+
+	for _, file := range found.Files[:min(len(found.Files), MaxReportedBlobKeys)] {
+		parts = append(parts, strconv.Quote(truncateKey(file.Key))+" ("+file.Text+")")
 	}
 
-	out := strings.Join(quoted, ", ")
+	if len(parts) == 0 {
+		for _, key := range found.Keys[:min(len(found.Keys), MaxReportedBlobKeys)] {
+			parts = append(parts, strconv.Quote(truncateKey(key)))
+		}
+	}
 
-	files := liveFileTexts(found.Files, MaxReportedBlobKeys, func(LiveFile) bool { return true })
-	if files != "" {
-		out += ": " + files
+	out := head
+	shown := 0
+
+	for _, part := range parts {
+		next := out + part
+		if shown > 0 {
+			next = out + ", " + part
+		}
+
+		if len(next)+len(andMore(total)) > maxRestoreEventBytes {
+			break
+		}
+
+		out = next
+		shown++
+	}
+
+	if rest := total - shown; rest > 0 {
+		out += andMore(rest)
 	}
 
 	return out
+}
+
+// andMore returns the end of a list that leaves out n files.
+func andMore(n int) string {
+	return ", and " + strconv.Itoa(n) + " more"
 }
 
 // copyRefusedAuditObject names the stop of restore in at the copy step, for

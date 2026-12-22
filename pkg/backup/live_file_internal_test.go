@@ -174,3 +174,77 @@ func TestCheckDamagedRegistryFiles(t *testing.T) {
 		t.Fatalf("held files = %+v, want the whole and the invalid entry", held)
 	}
 }
+
+// TestRecordNotHeldNamesTheFiles proves that a restore of a backup that holds no
+// copy of a registry file writes one audit event with the key and the release,
+// and that a restore of a full backup writes none.
+func TestRecordNotHeldNamesTheFiles(t *testing.T) {
+	t.Parallel()
+
+	key := "namespaces/ns-aaaaaaaaaaaaaaaaaaaa/registry/sha256/" + strings.Repeat("a", 64)
+	manifest := testManifest(t, nil, []DamagedBlob{entryOf(key, DamageMissing)})
+	named := findingsOf(manifest)
+	file := liveFileOf(manifest.Damaged[0])
+	file.Text = `file of registry release "net"`
+	named.Files = []LiveFile{file}
+
+	u := newLiveBlobSetup(true)
+	if err := u.svc.recordNotHeld(
+		t.Context(),
+		stepContextWith(t, nil).Fence,
+		keyInput(),
+		manifest,
+		&named,
+	); err != nil {
+		t.Fatalf("recordNotHeld = %v", err)
+	}
+
+	if len(u.live.events) != 1 {
+		t.Fatalf("audit events = %v, want one", u.live.events)
+	}
+
+	event := fmt.Sprint(u.live.events[0])
+	for _, want := range []string{"leaves out 1 blobs", key, file.Text} {
+		if !strings.Contains(event, want) {
+			t.Errorf("audit event = %q, want it to hold %q", event, want)
+		}
+	}
+
+	full := testManifest(t, nil, nil)
+
+	u = newLiveBlobSetup(true)
+	if err := u.svc.recordNotHeld(t.Context(), stepContextWith(t, nil).Fence, keyInput(), full, nil); err != nil {
+		t.Fatalf("recordNotHeld of a full backup = %v", err)
+	}
+
+	if len(u.live.events) != 0 {
+		t.Fatalf("audit events of a full backup = %v, want none", u.live.events)
+	}
+}
+
+// TestFindingsAuditObjectFitsAnEvent proves that many files with long names give
+// an audit text that a store accepts, with the count of the files that it
+// leaves out. A text that is too long would stop the restore.
+func TestFindingsAuditObjectFitsAnEvent(t *testing.T) {
+	t.Parallel()
+
+	found := BlobFindings{Named: 2000, Missing: 1200, Damaged: 0, Keys: nil, Files: nil}
+	for i := range MaxReportedLiveFiles {
+		file := liveFileOf(entryOf(fmt.Sprintf("namespaces/ns-a/registry/sha256/%0300d", i), DamageMissing))
+		file.Release, file.Version = strings.Repeat("\"", 500), strings.Repeat("\\", 500)
+		file.Text = file.describe()
+		found.Files = append(found.Files, file)
+	}
+
+	for _, object := range []string{
+		notHeldAuditObject(keyInput(), found), preBackupFindingsAuditObject(keyInput(), "bkp-pre", found),
+	} {
+		if err := ValidateRestoreEvent(object); err != nil {
+			t.Fatalf("event of %d bytes = %v, want nil", len(object), err)
+		}
+
+		if !strings.Contains(object, found.Files[0].Text) || !strings.HasSuffix(object, " more") {
+			t.Fatalf("event = %q, want the first file and the count of the others", object)
+		}
+	}
+}
