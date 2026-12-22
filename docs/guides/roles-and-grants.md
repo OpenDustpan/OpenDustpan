@@ -99,10 +99,10 @@ with a fresh sign-in.
 
 A built-in role can get a new action in a new version of the server. A custom
 role does not change. The holder of a custom role gives and takes away a
-built-in role only while the custom role holds each action of it. So after an
-upgrade, a grant or a revoke of `viewer` can answer `403`. The answer and the audit
-entry name the missing action. Add that action to the custom role, for example
-`blueprint:read`.
+built-in role only while their grants together hold each action of it. So after an
+upgrade, a grant or a revoke of `viewer` can answer `403`. The answer names the
+first missing action, and the audit entry names all of them. Add
+each missing action to the custom role, for example `blueprint:read`.
 
 ## Delete a custom role
 
