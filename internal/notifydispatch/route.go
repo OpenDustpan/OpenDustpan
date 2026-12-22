@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -48,7 +49,7 @@ func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 		return nil
 	}
 
-	ds, last, err := d.routeNotifications(ctx, scope, ns)
+	ds, last, err := d.routeNotifications(ctx, fence, scope, ns)
 	if err != nil {
 		return err
 	}
@@ -77,14 +78,15 @@ func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 // sequence of the last notification. The cursor never passes a notification
 // that failed to route.
 func (d *Dispatcher) routeNotifications(
-	ctx context.Context, scope notify.Scope, ns []notify.Notification,
+	ctx context.Context, fence namespace.Fence, scope notify.Scope, ns []notify.Notification,
 ) ([]notify.Delivery, int64, error) {
-	subs, err := d.cfg.Subscriptions.Subscriptions(ctx, scope)
+	now := d.cfg.Now().UTC()
+
+	subs, err := d.managedSubscriptions(ctx, fence, scope, now)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read subscriptions: %w", err)
+		return nil, 0, err
 	}
 
-	now := d.cfg.Now().UTC()
 	var (
 		ds   []notify.Delivery
 		last int64
@@ -110,6 +112,43 @@ func (d *Dispatcher) routeNotifications(
 	}
 
 	return ds, last, nil
+}
+
+// managedSubscriptions returns the active subscriptions of scope whose creator can
+// still manage the notifications of the scope. It suspends each other active
+// one. notify.Route skips a notification that the creator cannot read and makes
+// no delivery, so without this check a subscription with no pending delivery
+// would stay active and send nothing.
+func (d *Dispatcher) managedSubscriptions(
+	ctx context.Context, fence namespace.Fence, scope notify.Scope, now time.Time,
+) ([]notify.Subscription, error) {
+	all, err := d.cfg.Subscriptions.Subscriptions(ctx, scope)
+	if err != nil {
+		return nil, fmt.Errorf("read subscriptions: %w", err)
+	}
+
+	subs := make([]notify.Subscription, 0, len(all))
+
+	for i := range all {
+		if all[i].State != notify.SubscriptionStateActive {
+			continue
+		}
+
+		ok, err := notify.CreatorManages(ctx, all[i], d.cfg.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("route: %w", err)
+		}
+
+		if !ok {
+			d.suspendCreator(ctx, fence, scope, all[i], now)
+
+			continue
+		}
+
+		subs = append(subs, all[i])
+	}
+
+	return subs, nil
 }
 
 // newDelivery returns the pending delivery of notification id to the sink of sub.

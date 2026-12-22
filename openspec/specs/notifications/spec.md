@@ -194,7 +194,7 @@ A notification of a job SHALL hold names, IDs, the operation, the purpose and th
 
 ### Requirement: A notification that the creator cannot read is skipped alone
 
-Before each attempt, the server SHALL check that the creator of the subscription holds the read action and the action to manage notifications on the scope. When the creator lost one of them, the server SHALL suspend the subscription. When the creator holds both and cannot read the notification, the server SHALL skip that delivery only, SHALL record it as `skipped` and SHALL keep the subscription active.
+When it routes the notifications of a scope, and before each attempt, the server SHALL check that the creator of each active subscription holds the read action and the action to manage notifications on the scope. When the creator lost one of them, the server SHALL suspend the subscription. When the creator holds both and cannot read the notification, the server SHALL skip that delivery only, SHALL record it as `skipped` and SHALL keep the subscription active.
 
 #### Scenario: The creator cannot read one workspace
 - **WHEN** a delivery is pending, and its creator loses the read access to the workspace of the notification
@@ -203,6 +203,10 @@ Before each attempt, the server SHALL check that the creator of the subscription
 #### Scenario: The creator cannot manage notifications
 - **WHEN** a delivery is pending, and its creator loses `namespace:manage-notifications`
 - **THEN** the subscription is `suspended` and the server sends nothing
+
+#### Scenario: No delivery is pending
+- **WHEN** the creator of an active subscription loses `namespace:read`, no delivery is pending, and a notification of the namespace arrives
+- **THEN** the subscription is `suspended`, and the outbox holds one `subscription.suspended` notification
 
 ### Requirement: Access to a job notification follows the stable ID of its unit
 

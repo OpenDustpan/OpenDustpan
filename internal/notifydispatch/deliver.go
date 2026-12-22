@@ -167,8 +167,12 @@ func (r *run) attempt(ctx context.Context) string {
 // creatorLost checks that the creator of sub can still manage the
 // notifications of the scope. When the creator cannot, it suspends sub and
 // skips the delivery. The bool is true when the attempt ends here, and the
-// string is then the result of the attempt. A delivery that sub no longer sends gives no
-// suspend: BeforeAttempt refuses it.
+// string is then the result of the attempt. A delivery that sub no longer sends
+// gives no suspend: BeforeAttempt refuses it.
+//
+// Defense in depth: managedSubscriptions makes the same check before the server
+// makes a delivery. This check stays, because the creator can lose the access
+// while the delivery is pending.
 func (r *run) creatorLost(ctx context.Context, sub notify.Subscription) (string, bool) {
 	if !notify.SendsFor(sub, r.dlv) {
 		return "", false

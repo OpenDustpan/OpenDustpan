@@ -297,6 +297,54 @@ func TestSuspendKeepsTheFirstReason(t *testing.T) {
 	}
 }
 
+// TestSuspendCreatorAtTheRoute proves that a creator who lost access suspends the
+// subscription when it has no pending delivery, that the administrators get one
+// notice, and that the subscription of another creator still gets its delivery.
+func TestSuspendCreatorAtTheRoute(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+
+	other := r.sub("sub-2", "snk-1")
+	other.CreatedBy = "prn-carolcarolcarolcarol01"
+	r.putSub(other)
+
+	r.reader = testReader{allow: map[string]bool{other.CreatedBy: true}, err: nil}
+	r.senders = webhookSenders(fakeSender{err: nil, rec: nil})
+	r.runOnce()
+
+	for _, sub := range r.subscriptions() {
+		want := notify.SubscriptionStateActive
+		if sub.ID == "sub-1" {
+			want = notify.SubscriptionStateSuspended
+		}
+
+		if sub.State != want {
+			t.Errorf("state of %s = %s, want %s", sub.ID, sub.State, want)
+		}
+	}
+
+	if hist := r.history("sub-1"); len(hist) != 0 {
+		t.Errorf("History of sub-1 = %+v, want none", hist)
+	}
+
+	if hist := r.history("sub-2"); len(hist) != 1 || hist[0].State != notify.DeliveryDone {
+		t.Errorf("History of sub-2 = %+v, want one delivered", hist)
+	}
+
+	notices := 0
+
+	for _, n := range r.outbox() {
+		if n.Type == notify.SubscriptionSuspended {
+			notices++
+		}
+	}
+
+	if notices != 1 {
+		t.Errorf("suspend notices = %d, want 1", notices)
+	}
+}
+
 func TestSuspendRepeatAfterStop(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
