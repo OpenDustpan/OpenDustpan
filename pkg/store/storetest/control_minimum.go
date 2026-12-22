@@ -64,7 +64,8 @@ type ControlStore struct {
 	Durable     ControlDurable
 	Audit       ControlAudit
 	Failures    authgate.FailureCounter
-	StoreChecks storecheck.Records
+	// StoreChecks writes the rows of the store checks. The suites read no witness.
+	StoreChecks StoreCheckStore
 	// Handle is the own handle of the adapter, for its harness: the suites do
 	// not read it.
 	Handle any
@@ -350,7 +351,7 @@ func storeCheckPaths() []controlPath {
 				rec, start := controlStoreCheck()
 
 				return func(ctx context.Context) error {
-					return s.StoreChecks.StartCheck(ctx, rec, start, rec.StartedAt)
+					return s.StoreChecks.Records.StartCheck(ctx, rec, start, rec.StartedAt)
 				}
 			},
 		},
@@ -360,14 +361,14 @@ func storeCheckPaths() []controlPath {
 				t.Helper()
 
 				rec, start := controlStoreCheck()
-				if err := s.StoreChecks.StartCheck(t.Context(), rec, start, rec.StartedAt); err != nil {
+				if err := s.StoreChecks.Records.StartCheck(t.Context(), rec, start, rec.StartedAt); err != nil {
 					t.Fatalf("start the store check before the minimum goes up: %v", err)
 				}
 
 				claim := claimControl(t, s, storecheck.OperationKind)
 
 				return func(ctx context.Context) error {
-					return s.StoreChecks.FinishCheck(
+					return s.StoreChecks.Records.FinishCheck(
 						ctx, claim.Step(storecheck.StepFinish), rec.ID, endOf(rec.StartedAt.Add(time.Minute)),
 					)
 				}
