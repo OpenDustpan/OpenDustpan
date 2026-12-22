@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,6 +83,80 @@ func (s stuckPrincipals) ListNamespacePrincipals(
 	}
 
 	return rows, 0, nil
+}
+
+// errWrongCursor reports a page read with a cursor other than the name of the
+// last principal of the page before it.
+var errWrongCursor = errors.New("the cursor is not the last name")
+
+// pagedPrincipals answers one full page of the principals of a namespace, and
+// one more principal after the last name of that page. The subjects have the
+// reverse order of the names.
+type pagedPrincipals struct {
+	access.PrincipalNamespaces
+}
+
+func (pagedPrincipals) ListNamespacePrincipals(
+	_ context.Context, _ namespace.Name, q principal.Query,
+) ([]principal.Principal, int64, error) {
+	row := func(i int) principal.Principal {
+		id := fmt.Sprintf("prn-%05d", 2*principal.MaxLimit-i)
+
+		return principal.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: id,
+			Subject: principal.NamespaceSubjectPrefix + id, DisplayName: "", Kind: principal.KindService,
+			Source: principal.SourceLocal, Namespace: "acme", GroupCount: 0, BreakGlass: false,
+		}.WithStoredName(fmt.Sprintf("ci-%05d", i))
+	}
+
+	switch q.After {
+	case "":
+		rows := make([]principal.Principal, principal.MaxLimit)
+		for i := range rows {
+			rows[i] = row(i)
+		}
+
+		return rows, 0, nil
+	case fmt.Sprintf("ci-%05d", principal.MaxLimit-1):
+		return []principal.Principal{row(principal.MaxLimit)}, 0, nil
+	default:
+		return nil, 0, errWrongCursor
+	}
+}
+
+// TestAuthorizerReadsEachPageOfNamespacePrincipals proves that ListObjects
+// reads the principals after the first full page.
+func TestAuthorizerReadsEachPageOfNamespacePrincipals(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	nsTokens := f.customRole(t, identity.ActionNamespaceManagePrincipalTokens)
+
+	carol := f.person(t, "carol")
+	f.grant(t, prn("carol"), nsTokens.ID, identity.NamespaceObject("acme"))
+
+	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
+		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store,
+		Principals: pagedPrincipals{PrincipalNamespaces: f.store},
+	})
+	if err != nil {
+		t.Fatalf("new authorizer: %v", err)
+	}
+
+	scope, err := authz.ListObjects(t.Context(), carol, identity.ActionPrincipalManageTokens)
+	if err != nil {
+		t.Fatalf("list objects: %v", err)
+	}
+
+	last, err := identity.ParsePrincipalObject(fmt.Sprintf("prn-%05d", principal.MaxLimit))
+	if err != nil {
+		t.Fatalf("parse object: %v", err)
+	}
+
+	if !scope.Contains(last) {
+		t.Error("the scope does not hold the principal of the second page")
+	}
 }
 
 // hostileSubjectLists are the lists that SubjectsOf must never give for the

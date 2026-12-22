@@ -293,6 +293,16 @@ func TestPrincipalNameConstraint(t *testing.T) {
 		},
 	}
 
+	for _, label := range []string{
+		"admin\n\u202eevil:/x", "-ci", "ci deploy", "ci\n", "c\u0456", strings.Repeat("a", 129), "ci:x",
+		"ci\x00evil",
+	} {
+		err := f.exec(t, pnNamedInsert, "prn-pnnc-1", good, "service", acme, label)
+		if err == nil || !strings.Contains(err.Error(), "principals_name") {
+			t.Errorf("name %q: err = %v, want a refusal by the constraint", label, err)
+		}
+	}
+
 	for _, tc := range cases {
 		err := f.exec(t, pnNamedInsert, tc.id, tc.subject, tc.kind, tc.ns, tc.label)
 		if err == nil || !strings.Contains(err.Error(), "principals_name") {
@@ -324,12 +334,19 @@ func TestTwoPrincipalsOfOneSubjectAreRefused(t *testing.T) {
 	f.mustExec(t, pnNamedInsert, "prn-pntw-1", "pntw-alice", "person", nil, nil)
 	f.mustExec(t, pnNamedInsert, "prn-pntw-2", "pntw-alice", "person", nil, nil)
 
+	const admin = `INSERT INTO temp_admins (principal_id, subject, expires_at_ms, created_at_ms, created_by, reason)
+VALUES (?, ?, ?, ?, ?, ?)`
+
+	f.mustExec(t, admin, "prn-pntw-1", "pntw-alice", 2, 1, "host", "r")
+	f.mustExec(t, admin, "prn-pntw-2", "pntw-alice", 2, 1, "host", "r")
+
 	ctx := t.Context()
 	reads := grantReads{q: f.queries()}
 
 	for name, read := range map[string]func() error{
 		"principal by subject": func() error { _, err := f.s.GetPrincipalBySubject(ctx, "pntw-alice"); return err },
 		"subjects of a caller": func() error { _, err := f.s.SubjectsOf(ctx, "pntw-alice"); return err },
+		"temporary admin":      func() error { _, err := f.s.GetTempAdminBySubject(ctx, "pntw-alice"); return err },
 		"principal in a write": func() error { _, err := reads.GetPrincipalBySubject(ctx, "pntw-alice"); return err },
 		"subjects in a write":  func() error { _, err := reads.SubjectsOf(ctx, "pntw-alice"); return err },
 	} {

@@ -217,7 +217,8 @@ CREATE TABLE principals (
     name          TEXT,
     CONSTRAINT principals_name CHECK (CASE
         WHEN kind = 'service' AND namespace_id IS NOT NULL
-            THEN name IS NOT NULL AND name <> '' AND subject = 'namespace-principal:' || id
+            THEN name IS NOT NULL AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND length(name) = length(CAST(name AS BLOB))
+                AND name GLOB '[A-Za-z0-9]*' AND name NOT GLOB '*[^A-Za-z0-9._@+-]*' AND subject = 'namespace-principal:' || id
         ELSE name IS NULL AND lower(substr(subject, 1, 20)) <> 'namespace-principal:'
     END)) STRICT;
 
@@ -230,7 +231,7 @@ CREATE TABLE principal_groups (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0) STRICT;
+, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0, trusted_by TEXT NOT NULL DEFAULT '', trusted_at_ms INTEGER, CHECK ((trusted_at_ms IS NULL) = (trusted_by = ''))) STRICT;
 
 CREATE TABLE group_members (
     group_id      TEXT    NOT NULL REFERENCES principal_groups (id),
@@ -396,6 +397,22 @@ CREATE TABLE agent_egress_allowlist_rules (
     cidr  TEXT    NOT NULL,
     port  INTEGER NOT NULL,
     http  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- Usage survives a restore that discards probe state.
+CREATE TABLE agent_probe_usage (
+    probe_id            TEXT NOT NULL,
+    check_name          TEXT NOT NULL CHECK (check_name IN ('auth', 'tools', 'tool-result', 'reasoning', 'cache')),
+    attempt             INTEGER NOT NULL CHECK (attempt = 1 OR (attempt = 2 AND check_name IN ('tools', 'cache'))),
+    origin              TEXT NOT NULL CHECK (origin = 'probe'),
+    model               TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 1024),
+    provider_request_id TEXT NOT NULL CHECK (length(provider_request_id) <= 128),
+    input_tokens        INTEGER NOT NULL CHECK (input_tokens BETWEEN 0 AND 329406144173384850),
+    output_tokens       INTEGER NOT NULL CHECK (output_tokens BETWEEN 0 AND 329406144173384850),
+    cache_read_tokens   INTEGER NOT NULL CHECK (cache_read_tokens BETWEEN 0 AND 329406144173384850),
+    cache_write_tokens  INTEGER NOT NULL CHECK (cache_write_tokens BETWEEN 0 AND 329406144173384850),
+    recorded_at_ms      INTEGER NOT NULL CHECK (recorded_at_ms > 0),
+    PRIMARY KEY (probe_id, check_name, attempt)
 ) STRICT;
 
 CREATE TABLE agent_probes (
@@ -625,7 +642,8 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '') STRICT;
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,
@@ -2171,6 +2189,8 @@ CREATE UNIQUE INDEX group_members_current ON group_members (group_id, principal_
 CREATE INDEX group_members_principal ON group_members (principal_id) WHERE removed_at_ms IS NULL;
 
 CREATE INDEX member_removals_source ON member_removals (source_kind, source_id, at_ms);
+
+CREATE INDEX audit_entries_ns_object ON audit_entries (namespace, object_id, sequence DESC);
 
 CREATE INDEX audit_entries_ns_time ON audit_entries (namespace, at_ms DESC, sequence DESC);
 

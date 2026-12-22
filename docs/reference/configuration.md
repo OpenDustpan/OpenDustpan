@@ -34,6 +34,7 @@ the same list.
 | `--trusted-proxies` | `DUSTPAN_TRUSTED_PROXIES` | `trusted-proxies` | (none: the server uses the address of the TCP peer only) |
 | `--trusted-proxy-header` | `DUSTPAN_TRUSTED_PROXY_HEADER` | `trusted-proxy-header` | `x-forwarded-for` (or `forwarded`) |
 | `--ip-allowlists` | `DUSTPAN_IP_ALLOWLISTS` | `ipAllowlist.enabled` | (none: no lock). Without the option, an administrator turns the lists on with the setting `ipAllowlist.enabled`. `true` locks the switch on and `false` locks it off, so the setting does not change until the next start. A namespace opts in with its own list. The list applies to the bootstrap admin token too. The server needs `--trusted-proxies` and `--trusted-proxy-header` when a proxy sits in front of it, or every client reads as the address of the proxy. See Recovery in docs/explanation/security-model.md for the recovery path. |
+| `--fresh-auth-enabled` | `DUSTPAN_FRESH_AUTH_ENABLED` | `freshAuthEnabled` | (none: no lock). Without the option, an administrator changes the setting `freshAuthEnabled`, which is off by default. `true` locks the setting on and `false` locks it off, and the settings API then refuses a change of it. A server with no console sign-in refuses the change from on to off through the API. Use this option to turn the setting off there. See Recovery in docs/explanation/security-model.md for the recovery path. |
 | `--git-host-allowed-ranges` | `DUSTPAN_GIT_HOST_ALLOWED_RANGES` | `git-host-allowed-ranges` | (none: a connection reaches public addresses only). Set the range of a GitHub Enterprise Server on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this when a person sets an address and at each call. |
 | `--allow-plain-connections` | `DUSTPAN_ALLOW_PLAIN_CONNECTIONS` | `egress.allowPlainConnections` | (none: off). Set `true` only in a trusted network. An LDAP bind or an SMTP login then sends its password with no encryption. The settings resource also holds it, and a value from a flag, a variable or this file locks it |
 | `--egress-public-only` | `DUSTPAN_EGRESS_PUBLIC_ONLY` | `egress-public-only` | (none: off). This version stores the flag. The flag has no effect yet. |
@@ -71,13 +72,13 @@ the same list.
 | `--audit-sink-allowed-ranges` | `DUSTPAN_AUDIT_SINK_ALLOWED_RANGES` | `audit-sink-allowed-ranges` | (none: a sink reaches public addresses only). Set the range of a receiver on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this at the start and at each connection. The setting applies to `--audit-sink` and `--log-sink`. |
 | `--destination-ports` | `DUSTPAN_DESTINATION_PORTS` | `destination-ports` | (none: port 443 only). For example `8443,9443` |
 | `--oidc-issuer` | `DUSTPAN_OIDC_ISSUER` | `oidc-issuer` | (none: no console sign-in). The identity of a person does not hold the issuer. To use another issuer, also set a new `--oidc-provider`. Else a person of the new issuer gets the principal of a person of the old issuer with the same `sub`. The issuer has no user name or password, no query and no fragment. |
-| `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev` and `local` are reserved: the server refuses them at start. |
+| `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--oidc-display-name` | `DUSTPAN_OIDC_DISPLAY_NAME` | `oidc-display-name` | (the provider ID) |
 | `--oidc-client-id` | `DUSTPAN_OIDC_CLIENT_ID` | `oidc-client-id` | (none) |
 | `--oidc-scopes` | `DUSTPAN_OIDC_SCOPES` | `oidc-scopes` | `profile,email` |
 | `--oidc-no-auto-create` | `DUSTPAN_OIDC_NO_AUTO_CREATE` | `oidc-no-auto-create` | false |
 | `--ldap-url` | `DUSTPAN_LDAP_URL` | `ldap.url` | (none: no LDAP sign-in). The server binds to this host as the service account and as each person who signs in. A connection with no TLS is refused, also to a loopback IP address: use ldaps:// or StartTLS. With `egress.allowPlainConnections` on, a connection with no TLS to a host that the egress rules allow is accepted. |
-| `--ldap-provider` | `DUSTPAN_LDAP_PROVIDER` | `ldap.provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev` and `local` are reserved: the server refuses them at start. |
+| `--ldap-provider` | `DUSTPAN_LDAP_PROVIDER` | `ldap.provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--ldap-display-name` | `DUSTPAN_LDAP_DISPLAY_NAME` | `ldap.displayName` | (the provider ID) |
 | `--ldap-start-tls` | `DUSTPAN_LDAP_START_TLS` | `ldap.startTLS` | false |
 | `--ldap-ca-file` | `DUSTPAN_LDAP_CA_FILE` | `ldap.caFile` | (none: the system roots) |
@@ -88,7 +89,7 @@ the same list.
 | `--ldap-user-name-attribute` | `DUSTPAN_LDAP_USER_NAME_ATTRIBUTE` | `ldap.userNameAttribute` | (none: the user name that the person typed) |
 | `--ldap-email-attribute` | `DUSTPAN_LDAP_EMAIL_ATTRIBUTE` | `ldap.emailAttribute` | (none: no email) |
 | `--ldap-name-attribute` | `DUSTPAN_LDAP_NAME_ATTRIBUTE` | `ldap.nameAttribute` | (none: no name) |
-| `--ldap-subject` | `DUSTPAN_LDAP_SUBJECT` | `ldap.subject` | `entryUUID`. Use `objectGUID` for Active Directory. The subject must not change when a person changes a name or an email. |
+| `--ldap-subject` | `DUSTPAN_LDAP_SUBJECT` | `ldap.subject` | `entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email. |
 | `--ldap-subject-failure-limit` | `DUSTPAN_LDAP_SUBJECT_FAILURE_LIMIT` | `ldap.subjectFailureLimit` | `5`. A value from 1 to 100. The count of one person from one source locks the person after 10 failures. The count from every source locks the person after this limit. |
 | `--ldap-disabled-attribute` | `DUSTPAN_LDAP_DISABLED_ATTRIBUTE` | `ldap.disabledAttribute` | (none: the server reads no such value) |
 | `--ldap-disabled-mask` | `DUSTPAN_LDAP_DISABLED_MASK` | `ldap.disabledMask` | (none: compare the values of `ldap.disabledValues`) |
@@ -165,7 +166,9 @@ file with the rules of the start. When the file fails a rule, the server
 keeps the old configuration and writes one ERROR line that names the key
 and the rule. The server writes one INFO line for each changed value, and
 one audit entry with the channel `config-file` for the reload, with each
-changed key. A changed setting takes effect at the next start. The metrics `dustpan_config_reloads_total` and
+changed key. A setting that the settings API shows with `apply: live`, for example `freshAuthEnabled`,
+applies at once. Each other setting applies at the next start. The log lines and the
+audit entry show which one. The metrics `dustpan_config_reloads_total` and
 `dustpan_config_last_reload_success` count the reloads.
 
 A ConfigMap volume mounted with `subPath` never updates. Mount the whole

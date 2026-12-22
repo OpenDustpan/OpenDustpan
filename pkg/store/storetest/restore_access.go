@@ -37,6 +37,7 @@ func testRestoreKeepsAccessTables(t *testing.T, newStore RestoreFactory) {
 
 	seed := seedBackupStore(t, s)
 	createKeepSession(t, ports)
+	setKeepTrust(t, ports.principals, keepTrust(t))
 	putKeepMapping(t, ports.mappings, "backup-team")
 	backupAccess := readBackupAccess(t, ports)
 
@@ -276,6 +277,7 @@ func mutateAccessForKeepTest(t *testing.T, s RestoreStore, ports keepAccessPorts
 	revokeAccessForKeepTest(t, s, ports.tokens, ports.grants)
 	updateKeepRole(t, ports.grants)
 	updateKeepGroup(t, ports.principals)
+	setKeepTrust(t, ports.principals, principal.GroupTrust{})
 	removeKeepMember(t, ports.principals)
 	recreateKeepPrincipal(t, ports.principals)
 	endKeepSession(t, ports.sessions)
@@ -284,6 +286,47 @@ func mutateAccessForKeepTest(t *testing.T, s RestoreStore, ports keepAccessPorts
 	updateKeepSessionPolicy(t, ports.sessionPol)
 	changeKeepMappings(t, ports.mappings)
 	mutateKeepProviders(t, ports.providers)
+}
+
+// keepTrust returns the trust of grp-ops that the backup holds.
+func keepTrust(t *testing.T) principal.GroupTrust {
+	t.Helper()
+
+	trust, err := principal.NewGroupTrust("admin", now())
+	if err != nil {
+		t.Fatalf("new trust: %v", err)
+	}
+
+	return trust
+}
+
+// setKeepTrust replaces the trust of grp-ops. The backup holds the trust, and
+// the change after the backup clears it.
+func setKeepTrust(t *testing.T, principals principal.Store, trust principal.GroupTrust) {
+	t.Helper()
+
+	allow := func(context.Context, principal.GroupReads) error { return nil }
+
+	err := principals.SetGroupTrust(t.Context(), "grp-ops", trust, ServerChange(now(), "group:grp-ops"), allow)
+	if err != nil {
+		t.Fatalf("set the trust of grp-ops: %v", err)
+	}
+}
+
+// checkKeepTrust checks the trust of grp-ops after a restore. A restore without
+// server:restore-access must not bring the trust of the backup back: it gives
+// the identity provider the right to fill the group.
+func checkKeepTrust(t *testing.T, principals principal.Store, want principal.GroupTrust) {
+	t.Helper()
+
+	got, err := principals.GroupTrusts(t.Context(), []string{"grp-ops"})
+	if err != nil {
+		t.Fatalf("read the trust of grp-ops: %v", err)
+	}
+
+	if got["grp-ops"].SetBy() != want.SetBy() {
+		t.Fatalf("grp-ops is trusted by %q, want %q", got["grp-ops"].SetBy(), want.SetBy())
+	}
 }
 
 // keepMappingKey names the mapping of the value to grp-ops for the sign-in
@@ -579,6 +622,7 @@ func checkKeptAccess(t *testing.T, ports keepAccessPorts, want backupAccess) {
 	checkKeptTokenGrant(t, ports.tokens, ports.grants)
 	checkKeptRole(t, ports.grants, want)
 	checkKeptGroup(t, ports.principals, want)
+	checkKeepTrust(t, ports.principals, principal.GroupTrust{})
 	checkKeptMemberRemoved(t, ports.principals)
 	checkKeptMappings(t, ports.mappings)
 	checkKeptRecreatedPrincipal(t, ports.principals)
@@ -721,6 +765,7 @@ func checkReplacedAccess(t *testing.T, ports keepAccessPorts, want backupAccess)
 	checkReplacedTokenGrant(t, ports.tokens, ports.grants)
 	checkReplacedRole(t, ports.grants, want)
 	checkReplacedGroup(t, ports.principals, want)
+	checkKeepTrust(t, ports.principals, keepTrust(t))
 	checkReplacedMember(t, ports.principals, want)
 	checkReplacedMappings(t, ports.mappings)
 	checkReplacedPrincipal(t, ports.principals)

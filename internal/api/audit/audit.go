@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -42,7 +43,10 @@ type Config struct {
 	Entries    audit.Store
 	// EntryReader reads one entry by its scope and sequence. Nil answers
 	// 501 on the route that reads one entry.
-	EntryReader   audit.EntryReader
+	EntryReader audit.EntryReader
+	// ObjectLister reads the entries of one object of a scope. Nil answers
+	// 501 on a list request with objectID.
+	ObjectLister  audit.ObjectLister
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// AddressGate checks the client address against the IP allowlist of
@@ -69,6 +73,7 @@ type Handler struct {
 	namespaces *namespace.Service
 	entries    audit.Store
 	reader     audit.EntryReader
+	objects    audit.ObjectLister
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	authz      identity.Authorizer
@@ -80,8 +85,8 @@ type Handler struct {
 	exportLimit time.Duration
 }
 
-// NewHandler returns a Handler. Every Config field but EntryReader and
-// Sessions is required.
+// NewHandler returns a Handler. Every Config field but EntryReader,
+// ObjectLister and Sessions is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Entries == nil:
@@ -105,6 +110,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		namespaces:  cfg.Namespaces,
 		entries:     cfg.Entries,
 		reader:      cfg.EntryReader,
+		objects:     cfg.ObjectLister,
 		authn:       cfg.Authenticator,
 		sessions:    cfg.Sessions,
 		authz:       cfg.Authorizer,
@@ -326,7 +332,8 @@ func (h *Handler) auditScope(ctx context.Context, obj identity.Object) (namespac
 // listEntries answers GET /api/audit/entries with one page of the entries
 // of the scope, newest first. The route wrapper already allowed the action
 // on the object. An unknown namespace answers 404. A refused page token is
-// recorded as a denial and does not reach the store.
+// recorded as a denial and does not reach the store. With objectID the page
+// holds only the entries of that object.
 func (h *Handler) listEntries(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -364,7 +371,7 @@ func (h *Handler) listEntries(
 		return
 	}
 
-	listing, err := h.entries.List(ctx, ns, page)
+	listing, err := h.readPage(r, ns, page)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -390,6 +397,28 @@ func (h *Handler) listEntries(
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, listEntriesResponse{Entries: entries, NextPageToken: next, PageSize: page.Size})
+}
+
+// readPage reads one page of the entries of scope ns, or of one object in ns
+// when the request holds objectID. A refused objectID does not reach the
+// store.
+func (h *Handler) readPage(r *http.Request, ns namespace.Name, page audit.Page) (audit.Listing, error) {
+	ctx := r.Context()
+
+	objectID, err := parseObjectID(r)
+	if err != nil {
+		return audit.Listing{Entries: nil, More: false}, err
+	}
+
+	if objectID == "" {
+		return h.entries.List(ctx, ns, page)
+	}
+
+	if h.objects == nil {
+		return audit.Listing{Entries: nil, More: false}, errNoObjectLister
+	}
+
+	return h.objects.ListObject(ctx, ns, objectID, page)
 }
 
 // getEntry answers GET /api/audit/entries/{sequence} with the one entry of
@@ -472,6 +501,11 @@ func (h *Handler) checkChain(
 // requestErrors maps it to 400.
 var errRemovedPaging = errors.New("page[number] and page[size] are not supported: send pageSize and pageToken")
 
+// errUnreadableQuery reports a query with a pair that the server cannot read,
+// for example a bad percent escape or a semicolon.
+var errUnreadableQuery = problem.BadRequest(errcode.RequestInvalidQuery,
+	"the query cannot be read: send each value percent-encoded, with & between the pairs")
+
 // errPageSize reports a pageSize that is not a decimal number from 1 to 200.
 var errPageSize = problem.BadRequest(errcode.RequestPageSizeInvalid,
 	fmt.Sprintf("pageSize is a number from 1 to %d: send a number in this range, or send no pageSize for %d",
@@ -507,6 +541,35 @@ func parseSequence(raw string) (int64, error) {
 // it to 501.
 var errNoEntryReader = errors.New("this server cannot read one audit entry: list the entries instead")
 
+// errNoObjectLister reports a store that cannot list the entries of one
+// object. classify maps it to 501.
+var errNoObjectLister = errors.New(
+	"this server cannot list the audit entries of one object: send the request without objectID",
+)
+
+// parseObjectID reads objectID from the request. It returns the empty string
+// for a request without objectID, and audit.ErrInvalidFilter for an empty, a
+// repeated or a malformed value.
+func parseObjectID(r *http.Request) (string, error) {
+	query := queryOf(r)
+	if !query.Has("objectID") {
+		return "", nil
+	}
+
+	if n := len(query.All("objectID")); n != 1 {
+		return "", fmt.Errorf("%w: the request holds %d objectID values: send one", audit.ErrInvalidFilter, n)
+	}
+
+	// Defense in depth: the store checks the object ID too; this check stays
+	// so that a malformed value never reaches a store.
+	id := query.Get("objectID")
+	if err := audit.CheckObjectID(id); err != nil {
+		return "", fmt.Errorf("send the stable ID of one object: %w", err)
+	}
+
+	return id, nil
+}
+
 // parsePageSize reads one pageSize value. It accepts only the decimal form
 // of a number from 1 to MaxPageSize, with no sign, no leading zero and no
 // space, so each size has one spelling.
@@ -529,16 +592,30 @@ func parsePageSize(raw string) (int, error) {
 	return n, nil
 }
 
+// validClaimID reports whether query holds no claimID or one valid claimID.
+func validClaimID(query apidesc.Query) bool {
+	return !query.Has("claimID") ||
+		len(query.All("claimID")) == 1 && claimPattern.MatchString(query.Get("claimID"))
+}
+
 // parsePage reads pageSize and pageToken from the request for scope. The
 // scope comes from the object of the route and never from the token. It
 // refuses the removed names page[number] and page[size], a repeated value, a
-// size outside 1 to 200 and a token that does not belong to scope.
+// size outside 1 to 200 and a token that does not belong to scope. It also
+// refuses a query with a pair that the server cannot read.
 func parsePage(r *http.Request, scope namespace.Name) (audit.Page, error) {
 	query := queryOf(r)
 
-	if query.Has("claimID") && (len(query.All("claimID")) != 1 || !claimPattern.MatchString(query.Get("claimID"))) {
+	// The parser leaves out each pair that it cannot read, so a filter in such
+	// a pair is absent below. The refusal stops a list with no filter.
+	if query.Err() != nil {
+		return audit.Page{Size: 0, Before: 0}, errUnreadableQuery
+	}
+
+	if !validClaimID(query) {
 		return audit.Page{}, problem.BadRequest(errcode.RequestInvalidQuery, "send one valid claimID")
 	}
+
 	if query.Has("page[number]") || query.Has("page[size]") {
 		return audit.Page{Size: 0, Before: 0}, errRemovedPaging
 	}
@@ -585,7 +662,8 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 func requestErrors(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errMissingOrganization), errors.Is(err, errRemovedPaging), errors.Is(err, errInvalidFormat),
-		errors.Is(err, errInvalidTime), errors.Is(err, errInvalidRange), errors.Is(err, errInvalidFromSequence):
+		errors.Is(err, errInvalidTime), errors.Is(err, errInvalidRange), errors.Is(err, errInvalidFromSequence),
+		errors.Is(err, audit.ErrInvalidFilter):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	case errors.Is(err, errInvalidSequence):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidPath, err.Error()), true
@@ -601,6 +679,8 @@ func requestErrors(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusInternalServerError, errcode.AuditExportNotRecorded, err.Error()), true
 	case errors.Is(err, errNoEntryReader):
 		return problem.New(http.StatusNotImplemented, errcode.AuditEntryReadUnavailable, err.Error()), true
+	case errors.Is(err, errNoObjectLister):
+		return problem.New(http.StatusNotImplemented, errcode.AuditObjectListUnavailable, err.Error()), true
 	default:
 		return problem.Pass()
 	}
