@@ -55,6 +55,10 @@ func testChange(t *testing.T, h *Harness) {
 			selfservice.ErrUnitName, "the unit of another request", h.Fence, Ours,
 		},
 		{
+			func(c *selfservice.RevisionChange) { c.Unit = ofTool("pulumi", h.OtherUnit) },
+			selfservice.ErrInvalid, "the unit ID of another request with another tool", h.Fence, Ours,
+		},
+		{
 			func(c *selfservice.RevisionChange) { c.Reason = "\x00" },
 			selfservice.ErrInvalid, "a reason that is not text", h.Fence, Ours,
 		},
@@ -111,26 +115,29 @@ func testTerminalChange(t *testing.T, h *Harness) {
 func testExtend(t *testing.T, h *Harness) {
 	t.Helper()
 
-	req, _ := submit(t, h, create(name))
+	s := create(name)
+	s.Revision.Deadline = time.Now().UTC().Add(time.Hour).Truncate(time.Millisecond)
+	req, _ := submit(t, h, s)
+	entries := []audit.Entry{entry(Ours)}
 	later := selfservice.DeadlineChange{
-		Ref: req.Ref, Deadline: deadline().Add(time.Hour), Number: 1, Version: req.Version,
+		Ref: req.Ref, Deadline: s.Revision.Deadline.Add(time.Hour), Number: 1, Version: req.Version,
 	}
 	stale := h.Fence
 	stale.FailoverVersion--
 
-	_, err := h.Requests(nil).Extend(t.Context(), later, h.TheirFence)
+	_, err := h.Requests(nil).Extend(t.Context(), later, h.TheirFence, []audit.Entry{entry(Theirs)})
 	wantErr(t, "Extend(the fence of another namespace)", err, namespace.ErrFenced)
 
-	_, err = h.Requests(nil).Extend(t.Context(), later, stale)
+	_, err = h.Requests(nil).Extend(t.Context(), later, stale, entries)
 	wantErr(t, "Extend(a stale fence)", err, namespace.ErrFenced)
 
 	// The table keeps milliseconds, so a move below one is no move.
 	same := later
-	same.Deadline = deadline().Add(time.Microsecond)
-	_, err = h.Requests(nil).Extend(t.Context(), same, h.Fence)
+	same.Deadline = s.Revision.Deadline.Add(time.Microsecond)
+	_, err = h.Requests(nil).Extend(t.Context(), same, h.Fence, entries)
 	wantErr(t, "Extend(the same millisecond)", err, selfservice.ErrInvalid)
 
-	rev, err := h.Requests(nil).Extend(t.Context(), later, h.Fence)
+	rev, err := h.Requests(nil).Extend(t.Context(), later, h.Fence, entries)
 	if err != nil || !rev.Deadline.Equal(later.Deadline) {
 		t.Errorf("Extend() = %v, %v, want %v", rev.Deadline, err, later.Deadline)
 	}

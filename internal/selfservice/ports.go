@@ -15,7 +15,14 @@ import (
 // store adapter implements it in its own SQL and runs the suite in package
 // selfservicetest. Each write checks fence in its transaction and returns an
 // error that wraps namespace.ErrFenced when the fence is stale, and appends
-// its audit entries in the same transaction.
+// its audit entries in the same transaction. A write with no audit entry
+// returns audit.ErrInvalidEntry, except ObserveStateVersion, which takes none.
+//
+// A write that starts a durable operation returns an error that wraps
+// durable.ErrFinished when an operation with that start key already ended, and
+// writes nothing. A restore keeps the durable operations, so the key of a
+// write after a restore can name an operation of the time before it, and that
+// operation never runs again.
 type Store interface {
 	// Submit stores s: it creates the request at its first revision, with
 	// s.Request.Version 0, or updates it at s.Request.Version, and stores
@@ -26,12 +33,15 @@ type Store interface {
 	// Request.Last. In the same transaction, it:
 	//   - moves the revision s.Supersedes to StateSuperseded, with
 	//     CheckSupersede, and gives its unit and its reservation to the new
-	//     revision when both are creates,
+	//     revision when both are creates. When only the old one is a create,
+	//     it starts the operation of KindQuota of the old one,
 	//   - makes the empty unit of s.Provision with UnitTx.Provision on the
 	//     same transaction, with Provision.Request set to the ID of the
 	//     request, and sets Request.Unit,
 	//   - writes s.Quota through the quota.Tx of the transaction: Reserve
-	//     first, then Record, and sets Revision.Reservation.
+	//     first, then Record, and sets Revision.Reservation. A create with a
+	//     new reservation also sets Request.QuotaKeys, which must be the keys
+	//     of the reservation.
 	//
 	// When one of these fails, the store keeps none of them: no request, no
 	// revision, no unit, no reservation and no request in a window. It
@@ -39,8 +49,12 @@ type Store interface {
 	// for a create of a request that exists, and for a supersede that
 	// CheckSupersede refuses or that names a revision that is not the last;
 	// ErrInFlight when a revision of the request has not ended and
-	// s.Supersedes is 0; ErrInvalid for a revision with no deadline, a
-	// reservation whose end time is not the deadline, or a new reservation
+	// s.Supersedes is 0; ErrInvalid for a decision to deny, a
+	// blueprint version that does not exist, a home or a unit name that
+	// differs from the stored request, a unit that does not exist, a
+	// reservation of a revision that is not a create or with other keys than
+	// Request.QuotaKeys, a revision with no deadline, a reservation whose end time is not the deadline, or a new
+	// reservation
 	// next to a supersede that moves one; ErrUnitName for a unit of
 	// s.Provision that another request or no request owns; and the errors
 	// of quota.Tx, such as an *quota.ExceededError.
@@ -56,19 +70,22 @@ type Store interface {
 	// transaction. A change to StateApplied also sets Request.Applied and
 	// Request.Ensure. A change to a terminal state of a create starts the
 	// durable operation of KindQuota, with the start key of QuotaKey. It
-	// returns ErrNotFound, ErrConflict, and the errors of CheckTransition.
+	// returns ErrNotFound, ErrConflict, the errors of CheckTransition,
+	// ErrInvalid for a unit that does not exist or that replaces a unit that
+	// exists, and ErrUnitName for a unit of another request.
 	Change(ctx context.Context, c RevisionChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 	// Extend applies d to a revision in flight, at or after ExtendLead before
 	// its deadline, whose job has not ended, at d.Version of the request, in
-	// one transaction: it
-	// moves the deadline of the revision to d.Deadline and, for a revision
-	// with a reservation, the end time of the reservation to the same time,
-	// through the quota.Tx of the transaction (SetEnd). It changes no state,
+	// one transaction, and appends e: it moves the deadline of the revision
+	// to d.Deadline and, for a revision with a reservation, the end time of
+	// the reservation to the same time, through the quota.Tx of the
+	// transaction (SetEnd). It changes no state,
 	// deletes no unit and starts no durable operation. The expire schedule
 	// calls it after ExpiryOf. It returns ErrNotFound, ErrConflict for a
 	// stale version, ErrFinished for a terminal revision, ErrInvalid for a
-	// deadline that is not after the old one, and the errors of quota.Tx.
-	Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence) (Revision, error)
+	// deadline that is not after the old one and for a revision that is not
+	// ExtendDue, and the errors of quota.Tx.
+	Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 	// ObserveStateVersion applies a final state version to the revision from
 	// git that waits for it, in the transaction of the state write: the
 	// revision of the unit of v in StateAwaitingState with no job, whose
@@ -165,7 +182,9 @@ type Provision struct {
 // transaction of the SQL store. It passes the SQL store adapter a
 // constructor that takes the transaction of the adapter and returns a
 // UnitTx, and the adapter calls the constructor once in each Submit that
-// has a Provision. The suite RunUnitTx in package selfservicetest states the
+// has a Provision. It also writes the inventory entry of the unit on that
+// transaction: the store refuses a unit that the inventory does not have. The
+// suite RunUnitTx in package selfservicetest states the
 // rules.
 type UnitTx interface {
 	// Provision is UnitProvisioner.Provision on the transaction: it is

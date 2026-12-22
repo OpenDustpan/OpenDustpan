@@ -32,6 +32,9 @@ func selfServiceGuardHarness(t *testing.T, s *Store) requesttest.Harness {
 	ours := ensureInternalNamespace(t, s, requesttest.Ours)
 	theirs := ensureInternalNamespace(t, s, requesttest.Theirs)
 
+	requesttest.Publish(t, s.SelfServiceBlueprints(), ours)
+	requesttest.Publish(t, s.SelfServiceBlueprints(), theirs)
+
 	return requesttest.Harness{
 		Requests: func(units selfservice.UnitTx) selfservice.Store {
 			if units == nil {
@@ -40,7 +43,8 @@ func selfServiceGuardHarness(t *testing.T, s *Store) requesttest.Harness {
 
 			return s.SelfServiceRequests(func(*sql.Tx) selfservice.UnitTx { return units })
 		},
-		Quota: s.QuotaCounter(),
+		Quota:  s.QuotaCounter(),
+		Starts: s.DurableOperations().SubscribeStarts,
 		Apply: func(ctx context.Context, statement string) error {
 			_, err := s.conn.ExecContext(ctx, statement)
 			if err != nil {
@@ -120,7 +124,9 @@ func TestCheckStagedSelfServiceRequestsRefusesMissingParents(t *testing.T) {
 			t.Parallel()
 
 			s := openInternalTemplated(t)
-			requesttest.Seed(t, s.SelfServiceRequests(nil), ensureInternalNamespace(t, s, requesttest.Ours))
+			fence := ensureInternalNamespace(t, s, requesttest.Ours)
+			requesttest.Publish(t, s.SelfServiceBlueprints(), fence)
+			requesttest.Seed(t, s.SelfServiceRequests(nil), fence)
 
 			updateWithNoForeignKeys(t, s, tc.update)
 

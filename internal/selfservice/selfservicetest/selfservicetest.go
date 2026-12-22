@@ -40,12 +40,16 @@ type Harness struct {
 type Domain interface {
 	BlueprintDomain
 
-	// CreateUnit creates a unit of tool in the namespace of fence and
-	// returns its reference, with its stable unit ID set.
+	// CreateUnit creates a unit of tool in the namespace of fence, with its
+	// inventory entry, and returns its reference, with its stable unit ID set.
 	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
 	// Operation returns the kind of the durable operation with the start
 	// key key, and false when none exists.
 	Operation(ctx context.Context, key string) (durable.Kind, bool, error)
+	// EndOperation ends the durable operation of kind whose start key is key.
+	// It creates the operation first when none exists, as a
+	// restore leaves one behind.
+	EndOperation(ctx context.Context, key string, kind durable.Kind) error
 	// QuotaUsage returns the usage of the key of each of checks at when, as
 	// quota.Counter.Usage gives it from the counter that shares the
 	// database of the stores.
@@ -92,6 +96,22 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
 		{"a state version applies the revision from git at its commit", testObserve},
 		{"list selects by blueprint and by state", testList},
+		{"a write never takes an operation that ended for its start", testEndedOperation},
+		{"a request counts in the keys that its create reserved", testQuotaKeys},
+		{"a change and an extension append their audit entries", testChangeAudit},
+		{"a write with no audit entry is ErrInvalidEntry", testNoAudit},
+		{"a create that no create supersedes starts its quota operation", testSupersedeByNone},
+		{"only a create holds a reservation", testReservationOfNoCreate},
+		{"a create that supersedes a create with no reservation can hold one", testSupersedeReserves},
+		{"a create that takes over a reservation holds no second one", testSupersedeHolds},
+		{"a submit counts in its window at the time of its reservation", testRecordTime},
+		{"a deadline moves only from the lead before it", testExtendEarly},
+		{"a submit that changes the home or the unit name is ErrInvalid", testFixedFields},
+		{"a denied revision is ErrInvalid", testDenied},
+		{"a submit that pins no blueprint version is ErrInvalid", testUnknownVersion},
+		{"a long reason does not keep a revision in flight", testLongReason},
+		{"a request takes a unit that exists and keeps it", testUnits},
+		{"a state version ends no revision of the API", testObserveAPI},
 	}
 
 	for _, tc := range cases {
@@ -199,7 +219,14 @@ func setUp(t *testing.T, h Harness) fixture {
 		t.Fatalf("CreateUnit() = %v", err)
 	}
 
-	return fixture{unit: u, fence: fence}
+	f := fixture{unit: u, fence: fence}
+
+	// Each document of the suite pins version 1 of this blueprint.
+	b := BlueprintHarness{Blueprints: h.Blueprints, Domain: h.Domain}
+	putDraft(t, b, f, blueprint("postgres", "PostgreSQL"), 0)
+	publish(t, b, f, "postgres", 1)
+
+	return f
 }
 
 func ref() selfservice.RequestRef {

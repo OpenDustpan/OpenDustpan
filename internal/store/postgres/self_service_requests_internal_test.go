@@ -33,6 +33,9 @@ func selfServiceGuardHarness(t *testing.T, s *Store) requesttest.Harness {
 	ours := ensureInternalNamespace(t, s, requesttest.Ours)
 	theirs := ensureInternalNamespace(t, s, requesttest.Theirs)
 
+	requesttest.Publish(t, s.SelfServiceBlueprints(), ours)
+	requesttest.Publish(t, s.SelfServiceBlueprints(), theirs)
+
 	schema := currentSchema(t, s)
 
 	return requesttest.Harness{
@@ -43,7 +46,8 @@ func selfServiceGuardHarness(t *testing.T, s *Store) requesttest.Harness {
 
 			return s.SelfServiceRequests(func(pgx.Tx) selfservice.UnitTx { return units })
 		},
-		Quota: s.QuotaCounter(),
+		Quota:  s.QuotaCounter(),
+		Starts: s.DurableOperations().SubscribeStarts,
 		Apply: func(ctx context.Context, statement string) error {
 			_, err := s.pool.Exec(ctx, statement)
 			if err != nil {
@@ -123,7 +127,9 @@ func TestCheckStagedSelfServiceRequestsRefusesMissingParents(t *testing.T) {
 			t.Parallel()
 
 			s := openForSavedViews(t)
-			requesttest.Seed(t, s.SelfServiceRequests(nil), ensureInternalNamespace(t, s, requesttest.Ours))
+			fence := ensureInternalNamespace(t, s, requesttest.Ours)
+			requesttest.Publish(t, s.SelfServiceBlueprints(), fence)
+			requesttest.Seed(t, s.SelfServiceRequests(nil), fence)
 
 			// The foreign keys refuse this change, so the test drops the keys in
 			// its own schema first.

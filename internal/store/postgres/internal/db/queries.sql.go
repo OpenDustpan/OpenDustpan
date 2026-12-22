@@ -30932,11 +30932,63 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 }
 
 const selfServiceReservationUsed = `-- name: SelfServiceReservationUsed :one
-SELECT EXISTS (SELECT 1 FROM self_service_revisions WHERE reservation_id = $1 AND reservation_id <> '')
+SELECT EXISTS (
+    SELECT 1 FROM self_service_revisions AS v
+    JOIN self_service_requests AS r ON r.id = v.request_id
+    JOIN namespaces AS n ON n.id = r.namespace_id
+    WHERE n.name = $1 AND v.reservation_id = $2 AND v.reservation_id <> ''
+)
 `
 
-func (q *Queries) SelfServiceReservationUsed(ctx context.Context, reservationID string) (bool, error) {
-	row := q.db.QueryRow(ctx, selfServiceReservationUsed, reservationID)
+type SelfServiceReservationUsedParams struct {
+	Namespace     string
+	ReservationID string
+}
+
+// A reservation ID is unique in its namespace.
+func (q *Queries) SelfServiceReservationUsed(ctx context.Context, arg SelfServiceReservationUsedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selfServiceReservationUsed, arg.Namespace, arg.ReservationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selfServiceUnitExists = `-- name: SelfServiceUnitExists :one
+SELECT EXISTS (
+    SELECT 1 FROM inventory
+    WHERE namespace = $1 AND tool = $2 AND unit_id = $3
+)
+`
+
+type SelfServiceUnitExistsParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+func (q *Queries) SelfServiceUnitExists(ctx context.Context, arg SelfServiceUnitExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selfServiceUnitExists, arg.Namespace, arg.Tool, arg.UnitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selfServiceVersionExists = `-- name: SelfServiceVersionExists :one
+SELECT EXISTS (
+    SELECT 1 FROM self_service_blueprint_versions AS v
+    JOIN namespaces AS n ON n.id = v.namespace_id
+    WHERE n.name = $1 AND v.name = $2 AND v.number = $3
+)
+`
+
+type SelfServiceVersionExistsParams struct {
+	Namespace string
+	Name      string
+	Number    int64
+}
+
+func (q *Queries) SelfServiceVersionExists(ctx context.Context, arg SelfServiceVersionExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selfServiceVersionExists, arg.Namespace, arg.Name, arg.Number)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

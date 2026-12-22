@@ -6,6 +6,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -48,7 +49,8 @@ func runRows(t *testing.T, newHarness Factory) {
 				_, err = h.Requests(nil).Get(t.Context(), req.Ref)
 				wantErr(t, "Get()", err, h.Corrupt)
 
-				_, err = h.Requests(nil).Change(t.Context(), move(&req, selfservice.StateRunning), h.Fence, nil)
+				_, err = h.Requests(nil).
+					Change(t.Context(), move(&req, selfservice.StateRunning), h.Fence, []audit.Entry{entry(Ours)})
 				wantErr(t, "Change()", err, h.Corrupt)
 			}
 
@@ -79,6 +81,7 @@ func runRevisionRows(t *testing.T, newHarness Factory) {
 		{"a record with an unknown field", revisions + `record_json = '{"decision":{"effect":"allow"},"x":1}'`},
 		{"a record with no decision", revisions + `record_json = '{}'`},
 		{"a decision with an unknown effect", revisions + `record_json = '{"decision":{"effect":"maybe"}}'`},
+		{"a decision to deny", revisions + `record_json = '{"decision":{"effect":"deny"}}'`},
 		{"an approve with no requirement", revisions + `record_json = '{"decision":{"effect":"approve"}}'`},
 		{
 			"an approve that needs no approval",
@@ -103,7 +106,8 @@ func runRevisionRows(t *testing.T, newHarness Factory) {
 			_, err := h.Requests(nil).Revision(t.Context(), req.ID, 1)
 			wantErr(t, "Revision()", err, h.Corrupt)
 
-			_, err = h.Requests(nil).Change(t.Context(), move(&req, selfservice.StateRunning), h.Fence, nil)
+			_, err = h.Requests(nil).
+				Change(t.Context(), move(&req, selfservice.StateRunning), h.Fence, []audit.Entry{entry(Ours)})
 			wantErr(t, "Change()", err, h.Corrupt)
 			wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
 		})
@@ -122,6 +126,8 @@ func runRevisionRows(t *testing.T, newHarness Factory) {
 		wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
 	})
 
+	runStagedReferences(t, newHarness)
+
 	t.Run("a request with no last revision", func(t *testing.T) {
 		t.Parallel()
 
@@ -130,6 +136,46 @@ func runRevisionRows(t *testing.T, newHarness Factory) {
 		exec(t, &h, requests+`last_revision = 2`)
 		wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
 	})
+}
+
+// runStagedReferences breaks one reference of good rows. A read of one row does
+// not see it, and the check of a staged backup refuses it.
+func runStagedReferences(t *testing.T, newHarness Factory) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name    string
+		updates []string
+	}{
+		{"an applied revision that is in flight", []string{requests + `applied_revision = 2, ensure = 'present'`}},
+		{"an applied revision that failed", []string{requests + `applied_revision = 1, ensure = 'present'`}},
+		{"an applied revision that does not exist", []string{
+			`DELETE FROM self_service_revisions WHERE number = 1`,
+			requests + `applied_revision = 1, ensure = 'present'`,
+		}},
+		{"a reservation that does not exist", []string{revisions + `reservation_id = 'gone'`}},
+		{"a blueprint version that does not exist", []string{`DELETE FROM self_service_blueprint_versions`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			req := storedRow(t, &h)
+			s := create(name)
+			s.Request = change(t, &h, move(&req, selfservice.StateFailed))
+			submit(t, &h, reserving(s, "held"))
+
+			if err := h.CheckStaged(t.Context()); err != nil {
+				t.Fatalf("check of good rows = %v, want nil", err)
+			}
+
+			for _, u := range tc.updates {
+				exec(t, &h, u)
+			}
+
+			wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
+		})
+	}
 }
 
 // storedRow stores a create with a quota scope, and checks that its rows pass.

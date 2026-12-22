@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/policy"
 	"opendustpan.org/opendustpan/internal/quota"
@@ -154,6 +155,28 @@ type QuotaWrite struct {
 	Requests    []quota.Check
 }
 
+// MaxReasonBytes is the longest reason of a revision.
+const MaxReasonBytes = 64 << 10
+
+// reasonCut is the end of a reason that ClipReason cut.
+const reasonCut = " [cut]"
+
+// ClipReason returns reason, or its start with the mark " [cut]" when it is
+// above MaxReasonBytes. A reason is a diagnostic of a job or an executor. A
+// refusal of a long one would keep the revision in flight.
+func ClipReason(reason string) string {
+	if len(reason) <= MaxReasonBytes {
+		return reason
+	}
+
+	n := MaxReasonBytes - len(reasonCut)
+	for n > 0 && !utf8.RuneStart(reason[n]) {
+		n--
+	}
+
+	return reason[:n] + reasonCut
+}
+
 // RevisionChange is one change of the state of a revision, made with the
 // version of the request that the caller read.
 type RevisionChange struct {
@@ -163,9 +186,11 @@ type RevisionChange struct {
 	// Job is set when the change records the job of the revision.
 	Job        job.ID
 	JobVersion int64
-	Reason     string
-	Failures   []Failure
+	// Reason is why the revision ended. The store keeps ClipReason of it.
+	Reason   string
+	Failures []Failure
 	// Unit is set when the change records the unit that the Self-service made.
+	// It must exist. A request keeps its unit while that unit exists.
 	Unit    identity.Object
 	Number  int
 	Version int64
@@ -202,9 +227,11 @@ const KindStart durable.Kind = "self-service.start"
 // reservation of a revision, and deletes the empty unit of a create that
 // did not apply, with the start key of QuotaKey. It starts only when the
 // revision is terminal, and a revision with a job is terminal only after
-// its job (ExpiryOf), so it never runs under a job that has not ended. A create that a revision
+// its job (ExpiryOf), so it never runs under a job that has not ended. A create that a create
 // from git superseded starts none: its unit and its reservation belong to
-// the new revision.
+// the new revision. A create that another revision from git superseded starts
+// one. The Self-service cancels the job of a superseded revision after the
+// store write, so the operation waits until that job ended.
 const KindQuota durable.Kind = "self-service.quota"
 
 // KindExpire is the schedule that applies ExpiryOf to each revision in

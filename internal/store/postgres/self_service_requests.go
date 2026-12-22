@@ -244,13 +244,43 @@ func (t *selfServiceTx) CountInFlight(ctx context.Context, ns namespace.Name) (i
 }
 
 // ReservationUsed implements selfservicestore.RequestTx.
-func (t *selfServiceTx) ReservationUsed(ctx context.Context, id quota.ReservationID) (bool, error) {
-	used, err := t.q.SelfServiceReservationUsed(ctx, string(id))
+func (t *selfServiceTx) ReservationUsed(
+	ctx context.Context, ns namespace.Name, id quota.ReservationID,
+) (bool, error) {
+	used, err := t.q.SelfServiceReservationUsed(ctx, db.SelfServiceReservationUsedParams{
+		Namespace: ns.String(), ReservationID: string(id),
+	})
 	if err != nil {
 		return false, fmt.Errorf("select revision of a reservation: %w", err)
 	}
 
 	return used, nil
+}
+
+// VersionExists implements selfservicestore.RequestTx.
+func (t *selfServiceTx) VersionExists(
+	ctx context.Context, ref selfservice.BlueprintRef, n int64,
+) (bool, error) {
+	found, err := t.q.SelfServiceVersionExists(ctx, db.SelfServiceVersionExistsParams{
+		Namespace: ref.Namespace.String(), Name: ref.Name, Number: n,
+	})
+	if err != nil {
+		return false, fmt.Errorf("select blueprint version of a revision: %w", err)
+	}
+
+	return found, nil
+}
+
+// UnitExists implements selfservicestore.RequestTx.
+func (t *selfServiceTx) UnitExists(ctx context.Context, u identity.Object) (bool, error) {
+	found, err := t.q.SelfServiceUnitExists(ctx, db.SelfServiceUnitExistsParams{
+		Namespace: u.Namespace().String(), Tool: u.Tool(), UnitID: u.UnitID(),
+	})
+	if err != nil {
+		return false, fmt.Errorf("select unit of a request: %w", err)
+	}
+
+	return found, nil
 }
 
 // InsertRequest implements selfservicestore.RequestTx.
@@ -381,15 +411,15 @@ func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) 
 
 // Start implements selfservicestore.RequestTx. The runner publishes the kind
 // after the commit.
-func (t *selfServiceTx) Start(ctx context.Context, req durable.StartRequest) error {
-	_, _, err := startOperation(ctx, t.q, req)
+func (t *selfServiceTx) Start(ctx context.Context, req durable.StartRequest) (durable.Operation, error) {
+	op, _, err := startOperation(ctx, t.q, req)
 	if err != nil {
-		return fmt.Errorf("start operation %s: %w", req.Kind, err)
+		return durable.Operation{}, fmt.Errorf("start operation %s: %w", req.Kind, err)
 	}
 
 	t.starts = append(t.starts, req.Kind)
 
-	return nil
+	return op, nil
 }
 
 // Append implements selfservicestore.RequestTx.

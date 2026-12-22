@@ -217,13 +217,14 @@ func checkStagedSelfServiceRequests(ctx context.Context, pool pgQuerier, staging
 }
 
 func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, v.number, " +
+	query := "SELECT n.name, v.number, a.state, " +
 		"r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id, " +
 		"r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, " +
 		"r.updated_at_ms " +
 		"FROM " + stagingTable(staging, "self_service_requests") + " AS r " +
 		"LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = r.namespace_id " +
-		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS v ON v.request_id = r.id AND v.number = r.last_revision"
+		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS v ON v.request_id = r.id AND v.number = r.last_revision " +
+		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS a ON a.request_id = r.id AND a.number = r.applied_revision"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -233,45 +234,31 @@ func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, stag
 	defer rows.Close()
 
 	for rows.Next() {
-		var (
-			ns   *string
-			last *int64
-			row  selfservicestore.RequestRow
-		)
+		var s selfservicestore.StagedRequest
 
 		scanErr := rows.Scan(
-			&ns,
-			&last,
-			&row.ID,
-			&row.Blueprint,
-			&row.Name,
-			&row.HomeJSON,
-			&row.Ensure,
-			&row.UnitName,
-			&row.UnitTool,
-			&row.UnitID,
-			&row.QuotaScopesJSON,
-			&row.LastRevision,
-			&row.AppliedRevision,
-			&row.Version,
-			&row.CreatedAtMs,
-			&row.UpdatedAtMs,
+			&s.Namespace, &s.Last, &s.Applied,
+			&s.Row.ID,
+			&s.Row.Blueprint,
+			&s.Row.Name,
+			&s.Row.HomeJSON,
+			&s.Row.Ensure,
+			&s.Row.UnitName,
+			&s.Row.UnitTool,
+			&s.Row.UnitID,
+			&s.Row.QuotaScopesJSON,
+			&s.Row.LastRevision,
+			&s.Row.AppliedRevision,
+			&s.Row.Version,
+			&s.Row.CreatedAtMs,
+			&s.Row.UpdatedAtMs,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read staged self-service requests: %w", backup.ErrExportRead)
 		}
 
-		// The LEFT JOINs keep a request with no namespace or with no last
-		// revision in the result, and the NULL value fails it.
-		if ns == nil || last == nil {
-			return fmt.Errorf("staged self-service request %q has no namespace or no last revision: %w",
-				row.ID, backup.ErrCorrupt)
-		}
-
-		row.Namespace = *ns
-
-		if _, reqErr := selfservicestore.Request(&row); reqErr != nil {
-			return fmt.Errorf("staged self-service request is not valid: %w: %w", reqErr, backup.ErrCorrupt)
+		if checkErr := s.Check(); checkErr != nil {
+			return fmt.Errorf("staged self-service: %w: %w", checkErr, backup.ErrCorrupt)
 		}
 	}
 
@@ -283,13 +270,17 @@ func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, stag
 }
 
 func checkStagedSelfServiceRevisions(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, r.blueprint, r.name, r.last_revision, " +
+	query := "SELECT n.name, r.blueprint, r.name, r.last_revision, q.id, b.number, " +
 		"v.request_id, v.number, v.origin, v.state, v.operation, v.blueprint_version, v.git_commit, " +
 		"v.job_id, v.job_version, v.submitted_by, v.agent, v.reason, v.reservation_id, " +
 		"v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms " +
 		"FROM " + stagingTable(staging, "self_service_revisions") + " AS v " +
 		"LEFT JOIN " + stagingTable(staging, "self_service_requests") + " AS r ON r.id = v.request_id " +
-		"LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = r.namespace_id"
+		"LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = r.namespace_id " +
+		"LEFT JOIN " + stagingTable(staging, "quota_reservations") + " AS q " +
+		"ON q.namespace_id = r.namespace_id AND q.id = v.reservation_id " +
+		"LEFT JOIN " + stagingTable(staging, "self_service_blueprint_versions") + " AS b " +
+		"ON b.namespace_id = r.namespace_id AND b.name = r.blueprint AND b.number = v.blueprint_version"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -299,69 +290,40 @@ func checkStagedSelfServiceRevisions(ctx context.Context, pool pgQuerier, stagin
 	defer rows.Close()
 
 	for rows.Next() {
-		var (
-			ns, blueprint, name *string
-			last                *int64
-			row                 selfservicestore.RevisionRow
-		)
+		var s selfservicestore.StagedRevision
 
 		scanErr := rows.Scan(
-			&ns,
-			&blueprint,
-			&name,
-			&last,
-			&row.RequestID,
-			&row.Number,
-			&row.Origin,
-			&row.State,
-			&row.Operation,
-			&row.BlueprintVersion,
-			&row.GitCommit,
-			&row.JobID,
-			&row.JobVersion,
-			&row.SubmittedBy,
-			&row.Agent,
-			&row.Reason,
-			&row.ReservationID,
-			&row.DeadlineAtMs,
-			&row.DocumentJSON,
-			&row.RecordJSON,
-			&row.CreatedAtMs,
-			&row.UpdatedAtMs,
+			&s.Namespace, &s.Blueprint, &s.Name, &s.Last, &s.Reservation, &s.Version,
+			&s.Row.RequestID,
+			&s.Row.Number,
+			&s.Row.Origin,
+			&s.Row.State,
+			&s.Row.Operation,
+			&s.Row.BlueprintVersion,
+			&s.Row.GitCommit,
+			&s.Row.JobID,
+			&s.Row.JobVersion,
+			&s.Row.SubmittedBy,
+			&s.Row.Agent,
+			&s.Row.Reason,
+			&s.Row.ReservationID,
+			&s.Row.DeadlineAtMs,
+			&s.Row.DocumentJSON,
+			&s.Row.RecordJSON,
+			&s.Row.CreatedAtMs,
+			&s.Row.UpdatedAtMs,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read staged self-service revisions: %w", backup.ErrExportRead)
 		}
 
-		if ns == nil || blueprint == nil || name == nil || last == nil {
-			return fmt.Errorf("staged revision %d of request %q has no request: %w",
-				row.Number, row.RequestID, backup.ErrCorrupt)
-		}
-
-		row.Namespace, row.Blueprint, row.Name = *ns, *blueprint, *name
-
-		if checkErr := checkStagedSelfServiceRevision(&row, *last); checkErr != nil {
-			return checkErr
+		if checkErr := s.Check(); checkErr != nil {
+			return fmt.Errorf("staged self-service: %w: %w", checkErr, backup.ErrCorrupt)
 		}
 	}
 
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return fmt.Errorf("read staged self-service revisions: %w", backup.ErrExportRead)
-	}
-
-	return nil
-}
-
-// checkStagedSelfServiceRevision checks one staged revision of a request whose last
-// revision is last.
-func checkStagedSelfServiceRevision(row *selfservicestore.RevisionRow, last int64) error {
-	if _, err := selfservicestore.Revision(row); err != nil {
-		return fmt.Errorf("staged self-service revision is not valid: %w: %w", err, backup.ErrCorrupt)
-	}
-
-	if row.Number > last {
-		return fmt.Errorf("staged revision %d of request %q is after its last revision: %w",
-			row.Number, row.RequestID, backup.ErrCorrupt)
 	}
 
 	return nil

@@ -25,7 +25,7 @@ var ErrCorruptRequest = errors.New("stored self-service request is not valid")
 // The limits of the text of a request row and of a revision row.
 const (
 	// maxTextBytes is the longest value of a column that holds plain text.
-	maxTextBytes = 64 << 10
+	maxTextBytes = selfservice.MaxReasonBytes
 	// maxHomeBytes is the longest JSON of a home.
 	maxHomeBytes = 16 << 10
 	// maxScopesBytes is the longest JSON of the quota scopes.
@@ -513,11 +513,16 @@ func decodeRecord(ref selfservice.RequestRef, doc string, rev *selfservice.Revis
 
 // checkCombined checks the combined decision of a revision. The gates of the
 // job come from it, and an effect that is not approve gives no gate. So a
-// decision with an unknown effect, an approve that names no requirement, and
+// decision to deny, one with an unknown effect, an approve that names no requirement, and
 // an allow that names one are refused.
 func checkCombined(d *policy.Combined) error {
 	if !d.Effect.Valid() {
 		return fmt.Errorf("%w: the effect %q of the decision", selfservice.ErrInvalid, d.Effect)
+	}
+
+	// A denied submit is refused, so no revision has this decision.
+	if d.Effect == policy.EffectDeny {
+		return fmt.Errorf("%w: the policy denied the revision", selfservice.ErrInvalid)
 	}
 
 	if (d.Effect == policy.EffectApprove) != (len(d.Approvals) > 0) {

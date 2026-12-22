@@ -91,6 +91,9 @@ func runSubmits(t *testing.T, newHarness Factory) {
 		{func(h *Harness, s *selfservice.Submission) {
 			s.Request.Unit = h.Unit.WithUnitID("")
 		}, selfservice.ErrInvalid, "a unit with no unit ID"},
+		{func(h *Harness, s *selfservice.Submission) {
+			s.Request.Unit = h.Unit.WithUnitID(h.TheirUnit.UnitID())
+		}, selfservice.ErrInvalid, "the unit ID of a unit of another namespace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -185,15 +188,41 @@ func reserve(id quota.ReservationID) *selfservice.QuotaWrite {
 	}
 }
 
+// reserving adds the reservation id to s, with its key as the key of the
+// request.
+func reserving(s *selfservice.Submission, id quota.ReservationID) *selfservice.Submission {
+	s.Quota = reserve(id)
+	s.Request.QuotaKeys = s.Quota.Reservation.Keys
+
+	return s
+}
+
+// testReservationNamespaces proves that a reservation of one namespace does not
+// block the same ID in another one.
+func testReservationNamespaces(t *testing.T, h *Harness) {
+	t.Helper()
+
+	s := reserving(create(name), "shared")
+	s.Request.Ref.Namespace, s.Revision.Document.Namespace = Theirs, Theirs
+	s.Audit = []audit.Entry{entry(Theirs)}
+	s.Quota.Reservation.Namespace = Theirs
+	s.Quota.Reservation.Keys = []quota.Key{unitsKey(Theirs)}
+	s.Quota.Units[0].Key = unitsKey(Theirs)
+	s.Request.QuotaKeys = s.Quota.Reservation.Keys
+
+	if _, _, err := h.Requests(nil).Submit(t.Context(), s, h.TheirFence); err != nil {
+		t.Fatalf("Submit(%s) = %v, want nil", Theirs, err)
+	}
+
+	submit(t, h, reserving(create(name), "shared"))
+}
+
 func testReservations(t *testing.T, h *Harness) {
 	t.Helper()
 
-	first := create(name)
-	first.Quota = reserve("shared")
-	submit(t, h, first)
+	submit(t, h, reserving(create(name), "shared"))
 
-	second := create("second")
-	second.Quota = reserve("shared")
+	second := reserving(create("second"), "shared")
 	_, _, submitErr := h.Requests(nil).Submit(t.Context(), second, h.Fence)
 	wantErr(t, "Submit(the reservation of another request)", submitErr, quota.ErrConflict)
 
@@ -271,6 +300,7 @@ func testUnitWriter(t *testing.T, h *Harness) {
 		{nil, namespace.ErrFenced, "a unit of another namespace", h.TheirUnit},
 		{nil, selfservice.ErrInvalid, "a unit with no unit ID", h.Unit.WithUnitID("")},
 		{nil, selfservice.ErrInvalid, "a unit of another name", h.OtherUnit},
+		{nil, selfservice.ErrInvalid, "a unit of another tool", ofTool("pulumi", h.Unit)},
 		{nil, selfservice.ErrUnitName, "the unit ID of another request", h.Unit.WithUnitID(h.OtherUnit.UnitID())},
 		{
 			func(s *selfservice.Submission) { s.Provision.Unit = OtherUnitName },
@@ -324,6 +354,16 @@ func testUnitWriter(t *testing.T, h *Harness) {
 	if err != nil || req.Unit != h.Unit || got.Request != req.ID {
 		t.Errorf("Submit() = %+v, %v with the provision %+v, want the unit and the request ID", req, err, got)
 	}
+}
+
+// ofTool returns the reference to u with another tool and the same unit ID.
+func ofTool(other string, u identity.Object) identity.Object {
+	o, err := identity.UnitObject(other, u.Namespace(), u.UnitName())
+	if err != nil {
+		panic(err)
+	}
+
+	return o.WithUnitID(u.UnitID())
 }
 
 func testSupersede(t *testing.T, h *Harness) {

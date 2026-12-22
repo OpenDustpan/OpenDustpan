@@ -23,6 +23,7 @@ func TestSelfServiceRequestsBackupRestore(t *testing.T) {
 	targetPath := t.TempDir()
 	source := newQuotaBackupRig(t, base, targetPath)
 	fence := quotaBackupFence(t, source.store, requesttest.Ours)
+	requesttest.Publish(t, source.store.SelfServiceBlueprints(), fence)
 	before := requesttest.Seed(t, source.store.SelfServiceRequests(nil), fence)
 
 	backupID := backup.ID(ident.NewID("bkp-"))
@@ -50,4 +51,48 @@ func TestSelfServiceRequestsBackupRestore(t *testing.T) {
 	}
 
 	requesttest.CheckRestored(t, dest.store.SelfServiceRequests(nil), &before, restored.Fence())
+}
+
+// TestSelfServiceRequestsRestoreInFlight restores a backup into the database
+// that it comes from. The durable operations stay, so the restored requests
+// meet operations that ended after the backup.
+func TestSelfServiceRequestsRestoreInFlight(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL restore of self-service requests", envURL)
+	}
+
+	rig := newQuotaBackupRig(t, base, t.TempDir())
+	fence := quotaBackupFence(t, rig.store, requesttest.Ours)
+	store := rig.store.SelfServiceRequests(nil)
+	requesttest.Publish(t, rig.store.SelfServiceBlueprints(), fence)
+	before := requesttest.SeedInFlight(t, store, fence)
+
+	backupID := backup.ID(ident.NewID("bkp-"))
+	if _, runErr := rig.backups.Run(t.Context(), backupID); runErr != nil {
+		t.Fatalf("run backup: %v", runErr)
+	}
+
+	before.WorkAfterBackup(t, store, rig.store.DurableOperationsPort(), fence)
+
+	restoreID := backup.RestoreID(ident.NewID("rst-"))
+	req := backup.RestoreRequest{
+		BackupID: backupID, PreBackupID: "", CheckOnly: false, Force: false, RequestedBy: "tester",
+		KeepAccessTables: false,
+	}
+
+	if startErr := rig.restores.Start(t.Context(), restoreID, req); startErr != nil {
+		t.Fatalf("start restore: %v", startErr)
+	}
+
+	waitRestoreSucceeded(t, rig.restores, restoreID)
+
+	restored, err := rig.store.GetNamespace(t.Context(), requesttest.Ours)
+	if err != nil {
+		t.Fatalf("get the namespace after the restore: %v", err)
+	}
+
+	before.CheckRestored(t, store, restored.Fence())
 }

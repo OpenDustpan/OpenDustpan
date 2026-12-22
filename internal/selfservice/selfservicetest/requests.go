@@ -167,7 +167,7 @@ func testChangeFinished(t *testing.T, h Harness, f fixture) {
 
 	req = get(t, h)
 
-	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, nil)
+	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, changed())
 	if !errors.Is(err, selfservice.ErrFinished) {
 		t.Fatalf("Change(canceled to running) = %v, want ErrFinished", err)
 	}
@@ -179,7 +179,7 @@ func testChangeStale(t *testing.T, h Harness, f fixture) {
 	req, _ := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
 	mustChange(t, h, f, change(&req, selfservice.StateQueued))
 
-	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, nil)
+	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, changed())
 	if !errors.Is(err, selfservice.ErrConflict) {
 		t.Fatalf("Change(stale) = %v, want ErrConflict", err)
 	}

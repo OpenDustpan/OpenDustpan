@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -44,6 +45,8 @@ type Harness struct {
 	// answer of units, or with no writer for nil.
 	Requests func(units selfservice.UnitTx) selfservice.Store
 	Quota    quota.Counter
+	// Starts subscribes to the starts of the kinds, as the durable worker does.
+	Starts func(kinds []durable.Kind) (<-chan struct{}, func())
 	// Apply runs a statement that both dialects accept, on the database
 	// itself.
 	Apply func(ctx context.Context, statement string) error
@@ -80,6 +83,10 @@ func Run(t *testing.T, newHarness Factory) {
 		name string
 	}{
 		{testLimits, "limits of a namespace"},
+		{testConcurrentLimit, "concurrent submits never both pass the last place"},
+		{testMaintenance, "an installation in maintenance"},
+		{testStarts, "a commit wakes the durable worker"},
+		{testReservationNamespaces, "a reservation ID of another namespace"},
 		{testSupersedeInFlightLimit, "a supersede passes at the limit of revisions in flight"},
 		{testReservations, "a reservation counts for one create"},
 		{testUnitWriter, "answers of the writer of units"},
@@ -198,7 +205,7 @@ func get(t *testing.T, h *Harness, r string) selfservice.Request {
 func change(t *testing.T, h *Harness, c selfservice.RevisionChange) selfservice.Request {
 	t.Helper()
 
-	if _, err := h.Requests(nil).Change(t.Context(), c, h.Fence, nil); err != nil {
+	if _, err := h.Requests(nil).Change(t.Context(), c, h.Fence, []audit.Entry{entry(Ours)}); err != nil {
 		t.Fatalf("Change(%s) = %v, want nil", c.To, err)
 	}
 
@@ -268,7 +275,7 @@ func CheckRestored(t *testing.T, store selfservice.Store, want *selfservice.Requ
 		t.Fatalf("Get() after the restore = %+v, %v, want %+v", got, err, *want)
 	}
 
-	rev, err := store.Change(t.Context(), move(&got, selfservice.StateApplied), fence, nil)
+	rev, err := store.Change(t.Context(), move(&got, selfservice.StateApplied), fence, []audit.Entry{entry(Ours)})
 	if err != nil || rev.State != selfservice.StateApplied || string(rev.Document.Inputs["size"]) != `"small"` {
 		t.Fatalf("Change() after the restore = %+v, %v, want applied with its document", rev, err)
 	}

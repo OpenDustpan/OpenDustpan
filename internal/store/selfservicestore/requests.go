@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -44,7 +45,20 @@ type ListQuery struct {
 // dialect implements it with its own SQL.
 type RequestTx interface {
 	RequestReader
+	ReferenceReader
 	RequestWriter
+}
+
+// ReferenceReader has the reads of a RequestTx that check what a write refers to.
+type ReferenceReader interface {
+	// ReservationUsed reports whether a revision of the namespace ns holds the
+	// reservation id. A reservation ID is unique in its namespace.
+	ReservationUsed(ctx context.Context, ns namespace.Name, id quota.ReservationID) (bool, error)
+	// VersionExists reports whether version n of the blueprint ref exists.
+	VersionExists(ctx context.Context, ref selfservice.BlueprintRef, n int64) (bool, error)
+	// UnitExists reports whether the inventory has the unit u: its namespace,
+	// its tool and its unit ID.
+	UnitExists(ctx context.Context, u identity.Object) (bool, error)
 }
 
 // RequestReader has the reads of a RequestTx. A read returns false when there
@@ -64,8 +78,6 @@ type RequestReader interface {
 	CountRequests(ctx context.Context, ns namespace.Name) (int64, error)
 	// CountInFlight returns the count of revisions in flight in ns.
 	CountInFlight(ctx context.Context, ns namespace.Name) (int64, error)
-	// ReservationUsed reports whether a revision holds the reservation id.
-	ReservationUsed(ctx context.Context, id quota.ReservationID) (bool, error)
 }
 
 // RequestWriter has the writes of a RequestTx.
@@ -85,8 +97,9 @@ type RequestWriter interface {
 	// Provision runs a new selfservice.UnitTx on this transaction. It returns
 	// ErrNoUnitWriter when the wiring gave no constructor.
 	Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error)
-	// Start starts a durable operation.
-	Start(ctx context.Context, req durable.StartRequest) error
+	// Start starts a durable operation, and returns the operation with the
+	// start key of req: the new one, or the one that the key already has.
+	Start(ctx context.Context, req durable.StartRequest) (durable.Operation, error)
 	// Append appends the audit entries.
 	Append(ctx context.Context, e []audit.Entry) error
 }
@@ -173,7 +186,7 @@ func (w *submit) run(ctx context.Context) error {
 	}
 
 	for _, step := range []func(context.Context) error{
-		w.read, w.build, w.supersede, w.checkLimits, w.quota, w.provision, w.write,
+		w.read, w.checkVersion, w.build, w.supersede, w.checkLimits, w.quota, w.provision, w.write,
 	} {
 		if err := step(ctx); err != nil {
 			return err
@@ -211,16 +224,47 @@ func checkSubmission(s *selfservice.Submission, fence namespace.Fence) error {
 		return fmt.Errorf("%w: a revision needs a deadline", selfservice.ErrInvalid)
 	case s.Supersedes != 0 && rev.Origin != selfservice.OriginGit:
 		return fmt.Errorf("%w: only a revision from git supersedes another one", selfservice.ErrInvalid)
-	case s.Quota != nil && s.Quota.Reservation != nil && !s.Quota.Reservation.EndsAt.Equal(rev.Deadline):
-		return fmt.Errorf("%w: the reservation does not end at the deadline", selfservice.ErrInvalid)
 	default:
+	}
+
+	if err := checkReservation(s); err != nil {
+		return err
 	}
 
 	if err := checkProvision(s); err != nil {
 		return err
 	}
 
-	return checkEntries(fence, s.Audit)
+	return checkRequired(fence, s.Audit)
+}
+
+// checkReservation checks the reservation of s against its revision. An update
+// keeps the count of the units, and a destroy lowers it at its end.
+func checkReservation(s *selfservice.Submission) error {
+	if s.Quota == nil || s.Quota.Reservation == nil {
+		return nil
+	}
+
+	if s.Revision.Operation != selfservice.OperationCreate {
+		return fmt.Errorf("%w: only a create reserves a unit, not the operation %q",
+			selfservice.ErrInvalid, s.Revision.Operation)
+	}
+
+	if !s.Quota.Reservation.EndsAt.Equal(s.Revision.Deadline) {
+		return fmt.Errorf("%w: the reservation does not end at the deadline", selfservice.ErrInvalid)
+	}
+
+	return nil
+}
+
+// checkRequired is checkEntries for a write that needs an audit entry, so no
+// caller changes a request with no record of it.
+func checkRequired(fence namespace.Fence, e []audit.Entry) error {
+	if len(e) == 0 {
+		return fmt.Errorf("%w: a write to a request needs an audit entry", audit.ErrInvalidEntry)
+	}
+
+	return checkEntries(fence, e)
 }
 
 // checkScopeOf checks that ref is in the namespace of fence, so that a
@@ -273,8 +317,13 @@ func (w *submit) read(ctx context.Context) error {
 	default:
 	}
 
-	if _, checkErr := Request(&have); checkErr != nil {
+	stored, checkErr := Request(&have)
+	if checkErr != nil {
 		return checkErr
+	}
+
+	if fixedErr := checkFixed(&stored, &w.s.Request); fixedErr != nil {
+		return fixedErr
 	}
 
 	row, last, err := revisionIn(ctx, w.tx, &have, have.LastRevision)
@@ -285,6 +334,35 @@ func (w *submit) read(ctx context.Context) error {
 	w.have, w.last = &have, &row
 
 	return checkLast(w.s, &last)
+}
+
+// checkFixed checks the fields of a request that its first submit sets for
+// good. The store refuses another value and never drops it in silence.
+func checkFixed(stored, given *selfservice.Request) error {
+	if stored.Home != given.Home || stored.UnitName != given.UnitName {
+		return fmt.Errorf("%w: a submit cannot change the home or the unit name of %s",
+			selfservice.ErrInvalid, stored.Ref)
+	}
+
+	return nil
+}
+
+// checkVersion checks that the pinned blueprint version exists. A restore
+// refuses a backup with a revision of a missing version, so the store never
+// writes one.
+func (w *submit) checkVersion(ctx context.Context) error {
+	ref := selfservice.BlueprintRef{Namespace: w.s.Request.Ref.Namespace, Name: w.s.Request.Ref.Blueprint}
+
+	found, err := w.tx.VersionExists(ctx, ref, int64(w.s.Revision.BlueprintVersion))
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		return fmt.Errorf("%w: %s has no version %d", selfservice.ErrInvalid, ref, w.s.Revision.BlueprintVersion)
+	}
+
+	return nil
 }
 
 // checkLast checks s against last, the last revision of its request.
@@ -374,33 +452,51 @@ func (w *submit) buildRevision(ref selfservice.RequestRef, now int64) error {
 	return nil
 }
 
-// supersede ends the last revision when the submit replaces it, and gives the
-// reservation of a create to the new create.
+// supersede ends the last revision when the submit replaces it. A create gives
+// its reservation to a new create. No revision takes over the reservation of a
+// create that another operation replaces, so its quota operation starts.
 func (w *submit) supersede(ctx context.Context) error {
 	if w.s.Supersedes == 0 {
 		return nil
 	}
 
-	if w.last.Operation == string(selfservice.OperationCreate) &&
-		w.rev.Operation == string(selfservice.OperationCreate) && w.last.ReservationID != "" {
-		if w.s.Quota != nil && w.s.Quota.Reservation != nil {
-			return fmt.Errorf("%w: a supersede moves the reservation of revision %d, so the submit holds none",
-				selfservice.ErrInvalid, w.last.Number)
-		}
-
-		id, end := quota.ReservationID(w.last.ReservationID), codec.FromMillis(w.rev.DeadlineAtMs)
-
-		err := w.tx.Quota(func(tx quota.Tx) error { return tx.SetEnd(ctx, id, end) })
-		if err != nil {
-			return fmt.Errorf("supersede: %w", err)
-		}
-
-		w.rev.ReservationID = w.last.ReservationID
-	}
-
 	w.last.State, w.last.UpdatedAtMs = string(selfservice.StateSuperseded), codec.Millis(w.now)
 
-	return updateRevision(ctx, w.tx, w.last)
+	if err := updateRevision(ctx, w.tx, w.last); err != nil {
+		return err
+	}
+
+	switch {
+	case w.last.Operation != string(selfservice.OperationCreate):
+		return nil
+	case w.rev.Operation != string(selfservice.OperationCreate):
+		key := selfservice.RevisionKey(selfservice.RequestID(w.last.RequestID), int(w.last.Number))
+
+		return start(ctx, w.tx, selfservice.KindQuota, selfservice.QuotaKey(key))
+	case w.last.ReservationID == "":
+		return nil
+	default:
+		return w.takeOver(ctx)
+	}
+}
+
+// takeOver moves the reservation of the superseded create to the new create.
+func (w *submit) takeOver(ctx context.Context) error {
+	if w.s.Quota != nil && w.s.Quota.Reservation != nil {
+		return fmt.Errorf("%w: a supersede moves the reservation of revision %d, so the submit holds none",
+			selfservice.ErrInvalid, w.last.Number)
+	}
+
+	id, end := quota.ReservationID(w.last.ReservationID), codec.FromMillis(w.rev.DeadlineAtMs)
+
+	err := w.tx.Quota(func(tx quota.Tx) error { return tx.SetEnd(ctx, id, end) })
+	if err != nil {
+		return fmt.Errorf("supersede: %w", err)
+	}
+
+	w.rev.ReservationID = w.last.ReservationID
+
+	return nil
 }
 
 // checkLimits checks the limits of the namespace. The revision that the submit
@@ -463,7 +559,9 @@ func (w *submit) quota(ctx context.Context) error {
 // reservation that a revision holds, or that ended, would let a create pass
 // without a count, and it is refused.
 func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
-	used, err := w.tx.ReservationUsed(ctx, q.Reservation.ID)
+	ref := w.s.Request.Ref
+
+	used, err := w.tx.ReservationUsed(ctx, ref.Namespace, q.Reservation.ID)
 	if err != nil {
 		return err
 	}
@@ -490,9 +588,30 @@ func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
 			quota.ErrConflict, got.ID, got.State, got.EndsAt)
 	}
 
+	// The settled count of a key counts the units whose request holds the
+	// key. A key that only the reservation has would stop to count at the
+	// settle, and a unit would pass the limit.
+	if !sameKeys(q.Reservation.Keys, w.s.Request.QuotaKeys) {
+		return fmt.Errorf("%w: the quota keys of %s are not the keys of the reservation %s",
+			selfservice.ErrInvalid, ref, got.ID)
+	}
+
+	w.req.QuotaScopesJSON, err = encodeScopes(ref, w.s.Request.QuotaKeys)
 	w.rev.ReservationID = string(got.ID)
 
-	return nil
+	return err
+}
+
+// sameKeys reports whether the request has each key of its reservation and no
+// other key. A reservation has each key one time.
+func sameKeys(reserved, held []quota.Key) bool {
+	for _, k := range reserved {
+		if !slices.Contains(held, k) {
+			return false
+		}
+	}
+
+	return len(reserved) == len(held)
 }
 
 // provision makes the empty unit of the submit on the same transaction. A new
@@ -521,8 +640,10 @@ func (w *submit) provision(ctx context.Context) error {
 	return setUnit(ctx, w.tx, &w.req, u)
 }
 
-// setUnit sets the unit of r to u. The unit must be in the namespace of r and
-// have its stable ID, and no other request can own it.
+// setUnit sets the unit of r to u. The unit must be in the namespace of r,
+// have its stable ID and be in the inventory, and no other request can own it.
+// A request keeps its unit while the inventory has it, so a change never
+// leaves a unit that no request owns.
 //
 // Defense in depth: the writer of units checks the owner too, and the table
 // has a unique index on the unit ID. This check does not rely on them.
@@ -535,6 +656,15 @@ func setUnit(ctx context.Context, tx RequestTx, r *RequestRow, u identity.Object
 		return fmt.Errorf("%w: the unit %s of a request in %q", namespace.ErrFenced, u, r.Namespace)
 	}
 
+	exists, err := tx.UnitExists(ctx, u)
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return fmt.Errorf("%w: the unit %s does not exist", selfservice.ErrInvalid, u)
+	}
+
 	owner, found, err := tx.RequestOfUnit(ctx, u)
 	if err != nil {
 		return err
@@ -542,6 +672,11 @@ func setUnit(ctx context.Context, tx RequestTx, r *RequestRow, u identity.Object
 
 	if found && owner.ID != r.ID {
 		return fmt.Errorf("%w: another request owns the unit %s", selfservice.ErrUnitName, u)
+	}
+
+	// UnitCurrentName is empty when the inventory has the unit no more.
+	if r.UnitID != u.UnitID() && r.UnitCurrentName != "" {
+		return fmt.Errorf("%w: request %s owns the unit %s", selfservice.ErrInvalid, r.ID, r.UnitCurrentName)
 	}
 
 	r.UnitTool, r.UnitID = u.Tool(), u.UnitID()
@@ -590,8 +725,22 @@ func checkRows(req *RequestRow, rev *RevisionRow) error {
 	return err
 }
 
+// start starts the operation of kind with the start key key. It refuses a key
+// whose operation ended: that operation never runs again, so the write would
+// wait for work that nobody does. A restore keeps the durable operations, so a
+// request of a backup can meet an operation of the time after the backup.
 func start(ctx context.Context, tx RequestTx, kind durable.Kind, key string) error {
-	return tx.Start(ctx, durable.StartRequest{Key: key, Kind: kind, Version: 1, Input: nil})
+	op, err := tx.Start(ctx, durable.StartRequest{Key: key, Kind: kind, Version: 1, Input: nil})
+	if err != nil {
+		return err
+	}
+
+	if op.State.Terminal() {
+		return fmt.Errorf("%w: the operation %s of %s is %s, so a restore can have brought back an older request",
+			durable.ErrFinished, op.ID, key, op.State)
+	}
+
+	return nil
 }
 
 func updateRequest(ctx context.Context, tx RequestTx, r *RequestRow) error {
@@ -906,7 +1055,7 @@ func checkChange(ref selfservice.RequestRef, fence namespace.Fence, e []audit.En
 		return fmt.Errorf("%w: %w", selfservice.ErrNotFound, err)
 	}
 
-	return checkEntries(fence, e)
+	return checkRequired(fence, e)
 }
 
 // apply applies d to a revision in flight, and starts the operation of the
@@ -921,7 +1070,7 @@ func (c *change) apply(
 	}
 
 	if d.Reason != "" || d.Failures != nil {
-		c.row.Reason, c.rev.Failures = d.Reason, d.Failures
+		c.row.Reason, c.rev.Failures = selfservice.ClipReason(d.Reason), d.Failures
 
 		record, err := encodeRecord(c.ref(), &c.rev)
 		if err != nil {
@@ -961,9 +1110,9 @@ func (c *change) ref() selfservice.RequestRef {
 
 // Extend implements selfservice.Store.
 func (c RequestStore) Extend(
-	ctx context.Context, d selfservice.DeadlineChange, fence namespace.Fence,
+	ctx context.Context, d selfservice.DeadlineChange, fence namespace.Fence, e []audit.Entry,
 ) (selfservice.Revision, error) {
-	if err := checkChange(d.Ref, fence, nil); err != nil {
+	if err := checkChange(d.Ref, fence, e); err != nil {
 		return selfservice.Revision{}, err
 	}
 
@@ -975,35 +1124,48 @@ func (c RequestStore) Extend(
 			return err
 		}
 
-		deadline := codec.Millis(d.Deadline)
-
-		switch {
-		case w.rev.State.Terminal():
-			return fmt.Errorf("%w: the revision is %s", selfservice.ErrFinished, w.rev.State)
-		case deadline <= w.row.DeadlineAtMs:
-			return fmt.Errorf("%w: the deadline %v is not after %v", selfservice.ErrInvalid, d.Deadline, w.rev.Deadline)
-		default:
+		if out, err = w.extend(ctx, tx, d.Deadline); err != nil {
+			return err
 		}
 
-		if w.rev.Reservation != "" {
-			endErr := tx.Quota(func(q quota.Tx) error {
-				return q.SetEnd(ctx, w.rev.Reservation, codec.FromMillis(deadline))
-			})
-			if endErr != nil {
-				return fmt.Errorf("extend: %w", endErr)
-			}
-		}
-
-		w.row.DeadlineAtMs = deadline
-		out, err = w.write(ctx, tx)
-
-		return err
+		return tx.Append(ctx, e)
 	})
 	if err != nil {
 		return selfservice.Revision{}, err
 	}
 
 	return out, nil
+}
+
+// extend moves the deadline of a revision in flight and the end time of its
+// reservation to deadline.
+func (c *change) extend(ctx context.Context, tx RequestTx, deadline time.Time) (selfservice.Revision, error) {
+	end := codec.Millis(deadline)
+
+	switch {
+	case c.rev.State.Terminal():
+		return selfservice.Revision{}, fmt.Errorf("%w: the revision is %s", selfservice.ErrFinished, c.rev.State)
+	case end <= c.row.DeadlineAtMs:
+		return selfservice.Revision{}, fmt.Errorf("%w: the deadline %v is not after %v",
+			selfservice.ErrInvalid, deadline, c.rev.Deadline)
+	case !c.rev.ExtendDue(c.now):
+		return selfservice.Revision{}, fmt.Errorf("%w: the deadline %v can move only from %v before it",
+			selfservice.ErrInvalid, c.rev.Deadline, selfservice.ExtendLead)
+	default:
+	}
+
+	if c.rev.Reservation != "" {
+		err := tx.Quota(func(q quota.Tx) error {
+			return q.SetEnd(ctx, c.rev.Reservation, codec.FromMillis(end))
+		})
+		if err != nil {
+			return selfservice.Revision{}, fmt.Errorf("extend: %w", err)
+		}
+	}
+
+	c.row.DeadlineAtMs = end
+
+	return c.write(ctx, tx)
 }
 
 // ObserveStateVersion implements selfservice.Store.
