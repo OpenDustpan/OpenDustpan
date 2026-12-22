@@ -1,0 +1,426 @@
+package profile
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// jobRevision is one profile revision that a job reads.
+type jobRevision struct {
+	at      FixedProfile
+	doc     *Document
+	imports []jobImport
+}
+
+// jobImport is one import of a revision, in the order of the document.
+type jobImport struct {
+	reference string
+	target    FixedProfile
+}
+
+func (p FixedProfile) key() revisionKey { return revisionKey{id: p.ID, number: p.Revision} }
+
+// jobTrees are the computed values and exports of one revision, with those of
+// its imports. levels is the number of levels of imports below it.
+type jobTrees struct {
+	values, exports *jobNode
+	levels          int
+}
+
+// jobEval computes the revisions of one job. It reads no store.
+type jobEval struct {
+	svc       *Service
+	revisions map[revisionKey]*jobRevision
+	// secrets returns the text of each secret of a revision by path. It is nil
+	// at the start of a job, which opens no secret.
+	secrets func(ctx context.Context, rev *jobRevision) (map[string]string, error)
+	done    map[revisionKey]*jobTrees
+	path    []FixedProfile
+}
+
+// compute merges the roots in order. Each root was computed in its own tree
+// before, so no expression sees a value of another attachment.
+func (e *jobEval) compute(ctx context.Context, roots []FixedProfile) (*jobTrees, error) {
+	out := &jobTrees{values: newJobNode(), exports: newJobNode(), levels: 0}
+
+	for _, root := range roots {
+		got, err := e.revision(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := out.merge(got, root.Name); err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
+}
+
+func (t *jobTrees) merge(src *jobTrees, by Name) error {
+	if err := t.values.merge(src.values, nil, by); err != nil {
+		return err
+	}
+
+	return t.exports.merge(src.exports, nil, by)
+}
+
+// revision computes the own tree of one revision: its imports in list order,
+// then its own values, then its own exports.
+//
+// Defense in depth: the walk that found the revisions, and the save, refuse a
+// cycle too. The checks of the cycle and of the depth stay, because the
+// revisions of a running job come from a stored row.
+func (e *jobEval) revision(ctx context.Context, at FixedProfile) (*jobTrees, error) {
+	if slices.ContainsFunc(e.path, func(p FixedProfile) bool { return p.ID == at.ID }) {
+		return nil, fmt.Errorf("%w: %s", ErrImportCycle, e.names(at))
+	}
+
+	if out := e.done[at.key()]; out != nil {
+		return out, e.checkDepth(at, out.levels)
+	}
+
+	if err := e.checkDepth(at, 0); err != nil {
+		return nil, err
+	}
+
+	rev := e.revisions[at.key()]
+	if rev == nil {
+		return nil, fmt.Errorf("%w: the job holds no revision %d of profile %s", ErrInvalid, at.Revision, at.Name)
+	}
+
+	out := &jobTrees{values: newJobNode(), exports: newJobNode(), levels: 0}
+	e.path = append(e.path, at)
+
+	for _, imp := range rev.imports {
+		sub, err := e.revision(ctx, imp.target)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := out.merge(sub, at.Name); err != nil {
+			return nil, err
+		}
+
+		out.levels = max(out.levels, sub.levels+1)
+	}
+
+	e.path = e.path[:len(e.path)-1]
+
+	if err := e.own(ctx, rev, out); err != nil {
+		return nil, err
+	}
+
+	e.done[at.key()] = out
+
+	return out, nil
+}
+
+func (e *jobEval) checkDepth(at FixedProfile, below int) error {
+	if len(e.path)+below <= MaxOpenDepth {
+		return nil
+	}
+
+	return fmt.Errorf("%w: imports are deeper than %d levels: %s", ErrLimit, MaxOpenDepth, e.names(at))
+}
+
+func (e *jobEval) names(last FixedProfile) string {
+	out := make([]string, 0, len(e.path)+1)
+	for _, p := range e.path {
+		out = append(out, string(p.Name))
+	}
+
+	return strings.Join(append(out, string(last.Name)), " -> ")
+}
+
+// own adds the values and the exports of rev to out.
+func (e *jobEval) own(ctx context.Context, rev *jobRevision, out *jobTrees) error {
+	// A nil map means that the job opens no secret yet.
+	var plain map[string]string
+
+	if e.secrets != nil {
+		opened, err := e.secrets(ctx, rev)
+		if err != nil {
+			return err
+		}
+
+		plain = map[string]string{}
+		maps.Copy(plain, opened)
+	}
+
+	o := ownValues{eval: e, rev: rev, tree: out.values, env: nil, pending: nil}
+	if err := o.literals(plain); err != nil {
+		return err
+	}
+
+	for _, p := range o.pending {
+		if err := o.finish(ctx, p); err != nil {
+			return err
+		}
+	}
+
+	exports, err := ExportsFor(rev.doc, ConsumerLauncher)
+	if err != nil {
+		return fmt.Errorf("exports of profile %q: %w", rev.at.Name, err)
+	}
+
+	own := newJobNode()
+	if err := o.exports(ctx, own, nil, map[string]any(exports)); err != nil {
+		return err
+	}
+
+	return out.exports.merge(own, nil, rev.at.Name)
+}
+
+// ownValues computes the values of one revision on top of its imports.
+type ownValues struct {
+	eval *jobEval
+	rev  *jobRevision
+	tree *jobNode
+	// env is the environment of the expressions. Nil means that a put made the
+	// last one stale.
+	env     map[string]any
+	pending []*pendingValue
+}
+
+// The states of a pendingValue.
+const (
+	pendingNew = iota
+	pendingActive
+	pendingDone
+)
+
+// pendingValue is one own value that holds an expression.
+type pendingValue struct {
+	path   []string
+	source any
+	leaf   jobLeaf
+	state  int
+}
+
+// literals puts each value with no expression into the tree. A nil plain means
+// that the secrets are unknown.
+func (o *ownValues) literals(plain map[string]string) error {
+	for _, l := range o.rev.doc.leaves {
+		path := splitJoined(l.entry.Path)
+		leaf := jobLeaf{
+			value: l.entry.Value, marks: jobMarks{secrets: nil, never: l.entry.NeverStore}, final: l.entry.Final,
+			unknown: false, from: o.rev.at,
+		}
+
+		if l.entry.Secret {
+			text, found := plain[l.entry.Path]
+			if plain != nil && !found {
+				return fmt.Errorf("%w: profile %q has no secret at %s", ErrInvalid, o.rev.at.Name, l.entry.Path)
+			}
+
+			leaf.marks.secrets = []*jobSecret{{path: l.entry.Path, from: o.rev.at, text: text}}
+			leaf.value, leaf.unknown = text, plain == nil
+		} else if holdsExpression(l.entry.Value) {
+			o.pending = append(
+				o.pending,
+				&pendingValue{path: path, source: l.entry.Value, leaf: leaf, state: pendingNew},
+			)
+
+			continue
+		}
+
+		if err := o.tree.put(path, &leaf); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// holdsExpression reports whether v is text with an expression, or a list or a
+// map that holds one.
+func holdsExpression(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return holdsTemplate(t)
+	case []any:
+		return slices.ContainsFunc(t, holdsExpression)
+	case map[string]any:
+		for _, item := range t {
+			if holdsExpression(item) {
+				return true
+			}
+		}
+	default:
+	}
+
+	return false
+}
+
+// finish computes p, and first each own value that p reads. So the order of the
+// keys in the document decides nothing, and an expression never reads the value
+// of an import that the document replaces.
+func (o *ownValues) finish(ctx context.Context, p *pendingValue) error {
+	switch p.state {
+	case pendingDone:
+		return nil
+	case pendingActive:
+		return fmt.Errorf("%w: profile %q has a value that reads itself: %s",
+			ErrReference, o.rev.at.Name, joinRef(p.path))
+	default:
+	}
+
+	p.state = pendingActive
+
+	leaf := p.leaf
+	if err := o.fill(ctx, &leaf, p.source); err != nil {
+		return err
+	}
+
+	p.state, o.env = pendingDone, nil
+
+	return o.tree.put(p.path, &leaf)
+}
+
+// fill computes source into leaf.
+func (o *ownValues) fill(ctx context.Context, leaf *jobLeaf, source any) error {
+	value, err := o.value(ctx, leaf, source)
+	if err != nil {
+		return err
+	}
+
+	leaf.value = value
+	if leaf.unknown {
+		leaf.value = nil
+	}
+
+	return nil
+}
+
+// value computes each expression in source and adds the marks to leaf.
+func (o *ownValues) value(ctx context.Context, leaf *jobLeaf, source any) (any, error) {
+	switch t := source.(type) {
+	case string:
+		if !holdsTemplate(t) {
+			return t, nil
+		}
+
+		return renderTemplate(t, func(inner string) (any, error) { return o.expression(ctx, leaf, inner) })
+	case []any:
+		out := make([]any, len(t))
+
+		for i, item := range t {
+			got, err := o.value(ctx, leaf, item)
+			if err != nil {
+				return nil, err
+			}
+
+			out[i] = got
+		}
+
+		return out, nil
+	case map[string]any:
+		out := make(map[string]any, len(t))
+
+		for key, item := range t {
+			got, err := o.value(ctx, leaf, item)
+			if err != nil {
+				return nil, err
+			}
+
+			out[key] = got
+		}
+
+		return out, nil
+	default:
+		return source, nil
+	}
+}
+
+// otherName finds a name that an open cannot give to an expression yet.
+var otherName = regexp.MustCompile(`(^|[^\p{L}\p{Nd}_$."'])(profiles|imports|providers|rotators|context)\b`)
+
+// expression computes one expression against the own tree. It gives "" for an
+// expression that reads an unknown value, and marks leaf as unknown.
+func (o *ownValues) expression(ctx context.Context, leaf *jobLeaf, inner string) (any, error) {
+	text := blankQuoted(inner)
+
+	if m := otherName.FindStringSubmatch(text); m != nil {
+		return nil, fmt.Errorf("%w: profile %q has an expression that reads %s, which a job cannot read yet",
+			ErrReference, o.rev.at.Name, m[2])
+	}
+
+	unknown := false
+
+	for _, ref := range refsInText("${" + text + "}") {
+		got, err := o.read(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+
+		leaf.marks.add(got.marks)
+
+		unknown = unknown || got.unknown
+	}
+
+	if unknown {
+		leaf.unknown = true
+
+		return "", nil
+	}
+
+	if o.env == nil {
+		o.env = o.tree.env()
+	}
+
+	out, err := o.eval.svc.evaluator.Eval(ctx, inner, o.env)
+	if err != nil {
+		// The error of the engine may quote a value, so it stays out.
+		return nil, fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, o.rev.at.Name)
+	}
+
+	return out.Value, nil
+}
+
+// read finishes each own value that ref covers, and finds ref in the own tree.
+func (o *ownValues) read(ctx context.Context, ref []string) (jobRead, error) {
+	for _, p := range o.pending {
+		if !overlaps(p.path, ref) {
+			continue
+		}
+
+		if err := o.finish(ctx, p); err != nil {
+			return jobRead{}, err
+		}
+	}
+
+	got := o.tree.read(ref)
+	if !got.exists {
+		return jobRead{}, fmt.Errorf("%w: profile %q reads a path that is not in values: %s",
+			ErrReference, o.rev.at.Name, joinRef(ref))
+	}
+
+	return got, nil
+}
+
+// exports computes the export v at path into tree. A map merges key by key.
+func (o *ownValues) exports(ctx context.Context, tree *jobNode, path []string, v any) error {
+	if m, ok := v.(map[string]any); ok && (len(m) > 0 || len(path) == 0) {
+		for key, item := range m {
+			if err := o.exports(ctx, tree, append(slices.Clone(path), key), item); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	leaf := jobLeaf{
+		value: nil, marks: jobMarks{secrets: nil, never: false}, final: false, unknown: false, from: o.rev.at,
+	}
+	if err := o.fill(ctx, &leaf, v); err != nil {
+		return fmt.Errorf("%s: %w", exportPath(path...), err)
+	}
+
+	return tree.put(path, &leaf)
+}

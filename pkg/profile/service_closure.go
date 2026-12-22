@@ -83,16 +83,16 @@ func (w *closureWalk) visit(ctx context.Context, p Profile, at At) (int, error) 
 		return below, w.checkDepth(p, below)
 	}
 
-	if err := w.checkDepth(p, 0); err != nil {
-		return 0, err
+	if depthErr := w.checkDepth(p, 0); depthErr != nil {
+		return 0, depthErr
 	}
 
 	if len(w.height)+len(w.path) >= MaxOpenRevisions {
 		return 0, fmt.Errorf("%w: an open reads at most %d revisions", ErrLimit, MaxOpenRevisions)
 	}
 
-	if err := refuseRetracted(rev, p.Name); err != nil {
-		return 0, err
+	if retractErr := refuseRetracted(rev, p.Name); retractErr != nil {
+		return 0, retractErr
 	}
 
 	w.path = append(w.path, p)
@@ -125,7 +125,7 @@ func (w *closureWalk) reads(ctx context.Context, p Profile, rev Revision) (int, 
 	levels := 0
 
 	for _, ref := range refs {
-		target, at, readErr := w.target(ctx, rev, ref)
+		target, at, readErr := w.svc.importTarget(ctx, w.ns, rev, ref)
 		if readErr != nil {
 			return 0, fmt.Errorf("%s %q of %s: %w", ref.Kind, ref, p.Name, readErr)
 		}
@@ -141,12 +141,14 @@ func (w *closureWalk) reads(ctx context.Context, p Profile, rev Revision) (int, 
 	return levels, nil
 }
 
-// target finds the live profile that ref names. The save of rev resolved each
+// importTarget finds the live profile that ref names. The save of rev resolved each
 // name to an ID. A name that now belongs to another ID is refused, so a
 // profile that someone made again under the name never takes the place of the
 // first one.
-func (w *closureWalk) target(ctx context.Context, rev Revision, ref reference) (Profile, At, error) {
-	p, err := w.svc.store.Get(ctx, w.ns, RefByName(ref.Name))
+func (s *Service) importTarget(
+	ctx context.Context, ns namespace.Name, rev Revision, ref reference,
+) (Profile, At, error) {
+	p, err := s.store.Get(ctx, ns, RefByName(ref.Name))
 	if errors.Is(err, ErrNotFound) {
 		return Profile{}, At{}, fmt.Errorf("%w: no profile %s exists", ErrReference, ref.Name)
 	}

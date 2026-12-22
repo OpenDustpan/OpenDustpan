@@ -75,11 +75,16 @@ type Service struct {
 	// returns ErrFreshRequired, so a refusal of the guard means that the
 	// reveal needs the check of the caller.
 	freshGuard freshstep.Guard
+	// attachments and authorities serve the jobs. Without them FixForUnit fails.
+	attachments Attachments
+	authorities Authorities
 }
 
 // options holds the values that the options of NewService set.
 type options struct {
 	freshPolicy freshstep.Policy
+	attachments Attachments
+	authorities Authorities
 }
 
 // Option changes a Service that NewService makes.
@@ -97,17 +102,9 @@ func refuseFresh(context.Context, string) error {
 	return ErrFreshRequired
 }
 
-// newFreshGuard runs opts and returns the fresh step guard of their policy.
+// newFreshGuard returns the fresh step guard of policy.
 // A nil policy requires a step (fail closed).
-func newFreshGuard(opts []Option) (freshstep.Guard, error) {
-	o := options{freshPolicy: nil}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&o)
-		}
-	}
-
-	policy := o.freshPolicy
+func newFreshGuard(policy freshstep.Policy) (freshstep.Guard, error) {
 	if policy == nil {
 		policy = freshstep.PolicyFunc(nil)
 	}
@@ -212,27 +209,43 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
-	guard, err := newFreshGuard(opts)
+	o := optionsOf(opts)
+
+	guard, err := newFreshGuard(o.freshPolicy)
 	if err != nil {
 		return nil, err
 	}
 
 	s := &Service{
-		store:      cfg.Store,
-		namespaces: cfg.Namespaces,
-		sealer:     cfg.Sealer,
-		audit:      cfg.Audit,
-		authz:      cfg.Authorizer,
-		sessions:   cfg.Sessions,
-		evaluator:  cfg.Evaluator,
-		notifier:   cfg.Notifier,
-		now:        now,
-		retention:  retention,
-		logger:     logger,
-		freshGuard: guard,
+		store:       cfg.Store,
+		namespaces:  cfg.Namespaces,
+		sealer:      cfg.Sealer,
+		audit:       cfg.Audit,
+		authz:       cfg.Authorizer,
+		sessions:    cfg.Sessions,
+		evaluator:   cfg.Evaluator,
+		notifier:    cfg.Notifier,
+		now:         now,
+		retention:   retention,
+		logger:      logger,
+		freshGuard:  guard,
+		attachments: o.attachments,
+		authorities: o.authorities,
 	}
 
 	return s, nil
+}
+
+func optionsOf(opts []Option) options {
+	o := options{freshPolicy: nil, attachments: nil, authorities: nil}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+
+	return o
 }
 
 // retentionOf returns the recovery window that the setting d gives: zero
