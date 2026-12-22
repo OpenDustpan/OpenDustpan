@@ -668,7 +668,8 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 // sent it changed resources that no stored state holds, and a second apply would make
 // them again.
 const unsavedStateText = "If an apply ran, do not apply again: keep errored.tfstate and compare it with " +
-	"the output of tofu state pull. If no apply ran, run tofu plan."
+	"the output of tofu state pull. Then run tofu force-unlock <namespace>/<workspace>, and run tofu import " +
+	"for each missing resource. If no apply ran, run tofu plan."
 
 func classifyMerge(err error) (errorClass, bool) {
 	switch {

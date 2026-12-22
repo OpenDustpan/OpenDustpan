@@ -43,6 +43,17 @@ func TestUploadRoutes_ScopeUnchanged(t *testing.T) {
 	}
 }
 
+// checkUnsavedStateSteps checks that the answer names each step to save the state of
+// an apply. A refused state is in no stored version, and the workspace stays locked.
+func checkUnsavedStateSteps(t *testing.T, body string) {
+	t.Helper()
+	for _, step := range []string{"keep errored.tfstate", "tofu force-unlock", "tofu import"} {
+		if !strings.Contains(body, step) {
+			t.Fatalf("the answer does not name the step %q: %s", step, body)
+		}
+	}
+}
+
 func TestUploadRoute_MergeRefusalAudit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -62,9 +73,8 @@ func TestUploadRoute_MergeRefusalAudit(t *testing.T) {
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
 				t.Fatalf("got %d %s", rec.Code, rec.Body)
 			}
-			// A refused state of an apply is in no stored version.
-			if tc.status == http.StatusConflict && !strings.Contains(rec.Body.String(), "keep errored.tfstate") {
-				t.Fatalf("the answer does not tell the person to keep the state: %s", rec.Body)
+			if tc.status == http.StatusConflict {
+				checkUnsavedStateSteps(t, rec.Body.String())
 			}
 			entries := deniedEntries(store)
 			if len(entries) != 1 || entries[0].Subject != "tester" || entries[0].Namespace != "acme" ||
