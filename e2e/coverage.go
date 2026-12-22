@@ -248,6 +248,7 @@ func CoverageAllowlist() []AllowEntry {
 		approvalRuleAllowEntries(),
 		gateObjectAllowEntries(),
 		pathSetAllowEntries(),
+		ownershipRuleAllowEntries(),
 		delegationAllowEntries(),
 		namespacePrincipalAllowEntries(),
 		auditSinkAllowEntries(),

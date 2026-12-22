@@ -249,6 +249,7 @@ func gateScenarioResources() []gateScenarioResource {
 		{"ApprovalRules", "ApprovalRule", "approval-rules", ruleDoc, false},
 		{"", "ApprovalDefault", "approval-default", platformDefault, true},
 		{"PathSets", "PathSet", "path-sets", networkSetDoc, false},
+		{"OwnershipRules", "OwnershipRule", "ownership-rules", ownersDoc, false},
 	}
 }
 
@@ -280,7 +281,7 @@ func gateObjectScenarios() map[string]headertest.Scenario {
 			out["set"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodPut, item, res.doc)
 			out["delete"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodDelete, item, "")
 
-			if res.segment == "path-sets" {
+			if res.segment == "path-sets" || res.segment == "ownership-rules" {
 				out["set"+sc.infix+res.singular] = createOrReplaceScenario(item, list+"/new", res.doc)
 			}
 		}

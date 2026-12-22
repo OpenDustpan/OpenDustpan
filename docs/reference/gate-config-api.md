@@ -3,7 +3,8 @@
 A gate says whether a change may go on. An access limit takes away an action that
 a grant gives. An approval rule names the approvers and the count that a gate
 asks for. An approval default sets the approval for each change of a scope. A
-path set gives an ID to a group of file paths. The
+path set gives an ID to a group of file paths. An ownership rule names the people
+who approve a change of some file paths. The
 gate configuration API stores, reads, lists, replaces and deletes these objects.
 The [guide to gates and access limits on state writes](../guides/state-write-gates.md)
 explains what the server checks and what a refusal looks like. The
@@ -76,6 +77,10 @@ The rows of this table hold for a namespace, a collection and a unit:
 | `GET {scope}/path-sets/{id}` | `namespace:read-gates` | One path set |
 | `PUT {scope}/path-sets/{id}` | `namespace:manage-gates` | The stored path set |
 | `DELETE {scope}/path-sets/{id}` | `namespace:manage-gates` | Status 204 |
+| `GET {scope}/ownership-rules` | `namespace:read-gates` | The ownership rules stored at the scope, ordered by ID |
+| `GET {scope}/ownership-rules/{id}` | `namespace:read-gates` | One ownership rule |
+| `PUT {scope}/ownership-rules/{id}` | `namespace:manage-gates` | The stored ownership rule |
+| `DELETE {scope}/ownership-rules/{id}` | `namespace:manage-gates` | Status 204 |
 
 Each action applies to the namespace of the path, also for a collection or a unit
 of that namespace. A list shows the objects stored at its own scope. It does not
@@ -109,16 +114,16 @@ The pack has no approval rule.
 
 ## The installation
 
-The installation holds gates, access limits, approval rules and path sets. They act on every
+The installation holds gates, access limits, approval rules, path sets and ownership rules. They act on every
 namespace. A route of the installation has no scope prefix. The installation
 holds no approval default, so no route of the installation has one.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |
-| `GET /gates`, `GET /access-limits`, `GET /approval-rules`, `GET /path-sets` | `installation:read-gates` | The objects stored at the installation, ordered by ID |
-| `GET /gates/{id}`, `GET /access-limits/{id}`, `GET /approval-rules/{id}`, `GET /path-sets/{id}` | `installation:read-gates` | One object |
-| `PUT /gates/{id}`, `PUT /access-limits/{id}`, `PUT /approval-rules/{id}`, `PUT /path-sets/{id}` | `installation:manage-gates` | The stored object |
-| `DELETE /gates/{id}`, `DELETE /access-limits/{id}`, `DELETE /approval-rules/{id}`, `DELETE /path-sets/{id}` | `installation:manage-gates` | Status 204 |
+| `GET /gates`, `GET /access-limits`, `GET /approval-rules`, `GET /path-sets`, `GET /ownership-rules` | `installation:read-gates` | The objects stored at the installation, ordered by ID |
+| `GET /gates/{id}`, `GET /access-limits/{id}`, `GET /approval-rules/{id}`, `GET /path-sets/{id}`, `GET /ownership-rules/{id}` | `installation:read-gates` | One object |
+| `PUT /gates/{id}`, `PUT /access-limits/{id}`, `PUT /approval-rules/{id}`, `PUT /path-sets/{id}`, `PUT /ownership-rules/{id}` | `installation:manage-gates` | The stored object |
+| `DELETE /gates/{id}`, `DELETE /access-limits/{id}`, `DELETE /approval-rules/{id}`, `DELETE /path-sets/{id}`, `DELETE /ownership-rules/{id}` | `installation:manage-gates` | Status 204 |
 
 Both actions apply to the installation object. The installation operator and the
 site administrator hold them. A holder of `namespace:read-gates` or
@@ -221,7 +226,17 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   "$SCOPE/path-sets/network"
 ```
 
-To replace or delete a path set, add the version that you read, for example
+An ownership rule. The group `platform` must exist, with at least one member. The
+first `PUT` makes the rule, and an access token can send it:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" "$SCOPE/ownership-rules"
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"count":1,"approvers":{"groups":["platform"]},"paths":["modules/net/**"]}' \
+  "$SCOPE/ownership-rules/network"
+```
+
+To replace or delete a path set or an ownership rule, add the version that you read, for example
 `-H 'If-Match: "1"'`.
 
 To delete an object, send `-X DELETE` with the three headers and the path of the
@@ -234,7 +249,7 @@ An ID has 1 to 63 characters: lowercase letters, digits and `-`, and it does not
 start with `-`. An ID that starts with `builtin/` is for a gate that only the
 server makes. A request cannot name it. The IDs `default` and `owners` are not
 valid for an approval rule. A scope holds at most 256 gates, 64 access limits,
-64 approval rules and 64 path sets.
+64 approval rules, 64 path sets and 256 ownership rules.
 
 ## Versions
 
@@ -246,13 +261,13 @@ same value in quotes. A new object has version 1.
   of the object answers the current version in the `ETag` header. Read it, then
   repeat the change with that version.
 - A `PUT` without `If-Match` makes a new object. If the object exists, the `PUT`
-  replaces it, except for a path set.
+  replaces it, except for a path set and an ownership rule.
 - A `DELETE` with `If-Match` deletes that version only. Without it, the
   `DELETE` deletes the stored version. For an object that does not exist, the
   answer is 404.
-- A replace and a delete of a path set need `If-Match`. Without it, the answer is
-  428 with `request.precondition-required`, and the path set does not change. A
-  `PUT` with `If-Match: "0"` also makes a new path set.
+- A replace and a delete of a path set or of an ownership rule need `If-Match`.
+  Without it, the answer is 428 with `request.precondition-required`, and the
+  object does not change. A `PUT` with `If-Match: "0"` also makes a new object.
 
 ## The gate document
 
@@ -477,6 +492,72 @@ A narrower scope cannot use the ID of a path set of a wider scope, and a wider
 scope cannot use the ID of a path set of a narrower scope. The answer is 422 with
 `gate.invalid`, and the message names the other scope.
 
+## The ownership rule document
+
+An ownership rule names the people who approve a change of some file paths. The
+server stores ownership rules. It does not evaluate them yet, so a rule asks for
+no approval today.
+
+| Field | Content |
+| --- | --- |
+| `mode` | `evaluate` or `enforce`. A new rule with no `mode` is in `evaluate` mode. |
+| `paths` | At most 64 globs, with the grammar of [the path set document](#the-path-set-document). No glob means each path. |
+| `when` | At most 20 entries, in order. Each entry has `if`, a condition over the facts of `change.planned` with at most 4 KiB, and `result`: `auto` for no approval of this rule, or `never` for an approval. The first entry that matches gives the result. |
+| `approvers` | One or more names in `groups` or `users`. An ownership rule cannot use `unitOwners`. |
+| `count` | The number of approvals, 1 or more |
+| `freshAuthSeconds` | How recent the sign-in of an approver must be, or `null` |
+
+An answer also holds `id`, `version` and `enforced`. The value of `enforced` is
+false when the installation setting `freshAuthEnabled` is off. The body holds at
+most 64 KiB.
+
+This rule asks for two approvals of the group `platform` for a change of the
+network module. A scheduled run that destroys nothing needs none:
+
+```json
+{
+  "mode": "evaluate",
+  "paths": ["modules/net/**"],
+  "when": [
+    {"if": "!context.plan.available || context.plan.destroy > 0", "result": "never"},
+    {"if": "context.source.kind == \"schedule\"", "result": "auto"}
+  ],
+  "approvers": {"groups": ["platform"]},
+  "count": 2
+}
+```
+
+The server refuses an entry that is not valid with 422 and `gate.invalid`. The
+message names the position of the entry, for example `when[0]`. A condition can
+read a path set of the scope or of a wider scope, as a gate does.
+
+A narrower scope cannot use the ID of an ownership rule of a wider scope, and a
+wider scope cannot use the ID of a rule of a narrower scope. The answer is 422
+with `gate.invalid`, and the message names the other scope.
+
+### Changes that an access token can make
+
+With `freshAuthEnabled` on, these writes need a console session with a recent
+sign-in. An access token gets 403 with `mfa.fresh-step-required`:
+
+- Each delete.
+- Each change of a rule that is in `enforce` mode before or after the change, also
+  a change that makes the rule stricter.
+- A write that adds or changes an `auto` entry. A change of the entries before an
+  `auto` entry changes that entry too, because it can then match other changes.
+- A change that lowers `count`, that makes `freshAuthSeconds` longer or removes
+  it, or that changes `paths` or `approvers`. The server does not compute which
+  list of paths or approvers is stricter, so it asks for a sign-in for each change
+  of them.
+
+An access token can make each other write, for example a new rule with no `auto`
+entry, a higher `count` in `evaluate` mode or a new `never` entry at the end.
+
+An access token can also make a new rule in `enforce` mode. When the server
+evaluates ownership rules, such a rule can block each merge of the stacks and
+workspaces that it covers. Give `namespace:manage-gates` only to the automation
+that must have it.
+
 ## Audit entries
 
 Each successful change at a namespace, a collection or a unit writes one audit
@@ -495,17 +576,26 @@ new version, and the reason of the request, if it has one.
 | A delete of an approval default | `namespace:delete-approval-default` |
 | A set of a path set | `namespace:set-path-set` |
 | A delete of a path set | `namespace:delete-path-set` |
+| A set of an ownership rule | `namespace:set-ownership-rule` |
+| A delete of an ownership rule | `namespace:delete-ownership-rule` |
 
 A change at the installation writes its entry in the audit log of the installation
 (`@server`), with the action `installation:set-gate`, `installation:delete-gate`,
 `installation:set-access-limit`, `installation:delete-access-limit`,
 `installation:set-approval-rule`, `installation:delete-approval-rule`,
-`installation:set-path-set` or `installation:delete-path-set`. The entry
+`installation:set-path-set`, `installation:delete-path-set`,
+`installation:set-ownership-rule` or `installation:delete-ownership-rule`. The entry
 names the caller. The object of the entry is the scope key of the object, for
 example `installation/gates/no-unlock`.
 
 When a set changes the mode of a gate, the entry also holds the old and the new
 mode, as the change `gate/<id>.mode`.
+
+When a set of an ownership rule adds or changes an `auto` entry, the entry in the
+audit log holds the condition, as the change
+`ownership-rule/<id>.when[<position>].auto`. A refused write of an ownership rule
+has the outcome `denied`. Its reason holds the error code, the ID of the rule and,
+for a rule that is not valid, the cause.
 
 ## Errors
 
@@ -513,18 +603,18 @@ Each answer holds the field `errorCode`.
 
 | Status | `errorCode` | Cause | The command that helps |
 | --- | --- | --- | --- |
-| 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document), of [the access limit document](#the-access-limit-document) or of [the path set document](#the-path-set-document), with no `id` and no `scope` |
+| 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document), of [the access limit document](#the-access-limit-document) of [the path set document](#the-path-set-document) or of [the ownership rule document](#the-ownership-rule-document), with no `id` and no `scope` |
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
-| 403 | `mfa.fresh-step-required` | The change has no recent sign-in, or the caller uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
+| 403 | `mfa.fresh-step-required` | The change has no recent sign-in, or the caller uses an access token. For an ownership rule, see [the changes that an access token can make](#changes-that-an-access-token-can-make). | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
-| 428 | `request.precondition-required` | A replace or a delete of a path set has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
+| 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
-| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
+| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
 | 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

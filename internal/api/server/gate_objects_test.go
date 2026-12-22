@@ -1242,13 +1242,15 @@ func roleOnInstallation(t *testing.T, role string) gateAuthorizer {
 // body.
 type installationKind struct{ segment, doc string }
 
-// installationKinds returns the four kinds that the installation holds.
+// installationKinds returns the five kinds that the installation holds.
 func installationKinds() []installationKind {
 	return []installationKind{
 		{"gates", freezeGateDoc},
 		{"access-limits", noWritesDoc},
 		{"approval-rules", `{"count":1,"approvers":{"groups":["ops"]}}`},
 		{"path-sets", networkSetDoc},
+		// Each write of a rule with an auto entry needs a fresh sign-in.
+		{"ownership-rules", ownersWith("evaluate", 1, autoEntry)},
 	}
 }
 
@@ -1724,10 +1726,11 @@ func installationWriteBody(t *testing.T) {
 	}
 
 	hostile := map[string]string{
-		"gates":          pad(`{"decisionPoint":"state.write","outcome":"deny","message":"`, `"}`),
-		"access-limits":  pad(`{"policy":"`, `"}`),
-		"approval-rules": pad(`{"count":1,"approvers":{"groups":["`, `"]}}`),
-		"path-sets":      pad(`{"globs":["`, `"]}`),
+		"gates":           pad(`{"decisionPoint":"state.write","outcome":"deny","message":"`, `"}`),
+		"access-limits":   pad(`{"policy":"`, `"}`),
+		"approval-rules":  pad(`{"count":1,"approvers":{"groups":["`, `"]}}`),
+		"path-sets":       pad(`{"globs":["`, `"]}`),
+		"ownership-rules": pad(`{"count":1,"approvers":{"groups":["`, `"]}}`),
 	}
 
 	for _, k := range installationKinds() {
@@ -1847,7 +1850,8 @@ func installationWriteAudit(t *testing.T) {
 		gate.AuditInstallationSetGate, gate.AuditInstallationDeleteGate, gate.AuditInstallationSetAccessLimit,
 		gate.AuditInstallationDeleteAccessLimit, gate.AuditInstallationSetApprovalRule,
 		gate.AuditInstallationDeleteApprovalRule, gate.AuditInstallationSetPathSet,
-		gate.AuditInstallationDeletePathSet,
+		gate.AuditInstallationDeletePathSet, gate.AuditInstallationSetOwnershipRule,
+		gate.AuditInstallationDeleteOwnershipRule,
 	} {
 		if !seen[action] {
 			t.Errorf("no entry with the action %s", action)
@@ -1933,6 +1937,14 @@ func (r *recordingGates) PathSet(_ context.Context, scope gate.Scope, _ gate.ID)
 	r.record(scope)
 
 	return gate.PathSet{}, gate.ErrNotFound
+}
+
+func (r *recordingGates) OwnershipRule(
+	_ context.Context, scope gate.Scope, _ gate.ID,
+) (gate.OwnershipRule, error) {
+	r.record(scope)
+
+	return gate.OwnershipRule{}, gate.ErrNotFound
 }
 
 func (r *recordingGates) ApprovalDefault(_ context.Context, scope gate.Scope) (gate.ApprovalDefault, error) {
@@ -2021,6 +2033,7 @@ func checkValidRequestsReachThePort(t *testing.T, h http.Handler, port *recordin
 
 	want := []gate.Scope{
 		gate.InstallationScope(), gate.InstallationScope(), gate.InstallationScope(), gate.InstallationScope(),
+		gate.InstallationScope(),
 		gate.CollectionScope("acme", "payments"),
 	}
 

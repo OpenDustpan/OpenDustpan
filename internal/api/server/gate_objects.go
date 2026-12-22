@@ -111,7 +111,7 @@ func gateObjectScopes() []gateObjectScope {
 }
 
 // gateObjectResources returns the gates, the access limits, the approval rules,
-// the approval default and the path sets.
+// the approval default, the path sets and the ownership rules.
 func gateObjectResources() []gateObjectResource {
 	return []gateObjectResource{
 		{
@@ -155,6 +155,17 @@ func gateObjectResources() []gateObjectResource {
 			segment: "path-sets", plural: "PathSets", singular: "PathSet", tag: tagPathSets,
 			listBody: pathSetListSchema, itemBody: pathSetSchema, reasonQuery: true, matchRequired: true, single: false,
 		},
+		{
+			segment:       "ownership-rules",
+			plural:        "OwnershipRules",
+			singular:      "OwnershipRule",
+			tag:           tagOwnershipRules,
+			listBody:      ownershipRuleListSchema,
+			itemBody:      ownershipRuleSchema,
+			reasonQuery:   false,
+			matchRequired: true,
+			single:        false,
+		},
 	}
 }
 
@@ -166,7 +177,8 @@ func (sc *gateObjectScope) holds(res *gateObjectResource) bool {
 // gateObjectRoutes returns the rows of the gates, the access limits, the
 // approval rules, the approval defaults and the path sets of each scope level. A read needs
 // the read action of its level, and a write needs the manage action of its
-// level and a fresh sign-in.
+// level and a fresh sign-in. The handlers of the ownership rules ask for the
+// sign-in themselves, because only some of their writes need it.
 func (h *Handler) gateObjectRoutes() []Route {
 	scopes, resources := gateObjectScopes(), gateObjectResources()
 	routes := make([]Route, 0, len(scopes)*len(resources)*routesPerObject)
@@ -185,6 +197,9 @@ func (h *Handler) gateObjectRoutes() []Route {
 		},
 		"approval-default": {nil, h.readApprovalDefault, h.writeApprovalDefault, h.removeApprovalDefault},
 		"path-sets":        {h.listPathSets, h.readPathSet, h.writePathSet, h.removePathSet},
+		"ownership-rules": {
+			h.listOwnershipRules, h.readOwnershipRule, h.writeOwnershipRule, h.removeOwnershipRule,
+		},
 	}
 
 	for i := range scopes {
@@ -201,6 +216,14 @@ func (h *Handler) gateObjectRoutes() []Route {
 			return h.fresh(sc.manage, h.auditGateRefusal(sc.manage, serve))
 		}
 
+		stepInHandler := func(serve RouteHandler) RouteHandler {
+			return h.auditGateRefusal(sc.manage, func(
+				w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+			) {
+				serve(w, r.WithContext(h.withFreshness(r.Context())), p, obj)
+			})
+		}
+
 		for j := range resources {
 			res := &resources[j]
 			if !sc.holds(res) {
@@ -208,6 +231,12 @@ func (h *Handler) gateObjectRoutes() []Route {
 			}
 
 			serve := bound[res.segment]
+			guard := fresh
+
+			if res.segment == tagOwnershipRules {
+				guard = stepInHandler
+			}
+
 			path := sc.base + "/" + res.segment
 
 			if res.single {
@@ -225,8 +254,8 @@ func (h *Handler) gateObjectRoutes() []Route {
 			routes = append(routes,
 				row(http.MethodGet, path, sc.read, serve.list),
 				row(http.MethodGet, item, sc.read, serve.read),
-				row(http.MethodPut, item, sc.manage, fresh(serve.write)),
-				row(http.MethodDelete, item, sc.manage, fresh(serve.remove)),
+				row(http.MethodPut, item, sc.manage, guard(serve.write)),
+				row(http.MethodDelete, item, sc.manage, guard(serve.remove)),
 			)
 		}
 	}
@@ -304,6 +333,14 @@ var (
 	accessLimitSchema     = apidesc.Typed[accessLimitBody]("AccessLimit")
 	accessLimitListSchema = apidesc.Typed[accessLimitListBody](
 		"ListAccessLimitsResponse", apidesc.Named[accessLimitBody]("AccessLimit"),
+	)
+	ownershipRuleSchema = apidesc.Typed[ownershipRuleBody](
+		"OwnershipRule", apidesc.Named[ownershipEntryBody]("OwnershipEntry"),
+		apidesc.Named[approversBody]("Approvers"),
+	)
+	ownershipRuleListSchema = apidesc.Typed[ownershipRuleListBody](
+		"ListOwnershipRulesResponse", apidesc.Named[ownershipRuleBody]("OwnershipRule"),
+		apidesc.Named[ownershipEntryBody]("OwnershipEntry"), apidesc.Named[approversBody]("Approvers"),
 	)
 	pathSetSchema     = apidesc.Typed[pathSetBody]("PathSet")
 	pathSetListSchema = apidesc.Typed[pathSetListBody]("ListPathSetsResponse", apidesc.Named[pathSetBody]("PathSet"))

@@ -127,7 +127,7 @@ func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	prev, sent, err := pathSetVersion(r)
+	prev, sent, err := putVersion(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -195,9 +195,9 @@ func (h *Handler) removePathSet(w http.ResponseWriter, r *http.Request, p identi
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// pathSetVersion returns the version that a put replaces, and whether the
-// request sent it. The version 0 means that the path set must be new.
-func pathSetVersion(r *http.Request) (int64, bool, error) {
+// putVersion returns the version that a put replaces, and whether the request
+// sent it. The version 0 means that the object must be new.
+func putVersion(r *http.Request) (int64, bool, error) {
 	if apidesc.Header(r, "If-Match") == noVersion {
 		return 0, true, nil
 	}
