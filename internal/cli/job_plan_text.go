@@ -52,7 +52,7 @@ func (p *jobPlan) text(job string) string {
 	fmt.Fprintf(&b, "Values that are unknown until the apply: %d\n", p.UnknownValues)
 
 	if n := p.notStored(); n > 0 {
-		fmt.Fprintf(&b, "Values that the plan does not hold, and that can also be unknown: %d\n", n)
+		fmt.Fprintf(&b, "Listed values that the plan does not hold, and that can also be unknown: %d\n", n)
 	}
 
 	fmt.Fprintf(&b, "Outputs that change (not listed): %s\n", countText(p.NotListed.Outputs))
@@ -236,10 +236,53 @@ func (v *jobPlanValue) texts() [2]string {
 
 	start := 0
 	if max(len(before), len(after)) > maxShownValue && same > maxShownValue/2 {
-		start = same - sameShown
+		start = escapeStart(before, same-sameShown)
 	}
 
-	return [2]string{cutText(before, start), cutText(after, start)}
+	out := [2]string{cutText(before, start), cutText(after, start)}
+
+	// The first difference must not hide that there is another one.
+	restBefore, restAfter := before[shownEnd(before, start):], after[shownEnd(after, start):]
+	if restBefore != "" && restAfter != "" && restBefore != restAfter {
+		out[1] += " (the characters that are not shown differ too)"
+	}
+
+	return out
+}
+
+// shownEnd returns the end of the part of text that shows from start.
+func shownEnd(text string, start int) int {
+	if len(text)-start <= maxShownValue {
+		return len(text)
+	}
+
+	return escapeStart(text, start+maxShownValue)
+}
+
+// escapeStart returns at, or the start of the escape of JSON that at is in. A
+// part of an escape would read as other characters.
+func escapeStart(text string, at int) int {
+	i := 0
+
+	for i < at {
+		step := 1
+
+		if text[i] == '\\' {
+			step = len(`\n`)
+
+			if text[i+1] == 'u' {
+				step = len(`\u0020`)
+			}
+		}
+
+		if i+step > at {
+			break
+		}
+
+		i += step
+	}
+
+	return i
 }
 
 // valueText returns the JSON text of a value: one line of ASCII with no space.
@@ -257,7 +300,7 @@ func valueText(value jsontext.Value) string {
 // cutText returns at most maxShownValue characters of text from start, and says
 // how much it left out. The text has no space, so it cannot look like the note.
 func cutText(text string, start int) string {
-	end := min(start+maxShownValue, len(text))
+	end := shownEnd(text, start)
 	shown := text[start:end]
 
 	if start > 0 {

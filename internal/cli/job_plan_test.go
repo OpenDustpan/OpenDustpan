@@ -75,7 +75,7 @@ End of plan pln-1
 Changes: 1 replace, 1 create, 1 update
 Changes that need attention: 1
 Values that are unknown until the apply: 2
-Values that the plan does not hold, and that can also be unknown: 1
+Listed values that the plan does not hold, and that can also be unknown: 1
 Outputs that change (not listed): 2
 Resources with drift (not listed): the plan does not tell
 `
@@ -369,6 +369,21 @@ func TestJobPlanCutsALongValue(t *testing.T) {
 			fmt.Sprintf(value, long[:150]+"b"), fmt.Sprintf(value, long[:150]+"c"),
 			`"` + long[:150] + `b" -> "` + long[:150] + `c"` + "\n",
 		},
+		"two differences": {
+			fmt.Sprintf(value, "1"+long+"Deny"), fmt.Sprintf(value, "2"+long+"Allow"),
+			`"1` + strings.Repeat("a", 198) + ` (807 more characters, see --output json) -> "2` +
+				strings.Repeat("a", 198) + " (808 more characters, see --output json)" +
+				" (the characters that are not shown differ too)\n",
+		},
+		"a cut inside an escape": {
+			fmt.Sprintf(value, strings.Repeat(" ", 200)+long[:1]+"b"), fmt.Sprintf(value, strings.Repeat(" ", 200)+long[:1]+"c"),
+			`(1159 characters are the same) ` + strings.Repeat(`\u0020`, 7) + `ab" -> ` +
+				`(1159 characters are the same) ` + strings.Repeat(`\u0020`, 7) + `ac"` + "\n",
+		},
+		"a cut inside a short escape": {
+			`{"state":"absent"}`, fmt.Sprintf(value, strings.Repeat(`\\`, 150)),
+			`(no value) -> "` + strings.Repeat(`\\`, 99) + " (103 more characters, see --output json)\n",
+		},
 		"two large values": {
 			`{"state":"omitted","size":20000}`, `{"state":"omitted","size":20000}`,
 			"(too large to show: 20000 bytes) -> (too large to show: 20000 bytes) (the two values differ)\n",
@@ -381,7 +396,7 @@ func TestJobPlanCutsALongValue(t *testing.T) {
 		}
 
 		got := showPlan(t, planOf(`"create":1`, 0, change), "--output", "json")
-		if strings.Contains(tc.after, "omitted") == strings.Contains(got.Output, long[:150]) {
+		if strings.Contains(tc.after, long[:150]) != strings.Contains(got.Output, long[:150]) {
 			t.Errorf("%s: the JSON output does not hold the whole value", name)
 		}
 	}
