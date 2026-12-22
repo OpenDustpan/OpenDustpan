@@ -186,19 +186,14 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
-	// The command gives this declaration too, because an option sets its static
-	// value. The server always uses its own declaration, so that a declaration
-	// of the caller cannot change the default or the security rule of the key.
-	fresh := setting.FreshAuthEnabledDeclaration()
-	out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
-		return d.Key == fresh.Key && d.Level == fresh.Level
-	})
-	out = append(out, fresh)
-
-	for _, d := range mfa.SettingDeclarations() {
-		if !given[d.Key] {
-			out = append(out, d)
-		}
+	// The command gives these declarations too. The server always uses its own
+	// ones, so that a declaration of the caller cannot change the default or the
+	// security rule of a key.
+	for _, own := range append(mfa.SettingDeclarations(), setting.FreshAuthEnabledDeclaration()) {
+		out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
+			return d.Key == own.Key && d.Level == own.Level
+		})
+		out = append(out, own)
 	}
 
 	out = append(out, ipAllowlistNamespaceDeclarations()...)

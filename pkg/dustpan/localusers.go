@@ -47,7 +47,13 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 	}
 
 	settingsSvc := newSettingService(cfg, cfg.namespaceStore)
-	mfaPolicy := mfaPolicyOf(settingsSvc)
+
+	// With no settings, nobody can turn built-in MFA on. A nil service never
+	// goes into the interface.
+	var mfaPolicy mfa.PolicySource
+	if settingsSvc != nil {
+		mfaPolicy = mfasvc.NewSettingsPolicy(settingsSvc)
+	}
 
 	if setErr := wireBreakGlassLimit(cfg, deps, settingsSvc, serverAudit); setErr != nil {
 		return none, setErr

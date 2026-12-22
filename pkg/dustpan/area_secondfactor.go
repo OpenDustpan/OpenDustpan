@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
-	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // secondFactorWiring holds the gate between a password and a session, and the
@@ -33,29 +32,17 @@ type secondFactorStore interface {
 	secret.InstallationKeyStore
 }
 
-// mfaPolicyOf returns the policy of built-in MFA over the settings, or nil when
-// the server keeps no settings: nobody can turn built-in MFA on then.
-//
-//nolint:ireturn // The services take the port.
-func mfaPolicyOf(settingsSvc *setting.Service) mfa.PolicySource {
-	if settingsSvc == nil {
-		return nil
-	}
+// pendingSweep prunes the pending sign-ins of a store. The store is nil when it
+// keeps none.
+type pendingSweep struct{ store mfa.PendingStore }
 
-	return mfasvc.NewSettingsPolicy(settingsSvc)
-}
-
-// pendingSignInsOf returns the pending sign-ins of store, or nil when it keeps
-// none.
-//
-//nolint:ireturn // The schedule takes the port.
-func pendingSignInsOf(store namespace.Store) mfa.PendingStore {
+func newPendingSweep(store namespace.Store) pendingSweep {
 	pending, ok := store.(mfa.PendingStore)
 	if !ok {
-		return nil
+		return pendingSweep{store: nil}
 	}
 
-	return pending
+	return pendingSweep{store: pending}
 }
 
 // newSecondFactorGate builds the gate between a password and a session.

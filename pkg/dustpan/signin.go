@@ -413,11 +413,11 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 	default:
 	}
 
-	if s.pendingSignIns == nil {
+	if s.pendingSignIns.store == nil {
 		return
 	}
 
-	n, err = s.pendingSignIns.PrunePending(ctx, s.signInRequests.Now())
+	n, err = s.pendingSignIns.store.PrunePending(ctx, s.signInRequests.Now())
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
