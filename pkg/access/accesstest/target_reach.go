@@ -57,9 +57,18 @@ func testTargetReachDisabledChain(t *testing.T, s access.Store) {
 		t.Fatalf("group reaches: %v", err)
 	}
 
+	// The batch must read the target subjects when the port has them.
+	writeConfig := reachConfig(rs)
+	writeConfig.Callers = writeCallers{Callers: rs, disabled: "svc-b"}
+
+	writeBatch, err := access.GroupReaches(t.Context(), writeConfig, []string{group.ID})
+	if err != nil {
+		t.Fatalf("group reaches with the callers of a write: %v", err)
+	}
+
 	targets := map[string]access.TargetReach{
 		"principal": targetReachOf(t, rs, "prn-a"), "disabled root": targetReachOf(t, rs, "prn-b"),
-		"group": groupTarget, "group batch": batch[group.ID],
+		"group": groupTarget, "group batch": batch[group.ID], "group batch in a write": writeBatch[group.ID],
 	}
 	backup := []access.HeldAction{{Action: identity.ActionServerBackup, Object: server}}
 
@@ -125,6 +134,8 @@ func testTargetReachDisabledBot(t *testing.T, s access.Store) {
 	cfg := reachConfig(rs)
 	cfg.Principals = disabledBot{PrincipalNamespaces: rs, rec: rec}
 
+	checkListedDisabledBot(t, rs, rec)
+
 	caller, err := access.ReachOf(t.Context(), cfg, "prn-a")
 	if err != nil {
 		t.Fatalf("reach: %v", err)
@@ -150,6 +161,60 @@ func testTargetReachDisabledBot(t *testing.T, s access.Store) {
 			t.Errorf("the target does not count %s of the disabled principal of the namespace", action)
 		}
 	}
+}
+
+// writeCallers reads callers as a write transaction does: SubjectsOf gives the
+// principal with the subject disabled no subject, and GrantTargetSubjects gives
+// its subjects.
+type writeCallers struct {
+	access.Callers
+
+	disabled string
+}
+
+func (w writeCallers) SubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	if subject == w.disabled {
+		return nil, nil
+	}
+
+	return w.Callers.SubjectsOf(ctx, subject)
+}
+
+func (w writeCallers) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
+	return w.Callers.SubjectsOf(ctx, subject)
+}
+
+// checkListedDisabledBot checks the filter of the namespace list alone: the
+// list gives rec as disabled, and the read of the record still gives it as
+// enabled. The caller must get nothing through it.
+func checkListedDisabledBot(t *testing.T, rs reachStore, rec principal.Principal) {
+	t.Helper()
+
+	cfg := reachConfig(rs)
+	cfg.Principals = listedDisabledBot{PrincipalNamespaces: rs, list: disabledBot{PrincipalNamespaces: rs, rec: rec}}
+
+	caller, err := access.ReachOf(t.Context(), cfg, "prn-a")
+	if err != nil {
+		t.Fatalf("reach over a list with a disabled principal: %v", err)
+	}
+
+	if reachHas(t, caller, identity.ActionNamespaceRead, identity.NamespaceObject("acme")) {
+		t.Error("a caller acts as a principal that the list of the namespace gives as disabled")
+	}
+}
+
+// listedDisabledBot reads the list of a namespace from list and each record
+// from the embedded port.
+type listedDisabledBot struct {
+	access.PrincipalNamespaces
+
+	list disabledBot
+}
+
+func (l listedDisabledBot) ListNamespacePrincipals(
+	ctx context.Context, ns namespace.Name, q principal.Query,
+) ([]principal.Principal, int64, error) {
+	return l.list.ListNamespacePrincipals(ctx, ns, q)
 }
 
 // disabledBot answers rec for its principal, also in the list of a namespace.
