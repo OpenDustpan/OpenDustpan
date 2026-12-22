@@ -301,6 +301,9 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 
 	checkBreakGlassLimitSetting(t, env)
 
+	// Built-in MFA asks a break-glass account for nothing more than its passkey.
+	turnMFAOn(t, env)
+
 	const reason = "the identity provider is down"
 
 	body := p.finishBody(t, webauthntest.For(p.begin(t)), reason)

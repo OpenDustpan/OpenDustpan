@@ -63,18 +63,24 @@ func runSecondFactorOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Install
 	user := makePasswordlessUser(t, env)
 	setPassword(t, env, user.SetUpCode)
 
-	auth, cred := env.SeedPasskey(t.Context(), t, user.PrincipalID, "maintainer")
-	p := newPasskeySignInClient(t, env, auth, cred)
-
 	const password = `{"userName":"pat","password":"` + e2ePassword + `"}`
 
-	p.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password", password, asBrowser("")).
+	localClient{env: env, browser: env.BrowserClient(t)}.
+		send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password", password, asBrowser("")).
 		want(t, "password while MFA is off", http.StatusNoContent, "")
 
 	turnMFAOn(t, env)
 
-	// A new browser, so that the session of the step before does not count.
-	p = newPasskeySignInClient(t, env, auth, cred)
+	// The installation has no SSO provider and no value for the password
+	// sign-in, so a person with no factor still signs in.
+	localClient{env: env, browser: env.BrowserClient(t)}.
+		send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password", password, asBrowser("")).
+		want(t, "password of a person with no factor while MFA is on", http.StatusNoContent, "")
+
+	refuseMFALockout(t, env)
+
+	auth, cred := env.SeedPasskey(t.Context(), t, user.PrincipalID, "maintainer")
+	p := newPasskeySignInClient(t, env, auth, cred)
 
 	p.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password", password, asBrowser("")).
 		want(t, "password of a person with a factor", http.StatusAccepted, "")
@@ -119,15 +125,37 @@ func setPassword(t *testing.T, env *e2e.Env, setUpCode string) {
 func turnMFAOn(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
+	if resp := patchSettings(t, env, `{"mfa.enabled":true}`); resp.Status != http.StatusOK {
+		t.Fatalf("turn MFA on = %d: %s", resp.Status, resp.Body)
+	}
+}
+
+// refuseMFALockout sets the password sign-in to on while MFA is on. The server
+// refuses it: a person with no factor could not sign in next to an SSO provider.
+func refuseMFALockout(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	resp := patchSettings(t, env, `{"signIn.localPassword.enabled":"true"}`)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(string(resp.Body), "mfa.enabled") {
+		t.Fatalf("password sign-in on next to MFA = %d: %s, want 400 with the reason", resp.Status, resp.Body)
+	}
+}
+
+// patchSettings changes the settings of the installation with patch.
+func patchSettings(t *testing.T, env *e2e.Env, patch string) e2e.APIResponse {
+	t.Helper()
+
 	read, _ := settingsRead(t.Context(), t, env, settingsRoute)
 
 	resp, err := env.ServerAPIStatusKeyed(t.Context(), e2e.TypedRequest{
 		Token: env.AdminToken(), Method: http.MethodPatch, Path: settingsRoute,
-		ContentType: "application/merge-patch+json", Body: `{"mfa.enabled":true}`, IfMatch: read.Header.Get("ETag"),
+		ContentType: "application/merge-patch+json", Body: patch, IfMatch: read.Header.Get("ETag"),
 	}, e2e.NewIdempotencyKey())
-	if err != nil || resp.Status != http.StatusOK {
-		t.Fatalf("turn MFA on = %d, %v: %s", resp.Status, err, resp.Body)
+	if err != nil {
+		t.Fatalf("change the settings: %v", err)
 	}
+
+	return resp
 }
 
 // serverTime returns the time that the server gives in its answer.

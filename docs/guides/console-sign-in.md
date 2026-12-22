@@ -160,8 +160,8 @@ The rules:
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
   409 with the code `local-user.no-sign-in-path`, the server changes
   nothing, and it writes an audit entry with the outcome `denied`. Else no
-  person could sign in. Set `signIn.localPassword.enabled` to `"true"` or
-  to `null` first, or add another identity provider. When the server
+  person could sign in. Set `signIn.localPassword.enabled` to `null` first,
+  or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
 - A change from a console session needs a sign-in inside the token

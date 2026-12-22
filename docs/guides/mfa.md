@@ -75,7 +75,9 @@ either, because that needs a session. So this version refuses `mfa.enabled` at
 - The settings API answers `400` with the reason, for each order of the changes.
 - The server does not start when a static value makes the two values `true`.
 - When the two values are in the database, for example after a restore, the
-  server starts and writes a warning to the log. Change one of the two values.
+  server starts and writes a warning to the log. Next to an identity provider, a
+  person with a local or LDAP password and no factor cannot sign in until you
+  change one of the two values.
 
 The rule applies also with no identity provider, because you can add one later.
 Without a value of its own, `signIn.localPassword.enabled` is on when the

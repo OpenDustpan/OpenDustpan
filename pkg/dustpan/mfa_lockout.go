@@ -15,7 +15,7 @@ import (
 // "true" cannot be on together.
 const mfaLockoutReason = "with " + mfa.SettingEnabled + " on, " + localuser.SettingEnabled +
 	" cannot be \"true\" in this version: next to an SSO provider, a local user with no second factor could not " +
-	"sign in. Delete the value of " + localuser.SettingEnabled + ", or turn " + mfa.SettingEnabled + " off"
+	"sign in. Delete the value of " + localuser.SettingEnabled + " (send null), or set " + mfa.SettingEnabled + " to false"
 
 // textTrue is the text form of true of a setting.
 const textTrue = "true"
@@ -37,11 +37,25 @@ type mfaLockoutGuard struct{ allowed bool }
 var _ setting.Guard = mfaLockoutGuard{allowed: false}
 
 // CheckChange implements setting.Guard. A write that changes no setting gives no
-// item, and then the rule has nothing to check.
+// item, and then the rule has nothing to check. A value of the database counts
+// also when a static value hides it: a later start without the static value
+// would use it. When the database held the two values before the change, for
+// example after a restore, the change does not make the lockout, so the rule
+// does not stop it: a person can still change each other setting.
 func (g mfaLockoutGuard) CheckChange(
-	_ context.Context, _ setting.Tx, scope setting.Scope, after setting.Resource,
+	ctx context.Context, tx setting.Tx, scope setting.Scope, after setting.Resource,
 ) error {
-	if g.allowed || !scope.IsInstallation() || !mfaLockout(after) {
+	if g.allowed || !scope.IsInstallation() ||
+		!canBeOn(itemOf(after, mfa.SettingEnabled)) || !canBeOn(itemOf(after, localuser.SettingEnabled)) {
+		return nil
+	}
+
+	before, err := tx.Load(ctx, scope)
+	if err != nil {
+		return fmt.Errorf("read the settings before the change: %w", err)
+	}
+
+	if before.Values[mfa.SettingEnabled] == textTrue && before.Values[localuser.SettingEnabled] == textTrue {
 		return nil
 	}
 
@@ -49,6 +63,10 @@ func (g mfaLockoutGuard) CheckChange(
 		Err: setting.ErrInvalidValue, Key: localuser.SettingEnabled, Reason: mfaLockoutReason, Source: "", By: "",
 	}
 }
+
+// canBeOn reports whether item is "true" now, or would be without its static
+// value.
+func canBeOn(item setting.Item) bool { return item.Value == textTrue || item.DatabaseValue == textTrue }
 
 // mfaLockout reports whether res has built-in MFA on and the password sign-in
 // set to "true".
