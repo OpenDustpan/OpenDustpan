@@ -3622,6 +3622,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 	}
 
 	serverAPI, err := newServerHandler(&serverHandlerInputs{
+		proxies:       cfg.proxies,
 		lockStatic:    ipAllowlistStatic(cfg),
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer, addressGate: routeAddressGate(cfg),
 		store: cfg.namespaceStore, namespaces: deps.services.namespaces, access: deps.services.access,
@@ -4342,6 +4343,9 @@ func (c requestCaller) callerForRequest(ctx context.Context, r *http.Request) (i
 type requestAddr struct {
 	resolver *clientip.Resolver
 	warns    *warnLimiter
+	// untrusted keeps the last request with a forwarding header from a peer
+	// that is not a trusted proxy. Nil keeps none.
+	untrusted *clientip.ForwardWatch
 }
 
 func adapterLabelForPattern(labels map[string]string, pattern string) string {
@@ -4383,6 +4387,8 @@ func withRequestLog(
 		if addr.warns != nil {
 			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
 		}
+
+		addr.noteUntrustedForwarder(ctx, r, logger)
 
 		id := newRequestID()
 		// A direct assignment keeps the header name of ADR 32. The key is already
@@ -4814,7 +4820,7 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 		return routeHandlers{}, err
 	}
 
-	addr := requestAddr{resolver: resolver, warns: newWarnLimiter(cfg.now)}
+	addr := requestAddr{resolver: resolver, warns: newWarnLimiter(cfg.now), untrusted: cfg.proxies.untrusted}
 
 	allow, err := newAllowlistRequestGate(cfg)
 	if err != nil {

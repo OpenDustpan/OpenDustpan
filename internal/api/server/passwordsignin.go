@@ -245,12 +245,12 @@ func (h *Handler) providerPasswordSignIn(
 	// names a fixed actor: a configured provider, or one actor for every
 	// other path value, so the caller cannot open new keys of the limiter.
 	if !h.signIn.checker.SignInFromBody(r) {
-		actor := otherProviderActor
+		route := otherSignInRoute
 		if p, ok := h.signIn.passwordProviders[r.PathValue("provider")]; ok {
-			actor = "sign-in:" + p.ID
+			route = providerSignInRoute(p.ID)
 		}
 
-		h.recordOtherSiteSignIn(ctx, r, actor)
+		h.recordOtherSiteSignIn(ctx, r, route)
 		h.writeError(ctx, w, errPasswordSignInFailed)
 
 		return

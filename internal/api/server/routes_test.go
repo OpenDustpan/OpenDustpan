@@ -411,7 +411,7 @@ func newServiceBackedHandlerAt(
 			Sealer:          testSealer(),
 			ChallengeSealer: nil,
 			Sessions:        sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
-			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},
+			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{

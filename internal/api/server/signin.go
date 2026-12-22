@@ -138,11 +138,12 @@ type SignIn struct {
 	// passkey sign-in uses. Nil mounts no passkey sign-in route.
 	PasskeySignIn PasskeySignInService
 	// PasskeyBeginLimiter is the per-address budget of the begins of a passkey
-	// sign-in. Nil mounts no passkey sign-in route.
-	PasskeyBeginLimiter SignInLimiter
+	// sign-in. It slows a begin over the budget and never refuses it. Nil mounts
+	// no passkey sign-in route.
+	PasskeyBeginLimiter PasskeyBudget
 	// PasskeyLimiter is the per-address budget of the failed responses of a
 	// passkey sign-in. Nil mounts no passkey sign-in route.
-	PasskeyLimiter SignInLimiter
+	PasskeyLimiter PasskeyBudget
 	// DevCode is the one-time code of opendustpan dev. With it, the handler
 	// mounts the route that signs a browser in as the dev administrator.
 	// Nil mounts no such route.
@@ -180,11 +181,14 @@ type signInState struct {
 	// passkeySignIn, passkeyBegins and passkeyFailures are the passkey
 	// sign-in and its two budgets.
 	passkeySignIn   PasskeySignInService
-	passkeyBegins   SignInLimiter
-	passkeyFailures SignInLimiter
-	stored          StoredProviders
-	admin           *session.ProviderAdmin
-	providers       map[string]SignInProvider
+	passkeyBegins   PasskeyBudget
+	passkeyFailures PasskeyBudget
+	// usedChallenges holds the challenges that an end of a passkey sign-in
+	// named.
+	usedChallenges *signinchallenge.Used
+	stored         StoredProviders
+	admin          *session.ProviderAdmin
+	providers      map[string]SignInProvider
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
 	passwordProviders map[string]PasswordProvider
@@ -279,6 +283,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passkeys:      cfg.Passkeys,
 		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
 		passkeyFailures:   cfg.PasskeyLimiter,
+		usedChallenges:    signinchallenge.NewUsed(),
 		stored:            cfg.Stored,
 		admin:             cfg.Admin,
 		providers:         providers,
@@ -796,23 +801,68 @@ func classifySignIn(err error) (failure, bool) {
 // against login CSRF refused.
 const reasonOtherSite = "sign-in request of another site: not JSON, a foreign Origin or cross-site"
 
+// signInKind is the kind of a sign-in route.
+type signInKind string
+
+// The kinds of the sign-in routes that refuse a request of another site.
+const (
+	signInKindPasskey  signInKind = "passkey"
+	signInKindPassword signInKind = "password"
+	signInKindDevCode  signInKind = "dev-code"
+	signInKindProvider signInKind = "provider"
+	signInKindOther    signInKind = "other"
+)
+
+// signInRoute names a sign-in route in the audit log and in the limiter of the
+// refusals. The kind is a part of the limiter key, so a configured provider with
+// the ID "passkey" never shares a key with the passkey sign-in. provider is the
+// ID of a provider of the configuration, and empty for every other kind.
+type signInRoute struct {
+	kind     signInKind
+	actor    string
+	provider string
+}
+
+// limiterCode returns the code of the route in the key of the limiter. The kind
+// comes first, so that a cut of a long code cannot remove it.
+func (s signInRoute) limiterCode() string {
+	return "other-site:" + string(s.kind) + ":" + s.provider
+}
+
+// The sign-in routes with a fixed name.
+//
+//nolint:gochecknoglobals // Fixed values; Go has no constant structs.
+var (
+	passkeySignInRoute  = signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
+	passwordSignInRoute = signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
+	devCodeSignInRoute  = signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
+	// otherSignInRoute stands for each provider that the server does not have,
+	// so that a caller opens no new key with the path.
+	otherSignInRoute = signInRoute{kind: signInKindOther, actor: otherProviderActor, provider: ""}
+)
+
+// providerSignInRoute returns the route of the configured provider id.
+func providerSignInRoute(id string) signInRoute {
+	return signInRoute{kind: signInKindProvider, actor: "sign-in:" + id, provider: id}
+}
+
 // recordOtherSiteSignIn writes the audit entry of a sign-in that the check
 // against login CSRF refused. The request has no principal yet, so the entry
-// names actor, the sign-in route. The limiter of the denial recorder bounds
+// names the sign-in route. The limiter of the denial recorder bounds
 // the entries: under a burst it writes the first refusal of each window and
 // counts the others.
-func (h *Handler) recordOtherSiteSignIn(ctx context.Context, r *http.Request, actor string) {
+func (h *Handler) recordOtherSiteSignIn(ctx context.Context, r *http.Request, route signInRoute) {
 	var p identity.Principal
 
-	p.Subject = actor
+	p.Subject = route.actor
 
-	// The limiter keys the entry by the client address and by the actor, which
-	// is the sign-in route of a configured provider or the password route. The
-	// actor comes from the server configuration, never from the request, so the
-	// caller cannot open a new key with it. One client cannot hide the refusal
-	// of another, and a refusal of one route does not hide that of another.
+	// The limiter keys the entry by the client address and by the route. The
+	// route comes from the code and the server configuration, never from the
+	// request, so the caller cannot open a new key with it. One client cannot
+	// hide the refusal of another, and a refusal of one route does not hide that
+	// of another.
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
 		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reasonOtherSite,
 		ReasonWithin: nil, Window: 0,
-	}, denials.KeyHint{Code: actor, ByClient: true})
+	}, denials.KeyHint{Code: route.limiterCode(), ByClient: true})
 }

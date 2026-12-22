@@ -460,7 +460,7 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 	// Login CSRF: refuse a request of another site before the budget and
 	// before any store call. It spends nothing.
 	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, passwordSignInAuditActor)
+		h.recordOtherSiteSignIn(ctx, r, passwordSignInRoute)
 		h.writeError(ctx, w, localUserError(localuser.ErrSignInFailed))
 
 		return
@@ -469,7 +469,7 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 	// Login CSRF: refuse a request of another site before the budget and
 	// before any store call. It spends nothing.
 	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, passwordSignInAuditActor)
+		h.recordOtherSiteSignIn(ctx, r, passwordSignInRoute)
 		h.writeError(ctx, w, localUserError(localuser.ErrSignInFailed))
 
 		return

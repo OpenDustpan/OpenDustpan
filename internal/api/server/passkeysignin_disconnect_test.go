@@ -198,7 +198,6 @@ func TestPasskeySignInOverTheBudgetIsRecorded(t *testing.T) {
 		starts             bool
 	}{
 		{name: "starts", target: signInBeginTarget, body: "", starts: true},
-		{name: "failures at the start", target: signInBeginTarget, body: "", starts: false},
 		{name: "failures at the end", target: signInFinishTarget, body: "{}", starts: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,7 +295,7 @@ func TestPasskeySignInOfAGoodClientThatLeft(t *testing.T) {
 }
 
 // TestPasskeySignInInvalidReasonIsNoFlood sends many ends with an invalid
-// reason and no start. They spend no unit of a budget, so the limiter of the
+// reason, each with its own start. They spend no unit of a budget, so the limiter of the
 // refusals bounds the entries: one for each address in the window.
 func TestPasskeySignInInvalidReasonIsNoFlood(t *testing.T) {
 	t.Parallel()
@@ -305,7 +304,13 @@ func TestPasskeySignInInvalidReasonIsNoFlood(t *testing.T) {
 	mark := lastSequence(serverEntries(t, e.f.store))
 	body := signInFinishBody(t, []byte("{}"), "\u200b")
 
-	e.sendMany(t, signInFinishTarget, body, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
+	for _, e.remote = range []string{"198.51.100.7:4000", "203.0.113.9:4000"} {
+		for range 20 {
+			e.begin(t)
+			want(t, "invalid reason", e.post(t, signInFinishTarget, body, nil), http.StatusBadRequest,
+				errcode.MFABreakGlassReasonRequired)
+		}
+	}
 
 	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
 	if n != 2 || e.freeRefusals(t, mark, "reason not valid") != 2 {
@@ -352,19 +357,23 @@ func TestPasskeySignInBreakGlassLimitOfAClientThatLeft(t *testing.T) {
 func TestPasskeySignInRefusalsKeepTheirOwnEntry(t *testing.T) {
 	t.Parallel()
 
+	sealer := &downSealer{Sealer: nil, seal: false, open: false}
 	e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
-		in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: false, open: true}
+		sealer.Sealer = in.ChallengeSealer
+		in.ChallengeSealer = sealer
 	})
 	cookie, body := e.goodFinish(t)
 	mark := lastSequence(serverEntries(t, e.f.store))
 
+	sealer.open = false
 	want(t, "invalid reason", e.post(t, signInFinishTarget, signInFinishBody(t, []byte("{}"), "\u200b"), nil),
 		http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
 
+	sealer.open = true
 	e.cookie = cookie
 	want(t, "outage", e.post(t, signInFinishTarget, body, nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
 
-	e.failures.refuse = true
+	sealer.open, e.failures.refuse = false, true
 	want(t, "budget", e.post(t, signInFinishTarget, body, nil), http.StatusTooManyRequests, "")
 
 	got := []int{

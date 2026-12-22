@@ -125,7 +125,7 @@ func TestSignInOfAClientThatLeft(t *testing.T) {
 	count := failureCount{NameLockCounter: nil, names: map[string]int{}}
 	svc.WatchBreakGlass(breakGlassPeople{}, count)
 
-	_, err := svc.FinishSignIn(gone, anonymous(), f.startOf(t, response), response)
+	_, err := svc.FinishSignIn(gone, anonymous(), endOf(f.startOf(t, response), response))
 	f.wantRefusal(t, "client that left", err, mfa.ErrVerification, mfasvc.ActionCeremonyRefused)
 
 	if errors.Is(err, mfa.ErrUnavailable) || count.names[alice] != 1 {

@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -86,6 +87,9 @@ type serverHandlerInputs struct {
 	forgeService *forge.Service
 	idempotency  *idempotent.Middleware
 	extras       serverExtras
+
+	// proxies are the trusted proxy settings, which the settings API shows.
+	proxies proxySettings
 
 	// shipper ships the audit entries to the audit sinks, or is nil.
 	shipper          *audit.Shipper
@@ -190,7 +194,43 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	// The handler asks the same policy as the services and the store.
 	handler.SetFreshPolicy(in.fresh)
 
+	protection, err := signInProtection(in.proxies, in.extras.passkeys)
+	if err != nil {
+		return nil, err
+	}
+
+	handler.SetSignInProtection(protection)
+
 	return handler, nil
+}
+
+// signInProtection returns what the settings API shows about the limits for
+// callers who have not signed in. passkeys is nil when the server keeps no
+// passkeys.
+func signInProtection(proxies proxySettings, passkeys *mfasvc.Service) (*serverapi.SignInProtection, error) {
+	resolver, err := newClientIPResolver(proxies)
+	if err != nil {
+		return nil, err
+	}
+
+	out := &serverapi.SignInProtection{
+		LastUntrustedForwarder: nil, TrustedProxyHeader: string(resolver.Header()), TrustedProxies: resolver.Trusted(),
+		Passkey: nil,
+	}
+	if proxies.untrusted != nil {
+		out.LastUntrustedForwarder = proxies.untrusted.Last
+	}
+
+	if passkeys != nil {
+		out.Passkey = &serverapi.PasskeyLimits{
+			StartRefill: passkeyBeginRefill, StartDelay: passkeyBeginDelay, FailureWindow: passkeyFailureWindow,
+			CheckWait: mfasvc.LaneWait, Starts: passkeyBeginBurst, Failures: passkeyFailureLimit,
+			CommonPlaces: passkeys.Lanes().CommonPlaces(), BreakGlassPlaces: mfasvc.BreakGlassPlaces,
+			LookupsPerAddress: mfasvc.LookupsPerAddress, UsedChallenges: signinchallenge.MaxUsed,
+		}
+	}
+
+	return out, nil
 }
 
 // withPasskeys returns a copy of the console sign-in signIn that holds the

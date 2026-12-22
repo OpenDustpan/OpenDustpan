@@ -159,13 +159,15 @@ type badCookieCase struct {
 	value func(t *testing.T, e *passkeySignInEnv) string
 	name  string
 	cause string
+	// usesUp says that the refused end used the challenge up.
+	usesUp bool
 }
 
 // TestPasskeySignInRefusesABadCookie sends a good response with a cookie that
 // the server must refuse. Each one gets the text of a failed sign-in, one
 // failure of the address, a security entry with its cause, no session and a
-// deletion of the cookie. The right cookie then still works: a refusal uses
-// nothing up.
+// deletion of the cookie. The right cookie then still works, unless the server
+// opened a cookie with the same challenge: a challenge gives one try.
 func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 	t.Parallel()
 
@@ -218,7 +220,7 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 			},
 		},
 		{
-			name: "another kind of ceremony", cause: "",
+			name: "another kind of ceremony", cause: "", usesUp: true,
 			value: func(t *testing.T, e *passkeySignInEnv) string {
 				t.Helper()
 
@@ -280,13 +282,21 @@ func checkBadCookie(t *testing.T, tc *badCookieCase) {
 	}
 
 	e.cookie = good
-	signedIn(t, "the right cookie after the refusal", e.post(t, signInFinishTarget, body, nil))
+	rec = e.post(t, signInFinishTarget, body, nil)
+
+	if tc.usesUp {
+		want(t, "the right cookie of a used challenge", rec, http.StatusUnauthorized, errcode.MFASignInFailed)
+
+		return
+	}
+
+	signedIn(t, "the right cookie after the refusal", rec)
 }
 
 // TestPasskeySignInDeletesTheCookie checks that an end deletes the cookie of
 // the browser after a good and after a failed response, and that a request that
-// is refused before the end leaves it: a page of another site and a spent
-// budget stop no open sign-in.
+// is refused before the end leaves it: a page of another site stops no open
+// sign-in.
 func TestPasskeySignInDeletesTheCookie(t *testing.T) {
 	t.Parallel()
 
@@ -312,10 +322,6 @@ func TestPasskeySignInDeletesTheCookie(t *testing.T) {
 		e.post(t, signInFinishTarget, body, http.Header{"Origin": {evilOrigin}}), http.StatusUnauthorized)
 	keeps("start from another site",
 		e.post(t, signInBeginTarget, "", http.Header{"Origin": {evilOrigin}}), http.StatusUnauthorized)
-
-	e.failures.refuse = true
-	keeps("end over the budget", e.post(t, signInFinishTarget, body, nil), http.StatusTooManyRequests)
-	e.failures.refuse = false
 
 	good := e.post(t, signInFinishTarget, body, nil)
 	signedIn(t, "sign-in", good)
@@ -483,7 +489,7 @@ func TestPasskeySignInFailsClosedWithNoReplayStore(t *testing.T) {
 		}
 
 		svc, err := mfasvc.New(mfasvc.Config{
-			Store: st, Used: downReplays{}, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
+			Store: st, Used: downReplays{}, Principals: st, Lanes: nil, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
 			Authorizer: nil, Reach: nil, FreshWindow: nil,
 		})
 		if err != nil {

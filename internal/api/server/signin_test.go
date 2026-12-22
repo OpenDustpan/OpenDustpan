@@ -55,6 +55,8 @@ type fakeLimiter struct {
 	mu       sync.Mutex
 	failures int
 	refuse   bool
+	// slow makes Take answer that the request was slowed.
+	slow bool
 }
 
 func (l *fakeLimiter) Admit(context.Context) error {
@@ -73,6 +75,22 @@ func (l *fakeLimiter) Fail(context.Context) {
 	defer l.mu.Unlock()
 
 	l.failures++
+}
+
+// Take is Admit and Fail in one step, as the budgets of the passkey sign-in
+// use it.
+func (l *fakeLimiter) Take(ctx context.Context) (bool, error) {
+	if err := l.Admit(ctx); err != nil {
+		return false, err
+	}
+
+	if l.slow {
+		return true, nil
+	}
+
+	l.Fail(ctx)
+
+	return false, nil
 }
 
 func (l *fakeLimiter) count() int {
@@ -329,7 +347,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 	principals := principalsOf(t, st, opts)
 
 	policyRoutes := policies
@@ -1342,7 +1360,7 @@ func TestSignInProviderDown(t *testing.T) {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	principals, err := principal.NewService(principal.Config{
 		TempAdmins: nil,

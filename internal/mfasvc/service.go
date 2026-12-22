@@ -76,16 +76,22 @@ type UsedResponses interface {
 	UseTicket(ctx context.Context, providerID string, d session.TicketDigest, at, until time.Time) error
 }
 
-// Config holds the dependencies of a Service. Every field but Now, Reach,
-// Authorizer, FreshWindow and Log is required. A nil FreshWindow is
+// Config holds the dependencies of a Service. Every field but Now, Lanes,
+// Reach, Authorizer, FreshWindow and Log is required. A nil FreshWindow is
 // accepted and fails closed.
 type Config struct {
 	Store mfa.PasskeyStore
 	// Used holds the replay records of the passkey sign-ins.
-	Used  UsedResponses
-	RP    mfa.RelyingParty
-	Audit Auditor
-	Now   func() time.Time
+	Used UsedResponses
+	// Principals reads the person of a passkey. The passkeys of break-glass
+	// accounts have their own lane at a sign-in.
+	Principals PrincipalReader
+	RP         mfa.RelyingParty
+	Audit      Auditor
+	Now        func() time.Time
+	// Lanes holds the places for the ends of the sign-ins. Nil means NewLanes
+	// with the CPU cores that the process can use.
+	Lanes *Lanes
 	// Log receives the errors of the refusals whose audit entry cannot be
 	// written. Nil means slog.Default().
 	Log *slog.Logger
@@ -138,6 +144,12 @@ type Service struct {
 	// watch counts the failed assertions for break-glass accounts. Nil
 	// counts nothing.
 	watch *breakGlassWatch
+	// principals reads the person of a passkey.
+	principals PrincipalReader
+	// lanes holds the places for the ends of the sign-ins.
+	lanes *Lanes
+	// decoy is the public key for the check of a passkey that does not exist.
+	decoy []byte
 }
 
 // New returns a Service. It returns ErrMissingDependency for a required
@@ -148,6 +160,8 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: store", ErrMissingDependency)
 	case cfg.Used == nil:
 		return nil, fmt.Errorf("%w: used responses", ErrMissingDependency)
+	case cfg.Principals == nil:
+		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
 	case cfg.RP == nil:
 		return nil, fmt.Errorf("%w: relying party", ErrMissingDependency)
 	case cfg.Audit == nil:
@@ -164,9 +178,20 @@ func New(cfg Config) (*Service, error) {
 		log = slog.Default()
 	}
 
+	lanes := cfg.Lanes
+	if lanes == nil {
+		lanes = defaultLanes()
+	}
+
+	decoy, err := newDecoyKey()
+	if err != nil {
+		return nil, err
+	}
+
 	return &Service{
 		store: cfg.Store, used: cfg.Used, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
 		authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow, watch: nil,
+		principals: cfg.Principals, lanes: lanes, decoy: decoy,
 	}, nil
 }
 
@@ -483,45 +508,12 @@ type SignedIn struct {
 	UserVerified bool
 }
 
-// FinishSignIn ends the sign-in ceremony of the response. start is the
-// challenge of BeginSignIn that the caller opened from the sealed cookie of
-// the browser. The checks of FinishAssertion apply, against the challenge of
-// start. After a good response the service writes a replay record, so of any
-// number of ends of one start exactly one passes, on every server of the
-// installation. A refused response writes no such record. When the record
-// cannot be written, the error is mfa.ErrUnavailable and the sign-in fails.
-//
-// It also returns the user verification that the relying party saw, so that
-// the sign-in service can check it again. The person of the passkey is the person of the user handle
-// of the response. Before it makes a session, the caller checks that the
-// principal exists and is not disabled.
-func (s *Service) FinishSignIn(
-	ctx context.Context, a Actor, start signinchallenge.Claims, response []byte,
-) (SignedIn, error) {
-	// A client that goes away cannot turn a failed check into an outage: the
-	// caller counts a failed check for the address, and not an outage.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
-	defer cancel()
-
-	var none SignedIn
-
-	key, got, err := finishCeremony(ctx, s, &finishInput{
-		response: response, bind: Binding{PersonID: "", PendingID: ""}, actor: a, kind: mfa.CeremonySignIn,
-		signIn: &start,
-	})
-	if err != nil {
-		return none, err
-	}
-
-	return SignedIn{Passkey: key, UserVerified: got.UserVerified}, nil
-}
-
 // finishInput is what the end of an assertion ceremony needs: the caller, the
 // kind of the ceremony, what the ceremony binds to, and the response. signIn is
-// the challenge of a sign-in from its cookie, and nil for every other kind,
-// whose challenge is in the store.
+// what only a sign-in has, and nil for every other kind, whose challenge is in
+// the store.
 type finishInput struct {
-	signIn   *signinchallenge.Claims
+	signIn   *signInInput
 	response []byte
 	bind     Binding
 	actor    Actor
@@ -541,7 +533,12 @@ func openCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey
 
 	a := in.actor
 
-	h, c, err := s.challengeOf(ctx, in)
+	if in.kind == mfa.CeremonySignIn {
+		return none, noHead, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "no open ceremony",
+			fmt.Errorf("%w: a sign-in without its start", mfa.ErrInvalid))
+	}
+
+	h, c, err := s.take(ctx, in.response)
 	if err != nil {
 		return none, noHead, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "no open ceremony", err)
 	}
@@ -601,33 +598,27 @@ func checkCeremony(
 		zero mfa.Assertion
 	)
 
-	key, h, err := openCeremony(ctx, s, in)
-	*seen = key
-
+	key, got, err := checkSignature(ctx, s, in, seen)
 	if err != nil {
 		return none, zero, err
 	}
 
 	a, k, object := in.actor, in.kind, Object(key.ID)
 
-	owner := mfa.Person{ID: key.PersonID, Name: key.PersonID, DisplayName: ""}
-
-	got, err := s.rp.VerifyAssertion(k, owner, key, h.Challenge, in.response)
-	if err != nil {
-		return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), "response failed a check", err)
-	}
-
 	// Defense in depth: the relying party adapter requires user
 	// verification of these kinds. This check stays so that a sign-in and a
 	// fresh step never pass without it.
 	if mfa.VerificationOf(k) == mfa.VerificationRequired && !got.UserVerified {
-		return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), "no user verification",
-			mfa.ErrVerification)
+		return none, zero, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+			err: mfa.ErrVerification, object: object, cause: "no user verification",
+		})
 	}
 
 	if in.signIn != nil {
-		if err := s.useOnce(ctx, in.signIn); err != nil {
-			return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), useCause(err), err)
+		if err := s.useOnce(ctx, in.signIn.start); err != nil {
+			return none, zero, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+				err: err, object: object, cause: useCause(err),
+			})
 		}
 	}
 
@@ -640,17 +631,58 @@ func checkCeremony(
 
 	if err := s.store.RecordUse(ctx, use, suspended); err != nil {
 		if errors.Is(err, mfa.ErrCounterRegressed) {
+			// The store wrote the entry of the suspension. The failure still
+			// counts for the address.
+			if in.signIn != nil {
+				in.signIn.spendOne(ctx)
+			}
+
 			s.log.WarnContext(ctx, "a passkey counter went back; the passkey is suspended",
 				slog.String("passkey", key.ID))
 
 			return none, zero, err
 		}
 
-		return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), "store refused the use", err)
+		return none, zero, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+			err: err, object: object, cause: "store refused the use",
+		})
 	}
 
 	key.SignCount = got.SignCount
 	key.LastUsedAt = at
+
+	return key, got, nil
+}
+
+// checkSignature runs the checks of the ceremony of in up to the signature, and
+// returns the passkey with the result of the relying party. A sign-in has its
+// own way, because its caller has not signed in.
+func checkSignature(
+	ctx context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
+) (mfa.Passkey, mfa.Assertion, error) {
+	if in.signIn != nil {
+		return checkSignIn(ctx, s, in, seen)
+	}
+
+	var (
+		none mfa.Passkey
+		zero mfa.Assertion
+	)
+
+	key, h, err := openCeremony(ctx, s, in)
+	*seen = key
+
+	if err != nil {
+		return none, zero, err
+	}
+
+	owner := mfa.Person{ID: key.PersonID, Name: key.PersonID, DisplayName: ""}
+
+	got, err := s.rp.VerifyAssertion(in.kind, owner, key, h.Challenge, in.response)
+	if err != nil {
+		return none, zero, s.refuse(ctx, in.actor.Entry, on(ActionCeremonyRefused, Object(key.ID)),
+			"response failed a check", err)
+	}
 
 	return key, got, nil
 }
@@ -1210,21 +1242,6 @@ func useCause(err error) string {
 	}
 
 	return "use of the response cannot be recorded"
-}
-
-// challengeOf returns the head of the response of in with the challenge of its
-// ceremony: the challenge of the cookie for a sign-in, else the one that it
-// takes from the store.
-func (s *Service) challengeOf(ctx context.Context, in *finishInput) (mfa.ResponseHead, mfa.Challenge, error) {
-	if in.signIn != nil {
-		return s.matchSignIn(in.signIn, in.response)
-	}
-
-	if in.kind == mfa.CeremonySignIn {
-		return mfa.ResponseHead{}, mfa.Challenge{}, fmt.Errorf("%w: a sign-in without its start", mfa.ErrInvalid)
-	}
-
-	return s.take(ctx, in.response)
 }
 
 // matchSignIn reads the head of response and compares its challenge with the

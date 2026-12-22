@@ -9,5 +9,6 @@ mfa.passkey-not-found
 mfa.passkey-suspended
 mfa.rate-limited
 mfa.session-required
+mfa.sign-in-busy
 mfa.sign-in-failed
 mfa.unavailable

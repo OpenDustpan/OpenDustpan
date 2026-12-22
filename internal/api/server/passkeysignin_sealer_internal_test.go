@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
-	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -31,9 +30,7 @@ func (u unusedPasskeys) BeginSignIn(context.Context, mfasvc.Actor) (mfasvc.SignI
 	return none, errPasskeySignInFailed
 }
 
-func (u unusedPasskeys) FinishSignIn(
-	context.Context, mfasvc.Actor, signinchallenge.Claims, []byte,
-) (mfasvc.SignedIn, error) {
+func (u unusedPasskeys) FinishSignIn(context.Context, mfasvc.Actor, *mfasvc.SignInEnd) (mfasvc.SignedIn, error) {
 	u.t.Error("the end reached the service with no sealer")
 
 	var none mfasvc.SignedIn

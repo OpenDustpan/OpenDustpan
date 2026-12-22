@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
@@ -181,7 +182,7 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), fmt.Errorf("passkey gate: %w", err)
 	}
 
-	passkeyBeginGate, err := newPasskeyBeginGate(env.failures, env.logger, env.now)
+	passkeyBeginGate, err := newPasskeyBeginGate(env.logger, env.now)
 	if err != nil {
 		return nil, noSignInGates(), err
 	}
@@ -318,19 +319,28 @@ func newPasskeyFailureGate(
 // the shared count.
 const passkeyBeginGateScope = "passkeybegin"
 
+// The budget of the begins of a passkey sign-in: 30 begins of one source
+// address, with one more each 2 seconds. Over it, each begin of the address
+// waits 1 second.
+const (
+	passkeyBeginBurst  = 30
+	passkeyBeginRefill = 2 * time.Second
+	passkeyBeginDelay  = time.Second
+)
+
 // newPasskeyBeginGate returns the gate of the begins of a passkey sign-in. It
-// refuses a source over the budget at once, with no wait. It counts no begins
-// of all sources together: over the count of sources that it tracks, it
-// forgets the source that it saw least recently, and a new source always gets a
-// full budget. So a flood from many sources never refuses the sign-in of a
-// break-glass account from another source.
-func newPasskeyBeginGate(
-	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
-) (*authgate.Gate, error) {
-	gate, err := authgate.NewRefusing(authgate.Config{
+// slows a source over the budget and never refuses it: a person can share the
+// address with a caller who floods the route. For that reason no count of the
+// waiting begins ends a wait. It counts no begins of all sources together: over
+// the count of sources that it tracks, it forgets the source that it saw least
+// recently, and a new source always gets a full budget. It keeps the count in
+// this process only, because a begin writes no database row.
+func newPasskeyBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.Gate, error) {
+	gate, err := authgate.New(authgate.Config{
 		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
-		Failures: failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
-		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+		Failures: nil, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
+		Burst: passkeyBeginBurst, Refill: passkeyBeginRefill, Penalty: passkeyBeginDelay, MaxWaiting: math.MaxInt,
+		MaxSources: 0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("passkey begin gate: %w", err)

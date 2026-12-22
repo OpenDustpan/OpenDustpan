@@ -49,7 +49,9 @@ func TestPasskeyFailureGateBudget(t *testing.T) {
 	source := "192.0.2.7"
 
 	for i := range passkeyFailureLimit - 1 {
-		gate.Fail(authgate.WithRequest(t.Context(), source))
+		if _, takeErr := gate.Take(authgate.WithRequest(t.Context(), source)); takeErr != nil {
+			t.Fatalf("failure %d: %v", i+1, takeErr)
+		}
 
 		if admitErr := gate.Admit(authgate.WithRequest(t.Context(), source)); admitErr != nil {
 			t.Fatalf("admit after %d failures: %v", i+1, admitErr)
@@ -101,7 +103,7 @@ func TestPasskeyGatesAdmitANewSourceInAFlood(t *testing.T) {
 		t.Fatalf("failure gate: %v", err)
 	}
 
-	begins, err := newPasskeyBeginGate(nil, log, clock.Now)
+	begins, err := newPasskeyBeginGate(log, clock.Now)
 	if err != nil {
 		t.Fatalf("begin gate: %v", err)
 	}
@@ -112,13 +114,14 @@ func TestPasskeyGatesAdmitANewSourceInAFlood(t *testing.T) {
 
 			last := floodGate(t, gate, authgate.DefaultMaxSources+100)
 
-			err := gate.Admit(authgate.WithRequest(t.Context(), last))
-			if !errors.Is(err, authgate.ErrLimited) {
-				t.Errorf("source over its budget: err = %v, want ErrLimited", err)
+			slowed, err := gate.Take(authgate.WithRequest(t.Context(), last))
+			if !slowed && !errors.Is(err, authgate.ErrLimited) {
+				t.Errorf("source over its budget: slowed = %v, err = %v, want a limit", slowed, err)
 			}
 
-			if err := gate.Admit(authgate.WithRequest(t.Context(), "192.0.2.99")); err != nil {
-				t.Errorf("new source after the flood: %v", err)
+			slowed, err = gate.Take(authgate.WithRequest(t.Context(), "192.0.2.99"))
+			if slowed || err != nil {
+				t.Errorf("new source after the flood: slowed = %v, err = %v, want no limit", slowed, err)
 			}
 		})
 	}

@@ -14,15 +14,22 @@ package server
 //     cookie, and answers 204 with the session cookie. A break-glass account
 //     also sends a reason.
 //
-// Both routes are public: the person has no session yet. Five layers stop the
-// abuse of them, and none relies on another:
+// Both routes are public: the person has no session yet. A caller who has not
+// signed in must not be able to stop the sign-in of another person, also not
+// from the same address. So no limit of this file refuses a response that holds
+// a valid, unused challenge. Six layers stop the abuse of the routes, and none
+// relies on another:
 //
-//   - the source address has a budget of begins, which bounds the work of the
-//     route for one address. No limit counts the begins of all addresses
-//     together, so a flood never stops the sign-in of another address;
-//   - the source address has a budget of failed responses;
+//   - the source address has a budget of begins. Over it, each begin of the
+//     address waits one second. Failed responses never count for it;
+//   - the source address has a budget of failed responses. Over it, an end with
+//     no valid challenge gets 429, and the refusals share audit entries;
+//   - the checks of the responses have a fixed number of places, and the
+//     addresses take turns. The passkeys of break-glass accounts have a place
+//     of their own;
 //   - the challenge is in a cookie that only the server can seal, with its own
-//     purpose and expiry, and a response that passed works once;
+//     purpose and expiry. It gives one try, and a response that passed works
+//     once;
 //   - the service of the passkeys checks the response against the relying
 //     party ID and the origin of the public URL of the server, never against
 //     a header of the request;
@@ -32,9 +39,9 @@ package server
 // A failure of any check answers one text, so that the answer tells nothing
 // about a passkey or a person. Every refusal writes an audit entry: the
 // service writes the entry of a refusal that it makes, and this adapter writes
-// the entry of a refusal that it makes before the service runs. A refusal of
-// this adapter that spends no unit of a budget goes through the limiter of the
-// refusals, so that no client writes an entry with each request. A client that
+// the entry of a refusal that it makes before the service runs. A refusal that
+// spends no unit of a budget goes through the limiter of the refusals, so that
+// no client writes an entry with each request. A client that
 // closes its connection stops no entry.
 
 import (
@@ -48,6 +55,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -74,6 +82,14 @@ const (
 	badReasonCode      = "sign-in:passkey:reason"
 	reasonCookieOutage = "challenge cookie cannot be opened"
 	cookieOutageCode   = "sign-in:passkey:cookie"
+	reasonManyFailures = "passkey sign-in failed; the address has no failure budget left"
+	manyFailuresCode   = "sign-in:passkey:failed"
+	reasonCheckOutage  = "passkey sign-in cannot be checked: the store cannot answer"
+	checkOutageCode    = "sign-in:passkey:outage"
+	reasonBusy         = "no place for the check of the passkey was free"
+	busyCode           = "sign-in:passkey:busy"
+	reasonSlowed       = "passkey sign-in start slowed, not refused: too many starts from this address"
+	slowedCode         = "sign-in:passkey:slowed"
 	// passkeySignInRefused is the audit action of a refusal that this adapter
 	// makes before the service of the passkeys runs.
 	passkeySignInRefused = "passkey.sign-in-refused"
@@ -87,10 +103,19 @@ type PasskeySignInService interface {
 	// BeginSignIn starts a sign-in ceremony and returns the JSON of the request
 	// options with the challenge that the adapter seals into the cookie.
 	BeginSignIn(ctx context.Context, a mfasvc.Actor) (mfasvc.SignInStart, error)
-	// FinishSignIn ends the sign-in ceremony start with the response.
-	FinishSignIn(
-		ctx context.Context, a mfasvc.Actor, start signinchallenge.Claims, response []byte,
-	) (mfasvc.SignedIn, error)
+	// FinishSignIn ends a sign-in ceremony. It returns mfasvc.ErrBusy when no
+	// place was free, and wraps mfasvc.ErrNotRecorded for a refusal that the
+	// caller must record.
+	FinishSignIn(ctx context.Context, a mfasvc.Actor, end *mfasvc.SignInEnd) (mfasvc.SignedIn, error)
+}
+
+// PasskeyBudget is the budget of an address of one step of the passkey sign-in.
+// *authgate.Gate meets it.
+type PasskeyBudget interface {
+	// Take uses one unit of the budget of the address of the request in one
+	// step. Over the budget it returns an error that wraps
+	// identity.ErrRateLimited, or it waits and returns true.
+	Take(ctx context.Context) (bool, error)
 }
 
 // passkeySignInRequest is the body of the end of a passkey sign-in. Reason is
@@ -131,7 +156,16 @@ var (
 		status: http.StatusServiceUnavailable, code: errcode.MFAUnavailable, args: nil,
 		message: "the passkeys cannot answer: try again later",
 	}
+	// errPasskeySignInBusy keeps the challenge, so that the browser can send
+	// the same response again.
+	errPasskeySignInBusy = &codedError{
+		status: http.StatusServiceUnavailable, code: errcode.MFASignInBusy, args: nil,
+		message: "the server checks many passkeys now: send the same response again after 1 second",
+	}
 )
+
+// busyRetryAfter is the Retry-After value of errPasskeySignInBusy, in seconds.
+const busyRetryAfter = "1"
 
 // passkeySignInRoutes returns the rows of the passkey sign-in. The routes need
 // the service of the passkeys, the console sign-in, the sealer of the challenge
@@ -158,43 +192,40 @@ func (h *Handler) passkeySignInRoutes() []Route {
 	)
 }
 
-// admitPasskeyFinish waits or refuses as the budget of the failures of the
-// address of the request says. A handler with a missing budget refuses: it
-// fails closed.
+// spendPasskeyFailure uses one unit of the failure budget of the address. It
+// returns false when the budget is spent.
 //
-// Defense in depth: passkeySignInRoutes mounts no route without the budgets.
-// This check stays so that a change to the route table never serves a
-// ceremony with no limit.
-func (h *Handler) admitPasskeyFinish(ctx context.Context) error {
+// Defense in depth: passkeySignInRoutes mounts no route without the budgets. The
+// nil check stays so that a change to the route table never gives each refusal
+// its own audit entry with no limit.
+func (h *Handler) spendPasskeyFailure(ctx context.Context) bool {
 	if h.signIn == nil || h.signIn.passkeyFailures == nil {
-		return errPasskeySignInUnavailable
+		return false
 	}
 
-	if err := h.signIn.passkeyFailures.Admit(ctx); err != nil {
-		return fmt.Errorf("passkey failure budget: %w", err)
-	}
+	_, err := h.signIn.passkeyFailures.Take(ctx)
 
-	return nil
+	return err == nil
 }
 
-// admitPasskeyStart is admitPasskeyFinish for the start of a ceremony. It
-// also checks the budget of the starts. The budget of the failures applies to
-// the start too, so that an address that its failures refuse starts no
-// ceremony.
-func (h *Handler) admitPasskeyStart(ctx context.Context) error {
-	if err := h.admitPasskeyFinish(ctx); err != nil {
-		return err
-	}
-
+// takePasskeyStart uses one unit of the budget of the starts of the address.
+// Over the budget, the start waits, and one audit entry counts the slowed
+// starts of the address.
+func (h *Handler) takePasskeyStart(r *http.Request) error {
 	// Defense in depth: passkeySignInRoutes mounts no route without this
 	// budget. This check stays so that a change to the route table never
 	// serves a start with no limit.
-	if h.signIn.passkeyBegins == nil {
+	if h.signIn == nil || h.signIn.passkeyBegins == nil {
 		return errPasskeySignInUnavailable
 	}
 
-	if err := h.signIn.passkeyBegins.Admit(ctx); err != nil {
+	slowed, err := h.signIn.passkeyBegins.Take(r.Context())
+	if err != nil {
 		return fmt.Errorf("passkey start budget: %w", err)
+	}
+
+	if slowed {
+		h.recordFreeRefusal(r, string(session.ActionSignIn), reasonSlowed, slowedCode)
 	}
 
 	return nil
@@ -228,6 +259,19 @@ func (h *Handler) recordFreeRefusal(r *http.Request, action, reason, code string
 // goes away must not stop: the append of a refusal, the open of the challenge
 // cookie, and the read of the limit of a break-glass session.
 const refusalAppendTimeout = 5 * time.Second
+
+// refuseBadChallenge answers an end with no valid, unused challenge. It checks
+// no signature. The refusal spends the failure budget of the address, and with a
+// spent budget it is 429.
+func (h *Handler) refuseBadChallenge(w http.ResponseWriter, r *http.Request, cause string) {
+	if !h.spendPasskeyFailure(r.Context()) {
+		h.refuseOverBudget(w, r, fmt.Errorf("passkey failure budget: %w", authgate.ErrLimited))
+
+		return
+	}
+
+	h.refusePasskeySignIn(w, r, cause, errPasskeySignInFailed)
+}
 
 // refusePasskeySignIn writes the audit entry of a refusal that the adapter
 // makes, and answers err.
@@ -296,6 +340,7 @@ func (h *Handler) openChallenge(r *http.Request) (signinchallenge.Claims, string
 // beginPasskeySignIn starts a sign-in ceremony, sets the challenge cookie and
 // answers 200 with the request options. Each begin spends one unit of the
 // begin budget of its address, whatever its result: a begin needs no account.
+// Over the budget it waits. No failed response slows or refuses a begin.
 func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
@@ -319,19 +364,17 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	// of the address of a visitor or replace the challenge cookie of an open
 	// sign-in.
 	if !h.signIn.checker.SignInFromOrigin(r) {
-		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
+		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute)
 		h.writeError(ctx, w, errPasskeySignInFailed)
 
 		return
 	}
 
-	if err := h.admitPasskeyStart(ctx); err != nil {
+	if err := h.takePasskeyStart(r); err != nil {
 		h.refuseOverBudget(w, r, err)
 
 		return
 	}
-
-	h.signIn.passkeyBegins.Fail(ctx)
 
 	actor := mfasvc.Actor{
 		Entry:       signInEntry(r, signInWebauthnAuditActor, session.ActionSignIn),
@@ -362,9 +405,13 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 }
 
 // finishPasskeySignIn ends a sign-in ceremony. It answers 204 with the session
-// cookie. Each end that the budget admits deletes the challenge cookie of the
-// browser, whatever its result. Each failed response spends one unit of the failure budget of its
-// address and answers 401 with one text.
+// cookie. It opens the challenge cookie first: an end with no valid, unused
+// challenge costs no signature check. An end with one goes on to the check, also
+// when the failure budget of its address is spent, so that no other caller of
+// the address can stop it. Each answer deletes the challenge cookie of the
+// browser, apart from the answer to a request of another site and the answer
+// that asks for the same response again. Each failed response spends one unit of
+// the failure budget of its address and answers 401 with one text.
 func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
@@ -385,21 +432,18 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// a change to the service never lets a page of another site sign a browser
 	// in.
 	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
+		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute)
 		h.writeError(ctx, w, errPasskeySignInFailed)
 
 		return
 	}
 
-	if err := h.admitPasskeyFinish(ctx); err != nil {
-		h.refuseOverBudget(w, r, err)
-
+	start, ok := h.takeChallenge(w, r)
+	if !ok {
 		return
 	}
 
-	http.SetCookie(w, challengeCookie("", -1))
-
-	req, start, ok := h.readPasskeyFinish(w, r)
+	req, ok := h.readPasskeyFinish(w, r)
 	if !ok {
 		return
 	}
@@ -409,39 +453,96 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	signed, err := h.signIn.passkeySignIn.FinishSignIn(
 		ctx, mfasvc.Actor{
 			Entry: entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
-		}, start, req.Response,
+		}, &mfasvc.SignInEnd{Start: start, Response: req.Response, Spend: h.spendPasskeyFailure},
 	)
-	if err != nil {
-		if !errors.Is(err, mfa.ErrUnavailable) {
-			h.signIn.passkeyFailures.Fail(ctx)
-		}
 
+	switch {
+	case err == nil:
+		http.SetCookie(w, challengeCookie("", -1))
+		h.completePasskey(w, r, &entry, signed, req.Reason)
+	case errors.Is(err, mfasvc.ErrBusy):
+		h.refuseBusy(w, r, &start)
+	default:
+		http.SetCookie(w, challengeCookie("", -1))
+		h.recordPasskeyFailure(r, err)
 		h.writeError(ctx, w, passkeySignInError(err))
-
-		return
 	}
-
-	h.completePasskey(w, r, &entry, signed, req.Reason)
 }
 
-// readPasskeyFinish reads the body and the challenge cookie of the end of a
-// sign-in. When it refuses one of them, it answers, writes the audit entry and
-// returns false.
-func (h *Handler) readPasskeyFinish(
-	w http.ResponseWriter, r *http.Request,
-) (passkeySignInRequest, signinchallenge.Claims, bool) {
-	var (
-		req  passkeySignInRequest
-		none signinchallenge.Claims
-	)
+// refuseBusy answers an end that found no place for its check. Nothing was
+// checked, so the challenge stays good, and the browser can send the same
+// response again. The challenge of a client that went away stays used: that
+// client sends nothing again, and it could otherwise use one challenge without
+// end.
+func (h *Handler) refuseBusy(w http.ResponseWriter, r *http.Request, start *signinchallenge.Claims) {
+	if r.Context().Err() == nil {
+		h.signIn.usedChallenges.GiveBack(start)
+	}
+
+	h.recordFreeRefusal(r, passkeySignInRefused, reasonBusy, busyCode)
+	w.Header().Set("Retry-After", busyRetryAfter)
+	h.writeError(r.Context(), w, errPasskeySignInBusy)
+}
+
+// recordPasskeyFailure records a refusal of the service of the passkeys that has
+// no audit entry of its own.
+func (h *Handler) recordPasskeyFailure(r *http.Request, err error) {
+	switch {
+	case !errors.Is(err, mfasvc.ErrNotRecorded):
+	case errors.Is(err, mfa.ErrUnavailable):
+		h.recordFreeRefusal(r, passkeySignInRefused, reasonCheckOutage, checkOutageCode)
+	default:
+		h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
+	}
+}
+
+// takeChallenge opens the challenge cookie of the end of a sign-in and uses the
+// challenge up. When it refuses, it answers, records the refusal and returns
+// false.
+func (h *Handler) takeChallenge(w http.ResponseWriter, r *http.Request) (signinchallenge.Claims, bool) {
+	start, cause, err := h.openChallenge(r)
+
+	switch {
+	case err == nil && h.signIn.usedChallenges.Take(&start, h.now()):
+		return start, true
+	case err == nil:
+		// Defense in depth: the service records each response that passed, in the
+		// database. This check stays so that one challenge gives one signature
+		// check, and it does not rely on that record.
+		cause, err = "challenge used before", errPasskeySignInFailed
+	}
+
+	http.SetCookie(w, challengeCookie("", -1))
+
+	if errors.Is(err, errPasskeySignInFailed) {
+		h.refuseBadChallenge(w, r, cause)
+	} else {
+		// The client did not cause the outage, so it spends no unit.
+		h.recordFreeRefusal(r, passkeySignInRefused, cause, cookieOutageCode)
+		h.writeError(r.Context(), w, err)
+	}
+
+	return start, false
+}
+
+// readPasskeyFinish reads the body of the end of a sign-in. When it refuses the
+// body, it answers, records the refusal and returns false.
+func (h *Handler) readPasskeyFinish(w http.ResponseWriter, r *http.Request) (passkeySignInRequest, bool) {
+	var req passkeySignInRequest
 
 	ctx := r.Context()
 
 	if err := textbody.Decode(w, r, maxPasskeyBody, &req); err != nil {
-		h.signIn.passkeyFailures.Fail(ctx)
-		h.refusePasskeySignIn(w, r, "request body not valid", passkeyBodyError(err))
+		http.SetCookie(w, challengeCookie("", -1))
 
-		return req, none, false
+		if h.spendPasskeyFailure(ctx) {
+			h.refusePasskeySignIn(w, r, "request body not valid", passkeyBodyError(err))
+		} else {
+			h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
+			h.writeError(ctx, w, passkeyBodyError(err))
+		}
+
+		return req, false
 	}
 
 	// Defense in depth: the sign-in service checks the reason of a
@@ -453,27 +554,14 @@ func (h *Handler) readPasskeyFinish(
 	// This refusal does not count as a failed sign-in, because the passkey was
 	// not checked. The limiter of the refusals bounds its entries.
 	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
+		http.SetCookie(w, challengeCookie("", -1))
 		h.recordFreeRefusal(r, passkeySignInRefused, reasonBadReason, badReasonCode)
 		h.writeError(ctx, w, errBreakGlassReason)
 
-		return req, none, false
+		return req, false
 	}
 
-	start, cause, err := h.openChallenge(r)
-
-	switch {
-	case err == nil:
-		return req, start, true
-	case errors.Is(err, errPasskeySignInFailed):
-		h.signIn.passkeyFailures.Fail(ctx)
-		h.refusePasskeySignIn(w, r, cause, err)
-	default:
-		// The client did not cause the outage, so it spends no unit.
-		h.recordFreeRefusal(r, passkeySignInRefused, cause, cookieOutageCode)
-		h.writeError(ctx, w, err)
-	}
-
-	return req, none, false
+	return req, true
 }
 
 // completePasskey gives the passkey sign-in in to the sign-in service and
@@ -534,7 +622,7 @@ func (h *Handler) completePasskey(
 		// answer may name the missing reason.
 		h.writeError(ctx, w, errBreakGlassReason)
 	case signinsvc.IsRefusal(err):
-		h.signIn.passkeyFailures.Fail(ctx)
+		h.spendPasskeyFailure(ctx)
 		h.writeError(ctx, w, errPasskeySignInFailed)
 	default:
 		h.writeError(ctx, w, err)
