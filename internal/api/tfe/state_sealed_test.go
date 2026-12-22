@@ -22,6 +22,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/placementtest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
@@ -198,7 +199,7 @@ func sealedTestWorkspaces(
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
-		JobWrites:          workspacetest.AnyJob{},
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,

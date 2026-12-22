@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // jobLock is one method of the service that takes the lock for a job.
@@ -46,36 +46,36 @@ func jobLocks() []jobLock {
 func TestJobTakesALockOnlyWithThePortsAnswer(t *testing.T) {
 	t.Parallel()
 
-	jobOf := func(id workspace.ID, canceling, ended bool) workspace.JobWrites {
-		return workspacetest.JobWrites{
+	jobOf := func(id workspace.ID, canceling, ended bool) jobPort {
+		return jobwritestest.Jobs[workspace.ID]{
 			{ID: jobWriter, Holds: id, PassedApply: true, Ended: ended, Canceling: canceling},
 		}
 	}
 
 	tests := []struct {
 		name  string
-		jobs  func(id workspace.ID) workspace.JobWrites
+		jobs  func(id workspace.ID) jobPort
 		jobID string
 		// want is the error of the lock, or nil for a lock that passes.
 		want error
 	}{
-		{"a job that runs", func(id workspace.ID) workspace.JobWrites {
+		{"a job that runs", func(id workspace.ID) jobPort {
 			return jobOf(id, false, false)
 		}, jobWriter, nil},
-		{"a canceling job", func(id workspace.ID) workspace.JobWrites {
+		{"a canceling job", func(id workspace.ID) jobPort {
 			return jobOf(id, true, false)
 		}, jobWriter, workspace.ErrJobLock},
-		{"a job that ended", func(id workspace.ID) workspace.JobWrites {
+		{"a job that ended", func(id workspace.ID) jobPort {
 			return jobOf(id, false, true)
 		}, jobWriter, workspace.ErrJobLock},
-		{"a job of another workspace", func(workspace.ID) workspace.JobWrites {
+		{"a job of another workspace", func(workspace.ID) jobPort {
 			return jobOf("ws-other", false, false)
 		}, jobWriter, workspace.ErrJobLock},
-		{"no port", func(workspace.ID) workspace.JobWrites { return nil }, jobWriter, workspace.ErrJobLock},
-		{"a port that cannot answer", func(workspace.ID) workspace.JobWrites {
+		{"no port", func(workspace.ID) jobPort { return nil }, jobWriter, workspace.ErrJobLock},
+		{"a port that cannot answer", func(workspace.ID) jobPort {
 			return brokenJobs{}
 		}, jobWriter, errJobStoreDown},
-		{"a person with no port", func(workspace.ID) workspace.JobWrites { return nil }, "", nil},
+		{"a person with no port", func(workspace.ID) jobPort { return nil }, "", nil},
 	}
 
 	for _, method := range jobLocks() {

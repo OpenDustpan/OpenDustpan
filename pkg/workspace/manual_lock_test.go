@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -126,7 +127,7 @@ func withManualLocks(t *testing.T, f fixture, locks workspace.ManualLocks) *work
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
-		JobWrites:          workspacetest.AnyJob{},
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,

@@ -6,26 +6,41 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
+
+// jobPort is the port that answers whether a job may write a workspace or take its
+// lock.
+type jobPort interface {
+	jobwritestest.Port[workspace.ID]
+	jobwritestest.LockPort[workspace.ID]
+}
 
 // TestJobWritesConformance runs the suite of the port on the adapter in
 // memory.
 func TestJobWritesConformance(t *testing.T) {
 	t.Parallel()
 
-	workspacetest.RunJobWritesSuite(t, func(_ *testing.T, j workspacetest.JobWrite) workspace.JobWrites {
-		return workspacetest.JobWrites{j}
+	type (
+		oneJob   = jobwritestest.Job[workspace.ID]
+		lockPort = jobwritestest.LockPort[workspace.ID]
+	)
+
+	jobwritestest.RunSuite(t, func(_ *testing.T, j oneJob) jobwritestest.Port[workspace.ID] {
+		return jobwritestest.Jobs[workspace.ID]{j}
+	})
+	jobwritestest.RunLockSuite(t, func(_ *testing.T, j oneJob) lockPort {
+		return jobwritestest.Jobs[workspace.ID]{j}
 	})
 }
 
 // errJobStoreDown is the error of a job store that does not answer.
 var errJobStoreDown = errors.New("job store down")
 
-// brokenJobs is a workspace.JobWrites that cannot read a job.
+// brokenJobs is a job port that cannot read a job.
 type brokenJobs struct{}
 
 func (brokenJobs) CheckStateWrite(context.Context, string, workspace.ID) error {
@@ -99,7 +114,7 @@ func jobStateWrites() []jobStateWrite {
 // the lock, on a service with the port that jobs returns. It fails t unless the
 // write gives want, and unless a refused write leaves the current version.
 func checkJobStateWrite(
-	t *testing.T, method jobStateWrite, jobs func(id workspace.ID) workspace.JobWrites, want error,
+	t *testing.T, method jobStateWrite, jobs func(id workspace.ID) jobPort, want error,
 ) {
 	t.Helper()
 
@@ -115,7 +130,7 @@ func checkJobStateWrite(
 	svc := newServiceWithJobs(t, f, f.blobs, jobs(f.ws.ID))
 
 	// Another service takes the lock, so that only the write can refuse the job.
-	locker := newServiceWithJobs(t, f, f.blobs, workspacetest.AnyJob{})
+	locker := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
 
 	if _, err := locker.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
 		t.Fatalf("lock: %v", err)
@@ -150,34 +165,34 @@ func checkJobStateWrite(
 func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
 	t.Parallel()
 
-	jobOf := func(id workspace.ID, passed, ended bool) workspace.JobWrites {
-		return workspacetest.JobWrites{
+	jobOf := func(id workspace.ID, passed, ended bool) jobPort {
+		return jobwritestest.Jobs[workspace.ID]{
 			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
 		}
 	}
 
 	tests := []struct {
 		name string
-		jobs func(id workspace.ID) workspace.JobWrites
+		jobs func(id workspace.ID) jobPort
 		// want is the error of the write, or nil for a write that passes.
 		want error
 	}{
-		{"an apply phase", func(id workspace.ID) workspace.JobWrites { return jobOf(id, true, false) }, nil},
+		{"an apply phase", func(id workspace.ID) jobPort { return jobOf(id, true, false) }, nil},
 		{
 			"a plan phase",
-			func(id workspace.ID) workspace.JobWrites { return jobOf(id, false, false) },
+			func(id workspace.ID) jobPort { return jobOf(id, false, false) },
 			workspace.ErrJobWrite,
 		},
 		{
 			"a job that ended",
-			func(id workspace.ID) workspace.JobWrites { return jobOf(id, true, true) },
+			func(id workspace.ID) jobPort { return jobOf(id, true, true) },
 			workspace.ErrJobWrite,
 		},
-		{"a job of another workspace", func(workspace.ID) workspace.JobWrites {
+		{"a job of another workspace", func(workspace.ID) jobPort {
 			return jobOf("ws-other", true, false)
 		}, workspace.ErrJobWrite},
-		{"no port", func(workspace.ID) workspace.JobWrites { return nil }, workspace.ErrJobWrite},
-		{"a port that cannot answer", func(workspace.ID) workspace.JobWrites { return brokenJobs{} }, errJobStoreDown},
+		{"no port", func(workspace.ID) jobPort { return nil }, workspace.ErrJobWrite},
+		{"a port that cannot answer", func(workspace.ID) jobPort { return brokenJobs{} }, errJobStoreDown},
 	}
 
 	for _, method := range jobStateWrites() {

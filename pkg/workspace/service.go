@@ -361,7 +361,7 @@ type Config struct {
 	// a workspace or take its lock. Nil refuses each state write and each lock
 	// that names a job: the service fails closed. A request that names no job
 	// never asks it.
-	JobWrites JobWrites
+	JobWrites jobWrites
 	// BlobSweep names the principal that the sweep of state blobs acts as,
 	// the authorizer that checks it, and the audit log that records its
 	// denials. The sweep deletes the content of expired pending versions and
@@ -371,10 +371,10 @@ type Config struct {
 	BlobSweep SweepAccess
 }
 
-// JobWrites is the job model of a state write and of a lock. The service asks it
+// jobWrites is the job model of a state write and of a lock. The service asks it
 // before each state write that names a job with WithJob, also under a lock of that
 // job, and before each new lock for a job.
-type JobWrites interface {
+type jobWrites interface {
 	// CheckStateWrite returns nil when the job jobID holds the workspace id
 	// and its current phase passed change.apply. It returns an error that
 	// wraps identity.ErrDenied for each other job, for a job that ended, for
@@ -439,7 +439,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
-	jobWrites    JobWrites
+	jobWrites    jobWrites
 	blobSweep    SweepAccess
 	claims       ClaimStore
 	registry     *ClaimRegistry

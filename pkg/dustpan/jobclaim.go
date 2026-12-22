@@ -137,10 +137,8 @@ type jobStateWrites struct {
 	claims jobClaimSubjects
 }
 
-var _ workspace.JobWrites = jobStateWrites{claims: jobClaimSubjects{inner: nil, jobs: nil}}
-
-// CheckStateWrite implements workspace.JobWrites. It compares the stable ID of
-// the unit of the job, never its name.
+// CheckStateWrite implements the job port of the workspace service. It compares
+// the stable ID of the unit of the job, never its name.
 func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id workspace.ID) error {
 	claim, err := w.claims.claim(ctx, jobID)
 	if err != nil {
@@ -163,7 +161,7 @@ func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id wo
 	return nil
 }
 
-// CheckLock implements workspace.JobWrites. A canceling job takes no lock: it only
+// CheckLock answers whether the job may take the lock. A canceling job takes no lock: it only
 // writes the state under the lock that it has, and releases it.
 func (w jobStateWrites) CheckLock(ctx context.Context, jobID string, id workspace.ID) error {
 	j, err := w.claims.read(ctx, jobID)
