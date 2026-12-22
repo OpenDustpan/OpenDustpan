@@ -44,7 +44,7 @@ const (
 	releaseTimeout = 5 * time.Second
 	// snapshotShare is the part of a run that the snapshots can use: 1 / snapshotShare.
 	snapshotShare = 2
-	// maxBroken is the number of deletes in a row that the blob store can refuse before
+	// maxBroken is the number of deletes in a row that can fail before
 	// a part of the run ends. Each one writes two audit entries.
 	maxBroken = 3
 	// sweepPage is the number of snapshots that one query gives.
@@ -55,8 +55,9 @@ const (
 // tell.
 var errSweepHeld = errors.New("a backup or a restore runs, or the read of the backups registry failed")
 
-// errSweepBroken stops a part of a run when the blob store refuses each delete.
-var errSweepBroken = errors.New("the blob store refused several deletes in a row")
+// errSweepBroken stops a part of a run when the blob store or the database refuses each
+// delete.
+var errSweepBroken = errors.New("several deletes in a row failed")
 
 // errUndecided reports an authorizer that could not decide.
 var errUndecided = errors.New("the authorizer could not decide")
@@ -176,7 +177,7 @@ func orDefault(limit time.Duration) time.Duration {
 //
 // A run ends after the limit of its time. The snapshots have the first half of it at most,
 // and each part starts at a random ID. So the deletes that fail at each run do not stop
-// the others for ever. A part also ends when the blob store refuses maxBroken deletes in a
+// the others for ever. A part also ends when maxBroken deletes fail in a
 // row.
 //
 // Each run first asks the authorizer for identity.ActionServerSweepSource on the
@@ -501,7 +502,7 @@ var errBadSnapshot = errors.New("the namespace of the snapshot does not exist, o
 const (
 	reasonUnused = "no job used the code of the snapshot for 7 days: the server deletes it"
 	reasonOrphan = "no snapshot names these blobs, and they are older than 7 days: the server deletes them"
-	reasonFailed = "the server could not delete all blobs of the snapshot, the next sweep tries again"
+	reasonFailed = "the server could not delete all blobs or the record of the snapshot, the next sweep tries again"
 )
 
 // snapshot deletes one snapshot. Each step can run again after a crash: Expired gives a
@@ -532,7 +533,7 @@ func (r *sweepRun) snapshot(ctx context.Context, ns *namespace.Namespace, id str
 	}
 
 	if err = r.cfg.Store.Delete(ctx, id, fence); err != nil {
-		return fmt.Errorf("delete the record of the snapshot: %w", err)
+		return r.incomplete(ctx, fence, id, fmt.Errorf("delete the record of the snapshot: %w", err))
 	}
 
 	return nil
@@ -570,13 +571,19 @@ func (r *sweepRun) blobs(ctx context.Context, ns *namespace.Namespace, id, reaso
 		return n, err
 	}
 
+	return n, r.incomplete(ctx, fence, id, err)
+}
+
+// incomplete counts and records a delete that stopped with err after its first entry, and
+// returns err.
+func (r *sweepRun) incomplete(ctx context.Context, fence namespace.Fence, id string, err error) error {
 	r.broken++
 
 	// The time of the run can be at its end, and the entry must still say what happened.
 	late, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	return n, errors.Join(err, r.entry(late, fence, id, audit.OutcomeFailure, reasonFailed))
+	return errors.Join(err, r.entry(late, fence, id, audit.OutcomeFailure, reasonFailed))
 }
 
 // underLease calls fn while it holds a lease of the guard. A take of the lease fails

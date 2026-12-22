@@ -133,8 +133,8 @@ clocks of the server and the database do not agree.
 One run takes at most one minute, because other schedules of the instance wait
 for it. The next run goes on. The snapshots have at most half of this time, and
 each part of the run starts at a random ID. So a delete that fails at each run
-does not stop the others for ever. When the blob store refuses three deletes in
-a row, that part of the run ends. The output says so in `skipped`.
+does not stop the others for ever. When three deletes in
+a row fail, that part of the run ends. The output says so in `skipped`.
 
 After a restore, a namespace that is newer than the backup does not exist. The
 sweep does not delete the blobs of that namespace. They stay in the blob store
@@ -145,7 +145,7 @@ Each run of `source.sweep` keeps a record of what it did:
 | Record | Content |
 | --- | --- |
 | The output of the step of its durable operation | `snapshots`: the number of deleted snapshots. `orphans`: the number of snapshot IDs with no snapshot whose blobs the run deleted. `blobs`: the number of deleted blobs. `unknown`: the number of blobs that the run kept because it does not know their key or their time. `failed`: the number of snapshot IDs that the run could not delete, and of namespaces that it could not list. `snapshotIDs`: the deleted IDs, at most 1,000. `truncated` is `true` when the run deleted more. `skipped` gives the reason when the run stopped early. `principal`: the subject that the run acted as. |
-| Audit entries for each deleted snapshot ID, in its namespace | The action `source:sweep` and the snapshot ID. The server writes the entry before the first delete. If it then cannot delete all blobs, it writes a second entry with the outcome `failure`. The next run tries again and writes a new entry. |
+| Audit entries for each deleted snapshot ID, in its namespace | The action `source:sweep` and the snapshot ID. The server writes the entry before the first delete. If it then cannot delete all blobs or the record, it writes a second entry with the outcome `failure`. The next run tries again and writes a new entry. |
 | One audit entry in the scope `@server` | The action `source:sweep`, the object `source.sweep` and the counts. The outcome is `failure` when `failed` is not 0. |
 | One log line, `source sweep` | The same counts. |
 

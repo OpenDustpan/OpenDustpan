@@ -425,10 +425,10 @@ func TestSweepCrash(t *testing.T) {
 			1, 1,
 		},
 		{
-			// A second entry is right: no delete goes without one.
+			// The stop has an entry, and so has the delete of the next run.
 			"after the blobs", func(w *sweepWorld) { w.remove = fail },
 			func(w *sweepWorld) { w.remove = pass },
-			0, 2,
+			0, 3,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -875,7 +875,7 @@ func TestSweepBrokenStore(t *testing.T) {
 
 	res := w.must(t)
 	if res.Failed != 3 || len(w.deletes) != 6 ||
-		!strings.Contains(res.Skipped, "blobs with no snapshot: the blob store") {
+		!strings.Contains(res.Skipped, "blobs with no snapshot: several deletes in a row") {
 		t.Errorf("the result = %+v with %d entries, want three failures", res, len(w.deletes))
 	}
 }
@@ -916,6 +916,30 @@ func (r *refusing) Delete(ctx context.Context, key blob.Key) error {
 	}
 
 	return nil
+}
+
+// TestSweepBrokenSnapshots proves that failed deletes of snapshots do not count against the
+// blobs with no snapshot: these still get their three failures in a row.
+func TestSweepBrokenSnapshots(t *testing.T) {
+	t.Parallel()
+
+	w := newSweepWorld(t)
+	w.put(t, w.snapshot.ID, "pack-1")
+
+	for i := range 2 {
+		r := sourcetest.Request(acme)
+		r.Commit = fmt.Sprintf("%040x", i+1)
+		w.put(t, w.begin(t, r).ID, "pack-1")
+	}
+
+	w.put(t, "src-baaaaaaaaaaaaaaaaaaa", "pack-1")
+	w.put(t, "src-paaaaaaaaaaaaaaaaaaa", "pack-1")
+
+	w.files = &broken{Store: w.files, prefix: "", remove: func(context.Context) error { return errBroken }}
+
+	if res := w.must(t); res.Failed != 5 || !strings.Contains(res.Skipped, "snapshots: several deletes in a row") {
+		t.Errorf("the result = %+v, want three failed snapshots and two failed directories", res)
+	}
 }
 
 // TestSweepHungLease proves that a run whose time ends during the take of a lease does not
