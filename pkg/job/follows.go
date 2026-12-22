@@ -77,6 +77,8 @@ func (f *followsAdmission) plan() (Actor, StartRequest) {
 // the actor. Check both directions of the principal mapping again.
 func (f *followsAdmission) check(ctx context.Context) error {
 	want := f.Expected
+	// Defense in depth: no constructor of pkg/identity gives a unit ID to an
+	// object that is not a unit. The kind check stays for a new constructor.
 	if _, err := identity.ParsePrincipalObject(want.RunAsID); err != nil ||
 		!want.Unit.IsUnit() || want.Unit.UnitID() == "" || want.Key == "" || want.Trigger.Validate() != nil {
 		return identity.ErrDenied
@@ -124,14 +126,31 @@ func (s *service) verifyFollows(ctx context.Context, a Actor, f *followsAdmissio
 	return nil
 }
 
+// checkRefusal returns err for a start that a caller made, and the fixed error
+// of followsRefusal for an automatic start.
+func (s *service) checkRefusal(ctx context.Context, f *followsAdmission, err error) error {
+	if f == nil {
+		return err
+	}
+	return s.followsRefusal(ctx, f, err)
+}
+
 // followsRefusal returns the fixed error for a failed check. The text of err
-// can hold driver text or name an object, so only the log gets it.
+// can hold driver text or name an object, so only the log gets it. Evidence that
+// is not valid denies, and the log names it, because the server selected it. A
+// canceled start is no failure of a check, so the log does not get it.
 func (s *service) followsRefusal(ctx context.Context, f *followsAdmission, err error) error {
-	if errors.Is(err, identity.ErrDenied) || errors.Is(err, ErrInvalid) {
+	switch {
+	case errors.Is(err, identity.ErrDenied):
 		return identity.ErrDenied
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%w: %w", errFollowsUnavailable, context.Canceled)
 	}
 	s.log.ErrorContext(ctx, "check an automatic start", slog.String("trigger", f.Expected.Trigger.ID),
 		slog.String("error", err.Error()))
+	if errors.Is(err, ErrInvalid) {
+		return identity.ErrDenied
+	}
 	return errFollowsUnavailable
 }
 

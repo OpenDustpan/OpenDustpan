@@ -555,7 +555,7 @@ func (s *service) startPlan(
 	// are checked after it.
 	err = s.preAuthorize(ctx, a, unit, req)
 	if err != nil {
-		return Job{}, false, err
+		return Job{}, false, s.checkRefusal(ctx, f, err)
 	}
 
 	origin := startOrigin{source: source, starterID: "", bound: directStart(source, req), follows: f}
@@ -580,7 +580,7 @@ func (s *service) startPlan(
 
 	err = s.authorize(ctx, a, &spec, req)
 	if err != nil {
-		return Job{}, false, err
+		return Job{}, false, s.checkRefusal(ctx, f, err)
 	}
 
 	// Fail closed on the gates that this version cannot evaluate. The caller

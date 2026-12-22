@@ -1,9 +1,14 @@
 package job_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -48,6 +53,84 @@ func TestFollowsOutage(t *testing.T) {
 			x.store.onCreateFailure = func() { change(x) }
 			x.unavailable(t, 1, 1)
 		})
+	}
+}
+
+// nthFailure fails call n of the authorizer with driver text.
+type nthFailure struct {
+	identity.Authorizer
+
+	calls *atomic.Int64
+	n     int64
+}
+
+func (a nthFailure) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if a.calls.Add(1) == a.n {
+		return errFollowsRead
+	}
+
+	return a.Authorizer.Authorize(ctx, p, action, obj)
+}
+
+// TestFollowsOutageEachCheck fails each authorizer call of one start in turn.
+// No call may give the text of its cause to the caller, and the log names it.
+func TestFollowsOutageEachCheck(t *testing.T) {
+	t.Parallel()
+
+	var total atomic.Int64
+
+	x := newFollows(t, func(c *job.ServiceConfig, _ *rig) {
+		c.Authorizer = nthFailure{Authorizer: c.Authorizer, calls: &total, n: 0}
+	})
+	if _, _, err := job.StartFollows(t.Context(), x.svc, x.admission); err != nil {
+		t.Fatalf("start with no failure: %v", err)
+	}
+
+	if total.Load() < 4 {
+		t.Fatalf("one start made %d authorizer calls, want the admission, the unit, the spec and the write", total.Load())
+	}
+
+	for n := int64(1); n <= total.Load(); n++ {
+		var (
+			calls atomic.Int64
+			logs  bytes.Buffer
+		)
+
+		x := newFollows(t, func(c *job.ServiceConfig, _ *rig) {
+			c.Authorizer = nthFailure{Authorizer: c.Authorizer, calls: &calls, n: n}
+			c.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		})
+
+		_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+		if !errors.Is(err, job.ErrFollowsUnavailable) || err.Error() != job.ErrFollowsUnavailable.Error() || created {
+			t.Errorf("call %d of %d: start = %v, created %v", n, total.Load(), err, created)
+		}
+
+		if !strings.Contains(logs.String(), errFollowsRead.Error()) ||
+			!strings.Contains(logs.String(), "trigger="+x.row.Trigger.ID) {
+			t.Errorf("call %d of %d: the log does not name the cause and the trigger: %q", n, total.Load(), logs.String())
+		}
+	}
+}
+
+// TestFollowsRefusalKinds holds the two other classes of a failed read.
+func TestFollowsRefusalKinds(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	x.failure = fmt.Errorf("%w: %w", errFollowsRead, job.ErrInvalid)
+	x.refused(t, 0, 0)
+
+	var logs bytes.Buffer
+
+	x = newFollows(t, func(c *job.ServiceConfig, _ *rig) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
+	x.failure = context.Canceled
+
+	_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, job.ErrFollowsUnavailable) || created || logs.Len() != 0 {
+		t.Fatalf("canceled start = %v, created %v, log %q", err, created, logs.String())
 	}
 }
 
@@ -252,7 +335,6 @@ func TestFollowsUnitEvidence(t *testing.T) {
 	for name, unit := range map[string]identity.Object{
 		"no stable ID": mustUnit("acme", "web"),
 		"namespace":    identity.NamespaceObject("acme"),
-		"not a unit":   identity.NamespaceObject("acme").WithUnitID("unt-build"),
 	} {
 		x := newFollows(t)
 		x.row.Unit = unit
