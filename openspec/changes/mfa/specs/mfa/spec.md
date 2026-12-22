@@ -44,6 +44,14 @@ When a person gives a second factor for a pending sign-in, the server SHALL acce
 - **WHEN** a person gives a TOTP code that the server already accepted
 - **THEN** the server refuses it and issues no session
 
+### Requirement: pending-bound-to-generation
+
+A pending sign-in SHALL hold the session generation that the password check read. When the session generation of the person is another one at the second factor, the server SHALL refuse the second factor, issue no session and spend no recovery code.
+
+#### Scenario: Password reset between the two steps
+- **WHEN** a person gives a correct password, the password is reset, and a valid second factor arrives for the earlier pending sign-in
+- **THEN** the server answers 401, issues no session and keeps each recovery code
+
 ### Requirement: count-before-compare
 
 When a person gives a TOTP code for a pending sign-in, the server SHALL count the attempt before it compares the code: one count on the pending sign-in (`PendingStore.FailPending`) and one count on the factor (`stepup.TOTPStore.FailSignInStep`). The server SHALL compare the code only when both counts pass. A valid code resets the count of the factor through `AcceptSignInStep`. Of requests at the same time, the server SHALL compare no more than `mfa.PendingMaxFailures` codes for one pending sign-in and no more than `stepup.TOTPSignInMaxFailures` codes for one factor before the sign-in lock.
@@ -55,6 +63,10 @@ When a person gives a TOTP code for a pending sign-in, the server SHALL count th
 #### Scenario: Parallel guesses across pending sign-ins
 - **WHEN** a person who has the password starts 10 pending sign-ins and sends wrong TOTP codes on all of them at the same time
 - **THEN** the server compares no more than 5 codes for the factor, sets the sign-in lock, and a valid code then gets the 401 answer until the lock ends
+
+#### Scenario: Valid code after the lock
+- **WHEN** the sign-in lock of a factor ended and a person gives a valid TOTP code on a new pending sign-in
+- **THEN** the server issues a session, sets the count of the factor to 0 and ends the lock
 
 #### Scenario: Count fails
 - **WHEN** a count call returns an error or the lock

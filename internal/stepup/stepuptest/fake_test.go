@@ -253,6 +253,9 @@ func (s *fakeTOTPStore) AcceptSignInStep(
 	if !s.is("signin-success-keeps-count") {
 		f.signFailures = 0
 	}
+	if !s.is("signin-success-keeps-lock") {
+		f.signLockedUntil = time.Time{}
+	}
 	if s.is("signin-success-resets-stepup") {
 		f.Failures = 0
 	}
@@ -708,7 +711,8 @@ func (s *fakeTOTPStore) signInRefusal(f *fakeFactor, step int64, at time.Time) e
 	if f.Disabled && !s.is("signin-disabled-ok") {
 		return stepup.ErrDisabled
 	}
-	if s.locked(f.signLockedUntil, at, "signin-lock-end-inclusive") && !s.is("signin-locked-ok") {
+	own := f.signLockedUntil.Equal(at.Add(stepup.TOTPLockDuration)) && !s.is("signin-own-lock-refused")
+	if !own && s.locked(f.signLockedUntil, at, "signin-lock-end-inclusive") && !s.is("signin-locked-ok") {
 		return stepup.ErrLocked
 	}
 	notHigher := step <= f.LastStep

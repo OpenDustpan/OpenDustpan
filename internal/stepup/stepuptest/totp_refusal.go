@@ -3,6 +3,7 @@ package stepuptest
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -172,7 +173,9 @@ func testFailForeignEntry(t *testing.T, s TOTPStore) {
 			wantNoEntries(t, s, r.Object, l.Object)
 		}
 		// Nothing counted: the sign-in is not locked.
-		f.mustSignIn(firstStep, at)
+		// Another time than the failed check: only the attempt that set a lock
+		// passes it, so a lock that stayed fails here.
+		f.mustSignIn(firstStep, at.Add(time.Millisecond))
 	}
 }
 
@@ -228,7 +231,9 @@ func testFailAppendFails(t *testing.T, s TOTPStore) {
 	wantNoEntries(t, s, l.Object, r.Object)
 	// The count, the lock and the refusal entry rolled back: this step passes, and one more
 	// failed check does not lock.
-	f.mustSignIn(firstStep, at)
+	// Another time than the failed check: only the attempt that set a lock
+	// passes it, so a lock that stayed fails here.
+	f.mustSignIn(firstStep, at.Add(time.Millisecond))
 }
 
 // testEnrollForeignEntries sends an entry of another scope to EnrollTOTP, once

@@ -233,11 +233,13 @@ func (r *mfaRig) mustStepUpLocked(person string) {
 func (r *mfaRig) mustSignInLocked(person, factor string) {
 	r.t.Helper()
 
+	// Another time than the failed checks: only the attempt that set a lock
+	// passes it.
 	err := r.s.AcceptSignInStep(
 		r.t.Context(),
 		stepup.TOTPRef{PersonID: person, ID: factor},
 		r.step()+1,
-		r.now,
+		r.now.Add(time.Millisecond),
 		r.entry(audit.OutcomeDenied),
 	)
 	if !errors.Is(err, stepup.ErrLocked) {

@@ -164,6 +164,7 @@ func TestAcceptTOTPSignInStepRefusesALockedOrDisabledFactor(t *testing.T) {
 
 	n, err := s.queries.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
 		Step: step, ID: "tot-guard", AtMs: codec.Millis(at),
+		OwnLockMs: codec.Millis(at.Add(stepup.TOTPLockDuration)),
 	})
 	if err != nil {
 		t.Fatalf("accept the step on a locked factor: %v", err)
@@ -184,6 +185,7 @@ func TestAcceptTOTPSignInStepRefusesALockedOrDisabledFactor(t *testing.T) {
 
 	n, err = s.queries.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
 		Step: step, ID: "tot-guard", AtMs: codec.Millis(at),
+		OwnLockMs: codec.Millis(at.Add(stepup.TOTPLockDuration)),
 	})
 	if err != nil {
 		t.Fatalf("accept the step on a disabled factor: %v", err)
