@@ -48,7 +48,7 @@ Where the path still costs the person time or surprises them:
 
 - A person who keeps the document in Git must take the text back after the first save, or each save makes new entry IDs. The docs page says so.
 - A save of an old copy of the text can clear a flag. The save then needs `profile:manage`, and the error names the entry.
-- Some actions of a person with only `profile:write` stop to work: a rollback or a tag move to a revision with another value of a secret, a new tag on a revision with a secret, and a save that sends a `$sealed` text back without its `$id`. Each needs `profile:open`. Main allows them today. Without this rule, a person can move an old write secret into an entry for plans in two steps.
+- Some actions of a person with only `profile:write` stop to work. No built-in role is in this position, only a custom role. The actions are: a rollback or a tag move to a revision with another value of a secret, a new tag on a revision with a secret, and a save that sends a `$sealed` text back without its `$id`. Each needs `profile:open`. Main allows them today. Without this rule, a person can move an old write secret into an entry for plans in two steps.
 
 ## What main already does
 
@@ -70,7 +70,7 @@ Where the path still costs the person time or surprises them:
 - Quote: "This flag is separate from the flag \"allowed for untrusted previews\"."
 - Quote: "The names and the syntax of the access and of the flag in the profile document. The OpenSpec change gives them, inside the entry rules of ADR 201."
 - Effect: this change gives the names, the syntax and the guard.
-- Conflict: possible. The recommendation of question 2 reads decision 1 as a rule for plans and applies only. The owner decides.
+- Conflict: possible. The recommendation of question 1 reads decision 1 as a rule for plans and applies only. The owner decides.
 
 **ADR 201: The profile document, imports and expressions** (not owner-tagged).
 
@@ -93,7 +93,7 @@ Where the path still costs the person time or surprises them:
 - Decisions that apply: 6 (extended by ADR 413) and 11 (current).
 - Changed by: ADR 210, 222, 225, 241, 286, 300, 353, 392 and 413. Current rule: this ADR, with those.
 - Quote: "Change the rules and the settings, rename, delete, restore, retract, deletion protection."
-- Effect: `profile:manage` holds the rules of a profile, so this change proposes it for the flags.
+- Effect: `profile:manage` holds the rules of a profile, so this change uses it for the flags.
 - Conflict: none.
 
 **ADR 205: The claims of an issued token and the subject** (not owner-tagged).
@@ -101,7 +101,7 @@ Where the path still costs the person time or surprises them:
 - Decisions that apply: 4 (changed by ADR 263).
 - Changed by: ADR 263, 286 and 354. Current rule: this ADR, with those.
 - Quote: "`open`: every other open, for example a person in the console"
-- Effect: the access of an open of a person is `open`. See question 2.
+- Effect: the access of an open of a person is `open`. See question 1.
 - Conflict: none.
 
 **ADR 362: Owner decisions of 8 November 2026: stable IDs** (owner-tagged: decision 1).
@@ -111,9 +111,12 @@ Where the path still costs the person time or surprises them:
 - Effect: a consumer names an entry by its ID and never by its path.
 - Conflict: none.
 
+## Answered questions
+
+- **Who is "the profile owner"?** ADR 413 uses the words, and main has no such role or grant. Answer (lead, 2026-12-21): a principal with `profile:manage` on the profile. This holds also for a rollback, a retract and a tag move that brings a flag back. Of the built-in roles, `admin`, `account-administrator` and `site-administrator` hold `profile:manage`. Each of them also holds `profile:write` and `profile:open`, so the new refusals reach only a principal with a custom role. The docs page names the roles.
+
 ## Open questions
 
-1. **Who is "the profile owner"?** For the project owner. ADR 413 uses the words, and main has no such role or grant. Recommendation: a principal with `profile:manage` on the profile.
-2. **What does an open of a person get?** For the project owner. ADR 413 decision 1 says that the server exports a secret with an access "only to an open with that access". The open of a person has the access `open`. Recommendation: such an open gets every entry, as today. The action `profile:open` is the right to read every secret of the profile, so the access of an entry does not limit a person. The access limits a plan.
-3. **Can a login block carry the flag for the applies of review units?** For the project owner. ADR 413 names a login block only for the flag of previews. Recommendation: no. Only a static secret with `$access: write` carries it.
-4. **Does a flag count through an import or an attachment?** For the project owner. ADR 413 decision 4 keeps imports as a way to split credentials, and does not say if a flag travels. Recommendation: through an import, no. Each profile owner decides for their own profile only, and an imported entry has no flag. For an attachment, yes: each attached profile keeps its own flags, because its own owner set them and no profile takes them over. A sandbox profile then holds its flagged entries itself.
+1. **What does an open of a person get?** For the project owner. ADR 413 decision 1 says that the server exports a secret with an access "only to an open with that access". The open of a person has the access `open`. Recommendation: such an open gets every entry, as today. The action `profile:open` is the right to read every secret of the profile, so the access of an entry does not limit a person. The access limits a plan.
+2. **Can a login block carry the flag for the applies of review units?** For the project owner. ADR 413 names a login block only for the flag of previews. Recommendation: no. Only a static secret with `$access: write` carries it.
+3. **Does a flag count through an import or an attachment?** For the project owner. ADR 413 decision 4 keeps imports as a way to split credentials, and does not say if a flag travels. Recommendation: through an import, no. Each profile owner decides for their own profile only, and an imported entry has no flag. For an attachment, yes: each attached profile keeps its own flags, because its own owner set them and no profile takes them over. A sandbox profile then holds its flagged entries itself.

@@ -21,6 +21,6 @@
 
 ## 3. Done
 
-- [ ] 3.1 Add the keys, the rules, the errors and the note about a document in Git to `docs/reference/profiles-api.md`. Check: `make docs-lint` passes.
+- [ ] 3.1 Add the keys, the rules, the errors, the roles that can change a flag and the note about a document in Git to `docs/reference/profiles-api.md`. Check: `make docs-lint` passes.
 - [ ] 3.2 Add an e2e step to the profiles step in `e2e/`: save two accesses, read the IDs, set a flag as a manager, and show the 403 of a writer. Check: `make e2e` passes for that step on both stores.
 - [ ] 3.3 Run the usability check from the docs page alone, and run `make check`. Check: zero findings.
