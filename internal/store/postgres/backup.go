@@ -839,8 +839,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
 			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
-			"break_glass", "external_source", "external_id", "external_username", "classification_rule_id",
-			"classified_at_ms", "classified_by", pgColOwnerID,
+			"break_glass",
 		},
 		orderBy: []string{"id"},
 	}

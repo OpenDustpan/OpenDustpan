@@ -433,6 +433,7 @@ func devStripBaseCases() []devStripCase {
 				out = out.with(t, "local_users", DevLocalUserRow("lus-dev", "prn-dev"))
 				out = out.with(t, "principal_session_generations", DevSessionGenerationRow("prn-dev"))
 				out = out.with(t, "passkeys", DevPasskeyRow("pky-dev", "prn-dev"))
+				out = out.with(t, "external_principals", DevExternalPrincipalRow("prn-dev"))
 				out = out.with(t, "principal_groups", DevGroupRow("grp-1"))
 
 				return out.with(t, "group_members", DevMemberRow("grp-1", "prn-dev"))
@@ -442,13 +443,14 @@ func devStripBaseCases() []devStripCase {
 				backup.RemovedAccessTokens: 1, backup.RemovedGroupMembers: 1, backup.RemovedPreferences: 1,
 				backup.RemovedForgeLinks: 1, backup.RemovedForgeLinkRequests: 1,
 				backup.RemovedLocalUsers: 1, backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
+				backup.RemovedExternalPrincipals: 1,
 			},
 			principals: map[string]map[backup.DevRemovalClass]int64{
 				"dev:admin": {
 					backup.RemovedGrants: 1, backup.RemovedSessions: 1, backup.RemovedAccessTokens: 1,
 					backup.RemovedGroupMembers: 1, backup.RemovedPreferences: 1, backup.RemovedForgeLinks: 1,
 					backup.RemovedForgeLinkRequests: 1, backup.RemovedLocalUsers: 1,
-					backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
+					backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1, backup.RemovedExternalPrincipals: 1,
 				},
 			},
 		},

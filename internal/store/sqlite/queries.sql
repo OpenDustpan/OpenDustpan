@@ -1932,18 +1932,18 @@ WHERE p.id = sqlc.arg('id') AND (
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
-  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
-FROM principals p
-WHERE p.id = sqlc.arg('id') AND p.external_id <> '' AND p.deleted_at_ms IS NULL;
+  x.external_source, x.external_id, x.external_username, x.classification_rule_id, x.classified_at_ms, x.classified_by, x.owner_id
+FROM principals p JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id = sqlc.arg('id') AND p.deleted_at_ms IS NULL;
 
 -- name: GetExternalPrincipalByKey :one
 -- Reads the principal of an external account by the stable key of the account.
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
-  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
-FROM principals p
-WHERE p.external_source = CAST(sqlc.arg('external_source') AS TEXT) AND p.external_id = CAST(sqlc.arg('external_id') AS TEXT) AND p.external_id <> ''
+  x.external_source, x.external_id, x.external_username, x.classification_rule_id, x.classified_at_ms, x.classified_by, x.owner_id
+FROM principals p JOIN external_principals x ON x.principal_id = p.id
+WHERE x.external_source = CAST(sqlc.arg('external_source') AS TEXT) AND x.external_id = CAST(sqlc.arg('external_id') AS TEXT)
   AND p.deleted_at_ms IS NULL;
 
 -- name: ListUnclassifiedExternalPrincipals :many
@@ -1953,42 +1953,72 @@ WHERE p.external_source = CAST(sqlc.arg('external_source') AS TEXT) AND p.extern
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
-  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
-FROM principals p
-WHERE p.external_id <> '' AND p.classification_rule_id = '' AND p.deleted_at_ms IS NULL
+  x.external_source, x.external_id, x.external_username, x.classification_rule_id, x.classified_at_ms, x.classified_by, x.owner_id
+FROM principals p JOIN external_principals x ON x.principal_id = p.id
+WHERE x.classification_rule_id = '' AND p.deleted_at_ms IS NULL
   AND COALESCE(p.namespace_id, '') = (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(sqlc.arg('namespace') AS TEXT)), '?') END)
 ORDER BY p.id;
 
 -- name: SetPrincipalClassification :execrows
--- Makes a principal of an external account a service principal, with the rule
--- that did it. Defense in depth: the caller refuses a break-glass account
+-- Stores the rule that makes a principal of an external account a service
+-- principal. SetExternalPrincipalKind changes the kind in the same
+-- transaction. Defense in depth: the caller refuses a break-glass account
 -- before this statement; the condition stays so that the statement alone never
 -- classifies one.
-UPDATE principals SET kind = 'service', classification_rule_id = sqlc.arg('rule_id'), classified_at_ms = sqlc.arg('at_ms'),
-  classified_by = sqlc.arg('classified_by'), updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
-WHERE id = sqlc.arg('id') AND external_id <> '' AND classification_rule_id = '' AND break_glass = 0 AND deleted_at_ms IS NULL;
+UPDATE external_principals SET classification_rule_id = sqlc.arg('rule_id'), classified_at_ms = sqlc.arg('at_ms'),
+  classified_by = sqlc.arg('classified_by')
+WHERE principal_id = sqlc.arg('id') AND classification_rule_id = ''
+  AND EXISTS (SELECT 1 FROM principals p WHERE p.id = external_principals.principal_id AND p.break_glass = 0 AND p.deleted_at_ms IS NULL);
 
 -- name: ClearPrincipalClassification :execrows
--- Makes a classified principal of the installation a person again.
-UPDATE principals SET kind = 'person', classification_rule_id = '', classified_at_ms = 0, classified_by = '',
-  updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
-WHERE id = sqlc.arg('id') AND classification_rule_id <> '' AND namespace_id IS NULL AND deleted_at_ms IS NULL;
+-- Removes the classification of a principal of the installation.
+-- SetExternalPrincipalKind changes the kind in the same transaction.
+UPDATE external_principals SET classification_rule_id = '', classified_at_ms = 0, classified_by = ''
+WHERE principal_id = sqlc.arg('id') AND classification_rule_id <> ''
+  AND EXISTS (SELECT 1 FROM principals p WHERE p.id = external_principals.principal_id AND p.namespace_id IS NULL AND p.deleted_at_ms IS NULL);
 
--- name: SetPrincipalExternalAccount :execrows
+-- name: SetExternalPrincipalKind :execrows
+-- Changes the kind of a principal of an external account, and of no other
+-- principal. Defense in depth: SetPrincipalClassification refuses a
+-- break-glass account too; the condition stays so that this statement alone
+-- never changes one.
+UPDATE principals SET kind = sqlc.arg('kind'), updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND break_glass = 0 AND deleted_at_ms IS NULL
+  AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = principals.id);
+
+-- name: DeleteAccountOfDeletedPrincipal :exec
+-- Removes the row of an external account whose principal is deleted, so that
+-- the account can get a new principal. It keeps the row of a live principal.
+DELETE FROM external_principals
+WHERE external_source = CAST(sqlc.arg('external_source') AS TEXT) AND external_id = CAST(sqlc.arg('external_id') AS TEXT)
+  AND EXISTS (SELECT 1 FROM principals p WHERE p.id = external_principals.principal_id AND p.deleted_at_ms IS NOT NULL);
+
+-- name: InsertPrincipalExternalAccount :execrows
 -- Gives a new principal its external account. It changes no principal that has
 -- one.
-UPDATE principals SET external_source = sqlc.arg('external_source'), external_id = sqlc.arg('external_id'),
-  external_username = sqlc.arg('external_username')
-WHERE id = sqlc.arg('id') AND external_id = '' AND deleted_at_ms IS NULL;
+INSERT INTO external_principals (principal_id, external_source, external_id, external_username, classification_rule_id,
+  classified_at_ms, classified_by, owner_id)
+SELECT p.id, CAST(sqlc.arg('external_source') AS TEXT), CAST(sqlc.arg('external_id') AS TEXT), CAST(sqlc.arg('external_username') AS TEXT), '', 0, '', ''
+FROM principals p WHERE p.id = sqlc.arg('id') AND p.deleted_at_ms IS NULL
+ON CONFLICT (principal_id) DO NOTHING;
 
--- name: SetPrincipalExternalName :execrows
-UPDATE principals SET external_username = sqlc.arg('external_username'), display_name = sqlc.arg('display_name'),
-  updated_at_ms = sqlc.arg('updated_at_ms')
-WHERE id = sqlc.arg('id') AND external_id <> '' AND deleted_at_ms IS NULL;
+-- name: SetPrincipalExternalUsername :execrows
+UPDATE external_principals SET external_username = sqlc.arg('external_username')
+WHERE principal_id = sqlc.arg('id');
+
+-- name: SetExternalPrincipalName :execrows
+UPDATE principals SET display_name = sqlc.arg('display_name'), updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND deleted_at_ms IS NULL
+  AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = principals.id);
 
 -- name: SetPrincipalOwner :execrows
-UPDATE principals SET owner_id = sqlc.arg('owner_id'), updated_at_ms = sqlc.arg('updated_at_ms')
-WHERE id = sqlc.arg('id') AND external_id <> '' AND deleted_at_ms IS NULL;
+UPDATE external_principals SET owner_id = sqlc.arg('owner_id')
+WHERE principal_id = sqlc.arg('id');
+
+-- name: TouchExternalPrincipal :execrows
+UPDATE principals SET updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND deleted_at_ms IS NULL
+  AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = principals.id);
 
 -- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,

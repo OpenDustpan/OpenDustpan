@@ -314,6 +314,19 @@ CREATE TABLE durable_steps (
     done_at_ms bigint NOT NULL
 );
 
+CREATE TABLE external_principals (
+    principal_id text NOT NULL,
+    external_source text NOT NULL,
+    external_id text NOT NULL,
+    external_username text NOT NULL,
+    classification_rule_id text NOT NULL,
+    classified_at_ms bigint NOT NULL,
+    classified_by text NOT NULL,
+    owner_id text NOT NULL,
+    CONSTRAINT external_principals_account_check CHECK (((external_source <> ''::text) AND (external_id <> ''::text) AND (external_username <> ''::text))),
+    CONSTRAINT external_principals_classification_check CHECK ((((classification_rule_id = ''::text) = (classified_at_ms = 0)) AND ((classification_rule_id = ''::text) = (classified_by = ''::text))))
+);
+
 CREATE TABLE first_administrator (
     id integer NOT NULL,
     principal_id text NOT NULL,
@@ -1292,17 +1305,7 @@ CREATE TABLE principals (
     last_active_at_ms bigint DEFAULT 0 NOT NULL,
     last_sign_in_at_ms bigint,
     namespace_id text,
-    break_glass boolean DEFAULT false NOT NULL,
-    external_source text DEFAULT ''::text NOT NULL,
-    external_id text DEFAULT ''::text NOT NULL,
-    external_username text DEFAULT ''::text NOT NULL,
-    classification_rule_id text DEFAULT ''::text NOT NULL,
-    classified_at_ms bigint DEFAULT 0 NOT NULL,
-    classified_by text DEFAULT ''::text NOT NULL,
-    owner_id text DEFAULT ''::text NOT NULL,
-    CONSTRAINT principals_classification_check CHECK ((((classification_rule_id = ''::text) = (classified_at_ms = 0)) AND ((classification_rule_id = ''::text) = (classified_by = ''::text)))),
-    CONSTRAINT principals_classified_kind_check CHECK (((classification_rule_id = ''::text) OR ((kind = 'service'::text) AND (external_id <> ''::text)))),
-    CONSTRAINT principals_external_check CHECK ((((external_source = ''::text) = (external_id = ''::text)) AND ((external_source = ''::text) = (external_username = ''::text))))
+    break_glass boolean DEFAULT false NOT NULL
 );
 
 CREATE TABLE profile_open_sessions (
@@ -1468,6 +1471,8 @@ CREATE TABLE redactions (
     CONSTRAINT redactions_item_key_id_check CHECK ((item_key_id <> ''::text)),
     CONSTRAINT redactions_item_key UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 );
+
+CREATE UNIQUE INDEX external_principals_account ON external_principals USING btree (external_source COLLATE "C", external_id COLLATE "C");
 
 CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins USING btree (expires_at_ms);
 
@@ -2261,6 +2266,9 @@ ALTER TABLE ONLY durable_steps
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_pkey PRIMARY KEY (operation_id, name);
 
+ALTER TABLE ONLY external_principals
+    ADD CONSTRAINT external_principals_pkey PRIMARY KEY (principal_id);
+
 ALTER TABLE ONLY first_administrator_codes
     ADD CONSTRAINT first_administrator_codes_pkey PRIMARY KEY (id);
 
@@ -2891,8 +2899,6 @@ CREATE INDEX placement_rules_order ON placement_rules USING btree (namespace, "p
 
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups USING btree (name_key COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
-CREATE UNIQUE INDEX principals_external ON principals USING btree (external_source COLLATE "C", external_id COLLATE "C") WHERE ((external_id <> ''::text) AND (deleted_at_ms IS NULL));
-
 CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
@@ -3027,6 +3033,9 @@ ALTER TABLE ONLY drift_results
 
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES durable_operations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY external_principals
+    ADD CONSTRAINT external_principals_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY forge_account_links
     ADD CONSTRAINT forge_account_links_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);

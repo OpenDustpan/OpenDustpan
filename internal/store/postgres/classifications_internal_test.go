@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -29,14 +30,28 @@ func uncheckedTampers() []classificationTamper {
 		{name: "a rule with no creator", stmt: `UPDATE service_classification_rules SET created_by = ''`},
 		{
 			name: "an external ID with a space",
-			stmt: `UPDATE principals SET external_id = 'a b' WHERE external_id <> ''`,
+			stmt: `UPDATE external_principals SET external_id = 'a b' WHERE external_id <> ''`,
 		},
-		{name: "a source with no kind", stmt: `UPDATE principals SET external_source = 'corp' WHERE external_id <> ''`},
-		{name: "an owner that is no ID", stmt: `UPDATE principals SET owner_id = 'alice' WHERE external_id <> ''`},
-		{name: "an owner with no account", stmt: `UPDATE principals SET owner_id = 'prn-1' WHERE external_id = ''`},
+		{
+			name: "a source with no kind",
+			stmt: `UPDATE external_principals SET external_source = 'corp' WHERE external_id <> ''`,
+		},
+		{
+			name: "an owner that is no ID",
+			stmt: `UPDATE external_principals SET owner_id = 'alice' WHERE external_id <> ''`,
+		},
+		{
+			name: "an account of a principal with no row",
+			stmt: `UPDATE external_principals SET principal_id = 'prn-gone'`,
+		},
+		{name: "a classified person", stmt: `UPDATE principals SET kind = 'person' WHERE id = 'prn-ext'`},
+		{
+			name: "a classified break-glass account",
+			stmt: `UPDATE principals SET break_glass = true WHERE id = 'prn-ext'`,
+		},
 		{
 			name: "a rule ID of another form",
-			stmt: `UPDATE principals SET classification_rule_id = 'x' WHERE classification_rule_id <> ''`,
+			stmt: `UPDATE external_principals SET classification_rule_id = 'x' WHERE classification_rule_id <> ''`,
 		},
 	}
 }
@@ -44,22 +59,21 @@ func uncheckedTampers() []classificationTamper {
 // checkedTampers are the bad rows that a constraint of the tables refuses too.
 func checkedTampers() []classificationTamper {
 	return []classificationTamper{
-		{name: "a classified person", stmt: `UPDATE principals SET kind = 'person' WHERE classification_rule_id <> ''`},
 		{
 			name: "an external ID with no source",
-			stmt: `UPDATE principals SET external_source = '' WHERE external_id <> ''`,
+			stmt: `UPDATE external_principals SET external_source = '' WHERE external_id <> ''`,
 		},
 		{
 			name: "an account with no username",
-			stmt: `UPDATE principals SET external_username = '' WHERE external_id <> ''`,
+			stmt: `UPDATE external_principals SET external_username = '' WHERE external_id <> ''`,
 		},
 		{
 			name: "a classification with no time",
-			stmt: `UPDATE principals SET classified_at_ms = 0 WHERE classification_rule_id <> ''`,
+			stmt: `UPDATE external_principals SET classified_at_ms = 0 WHERE classification_rule_id <> ''`,
 		},
 		{
 			name: "a classification with no actor",
-			stmt: `UPDATE principals SET classified_by = '' WHERE classification_rule_id <> ''`,
+			stmt: `UPDATE external_principals SET classified_by = '' WHERE classification_rule_id <> ''`,
 		},
 		{name: "a rule with an unknown kind", stmt: `UPDATE service_classification_rules SET kind = 'regex'`},
 		{
@@ -79,9 +93,9 @@ func dropClassificationConstraints() []string {
 		`ALTER TABLE service_classification_rules
 			DROP CONSTRAINT service_classification_rules_existing_principals_check`,
 		`ALTER TABLE service_classification_rules DROP CONSTRAINT service_classification_rules_revision_check`,
-		`ALTER TABLE principals DROP CONSTRAINT principals_classification_check`,
-		`ALTER TABLE principals DROP CONSTRAINT principals_classified_kind_check`,
-		`ALTER TABLE principals DROP CONSTRAINT principals_external_check`,
+		`ALTER TABLE external_principals DROP CONSTRAINT external_principals_principal_id_fkey`,
+		`ALTER TABLE external_principals DROP CONSTRAINT external_principals_account_check`,
+		`ALTER TABLE external_principals DROP CONSTRAINT external_principals_classification_check`,
 	}
 }
 
@@ -196,5 +210,69 @@ func TestClassificationConstraints(t *testing.T) {
 		if _, err := s.pool.Exec(t.Context(), tc.stmt); err == nil {
 			t.Errorf("%s: the table took the row", tc.name)
 		}
+	}
+}
+
+// TestClassifyStatementsRefuse sends each classify statement straight to the
+// database, with no check of the server before it. A statement changes no
+// break-glass account, no deleted principal and no principal without an
+// external account.
+func TestClassifyStatementsRefuse(t *testing.T) {
+	t.Parallel()
+
+	const (
+		unclassify = `UPDATE external_principals
+			SET classification_rule_id = '', classified_at_ms = 0, classified_by = ''`
+		asPerson = `UPDATE principals SET kind = 'person' WHERE id = 'prn-ext'`
+	)
+
+	for _, tc := range []struct {
+		name  string
+		stmt  string
+		wantN int64
+	}{
+		{name: "a live person", stmt: asPerson, wantN: 1},
+		{
+			name:  "a break-glass account",
+			stmt:  `UPDATE principals SET break_glass = true WHERE id = 'prn-ext'`,
+			wantN: 0,
+		},
+		{name: "a deleted principal", stmt: `UPDATE principals SET deleted_at_ms = 1 WHERE id = 'prn-ext'`, wantN: 0},
+		{name: "no external account", stmt: `DELETE FROM external_principals`, wantN: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openForSavedViews(t)
+			seedClassifications(t, s)
+
+			for _, stmt := range []string{unclassify, asPerson, tc.stmt} {
+				if _, err := s.pool.Exec(t.Context(), stmt); err != nil {
+					t.Fatalf("prepare: %v", err)
+				}
+			}
+
+			classifyStraight(t, db.New(s.pool), tc.wantN)
+		})
+	}
+}
+
+// classifyStraight sends both classify statements for the seeded principal and
+// wants wantN changed rows of each.
+func classifyStraight(t *testing.T, q *db.Queries, wantN int64) {
+	t.Helper()
+
+	n, err := q.SetPrincipalClassification(t.Context(), db.SetPrincipalClassificationParams{
+		RuleID: "scr-x", AtMs: 1, ClassifiedBy: "ana", ID: "prn-ext",
+	})
+	if err != nil || n != wantN {
+		t.Errorf("classify = %d, %v; want %d rows", n, err, wantN)
+	}
+
+	n, err = q.SetExternalPrincipalKind(t.Context(), db.SetExternalPrincipalKindParams{
+		Kind: "service", UpdatedAtMs: 1, ID: "prn-ext",
+	})
+	if err != nil || n != wantN {
+		t.Errorf("set the kind = %d, %v; want %d rows", n, err, wantN)
 	}
 }

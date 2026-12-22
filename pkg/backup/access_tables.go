@@ -108,6 +108,11 @@ const (
 	// the table moves with the principals table: a restore without
 	// server:restore-access never changes who counts as a person.
 	TableServiceClassificationRules = "service_classification_rules"
+	// TableExternalPrincipals holds the external account, the classification
+	// and the owner of each principal of an external system. A row names a
+	// principal by a foreign key, so the table moves with the principals
+	// table.
+	TableExternalPrincipals = "external_principals"
 	// TableAgentRecord holds the record of each principal of the kind agent:
 	// its fallback group, its creator and its time. A row names a principal
 	// by a foreign key and says who answers for the agent, so the table moves
@@ -153,6 +158,7 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableTrustBundles,
 	TableTrustBundleVersions,
 	TableServiceClassificationRules,
+	TableExternalPrincipals,
 	TableAgentRecord,
 	TableAgentSponsor,
 }

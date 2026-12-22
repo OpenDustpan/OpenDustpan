@@ -998,8 +998,6 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
-				"external_source", "external_id", "external_username", "classification_rule_id", "classified_at_ms",
-				"classified_by", backupColOwnerID,
 			},
 		},
 		{

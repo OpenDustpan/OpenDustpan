@@ -50,6 +50,7 @@ const (
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
 	portColPrincipalID   = "principal_id"
+	portColOwnerID       = "owner_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
 	portColExpiresAtMs   = "expires_at_ms"
@@ -419,14 +420,14 @@ func portableSpec() []PortableTable {
 		},
 		{
 			Table:   "gate_references",
-			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", "owner_id"},
+			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", portColOwnerID},
 			Columns: []Column{
 				{Name: "ref_kind", Kind: KindText},
 				{Name: "ref_id", Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColScopeKey, Kind: KindText},
 				{Name: "owner_kind", Kind: KindText},
-				{Name: "owner_id", Kind: KindText},
+				{Name: portColOwnerID, Kind: KindText},
 			},
 		},
 		{
@@ -572,13 +573,6 @@ func portableSpec() []PortableTable {
 				{Name: "last_sign_in_at_ms", Kind: KindTime},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "break_glass", Kind: KindBool},
-				{Name: "external_source", Kind: KindText},
-				{Name: "external_id", Kind: KindText},
-				{Name: "external_username", Kind: KindText},
-				{Name: "classification_rule_id", Kind: KindText},
-				{Name: "classified_at_ms", Kind: KindInteger},
-				{Name: "classified_by", Kind: KindText},
-				{Name: "owner_id", Kind: KindText},
 			},
 		},
 		{

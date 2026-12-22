@@ -115,8 +115,6 @@ func DevPrincipalRow(id, subject string) map[string]any {
 		"id": id, "subject": subject, "display_name": "", "kind": "person", "source": "local",
 		"created_at_ms": 1, "updated_at_ms": 1, "deleted_at_ms": nil, "disabled_at_ms": nil,
 		"last_active_at_ms": 0, "last_sign_in_at_ms": nil, "namespace_id": nil, "break_glass": false,
-		"external_source": "", "external_id": "", "external_username": "", "classification_rule_id": "",
-		"classified_at_ms": 0, "classified_by": "", "owner_id": "",
 	}
 }
 
@@ -181,6 +179,16 @@ func DevLocalUserRow(id, principalID string) map[string]any {
 		"password_hash": "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$" +
 			"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 		"password_set_at_ms": 1, "change_required": false, "demo": true, "created_by": "system", "created_at_ms": 1,
+	}
+}
+
+// DevExternalPrincipalRow returns an external_principals row with no
+// classification.
+func DevExternalPrincipalRow(principalID string) map[string]any {
+	return map[string]any{
+		"principal_id": principalID, "external_source": "gitlab:gitlab.example.com", "external_id": "42",
+		"external_username": "demo", "classification_rule_id": "", "classified_at_ms": 0, "classified_by": "",
+		"owner_id": "",
 	}
 }
 

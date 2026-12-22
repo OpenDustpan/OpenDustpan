@@ -151,6 +151,9 @@ const (
 	// sponsor row whose agent, sponsor or adder the strip removes. A record
 	// says who answers for an agent, so it goes with the person.
 	RemovedAgentRecords DevRemovalClass = "agent-records"
+	// RemovedExternalPrincipals counts the external accounts of a removed
+	// principal, with the username, the classification and the owner.
+	RemovedExternalPrincipals DevRemovalClass = "external-principals"
 	// RemovedApprovers counts dev subjects removed from Approvers.Users of
 	// approval rules, approval defaults and ownership rules. The rule stays.
 	// A rule that loses its last approver gets Users with the value
@@ -160,7 +163,7 @@ const (
 	RemovedApprovers DevRemovalClass = "approvers"
 	// RemovedDangling counts grants, group memberships, sessions, tokens,
 	// preferences, trust rules, local user records, session generations,
-	// passkeys, TOTP factors and agent records that name a principal
+	// passkeys, TOTP factors, external accounts and agent records that name a principal
 	// that does not exist, or a subject with the reserved prefix and no
 	// principal row. Data that was already wrong
 	// before the restore is in this class.
@@ -184,8 +187,8 @@ type DevRemoval struct {
 	// owns: RemovedGrants, RemovedGroupMembers, RemovedSessions,
 	// RemovedAccessTokens, RemovedPreferences, RemovedForgeLinks,
 	// RemovedForgeLinkRequests, RemovedTempAdmins, RemovedTrustRules,
-	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys and
-	// RemovedTOTPFactors. The other classes are not in it.
+	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys,
+	// RemovedTOTPFactors and RemovedExternalPrincipals. The other classes are not in it.
 	Counts map[DevRemovalClass]int64 `json:"counts"`
 }
 

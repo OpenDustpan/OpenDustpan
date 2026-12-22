@@ -348,6 +348,17 @@ type DurableStep struct {
 	DoneAtMs    int64
 }
 
+type ExternalPrincipal struct {
+	PrincipalID          string
+	ExternalSource       string
+	ExternalID           string
+	ExternalUsername     string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
 type FirstAdministrator struct {
 	ID          int32
 	PrincipalID string
@@ -1120,26 +1131,19 @@ type PlacementRule struct {
 }
 
 type Principal struct {
-	ID                   string
-	Subject              string
-	DisplayName          string
-	Kind                 string
-	Source               string
-	CreatedAtMs          int64
-	UpdatedAtMs          int64
-	DeletedAtMs          pgtype.Int8
-	DisabledAtMs         pgtype.Int8
-	LastActiveAtMs       int64
-	LastSignInAtMs       pgtype.Int8
-	NamespaceID          pgtype.Text
-	BreakGlass           bool
-	ExternalSource       string
-	ExternalID           string
-	ExternalUsername     string
-	ClassificationRuleID string
-	ClassifiedAtMs       int64
-	ClassifiedBy         string
-	OwnerID              string
+	ID             string
+	Subject        string
+	DisplayName    string
+	Kind           string
+	Source         string
+	CreatedAtMs    int64
+	UpdatedAtMs    int64
+	DeletedAtMs    pgtype.Int8
+	DisabledAtMs   pgtype.Int8
+	LastActiveAtMs int64
+	LastSignInAtMs pgtype.Int8
+	NamespaceID    pgtype.Text
+	BreakGlass     bool
 }
 
 type PrincipalGroup struct {

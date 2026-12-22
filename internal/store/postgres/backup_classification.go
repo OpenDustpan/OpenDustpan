@@ -10,7 +10,7 @@ import (
 )
 
 // pgCopyClassificationTables holds the backup columns of the service
-// classification rules.
+// classification rules and of the external principals.
 func pgCopyClassificationTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
@@ -20,6 +20,14 @@ func pgCopyClassificationTables() []pgCopyTable {
 				pgColCreatedAtMs, pgColUpdatedAtMs, pgColRevision,
 			},
 			orderBy: []string{"id"},
+		},
+		{
+			table: backup.TableExternalPrincipals,
+			columns: []string{
+				pgColPrincipalID, "external_source", "external_id", "external_username", "classification_rule_id",
+				"classified_at_ms", "classified_by", pgColOwnerID,
+			},
+			orderBy: []string{pgColPrincipalID},
 		},
 	}
 }
@@ -34,7 +42,8 @@ func checkStagedClassifications(ctx context.Context, pool pgQuerier, staging str
 		return err
 	}
 
-	principals := fmt.Sprintf(classificationstore.StagedPrincipalQuery, stagingTable(staging, backup.TablePrincipals))
+	principals := fmt.Sprintf(classificationstore.StagedPrincipalQuery,
+		stagingTable(staging, backup.TableExternalPrincipals), stagingTable(staging, backup.TablePrincipals))
 
 	return checkStagedClassificationRows(ctx, pool, principals, classificationstore.CheckStagedPrincipal)
 }

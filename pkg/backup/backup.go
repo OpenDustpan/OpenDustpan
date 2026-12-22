@@ -302,6 +302,7 @@ var Tables = []string{
 	TableTrustBundles,
 	TableTrustBundleVersions,
 	TableServiceClassificationRules,
+	TableExternalPrincipals,
 	TableAgentRecord,
 	TableAgentSponsor,
 	"unmanaged_targets",

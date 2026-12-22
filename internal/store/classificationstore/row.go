@@ -171,9 +171,10 @@ func External(row ExternalRow) (principal.ExternalPrincipal, error) {
 		return none, corruptExternal(row.Principal.ID, err)
 	}
 
-	// Defense in depth: the table has a check on the kind too. This check
-	// stays so that a row of a store without that check never gives a person
-	// the classification of a machine. It does not rely on the table.
+	// Defense in depth: the statements that classify change the kind in the
+	// same transaction, and refuse a break-glass account. This check stays so
+	// that a row of a restore or of another version never gives a person the
+	// classification of a machine. It does not rely on those statements.
 	if !c.IsZero() && (row.Principal.Kind != principal.KindService || row.Principal.BreakGlass) {
 		return none, corruptExternal(row.Principal.ID, fmt.Errorf(
 			"%w: a classified principal is a %q with break-glass %t", ErrCorrupt, row.Principal.Kind,
@@ -194,16 +195,16 @@ func corruptExternal(id string, err error) error {
 
 // StagedRuleQuery and StagedPrincipalQuery read what CheckStagedRule and
 // CheckStagedPrincipal check. Each %s is the table that its argument names:
-// the rules and the namespaces, or the principals. A rule or a principal
-// whose namespace has no row has a NULL name with a set ID.
+// the rules and the namespaces, or the external principals and the
+// principals. A rule whose namespace has no row has a NULL name with a set
+// ID. An account whose principal has no row has a NULL kind.
 const (
 	StagedRuleQuery = "SELECT r.id, r.namespace_id, n.name, r.kind, r.matcher, r.existing_principals, r.owner_id, " +
 		"r.created_by, r.created_at_ms, r.updated_at_ms, r.revision " +
 		"FROM %s AS r LEFT JOIN %s AS n ON n.id = r.namespace_id"
-	StagedPrincipalQuery = "SELECT p.id, p.kind, p.break_glass, p.external_source, p.external_id, " +
-		"p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id " +
-		"FROM %s AS p WHERE p.external_source <> '' OR p.external_id <> '' OR p.external_username <> '' " +
-		"OR p.classification_rule_id <> '' OR p.classified_at_ms <> 0 OR p.classified_by <> '' OR p.owner_id <> ''"
+	StagedPrincipalQuery = "SELECT x.principal_id, p.kind, p.break_glass, x.external_source, x.external_id, " +
+		"x.external_username, x.classification_rule_id, x.classified_at_ms, x.classified_by, x.owner_id " +
+		"FROM %s AS x LEFT JOIN %s AS p ON p.id = x.principal_id"
 )
 
 // Scan reads the columns of the current row of a query into dest.
@@ -245,15 +246,25 @@ func CheckStagedRule(scan Scan) error {
 // ErrCorrupt when the server would not have stored it.
 //
 // Defense in depth: External checks each row again when a store reads it, and
-// the table has checks. This check stays so that a bad row fails the restore.
+// the table has checks and a foreign key. This check stays so that a bad row fails the restore.
 func CheckStagedPrincipal(scan Scan) error {
-	var row ExternalRow
+	var (
+		row        ExternalRow
+		kind       *string
+		breakGlass *bool
+	)
 
-	err := scan(&row.Principal.ID, &row.Principal.Kind, &row.Principal.BreakGlass, &row.ExternalSource,
+	err := scan(&row.Principal.ID, &kind, &breakGlass, &row.ExternalSource,
 		&row.ExternalID, &row.Username, &row.RuleID, &row.ClassifiedAtMs, &row.ClassifiedBy, &row.OwnerID)
 	if err != nil {
 		return err
 	}
+
+	if kind == nil || breakGlass == nil {
+		return corruptExternal(row.Principal.ID, fmt.Errorf("%w: the principal has no row", ErrCorrupt))
+	}
+
+	row.Principal.Kind, row.Principal.BreakGlass = principal.Kind(*kind), *breakGlass
 
 	_, err = External(row)
 

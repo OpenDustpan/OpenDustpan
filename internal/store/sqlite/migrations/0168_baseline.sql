@@ -213,18 +213,7 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1)),
-    external_source        TEXT    NOT NULL DEFAULT '',
-    external_id            TEXT    NOT NULL DEFAULT '',
-    external_username      TEXT    NOT NULL DEFAULT '',
-    classification_rule_id TEXT    NOT NULL DEFAULT '',
-    classified_at_ms       INTEGER NOT NULL DEFAULT 0,
-    classified_by          TEXT    NOT NULL DEFAULT '',
-    owner_id               TEXT    NOT NULL DEFAULT '',
-    CHECK ((external_source = '') = (external_id = '') AND (external_source = '') = (external_username = '')),
-    CHECK ((classification_rule_id = '') = (classified_at_ms = 0) AND (classification_rule_id = '') = (classified_by = '')),
-    CHECK (classification_rule_id = '' OR (kind = 'service' AND external_id <> ''))
-) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -2018,6 +2007,22 @@ CREATE TABLE used_tickets (
 
 CREATE INDEX used_tickets_until ON used_tickets (until_ms);
 
+-- One row for each principal of an account of an external system. The values
+-- are not columns of principals: a lookup of a principal by its ID runs for
+-- each request, and a wide row makes the planner of the other dialect leave
+-- the primary key.
+CREATE TABLE external_principals (
+    principal_id           TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    external_source        TEXT    NOT NULL CHECK (external_source <> ''),
+    external_id            TEXT    NOT NULL CHECK (external_id <> ''),
+    external_username      TEXT    NOT NULL CHECK (external_username <> ''),
+    classification_rule_id TEXT    NOT NULL,
+    classified_at_ms       INTEGER NOT NULL,
+    classified_by          TEXT    NOT NULL,
+    owner_id               TEXT    NOT NULL,
+    CHECK ((classification_rule_id = '') = (classified_at_ms = 0) AND (classification_rule_id = '') = (classified_by = ''))
+) STRICT;
+
 -- The marker "first administrator made": the one fact that closes the route of
 -- the one-time code for good. It holds stable IDs only, never names. The IDs
 -- have no foreign key on purpose: the marker is history that stays when the
@@ -2179,7 +2184,7 @@ CREATE INDEX state_versions_workspace_finalized ON state_versions (workspace_id,
 
 CREATE INDEX agent_sponsor_sponsor ON agent_sponsor (sponsor_id);
 
-CREATE UNIQUE INDEX principals_external ON principals (external_source, external_id) WHERE external_id <> '' AND deleted_at_ms IS NULL;
+CREATE UNIQUE INDEX external_principals_account ON external_principals (external_source, external_id);
 CREATE UNIQUE INDEX principals_subject ON principals (subject) WHERE deleted_at_ms IS NULL;
 
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups (name_key) WHERE deleted_at_ms IS NULL;

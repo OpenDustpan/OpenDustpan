@@ -11,7 +11,7 @@ import (
 )
 
 // sqliteClassificationBackupTables holds the backup columns of the service
-// classification rules.
+// classification rules and of the external principals.
 func sqliteClassificationBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
@@ -29,6 +29,13 @@ func sqliteClassificationBackupTables() []sqliteBackupTable {
 				backupColRevision,
 			},
 		},
+		{
+			table: backup.TableExternalPrincipals,
+			columns: []string{
+				backupColPrincipalID, "external_source", "external_id", "external_username", "classification_rule_id",
+				"classified_at_ms", "classified_by", backupColOwnerID,
+			},
+		},
 	}
 }
 
@@ -41,7 +48,11 @@ func checkStagedClassifications(ctx context.Context, conn *sql.DB) error {
 		return err
 	}
 
-	principals := fmt.Sprintf(classificationstore.StagedPrincipalQuery, backup.TablePrincipals)
+	principals := fmt.Sprintf(
+		classificationstore.StagedPrincipalQuery,
+		backup.TableExternalPrincipals,
+		backup.TablePrincipals,
+	)
 
 	return checkStagedClassificationRows(ctx, conn, principals, classificationstore.CheckStagedPrincipal)
 }

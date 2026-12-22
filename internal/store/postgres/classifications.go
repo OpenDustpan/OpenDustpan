@@ -312,9 +312,17 @@ func (t classificationTx) InsertPrincipal(ctx context.Context, p principal.Princ
 	return insertPrincipal(ctx, t.q, p)
 }
 
-// SetAccount implements classificationstore.Tx.
+// SetAccount implements classificationstore.Tx. An account of a deleted
+// principal is free, so the row of that principal goes first.
 func (t classificationTx) SetAccount(ctx context.Context, id string, a principal.ExternalAccount) (int64, error) {
-	n, err := t.q.SetPrincipalExternalAccount(ctx, db.SetPrincipalExternalAccountParams{
+	err := t.q.DeleteAccountOfDeletedPrincipal(ctx, db.DeleteAccountOfDeletedPrincipalParams{
+		ExternalSource: a.Key.Source(), ExternalID: a.Key.ID(),
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := t.q.InsertPrincipalExternalAccount(ctx, db.InsertPrincipalExternalAccountParams{
 		ExternalSource: a.Key.Source(), ExternalID: a.Key.ID(), ExternalUsername: a.Username, ID: id,
 	})
 	if isUniqueViolation(err) {
@@ -328,26 +336,48 @@ func (t classificationTx) SetAccount(ctx context.Context, id string, a principal
 func (t classificationTx) SetName(
 	ctx context.Context, id, username, displayName string, atMs int64,
 ) (int64, error) {
-	return t.q.SetPrincipalExternalName(ctx, db.SetPrincipalExternalNameParams{
-		ExternalUsername: username, DisplayName: displayName, UpdatedAtMs: atMs, ID: id,
+	n, err := t.q.SetPrincipalExternalUsername(ctx, db.SetPrincipalExternalUsernameParams{
+		ExternalUsername: username, ID: id,
+	})
+	if err != nil || n != 1 {
+		return n, err
+	}
+
+	return t.q.SetExternalPrincipalName(ctx, db.SetExternalPrincipalNameParams{
+		DisplayName: displayName, UpdatedAtMs: atMs, ID: id,
 	})
 }
 
 // SetOwner implements classificationstore.Tx.
 func (t classificationTx) SetOwner(ctx context.Context, id, ownerID string, atMs int64) (int64, error) {
-	return t.q.SetPrincipalOwner(ctx, db.SetPrincipalOwnerParams{OwnerID: ownerID, UpdatedAtMs: atMs, ID: id})
+	n, err := t.q.SetPrincipalOwner(ctx, db.SetPrincipalOwnerParams{OwnerID: ownerID, ID: id})
+	if err != nil || n != 1 {
+		return n, err
+	}
+
+	return t.q.TouchExternalPrincipal(ctx, db.TouchExternalPrincipalParams{UpdatedAtMs: atMs, ID: id})
 }
 
 // Classify implements classificationstore.Tx.
 func (t classificationTx) Classify(ctx context.Context, id string, c principal.Classification) (int64, error) {
-	return t.q.SetPrincipalClassification(ctx, db.SetPrincipalClassificationParams{
+	n, err := t.q.SetPrincipalClassification(ctx, db.SetPrincipalClassificationParams{
 		RuleID: string(c.RuleID()), AtMs: codec.Millis(c.At()), ClassifiedBy: c.By(), ID: id,
 	})
+	if err != nil || n != 1 {
+		return n, err
+	}
+
+	return t.setKind(ctx, id, principal.KindService, codec.Millis(c.At()))
 }
 
 // Unclassify implements classificationstore.Tx.
 func (t classificationTx) Unclassify(ctx context.Context, id string, atMs int64) (int64, error) {
-	return t.q.ClearPrincipalClassification(ctx, db.ClearPrincipalClassificationParams{AtMs: atMs, ID: id})
+	n, err := t.q.ClearPrincipalClassification(ctx, id)
+	if err != nil || n != 1 {
+		return n, err
+	}
+
+	return t.setKind(ctx, id, principal.KindPerson, atMs)
 }
 
 // External implements classificationstore.Tx.
@@ -435,6 +465,13 @@ func (t classificationTx) UpdateRule(
 func (t classificationTx) DeleteRule(ctx context.Context, id string, revision int64) (int64, error) {
 	return t.q.DeleteServiceClassificationRule(ctx, db.DeleteServiceClassificationRuleParams{
 		ID: id, Revision: revision,
+	})
+}
+
+// setKind changes the kind of the principal id of an external account.
+func (t classificationTx) setKind(ctx context.Context, id string, kind principal.Kind, atMs int64) (int64, error) {
+	return t.q.SetExternalPrincipalKind(ctx, db.SetExternalPrincipalKindParams{
+		Kind: string(kind), UpdatedAtMs: atMs, ID: id,
 	})
 }
 

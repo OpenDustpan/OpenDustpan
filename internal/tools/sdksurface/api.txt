@@ -242,6 +242,7 @@ const pkg/backup.RemovedAccessTokens pkg/backup.DevRemovalClass = "access-tokens
 const pkg/backup.RemovedAgentRecords pkg/backup.DevRemovalClass = "agent-records"
 const pkg/backup.RemovedApprovers pkg/backup.DevRemovalClass = "approvers"
 const pkg/backup.RemovedDangling pkg/backup.DevRemovalClass = "dangling"
+const pkg/backup.RemovedExternalPrincipals pkg/backup.DevRemovalClass = "external-principals"
 const pkg/backup.RemovedForgeLinkRequests pkg/backup.DevRemovalClass = "git-host-link-requests"
 const pkg/backup.RemovedForgeLinks pkg/backup.DevRemovalClass = "git-host-links"
 const pkg/backup.RemovedGrants pkg/backup.DevRemovalClass = "grants"
@@ -299,6 +300,7 @@ const pkg/backup.TableDurableHeartbeats untyped string = "durable_heartbeats"
 const pkg/backup.TableDurableOperations untyped string = "durable_operations"
 const pkg/backup.TableDurableSchedules untyped string = "durable_schedules"
 const pkg/backup.TableDurableSteps untyped string = "durable_steps"
+const pkg/backup.TableExternalPrincipals untyped string = "external_principals"
 const pkg/backup.TableFirstAdministrator untyped string = "first_administrator"
 const pkg/backup.TableFirstAdministratorCodes untyped string = "first_administrator_codes"
 const pkg/backup.TableForgeAccountLinks untyped string = "forge_account_links"
@@ -5597,6 +5599,7 @@ func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/store
 func pkg/store/storetest.DevAgentPrincipalRow(id string) map[string]any
 func pkg/store/storetest.DevAgentRecordRow(principalID string, creatorID string) map[string]any
 func pkg/store/storetest.DevAgentSponsorRow(principalID string, sponsorID string, addedBy string) map[string]any
+func pkg/store/storetest.DevExternalPrincipalRow(principalID string) map[string]any
 func pkg/store/storetest.DevForgeLinkRequestRow(principalID string) map[string]any
 func pkg/store/storetest.DevForgeLinkRow(principalID string) map[string]any
 func pkg/store/storetest.DevGateObjectRow(kind string, id string, body string) map[string]any
