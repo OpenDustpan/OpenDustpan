@@ -142,11 +142,11 @@ const MaxReasonLen = 500
 // bytes. It equals MaxChangeValueLen. The server reads at most 64 KiB of
 // request line and headers, so a value from there never reaches the limit and
 // a caller cannot suppress the entry of a refused request with a long path.
+// The recorder of refused requests also cuts the subject to 255 bytes and the
+// object to 512 bytes before the append.
 //
-// Each text field and the count of the changes have a limit, so a complete
-// entry has one too: the sum of the limits. No check of the sum exists,
-// because it could refuse only an entry that the limits of the fields already
-// refuse.
+// The limit bounds one field and not the memory of an entry: the changes of
+// one entry can hold MaxChanges values of MaxChangeValueLen bytes each.
 const MaxFieldLen = 1 << 20
 
 // DefaultPageSize is the page size of a list that names none.
