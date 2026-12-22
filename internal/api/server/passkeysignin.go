@@ -32,7 +32,9 @@ package server
 // A failure of any check answers one text, so that the answer tells nothing
 // about a passkey or a person. Every refusal writes an audit entry: the
 // service writes the entry of a refusal that it makes, and this adapter writes
-// the entry of a refusal that it makes before the service runs.
+// the entry of a refusal that it makes before the service runs. The refusals
+// of a budget and of a request of another site have one entry for each address
+// and window. A client that closes its connection stops no entry.
 
 import (
 	"context"
@@ -44,6 +46,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -61,6 +64,11 @@ const (
 	signInWebauthnBeginPath  = "/api/dustpan/v1/sign-in/passkey/begin"
 	signInWebauthnFinishPath = "/api/dustpan/v1/sign-in/passkey/finish"
 	signInWebauthnAuditActor = "sign-in:passkey"
+	// reasonOverBudget is the reason of the entry of an address over a budget,
+	// and overBudgetCode keeps its entry apart from the refusals of a request
+	// of another site, which have the same address and action.
+	reasonOverBudget = "too many passkey sign-ins from this address"
+	overBudgetCode   = "sign-in:passkey:budget"
 	// passkeySignInRefused is the audit action of a refusal that this adapter
 	// makes before the service of the passkeys runs.
 	passkeySignInRefused = "passkey.sign-in-refused"
@@ -187,6 +195,28 @@ func (h *Handler) admitPasskeyStart(ctx context.Context) error {
 	return nil
 }
 
+// refuseOverBudget answers err, the error of a budget of the address of r. A
+// source over its budget can send without end, so the limiter of the refusals
+// writes one entry for each address and window and counts the others: the
+// entries are no new flood.
+func (h *Handler) refuseOverBudget(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, identity.ErrRateLimited) {
+		var p identity.Principal
+
+		p.Subject = signInWebauthnAuditActor
+
+		h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
+			Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
+			Reason: reasonOverBudget, ReasonWithin: nil, Window: 0,
+		}, denials.KeyHint{Code: overBudgetCode, ByClient: true})
+	}
+
+	h.writeError(r.Context(), w, err)
+}
+
+// refusalAppendTimeout is the longest time that the append of a refusal takes.
+const refusalAppendTimeout = 5 * time.Second
+
 // refusePasskeySignIn writes the audit entry of a refusal that the adapter
 // makes, and answers err.
 func (h *Handler) refusePasskeySignIn(w http.ResponseWriter, r *http.Request, cause string, err error) {
@@ -198,8 +228,12 @@ func (h *Handler) refusePasskeySignIn(w http.ResponseWriter, r *http.Request, ca
 	e.Object = passkeySignInObject
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
-	if _, appendErr := h.audit.AppendServer(r.Context(), e); appendErr != nil {
-		h.failAudit(r.Context())
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refusalAppendTimeout)
+	defer cancel()
+
+	if _, appendErr := h.audit.AppendServer(ctx, e); appendErr != nil {
+		h.failAudit(ctx)
 	}
 
 	h.writeError(r.Context(), w, err)
@@ -225,7 +259,12 @@ func (h *Handler) openChallenge(r *http.Request) (signinchallenge.Claims, string
 		return none, "no challenge cookie", errPasskeySignInFailed
 	}
 
-	start, err := h.signIn.challengeSealer.OpenChallenge(r.Context(), raw, h.now())
+	// A client that goes away cannot turn a bad cookie into an outage, which
+	// spends no unit of the failure budget.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refusalAppendTimeout)
+	defer cancel()
+
+	start, err := h.signIn.challengeSealer.OpenChallenge(ctx, raw, h.now())
 
 	switch {
 	case err == nil:
@@ -236,7 +275,7 @@ func (h *Handler) openChallenge(r *http.Request) (signinchallenge.Claims, string
 		errors.Is(err, session.ErrCookieOpen):
 		return none, "challenge cookie not valid", errPasskeySignInFailed
 	default:
-		h.logger.WarnContext(r.Context(), "open the challenge cookie", slog.String("error", err.Error()))
+		h.logger.WarnContext(ctx, "open the challenge cookie", slog.String("error", err.Error()))
 
 		return none, "challenge cookie cannot be opened", errPasskeySignInUnavailable
 	}
@@ -275,7 +314,7 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	}
 
 	if err := h.admitPasskeyStart(ctx); err != nil {
-		h.writeError(ctx, w, err)
+		h.refuseOverBudget(w, r, err)
 
 		return
 	}
@@ -341,7 +380,7 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	}
 
 	if err := h.admitPasskeyFinish(ctx); err != nil {
-		h.writeError(ctx, w, err)
+		h.refuseOverBudget(w, r, err)
 
 		return
 	}

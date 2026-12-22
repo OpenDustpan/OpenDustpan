@@ -180,6 +180,10 @@ request: an IPv4 address, or the first 64 bits of an IPv6 address.
 The address is the client address that the server resolves, never the value of
 a request header from a peer that is not a trusted proxy.
 
+The server writes a denied audit entry for an address that a budget refuses. It
+writes one entry for each address in a minute, and the next entry holds the
+count of the refusals between them.
+
 No limit counts the starts or the failures of all addresses together. An
 address that sent nothing gets its full budgets, whatever the other addresses
 send.

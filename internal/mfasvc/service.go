@@ -498,6 +498,11 @@ type SignedIn struct {
 func (s *Service) FinishSignIn(
 	ctx context.Context, a Actor, start signinchallenge.Claims, response []byte,
 ) (SignedIn, error) {
+	// A client that goes away cannot turn a failed check into an outage: the
+	// caller counts a failed check for the address, and not an outage.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+
 	var none SignedIn
 
 	key, got, err := finishCeremony(ctx, s, &finishInput{
@@ -1087,6 +1092,13 @@ func on(action, object string) target {
 	return target{action: action, object: object}
 }
 
+// denyTimeout is the longest time that the append of a refusal takes.
+const denyTimeout = 5 * time.Second
+
+// finishTimeout is the longest time that the checks of the end of a sign-in
+// take after its client went away.
+const finishTimeout = 10 * time.Second
+
 // refuse appends the entry of a refusal of the target with the cause, and
 // returns err. A refusal that shows a check of a response or of the owner of
 // a ceremony is a security entry. A refused append joins its error to err:
@@ -1105,6 +1117,10 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),

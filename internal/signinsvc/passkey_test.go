@@ -404,3 +404,23 @@ func TestCompletePasskeyLocalUserNeedsNoReason(t *testing.T) {
 		t.Errorf("start = %+v, entry = %+v, want no alert and no reason", w.starts[0], w.startEntries[0])
 	}
 }
+
+// TestCompletePasskeyRefusalOfAClientThatLeft refuses a sign-in with no user
+// verification for a client that closed its connection. The entry of the
+// refusal is written.
+func TestCompletePasskeyRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	req := passkeyRequest()
+	req.UserVerified = false
+
+	_, err := passkeyService(t, w, stateOf(localOwner(), 9)).CompletePasskey(gone, req)
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
+	}
+}
