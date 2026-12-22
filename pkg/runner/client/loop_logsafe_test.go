@@ -685,7 +685,14 @@ func checkHostileStatusRenew(t *testing.T, tc hostileStatusCase) {
 
 	lease := runner.DefaultLease
 	a := hostileStatusAnswer(tc)
-	second := ok(protocol.RenewResponse{ExpiresAt: testNow().Add(lease), Canceled: false, SessionOpen: false})
+	second := ok(
+		protocol.RenewResponse{
+			ExpiresAt:   testNow().Add(lease),
+			Lease:       protocol.FromStd(runner.DefaultLease),
+			Canceled:    false,
+			SessionOpen: false,
+		},
+	)
 	if tc.wantStop != nil || !tc.wantRetry {
 		second = noWork()
 	}

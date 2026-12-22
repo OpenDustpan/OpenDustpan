@@ -22,6 +22,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -151,7 +152,14 @@ func (t *guardTransport) openAnswer() (*session.Response, error) {
 
 // renewAnswer answers the renewal.
 func (t *guardTransport) renewAnswer() (*session.Response, error) {
-	body, err := json.Marshal(protocol.RenewResponse{ExpiresAt: guardClock(), Canceled: false, SessionOpen: false})
+	body, err := json.Marshal(
+		protocol.RenewResponse{
+			ExpiresAt:   guardClock(),
+			Lease:       protocol.FromStd(runner.DefaultLease),
+			Canceled:    false,
+			SessionOpen: false,
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("encode the renewal answer: %w", err)
 	}

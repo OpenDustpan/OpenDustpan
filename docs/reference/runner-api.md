@@ -125,7 +125,7 @@ refusal with the reason `body`.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the lease, `canceled`, `sessionOpen` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -219,7 +219,19 @@ The loop renews each claim after a third of its lease, until the launcher opens
 its session and renews the claim itself. When no renewal succeeds for a full
 lease, the loop stops the work of the claim, because another runner can get it
 then. The work can run for a short time more while it stops. A renewal or a
-heartbeat with no answer ends before the next one.
+heartbeat with no answer ends before the next one. For the first lease, the time
+starts at the answer of the poll. If that answer comes late, the work can end
+late by the same time.
+
+An administrator can change the lease of a pool while a claim runs. The next
+renewal uses the new lease and answers it, and the loop uses it from then on. A
+renewal with a lease that is not from 30 to 600 seconds stops the work of its
+claim.
+
+When the answer to a heartbeat is not one of the protocol, for example a page of
+a proxy, the loop takes no more work. The running claims end first, and then the
+loop ends with the error. After `retired`, `bad-proof` or `key-expired`, the
+running claims stop at once.
 
 The loop learns from a renewal that the launcher opened its session. If the
 runner loses its connection just after that, and the launcher keeps its own, the
@@ -333,7 +345,7 @@ runner key cannot call them.
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /session` | the handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the assignment |
-| `POST /session/renew` | none | the new expiry, `canceled` |
+| `POST /session/renew` | none | the new expiry, the lease, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |

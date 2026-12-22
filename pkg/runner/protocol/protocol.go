@@ -343,6 +343,10 @@ type HandoffResponse struct {
 // RenewResponse is the answer to a renewal of a claim.
 type RenewResponse struct {
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Lease is the lease of the pool now. The server used it for this renewal.
+	// It can differ from the lease of the claim before, because an administrator
+	// can change the lease of a pool.
+	Lease Duration `json:"lease"`
 	// Canceled is true when a cancel stops the work. The launcher sends
 	// SIGINT to the step, waits for its grace period, sends SIGKILL, and
 	// finishes the phase.

@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -297,7 +298,15 @@ func cancelDuringBegin(f *fakeServer, _ runConfig) {
 			}
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Time{}, Canceled: true, SessionOpen: false})
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Time{},
+				Lease:       protocol.FromStd(runner.DefaultLease),
+				Canceled:    true,
+				SessionOpen: false,
+			},
+		)
 	}
 }
 

@@ -738,7 +738,8 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	renewed, err := h.handoffs.RunnerRenew(ctx, claim, fence, pool.EffectiveLease(), h.now())
+	lease := pool.EffectiveLease()
+	renewed, err := h.handoffs.RunnerRenew(ctx, claim, fence, lease, h.now())
 
 	switch {
 	case errors.Is(err, runner.ErrSessionWaitPassed):
@@ -753,13 +754,19 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 		h.writeError(ctx, w, err)
 	case errors.Is(err, runner.ErrSessionOpen):
 		h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-			ExpiresAt: claim.ExpiresAt.UTC(), Canceled: op.CancelRequested, SessionOpen: true,
+			ExpiresAt:   claim.ExpiresAt.UTC(),
+			Lease:       protocol.FromStd(lease),
+			Canceled:    op.CancelRequested,
+			SessionOpen: true,
 		})
 	case err != nil:
 		h.writeError(ctx, w, err)
 	default:
 		h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-			ExpiresAt: renewed.ExpiresAt.UTC(), Canceled: op.CancelRequested, SessionOpen: false,
+			ExpiresAt:   renewed.ExpiresAt.UTC(),
+			Lease:       protocol.FromStd(lease),
+			Canceled:    op.CancelRequested,
+			SessionOpen: false,
 		})
 	}
 }

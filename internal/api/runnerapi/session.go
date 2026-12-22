@@ -981,7 +981,9 @@ func (h *Handler) sessionRenew(w http.ResponseWriter, r *http.Request, c *call) 
 		return
 	}
 
-	renewed, err := h.handoffs.SessionRenew(ctx, c.session.ID, sp.claim.Fence, sp.pool.EffectiveLease())
+	lease := sp.pool.EffectiveLease()
+
+	renewed, err := h.handoffs.SessionRenew(ctx, c.session.ID, sp.claim.Fence, lease)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -989,7 +991,10 @@ func (h *Handler) sessionRenew(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-		ExpiresAt: renewed.ExpiresAt.UTC(), Canceled: sp.op.CancelRequested, SessionOpen: false,
+		ExpiresAt:   renewed.ExpiresAt.UTC(),
+		Lease:       protocol.FromStd(lease),
+		Canceled:    sp.op.CancelRequested,
+		SessionOpen: false,
 	})
 }
 

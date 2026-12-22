@@ -246,9 +246,9 @@ type Config struct {
 	// Release is the release of the runner, as major.minor.patch.
 	Release string
 	// Lease is the lease of the pool of the runner, from the join answer,
-	// from runner.MinLease to runner.MaxLease. The renewal of a claim uses
-	// only the lease that the claim carries. A claim with another lease
-	// writes a log record.
+	// from runner.MinLease to runner.MaxLease. The renewals of a claim use
+	// only the lease that the claim and the answers to its renewals carry. A
+	// claim with another lease writes a log record.
 	Lease time.Duration
 	// Concurrency is the number of claims that the loop runs at a time, from 1
 	// to runner.MaxConcurrency: the concurrency of the join answer, or less.
@@ -287,6 +287,9 @@ type Loop struct {
 	mu       sync.Mutex
 	claims   map[string]*claim
 	draining bool
+	// refusal is the error that Run returns after the running claims end: the
+	// answer to a heartbeat that the loop does not accept. It is nil for a drain.
+	refusal error
 	// held is the number of slots of claims. It is above len(claims) while a
 	// new claim of an operation waits for the end of the claim before.
 	held int
@@ -344,7 +347,7 @@ func New(cfg Config) (*Loop, error) {
 	return &Loop{
 		cfg: cfg, log: log, keys: newKeyRing(cfg.Key, cfg.NextKey), storeFree: make(chan struct{}, 1),
 		slots: make(chan struct{}, cfg.Concurrency),
-		mu:    sync.Mutex{}, claims: map[string]*claim{}, draining: false, held: 0,
+		mu:    sync.Mutex{}, claims: map[string]*claim{}, draining: false, refusal: nil, held: 0,
 	}, nil
 }
 
@@ -562,13 +565,13 @@ func (l *Loop) pollLoop(
 
 		// Each turn checks the drain first, also after a poll with no work.
 		l.mu.Lock()
-		draining := l.draining
+		draining, refusal := l.draining, l.refusal
 		l.mu.Unlock()
 
 		if draining {
 			l.log.InfoContext(ctx, "the runner drains: the loop ends")
 
-			return nil
+			return refusal
 		}
 
 		w, found, err := l.poll(ctx)
@@ -1096,11 +1099,12 @@ func (l *Loop) runWork(ctx, wctx context.Context, end stops, w protocol.Work, ha
 	}
 }
 
-// renewals renews the claim of w every third of its lease, until wctx ends.
+// renewals renews the claim of w every third of its lease, until wctx ends. The
+// answer to a renewal carries the lease for the next one.
 func (l *Loop) renewals(
 	wctx context.Context, stop, stopWork context.CancelCauseFunc, w protocol.Work,
 ) {
-	// The renewals use the lease of the claim only, as the server sent it.
+	// The first renewal uses the lease of the claim only, as the server sent it.
 	// A lease outside the bounds of a pool is a hostile or broken answer: the
 	// work stops, with no lease of another source.
 	// Defense in depth: poll refuses such a claim before the handler runs; this
@@ -1121,11 +1125,6 @@ func (l *Loop) renewals(
 			slog.Duration("pool_lease", l.cfg.Lease))
 	}
 
-	every := max(runner.RenewEvery(lease), minRenewEvery)
-	tick, stopTicker := l.cfg.Ticker(every)
-
-	defer stopTicker()
-
 	// The work must end with the lease, because another runner can get the
 	// operation then. The timer does not compare the clocks of the runner and the
 	// server, and it runs also while a renewal waits for its answer. For the first
@@ -1137,23 +1136,48 @@ func (l *Loop) renewals(
 	})
 	defer end.Stop()
 
+	for lease > 0 {
+		lease = l.renewWithLease(wctx, stops{loop: stop, work: stopWork}, w.Operation, lease, end)
+	}
+}
+
+// renewWithLease renews the claim of op every third of lease, and moves end after
+// each renewal. It returns the new lease when an answer has another one, and 0
+// when the renewals end.
+func (l *Loop) renewWithLease(
+	ctx context.Context, stop stops, op string, lease time.Duration, end *time.Timer,
+) time.Duration {
+	every := max(runner.RenewEvery(lease), minRenewEvery)
+
+	tick, stopTicker := l.cfg.Ticker(every)
+	defer stopTicker()
+
 	for {
 		select {
-		case <-wctx.Done():
-			return
+		case <-ctx.Done():
+			return 0
 		case <-tick:
 		}
 
 		start := time.Now()
 
-		state := l.renew(wctx, stops{loop: stop, work: stopWork}, w.Operation, every)
+		state, next := l.renew(ctx, stop, op, every)
 		if state == renewalDone {
-			return
+			return 0
 		}
 
-		if state == renewalStored {
-			// The server counts the lease from a time after start.
-			end.Reset(lease - time.Since(start))
+		if state == renewalFailed {
+			continue
+		}
+
+		// The server counts the lease from a time after start.
+		end.Reset(next - time.Since(start))
+
+		if next != lease {
+			l.log.InfoContext(ctx, "the lease of the claim changed", slog.String("operation", op),
+				slog.Duration("lease", next), slog.Duration("before", lease))
+
+			return next
 		}
 	}
 }
@@ -1177,9 +1201,10 @@ const (
 
 // renew sends one renewal of the claim of op, and waits for the answer for
 // limit at most. The timer of renewals ends the work when no renewal succeeds.
+// For renewalStored it returns also the lease of the answer.
 func (l *Loop) renew(
 	ctx context.Context, end stops, op string, limit time.Duration,
-) renewalState {
+) (renewalState, time.Duration) {
 	path := renewPath(op)
 
 	resp, _, err := l.postWithin(ctx, limit, path, nil)
@@ -1191,12 +1216,12 @@ func (l *Loop) renew(
 	case err == nil:
 		return l.renewed(ctx, end.work, op, resp.Body)
 	case ctx.Err() != nil:
-		return renewalDone
+		return renewalDone, 0
 	case errors.Is(err, ErrRetired), errors.Is(err, ErrBadProof):
 		end.loop(err)
 		end.work(err)
 
-		return renewalDone
+		return renewalDone, 0
 	case errors.Is(err, ErrInvalid):
 		if resp.Status == statusNoContent {
 			l.refused(ctx, path,
@@ -1207,24 +1232,24 @@ func (l *Loop) renew(
 		// The answer is about this claim only: the other claims go on.
 		end.work(err)
 
-		return renewalDone
+		return renewalDone, 0
 	case errors.Is(err, ErrClaimLost), errors.Is(err, ErrNotFound):
 		end.work(fmt.Errorf("%w: %w", ErrClaimLost, err))
 
-		return renewalDone
+		return renewalDone, 0
 	case !errors.Is(err, ErrUnavailable):
 		// Fail closed: a code that the loop does not know stops the work.
 		l.refused(ctx, path, "the code of the answer is not known",
 			slog.String("operation", op), errorAttr("error", err))
 		end.work(err)
 
-		return renewalDone
+		return renewalDone, 0
 	default:
 	}
 
 	l.log.WarnContext(ctx, "the renewal failed", slog.String("operation", op), errorAttr("error", err))
 
-	return renewalFailed
+	return renewalFailed, 0
 }
 
 // stops holds the functions that end the loop and the work of one claim.
@@ -1234,10 +1259,10 @@ type stops struct {
 }
 
 // renewed reads the body of a renewal answer of 200 for the claim of op. It
-// returns the state of the renewal.
+// returns the state of the renewal and, for renewalStored, the lease.
 func (l *Loop) renewed(
 	ctx context.Context, stopWork context.CancelCauseFunc, op string, body []byte,
-) renewalState {
+) (renewalState, time.Duration) {
 	path := strings.NewReplacer("{operation}", op).Replace(protocol.PathClaimRenew)
 
 	var rr protocol.RenewResponse
@@ -1246,7 +1271,7 @@ func (l *Loop) renewed(
 
 		stopWork(fmt.Errorf("%w: the answer to the renewal is not valid", ErrInvalid))
 
-		return renewalDone
+		return renewalDone, 0
 	}
 
 	// Fail closed: an answer with no expiry does not say that the server holds the
@@ -1255,13 +1280,13 @@ func (l *Loop) renewed(
 		l.refused(ctx, path, "the renewal has no expiry", slog.String("operation", op))
 		stopWork(fmt.Errorf("%w: the renewal of the claim has no expiry", ErrInvalid))
 
-		return renewalDone
+		return renewalDone, 0
 	}
 
 	if rr.Canceled {
 		stopWork(ErrCanceled)
 
-		return renewalDone
+		return renewalDone, 0
 	}
 
 	if rr.SessionOpen {
@@ -1269,10 +1294,21 @@ func (l *Loop) renewed(
 		l.log.InfoContext(ctx, "the runner stops the renewals of the claim",
 			slog.String("operation", op), slog.String("reason", "the launcher opened the job session"))
 
-		return renewalDone
+		return renewalDone, 0
 	}
 
-	return renewalStored
+	// Fail closed: with no valid lease the loop does not know when the claim ends.
+	lease := rr.Lease.Std()
+	if lease < runner.MinLease || lease > runner.MaxLease {
+		l.refused(ctx, path, "the lease of the renewal is out of range",
+			slog.String("operation", op), slog.Duration("lease", lease))
+		stopWork(fmt.Errorf("%w: the lease %v of the renewal is not from %v to %v",
+			ErrInvalid, lease, runner.MinLease, runner.MaxLease))
+
+		return renewalDone, 0
+	}
+
+	return renewalStored, lease
 }
 
 // maxLogText is the longest text from outside the loop that one log
@@ -1400,25 +1436,12 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 			continue
 		}
 
-		switch {
-		case err == nil:
-		case ctx.Err() != nil:
-			return
-		case errors.Is(err, ErrUnavailable):
-			l.log.WarnContext(ctx, "the heartbeat failed", errorAttr("error", err))
+		if err != nil {
+			if ctx.Err() != nil || l.heartbeatFailed(ctx, resp, err, stop) {
+				return
+			}
 
 			continue
-		case errors.Is(err, ErrRetired), errors.Is(err, ErrBadProof), errors.Is(err, ErrInvalid):
-			l.stopLoopOnTerminal(ctx, resp, err, stop)
-
-			return
-		default:
-			// Fail closed: a code that the loop does not know ends the loop.
-			l.refused(ctx, protocol.PathHeartbeat, "the code of the answer is not known",
-				errorAttr("error", err))
-			stop(err)
-
-			return
 		}
 
 		var hr protocol.HeartbeatResponse
@@ -1435,23 +1458,54 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 	}
 }
 
-// stopLoopOnTerminal ends the loop for a heartbeat answered retired,
-// bad-proof or invalid. A 204 gets a refusal record that names the status:
-// only a poll accepts 204.
-func (l *Loop) stopLoopOnTerminal(
+// heartbeatFailed handles the error of a heartbeat that is about no claim. It
+// reports whether the heartbeats end.
+func (l *Loop) heartbeatFailed(
 	ctx context.Context, resp session.Response, err error, stop context.CancelCauseFunc,
-) {
-	if resp.Status == statusNoContent {
+) bool {
+	if errors.Is(err, ErrUnavailable) {
+		l.log.WarnContext(ctx, "the heartbeat failed", errorAttr("error", err))
+
+		return false
+	}
+
+	switch {
+	case errors.Is(err, ErrRetired), errors.Is(err, ErrBadProof):
+		l.log.WarnContext(ctx, "the server does not accept the runner: the loop ends", errorAttr("error", err))
+	case resp.Status == statusNoContent:
 		l.refused(ctx, protocol.PathHeartbeat,
 			fmt.Sprintf("the status %d is not valid for a heartbeat: only a poll accepts 204", resp.Status),
 			errorAttr("error", err))
-		stop(err)
-
-		return
+	case errors.Is(err, ErrInvalid):
+		l.refused(ctx, protocol.PathHeartbeat, "the answer is not valid", errorAttr("error", err))
+	default:
+		l.refused(ctx, protocol.PathHeartbeat, "the code of the answer is not known", errorAttr("error", err))
 	}
 
-	l.log.WarnContext(ctx, "the server does not accept the runner: the loop ends", errorAttr("error", err))
-	stop(err)
+	if refusesRunner(err) {
+		stop(err)
+
+		return true
+	}
+
+	// Fail closed: the loop takes no more work after an answer that it does not
+	// know. The answer can come from a proxy and names no claim, so the running
+	// claims go on: their renewals tell whether a claim is lost.
+	l.endAfterWork(fmt.Errorf("heartbeat: %w", err))
+
+	return false
+}
+
+// endAfterWork makes the loop take no more work, as Drain does. Run then returns
+// err after the running claims end.
+func (l *Loop) endAfterWork(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.draining = true
+	if l.refusal == nil {
+		l.refusal = err
+	}
 }
 
 // stopSentClaims stops the work of the claims that the heartbeat sent, when they

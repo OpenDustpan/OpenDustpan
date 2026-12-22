@@ -719,7 +719,10 @@ func TestScenarioHolderRenews(t *testing.T) {
 				}
 
 				a, err := ok(protocol.RenewResponse{
-					ExpiresAt: testNow().Add(-time.Hour), Canceled: false, SessionOpen: false,
+					ExpiresAt:   testNow().Add(-time.Hour),
+					Lease:       protocol.FromStd(runner.MinLease),
+					Canceled:    false,
+					SessionOpen: false,
 				}).send()
 
 				return a, err == nil
