@@ -96,7 +96,7 @@ func (g ruleGrant) Authorize(_ context.Context, _ identity.Principal, a identity
 	return identity.ErrDenied
 }
 
-func ruleService(t *testing.T, store *ruleStore, auth outputsharesvc.Authorizer) *outputsharesvc.RuleService {
+func ruleService(t *testing.T, store outputshare.Store, auth outputsharesvc.Authorizer) *outputsharesvc.RuleService {
 	t.Helper()
 	svc, err := outputsharesvc.New(
 		outputsharesvc.Config{Settings: store, Namespaces: fakeNamespaces{}, Authorizer: auth, Now: time.Now},

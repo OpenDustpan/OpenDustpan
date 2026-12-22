@@ -1,6 +1,7 @@
 package inventory_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -76,22 +77,36 @@ func lines(outputs []ruleOutputDoc) string {
 
 const unitRules = rulesBase + "/units/ws-dev/sharing-rules"
 
+// allowedReads is a checker that allows each read.
+type allowedReads struct{}
+
+func (allowedReads) CheckRead(context.Context, *outputshare.ReadRequest) (outputshare.Decision, error) {
+	return outputshare.Unfiltered(outputshare.ReadByPrincipal, false), nil
+}
+
 // producerReader reads a state with the plain output greeting and the secret
 // output token. fail makes the read of the state fail.
 func producerReader(t *testing.T, fail error) (*outputsharesvc.Reader, *outputsSource) {
 	t.Helper()
 
-	source := &outputsSource{after: nil, mu: sync.Mutex{}, moved: false, fail: fail, reads: 0, stored: []outputshare.Output{
-		{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`)},
-		{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`)},
-	}}
+	source := &outputsSource{
+		after: nil,
+		mu:    sync.Mutex{},
+		moved: false,
+		fail:  fail,
+		reads: 0,
+		stored: []outputshare.Output{
+			{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`)},
+			{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`)},
+		},
+	}
 
 	reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 		States: &outputsStates{
 			ids: map[string]bool{"ws-dev": true}, encrypted: map[string]bool{},
 			empty: map[string]bool{}, stateID: "state-1",
 		},
-		Checker: struct{ outputshare.Checker }{Checker: nil},
+		Checker: allowedReads{},
 		Sources: map[string]outputshare.Outputs{"opentofu": source},
 	})
 	if err != nil {
@@ -154,6 +169,37 @@ func TestRuleOutputs(t *testing.T) {
 	}
 }
 
+// TestRuleOnEachProducer reads and changes a rule of a unit, a collection and a
+// namespace. Only the names of a rule of a unit have a state.
+func TestRuleOnEachProducer(t *testing.T) {
+	t.Parallel()
+
+	for path, state := range map[string]string{
+		unitRules: "plain", rulesBase + "/collections/team/sharing-rules": "unknown", rulesBase + "/sharing-rules": "unknown",
+	} {
+		f := openRules(t)
+		saved := readRule(t, f.do(t, "alice", http.MethodPost, path, `{"consumer":"acme"}`), http.StatusCreated)
+		one := path + "/" + saved.ID
+
+		w := f.doVersion(t, http.MethodPut, one, `{"outputs":["greeting"]}`, `"1"`)
+		wantRule(t, w, http.StatusOK, "greeting:"+state+" | ", `"2"`)
+
+		w = f.do(t, "alice", http.MethodGet, one, "")
+		wantRule(t, w, http.StatusOK, "greeting:"+state+" | ", `"2"`)
+	}
+}
+
+// TestRuleOutputsAreThoseOfTheUnit proves that a state of a name agrees with the
+// outputs of the producer that a person reads.
+func TestRuleOutputsAreThoseOfTheUnit(t *testing.T) {
+	t.Parallel()
+
+	w := openRules(t).do(t, "alice", http.MethodGet, rulesBase+"/units/ws-dev/outputs", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"greeting"`) {
+		t.Fatalf("outputs = %d %s", w.Code, w.Body)
+	}
+}
+
 // TestRuleWarnings proves what the answer says about a secret output in each
 // list.
 func TestRuleWarnings(t *testing.T) {
@@ -200,6 +246,17 @@ func TestRuleChangeNeedsTheVersion(t *testing.T) {
 		if w := f.doVersion(t, http.MethodPut, one, `{"outputs":["x"]}`, version); w.Code != want {
 			t.Errorf("If-Match %s: %d %s, want %d", version, w.Code, w.Body, want)
 		}
+	}
+
+	two := httptest.NewRequestWithContext(t.Context(), http.MethodPut, one, strings.NewReader(`{"outputs":["x"]}`))
+	two.Header.Set("Authorization", "token alice-token")
+	two.Header["If-Match"] = []string{`"1"`, `"2"`}
+
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, two)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("two If-Match headers: %d %s, want 400", rec.Code, rec.Body)
 	}
 
 	if w := f.doVersion(t, http.MethodPut, unitRules+"/osr-unknown", `{}`, `"1"`); w.Code != http.StatusNotFound {

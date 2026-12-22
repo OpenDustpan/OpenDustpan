@@ -480,7 +480,7 @@ func outputSharingAllowEntries() []AllowEntry {
 
 	const (
 		baseCount = 3 // Two setting routes and one output read.
-		perScope  = 3 // Save, list and remove.
+		perScope  = 5 // Save, list, read, change and remove.
 	)
 
 	scopes := []string{"", "/units/{unit_id}", "/collections/{collection}"}
@@ -498,9 +498,11 @@ func outputSharingAllowEntries() []AllowEntry {
 		rules := "/api/dustpan/v1/namespaces/{namespace}" + scope + "/sharing-rules"
 		entries = append(entries, allowRoutes(test,
 			"Console and client route: no CLI manages sharing rules. The rules step of "+test+
-				" saves, lists and removes rules with a personal token.",
+				" saves, lists, reads, changes and removes rules with a personal token.",
 			RouteRef{Method: http.MethodGet, Path: rules},
 			RouteRef{Method: http.MethodPost, Path: rules},
+			RouteRef{Method: http.MethodGet, Path: rules + "/{rule_id}"},
+			RouteRef{Method: http.MethodPut, Path: rules + "/{rule_id}"},
 			RouteRef{Method: http.MethodDelete, Path: rules + "/{rule_id}"},
 		)...)
 	}

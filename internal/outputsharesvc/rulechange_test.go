@@ -1,6 +1,7 @@
 package outputsharesvc_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -161,6 +162,45 @@ func TestReplaceRuleAuthority(t *testing.T) {
 				t.Fatalf("a refused change wrote %+v and %d entries", store.rule, len(store.entries))
 			}
 		})
+	}
+}
+
+// anyVersion is a store that changes a rule at each version.
+type anyVersion struct{ *ruleStore }
+
+func (s anyVersion) Replace(
+	ctx context.Context, c outputshare.Change, fence namespace.Fence, e audit.Entry,
+) (outputshare.Rule, error) {
+	c.Version = s.rule.Version
+
+	return s.ruleStore.Replace(ctx, c, fence, e)
+}
+
+// TestReplaceRuleChecksTheVersion proves the check of the service alone. Without
+// it, an entry could hold lists that the caller did not read.
+func TestReplaceRuleChecksTheVersion(t *testing.T) {
+	t.Parallel()
+
+	store := new(ruleStore)
+	svc := ruleService(t, anyVersion{store}, new(denyAuthorizer))
+
+	rule, err := svc.Save(t.Context(), alice(), newRule(producerAcme().Unit, namespaceConsumer()), hostileEntry())
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	c := outputshare.Change{
+		Producer: rule.Producer,
+		ID:       rule.ID,
+		Version:  9,
+		Shares:   onlyNamed(t, []string{"vpc"}, nil),
+	}
+	if _, err = svc.Replace(t.Context(), alice(), c, hostileEntry()); !errors.Is(err, outputshare.ErrConflict) {
+		t.Fatalf("Replace = %v, want ErrConflict", err)
+	}
+
+	if len(store.entries) != 1 {
+		t.Errorf("%d entries, want only the save", len(store.entries))
 	}
 }
 
