@@ -734,10 +734,10 @@ func TestJobTokenRuleResolvesUnitID(t *testing.T) {
 			wantUnitIDReads: 1, wantJobReads: 1,
 		},
 		{
-			name: "a unit the port does not find is refused", p: token, action: identity.ActionUnitRead,
+			name: "a unit the port does not find is refused as another unit", p: token, action: identity.ActionUnitRead,
 			obj: otherByName, jobKnown: true, unitID: "", unitIDFound: false,
 			unitsErr: nil, noJobPort: false, unitIDErr: nil, noUnitIDPort: false,
-			wantDenied: true, wantFailClosed: false, wantOtherUnit: false, wantNext: false,
+			wantDenied: true, wantFailClosed: false, wantOtherUnit: true, wantNext: false,
 			wantUnitIDReads: 1, wantJobReads: 1,
 		},
 		{

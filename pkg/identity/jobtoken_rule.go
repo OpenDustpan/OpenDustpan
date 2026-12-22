@@ -49,25 +49,46 @@ const JobTokenWriteText = "job token may not write this." +
 	" A job writes state only in its apply phase, and only what it started itself." +
 	" Do this outside the job with your own access token."
 
+// JobTokenApplyOnlyText is the part of the answer to ErrJobTokenPhase that does not
+// change, for an action that the apply phase of a job has.
+const JobTokenApplyOnlyText = "before the apply phase of the job. A job does this only in its apply phase."
+
+// JobTokenCancelingText is the answer text of ErrJobCanceling.
+const JobTokenCancelingText = "job token may not do this: the job is canceling." +
+	" It can only save the state under its own lock and release this lock."
+
 // JobTokenRefusalText returns the answer text of a refusal of a job token, and the
 // empty string for each other error. When the error names the action, the text names
 // it too. The text never names the unit, the job or the person.
 func JobTokenRefusalText(err error) string {
 	switch {
+	case errors.Is(err, ErrJobCanceling):
+		return JobTokenCancelingText
 	case errors.Is(err, ErrJobTokenOtherUnit):
 		return JobTokenOtherUnitText
 	case errors.Is(err, ErrJobTokenPhase):
-		what := "this"
-		if denial, ok := errors.AsType[*DeniedError](err); ok && denial != nil && denial.Action != "" {
-			what = "the action " + string(denial.Action)
-		}
-
-		return "job token may not do " + what + " " + JobTokenPhaseText
+		return jobTokenPhaseText(err)
 	case errors.Is(err, ErrJobTokenWrite):
 		return JobTokenWriteText
 	default:
 		return ""
 	}
+}
+
+// jobTokenPhaseText returns the text of ErrJobTokenPhase, with the action when err
+// names one.
+func jobTokenPhaseText(err error) string {
+	denial, ok := errors.AsType[*DeniedError](err)
+	if !ok || denial == nil || denial.Action == "" {
+		return "job token may not do this " + JobTokenPhaseText
+	}
+
+	what := "job token may not do the action " + string(denial.Action) + " "
+	if slices.Contains(JobTokenApplyActions(), denial.Action) {
+		return what + JobTokenApplyOnlyText
+	}
+
+	return what + JobTokenPhaseText
 }
 
 // JobTokenPlanActions returns the actions that a job token may use on the unit
@@ -414,9 +435,14 @@ func (r JobTokenRule) resolveUnitID(
 
 	// Defense in depth: the access authorizer and the route may report the unit
 	// as found too, and this check does not rely on them, so a unit that this
-	// port does not find is refused even when another layer found it.
+	// port does not find is refused even when another layer found it. The refusal is
+	// the one of another unit, so the answer does not tell whether the unit exists.
 	if !found {
-		return obj, &DeniedError{Subject: p.Subject, Action: action, Object: obj}
+		return obj, fmt.Errorf(
+			"%w: %w",
+			ErrJobTokenOtherUnit,
+			&DeniedError{Subject: p.Subject, Action: action, Object: obj},
+		)
 	}
 
 	return obj.WithUnitID(id), nil
