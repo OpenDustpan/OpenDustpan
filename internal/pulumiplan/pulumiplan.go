@@ -1,5 +1,10 @@
 // Package pulumiplan reads the plan-display part of a Pulumi job as a plan
-// summary. The part is the document that `pulumi preview --json` writes.
+// summary. The part is the document that
+// `pulumi preview --json --show-sames --show-replacement-steps` writes. Without
+// --show-sames, the document leaves out a resource that only gets a new name.
+// Without --show-replacement-steps, it leaves out the delete of an old copy
+// that an interrupted replacement left behind, and no count in the document
+// tells that it is missing.
 package pulumiplan
 
 import (
@@ -9,6 +14,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/planread"
 	"opendustpan.org/opendustpan/pkg/changeorder"
@@ -17,6 +23,9 @@ import (
 
 // maxDiagnostics is the most diagnostics of one preview.
 const maxDiagnostics = 100_000
+
+// maxOperations is the most operations that the count of the changes names.
+const maxOperations = 100
 
 // severityError is the severity of a diagnostic that stopped the preview.
 const severityError = "error"
@@ -37,6 +46,7 @@ const (
 	opRemovePendingReplace = "remove-pending-replace"
 	opImport               = "import"
 	opDiscard              = "discard"
+	opRefresh              = "refresh"
 )
 
 // opWord is an operation that a summary can repeat. The text comes from a
@@ -92,6 +102,11 @@ func summarize(ctx context.Context, display io.Reader, c classifier) (changeorde
 		return none, fmt.Errorf("read the steps of the preview: %w", err)
 	}
 
+	err = steps.checkCounts(doc["changeSummary"])
+	if err != nil {
+		return none, err
+	}
+
 	var changes planread.Summary
 
 	for _, s := range steps.items {
@@ -104,7 +119,7 @@ func summarize(ctx context.Context, display io.Reader, c classifier) (changeorde
 		}
 	}
 
-	return changeorder.UnitSummary{Changes: changes.Changes(), Outputs: 0, Drift: 0}, nil
+	return changeorder.UnitSummary{Changes: changes.Changes(), Outputs: nil, Drift: nil}, nil
 }
 
 // openPreview reads the document and checks that it is a complete preview.
@@ -114,8 +129,9 @@ func openPreview(display io.Reader) (map[string]json.RawMessage, error) {
 		return nil, fmt.Errorf("read the Pulumi preview: %w", err)
 	}
 
-	// The document has no format version. A preview always has a step for the
-	// stack, also when it changes nothing.
+	// The document has no format version. The destroy of an empty stack writes a
+	// document with no steps at all, which looks like any other document, so the
+	// reader refuses it.
 	if planread.Missing(doc["steps"]) {
 		return nil, fmt.Errorf("%w: it is not a Pulumi preview with steps", changeorder.ErrPlanFormat)
 	}
@@ -166,12 +182,21 @@ type step struct {
 	ops []string
 }
 
+// realResource names one real resource. An old copy of a resource has the same
+// URN and another ID, so its delete is never a part of the replacement of the
+// live resource.
+type realResource struct {
+	urn, id string
+}
+
 // stepList collects the steps. The CLI can write a replacement as two or
-// three steps with one URN, and the list joins them.
+// three steps on one real resource, and the list joins them.
 type stepList struct {
 	items []*step
-	// replacing holds the last replacement of each URN.
-	replacing map[string]*step
+	// counts holds the count of the steps of each operation.
+	counts map[string]int
+	// replacing holds the last replacement of each real resource.
+	replacing map[realResource]*step
 }
 
 // add adds one item of the list of steps.
@@ -207,24 +232,66 @@ func (l *stepList) add(raw json.RawMessage) error {
 		return err
 	}
 
+	if l.counts == nil {
+		l.counts, l.replacing = map[string]int{}, map[realResource]*step{}
+	}
+
+	l.counts[op]++
+
+	l.place(next)
+
+	return nil
+}
+
+// place joins the step to its replacement, or adds it to the list.
+func (l *stepList) place(next *step) {
+	op := next.ops[0]
+
 	if !partOfReplace(op) {
 		l.items = append(l.items, next)
 
-		return nil
+		return
 	}
 
-	if first := l.replacing[next.urn]; first.accepts(op) {
+	// A step with no old state tells no ID, so it joins no other step.
+	resource := realResource{urn: next.urn, id: string(next.oldState["id"])}
+
+	if first := l.replacing[resource]; next.oldState != nil && first.accepts(op) {
 		first.join(next)
 
-		return nil
+		return
 	}
 
-	if l.replacing == nil {
-		l.replacing = map[string]*step{}
+	if next.oldState != nil {
+		l.replacing[resource] = next
 	}
 
-	l.replacing[next.urn] = next
 	l.items = append(l.items, next)
+}
+
+// checkCounts compares the steps with the counts that the CLI writes beside
+// them. A count above the listed steps means that the document hides a step.
+func (l *stepList) checkCounts(raw json.RawMessage) error {
+	if planread.Missing(raw) && len(l.items) > 0 {
+		return fmt.Errorf("%w: the preview has no count of its changes", changeorder.ErrPlanFormat)
+	}
+
+	err := planread.EachField(raw, maxOperations, "the count of the changes",
+		func(op string, value json.RawMessage) error {
+			var count int
+			if err := json.Unmarshal(value, &count); err != nil || count < 0 {
+				return fmt.Errorf("%w: a count of changes is not a count", changeorder.ErrPlanFormat)
+			}
+
+			if count > l.counts[op] {
+				return fmt.Errorf("%w: the preview counts more changes than it lists", changeorder.ErrPlanFormat)
+			}
+
+			return nil
+		})
+	if err != nil {
+		return fmt.Errorf("check the count of the changes: %w", err)
+	}
 
 	return nil
 }
@@ -274,34 +341,83 @@ func (s *step) join(next *step) {
 // change.
 func (c classifier) addChange(changes *planread.Summary, s *step) error {
 	out, err := describe(s)
-	if err != nil || out.Kind == "" {
-		return err
-	}
-
-	before, err := c.side(s.oldState, needsOld(out.Kind))
 	if err != nil {
 		return err
 	}
 
-	after, err := c.side(s.newState, needsNew(out.Kind))
+	before, err := c.side(s, s.oldState, needsOld(out.Kind))
 	if err != nil {
 		return err
 	}
 
-	if err := changes.Add(out, planread.Compare(before, after)); err != nil {
+	after, err := c.side(s, s.newState, needsNew(out.Kind))
+	if err != nil {
+		return err
+	}
+
+	values := planread.Compare(before, after)
+
+	if out.Kind == "" {
+		same, err := s.unchanged()
+		if err != nil {
+			return err
+		}
+
+		if same && !values.Differs {
+			return nil
+		}
+
+		// Pulumi says that nothing changes, because the provider found no
+		// difference. The provider decides again in the apply, when it knows each
+		// value.
+		out.Kind, out.ToolAction = changeorder.ChangeUnknown, s.ops[0]
+	}
+
+	if err := changes.Add(out, values); err != nil {
 		return fmt.Errorf("add a step to the summary: %w", err)
 	}
 
 	return nil
 }
 
-// side returns the classified inputs of one state. The inputs are what the
-// program asks for. The CLI leaves a state out when it cannot write it, so a
-// missing state that the operation needs is masked, and never "no value".
-func (c classifier) side(state map[string]json.RawMessage, needed bool) (*planread.Node, error) {
+// unchanged reports whether a refresh found the resource as the state has it.
+// Each other step tells what it does by its operation and its inputs.
+func (s *step) unchanged() (bool, error) {
+	if s.ops[0] != opRefresh {
+		return true, nil
+	}
+
+	var digests [2]planread.Digest
+
+	for i, state := range []map[string]json.RawMessage{s.oldState, s.newState} {
+		if state == nil {
+			return false, nil
+		}
+
+		fields := make(map[string]any, len(state))
+
+		for key, raw := range state {
+			value, err := planread.Value(raw, "a state of a refresh")
+			if err != nil {
+				return false, fmt.Errorf("read a refresh of the preview: %w", err)
+			}
+
+			fields[key] = value
+		}
+
+		digests[i] = planread.DigestOf(fields)
+	}
+
+	return digests[0] == digests[1], nil
+}
+
+// side returns the classified inputs and options of one state. The inputs are
+// what the program asks for. The CLI leaves a state out when it cannot write
+// it, so a missing state that the operation needs is not "no value".
+func (c classifier) side(s *step, state map[string]json.RawMessage, needed bool) (*planread.Node, error) {
 	switch {
 	case state == nil && needed:
-		return planread.Masked(changeorder.MaskUnclassified, nil), nil
+		return planread.Unreadable(), nil
 	case state == nil:
 		return planread.Absent(), nil
 	}
@@ -311,38 +427,97 @@ func (c classifier) side(state map[string]json.RawMessage, needed bool) (*planre
 		return nil, fmt.Errorf("read a step of the preview: %w", err)
 	}
 
-	if inputs == nil {
-		return planread.Object(nil), nil
-	}
-
-	fields, ok := inputs.(map[string]any)
-	if !ok {
+	values, ok := inputs.(map[string]any)
+	if inputs != nil && !ok {
 		return nil, fmt.Errorf("%w: the inputs of a resource are not an object", changeorder.ErrPlanFormat)
 	}
 
-	return c.node(fields), nil
+	fields := map[string]*planread.Node{}
+	if len(values) > 0 {
+		fields["inputs"] = c.node(values)
+	}
+
+	for _, key := range s.optionKeys() {
+		value, err := planread.Value(state[key], "an option of a resource")
+		if err != nil {
+			return nil, fmt.Errorf("read a step of the preview: %w", err)
+		}
+
+		if value = optionValue(key, value); value != nil {
+			fields[key] = c.node(value)
+		}
+	}
+
+	return planread.Object(fields), nil
 }
 
-// needsOld reports whether a change of the kind has an old state.
+// optionKeys returns the fields of a state, beside the inputs, that the summary
+// compares. A new resource has no options to compare. An import shows the ID
+// of the real resource that it takes.
+func (s *step) optionKeys() []string {
+	var keys []string
+
+	if s.imports() {
+		keys = append(keys, "importID")
+	}
+
+	if s.oldState != nil && s.newState != nil {
+		keys = append(keys, "protect", "retainOnDelete", "deletedWith", "replaceWith", "ignoreChanges",
+			"customTimeouts", "external", "parent", "provider")
+	}
+
+	return keys
+}
+
+// optionValue returns the value of an option, or nil for an option that is not
+// set. The CLI writes some options that are not set as an empty value.
+func optionValue(key string, value any) any {
+	switch v := value.(type) {
+	case bool:
+		if !v {
+			return nil
+		}
+	case string:
+		// The text after the last "::" is the ID of the provider. It is not
+		// known for a new provider, and the provider is a resource with a step of
+		// its own.
+		if name, _, ok := strings.CutLast(v, "::"); ok && key == "provider" {
+			return name
+		}
+
+		if v == "" {
+			return nil
+		}
+	case []any:
+		if len(v) == 0 {
+			return nil
+		}
+	case map[string]any:
+		if len(v) == 0 {
+			return nil
+		}
+	default:
+	}
+
+	return value
+}
+
+// needsOld reports whether a change of the kind has an old state. The empty
+// kind is a resource with no change, which has both states.
 func needsOld(kind changeorder.ChangeKind) bool {
-	switch kind { //nolint:exhaustive // each other kind makes or reads a resource, or is not known
-	case changeorder.ChangeUpdate, changeorder.ChangeReplace, changeorder.ChangeDelete,
-		changeorder.ChangeForget, changeorder.ChangeMove:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains([]changeorder.ChangeKind{
+		changeorder.ChangeUpdate, changeorder.ChangeReplace, changeorder.ChangeDelete,
+		changeorder.ChangeForget, changeorder.ChangeMove, "",
+	}, kind)
 }
 
-// needsNew reports whether a change of the kind has a new state.
+// needsNew reports whether a change of the kind has a new state, with the rule
+// of needsOld for the empty kind.
 func needsNew(kind changeorder.ChangeKind) bool {
-	switch kind { //nolint:exhaustive // each other kind removes a resource, or is not known
-	case changeorder.ChangeCreate, changeorder.ChangeUpdate, changeorder.ChangeReplace, changeorder.ChangeRead,
-		changeorder.ChangeImport, changeorder.ChangeMove:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains([]changeorder.ChangeKind{
+		changeorder.ChangeCreate, changeorder.ChangeUpdate, changeorder.ChangeReplace, changeorder.ChangeRead,
+		changeorder.ChangeImport, changeorder.ChangeMove, "",
+	}, kind)
 }
 
 // describe returns the change of a step without its values. The kind is empty
@@ -372,14 +547,37 @@ func describe(s *step) (changeorder.ResourceChange, error) {
 		out.MovedFrom = previous
 	}
 
-	out.Importing = s.has(opImport) || s.has(opImportReplacement)
+	out.Importing = s.imports()
 	out.Kind = kindOf(s, out.MovedFrom)
+
+	if out.Kind == changeorder.ChangeDelete {
+		out.Deposed, err = s.deposed()
+		if err != nil {
+			return out, err
+		}
+	}
 
 	if op := s.ops[0]; out.Kind == changeorder.ChangeUnknown && opWord.MatchString(op) {
 		out.ToolAction = op
 	}
 
 	return out, nil
+}
+
+// imports reports whether s takes an existing real resource into the state.
+func (s *step) imports() bool {
+	return s.has(opImport) || s.has(opImportReplacement)
+}
+
+// deposed returns the ID of the real resource when the delete s is about an old copy that
+// waits for its delete, or empty.
+func (s *step) deposed() (string, error) {
+	waits, err := planread.Flag(s.oldState["delete"], "the delete mark of a resource")
+	if err != nil || !waits {
+		return "", err
+	}
+
+	return planread.Text(s.oldState["id"], "the ID of a resource")
 }
 
 // kindOf returns the kind of a step, or empty for a resource with no change.
@@ -390,7 +588,7 @@ func kindOf(s *step, movedFrom string) changeorder.ChangeKind {
 	}
 
 	switch s.ops[0] {
-	case opSame:
+	case opSame, opRefresh:
 		return sameKind(movedFrom)
 	case opCreate:
 		return changeorder.ChangeCreate

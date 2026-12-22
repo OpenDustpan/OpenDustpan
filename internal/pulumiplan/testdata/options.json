@@ -1,0 +1,149 @@
+{
+ "steps": [
+  {
+   "op": "same",
+   "urn": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "custom": false,
+    "type": "pulumi:pulumi:Stack"
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "custom": false,
+    "type": "pulumi:pulumi:Stack"
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "create",
+   "urn": "urn:pulumi:dev::rev::pulumi:providers:random::prov",
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::pulumi:providers:random::prov",
+    "custom": true,
+    "type": "pulumi:providers:random",
+    "inputs": {
+     "__internal": {},
+     "version": "4.18.0"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev"
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "same",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "id": "splendid-glowworm",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "splendid-glowworm",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    },
+    "customTimeouts": {
+     "delete": 3600
+    },
+    "deletedWith": "urn:pulumi:dev::rev::pulumi:providers:random::prov",
+    "ignoreChanges": [
+     "length"
+    ]
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "same",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "id": "better-koi",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "better-koi",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "protect": true,
+    "dependencies": [
+     "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b"
+    ],
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    },
+    "retainOnDelete": true
+   },
+   "detailedDiff": null
+  }
+ ],
+ "duration": 119236043,
+ "changeSummary": {
+  "create": 1,
+  "same": 3
+ }
+}

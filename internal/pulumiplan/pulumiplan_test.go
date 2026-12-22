@@ -26,7 +26,7 @@ const (
 
 // previewWith returns a preview with the given steps.
 func previewWith(steps ...string) []byte {
-	return []byte(`{"steps":[` + strings.Join(steps, ",") + `]}`)
+	return []byte(`{"changeSummary":{},"steps":[` + strings.Join(steps, ",") + `]}`)
 }
 
 // createOf returns a create step of the resource "r::a" with the inputs.
@@ -63,12 +63,12 @@ func fixtures() changeordertest.PlanFixtures {
 					"create " + urnPrefix + "random:index/randomPet:RandomPet::created",
 				},
 				UnknownValues: 1,
-				Masked:        []string{urnPrefix + "command:local:Command::updated /environment/PASSWORD"},
+				Masked:        []string{urnPrefix + "command:local:Command::updated /inputs/environment/PASSWORD"},
 				Secrets:       nil,
 			},
 			{
 				Name:    "an operation that no kind covers",
-				Display: previewWith(stepOf("refresh", ""), createOf(`{}`)),
+				Display: previewWith(stepOf("teleport", ""), createOf(`{}`)),
 				Changes: []string{
 					"unknown " + address,
 					"create " + address,
@@ -78,25 +78,36 @@ func fixtures() changeordertest.PlanFixtures {
 				Secrets:       nil,
 			},
 			{
-				Name: "no changes", Display: previewWith(stepOf("same", `,"oldState":{"urn":"`+address+`"}`)),
-				Changes: nil, UnknownValues: 0, Masked: nil, Secrets: nil,
+				Name:          "no changes",
+				Display:       previewWith(stepOf("same", `,"oldState":{"urn":"`+address+`"},"newState":{}`)),
+				Changes:       nil,
+				UnknownValues: 0,
+				Masked:        nil,
+				Secrets:       nil,
 			},
 		},
 		Hostile: []changeordertest.PlanFixture{
-			hostile("an encrypted secret", `{"a":{"`+sigKey+`":"`+secretSig+`","ciphertext":"hunter-two"}}`, "/a"),
+			hostile(
+				"an encrypted secret",
+				`{"a":{"`+sigKey+`":"`+secretSig+`","ciphertext":"hunter-two"}}`,
+				"/inputs/a",
+			),
 			hostile(
 				"a secret in plain text",
 				`{"a":[{"`+sigKey+`":"`+secretSig+`","plaintext":"hunter-two"}]}`,
-				"/a/0",
+				"/inputs/a/0",
 			),
-			hostile("an unknown signature", `{"a":{"`+sigKey+`":"0000","value":"hunter-two"}}`, "/a"),
-			hostile("a signature that is no text", `{"a":{"`+sigKey+`":["x"],"value":"hunter-two"}}`, "/a"),
-			hostile("a signature on the inputs", `{"`+sigKey+`":"`+secretSig+`","plaintext":"hunter-two"}`, ""),
+			hostile("an unknown signature", `{"a":{"`+sigKey+`":"0000","value":"hunter-two"}}`, "/inputs/a"),
+			hostile("a signature that is no text", `{"a":{"`+sigKey+`":["x"],"value":"hunter-two"}}`, "/inputs/a"),
+			hostile("a signature on the inputs", `{"`+sigKey+`":"`+secretSig+`","plaintext":"hunter-two"}`, "/inputs"),
 			{
 				Name: "a secret on one side only",
 				Display: previewWith(stepOf("update",
 					`,"oldState":{"inputs":{"a":"hunter-two"}},"newState":{"inputs":{"a":"[secret]"}}`)),
-				Changes: nil, UnknownValues: 0, Masked: []string{address + " /a"}, Secrets: []string{"hunter-two"},
+				Changes:       nil,
+				UnknownValues: 0,
+				Masked:        []string{address + " /inputs/a"},
+				Secrets:       []string{"hunter-two"},
 			},
 		},
 		Unreadable: map[string][]byte{
@@ -111,7 +122,12 @@ func fixtures() changeordertest.PlanFixtures {
 			"a preview with an error": []byte(`{"steps":[],"diagnostics":[{"severity":"error"}]}`),
 			"a corrupt preview":       []byte(`{"steps":[],"maybeCorrupt":true}`),
 			"a stream of events":      []byte("{\"sequence\":0,\"steps\":[]}\n{\"sequence\":1}"),
-			"a repeated key":          []byte(`{"steps":[],"steps":[]}`),
+			"no count of changes":     []byte(`{"steps":[` + createOf(`{}`) + `]}`),
+			"a delete that is counted and not listed": []byte(
+				`{"changeSummary":{"create":1,"delete":7},"steps":[` + createOf(`{}`) + `]}`,
+			),
+			"a count that is no number": []byte(`{"changeSummary":{"delete":"7"},"steps":[]}`),
+			"a repeated key":            []byte(`{"steps":[],"steps":[]}`),
 		},
 	}
 }
@@ -170,44 +186,48 @@ func TestSummarySteps(t *testing.T) {
 		steps []string
 		want  []string
 	}{
-		{"an update", []string{stepOf("update", states)}, []string{`update "" false "": /a value>value`}},
-		{"a moved update", []string{stepOf("update", moved)}, []string{`update "r::b" false "": /a value>value`}},
-		{"a move", []string{stepOf("same", moved)}, []string{`move "r::b" false "": /a value>value`}},
-		{"a discard", []string{stepOf("discard", old)}, []string{`forget "" false "": /a value>absent`}},
+		{"an update", []string{stepOf("update", states)}, []string{`update "" false "": /inputs/a value>value`}},
+		{
+			"a moved update",
+			[]string{stepOf("update", moved)},
+			[]string{`update "r::b" false "": /inputs/a value>value`},
+		},
+		{"a move", []string{stepOf("same", moved)}, []string{`move "r::b" false "": /inputs/a value>value`}},
+		{"a discard", []string{stepOf("discard", old)}, []string{`forget "" false "": /inputs/a value>absent`}},
 		{
 			"a pending replace",
 			[]string{stepOf("remove-pending-replace", old)},
-			[]string{`delete "" false "": /a value>absent`},
+			[]string{`delete "" false "": /inputs/a value>absent`},
 		},
 		{
 			"a read",
 			[]string{stepOf("read", `,"newState":{"inputs":{"a":2}}`)},
-			[]string{`read "" false "": /a absent>value`},
+			[]string{`read "" false "": /inputs/a absent>value`},
 		},
 		{
 			"an import that replaces",
 			[]string{stepOf("import-replacement", states)},
-			[]string{`replace "" true "": /a value>value`},
+			[]string{`replace "" true "": /inputs/a value>value`},
 		},
 		{
 			"the three steps of one replacement",
 			[]string{stepOf("create-replacement", states), stepOf("replace", states), stepOf("delete-replaced", old)},
-			[]string{`replace "" false "": /a value>value`},
+			[]string{`replace "" false "": /inputs/a value>value`},
 		},
 		{
 			"a delete before the create",
 			[]string{stepOf("delete-replaced", old), stepOf("replace", states)},
-			[]string{`replace "" false "": /a value>value`},
+			[]string{`replace "" false "": /inputs/a value>value`},
 		},
 		{
 			"a delete of an old replacement",
 			[]string{stepOf("delete-replaced", old)},
-			[]string{`delete "" false "": /a value>absent`},
+			[]string{`delete "" false "": /inputs/a value>absent`},
 		},
 		{
 			"a second delete with the same URN",
 			[]string{stepOf("replace", states), stepOf("delete-replaced", old), stepOf("delete-replaced", old)},
-			[]string{`replace "" false "": /a value>value`, `delete "" false "": /a value>absent`},
+			[]string{`replace "" false "": /inputs/a value>value`, `delete "" false "": /inputs/a value>absent`},
 		},
 		{
 			"a state that the CLI could not write",
@@ -219,6 +239,50 @@ func TestSummarySteps(t *testing.T) {
 			[]string{stepOf("delete", "")},
 			[]string{`delete "" false "":  maskedunclassified>absent`},
 		},
+		{
+			"the delete of another real resource beside a replacement",
+			[]string{
+				stepOf("replace", states),
+				stepOf("delete-replaced", `,"oldState":{"id":"old","delete":true,"inputs":{"a":1}}`),
+			},
+			[]string{`replace "" false "": /inputs/a value>value`, `delete "" false "": /inputs/a value>absent`},
+		},
+		{
+			"a quiet step with no states",
+			[]string{stepOf("same", "")},
+			[]string{`unknown "" false "same":  maskedunclassified>maskedunclassified`},
+		},
+		{
+			"a quiet step with a secret",
+			[]string{stepOf("same", `,"oldState":{"inputs":{"a":"[secret]"}},"newState":{"inputs":{"a":"[secret]"}}`)},
+			nil,
+		},
+		{
+			"a refresh that finds other outputs",
+			[]string{stepOf("refresh", `,"oldState":{"outputs":{"a":1}},"newState":{"outputs":{"a":2}}`)},
+			[]string{`unknown "" false "refresh":`},
+		},
+		{
+			"an import with the ID of the real resource",
+			[]string{stepOf("import", `,"newState":{"importID":"vpc-1"}`)},
+			[]string{`import "" true "": /importID absent>value`},
+		},
+		{
+			"a new provider version, and options that are empty",
+			[]string{stepOf("same", `,"oldState":{"provider":"urn:p::p::1"},"newState":{"provider":"urn:p::p::2",`+
+				`"protect":false,"ignoreChanges":[],"customTimeouts":{},"deletedWith":""}`)},
+			nil,
+		},
+		{
+			"a reference with no ID",
+			[]string{createOf(`{"a":{"` + sigKey + `":"5cf8f73096256a8f31e491e813e4eb8e","id":""}}`)},
+			[]string{`create "" false "": /inputs/a/id absent>unknown /inputs/a/` + sigKey + ` absent>value`},
+		},
+		{
+			"an unknown number and an unknown key",
+			[]string{createOf(`{"a":"3eeb2bf0-c639-47a8-9e75-3b44932eb421","b":{"` + computed + `":1}}`)},
+			[]string{`create "" false "": /inputs/a absent>unknown /inputs/b absent>unknown`},
+		},
 		{"an operation of a later version", []string{stepOf("teleport", "")}, []string{`unknown "" false "teleport":`}},
 		{"an operation with control characters", []string{stepOf(`x\u001b[2J`, "")}, []string{`unknown "" false "":`}},
 		{
@@ -228,12 +292,12 @@ func TestSummarySteps(t *testing.T) {
 					`{"a":"http://` + computed + `/x","b":{"` + sigKey + `":"` + secretSig + `","plaintext":["` + computed + `"]}}`,
 				),
 			},
-			[]string{`create "" false "": /a absent>unknown /b absent>unknown`},
+			[]string{`create "" false "": /inputs/a absent>unknown /inputs/b absent>unknown`},
 		},
 		{
 			"an asset",
 			[]string{createOf(`{"a":{"` + sigKey + `":"c44067f5952c0a294b673a41bacd8c17","hash":"x"}}`)},
-			[]string{`create "" false "": /a/` + sigKey + ` absent>value /a/hash absent>value`},
+			[]string{`create "" false "": /inputs/a/` + sigKey + ` absent>value /inputs/a/hash absent>value`},
 		},
 	}
 

@@ -1,0 +1,298 @@
+{
+ "steps": [
+  {
+   "op": "same",
+   "urn": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+   "oldState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "custom": false,
+    "type": "pulumi:pulumi:Stack",
+    "outputs": {
+     "o": "o",
+     "p": "1"
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "custom": false,
+    "type": "pulumi:pulumi:Stack"
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "update",
+   "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src",
+   "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+   "oldState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src",
+    "custom": true,
+    "id": "x",
+    "type": "pulumi-nodejs:dynamic:Resource",
+    "inputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "kind": "a",
+     "v": "1"
+    },
+    "outputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "kind": "a",
+     "out": "o",
+     "v": "1"
+    },
+    "parent": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+    "propertyDependencies": {
+     "__provider": [],
+     "kind": [],
+     "v": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src",
+    "custom": true,
+    "type": "pulumi-nodejs:dynamic:Resource",
+    "inputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "kind": "upd",
+     "v": "2"
+    },
+    "parent": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+    "propertyDependencies": {
+     "__provider": [],
+     "kind": [],
+     "v": []
+    }
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "same",
+   "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::quiet",
+   "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+   "oldState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::quiet",
+    "custom": true,
+    "id": "x",
+    "type": "pulumi-nodejs:dynamic:Resource",
+    "inputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "dep": "known",
+     "kind": "q",
+     "v": "one"
+    },
+    "outputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "dep": "known",
+     "kind": "q",
+     "out": "o",
+     "v": "one"
+    },
+    "parent": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+    "propertyDependencies": {
+     "__provider": [],
+     "dep": [],
+     "kind": [],
+     "v": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::quiet",
+    "custom": true,
+    "type": "pulumi-nodejs:dynamic:Resource",
+    "inputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "dep": "04da6b54-80e4-46f7-96ec-b56ff0331ba9",
+     "kind": "q",
+     "v": "two"
+    },
+    "parent": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "dependencies": [
+     "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+    ],
+    "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+    "propertyDependencies": {
+     "__provider": [],
+     "dep": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "kind": [],
+     "v": []
+    }
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "update",
+   "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::types",
+   "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+   "oldState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::types",
+    "custom": true,
+    "id": "x",
+    "type": "pulumi-nodejs:dynamic:Resource",
+    "inputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "ar": {
+      "4dabf18193072939515e22adb298388d": "0def7320c3a5731c473e5ecbe6d01bc7",
+      "assets": {
+       "f": {
+        "4dabf18193072939515e22adb298388d": "c44067f5952c0a294b673a41bacd8c17",
+        "hash": "66d781481cf2f1f49040c03c6d8cb536822fbd436e27140727917ff372963722",
+        "text": "asset-text"
+       }
+      },
+      "hash": "added29722a68ca4d0a794516e318748ab71eb3f570ed26b0976324145ba6e67"
+     },
+     "as": {
+      "4dabf18193072939515e22adb298388d": "c44067f5952c0a294b673a41bacd8c17",
+      "hash": "66d781481cf2f1f49040c03c6d8cb536822fbd436e27140727917ff372963722",
+      "text": "asset-text"
+     },
+     "k/~e": {
+      "a": "o"
+     },
+     "kind": "a",
+     "list": "[secret]",
+     "nan": {
+      "4dabf18193072939515e22adb298388d": "8ad145fe-0d11-4827-bfd7-1abcbf086f5c",
+      "value": "7fffffffffffffff"
+     },
+     "ref": "x",
+     "secas": "[secret]",
+     "secunk": "[secret]",
+     "v": "1"
+    },
+    "outputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "ar": {
+      "4dabf18193072939515e22adb298388d": "0def7320c3a5731c473e5ecbe6d01bc7",
+      "assets": {
+       "f": {
+        "4dabf18193072939515e22adb298388d": "c44067f5952c0a294b673a41bacd8c17",
+        "hash": "66d781481cf2f1f49040c03c6d8cb536822fbd436e27140727917ff372963722",
+        "text": "asset-text"
+       }
+      },
+      "hash": "added29722a68ca4d0a794516e318748ab71eb3f570ed26b0976324145ba6e67"
+     },
+     "as": {
+      "4dabf18193072939515e22adb298388d": "c44067f5952c0a294b673a41bacd8c17",
+      "hash": "66d781481cf2f1f49040c03c6d8cb536822fbd436e27140727917ff372963722",
+      "text": "asset-text"
+     },
+     "k/~e": {
+      "a": "o"
+     },
+     "kind": "a",
+     "list": "[secret]",
+     "nan": {
+      "4dabf18193072939515e22adb298388d": "8ad145fe-0d11-4827-bfd7-1abcbf086f5c",
+      "value": "7fffffffffffffff"
+     },
+     "out": "o",
+     "ref": "x",
+     "secas": "[secret]",
+     "secunk": "[secret]",
+     "v": "1"
+    },
+    "parent": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "dependencies": [
+     "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+    ],
+    "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+    "propertyDependencies": {
+     "__provider": [],
+     "ar": [],
+     "as": [],
+     "k/~e": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "kind": [],
+     "list": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "nan": [],
+     "ref": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "secas": [],
+     "secunk": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "v": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::types",
+    "custom": true,
+    "type": "pulumi-nodejs:dynamic:Resource",
+    "inputs": {
+     "__provider": "exports.handler = __f0;\n\nvar __provider = {create: __f1, diff: __f2, update: __f3};\n\nfunction __f1(__0) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*create*/(i){return{id:\"x\"+(i.n||\"\"),outs:{...i,out:\"o\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f2(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*diff*/(id,o,n){return{changes: n.kind===\"upd\"}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f3(__0, __1, __2) {\n  return (function() {\n    with({ this: undefined, arguments: undefined }) {\n\nreturn async function /*update*/(i,o,n){return{outs:{...n,out:\"o2\"}}};\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n\nfunction __f0() {\n  return (function() {\n    with({ provider: __provider, this: undefined, arguments: undefined }) {\n\nreturn () => provider;\n\n    }\n  }).apply(undefined, undefined).apply(this, arguments);\n}\n",
+     "ar": {
+      "4dabf18193072939515e22adb298388d": "0def7320c3a5731c473e5ecbe6d01bc7",
+      "assets": {
+       "f": {
+        "4dabf18193072939515e22adb298388d": "c44067f5952c0a294b673a41bacd8c17",
+        "hash": "66d781481cf2f1f49040c03c6d8cb536822fbd436e27140727917ff372963722",
+        "text": "asset-text"
+       }
+      },
+      "hash": "added29722a68ca4d0a794516e318748ab71eb3f570ed26b0976324145ba6e67"
+     },
+     "as": {
+      "4dabf18193072939515e22adb298388d": "c44067f5952c0a294b673a41bacd8c17",
+      "hash": "66d781481cf2f1f49040c03c6d8cb536822fbd436e27140727917ff372963722",
+      "text": "asset-text"
+     },
+     "k/~e": {
+      "a": "04da6b54-80e4-46f7-96ec-b56ff0331ba9"
+     },
+     "kind": "upd",
+     "list": "[secret]",
+     "nan": {
+      "4dabf18193072939515e22adb298388d": "8ad145fe-0d11-4827-bfd7-1abcbf086f5c",
+      "value": "7fffffffffffffff"
+     },
+     "ref": "x",
+     "secas": "[secret]",
+     "secunk": "[secret]",
+     "v": "2"
+    },
+    "parent": "urn:pulumi:dyn::rev::pulumi:pulumi:Stack::rev-dyn",
+    "dependencies": [
+     "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+    ],
+    "provider": "urn:pulumi:dyn::rev::pulumi:providers:pulumi-nodejs::default::5f7a1e02-38d0-4408-b7ad-2d49b42a808e",
+    "propertyDependencies": {
+     "__provider": [],
+     "ar": [],
+     "as": [],
+     "k/~e": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "kind": [],
+     "list": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "nan": [],
+     "ref": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "secas": [],
+     "secunk": [
+      "urn:pulumi:dyn::rev::pulumi-nodejs:dynamic:Resource::src"
+     ],
+     "v": []
+    }
+   },
+   "detailedDiff": null
+  }
+ ],
+ "duration": 2727339314,
+ "changeSummary": {
+  "same": 2,
+  "update": 2
+ }
+}
