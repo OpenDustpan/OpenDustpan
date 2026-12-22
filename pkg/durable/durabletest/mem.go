@@ -58,7 +58,7 @@ func (m *Mem) Harness() Harness {
 // It changes nothing for an operation that is pending or runs. It returns
 // durable.ErrFinished for a failed or canceled operation, and
 // durable.ErrNotFound for an unknown one.
-func (m *Mem) Restart(id durable.ID, held int64) error {
+func (m *Mem) Restart(id durable.ID, last int64) error {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
@@ -67,9 +67,11 @@ func (m *Mem) Restart(id durable.ID, held int64) error {
 	switch {
 	case op == nil:
 		return durable.ErrNotFound
+	case last >= 0 && op.Attempt != 0 && int64(op.Attempt) != last:
+		return durable.ErrFinished
 	case op.State == durable.StatePending || op.State == durable.StateRunning:
 		return nil
-	case op.State != durable.StateSucceeded || held != 0 && int64(op.Attempt) != held:
+	case op.State != durable.StateSucceeded:
 		return durable.ErrFinished
 	}
 

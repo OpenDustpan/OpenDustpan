@@ -83,20 +83,24 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 //
 // Defense in depth: no event sends a phase that began a change back to the
 // queue, and the reconcile refuses such a job. This check relies on neither, so
-// that a damaged row or a new caller never repeats a change of resources. The
-// token of the hold does the same for a restored job row that is older than its
-// operation.
+// that a damaged row or a new caller never repeats a change of resources. A
+// restore can bring back a job row that is older than its operation. So the last
+// claim of the operation of a phase that changes must be the one that the row
+// knows.
 func restartPhase(ctx context.Context, tx Tx, j *job.Job, op durable.ID) error {
 	p := &j.Phases[j.Current]
-	if p.Claims == 0 {
+	last := AnyClaim
+
+	switch {
+	case p.Kind.Changes() && p.Claims > 0 && !j.CanRunHeldAgain():
+		return fmt.Errorf("%w: the phase %s had a claim, and it was not held", job.ErrInvalid, p.Kind)
+	case p.Kind.Changes():
+		last = p.HeldToken
+	case p.Claims == 0:
 		return nil
 	}
 
-	if p.Kind != job.PhasePlan && !p.CanRunHeldAgain(j.Spec.Steps) {
-		return fmt.Errorf("%w: the phase %s had a claim, and it was not held", job.ErrInvalid, p.Kind)
-	}
-
-	if err := tx.RestartOperation(ctx, op, p.HeldToken); err != nil {
+	if err := tx.RestartOperation(ctx, op, last); err != nil {
 		return fmt.Errorf("restart %s: %w", op, err)
 	}
 

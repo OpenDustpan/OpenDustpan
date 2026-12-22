@@ -236,7 +236,9 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 		p.StateVersion = v
 	}
 
-	if p.Kind.Changes() {
+	// A deliver phase that began its commit goes on: the next executor must find
+	// that commit, also during a freeze or a lock.
+	if p.Kind.Changes() && (p.Kind != job.PhaseDeliver || !next.ChangeBegan()) {
 		if err := checkManualLock(ctx, tx, next); err != nil {
 			return err
 		}
@@ -276,7 +278,7 @@ func hold(next *job.Job, c *job.Change) error {
 	p := &next.Phases[next.Current]
 	p.HeldToken = c.End.Claim.Token
 
-	if !p.CanRunHeldAgain(next.Spec.Steps) {
+	if !next.CanRunHeldAgain() {
 		return fmt.Errorf("%w: a claim of phase %d began a change", job.ErrInvalid, next.Current)
 	}
 

@@ -12,7 +12,9 @@ succeeds. A phase that already runs when the freeze starts runs to its end. When
 no runner took the phase before the freeze starts, the phase waits: the job goes
 back to `queued` with the wait reason `frozen`, and the audit log records the
 refused claim. The phase dispatches again after the freeze ends. The approvals
-stay, but the server checks the age of the plan again. A
+stay, but the server checks the age of the plan again. The same applies when the
+runner of a running phase stops before the first step that changes a unit, and
+another runner takes the phase. A
 freeze does not stop state writes from a tool. Reads, lists and logs keep
 working.
 

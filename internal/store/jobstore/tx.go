@@ -139,6 +139,10 @@ type Query struct {
 	StateChangedAfterMs int64
 }
 
+// AnyClaim is the last claim of Tx.RestartOperation for a phase that changes
+// nothing, which may run again after each of its claims.
+const AnyClaim int64 = -1
+
 // Tx reads and writes the rows of one transaction. An adapter implements it
 // over its queries. Every method runs in the transaction that Runner.Write or
 // Runner.Read opened, after the check of the installation state and the
@@ -228,10 +232,12 @@ type Tx interface {
 	// steps of the operation, so that the next run skips none. It changes
 	// nothing for an operation that is pending or runs. It returns
 	// durable.ErrFinished for a failed or canceled operation, and
-	// durable.ErrNotFound for an unknown one. A held that is not 0 is the
-	// token of the last claim that the caller knows: the store returns
-	// durable.ErrFinished when a later claim took the succeeded operation.
-	RestartOperation(ctx context.Context, id durable.ID, held int64) error
+	// durable.ErrNotFound for an unknown one. last is the
+	// token of the last claim that the caller knows, or 0 when it knows none.
+	// When another claim took the operation, the store returns
+	// durable.ErrFinished in every state of the operation. An operation that
+	// had no claim passes. AnyClaim turns this check off.
+	RestartOperation(ctx context.Context, id durable.ID, last int64) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the

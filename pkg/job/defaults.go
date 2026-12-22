@@ -73,7 +73,7 @@ func validQueuedPhase(j *Job) bool {
 
 	// A phase that a freeze or a manual lock stopped at its claim waits here
 	// with that claim in its count.
-	return p.Kind.Changes() && p.Operation == "" && (p.Claims == 0 || p.CanRunHeldAgain(j.Spec.Steps)) &&
+	return p.Kind.Changes() && p.Operation == "" && (p.Claims == 0 || j.CanRunHeldAgain()) &&
 		p.Executor == "" && matchesPhases(j)
 }
 

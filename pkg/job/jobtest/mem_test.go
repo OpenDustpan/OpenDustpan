@@ -1273,19 +1273,25 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 	start := req.WithLabels(j.Spec.RequiredLabels())
 
 	op, err := m.startOp(ctx, &start)
-	if err != nil || j.Phases[j.Current].Claims == 0 {
-		return op, err
+	if err != nil {
+		return "", err
 	}
 
 	p := &j.Phases[j.Current]
-	if p.Kind != job.PhasePlan && !p.CanRunHeldAgain(j.Spec.Steps) {
+	last := int64(-1)
+
+	switch {
+	case p.Kind.Changes() && p.Claims > 0 && !j.CanRunHeldAgain():
 		return "", fmt.Errorf("%w: the phase %s had a claim, and it was not held", job.ErrInvalid, p.Kind)
+	case p.Kind.Changes():
+		last = p.HeldToken
+	case p.Claims == 0:
+		return op, nil
 	}
 
-	held := p.HeldToken
 	p.HeldToken = 0
 
-	return op, m.operations.Restart(durable.ID(op), held)
+	return op, m.operations.Restart(durable.ID(op), last)
 }
 
 // followUp starts the follow-up operation of kind k of the job id.
@@ -1337,7 +1343,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return m.dispatch(ctx, next, c, now)
 	}
 
-	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind.Changes() {
+	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind.Changes() &&
+		(next.Phases[next.Current].Kind != job.PhaseDeliver || !next.ChangeBegan()) {
 		if err := m.checkManualLock(next); err != nil {
 			return err
 		}
@@ -1538,7 +1545,7 @@ func holdChange(next *job.Job, c *job.Change, _ time.Time) error {
 	}
 
 	p.HeldToken = c.End.Claim.Token
-	if !p.CanRunHeldAgain(next.Spec.Steps) {
+	if !next.CanRunHeldAgain() {
 		return fmt.Errorf("%w: a claim of phase %d began a change", job.ErrInvalid, next.Current)
 	}
 

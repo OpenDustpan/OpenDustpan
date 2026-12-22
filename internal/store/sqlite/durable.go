@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
@@ -1020,10 +1021,10 @@ func storeNow(ctx context.Context, q *db.Queries) (int64, error) {
 // restartDurable makes the succeeded operation id pending again in the
 // transaction of q, and returns its kind and whether it did. The count of its
 // claims and its token stay, so that no earlier claim is live again. It
-// changes nothing for an operation that is pending or runs. A held that is not
-// 0 must be the token of the last claim of the operation.
+// changes nothing for an operation that is pending or runs. It refuses an
+// operation in each state when its last claim is not last.
 func restartDurable(
-	ctx context.Context, q *db.Queries, id durable.ID, held int64,
+	ctx context.Context, q *db.Queries, id durable.ID, last int64,
 ) (durable.Kind, bool, error) {
 	row, err := q.GetDurableOperation(ctx, string(id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1034,13 +1035,14 @@ func restartDurable(
 		return "", false, fmt.Errorf("read durable operation: %w", err)
 	}
 
+	if last != jobstore.AnyClaim && row.ClaimToken != 0 && row.ClaimToken != last {
+		return "", false, durable.ErrFinished
+	}
+
 	switch durable.State(row.State) {
 	case durable.StatePending, durable.StateRunning:
 		return "", false, nil
 	case durable.StateSucceeded:
-		if held != 0 && row.ClaimToken != held {
-			return "", false, durable.ErrFinished
-		}
 	case durable.StateFailed, durable.StateCanceled:
 		return "", false, durable.ErrFinished
 	default:

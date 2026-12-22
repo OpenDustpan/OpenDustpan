@@ -60,9 +60,11 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
   with the reason `locked`.
 - A dispatched phase that changes a unit, and that no runner took before the lock,
   goes back to `queued` with the reason `locked`. The audit log records the
-  refused claim. A dispatched plan phase still runs.
+  refused claim. The same applies when the runner of a phase stops before the first
+  step that changes the unit, and another runner takes the phase. A dispatched plan
+  phase still runs.
 - A queued job keeps its queue timeout. It expires after the same time as a job
-  that waits for another reason. A job that waits behind a lock does not wait for
+  that waits for another reason. The time starts when the job enters `queued`. A job that waits behind a lock does not wait for
   ever.
 - A phase that already runs, runs to its end. The lock request of OpenTofu and
   the start of a Pulumi update that this phase makes with its job token pass the

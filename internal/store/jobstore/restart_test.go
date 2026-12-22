@@ -13,7 +13,9 @@ import (
 
 // TestDispatchRestartsOnlyAPlanOrHeldPhase proves that the store itself starts the
 // ended operation of a plan phase or of a held phase again, and never one of a
-// phase that ran or that began a change. No event gives the refused rows.
+// phase that ran or that began a change. No event gives the refused rows. For a
+// phase that changes, it names the last claim that the row knows, so that a row
+// that is older than its operation gets a refusal.
 func TestDispatchRestartsOnlyAPlanOrHeldPhase(t *testing.T) {
 	t.Parallel()
 
@@ -25,15 +27,17 @@ func TestDispatchRestartsOnlyAPlanOrHeldPhase(t *testing.T) {
 		begun    bool
 		finished bool
 		restarts int
-		want     error
+		// last is the last claim that the store must ask for.
+		last int64
+		want error
 	}{
-		{"a plan phase with no claim", job.PhasePlan, 0, 0, false, false, 0, nil},
-		{"a plan phase after a replan", job.PhasePlan, 1, 0, false, false, 1, nil},
-		{"an apply phase with no claim", job.PhaseApply, 0, 0, false, false, 0, nil},
-		{"an apply phase that had a claim", job.PhaseApply, 1, 0, false, false, 0, job.ErrInvalid},
-		{"a held apply phase", job.PhaseApply, 1, 7, false, false, 1, nil},
-		{"a held apply phase that began a change", job.PhaseApply, 1, 7, true, false, 0, job.ErrInvalid},
-		{"a held apply phase that ended", job.PhaseApply, 1, 7, false, true, 0, job.ErrInvalid},
+		{"a plan phase with no claim", job.PhasePlan, 0, 0, false, false, 0, 0, nil},
+		{"a plan phase after a replan", job.PhasePlan, 1, 0, false, false, 1, jobstore.AnyClaim, nil},
+		{"an apply phase with no claim", job.PhaseApply, 0, 0, false, false, 1, 0, nil},
+		{"an apply phase that had a claim", job.PhaseApply, 1, 0, false, false, 0, 0, job.ErrInvalid},
+		{"a held apply phase", job.PhaseApply, 1, 7, false, false, 1, 7, nil},
+		{"a held apply phase that began a change", job.PhaseApply, 1, 7, true, false, 0, 0, job.ErrInvalid},
+		{"a held apply phase that ended", job.PhaseApply, 1, 7, false, true, 0, 0, job.ErrInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,7 +69,7 @@ func TestDispatchRestartsOnlyAPlanOrHeldPhase(t *testing.T) {
 			s := jobstore.New(fakeRunner{tx: tx}, idempotency.JobStartRetention())
 
 			_, err := s.Apply(t.Context(), c, testFence(), nil)
-			if !errors.Is(err, tc.want) || len(tx.restarted) != tc.restarts || tc.want == nil && tx.held != tc.held {
+			if !errors.Is(err, tc.want) || len(tx.restarted) != tc.restarts || tc.want == nil && tx.last != tc.last {
 				t.Fatalf("dispatch = %v with %d restarts, want %v and %d", err, len(tx.restarted), tc.want, tc.restarts)
 			}
 		})

@@ -205,6 +205,74 @@ func testClaimHoldTakeover(t *testing.T, h Harness) {
 	}
 }
 
+// testClaimHoldDeliver checks the takeover of a deliver phase during a lock. The
+// phase waits before its commit. After the commit began, the next executor must
+// get the phase, because only it can find the commit.
+func testClaimHoldDeliver(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, commit := range []bool{false, true} {
+		stored := deliverJob(t, h, f, unitName(i))
+		at := fixture{fence: f.fence, unit: stored.Spec.Unit}
+		a := claimOf(t, h, "instance-a", longRenew, job.KindWriteBack)
+
+		if commit {
+			record(t, h, a, begun(a, job.WriteBackStepCommit))
+		}
+
+		lockUnit(t, h, at)
+		lapse(t, h, a)
+
+		b, err := h.Claimer.Claim(t.Context(), request("instance-b", longRenew, job.KindWriteBack))
+		if commit {
+			if err != nil || b.Job.ID != stored.ID || !job.NeedsCommitLookup(&b.Job.Phases[0]) {
+				t.Fatalf(
+					"takeover after the commit began = %s, %v; want job %s with a lookup",
+					b.Job.ID,
+					err,
+					stored.ID,
+				)
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("takeover before the commit = %s, %v; want ErrNoWork", b.Job.ID, err)
+		}
+
+		checkHeld(t, h, &stored, claimStops()[1], 2)
+	}
+}
+
+// testClaimUnitGone checks that a claim fails the job whose unit left the
+// inventory after the dispatch: no lock can be read, and the unit does not come
+// back.
+func testClaimUnitGone(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+
+	if err := h.Domain.RemoveUnit(t.Context(), f.fence, f.unit); err != nil {
+		t.Fatalf("RemoveUnit = %v", err)
+	}
+
+	a, err := h.Claimer.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+	if !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim = %s, %v; want ErrNoWork", a.Job.ID, err)
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateFailed || got.Reason == "" {
+		t.Fatalf("job = %s, reason %q; want failed with a reason", got.State, got.Reason)
+	}
+
+	checkHoldEntry(t, h, f, &got)
+}
+
 // testHoldHostile sends holds that no claimer sends straight to the store.
 func testHoldHostile(t *testing.T, h Harness) {
 	t.Helper()

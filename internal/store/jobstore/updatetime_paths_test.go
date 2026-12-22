@@ -329,8 +329,8 @@ type fakeTx struct {
 
 	// restarted holds the operations of the calls of RestartOperation.
 	restarted []durable.ID
-	// held is the token of the last call of RestartOperation.
-	held int64
+	// last is the last claim of the last call of RestartOperation.
+	last int64
 
 	now   time.Time
 	rows  map[job.ID]jobstore.Row
@@ -357,7 +357,7 @@ func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notificati
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
-		noticeErr: nil, restarted: nil, held: 0,
+		noticeErr: nil, restarted: nil, last: 0,
 	}
 }
 
@@ -497,8 +497,8 @@ func (*fakeTx) ActiveFreeze(context.Context, namespace.Name, time.Time) (string,
 }
 
 // RestartOperation implements jobstore.Tx.
-func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID, held int64) error {
-	f.held = held
+func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID, last int64) error {
+	f.last = last
 	f.restarted = append(f.restarted, id)
 
 	return nil

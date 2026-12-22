@@ -13,7 +13,7 @@ import (
 type RestartWorld struct {
 	Durable durable.Store
 	// Restart runs RestartOperation in a write transaction of the job stores.
-	Restart func(ctx context.Context, id durable.ID, held int64) error
+	Restart func(ctx context.Context, id durable.ID, last int64) error
 	// Subscribe reports the committed starts of the kinds.
 	Subscribe func(kinds []durable.Kind) (<-chan struct{}, func())
 }
@@ -48,7 +48,13 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 		{"canceled", func(s durable.Store, ctx context.Context, c durable.Claim) error {
 			return errors.Join(s.Release(ctx, c), s.Cancel(ctx, c.Operation))
 		}, durable.ErrFinished, durable.StateCanceled, 1},
-		{"taken by a later claim", completeLater, durable.ErrFinished, durable.StateSucceeded, 1},
+		{"ended by a later claim", completeLater, durable.ErrFinished, durable.StateSucceeded, 1},
+		{"given back by a later claim", releaseLater, durable.ErrFinished, durable.StatePending, 1},
+		{"held by a later claim", func(s durable.Store, ctx context.Context, c durable.Claim) error {
+			_, err := claimLater(s, ctx, c)
+
+			return err
+		}, durable.ErrFinished, durable.StateRunning, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -78,6 +84,11 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 		checkNextClaim(t, newWorld(t))
 	})
 
+	t.Run("the last claim that the caller knows", func(t *testing.T) {
+		t.Parallel()
+		checkRestartLast(t, newWorld(t))
+	})
+
 	t.Run("the counters and the signal", func(t *testing.T) {
 		t.Parallel()
 		checkRestartCounters(t, newWorld(t))
@@ -86,7 +97,7 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 	t.Run("an unknown operation", func(t *testing.T) {
 		t.Parallel()
 
-		if err := newWorld(t).Restart(t.Context(), "op-gone", 0); !errors.Is(err, durable.ErrNotFound) {
+		if err := newWorld(t).Restart(t.Context(), "op-gone", 1); !errors.Is(err, durable.ErrNotFound) {
 			t.Fatalf("RestartOperation = %v, want ErrNotFound", err)
 		}
 	})
@@ -116,19 +127,63 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 	}
 }
 
-// completeLater gives the operation of c back and completes it with a later
-// claim.
-func completeLater(s durable.Store, ctx context.Context, c durable.Claim) error {
+// claimLater gives the operation of c back and claims it again.
+func claimLater(s durable.Store, ctx context.Context, c durable.Claim) (durable.Claim, error) {
 	if err := s.Release(ctx, c); err != nil {
-		return err //nolint:wrapcheck // The case prints the error of the store.
+		return c, err //nolint:wrapcheck // The case prints the error of the store.
 	}
 
 	op, err := s.Claim(ctx, restartRequest())
+
+	return op.Claim, err //nolint:wrapcheck // The case prints the error of the store.
+}
+
+// completeLater completes the operation of c with a later claim.
+func completeLater(s durable.Store, ctx context.Context, c durable.Claim) error {
+	later, err := claimLater(s, ctx, c)
+
+	return errors.Join(err, s.Complete(ctx, later))
+}
+
+// releaseLater gives the operation of c back with a later claim.
+func releaseLater(s durable.Store, ctx context.Context, c durable.Claim) error {
+	later, err := claimLater(s, ctx, c)
+
+	return errors.Join(err, s.Release(ctx, later))
+}
+
+// checkRestartLast proves that a caller that knows no claim restarts only an
+// operation with no claim, and that -1 turns the check off.
+func checkRestartLast(t *testing.T, w RestartWorld) {
+	t.Helper()
+
+	op, _, err := w.Durable.Start(t.Context(), durable.StartRequest{
+		Key: "restart-fresh", Kind: restartKind + ".fresh", Version: 1, Input: nil,
+	})
 	if err != nil {
-		return err //nolint:wrapcheck // The case prints the error of the store.
+		t.Fatalf("Start = %v", err)
 	}
 
-	return s.Complete(ctx, op.Claim) //nolint:wrapcheck // The case prints the error of the store.
+	// A restore can lose the operation of a held phase, so the next dispatch has
+	// a new operation with no claim.
+	for _, last := range []int64{0, 1} {
+		if err := w.Restart(t.Context(), op.ID, last); err != nil {
+			t.Fatalf("RestartOperation with no claim after the claim %d = %v", last, err)
+		}
+	}
+
+	c := restartClaim(t, w)
+	if err := w.Durable.Complete(t.Context(), c); err != nil {
+		t.Fatalf("Complete = %v", err)
+	}
+
+	if err := w.Restart(t.Context(), c.Operation, 0); !errors.Is(err, durable.ErrFinished) {
+		t.Fatalf("RestartOperation of a claim that the caller does not know = %v, want ErrFinished", err)
+	}
+
+	if err := w.Restart(t.Context(), c.Operation, -1); err != nil {
+		t.Fatalf("RestartOperation with no check = %v", err)
+	}
 }
 
 // checkRestartCounters proves that the failures of the run before do not count
@@ -151,7 +206,7 @@ func checkRestartCounters(t *testing.T, w RestartWorld) {
 	wake, stop := w.Subscribe([]durable.Kind{restartKind})
 	defer stop()
 
-	if err := w.Restart(t.Context(), c.Operation, 0); err != nil {
+	if err := w.Restart(t.Context(), c.Operation, next.Token); err != nil {
 		t.Fatalf("RestartOperation = %v", err)
 	}
 
