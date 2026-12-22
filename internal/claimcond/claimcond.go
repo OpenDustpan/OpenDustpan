@@ -1,7 +1,7 @@
 // Package claimcond checks one condition on a claim of a token: the name of
 // the claim and the values that the claim can have. The workload trust rules
-// and the classification rules of service accounts share these checks, so a
-// claim that one of them refuses is never open in the other.
+// use these checks. They are in a package of their own, so that pkg/principal
+// can use them too without an import cycle.
 //
 // Each check takes the sentinel error of its caller as invalid, and each
 // error that it returns wraps that sentinel.
@@ -31,16 +31,6 @@ const (
 // rule for the same check.
 func reservedClaims() []string {
 	return []string{"iss", "aud", "exp", "nbf", "iat", "jti"}
-}
-
-// Check returns an error when a condition cannot name claim or cannot hold
-// values. See CheckName and CheckValues.
-func Check(invalid error, claim string, values []string) error {
-	if err := CheckName(invalid, claim); err != nil {
-		return err
-	}
-
-	return CheckValues(invalid, claim, values)
 }
 
 // CheckName returns an error for a claim name that is not 1 to MaxClaimLength
@@ -73,7 +63,7 @@ func nameByte(c byte) bool {
 
 // CheckValues returns an error when a condition on claim cannot hold values:
 // none, more than MaxValues, a value that CheckText refuses, or a value
-// twice.
+// twice. Its errors hold the name claim as it is, so call CheckName first.
 func CheckValues(invalid error, claim string, values []string) error {
 	if len(values) == 0 || len(values) > MaxValues {
 		return fmt.Errorf("%w: the condition on %q holds 1 to %d values", invalid, claim, MaxValues)
