@@ -284,7 +284,10 @@ A read checks `profile:open` again on the profile and on each profile that the
 open imported. After one of these grants ends, the read answers 403 and
 deletes the session. A new grant does not bring the session back. The audit
 entry of the delete has the reason `the server deletes the open session after
-a denied read`.
+a denied read`. If the delete fails, the
+reason is `the server could not delete the open session after a denied read`.
+The session then stays until it expires, and each read of it checks the grants
+again.
 
 A read by another principal answers 404: it never shows that the session
 exists. A session that ended answers 404. A forged ID answers 404.

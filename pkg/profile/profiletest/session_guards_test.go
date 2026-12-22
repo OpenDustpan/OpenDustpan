@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // TestSessionReadChecksEachImport opens a session of a profile with an import
@@ -193,6 +196,166 @@ func TestStoreFaultIsNoDenial(t *testing.T) {
 	}
 }
 
+// payloadSealer answers plain for each decrypt, as if the stored answer came
+// from another version or a changed row.
+type payloadSealer struct {
+	profile.Sealer
+
+	plain string
+}
+
+func (s payloadSealer) Decrypt(context.Context, secret.Scope, [][]byte) ([][]byte, error) {
+	return [][]byte{[]byte(s.plain)}, nil
+}
+
+// TestSessionReadNeedsTheRootInItsProfiles reads a session whose stored answer
+// does not name the profiles that the open read. The read must fail: the server
+// cannot check the grants on profiles that the answer does not name.
+func TestSessionReadNeedsTheRootInItsProfiles(t *testing.T) {
+	t.Parallel()
+
+	const values = `{"values":{"x":{"value":"hunter2"}}`
+
+	for name, plain := range map[string]string{
+		"no profiles":     values + `}`,
+		"null":            values + `,"profiles":null}`,
+		"an empty list":   values + `,"profiles":[]}`,
+		"another profile": values + `,"profiles":["prf-other"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", docWithSecret())
+			opened, err := openRoot(t, fx)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			svc := rebuildOpenService(t, fx, func(c *profile.Config) {
+				c.Sealer = payloadSealer{Sealer: c.Sealer, plain: plain}
+			})
+
+			data, err := svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
+			if !errors.Is(err, profile.ErrInvalid) || len(data.Values) != 0 {
+				t.Errorf("read = %v, %v, want ErrInvalid and no value", data, err)
+			}
+		})
+	}
+}
+
+// brokenEnd fails one step of the end of a session, and counts the reads.
+type brokenEnd struct {
+	profile.Sessions
+
+	gets      *int
+	failsRead bool
+}
+
+func (s brokenEnd) Get(
+	ctx context.Context, ns namespace.Name, id string, owner profile.SessionOwner, now time.Time,
+) (profile.Session, error) {
+	*s.gets++
+
+	if s.failsRead {
+		return profile.Session{}, errGetFault
+	}
+
+	return s.Sessions.Get(ctx, ns, id, owner, now)
+}
+
+func (brokenEnd) Delete(
+	context.Context, string, profile.SessionOwner, namespace.Fence, []audit.Entry,
+) error {
+	return errGetFault
+}
+
+// TestEndDeniedSessionReportsAFailure fails the read and the delete of a session
+// after a denial. The log names the step, and no entry says that the server
+// deleted the session.
+func TestEndDeniedSessionReportsAFailure(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		step, reason string
+		failsRead    bool
+	}{
+		"read": {step: "read the session", reason: "", failsRead: true},
+		"delete": {
+			step: "delete the session", reason: "the server could not delete the open session after a denied read",
+			failsRead: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", docWithSecret())
+			opened, err := openRoot(t, fx)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			var logs strings.Builder
+
+			svc := rebuildOpenService(t, fx, func(c *profile.Config) {
+				c.Sessions = brokenEnd{Sessions: c.Sessions, gets: new(int), failsRead: tc.failsRead}
+				c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			})
+
+			before := len(fx.m.entries[fx.ns])
+			svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
+
+			if !strings.Contains(logs.String(), tc.step) || strings.Contains(logs.String(), "hunter2") {
+				t.Errorf("log = %q, want the step %q", logs.String(), tc.step)
+			}
+
+			checkReasons(t, fx.m.entries[fx.ns][before:], tc.reason)
+		})
+	}
+}
+
+// checkReasons checks that entries hold one denied entry with reason, or none
+// when reason is empty.
+func checkReasons(t *testing.T, entries []audit.Entry, reason string) {
+	t.Helper()
+
+	if reason == "" {
+		if len(entries) != 0 {
+			t.Errorf("entries = %+v, want none", entries)
+		}
+
+		return
+	}
+
+	if len(entries) != 1 || entries[0].Reason != reason || entries[0].Outcome != audit.OutcomeDenied {
+		t.Errorf("entries = %+v, want one denied entry with the reason %q", entries, reason)
+	}
+}
+
+// TestEndDeniedSessionRefusesHostileInput sends a caller with no subject and
+// hostile IDs. None of them reaches the store.
+func TestEndDeniedSessionRefusesHostileInput(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	gets := 0
+	svc := rebuildOpenService(t, fx, func(c *profile.Config) {
+		c.Sessions = brokenEnd{Sessions: c.Sessions, gets: &gets, failsRead: false}
+	})
+
+	svc.EndDeniedSession(t.Context(), nil, fx.ns, profile.NewSessionID())
+	svc.EndDeniedSession(t.Context(), openActor(""), fx.ns, profile.NewSessionID())
+
+	for _, id := range []string{"", "pos-../x", "pos-a\r\nb", "' OR 1=1 --", strings.Repeat("a", 5000)} {
+		svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, id)
+	}
+
+	if gets != 0 {
+		t.Errorf("%d reads reached the store, want none", gets)
+	}
+}
+
 // TestEndDeniedSession ends only a session of the caller.
 func TestEndDeniedSession(t *testing.T) {
 	t.Parallel()
@@ -221,7 +384,9 @@ func TestEndDeniedSession(t *testing.T) {
 		t.Fatalf("read after the calls of others: %v", err)
 	}
 
+	before := len(fx.m.entries[fx.ns])
 	fx.svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
+	checkReasons(t, fx.m.entries[fx.ns][before:], "the server deletes the open session after a denied read")
 
 	if err := readIt(); !errors.Is(err, profile.ErrNotFound) {
 		t.Errorf("read after the end = %v, want ErrNotFound", err)
