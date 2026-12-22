@@ -656,18 +656,8 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
-		if route.Scope == ScopeLastWrite {
-			ctx = jobcancel.WithLastWrite(ctx)
-			r = r.WithContext(ctx)
-		}
-
-		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-			})
-			r = r.WithContext(ctx)
-		}
+		ctx = callContext(ctx, route.Scope, caller)
+		r = r.WithContext(ctx)
 
 		obj, err := route.Resolve(w, r)
 		if err != nil {
@@ -687,6 +677,22 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, p, obj)
 	}
+}
+
+// callContext returns ctx with the mark of the last write for a route of that scope, and
+// with the browser session of caller, which is nil for a request with a token.
+func callContext(ctx context.Context, scope Scope, caller *sessionauth.Caller) context.Context {
+	if scope == ScopeLastWrite {
+		ctx = jobcancel.WithLastWrite(ctx)
+	}
+
+	if caller == nil {
+		return ctx
+	}
+
+	return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
+		At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
+	})
 }
 
 // jobRefusalRecorder records the denied entry of a job read that a route
