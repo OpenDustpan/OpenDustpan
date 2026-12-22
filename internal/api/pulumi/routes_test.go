@@ -1,11 +1,13 @@
 package pulumi_test
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1813,19 +1815,20 @@ func newDeleteHandlerWithAudit(
 	t.Helper()
 
 	return buildDeleteHandler(t, deleteFixtureOptions{
-		deleteErr: deleteErr, audit: auditStore, state: nil,
+		deleteErr: deleteErr, audit: auditStore, state: nil, logs: io.Discard,
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
 	})
 }
 
 // deleteFixtureOptions is what buildDeleteHandler takes: the error of the
 // store delete, the audit store, the reader of the latest checkpoint (nil for
-// none) and the authorizer.
+// none), the authorizer and the writer of the handler log.
 type deleteFixtureOptions struct {
 	deleteErr error
 	audit     audit.Store
 	state     stack.LatestState
 	authz     identity.Authorizer
+	logs      io.Writer
 }
 
 // buildDeleteHandler builds the delete handler of the options.
@@ -1902,7 +1905,7 @@ func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, 
 		Sessions:                nil,
 		Authorizer:              o.authz,
 		AddressGate:             nil,
-		Logger:                  slog.New(slog.DiscardHandler),
+		Logger:                  slog.New(slog.NewTextHandler(o.logs, nil)),
 		BaseURL:                 baseurl.Resolver{},
 		MaxBodyBytesInFlight:    0,
 		Gate:                    nil,
@@ -2070,6 +2073,10 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 			`{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.","code":409,"errorCode":"trigger.dependents"}`,
 		},
 		{
+			"blocked with identities", followerConflict(t), http.StatusConflict, "trigger.dependents",
+			`{"message":"Dependent stacks and workspaces: 1. To delete this stack, use pulumi stack rm --force.","code":409,"errorCode":"trigger.dependents"}`,
+		},
+		{
 			"read failure", dependency.ErrReadFollowers, http.StatusInternalServerError, "cannot read declared followers",
 			`{"message":"internal error","code":500,"errorCode":"server.internal"}`,
 		},
@@ -2077,7 +2084,11 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
-			handler, stores, _ := newDeleteHandlerWithAudit(t, fmt.Errorf("private-name: %w", tc.cause), log)
+			var logs bytes.Buffer
+			handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
+				deleteErr: fmt.Errorf("private-name: %w", tc.cause), audit: log, state: nil, logs: &logs,
+				authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
+			})
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod?ignored=private-name"))
 			if rec.Code != tc.status || strings.TrimSpace(rec.Body.String()) != tc.body {
@@ -2087,8 +2098,27 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 				t.Fatal("want one attempt and one refusal")
 			}
 			checkFollowerDenial(t, log.entries[0], tc.reason)
+			if strings.Contains(logs.String(), "stk-hidden") {
+				t.Fatal("the log names a hidden follower")
+			}
 		})
 	}
+}
+
+// followerConflict returns a refusal that carries the identity of a hidden
+// follower, so that the handler has something to leak.
+func followerConflict(t *testing.T) error {
+	t.Helper()
+	var edge graph.Edge
+	edge.Source = graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-private"}
+	edge.Dependent = graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-hidden"}
+	blocked := dependency.NewDependentsError(edge.Source, 1, func() ([]graph.Edge, error) {
+		return []graph.Edge{edge}, nil
+	})
+	if len(blocked.Followers()) != 1 {
+		t.Fatal("the refusal carries no follower")
+	}
+	return blocked
 }
 
 func checkFollowerDenial(t *testing.T, e audit.Entry, reason string) {
