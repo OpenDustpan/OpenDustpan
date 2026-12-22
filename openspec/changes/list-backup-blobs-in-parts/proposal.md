@@ -69,11 +69,11 @@ These merge first. Without them, this change is not complete or breaks a user:
 
 - **#5852**, the read of the manifest after the swap with no comparison. Pull request #5896.
 - **#5878**, the backup before a restore that stops at a lost registry file. It is a fault on main. The scenario "Lost release file" needs its fix.
-- **The console** accepts the two forms of the answer: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`. It reads only `manifest.blobs` today, for the number and the sum of the bytes, and shows an error without that list. This is a condition for pull request 3, which changes the format.
+- **The console** accepts the two forms of the answer: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`. It reads only `manifest.blobs` today, for the number and the sum of the bytes, and shows an error without that list. Console #323 does it. It merges first, and then pull request 3 of this change, which changes the format.
 
 ## ADR check
 
-ADR 460 records the decisions of the lead. The project owner did not accept it yet. The project owner decided ADR 253 (its status line says so) and the format of ADR 42. So this change needs the yes of the project owner.
+The project owner accepted ADR 460 on 2026-12-22, with the words "the backup change is approved". The ADR says which five facts the owner was told and which decisions the lead made. The project owner decided ADR 253 (its status line says so) and the format of ADR 42, so this change needed that yes.
 
 - **ADR 30 decision 6.** "It holds a format number, the backup ID, [...] and the key, size and MD5 of each blob." and "The format is internal in this milestone." ADR 460 changes it: the manifest names the parts. Decision 5 stays: "The server writes the manifest last."
 - **ADR 30 decision 2.** "It then copies each blob that the SQL data names." No change.
@@ -87,10 +87,11 @@ ADR 460 records the decisions of the lead. The project owner did not accept it y
 
 ## Open questions
 
-- **Does the project owner accept ADR 460?** The project owner decides. It changes the format number of ADR 42 and ADR 253, and it sets the limit of 10 million blobs. No code starts before the answer.
+none
 
 Considered and closed:
 
-- **Is the authentication part of this change?** No. ADR 460 decision 5 gives its place only. The project owner answers #5708. Each answer there fits: a MAC, a signature or both cover the same bytes in the object of their own.
+- **Does the project owner accept ADR 460?** Yes, on 2026-12-22. It changes the format number of ADR 42 and ADR 253, and it sets the limit of 10 million blobs.
+- **Is the authentication part of this change?** No. ADR 460 decision 6 gives its place only. The project owner answers #5708. Each answer there fits: a MAC, a signature or both cover the same bytes in the object of their own.
 - **Must a key ring or the key-encryption key be known now?** No. The object of the authentication names its key, and the manifest does not.
 - **Can an operator still list the blobs?** Yes, from the parts in the target. No code in this repository reads the list from the API: `rg -n "manifest\.blobs|Manifest\.Blobs" internal/cli` gives no line.
