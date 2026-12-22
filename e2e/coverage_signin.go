@@ -55,6 +55,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		Agreement:          nil,
 		AddressGate:        nil,
 		ProxyRules:         nil,
 		FirstAdministrator: nil,

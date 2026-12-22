@@ -96,19 +96,15 @@ func (s *Store) DeleteSigningKey(ctx context.Context, id string, e audit.Entry) 
 		return fmt.Errorf("delete signing key: %w", err)
 	}
 
-	err := s.inAgreementTx(ctx, &e, func(q *db.Queries) (bool, error) {
-		deleted, err := q.DeleteAuditSigningKey(ctx, id)
-		if err == nil && deleted == 0 {
-			err = installation.ErrSigningKeyNotFound
-		}
-
-		return true, err
-	})
-	if err != nil {
-		return agreementError("delete signing key", err)
-	}
-
-	return nil
+	return s.deleteAgreementRow(
+		ctx,
+		"delete signing key",
+		e,
+		installation.ErrSigningKeyNotFound,
+		func(q *db.Queries) (int64, error) {
+			return q.DeleteAuditSigningKey(ctx, id)
+		},
+	)
 }
 
 // KeepTokenHashing implements installation.AgreementStore. The insert does
@@ -246,16 +242,32 @@ func (s *Store) DeleteBootstrapToken(ctx context.Context, id string, e audit.Ent
 		return fmt.Errorf("delete bootstrap token: %w", err)
 	}
 
+	return s.deleteAgreementRow(
+		ctx,
+		"delete bootstrap token",
+		e,
+		installation.ErrTokenRecordNotFound,
+		func(q *db.Queries) (int64, error) {
+			return q.DeleteBootstrapToken(ctx, id)
+		},
+	)
+}
+
+// deleteAgreementRow runs del, which deletes one row, with the entry e in one
+// transaction. It returns missing when del finds no row.
+func (s *Store) deleteAgreementRow(
+	ctx context.Context, op string, e audit.Entry, missing error, del func(q *db.Queries) (int64, error),
+) error {
 	err := s.inAgreementTx(ctx, &e, func(q *db.Queries) (bool, error) {
-		deleted, err := q.DeleteBootstrapToken(ctx, id)
+		deleted, err := del(q)
 		if err == nil && deleted == 0 {
-			err = installation.ErrTokenRecordNotFound
+			err = missing
 		}
 
 		return true, err
 	})
 	if err != nil {
-		return agreementError("delete bootstrap token", err)
+		return agreementError(op, err)
 	}
 
 	return nil

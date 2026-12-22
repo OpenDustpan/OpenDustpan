@@ -484,14 +484,8 @@ func testAgreementHostile(t *testing.T, s AgreementStore) {
 			t.Errorf("delete signing key %q = %v, want ErrInvalidAgreement", id, err)
 		}
 
-		if err := s.DeleteBootstrapToken(
-			ctx,
-			id,
-			agreementEntry(2),
-		); !errors.Is(
-			err,
-			installation.ErrInvalidAgreement,
-		) {
+		err := s.DeleteBootstrapToken(ctx, id, agreementEntry(2))
+		if !errors.Is(err, installation.ErrInvalidAgreement) {
 			t.Errorf("delete token %q = %v, want ErrInvalidAgreement", id, err)
 		}
 	}
@@ -500,14 +494,8 @@ func testAgreementHostile(t *testing.T, s AgreementStore) {
 		agreementTokenUse(), agreementTokenUse("v'"), agreementTokenUse("vz", "vz"),
 		{Instance: "i-1\nlevel=ERROR", Verifiers: []string{"vz"}},
 	} {
-		if _, err := s.RecordBootstrapTokens(
-			ctx,
-			use,
-			agreementEntry(2),
-		); !errors.Is(
-			err,
-			installation.ErrInvalidAgreement,
-		) {
+		_, err := s.RecordBootstrapTokens(ctx, use, agreementEntry(2))
+		if !errors.Is(err, installation.ErrInvalidAgreement) {
 			t.Errorf("record tokens %+v = %v, want ErrInvalidAgreement", use, err)
 		}
 	}

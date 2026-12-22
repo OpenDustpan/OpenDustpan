@@ -207,9 +207,16 @@ func checkPlan(t *testing.T, plan installation.TokenPlan, added []int, dropped [
 		t.Errorf("plan adds %v and drops %v, want %v and %v", positions, ids, added, dropped)
 	}
 
-	changes := plan.Changes()
-	if len(changes) != len(added)+len(dropped) {
-		t.Errorf("changes = %+v", changes)
+	checkPlanChanges(t, plan.Changes(), len(added)+len(dropped))
+}
+
+// checkPlanChanges fails the test when changes are not want rows, each with a
+// key of its own and a subject.
+func checkPlanChanges(t *testing.T, changes []audit.Change, want int) {
+	t.Helper()
+
+	if len(changes) != want {
+		t.Errorf("changes = %+v, want %d", changes, want)
 	}
 
 	seen := make(map[string]bool, len(changes))

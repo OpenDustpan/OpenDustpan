@@ -34,6 +34,9 @@ func TestStaticTokensLimit(t *testing.T) {
 	}
 }
 
+// errDerive is the error of a derive function that fails.
+var errDerive = errors.New("no memory")
+
 func TestVerifiers(t *testing.T) {
 	t.Parallel()
 
@@ -46,7 +49,7 @@ func TestVerifiers(t *testing.T) {
 
 	derive := func(digest string) (string, error) { return "v-" + digest, nil }
 
-	var want []string
+	want := make([]string, 0, len(tokens))
 
 	for _, token := range tokens {
 		sum := sha256.Sum256([]byte(token))
@@ -61,8 +64,6 @@ func TestVerifiers(t *testing.T) {
 			t.Errorf("%s: Verifiers = %v, %v, want %v", name, got, deriveErr, want)
 		}
 	}
-
-	errDerive := errors.New("no memory")
 
 	got, err := list.Verifiers(func(string) (string, error) { return "", errDerive })
 	if got != nil || !errors.Is(err, errDerive) || !strings.Contains(err.Error(), "token 1") {

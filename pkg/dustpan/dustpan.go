@@ -1061,7 +1061,7 @@ func buildServer(cfg *settings) (*Server, error) {
 	// cfg: an area constructor takes the ports as arguments instead, and
 	// newServices gets the authorizer as an argument for the manual lock
 	// service.
-	cfg.bootstrapTokens = tokenVerifiersOf(cfg.authenticator)
+	cfg.keepBootstrapTokens()
 
 	ports, err := newAuthPorts(cfg, tokens)
 	if err != nil {
@@ -1343,9 +1343,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		registry:    observed.Registry(),
 		tlsCertFile: cfg.tlsCertFile,
 		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
-		observed: observed,
-		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
+		observed: observed, agreement: newAgreementStart(cfg),
+		chain: mount.chain,
+		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
@@ -1358,7 +1358,6 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
-		agreement:   newAgreementStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,

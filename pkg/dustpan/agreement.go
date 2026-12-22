@@ -19,8 +19,8 @@ import (
 
 // Names of the settings that a refused start names.
 const (
-	verifyKeysSettingName  = "--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE)"
-	adminTokensSettingName = "DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE"
+	verifyKeysSettingName = "--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE)"
+	adminListSettingName  = "DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE"
 )
 
 // WithAgreementStore sets the record of the audit signing keys and the
@@ -43,14 +43,12 @@ type tokenVerifiers interface {
 	Verifiers(derive func(digest string) (string, error)) ([]string, error)
 }
 
-// tokenVerifiersOf returns the list of tokens of a, or nil when a keeps none.
-func tokenVerifiersOf(a identity.Authenticator) tokenVerifiers {
-	tokens, ok := a.(tokenVerifiers)
-	if !ok {
-		return nil
+// keepBootstrapTokens keeps the list of tokens of the configured authenticator
+// for the start, when it has one.
+func (o *settings) keepBootstrapTokens() {
+	if tokens, ok := o.authenticator.(tokenVerifiers); ok {
+		o.bootstrapTokens = tokens
 	}
-
-	return tokens
 }
 
 // agreementStart is what a start needs to compare its signing key and its
@@ -166,7 +164,7 @@ func (s *Server) checkAdminTokens(ctx context.Context) error {
 		s.recordRefusedStart(ctx, entry, moved)
 
 		return fmt.Errorf("%s: %w, so it would have two subjects: use the recorded order, or delete the record "+
-			"with DELETE /api/dustpan/v1/bootstrap-tokens/%s, and start again", adminTokensSettingName, moved, moved.ID)
+			"with DELETE /api/dustpan/v1/bootstrap-tokens/%s, and start again", adminListSettingName, moved, moved.ID)
 	}
 
 	if err != nil {
@@ -213,13 +211,24 @@ func (s *Server) tokenDeriver(ctx context.Context) func(digest string) (string, 
 
 		params := localuser.HashParams{
 			Algorithm: localuser.AlgorithmArgon2id, MemoryKiB: hashing.MemoryKiB, Iterations: hashing.Iterations,
-			Parallelism: hashing.Parallelism, SaltBytes: uint32(len(hashing.Salt)), KeyBytes: localuser.DefaultKeyBytes,
+			Parallelism: hashing.Parallelism, SaltBytes: saltBytes(hashing.Salt), KeyBytes: localuser.DefaultKeyBytes,
 		}
 
 		verifier, err := hasher.HashWithSalt(ctx, digest, hashing.Salt, params)
 
 		return string(verifier), err
 	}
+}
+
+// saltBytes returns the length of a salt. It returns 0 for a salt over the
+// limit, which the hasher refuses.
+func saltBytes(salt []byte) uint32 {
+	n := len(salt)
+	if n > installation.MaxTokenSaltBytes {
+		return 0
+	}
+
+	return uint32(n)
 }
 
 // keepTokenHashing returns the stored salt and cost of the installation, and

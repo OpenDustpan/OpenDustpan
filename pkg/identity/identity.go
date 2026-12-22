@@ -1718,12 +1718,15 @@ func (c Chain) AdminSubjects() []string {
 // that keeps a list of bootstrap tokens, and nil when none does.
 func (c Chain) Verifiers(derive func(digest string) (string, error)) ([]string, error) {
 	for _, a := range c {
-		if tokens, ok := a.(interface {
+		tokens, ok := a.(interface {
 			Verifiers(derive func(digest string) (string, error)) ([]string, error)
-		}); ok {
-			if out, err := tokens.Verifiers(derive); err != nil || len(out) > 0 {
-				return out, err
-			}
+		})
+		if !ok {
+			continue
+		}
+
+		if out, err := tokens.Verifiers(derive); err != nil || len(out) > 0 {
+			return out, err
 		}
 	}
 

@@ -9,66 +9,68 @@ import (
 // Column names that more than one table of the list holds. goconst keeps
 // each one a constant.
 const (
-	backupColAddedAtMs   = "added_at_ms"
-	backupColArrival     = "arrival"
-	backupColCreatedAtMs = "created_at_ms"
-	backupColDisplayName = "display_name"
-	backupColProviderID  = "provider_id"
-	backupColCreatedBy   = "created_by"
-	backupColDigest      = "digest"
-	backupColPrincipalID = "principal_id"
-	backupColEndedAtMs   = "ended_at_ms"
-	backupColError       = "error"
-	colAttempt           = "attempt"
-	backupColProbeID     = "probe_id"
-	backupColName        = "name"
-	backupColDescription = "description"
-	backupColIssuer      = "issuer"
-	backupColNameKey     = "name_key"
-	backupColNamespace   = "namespace"
-	backupColNamespaceID = "namespace_id"
-	backupColBlobKey     = "blob_key"
-	backupColReason      = "reason"
-	backupColWrapperID   = "wrapper_id"
-	backupColRetiredAtMs = "retired_at_ms"
-	backupColSequence    = "sequence"
-	backupColSize        = "size"
-	backupColStackID     = "stack_id"
-	backupColStartedAtMs = "started_at_ms"
-	backupColState       = "state"
-	backupColStatus      = "status"
-	backupColUpdateID    = "update_id"
-	backupColVersion     = "version"
-	backupColUpdatedBy   = "updated_by"
-	backupColBundleID    = "bundle_id"
-	backupColUpdatedAtMs = "updated_at_ms"
-	backupColDeletedAtMs = "deleted_at_ms"
-	backupColSource      = "source"
-	backupColSourceID    = "source_id"
-	backupColSourceKind  = "source_kind"
-	backupColGroupID     = "group_id"
-	backupColKind        = "kind"
-	backupColUsedAtMs    = "used_at_ms"
-	backupColSubject     = "subject"
-	backupColDeletedName = "deleted_name"
-	backupColTool        = "tool"
-	backupColPosition    = "position"
-	backupColProject     = "project"
-	backupColObjectKind  = "object_kind"
-	backupColObjectID    = "object_id"
-	backupColAtMs        = "at_ms"
-	backupColTarget      = "target"
-	backupColObject      = "object"
-	backupColScopeKey    = "scope_key"
-	backupColUnitID      = "unit_id"
-	backupColExpiresAtMs = "expires_at_ms"
-	backupColOwnerID     = "owner_id"
-	backupColOwnerKind   = "owner_kind"
-	backupColSealed      = "sealed"
-	backupColSeq         = "seq"
-	backupColJobID       = "job_id"
-	backupColPoolID      = "pool_id"
-	backupColEnabled     = "enabled"
+	backupColAddedAtMs    = "added_at_ms"
+	backupColArrival      = "arrival"
+	backupColCreatedAtMs  = "created_at_ms"
+	backupColPublicKey    = "public_key"
+	backupColRecordedAtMs = "recorded_at_ms"
+	backupColDisplayName  = "display_name"
+	backupColProviderID   = "provider_id"
+	backupColCreatedBy    = "created_by"
+	backupColDigest       = "digest"
+	backupColPrincipalID  = "principal_id"
+	backupColEndedAtMs    = "ended_at_ms"
+	backupColError        = "error"
+	colAttempt            = "attempt"
+	backupColProbeID      = "probe_id"
+	backupColName         = "name"
+	backupColDescription  = "description"
+	backupColIssuer       = "issuer"
+	backupColNameKey      = "name_key"
+	backupColNamespace    = "namespace"
+	backupColNamespaceID  = "namespace_id"
+	backupColBlobKey      = "blob_key"
+	backupColReason       = "reason"
+	backupColWrapperID    = "wrapper_id"
+	backupColRetiredAtMs  = "retired_at_ms"
+	backupColSequence     = "sequence"
+	backupColSize         = "size"
+	backupColStackID      = "stack_id"
+	backupColStartedAtMs  = "started_at_ms"
+	backupColState        = "state"
+	backupColStatus       = "status"
+	backupColUpdateID     = "update_id"
+	backupColVersion      = "version"
+	backupColUpdatedBy    = "updated_by"
+	backupColBundleID     = "bundle_id"
+	backupColUpdatedAtMs  = "updated_at_ms"
+	backupColDeletedAtMs  = "deleted_at_ms"
+	backupColSource       = "source"
+	backupColSourceID     = "source_id"
+	backupColSourceKind   = "source_kind"
+	backupColGroupID      = "group_id"
+	backupColKind         = "kind"
+	backupColUsedAtMs     = "used_at_ms"
+	backupColSubject      = "subject"
+	backupColDeletedName  = "deleted_name"
+	backupColTool         = "tool"
+	backupColPosition     = "position"
+	backupColProject      = "project"
+	backupColObjectKind   = "object_kind"
+	backupColObjectID     = "object_id"
+	backupColAtMs         = "at_ms"
+	backupColTarget       = "target"
+	backupColObject       = "object"
+	backupColScopeKey     = "scope_key"
+	backupColUnitID       = "unit_id"
+	backupColExpiresAtMs  = "expires_at_ms"
+	backupColOwnerID      = "owner_id"
+	backupColOwnerKind    = "owner_kind"
+	backupColSealed       = "sealed"
+	backupColSeq          = "seq"
+	backupColJobID        = "job_id"
+	backupColPoolID       = "pool_id"
+	backupColEnabled      = "enabled"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -653,22 +655,15 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableInstallation,
 			columns: []string{
-				"id",
-				backupColState,
-				"kind",
-				"housekeeping_installed_at_ms",
+				"id", backupColState, "kind", "housekeeping_installed_at_ms",
 			},
 		},
 	}
 
 	return slices.Concat(
-		core,
-		sqliteRevocationControlTables(),
-		sqliteAgreementControlTables(),
-		sqliteBlobDeleteLeaseControlTables(),
-		sqliteRunnerControlTables(),
-		sqliteNameLockControlTables(),
-		sqliteMFAControlTables(),
+		core, sqliteRevocationControlTables(), sqliteAgreementControlTables(),
+		sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
+		sqliteNameLockControlTables(), sqliteMFAControlTables(),
 	)
 }
 
@@ -730,11 +725,11 @@ func sqliteAgreementControlTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   backup.TableAuditSigningKeys,
-			columns: []string{"key_id", "public_key", "recorded_at_ms", "recorded_by"},
+			columns: []string{"key_id", backupColPublicKey, backupColRecordedAtMs, "recorded_by"},
 		},
 		{
 			table:   backup.TableBootstrapTokens,
-			columns: []string{"id", "position", "verifier", "recorded_at_ms", "recorded_by"},
+			columns: []string{"id", "position", "verifier", backupColRecordedAtMs, "recorded_by"},
 		},
 		{
 			table:   backup.TableBootstrapTokenHashing,
@@ -1182,7 +1177,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			table: "agent_probe_usage",
 			columns: []string{
 				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
-				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
+				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", backupColRecordedAtMs,
 			},
 		},
 		{

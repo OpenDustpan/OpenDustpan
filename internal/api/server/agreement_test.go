@@ -18,14 +18,20 @@ import (
 )
 
 const (
-	signingKeysRoute     = "/api/dustpan/v1/audit-signing-keys"
-	bootstrapTokensRoute = "/api/dustpan/v1/bootstrap-tokens"
-	agreementVerifier    = "storedVerifier"
+	signingKeysRoute  = "/api/dustpan/v1/audit-signing-keys"
+	adminRecordsRoute = "/api/dustpan/v1/bootstrap-tokens"
+	agreementVerifier = "storedVerifier"
 )
+
+// agreementIDs are the IDs of a recorded key and a recorded token.
+type agreementIDs struct {
+	key   string
+	token string
+}
 
 // seedAgreement records one signing key and two tokens, and returns the ID of
 // the key and of the second token.
-func seedAgreement(t *testing.T, st *sqlite.Store) (keyID, tokenID string) {
+func seedAgreement(t *testing.T, st *sqlite.Store) agreementIDs {
 	t.Helper()
 
 	at := time.Date(2026, time.October, 20, 8, 0, 0, 0, time.UTC)
@@ -53,7 +59,7 @@ func seedAgreement(t *testing.T, st *sqlite.Store) (keyID, tokenID string) {
 		t.Fatalf("row: %v", err)
 	}
 
-	return row.ID, plan.Add[1].ID
+	return agreementIDs{key: row.ID, token: plan.Add[1].ID}
 }
 
 // requireAgreementRows fails the test when the record does not hold the counts.
@@ -73,14 +79,14 @@ func TestAgreementLists(t *testing.T) {
 	t.Parallel()
 
 	st := openEpochStore(t)
-	keyID, tokenID := seedAgreement(t, st)
+	ids := seedAgreement(t, st)
 	handler := newInstallationHandler(t, st, nil, st)
 
 	for path, want := range map[string][]string{
 		signingKeysRoute: {
-			`"id":"` + keyID + `"`, `"publicKey":"`, `"recordedAt":"2026-10-20T08:00:00Z"`, `"recordedBy":"i-1"`,
+			`"id":"` + ids.key + `"`, `"publicKey":"`, `"recordedAt":"2026-10-20T08:00:00Z"`, `"recordedBy":"i-1"`,
 		},
-		bootstrapTokensRoute: {`"subject":"admin"`, `"subject":"admin-2"`, `"id":"` + tokenID + `"`},
+		adminRecordsRoute: {`"subject":"admin"`, `"subject":"admin-2"`, `"id":"` + ids.token + `"`},
 	} {
 		status, body := serveMaintenance(t, handler, http.MethodGet, path, "")
 		if status != http.StatusOK {
@@ -103,12 +109,12 @@ func TestAgreementDelete(t *testing.T) {
 	t.Parallel()
 
 	st := openEpochStore(t)
-	keyID, tokenID := seedAgreement(t, st)
+	ids := seedAgreement(t, st)
 	handler := newInstallationHandler(t, st, nil, st)
 
 	for _, tc := range []struct{ route, id, action string }{
-		{route: signingKeysRoute, id: keyID, action: string(identity.ActionServerManageAudit)},
-		{route: bootstrapTokensRoute, id: tokenID, action: string(identity.ActionServerManageSettings)},
+		{route: signingKeysRoute, id: ids.key, action: string(identity.ActionServerManageAudit)},
+		{route: adminRecordsRoute, id: ids.token, action: string(identity.ActionServerManageSettings)},
 	} {
 		path := tc.route + "/" + tc.id
 
@@ -146,7 +152,7 @@ func TestAgreementRoutesHostileID(t *testing.T) {
 	before := len(serverEntries(t, st))
 	handler := newInstallationHandler(t, st, nil, st)
 
-	for _, route := range []string{signingKeysRoute, bootstrapTokensRoute} {
+	for _, route := range []string{signingKeysRoute, adminRecordsRoute} {
 		for _, id := range []string{
 			"%25", "a%20b", "bat-%0Aa", "bat-%27%20OR%201%3D1", "..%2Fx", "BAT-A", strings.Repeat("a", 300),
 		} {
@@ -171,15 +177,15 @@ type agreementCall struct {
 	action           identity.Action
 }
 
-func agreementCalls(keyID, tokenID string) []agreementCall {
+func agreementCalls(ids agreementIDs) []agreementCall {
 	return []agreementCall{
 		{method: http.MethodGet, path: signingKeysRoute, id: "", action: identity.ActionServerReadAudit},
-		{method: http.MethodDelete, path: signingKeysRoute, id: keyID, action: identity.ActionServerManageAudit},
-		{method: http.MethodGet, path: bootstrapTokensRoute, id: "", action: identity.ActionServerReadSettings},
+		{method: http.MethodDelete, path: signingKeysRoute, id: ids.key, action: identity.ActionServerManageAudit},
+		{method: http.MethodGet, path: adminRecordsRoute, id: "", action: identity.ActionServerReadSettings},
 		{
 			method: http.MethodDelete,
-			path:   bootstrapTokensRoute,
-			id:     tokenID,
+			path:   adminRecordsRoute,
+			id:     ids.token,
 			action: identity.ActionServerManageSettings,
 		},
 	}
@@ -204,6 +210,29 @@ func TestAgreementRoutesNeedTheirActions(t *testing.T) {
 	requireAgreementRows(t, st, 1, 2)
 }
 
+// serveUnrouted calls the handler of call with no route table in front of it.
+func serveUnrouted(t *testing.T, handler testHandler, call agreementCall) *httptest.ResponseRecorder {
+	t.Helper()
+
+	for _, route := range handler.Routes() {
+		if route.Method != call.method || !strings.HasPrefix(route.Path, call.path) {
+			continue
+		}
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), call.method, call.path, http.NoBody)
+		req.SetPathValue("id", call.id)
+		principal := caller("caller", identity.KindPerson, identity.CredentialSession, false)
+		route.Serve(rec, req, principal, identity.ServerObject())
+
+		return rec
+	}
+
+	t.Fatalf("no route %s %s", call.method, call.path)
+
+	return nil
+}
+
 // TestAgreementHandlersAuthorize calls each handler with no route table in
 // front of it: the handler refuses the caller itself and writes a denied entry.
 func TestAgreementHandlersAuthorize(t *testing.T) {
@@ -212,28 +241,9 @@ func TestAgreementHandlersAuthorize(t *testing.T) {
 	st := openEpochStore(t)
 
 	for _, call := range agreementCalls(seedAgreement(t, st)) {
-		handler := newInstallationHandler(t, st, nil, st, call.action)
-		served := false
-
-		for _, route := range handler.Routes() {
-			if route.Method != call.method || !strings.HasPrefix(route.Path, call.path) {
-				continue
-			}
-
-			served = true
-			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(t.Context(), call.method, call.path, http.NoBody)
-			req.SetPathValue("id", call.id)
-			principal := caller("caller", identity.KindPerson, identity.CredentialSession, false)
-			route.Serve(rec, req, principal, identity.ServerObject())
-
-			if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "recordedAt") {
-				t.Errorf("%s %s: status %d, body %s, want 403", call.method, call.path, rec.Code, rec.Body)
-			}
-		}
-
-		if !served {
-			t.Fatalf("no route %s %s", call.method, call.path)
+		rec := serveUnrouted(t, newInstallationHandler(t, st, nil, st, call.action), call)
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "recordedAt") {
+			t.Errorf("%s %s: status %d, body %s, want 403", call.method, call.path, rec.Code, rec.Body)
 		}
 
 		entry := serverEntries(t, st)[0]

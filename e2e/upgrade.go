@@ -450,6 +450,7 @@ func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert
 		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
+		serverEnv:         nil,
 	}
 }
 

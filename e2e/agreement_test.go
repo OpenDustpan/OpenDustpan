@@ -17,14 +17,16 @@ import (
 
 // agreementRecord is the part of both lists of the record that the step reads.
 type agreementRecord struct {
-	SigningKeys []struct {
-		ID        string `json:"id"`
-		PublicKey string `json:"publicKey"`
-	} `json:"signingKeys"`
-	BootstrapTokens []struct {
-		ID      string `json:"id"`
-		Subject string `json:"subject"`
-	} `json:"bootstrapTokens"`
+	SigningKeys     []agreementRow `json:"signingKeys"`
+	BootstrapTokens []agreementRow `json:"bootstrapTokens"`
+}
+
+// agreementRow is one row of a list: a signing key has a public key, and a
+// token has a subject.
+type agreementRow struct {
+	ID        string `json:"id"`
+	PublicKey string `json:"publicKey"`
+	Subject   string `json:"subject"`
 }
 
 // TestBinaryAgreement proves the user path of the record that each start

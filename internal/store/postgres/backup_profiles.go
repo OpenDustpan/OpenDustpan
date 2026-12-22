@@ -70,7 +70,7 @@ func pgCopyProfileTables() []pgCopyTable {
 		{
 			table: "issuer_keys",
 			columns: []string{
-				pgColNamespaceID, "id", pgColState, "public_key", "sealed", pgColCreatedAtMs, "activated_at_ms",
+				pgColNamespaceID, "id", pgColState, pgColPublicKey, "sealed", pgColCreatedAtMs, "activated_at_ms",
 				pgColRetiredAtMs, "deleted_at_ms",
 			},
 			orderBy: []string{pgColNamespaceID, "id"},

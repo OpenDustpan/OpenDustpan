@@ -31,10 +31,10 @@ import (
 
 // Paths of the routes of the record.
 const (
-	signingKeysPath     = "/api/dustpan/v1/audit-signing-keys"
-	signingKeyPath      = "/api/dustpan/v1/audit-signing-keys/{id}"
-	bootstrapTokensPath = "/api/dustpan/v1/bootstrap-tokens"
-	bootstrapTokenPath  = "/api/dustpan/v1/bootstrap-tokens/{id}"
+	signingKeysPath  = "/api/dustpan/v1/audit-signing-keys"
+	signingKeyPath   = "/api/dustpan/v1/audit-signing-keys/{id}"
+	adminRecordsPath = "/api/dustpan/v1/bootstrap-tokens"
+	adminRecordPath  = "/api/dustpan/v1/bootstrap-tokens/{id}"
 )
 
 // tagAgreement is the tag of the routes of the record.
@@ -85,9 +85,9 @@ func (h *Handler) agreementRoutes() []Route {
 			resolveServer, h.listSigningKeys),
 		authorizedRoute(http.MethodDelete, signingKeyPath, only(identity.ActionServerManageAudit),
 			resolveServer, h.deleteSigningKey),
-		authorizedRoute(http.MethodGet, bootstrapTokensPath, only(identity.ActionServerReadSettings),
+		authorizedRoute(http.MethodGet, adminRecordsPath, only(identity.ActionServerReadSettings),
 			resolveServer, h.listBootstrapTokens),
-		authorizedRoute(http.MethodDelete, bootstrapTokenPath, only(identity.ActionServerManageSettings),
+		authorizedRoute(http.MethodDelete, adminRecordPath, only(identity.ActionServerManageSettings),
 			resolveServer, h.deleteBootstrapToken),
 	}
 }
@@ -103,11 +103,11 @@ func agreementOperationLabels() map[string]apidesc.Label {
 		apidesc.Pattern(http.MethodDelete, signingKeyPath): apidesc.Name("deleteAuditSigningKey", tagAgreement).
 			On(apidesc.KindServer).
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
-		apidesc.Pattern(http.MethodGet, bootstrapTokensPath): apidesc.Name("listBootstrapTokens", tagAgreement).
+		apidesc.Pattern(http.MethodGet, adminRecordsPath): apidesc.Name("listBootstrapTokens", tagAgreement).
 			On(apidesc.KindServer).
 			WithBodies(apidesc.NoBody, apidesc.Typed[bootstrapTokensResponse]("BootstrapTokens",
 				apidesc.Named[bootstrapTokenBody]("BootstrapToken"))),
-		apidesc.Pattern(http.MethodDelete, bootstrapTokenPath): apidesc.Name("deleteBootstrapToken", tagAgreement).
+		apidesc.Pattern(http.MethodDelete, adminRecordPath): apidesc.Name("deleteBootstrapToken", tagAgreement).
 			On(apidesc.KindServer).
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 	}
@@ -131,12 +131,18 @@ func (h *Handler) authorizeAgreement(ctx context.Context, p identity.Principal, 
 	return nil
 }
 
-// refuseAgreement writes the entry of a refused call on object and the answer.
+// agreementCall names a call on the record for the audit log.
+type agreementCall struct {
+	action identity.Action
+	object string
+}
+
+// refuseAgreement writes the entry of a refused call and the answer.
 func (h *Handler) refuseAgreement(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, action identity.Action, object string, err error,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, call agreementCall, err error,
 ) {
 	h.appendServerChange(r, p, serverChange{
-		at: h.now(), action: action, object: object, outcome: audit.OutcomeDenied,
+		at: h.now(), action: call.action, object: call.object, outcome: audit.OutcomeDenied,
 	})
 	h.writeError(r.Context(), w, err)
 }
@@ -146,7 +152,13 @@ func (h *Handler) listSigningKeys(w http.ResponseWriter, r *http.Request, p iden
 	ctx := r.Context()
 
 	if err := h.authorizeAgreement(ctx, p, identity.ActionServerReadAudit); err != nil {
-		h.refuseAgreement(w, r, p, identity.ActionServerReadAudit, "audit-signing-keys", err)
+		h.refuseAgreement(
+			w,
+			r,
+			p,
+			agreementCall{action: identity.ActionServerReadAudit, object: "audit-signing-keys"},
+			err,
+		)
 
 		return
 	}
@@ -175,7 +187,13 @@ func (h *Handler) listBootstrapTokens(
 	ctx := r.Context()
 
 	if err := h.authorizeAgreement(ctx, p, identity.ActionServerReadSettings); err != nil {
-		h.refuseAgreement(w, r, p, identity.ActionServerReadSettings, "bootstrap-tokens", err)
+		h.refuseAgreement(
+			w,
+			r,
+			p,
+			agreementCall{action: identity.ActionServerReadSettings, object: "bootstrap-tokens"},
+			err,
+		)
 
 		return
 	}
@@ -218,10 +236,10 @@ func (h *Handler) deleteBootstrapToken(
 
 // agreementDelete is the delete of one kind of row of the record.
 type agreementDelete struct {
-	valid  func(id string) error
-	run    func(ctx context.Context, id string, e audit.Entry) error
-	action identity.Action
-	object string
+	agreementCall
+
+	valid func(id string) error
+	run   func(ctx context.Context, id string, e audit.Entry) error
 }
 
 // deleteAgreementRow deletes the row that the path names. The store writes the
@@ -232,7 +250,7 @@ func (h *Handler) deleteAgreementRow(
 	ctx := r.Context()
 
 	if err := h.authorizeAgreement(ctx, p, del.action); err != nil {
-		h.refuseAgreement(w, r, p, del.action, del.object, err)
+		h.refuseAgreement(w, r, p, del.agreementCall, err)
 
 		return
 	}
@@ -284,7 +302,7 @@ func classifyAgreement(err error) (failure, bool) {
 
 	if errors.Is(err, installation.ErrTokenRecordNotFound) {
 		return failCoded(http.StatusNotFound,
-			"recorded bootstrap token not found: GET "+bootstrapTokensPath+" lists the IDs",
+			"recorded bootstrap token not found: GET "+adminRecordsPath+" lists the IDs",
 			errcode.AgreementNotFound), true
 	}
 

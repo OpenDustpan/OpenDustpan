@@ -68,7 +68,9 @@ func startAgreement(
 
 	srv, _ := newCheckpointServer(t, st, blobs, opts...)
 
-	return srv, srv.Start(t.Context())
+	err := srv.Start(t.Context())
+
+	return srv, err
 }
 
 // requireRefusedStart fails the test when err is not a refusal that holds each
@@ -95,6 +97,20 @@ func requireRefusedStart(t *testing.T, st *sqlite.Store, srv *dustpan.Server, er
 		t.Errorf("a server with a refused start answers %d, want 503", rec.Code)
 	}
 
+	entries := requireDeniedStart(t, st)
+
+	for _, secret := range []string{firstAdminToken, secondAdminToken, thirdAdminToken, "argon2id"} {
+		if strings.Contains(err.Error(), secret) || strings.Contains(fmt.Sprintf("%+v", entries), secret) {
+			t.Error("the refusal holds a token or a verifier")
+		}
+	}
+}
+
+// requireDeniedStart fails the test when the newest entry of the installation is
+// no refused start. It returns the entries.
+func requireDeniedStart(t *testing.T, st *sqlite.Store) []audit.Entry {
+	t.Helper()
+
 	listing, listErr := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
 	if listErr != nil {
 		t.Fatalf("list the entries of the installation: %v", listErr)
@@ -109,11 +125,7 @@ func requireRefusedStart(t *testing.T, st *sqlite.Store, srv *dustpan.Server, er
 		t.Errorf("newest entry = %+v, want the refused start", entry)
 	}
 
-	for _, secret := range []string{firstAdminToken, secondAdminToken, thirdAdminToken, "argon2id"} {
-		if strings.Contains(err.Error(), secret) || strings.Contains(fmt.Sprintf("%+v", listing.Entries), secret) {
-			t.Errorf("the refusal holds a token or a verifier")
-		}
-	}
+	return listing.Entries
 }
 
 // TestSigningKeyChangesInstanceByInstance changes the signing key of two
@@ -250,8 +262,8 @@ func TestStartRefusesUnknownSigningKey(t *testing.T) {
 	}
 
 	repaired := signerOf(t, 2)
-	if err := repaired.AddVerifyKey(line); err != nil {
-		t.Fatalf("add the key of the error: %v", err)
+	if addErr := repaired.AddVerifyKey(line); addErr != nil {
+		t.Fatalf("add the key of the error: %v", addErr)
 	}
 
 	appendChainEntry(t, st, acme, "signed with the new key")

@@ -125,14 +125,8 @@ func TestCheckAgreementFailsClosed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := agreementServer(
-				t,
-				tc.store,
-				failingServerAudit{},
-			).checkAgreement(t.Context()); !errors.Is(
-				err,
-				tc.want,
-			) {
+			audited := agreementServer(t, tc.store, failingServerAudit{})
+			if err := audited.checkAgreement(t.Context()); !errors.Is(err, tc.want) {
 				t.Errorf("checkAgreement = %v, want %v", err, tc.want)
 			}
 
