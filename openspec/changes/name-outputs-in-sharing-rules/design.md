@@ -42,11 +42,13 @@ type Selection struct{ /* unexported */ }
 func EachPlain(secret []string) (Selection, error)        // ErrInvalid
 func OnlyNamed(plain, secret []string) (Selection, error) // ErrInvalid, also for no name at all
 
+func AllPlain() Selection // each plain output, and no secret one
+
 func (s Selection) SharesEachPlain() bool
 func (s Selection) Plain() []string  // sorted
 func (s Selection) Secret() []string // sorted
 
-// Rule gets Shares Selection and Version int (1 or more).
+// Rule gets Shares Selection and Version int64 (1 or more).
 
 // OutputName is a loaded output with no value.
 type OutputName struct {
@@ -67,16 +69,23 @@ type OutputName struct {
 // principal and a read by a job of its own unit have no filter: it answers true for each name.
 func (d Decision) Shares(name string) bool
 
+// Change is a change of the outputs that a rule shares.
+type Change struct {
+	Producer identity.Object
+	ID       ID
+	Version  int64
+	Shares   Selection
+}
+
 type Store interface {
 	// Find returns each rule that covers the producer and names the consumer, ordered by
 	// ID. ErrNoRule when none matches, ErrInvalid as before. A stored rule that fails
 	// Rule.Validate never matches.
 	Find(ctx context.Context, producer, consumer Placement) ([]Rule, error)
-	// Replace sets the selection of the rule id of producer at version, and adds 1 to
+	// Replace sets the selection of the rule c.ID of c.Producer at c.Version, and adds 1 to
 	// the version. ErrNotFound, ErrConflict for another version, ErrInvalid,
 	// namespace.ErrFenced. On every error the store changes nothing.
-	Replace(ctx context.Context, producer identity.Object, id ID, version int, s Selection,
-		fence namespace.Fence, e audit.Entry) (Rule, error)
+	Replace(ctx context.Context, c Change, fence namespace.Fence, e audit.Entry) (Rule, error)
 	// The other methods stay.
 }
 

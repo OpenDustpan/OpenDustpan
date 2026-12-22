@@ -3,6 +3,7 @@ package accesstest
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,7 +57,7 @@ func testHousekeepingIntegrity(t *testing.T, newStore Factory) {
 			ns := newNamespace("acme")
 			grants := housekeepingNamespaceGrants(ns)
 			if tc.change != nil {
-				tc.change(&grants[len(grants)-1])
+				tc.change(savedViewGrant(t, grants))
 			}
 			d := newNamespaceDefault(ns.Name)
 			err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, d, d.Entry)
@@ -72,6 +73,19 @@ func testHousekeepingIntegrity(t *testing.T, newStore Factory) {
 			wantIntegrityRefusal(t, s, grants, len(before.Entries), err)
 		})
 	}
+}
+
+// savedViewGrant returns the grant of the principal that the cases change.
+func savedViewGrant(t *testing.T, grants []access.Grant) *access.Grant {
+	t.Helper()
+	i := slices.IndexFunc(grants, func(g access.Grant) bool {
+		return g.Subject.ID == "prn-housekeeping-saved-view-cleanup"
+	})
+	if i < 0 {
+		t.Fatal("no grant of the saved-view cleanup")
+	}
+
+	return &grants[i]
 }
 
 func changePrincipalRow(t *testing.T, s integrityStore, query string) {

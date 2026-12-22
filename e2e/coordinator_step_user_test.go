@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -111,7 +110,7 @@ func coordinatorRefusesAMismatch(t *testing.T, env *e2e.Env) {
 	c := claimAPhase(t, env)
 
 	sb := &refusedSandbox{starts: atomic.Int32{}}
-	coord := runnerproxysvc.NewCoordinator(sb, c.runner.Opener(), netip.MustParseAddr("127.0.0.1"), nil)
+	coord := runnerproxysvc.NewCoordinator(sb, c.runner.Opener(), t.TempDir(), nil)
 
 	var log bytes.Buffer
 
@@ -119,7 +118,7 @@ func coordinatorRefusesAMismatch(t *testing.T, env *e2e.Env) {
 		Operation: c.operation,
 		Spec: runner.SandboxSpec{
 			Name: "claim-a", Image: "img", Args: launcherCommand(env, stepUserID, stepUserID, "", ""),
-			Env: nil, Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+			Env: nil, ProxySocket: "", Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
 			StepUID: stepUserID, StepGID: stepUserID + 1,
 		},
 		Handoff: strings.NewReader(c.handoff), Log: &log,
@@ -372,13 +371,13 @@ func coordinatorStartsAMatchingClaim(t *testing.T, env *e2e.Env) {
 	}
 
 	sb := &setprivSandbox{t: t, dirs: dirs, ca: env.CABundle(), log: &syncBuffer{mu: sync.Mutex{}, b: bytes.Buffer{}}}
-	coord := runnerproxysvc.NewCoordinator(sb, c.runner.Opener(), netip.MustParseAddr("127.0.0.1"), nil)
+	coord := runnerproxysvc.NewCoordinator(sb, c.runner.Opener(), t.TempDir(), nil)
 
 	ph, err := coord.Start(t.Context(), &runnerproxysvc.Claim{
 		Operation: c.operation,
 		Spec: runner.SandboxSpec{
 			Name: "claim-a", Image: "img", Args: launcherCommand(env, stepUserID, stepUserID, dirs.work, dirs.secrets),
-			Env: nil, Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+			Env: nil, ProxySocket: "", Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
 			StepUID: stepUserID, StepGID: stepUserID,
 		},
 		Handoff: strings.NewReader(c.handoff), Log: io.Discard,
