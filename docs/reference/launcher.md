@@ -27,7 +27,13 @@ The two helpers are links to the launcher binary. The launcher selects the
 helper from the name of the link. A helper asks the launcher of the step for
 a token over the Unix socket that `DUSTPAN_HELPER_SOCKET` names. The helper
 of OpenTofu writes `{"token": "..."}` for the host of the server and `{}` for
-other hosts. The git helper writes a token only for `https`. The helpers
+other hosts. The git helper writes a token only for `https`,
+and only for the repository of the job. It compares the path that git sends:
+the owner and the name, with an optional `.git` or `.git/info/lfs` and an
+optional `/` at the end. It ignores the letter case. It refuses a request for
+another repository, a request with no path and a path that is not valid. A
+refused request gets no token, and the helper stops with an error. Git sends
+the path only when `credential.useHttpPath` is `true`. The helpers
 refuse `store` and `forget` of OpenTofu, and ignore `store` and `erase` of
 git.
 
