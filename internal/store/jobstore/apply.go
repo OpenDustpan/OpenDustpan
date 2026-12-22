@@ -36,7 +36,9 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 			return freshRequired(ctx, s.fresh, tx)
 		}
 
-		next, err := applyIn(ctx, tx, &c, fence.Namespace, readFresh)
+		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: readFresh}
+
+		next, err := applyIn(ctx, tx, req)
 		if err != nil {
 			return err
 		}
@@ -53,12 +55,24 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	return out, err
 }
 
-// applyIn makes the change c in the transaction tx, and returns the job after
-// it. The job must belong to the namespace ns. readFresh tells whether the
-// installation requires a fresh step. applyIn calls it only for the approval
-// of a destroy, because no other change uses the answer.
-func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readFresh freshFunc) (job.Job, error) {
-	cur, err := loadJob(ctx, tx, c.Job, ns)
+// applyRequest is one change of a job of the namespace ns. by is the subject
+// that caused it, or empty for the server. readFresh tells whether the
+// installation requires a fresh step.
+type applyRequest struct {
+	change    *job.Change
+	ns        namespace.Name
+	by        string
+	readFresh freshFunc
+}
+
+// applyIn makes the change of req in the transaction tx, and returns the job
+// after it. The job must belong to the namespace of req. applyIn calls
+// readFresh only for the approval of a destroy, because no other change uses
+// the answer.
+func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
+	c := req.change
+
+	cur, err := loadJob(ctx, tx, c.Job, req.ns)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -72,7 +86,7 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 		return job.Job{}, err
 	}
 
-	rules, err := rulesFor(ctx, tx, &cur, c.Approval, readFresh)
+	rules, err := rulesFor(ctx, tx, &cur, c.Approval, req.readFresh)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -112,11 +126,22 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 		return job.Job{}, err
 	}
 
-	if err := update(ctx, tx, &next, cur.Version); err != nil {
+	t := transition{from: cur.State, next: &next, at: rules.now, by: req.by}
+	if err := updateAndNotify(ctx, tx, t, cur.Version); err != nil {
 		return job.Job{}, err
 	}
 
 	return next, nil
+}
+
+// updateAndNotify stores the job of t in place of its version read, and
+// appends the notification of the change in the same transaction.
+func updateAndNotify(ctx context.Context, tx CloseTx, t transition, read int64) error {
+	if err := update(ctx, tx, t.next, read); err != nil {
+		return err
+	}
+
+	return appendNotice(ctx, tx, t)
 }
 
 // changeIn makes the change c on next in the transaction tx with the rules
@@ -386,6 +411,8 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 		return none, false, nil
 	}
 
+	from := j.State
+
 	if err := closeJob(ctx, c.tx, &j, closing); err != nil {
 		return none, false, err
 	}
@@ -397,7 +424,7 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 	// The update time moves; the state change stays on the clock.
 	j.UpdatedAt, j.StateChangedAt = at, now
 
-	if err := update(ctx, c.tx, &j, prev); err != nil {
+	if err := updateAndNotify(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}, prev); err != nil {
 		return none, false, err
 	}
 
