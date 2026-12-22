@@ -53,9 +53,10 @@ func (c *classifier) node(depth int, value, marks, unknown any) *planread.Node {
 	}
 
 	// The digest of a node covers its masked parts too, so a copy of a marked
-	// list or object is found also when a part of it is masked.
+	// list or object is found also when a part of it is masked. Hidden does not
+	// read the parts again: that would cost the size of the value at each level.
 	if !c.reveal && c.holds(out.Digest()) {
-		return hide(changeorder.MaskSensitive, value, unknown)
+		return out.Hidden()
 	}
 
 	return out

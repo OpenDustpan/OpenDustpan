@@ -180,6 +180,21 @@ func (n *Node) Digest() Digest {
 	return n.digest
 }
 
+// Hidden returns n as one masked value, with no work on the parts of n again. A
+// value with an unknown part stays unknown, so that a mask never hides that the
+// plan leaves something open.
+func (n *Node) Hidden() *Node {
+	if n.open > 0 {
+		return SensitiveUnknown(n.open)
+	}
+
+	out := newNode(nodeMasked)
+	out.reason = changeorder.MaskSensitive
+	out.digest, out.opaque, out.unreadable = n.digest, n.opaque, n.unreadable
+
+	return out
+}
+
 // take adds to n what its child holds.
 func (n *Node) take(child *Node) {
 	n.open += child.open
