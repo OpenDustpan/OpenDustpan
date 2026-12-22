@@ -151,7 +151,8 @@ func (s *Service) newPlannedRun(ctx context.Context, c Change, policy ApproverPo
 	}
 
 	run := &gateRun{
-		svc: s, change: c, units: units, cfg: cfg, invalid: nil, answers: nil, engineErr: nil,
+		svc: s, change: c, units: units, cfg: cfg, invalid: nil,
+		engine:   engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates:    slices.DeleteFunc(slices.Clone(cfg.Gates), func(g Gate) bool { return g.DecisionPoint != c.Point }),
 		requires: nil, ruleScopes: nil, warnings: nil, result: ResultAllow, refusal: nil, policy: policy,
 		onlyErrors: false,
@@ -166,10 +167,7 @@ func (s *Service) newPlannedRun(ctx context.Context, c Change, policy ApproverPo
 		run.warnings = append(run.warnings, warnings...)
 	}
 
-	run.invalid, run.engineErr = s.recheck(ctx, run.gates, run.schemaOfGate)
-	if run.engineErr == nil {
-		run.answers, run.engineErr = run.askEachUnit(ctx)
-	}
+	run.ask(ctx, run.schemaOfGate)
 
 	return run, nil
 }
@@ -501,31 +499,6 @@ func (r *gateRun) schemaOfGate(g *Gate) Schema {
 	}
 
 	return schemaOfPathSets(r.change.Point, nil)
-}
-
-// askEachUnit asks the engine once for each unit, with the gates and the path
-// sets of that unit. Two units can hold different path sets, and one policy
-// set has one schema.
-func (r *gateRun) askEachUnit(ctx context.Context) ([]Answer, error) {
-	answers := make([]Answer, 0, len(r.units))
-
-	for i := range r.units {
-		u := &r.units[i]
-		gates := slices.DeleteFunc(slices.Clone(r.gates), func(g Gate) bool {
-			return !slices.Contains(u.scopes, g.Scope)
-		})
-
-		got, err := r.svc.askEngine(
-			ctx, r.change, schemaOfPathSets(r.change.Point, u.pathSets), r.units[i:i+1], gates,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		answers = append(answers, got...)
-	}
-
-	return answers, nil
 }
 
 // factSet is a set of strings that fitDocument can empty.
