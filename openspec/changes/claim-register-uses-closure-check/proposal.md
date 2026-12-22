@@ -29,7 +29,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- NEW port `workspace.ClaimPlanReader` in the NEW file `pkg/workspace/claimplan.go`. It returns the the plan graph of `closure-test-for-replacements` of the plan of a runner job, or an error. The caller treats each error as a conflict.
+- NEW method `ReadGraph` on the port for stored plans of `pkg/workspace`, which `strict-case-takes-turns` adds. It returns the plan graph of `closure-test-for-replacements` of the plan of a runner job, or an error. The caller treats each error as a conflict.
 - NEW adapter in the NEW package `internal/claimplan` (NEW file `internal/claimplan/reader.go`). It opens the `plan-display` part with `ArtifactReads.OpenPlanPart` and decodes it with the decoder of `closure-test-for-replacements`. It reads the plaintext on the server and never logs a value.
 - `ClaimRegistry.Register` calls the checker for a claim with `Replace` and a runner job. A claim with `Replace` and no runner job (the local wrapper) stays refused with `ErrClaimReplace`.
 - The route keeps the codes on main. A closure conflict answers `claim-overlap`. An unproven closure, a reader error and a checker error answer `protocol.ErrorClaimClosureUnproven`. No new code.
