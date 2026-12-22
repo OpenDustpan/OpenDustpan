@@ -26,7 +26,8 @@ const (
 )
 
 // TargetResolver finds the object of a request: the namespace, the unit and,
-// for a trigger route, the trigger. It answers errNotFound for an object that
+// where needed, the trigger. Fire reads the trigger after authorization.
+// It answers errNotFound for an object that
 // does not exist. It runs after the sign-in and before any authorization
 // check.
 type TargetResolver func(r *http.Request) (target, error)
@@ -120,7 +121,7 @@ func (h *Handler) buildRoutes() []Route {
 			Actions: []identity.Action{
 				trigger.StartAction,
 			},
-			Resolve:        h.resolveTrigger,
+			Resolve:        h.resolveUnit,
 			Serve:          h.fireTrigger,
 			IdempotencyKey: true,
 		},
