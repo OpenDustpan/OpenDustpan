@@ -4,7 +4,8 @@
 
 ## 1. Failing e2e tests first
 
-- [ ] 1.1 Start with a failing e2e test `TestRunnerE2EPoolJoinTokenList` in `e2e/runner_real_test.go`. Test pool creation, token creation and lists with an access token under `/api/dustpan/v1/namespaces/{namespace}/runner-pools`. Sign `POST /runner/v1/join`. Check lists across the join and each route in `e2e.ServedRoutes`.
+- [x] 1.1 Check the operator lists on SQLite and PostgreSQL in `e2e/runner_real_test.go`. `TestRunnerE2EPoolJoinTokenList` uses the token of the bootstrap administrator to list pools at `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` and to list `/{pool}/join-tokens` and `/{pool}/runners` under that path. It checks scope, token redaction and membership before and after a signed `POST /runner/v1/join` with a join token. A wrong pool returns 400 and reuse returns 401. Neither refusal changes the listed tokens or membership.
+- [ ] 1.1a List the operator and join routes in `ServedRoutes` in `e2e/coverage.go`. The current inventory omits them.
 - [ ] 1.2 Start with a failing e2e test `TestRunnerE2EPlanApplyCancelDrainRetire` in `e2e/runner_real_flow_test.go`. Poll and claim work with a runner key under `/runner/v1`. Use an access token to POST to `/api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain` and its sibling `retire`. Test drain during a plan separately from retirement during a claim.
 
 ## 2. Wiring and routes

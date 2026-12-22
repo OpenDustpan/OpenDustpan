@@ -422,8 +422,10 @@ memberships that come from this provider:
 4. A provider with no mapping at all changes no membership. The server writes
    one audit entry with the action `group-claim:no-mapping`.
 
-The server never adds a person to a closed group or to a protected group. A
-closed group is a group with `closedToIdentityProvider` on. A protected group
+The server never adds a person to a closed group. It adds a person to a
+protected group only when the group is
+[trusted from the identity provider](group-trust-identity-provider.md). A closed
+group is a group with `closedToIdentityProvider` on. A protected group
 is a group that holds a sensitive action on the installation. If the server
 cannot check whether a group is protected, it treats the group as protected.
 For each refused group, the server writes one audit entry with the action
