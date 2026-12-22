@@ -116,7 +116,7 @@ type loginBlock struct {
 
 // warningEntry is one warning about a revision.
 type warningEntry struct {
-	Code    string `json:"code"`
+	Kind    string `json:"kind"`
 	Message string `json:"message"`
 }
 
@@ -180,7 +180,7 @@ func toWarnings(entries []profile.Entry) []warningEntry {
 		text = "1 entry has no access. Plans receive it."
 	}
 
-	return []warningEntry{{Code: "default-access", Message: text}}
+	return []warningEntry{{Kind: "default-access", Message: text}}
 }
 
 func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue {

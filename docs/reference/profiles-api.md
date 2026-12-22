@@ -193,7 +193,7 @@ that you copy to another profile must have no IDs.
 
 The read of a revision gives `id`, `access` and the two flags for each entry. It
 gives `loginBlocks` with the `name`, the `id` and the flag of each block of
-`providers`, and `warnings` with a `code` and a `message`.
+`providers`, and `warnings` with a `kind` and a `message`.
 
 ## Exports
 

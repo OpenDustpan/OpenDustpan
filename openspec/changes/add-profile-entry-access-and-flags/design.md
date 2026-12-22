@@ -28,7 +28,7 @@ The structure that prevents a missed check: the create, the save, the rollback, 
 - When a change breaks both rules, the answer is `profile.flag-change-needs-manage`, and the audit entry names both actions.
 - `profile.Entry` gets `ID string`, `Access string`, `AllowUntrustedPreviews bool` and `AllowReviewUnitApplies bool`. `Access` is `""`, `"read"`, `"write"`, `"none"` or `"unknown"`. A document can hold only `read` and `write`. `none` is the access of an expression that reads both. `unknown` is the access of an expression that reads a value of an import: a read of a revision resolves no import.
 - An ID is `ent-` and 26 characters of the lower-case base32 alphabet. The server makes it from 128 random bits.
-- Response of `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}`, action `profile:read`: each item of `entries` gets `id`, `access`, `allowUntrustedPreviews` and `allowReviewUnitApplies`. NEW `loginBlocks` is a list of `name`, `id` and `allowUntrustedPreviews`. NEW `warnings` is a list of `code` and `message`.
+- Response of `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}`, action `profile:read`: each item of `entries` gets `id`, `access`, `allowUntrustedPreviews` and `allowReviewUnitApplies`. NEW `loginBlocks` is a list of `name`, `id` and `allowUntrustedPreviews`. NEW `warnings` is a list of `kind` and `message`.
 - Errors: 403 `profile.flag-change-needs-manage` (`ErrFlagChange`), 403 `profile.routing-change-needs-open` (`RoutingError`), 400 `profile.invalid` (`ErrInvalid`).
 - Stored schema: no change. The facts are in the column `document` of `profile_revisions`.
 
