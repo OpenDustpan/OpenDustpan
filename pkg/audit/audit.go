@@ -459,6 +459,12 @@ func (e Entry) Validate() error {
 	return e.validateHow()
 }
 
+// HasAgentBlock reports whether the entry carries agent data: its Origin
+// is not nil. Only then does the hash hold the agent/1 block.
+func (e Entry) HasAgentBlock() bool {
+	return e.Origin != nil
+}
+
 // validateLengths checks the byte limit of each text field that has no
 // smaller limit of its own.
 func (e Entry) validateLengths() error {
@@ -484,12 +490,6 @@ func (e Entry) validateLengths() error {
 	}
 
 	return nil
-}
-
-// HasAgentBlock reports whether the entry carries agent data: its Origin
-// is not nil. Only then does the hash hold the agent/1 block.
-func (e Entry) HasAgentBlock() bool {
-	return e.Origin != nil
 }
 
 // validateWho checks the namespace, subject and time of the entry.
