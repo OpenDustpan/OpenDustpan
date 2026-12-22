@@ -1295,6 +1295,7 @@ func reserveRecordingProxy(
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
+			keepQuery(r)
 			r.Out.Host = r.In.Host
 			// The backend reads the client address of a request from this
 			// header, when it trusts the proxy (--trusted-proxies).
@@ -1307,6 +1308,13 @@ func reserveRecordingProxy(
 	tb.Cleanup(ts.Close)
 
 	return &recordingProxy{server: ts, target: target}
+}
+
+// keepQuery sends the query to the backend as the client sent it. ReverseProxy
+// removes each part of the query that it cannot parse before it calls Rewrite.
+// The server must see that part, because it refuses such a query.
+func keepQuery(r *httputil.ProxyRequest) {
+	r.Out.URL.RawQuery = r.In.URL.RawQuery
 }
 
 // binaryDatabase returns the --database value of the database the backend

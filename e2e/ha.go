@@ -793,6 +793,7 @@ func (c *HACluster) handler() http.Handler {
 		// client, so absolute URLs that the instance reports point back
 		// through the proxy.
 		r.SetURL(&url.URL{Scheme: "https", Host: instanceHost})
+		keepQuery(r)
 		r.Out.Host = r.In.Host
 		r.SetXForwarded()
 	}
