@@ -5,13 +5,74 @@ Self-service request path for milestone 6 step 1. Main has the domain of request
 ## Decisions
 
 1. **Use the domain on main.** The change adds no package under `pkg/`. The request service is `internal/selfservicesvc/requests.go`. It uses the types and ports of `internal/selfservice` (`ports.go:19`, `:170`, `:181`, `:299`) and the quota port of `internal/quota` (`counter.go:86`, `:120`).
-2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:20-46` states. It runs `selfservicetest.Run`.
+2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:20-46` states. It runs `selfservicetest.Run`. The section "Contract" gives the tables.
 3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:90`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
 4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:149`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
 5. **The unit before the job.** The durable operation `self-service.start` (`request.go:199`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:235`). Its start key is the revision key, so a retry gives one unit and one job.
 6. **Settle or release.** The durable operation `self-service.quota` (`request.go:208`) settles the reservation of an applied create and releases the reservation of another terminal create.
 7. **Idempotent submit.** The submit route requires Idempotency-Key. The same key and body return the same revision. The same key and another body answer 409 with `request.idempotency-key-reused`.
 8. **Error codes.** NEW codes in `internal/errcode/catalog_selfservice.go`: `self-service.check-failed` (422), `self-service.request-in-flight` (409) and `self-service.request-not-found` (404). A missing blueprint keeps `self-service.blueprint-not-found` (`catalog_selfservice.go:8`).
+
+## Contract
+
+The tables of each dialect. A time is Unix milliseconds. `text` is TEXT in both dialects. `integer` is INTEGER in SQLite and `bigint` in PostgreSQL. Each column is NOT NULL.
+
+`self_service_requests`:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | text | Primary key: `req-` and 1 to 64 lowercase letters and digits |
+| `namespace_id` | text | Foreign key to `namespaces (id)` |
+| `blueprint`, `name` | text | The reference of the request in the namespace |
+| `home_json` | text | The home, as JSON |
+| `ensure` | text | Empty before the first applied revision, else `present` or `absent` |
+| `unit_name` | text | The unit name of the first submit. It never changes. |
+| `unit_tool`, `unit_id` | text | The unit by its stable ID. Both are empty before the unit exists. |
+| `quota_scopes_json` | text | The scopes of the quota keys, as a JSON list. The namespace, the blueprint and the kind `units` come from the request. |
+| `last_revision` | integer | The number of the last revision, from 1 |
+| `applied_revision` | integer | The number of the last applied revision, or 0. At most `last_revision`. |
+| `version` | integer | Grows on each write, from 1 |
+| `created_at_ms`, `updated_at_ms` | integer | Times |
+
+Keys and indexes: UNIQUE (`namespace_id`, `blueprint`, `name`). Index `self_service_requests_namespace_id` on (`namespace_id`, `id`). Unique index `self_service_requests_unit` on (`unit_id`) where `unit_id` is not empty, so one request owns a unit.
+
+`self_service_revisions`:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `request_id`, `number` | text, integer | Primary key. `request_id` is a foreign key to `self_service_requests (id)`. The namespace comes from the request. |
+| `origin` | text | `api` or `git` |
+| `state` | text | One of the 12 states of `selfservice.RevisionState` |
+| `operation` | text | `create`, `update`, `destroy` or `none` |
+| `blueprint_version` | integer | The pinned version, equal to the pin of the document |
+| `git_commit` | text | The commit of a revision from git, else empty |
+| `job_id`, `job_version` | text, integer | The job, or empty and 0 |
+| `submitted_by`, `agent`, `reason` | text | History text |
+| `reservation_id` | text | The quota reservation, or empty |
+| `deadline_at_ms` | integer | The deadline |
+| `document_json` | text | The document, at most 64 KiB |
+| `record_json` | text | The break glass, the combined decision, the engine decisions, the failures and the quota usage, as JSON, at most 1 MiB |
+| `created_at_ms`, `updated_at_ms` | integer | Times |
+
+Indexes: unique index `self_service_revisions_in_flight` on (`request_id`) for the states that are not terminal, so a request has one revision in flight. Index `self_service_revisions_reservation` on (`reservation_id`) where it is not empty.
+
+The store. `S` is `*sql.Tx` in SQLite and `pgx.Tx` in PostgreSQL:
+
+```go
+type SelfServiceUnits func(tx S) selfservice.UnitTx
+
+func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.RequestStore
+```
+
+`RequestStore` implements `selfservice.Store` (`internal/selfservice/ports.go:19`) with the errors that the port documents. It also returns:
+
+- `selfservice.ErrLimit` for a submit above `MaxRequests` or `MaxInFlight` of a namespace (`internal/selfservice/selfservice.go:103`), and for a text or a JSON value above its limit.
+- `selfservice.ErrInvalid` for a `ListFilter` with a limit outside 0 to 1000 or an unknown state. The limit 0 gives 100 requests.
+- `quota.ErrConflict` for a new reservation that a revision holds, that ended, or that ends at another time.
+- `selfservice.ErrTransition` for a `Change` to `superseded`. Only a submit from git supersedes a revision.
+- `selfservicestore.ErrCorruptRequest` for a stored row that fails its checks.
+
+Both tables are in the backup, after `self_service_blueprint_versions`.
 
 ## Structure
 
@@ -30,6 +91,7 @@ The service is an unexported type `requests` that only `NewRequests` builds. The
 | HTTP handler | Body limit, strict decode, and the actions `self-service:request` and `self-service:read` on the namespace | A document above 64 KiB gives 413. A token without the action gets 403 and an audit entry. |
 | service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
 | port adapter | The store refuses a revision with no deadline and a unit that another request owns, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
+| port adapter, read | The store decodes each row strictly and applies the rules of the document, the decision and the names again. The check of a staged backup calls the same functions. | A changed row gives `selfservicestore.ErrCorruptRequest`, and a restore of it gives `backup.ErrCorrupt`. |
 
 ## Diagrams
 
@@ -97,15 +159,15 @@ S --> R
 
 - `pkg/dustpan/selfservice.go` and `pkg/dustpan/builtin_stores.go` wire the new store and routes.
 - `internal/store/sqlite/migrations/0168_baseline.sql` and `internal/store/postgres/migrations/0168_baseline.sql` get the new tables. No tag shipped, so no new migration file.
-- `internal/servertest/servertest.go:856` adds the request store next to the blueprint store.
+- `internal/servertest/servertest.go:859` adds the request store next to the blueprint store.
 - `docs/reference/self-service-api.md` lists the new routes.
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
-Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners. The API says why.
 
-- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
-- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`self-service`). The first change that lands adds the sentinel and the code. Each later change reuses them.
-- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the sentinel `runner.ErrPoolRequired`, which is on main. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the code `runner.pool-required`, which is on main in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`self-service`). This change reuses the sentinel and the code.
+- **Why this code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
 - **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
 - **When.** The check runs at the request, before any write. If the last pool goes away after the check, the existing failure path of the job start applies. When no pool exists, that failure path writes an audit entry with the code `runner.pool-required` and leaves no queued job.

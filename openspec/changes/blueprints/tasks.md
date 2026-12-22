@@ -4,7 +4,7 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Run `selfservicetest.Run` and `selfservicetest.RunUnitTx` against the NEW SQL request stores, in internal/store/sqlite/self_service_requests_test.go (NEW) and internal/store/postgres/self_service_requests_test.go (NEW). Check: TestSelfServiceRequestsConformance
+- [ ] 1.1 (Open: `selfservicetest.Run` passes on both dialects with a test double of `selfservice.UnitTx`. `RunUnitTx` needs the adapters of task 2.2.) Run `selfservicetest.Run` and `selfservicetest.RunUnitTx` against the NEW SQL request stores, in internal/store/sqlite/self_service_requests_test.go (NEW) and internal/store/postgres/self_service_requests_test.go (NEW). Check: TestSelfServiceRequestsConformance
 - [ ] 1.2 Add failing service tests in internal/selfservicesvc/requests_test.go (NEW). Cover a bad input, a quota refusal, a blueprint of another namespace, a revision in flight and a missing action. Check: TestRequestsSubmit
 - [ ] 1.3 Failing tests for the durable operations `self-service.start` and `self-service.quota`, in internal/selfservicesvc/requests_durable_test.go (NEW). Check: TestRequestsStartAndQuota
 - [ ] 1.4 Failing handler tests for each route, the Idempotency-Key retry and conflict, the body limit and the denial audit, in internal/api/selfservice/requests_test.go (NEW). Check: TestRequestRoutes
@@ -12,7 +12,7 @@
 
 ## 2. Build
 
-- [ ] 2.1 Add the request and revision tables to internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql, the queries, and the adapters in internal/store/sqlite/self_service_requests.go (NEW) and internal/store/postgres/self_service_requests.go (NEW). Regenerate with `make generate`. Check: `go test ./internal/store/sqlite/ -run TestSelfServiceRequests` passes, and the same on PostgreSQL
+- [x] 2.1 Add the request and revision tables to internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql, the queries, and the adapters in internal/store/sqlite/self_service_requests.go (NEW) and internal/store/postgres/self_service_requests.go (NEW). Regenerate with `make generate`. Add both tables to the backup. Check: `go test ./internal/store/sqlite/ -run TestSelfServiceRequests` passes, and the same on PostgreSQL
 - [ ] 2.2 Implement the adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in internal/selfservicesvc/units.go (NEW). Check: `go test ./internal/selfservicesvc/...` passes
 - [ ] 2.3 Implement the request service and the two durable handlers in internal/selfservicesvc/requests.go (NEW). Check: `go test ./internal/selfservicesvc/...` passes
 - [ ] 2.4 Add the error codes `self-service.check-failed`, `self-service.request-in-flight` and `self-service.request-not-found` to internal/errcode/catalog_selfservice.go. Check: `go test ./internal/errcode/...` passes

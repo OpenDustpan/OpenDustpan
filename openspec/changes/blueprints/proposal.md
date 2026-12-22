@@ -2,7 +2,7 @@
 version: 7
 ---
 
-Roadmap: `docs/roadmap.md:360` (Blueprints).
+Roadmap: `docs/roadmap.md:361` (Blueprints).
 
 ## Why
 
@@ -58,8 +58,8 @@ Out of scope:
 
 Depends on (both are on main):
 
-- add-sql-adapter-quota-counter. Proof: `internal/store/sqlite/quota.go:35` and `internal/store/postgres/quota.go:36` implement `quota.Counter`.
-- wire-self-service-blueprints-binary. Proof: `pkg/dustpan/builtin_stores.go:425` and `:444` call `WithSelfServiceBlueprints`.
+- add-sql-adapter-quota-counter. Proof: `internal/store/sqlite/quota.go:36` and `internal/store/postgres/quota.go:37` implement `quota.Counter`.
+- wire-self-service-blueprints-binary. Proof: `pkg/dustpan/builtin_stores.go:488` and `:507` call `WithSelfServiceBlueprints`.
 
 ## Usability
 
@@ -88,7 +88,7 @@ Each fact names its file, line and symbol on main. The change specifies only the
 - The Idempotency-Key parser: `pkg/idempotency/idempotency.go:73` (`ParseKey`).
 - The code for a missing blueprint: `internal/errcode/catalog_selfservice.go:8` (`self-service.blueprint-not-found`).
 
-What main does not have. Proof: `rg -ln "selfservice\.(Store|Submission|UnitTx|UnitProvisioner)\b" --glob '!internal/selfservice/**' .` returns no Go file. `rg -n "CREATE TABLE \S*self_service" internal/store/*/migrations` returns only the two blueprint tables of each dialect.
+What main did not have before task 2.1 of this change. Proof at 6726d8f: `rg -ln "selfservice\.(Store|Submission|UnitTx|UnitProvisioner)\b" --glob '!internal/selfservice/**' .` returns no Go file. `rg -n "CREATE TABLE \S*self_service" internal/store/*/migrations` returns only the two blueprint tables of each dialect.
 
 ## ADR check
 
@@ -97,8 +97,8 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 **ADR 110: The Catalog: a gateway of declarative requests on the job model** (not owner-tagged by the rule of `openspec/project.md`. Its context records decisions of the owner of 17 October 2026).
 
 - Decisions that apply: 1 (current, with ADR 272), 2 (current), 4 (current), 6 (current), 7 (current), 8 (current).
-- Changed by: ADR 210 changes. ADR 218 extends. ADR 222 supersedes decision 9. ADR 225 changes decision 9. ADR 286 changes. ADR 305 extends. ADR 308 extends.
-- Current rule: this ADR, with ADR 210, 218, 222, 225, 286, 305, 308.
+- Changed by: ADR 210 changes. ADR 218 extends. ADR 222 supersedes decision 9. ADR 225 changes decision 9. ADR 286 changes. ADR 305 extends. ADR 308 extends. ADR 407 changes decision 5, only for requests of the origin `rollout`.
+- Current rule: this ADR, with ADR 210, 218, 222, 225, 286, 305, 308, 407.
 - Quote: "One request, one unit. A Catalog request asks for one unit from one blueprint, in the namespace of the request."
 - Quote: "A request has revisions. Each submit of a document makes a new revision of the request, with a number that grows by 1."
 - Quote: "The Catalog makes the unit before its first job. A job needs a unit with a stable unit ID (ADR 100 decision 2)."
@@ -149,8 +149,8 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 **ADR 272: The public SDK surface** (decisions 1 to 3 are owner decisions).
 
 - Decisions that apply: 4 (current).
-- Changed by: ADR 364 extends decision 4.
-- Current rule: this ADR, with ADR 364.
+- Changed by: ADR 364 extends decision 4. ADR 430 changes decision 4.
+- Current rule: this ADR, with ADR 364, 430.
 - Quote: "A package is SDK only when it is `pkg/dustpan`, when it declares a type that the port closure reaches, or when it is the conformance suite of a port that the closure reaches. Any other package moves to `internal/`."
 - Effect: The change uses `internal/selfservice` and `internal/quota` and adds no package under `pkg/`.
 - Conflict: none.
@@ -177,6 +177,6 @@ Questions considered and answered:
 - Can a request use a blueprint of another namespace? ADR 218 decision 3: no, answered as not found.
 - How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:235`).
 - What does the request service leave for later? Check, Options, Render, Cancel and the expire schedule. A reservation still ends at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check (`internal/quota/counter.go:140`).
-- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the code `runner.pool-required`, which is on main (design.md, "Runner pool required").
 
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Regrounded by hand against main at bdc9ea147.
+Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Regrounded by hand against main at bdc9ea147, and the facts of "What main already does" again at 6726d8f.
