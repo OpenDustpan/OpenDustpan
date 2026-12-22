@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/noprofiles"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -92,7 +93,7 @@ func readFailStart(
 		Fences:       readFailFences{fence: fence},
 		Denials:      fx.Denials,
 		RefProtected: nil,
-		Profiles:     NoProfiles{},
+		Profiles:     noprofiles.Port{},
 		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
@@ -214,21 +215,4 @@ type readFailFences struct{ fence namespace.Fence }
 
 func (f readFailFences) Fence(context.Context, namespace.Name) (namespace.Fence, error) {
 	return f.fence, nil
-}
-
-// NoProfiles is the profile port of a job service in a test where no attached
-// profile covers a unit.
-type NoProfiles struct{}
-
-// HasProfiles answers that no profile covers the unit.
-func (NoProfiles) HasProfiles(context.Context, identity.Object) (bool, error) { return false, nil }
-
-// OwnLocation answers no.
-func (NoProfiles) OwnLocation(context.Context, identity.Object, job.Location) (bool, error) {
-	return false, nil
-}
-
-// FixProfiles answers no pin.
-func (NoProfiles) FixProfiles(context.Context, identity.Object) ([]job.ProfilePin, error) {
-	return nil, nil
 }

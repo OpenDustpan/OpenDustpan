@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/noprofiles"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -281,7 +281,7 @@ func destroyApprovalService(t *testing.T, at time.Time) destroyApprovalRig {
 	cfg.Executors = []job.Executor{destroyApprovalExecutor{Executor: nil}}
 	cfg.Authorizer, cfg.Fences = identity.AdminOnly{}, destroyApprovalFence{}
 	cfg.Denials = destroyApprovalDenials{}
-	cfg.Profiles = jobtest.NoProfiles{}
+	cfg.Profiles = noprofiles.Port{}
 	cfg.Now, cfg.Log = func() time.Time { return at }, slog.New(slog.DiscardHandler)
 	cfg.Approvers = &gate.ApproverPolicy{Production: false, IsDev: nil}
 
