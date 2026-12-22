@@ -73,6 +73,20 @@ var devColumnDecisions = map[string]devDecision{
 	},
 	"passkeys.principal_id":        {strip: true, reason: "passkey of a removed principal"},
 	"mfa_totp_factors.person_id":   {strip: true, reason: "TOTP factor of a removed principal"},
+	"principals.external_username": {strip: false, reason: "name of the account, removed with its row"},
+	"principals.classified_by":     {strip: false, reason: "history text of who classified the principal"},
+	"principals.owner_id": {
+		strip: false, reason: "label of who answers for the principal; it gives no access",
+	},
+	"service_classification_rules.owner_id": {
+		strip: false, reason: "label of who answers for the rule; it gives no access",
+	},
+	"service_classification_rules.created_by": {
+		strip: false, reason: "history text of who made the rule",
+	},
+	"service_classification_rules.existing_principals": {
+		strip: false, reason: "a choice of the last write, not a principal",
+	},
 	"trust_rules.created_by":       {strip: false, reason: "history text of who made the trust rule"},
 	"group_mappings.created_by":    {strip: false, reason: "history text of who made the group mapping"},
 	"grants.subject_kind":          {strip: false, reason: "a kind word, not a subject"},

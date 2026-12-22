@@ -85,6 +85,7 @@ type AccessStorePorts interface {
 type principalStorePorts interface {
 	principal.Store
 	principal.BreakGlassNoticeStore
+	principal.ClassificationStore
 	principal.BreakGlassSignInReader
 }
 

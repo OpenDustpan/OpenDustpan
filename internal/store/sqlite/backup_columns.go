@@ -309,8 +309,15 @@ func sqliteBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table:   "gate_references",
-			columns: []string{"ref_kind", "ref_id", backupColNamespaceID, backupColScopeKey, "owner_kind", "owner_id"},
+			table: "gate_references",
+			columns: []string{
+				"ref_kind",
+				"ref_id",
+				backupColNamespaceID,
+				backupColScopeKey,
+				"owner_kind",
+				backupColOwnerID,
+			},
 		},
 		{
 			table: "gate_records",
@@ -493,6 +500,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSelfServiceBackupTables(),
 		sqliteQuotaBackupTables(),
 		sqliteTrustRuleBackupTables(),
+		sqliteClassificationBackupTables(),
 		sqliteAgentRecordBackupTables(),
 		sqliteUnmanagedBackupTables(),
 		sqliteBreakGlassReviewBackupTables(),
@@ -990,6 +998,8 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				"external_source", "external_id", "external_username", "classification_rule_id", "classified_at_ms",
+				"classified_by", backupColOwnerID,
 			},
 		},
 		{

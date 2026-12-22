@@ -213,7 +213,18 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1)),
+    external_source        TEXT    NOT NULL DEFAULT '',
+    external_id            TEXT    NOT NULL DEFAULT '',
+    external_username      TEXT    NOT NULL DEFAULT '',
+    classification_rule_id TEXT    NOT NULL DEFAULT '',
+    classified_at_ms       INTEGER NOT NULL DEFAULT 0,
+    classified_by          TEXT    NOT NULL DEFAULT '',
+    owner_id               TEXT    NOT NULL DEFAULT '',
+    CHECK ((external_source = '') = (external_id = '') AND (external_source = '') = (external_username = '')),
+    CHECK ((classification_rule_id = '') = (classified_at_ms = 0) AND (classification_rule_id = '') = (classified_by = '')),
+    CHECK (classification_rule_id = '' OR (kind = 'service' AND external_id <> ''))
+) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1551,6 +1562,19 @@ CREATE TABLE trust_rules (
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
 ) STRICT;
 
+CREATE TABLE service_classification_rules (
+    id                  TEXT    NOT NULL PRIMARY KEY,
+    namespace_id        TEXT    REFERENCES namespaces (id),
+    kind                TEXT    NOT NULL CHECK (kind IN ('claim', 'glob', 'ldap-group', 'ldap-ou')),
+    matcher             TEXT    NOT NULL,
+    existing_principals TEXT    NOT NULL CHECK (existing_principals IN ('refuse', 'skip', 'confirm', 'apply')),
+    owner_id            TEXT    NOT NULL,
+    created_by          TEXT    NOT NULL,
+    created_at_ms       INTEGER NOT NULL,
+    updated_at_ms       INTEGER NOT NULL,
+    revision            INTEGER NOT NULL CHECK (revision >= 1)
+) STRICT;
+
 CREATE TABLE self_service_blueprints (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     name             TEXT    NOT NULL,
@@ -2155,6 +2179,7 @@ CREATE INDEX state_versions_workspace_finalized ON state_versions (workspace_id,
 
 CREATE INDEX agent_sponsor_sponsor ON agent_sponsor (sponsor_id);
 
+CREATE UNIQUE INDEX principals_external ON principals (external_source, external_id) WHERE external_id <> '' AND deleted_at_ms IS NULL;
 CREATE UNIQUE INDEX principals_subject ON principals (subject) WHERE deleted_at_ms IS NULL;
 
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups (name_key) WHERE deleted_at_ms IS NULL;

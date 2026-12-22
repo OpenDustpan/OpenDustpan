@@ -1917,6 +1917,79 @@ SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.upd
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject = sqlc.arg('subject') AND p.deleted_at_ms IS NULL;
 
+-- name: CountPersonRecords :one
+-- Counts the rows that only a person can have: a sponsor of an agent, a
+-- password, a passkey and a second factor.
+SELECT COUNT(*) FROM principals p
+WHERE p.id = sqlc.arg('id') AND (
+  EXISTS (SELECT 1 FROM agent_sponsor a WHERE a.sponsor_id = p.id)
+  OR EXISTS (SELECT 1 FROM local_users l WHERE l.principal_id = p.id)
+  OR EXISTS (SELECT 1 FROM passkeys k WHERE k.principal_id = p.id)
+  OR EXISTS (SELECT 1 FROM mfa_totp_factors f WHERE f.person_id = p.id));
+
+-- name: GetExternalPrincipal :one
+-- Reads the principal of an external account by its ID.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
+FROM principals p
+WHERE p.id = sqlc.arg('id') AND p.external_id <> '' AND p.deleted_at_ms IS NULL;
+
+-- name: GetExternalPrincipalByKey :one
+-- Reads the principal of an external account by the stable key of the account.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
+FROM principals p
+WHERE p.external_source = CAST(sqlc.arg('external_source') AS TEXT) AND p.external_id = CAST(sqlc.arg('external_id') AS TEXT) AND p.external_id <> ''
+  AND p.deleted_at_ms IS NULL;
+
+-- name: ListUnclassifiedExternalPrincipals :many
+-- Reads the principals of external accounts of one scope that no rule
+-- classified. An empty namespace is the installation. The principals of a
+-- namespace are not in the scope of the installation.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
+FROM principals p
+WHERE p.external_id <> '' AND p.classification_rule_id = '' AND p.deleted_at_ms IS NULL
+  AND COALESCE(p.namespace_id, '') = (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(sqlc.arg('namespace') AS TEXT)), '?') END)
+ORDER BY p.id;
+
+-- name: SetPrincipalClassification :execrows
+-- Makes a principal of an external account a service principal, with the rule
+-- that did it. Defense in depth: the caller refuses a break-glass account
+-- before this statement; the condition stays so that the statement alone never
+-- classifies one.
+UPDATE principals SET kind = 'service', classification_rule_id = sqlc.arg('rule_id'), classified_at_ms = sqlc.arg('at_ms'),
+  classified_by = sqlc.arg('classified_by'), updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE id = sqlc.arg('id') AND external_id <> '' AND classification_rule_id = '' AND break_glass = 0 AND deleted_at_ms IS NULL;
+
+-- name: ClearPrincipalClassification :execrows
+-- Makes a classified principal of the installation a person again.
+UPDATE principals SET kind = 'person', classification_rule_id = '', classified_at_ms = 0, classified_by = '',
+  updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE id = sqlc.arg('id') AND classification_rule_id <> '' AND namespace_id IS NULL AND deleted_at_ms IS NULL;
+
+-- name: SetPrincipalExternalAccount :execrows
+-- Gives a new principal its external account. It changes no principal that has
+-- one.
+UPDATE principals SET external_source = sqlc.arg('external_source'), external_id = sqlc.arg('external_id'),
+  external_username = sqlc.arg('external_username')
+WHERE id = sqlc.arg('id') AND external_id = '' AND deleted_at_ms IS NULL;
+
+-- name: SetPrincipalExternalName :execrows
+UPDATE principals SET external_username = sqlc.arg('external_username'), display_name = sqlc.arg('display_name'),
+  updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND external_id <> '' AND deleted_at_ms IS NULL;
+
+-- name: SetPrincipalOwner :execrows
+UPDATE principals SET owner_id = sqlc.arg('owner_id'), updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND external_id <> '' AND deleted_at_ms IS NULL;
+
 -- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
@@ -7219,6 +7292,43 @@ SELECT DISTINCT issuer_url FROM issuer_settings WHERE issuer_url <> '' ORDER BY 
 -- the settings. No row, or another URL, writes nothing.
 UPDATE issuer_settings SET copy_check = sqlc.arg(copy_check)
 WHERE namespace_id = sqlc.arg(namespace_id) AND issuer_url = sqlc.arg(issuer_url);
+
+-- name: CountServiceClassificationRules :one
+-- Counts the rules of one scope. An empty namespace is the installation.
+SELECT COUNT(*) FROM service_classification_rules r
+WHERE COALESCE(r.namespace_id, '') = (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(sqlc.arg('namespace') AS TEXT)), '?') END);
+
+-- name: DeleteServiceClassificationRule :execrows
+DELETE FROM service_classification_rules
+WHERE id = sqlc.arg('id') AND revision = sqlc.arg('revision');
+
+-- name: GetServiceClassificationRule :one
+-- Reads a rule of one scope. An empty namespace is the installation.
+SELECT r.id, CAST(CASE WHEN r.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = r.namespace_id) END AS TEXT) AS namespace, r.kind, r.matcher, r.existing_principals, r.owner_id, r.created_by,
+  r.created_at_ms, r.updated_at_ms, r.revision
+FROM service_classification_rules r
+WHERE r.id = sqlc.arg('id') AND COALESCE(r.namespace_id, '') = (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(sqlc.arg('namespace') AS TEXT)), '?') END);
+
+-- name: InsertServiceClassificationRule :execrows
+INSERT INTO service_classification_rules (id, namespace_id, kind, matcher, existing_principals, owner_id, created_by,
+  created_at_ms, updated_at_ms, revision)
+VALUES (sqlc.arg('id'), (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = CAST(sqlc.arg('namespace') AS TEXT)), '') END), sqlc.arg('kind'), sqlc.arg('matcher'), sqlc.arg('existing_principals'), sqlc.arg('owner_id'), sqlc.arg('created_by'),
+  sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms'), sqlc.arg('revision'))
+ON CONFLICT DO NOTHING;
+
+-- name: ListServiceClassificationRules :many
+-- Reads the rules of one scope. An empty namespace is the installation.
+SELECT r.id, CAST(CASE WHEN r.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = r.namespace_id) END AS TEXT) AS namespace, r.kind, r.matcher, r.existing_principals, r.owner_id, r.created_by,
+  r.created_at_ms, r.updated_at_ms, r.revision
+FROM service_classification_rules r
+WHERE COALESCE(r.namespace_id, '') = (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(sqlc.arg('namespace') AS TEXT)), '?') END)
+ORDER BY r.created_at_ms, r.id;
+
+-- name: UpdateServiceClassificationRule :execrows
+UPDATE service_classification_rules SET kind = sqlc.arg('kind'), matcher = sqlc.arg('matcher'),
+  existing_principals = sqlc.arg('existing_principals'), owner_id = sqlc.arg('owner_id'), updated_at_ms = sqlc.arg('updated_at_ms'),
+  revision = sqlc.arg('revision')
+WHERE id = sqlc.arg('id') AND revision = sqlc.arg('stored_revision');
 
 -- name: InsertTrustRule :execrows
 -- The caller checks the fence and the principal in the same transaction. A

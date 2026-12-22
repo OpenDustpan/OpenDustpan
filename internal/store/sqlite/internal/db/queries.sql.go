@@ -919,6 +919,26 @@ func (q *Queries) ClearNameLocks(ctx context.Context, arg ClearNameLocksParams) 
 	return result.RowsAffected()
 }
 
+const clearPrincipalClassification = `-- name: ClearPrincipalClassification :execrows
+UPDATE principals SET kind = 'person', classification_rule_id = '', classified_at_ms = 0, classified_by = '',
+  updated_at_ms = CAST(?1 AS INTEGER)
+WHERE id = ?2 AND classification_rule_id <> '' AND namespace_id IS NULL AND deleted_at_ms IS NULL
+`
+
+type ClearPrincipalClassificationParams struct {
+	AtMs int64
+	ID   string
+}
+
+// Makes a classified principal of the installation a person again.
+func (q *Queries) ClearPrincipalClassification(ctx context.Context, arg ClearPrincipalClassificationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearPrincipalClassification, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const closeJournal = `-- name: CloseJournal :exec
 UPDATE updates SET journal_closed = 1
 WHERE stack_id = ? AND id = ?
@@ -1985,6 +2005,24 @@ func (q *Queries) CountPendingStateVersions(ctx context.Context, workspaceID str
 	return count, err
 }
 
+const countPersonRecords = `-- name: CountPersonRecords :one
+SELECT COUNT(*) FROM principals p
+WHERE p.id = ?1 AND (
+  EXISTS (SELECT 1 FROM agent_sponsor a WHERE a.sponsor_id = p.id)
+  OR EXISTS (SELECT 1 FROM local_users l WHERE l.principal_id = p.id)
+  OR EXISTS (SELECT 1 FROM passkeys k WHERE k.principal_id = p.id)
+  OR EXISTS (SELECT 1 FROM mfa_totp_factors f WHERE f.person_id = p.id))
+`
+
+// Counts the rows that only a person can have: a sponsor of an agent, a
+// password, a passkey and a second factor.
+func (q *Queries) CountPersonRecords(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPersonRecords, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPrincipals = `-- name: CountPrincipals :one
 SELECT COUNT(*) FROM principals
 WHERE deleted_at_ms IS NULL
@@ -2385,6 +2423,19 @@ WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
 
 func (q *Queries) CountSelfServiceBlueprints(ctx context.Context, namespace string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countSelfServiceBlueprints, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countServiceClassificationRules = `-- name: CountServiceClassificationRules :one
+SELECT COUNT(*) FROM service_classification_rules r
+WHERE COALESCE(r.namespace_id, '') = (CASE WHEN CAST(?1 AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(?1 AS TEXT)), '?') END)
+`
+
+// Counts the rules of one scope. An empty namespace is the installation.
+func (q *Queries) CountServiceClassificationRules(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countServiceClassificationRules, namespace)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -5504,6 +5555,24 @@ func (q *Queries) DeleteSecretKeysOfStack(ctx context.Context, stackID string) e
 	return err
 }
 
+const deleteServiceClassificationRule = `-- name: DeleteServiceClassificationRule :execrows
+DELETE FROM service_classification_rules
+WHERE id = ?1 AND revision = ?2
+`
+
+type DeleteServiceClassificationRuleParams struct {
+	ID       string
+	Revision int64
+}
+
+func (q *Queries) DeleteServiceClassificationRule(ctx context.Context, arg DeleteServiceClassificationRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteServiceClassificationRule, arg.ID, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteSetting = `-- name: DeleteSetting :exec
 DELETE FROM settings WHERE scope_id = ?1 AND key = ?2
 `
@@ -8230,6 +8299,126 @@ func (q *Queries) GetExchangePrincipal(ctx context.Context, id string) (GetExcha
 		&i.Namespace,
 		&i.DeletedAtMs,
 		&i.DisabledAtMs,
+	)
+	return i, err
+}
+
+const getExternalPrincipal = `-- name: GetExternalPrincipal :one
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
+FROM principals p
+WHERE p.id = ?1 AND p.external_id <> '' AND p.deleted_at_ms IS NULL
+`
+
+type GetExternalPrincipalRow struct {
+	ID                   string
+	Subject              string
+	DisplayName          string
+	Kind                 string
+	Source               string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	DisabledAtMs         sql.NullInt64
+	Namespace            string
+	BreakGlass           bool
+	GroupCount           int64
+	ExternalSource       string
+	ExternalID           string
+	ExternalUsername     string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
+// Reads the principal of an external account by its ID.
+func (q *Queries) GetExternalPrincipal(ctx context.Context, id string) (GetExternalPrincipalRow, error) {
+	row := q.db.QueryRowContext(ctx, getExternalPrincipal, id)
+	var i GetExternalPrincipalRow
+	err := row.Scan(
+		&i.ID,
+		&i.Subject,
+		&i.DisplayName,
+		&i.Kind,
+		&i.Source,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.DisabledAtMs,
+		&i.Namespace,
+		&i.BreakGlass,
+		&i.GroupCount,
+		&i.ExternalSource,
+		&i.ExternalID,
+		&i.ExternalUsername,
+		&i.ClassificationRuleID,
+		&i.ClassifiedAtMs,
+		&i.ClassifiedBy,
+		&i.OwnerID,
+	)
+	return i, err
+}
+
+const getExternalPrincipalByKey = `-- name: GetExternalPrincipalByKey :one
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
+FROM principals p
+WHERE p.external_source = CAST(?1 AS TEXT) AND p.external_id = CAST(?2 AS TEXT) AND p.external_id <> ''
+  AND p.deleted_at_ms IS NULL
+`
+
+type GetExternalPrincipalByKeyParams struct {
+	ExternalSource string
+	ExternalID     string
+}
+
+type GetExternalPrincipalByKeyRow struct {
+	ID                   string
+	Subject              string
+	DisplayName          string
+	Kind                 string
+	Source               string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	DisabledAtMs         sql.NullInt64
+	Namespace            string
+	BreakGlass           bool
+	GroupCount           int64
+	ExternalSource       string
+	ExternalID           string
+	ExternalUsername     string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
+// Reads the principal of an external account by the stable key of the account.
+func (q *Queries) GetExternalPrincipalByKey(ctx context.Context, arg GetExternalPrincipalByKeyParams) (GetExternalPrincipalByKeyRow, error) {
+	row := q.db.QueryRowContext(ctx, getExternalPrincipalByKey, arg.ExternalSource, arg.ExternalID)
+	var i GetExternalPrincipalByKeyRow
+	err := row.Scan(
+		&i.ID,
+		&i.Subject,
+		&i.DisplayName,
+		&i.Kind,
+		&i.Source,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.DisabledAtMs,
+		&i.Namespace,
+		&i.BreakGlass,
+		&i.GroupCount,
+		&i.ExternalSource,
+		&i.ExternalID,
+		&i.ExternalUsername,
+		&i.ClassificationRuleID,
+		&i.ClassifiedAtMs,
+		&i.ClassifiedBy,
+		&i.OwnerID,
 	)
 	return i, err
 }
@@ -12005,6 +12194,50 @@ func (q *Queries) GetSelfServiceBlueprintVersionOfDraft(ctx context.Context, arg
 	var number int64
 	err := row.Scan(&number)
 	return number, err
+}
+
+const getServiceClassificationRule = `-- name: GetServiceClassificationRule :one
+SELECT r.id, CAST(CASE WHEN r.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = r.namespace_id) END AS TEXT) AS namespace, r.kind, r.matcher, r.existing_principals, r.owner_id, r.created_by,
+  r.created_at_ms, r.updated_at_ms, r.revision
+FROM service_classification_rules r
+WHERE r.id = ?1 AND COALESCE(r.namespace_id, '') = (CASE WHEN CAST(?2 AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(?2 AS TEXT)), '?') END)
+`
+
+type GetServiceClassificationRuleParams struct {
+	ID        string
+	Namespace string
+}
+
+type GetServiceClassificationRuleRow struct {
+	ID                 string
+	Namespace          string
+	Kind               string
+	Matcher            string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
+}
+
+// Reads a rule of one scope. An empty namespace is the installation.
+func (q *Queries) GetServiceClassificationRule(ctx context.Context, arg GetServiceClassificationRuleParams) (GetServiceClassificationRuleRow, error) {
+	row := q.db.QueryRowContext(ctx, getServiceClassificationRule, arg.ID, arg.Namespace)
+	var i GetServiceClassificationRuleRow
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.Kind,
+		&i.Matcher,
+		&i.ExistingPrincipals,
+		&i.OwnerID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.Revision,
+	)
+	return i, err
 }
 
 const getSession = `-- name: GetSession :one
@@ -16574,6 +16807,46 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 		arg.PublishedAtMs,
 	)
 	return err
+}
+
+const insertServiceClassificationRule = `-- name: InsertServiceClassificationRule :execrows
+INSERT INTO service_classification_rules (id, namespace_id, kind, matcher, existing_principals, owner_id, created_by,
+  created_at_ms, updated_at_ms, revision)
+VALUES (?1, (CASE WHEN CAST(?2 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = CAST(?2 AS TEXT)), '') END), ?3, ?4, ?5, ?6, ?7,
+  ?8, ?9, ?10)
+ON CONFLICT DO NOTHING
+`
+
+type InsertServiceClassificationRuleParams struct {
+	ID                 string
+	Namespace          string
+	Kind               string
+	Matcher            string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
+}
+
+func (q *Queries) InsertServiceClassificationRule(ctx context.Context, arg InsertServiceClassificationRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertServiceClassificationRule,
+		arg.ID,
+		arg.Namespace,
+		arg.Kind,
+		arg.Matcher,
+		arg.ExistingPrincipals,
+		arg.OwnerID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+		arg.Revision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertSessionKey = `-- name: InsertSessionKey :execrows
@@ -24030,6 +24303,62 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 	return items, nil
 }
 
+const listServiceClassificationRules = `-- name: ListServiceClassificationRules :many
+SELECT r.id, CAST(CASE WHEN r.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = r.namespace_id) END AS TEXT) AS namespace, r.kind, r.matcher, r.existing_principals, r.owner_id, r.created_by,
+  r.created_at_ms, r.updated_at_ms, r.revision
+FROM service_classification_rules r
+WHERE COALESCE(r.namespace_id, '') = (CASE WHEN CAST(?1 AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(?1 AS TEXT)), '?') END)
+ORDER BY r.created_at_ms, r.id
+`
+
+type ListServiceClassificationRulesRow struct {
+	ID                 string
+	Namespace          string
+	Kind               string
+	Matcher            string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
+}
+
+// Reads the rules of one scope. An empty namespace is the installation.
+func (q *Queries) ListServiceClassificationRules(ctx context.Context, namespace string) ([]ListServiceClassificationRulesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listServiceClassificationRules, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListServiceClassificationRulesRow
+	for rows.Next() {
+		var i ListServiceClassificationRulesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Kind,
+			&i.Matcher,
+			&i.ExistingPrincipals,
+			&i.OwnerID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionKeys = `-- name: ListSessionKeys :many
 SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
 FROM session_keys
@@ -25226,6 +25555,83 @@ func (q *Queries) ListTrustRulesOfNamespace(ctx context.Context, namespace strin
 			&i.Revision,
 			&i.SpiffeIDPattern,
 			&i.BundleID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnclassifiedExternalPrincipals = `-- name: ListUnclassifiedExternalPrincipals :many
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  p.external_source, p.external_id, p.external_username, p.classification_rule_id, p.classified_at_ms, p.classified_by, p.owner_id
+FROM principals p
+WHERE p.external_id <> '' AND p.classification_rule_id = '' AND p.deleted_at_ms IS NULL
+  AND COALESCE(p.namespace_id, '') = (CASE WHEN CAST(?1 AS TEXT) = '' THEN '' ELSE COALESCE((SELECT sn.id FROM namespaces sn WHERE sn.name = CAST(?1 AS TEXT)), '?') END)
+ORDER BY p.id
+`
+
+type ListUnclassifiedExternalPrincipalsRow struct {
+	ID                   string
+	Subject              string
+	DisplayName          string
+	Kind                 string
+	Source               string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	DisabledAtMs         sql.NullInt64
+	Namespace            string
+	BreakGlass           bool
+	GroupCount           int64
+	ExternalSource       string
+	ExternalID           string
+	ExternalUsername     string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
+// Reads the principals of external accounts of one scope that no rule
+// classified. An empty namespace is the installation. The principals of a
+// namespace are not in the scope of the installation.
+func (q *Queries) ListUnclassifiedExternalPrincipals(ctx context.Context, namespace string) ([]ListUnclassifiedExternalPrincipalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnclassifiedExternalPrincipals, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnclassifiedExternalPrincipalsRow
+	for rows.Next() {
+		var i ListUnclassifiedExternalPrincipalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.DisplayName,
+			&i.Kind,
+			&i.Source,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DisabledAtMs,
+			&i.Namespace,
+			&i.BreakGlass,
+			&i.GroupCount,
+			&i.ExternalSource,
+			&i.ExternalID,
+			&i.ExternalUsername,
+			&i.ClassificationRuleID,
+			&i.ClassifiedAtMs,
+			&i.ClassifiedBy,
+			&i.OwnerID,
 		); err != nil {
 			return nil, err
 		}
@@ -30041,6 +30447,109 @@ func (q *Queries) SetPlacementRulePosition(ctx context.Context, arg SetPlacement
 	return err
 }
 
+const setPrincipalClassification = `-- name: SetPrincipalClassification :execrows
+UPDATE principals SET kind = 'service', classification_rule_id = ?1, classified_at_ms = ?2,
+  classified_by = ?3, updated_at_ms = CAST(?2 AS INTEGER)
+WHERE id = ?4 AND external_id <> '' AND classification_rule_id = '' AND break_glass = 0 AND deleted_at_ms IS NULL
+`
+
+type SetPrincipalClassificationParams struct {
+	RuleID       string
+	AtMs         int64
+	ClassifiedBy string
+	ID           string
+}
+
+// Makes a principal of an external account a service principal, with the rule
+// that did it. Defense in depth: the caller refuses a break-glass account
+// before this statement; the condition stays so that the statement alone never
+// classifies one.
+func (q *Queries) SetPrincipalClassification(ctx context.Context, arg SetPrincipalClassificationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setPrincipalClassification,
+		arg.RuleID,
+		arg.AtMs,
+		arg.ClassifiedBy,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setPrincipalExternalAccount = `-- name: SetPrincipalExternalAccount :execrows
+UPDATE principals SET external_source = ?1, external_id = ?2,
+  external_username = ?3
+WHERE id = ?4 AND external_id = '' AND deleted_at_ms IS NULL
+`
+
+type SetPrincipalExternalAccountParams struct {
+	ExternalSource   string
+	ExternalID       string
+	ExternalUsername string
+	ID               string
+}
+
+// Gives a new principal its external account. It changes no principal that has
+// one.
+func (q *Queries) SetPrincipalExternalAccount(ctx context.Context, arg SetPrincipalExternalAccountParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setPrincipalExternalAccount,
+		arg.ExternalSource,
+		arg.ExternalID,
+		arg.ExternalUsername,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setPrincipalExternalName = `-- name: SetPrincipalExternalName :execrows
+UPDATE principals SET external_username = ?1, display_name = ?2,
+  updated_at_ms = ?3
+WHERE id = ?4 AND external_id <> '' AND deleted_at_ms IS NULL
+`
+
+type SetPrincipalExternalNameParams struct {
+	ExternalUsername string
+	DisplayName      string
+	UpdatedAtMs      int64
+	ID               string
+}
+
+func (q *Queries) SetPrincipalExternalName(ctx context.Context, arg SetPrincipalExternalNameParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setPrincipalExternalName,
+		arg.ExternalUsername,
+		arg.DisplayName,
+		arg.UpdatedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setPrincipalOwner = `-- name: SetPrincipalOwner :execrows
+UPDATE principals SET owner_id = ?1, updated_at_ms = ?2
+WHERE id = ?3 AND external_id <> '' AND deleted_at_ms IS NULL
+`
+
+type SetPrincipalOwnerParams struct {
+	OwnerID     string
+	UpdatedAtMs int64
+	ID          string
+}
+
+func (q *Queries) SetPrincipalOwner(ctx context.Context, arg SetPrincipalOwnerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setPrincipalOwner, arg.OwnerID, arg.UpdatedAtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setProfileSettings = `-- name: SetProfileSettings :execrows
 UPDATE profiles
 SET deletion_protection = ?1
@@ -31867,6 +32376,41 @@ func (q *Queries) UpdateSelfServiceBlueprintDraft(ctx context.Context, arg Updat
 		arg.Namespace,
 		arg.Name,
 		arg.DraftVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateServiceClassificationRule = `-- name: UpdateServiceClassificationRule :execrows
+UPDATE service_classification_rules SET kind = ?1, matcher = ?2,
+  existing_principals = ?3, owner_id = ?4, updated_at_ms = ?5,
+  revision = ?6
+WHERE id = ?7 AND revision = ?8
+`
+
+type UpdateServiceClassificationRuleParams struct {
+	Kind               string
+	Matcher            string
+	ExistingPrincipals string
+	OwnerID            string
+	UpdatedAtMs        int64
+	Revision           int64
+	ID                 string
+	StoredRevision     int64
+}
+
+func (q *Queries) UpdateServiceClassificationRule(ctx context.Context, arg UpdateServiceClassificationRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateServiceClassificationRule,
+		arg.Kind,
+		arg.Matcher,
+		arg.ExistingPrincipals,
+		arg.OwnerID,
+		arg.UpdatedAtMs,
+		arg.Revision,
+		arg.ID,
+		arg.StoredRevision,
 	)
 	if err != nil {
 		return 0, err

@@ -103,6 +103,11 @@ const (
 	// TableTrustBundleVersions holds the stored versions of each trust
 	// bundle, with the PEM text. It moves with TableTrustBundles.
 	TableTrustBundleVersions = "trust_bundle_versions"
+	// TableServiceClassificationRules holds the rules that make external
+	// accounts service principals. A rule decides the kind of a principal, so
+	// the table moves with the principals table: a restore without
+	// server:restore-access never changes who counts as a person.
+	TableServiceClassificationRules = "service_classification_rules"
 	// TableAgentRecord holds the record of each principal of the kind agent:
 	// its fallback group, its creator and its time. A row names a principal
 	// by a foreign key and says who answers for the agent, so the table moves
@@ -147,6 +152,7 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,
+	TableServiceClassificationRules,
 	TableAgentRecord,
 	TableAgentSponsor,
 }

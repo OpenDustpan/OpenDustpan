@@ -37,7 +37,8 @@ Evidence for the claims above:
 
 - NEW stored classification rules of the installation and of a namespace. A rule has one kind: a condition on a claim of the token, an LDAP group or OU, or a glob on the external username. NEW routes, declared in the NEW file `internal/principalsvc/routes.go` with the adapter in the NEW file `internal/principalsvc/http.go`: `/api/dustpan/v1/service-classification-rules` for the installation and `/api/dustpan/v1/namespaces/{namespace}/service-classification-rules` for a namespace: list, create, update, delete, and `preview`.
 - NEW field `existingPrincipals` on create and update: `refuse` (the default), `skip`, `confirm` with `expectedDigest`, `apply` (ADR 369 decision 5).
-- NEW fields on the principal record: the external ID and its source, the classification with the ID of the rule that made it, and the owner. The API and the access review show them.
+- NEW stored values of a principal: the external ID and its source, the last external username, the classification (the ID of the rule, the time and the actor), and the owner. The Go type `principal.ExternalPrincipal` holds them. The API and the access review show them.
+- A rule cannot classify a break-glass account, the last site administrator, or a principal that sponsors an agent or has a password, a passkey or a second factor. The whole write then changes nothing.
 - A principal of kind `service` from an external source: keyed by its external ID, never by its name. It gets no console session, no MFA and no break-glass.
 - Each token exchange checks that the external account is still active in its source.
 - A rename into a glob makes the principal a service principal, with an audit entry. A rename out of it changes nothing. Only an administrator makes a service principal a person again, with an audit entry.
@@ -69,11 +70,11 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The kinds of a principal record, with `service`. (`pkg/principal/principal.go:117 (KindService)`)
-- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`. (`pkg/principal/principal.go:143 (const SourceLocal)`)
+- The kinds of a principal record: `person`, `service`, `workload` and `agent`. (`pkg/principal/principal.go (KindService)`)
+- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`, and `builtin` for the principals that the server makes. (`pkg/principal/principal.go (const SourceLocal)`)
 - The principal record, with no external ID and no owner. (`pkg/principal/principal.go:201 (type Principal)`)
 - The API makes a service principal of a namespace with the source `local`. (`pkg/principal/namespace.go:47`)
-- A trust rule names one principal. (`pkg/trustrule/trustrule.go:167 (Ref)`)
+- A trust rule names one principal by its ID. (`pkg/trustrule/trustrule.go (Rule.PrincipalID)`)
 - A trust rule matches string claims exactly. (`pkg/trustrule/jwt.go:508 (Rule.Matches)`)
 - The exchange of a token. (`internal/trustrulesvc/exchange.go:176 (Exchanger.Exchange)`)
 - The request checks the kind of the principal and the credential. (`pkg/identity/identity.go:136 (Principal.ActsAsPerson)`)

@@ -154,6 +154,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopySelfServiceTables()...)
 	tables = append(tables, pgCopyQuotaTables()...)
 	tables = append(tables, pgCopyTrustRuleTables()...)
+	tables = append(tables, pgCopyClassificationTables()...)
 	tables = append(tables, pgCopyAgentRecordTables()...)
 	tables = append(tables, pgCopyBreakGlassReviewTables()...)
 	tables = append(tables, pgCopyUnmanagedTables()...)
@@ -838,7 +839,8 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
 			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
-			"break_glass",
+			"break_glass", "external_source", "external_id", "external_username", "classification_rule_id",
+			"classified_at_ms", "classified_by", pgColOwnerID,
 		},
 		orderBy: []string{"id"},
 	}
@@ -2588,12 +2590,17 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	return checkStagedForgeLinks(ctx, pool, staging)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the classification rules, of the principals of external accounts
 // and of the agent records and their sponsors.
 func checkStagedTrustAndAgentRecords(
 	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
 ) error {
 	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+		return err
+	}
+
+	if err := checkStagedClassifications(ctx, pool, staging); err != nil {
 		return err
 	}
 

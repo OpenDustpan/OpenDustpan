@@ -335,6 +335,7 @@ const pkg/backup.TablePrincipals untyped string = "principals"
 const pkg/backup.TableProfileOpenSessions untyped string = "profile_open_sessions"
 const pkg/backup.TableRestores untyped string = "restores"
 const pkg/backup.TableRoles untyped string = "roles"
+const pkg/backup.TableServiceClassificationRules untyped string = "service_classification_rules"
 const pkg/backup.TableSessionGenerations untyped string = "principal_session_generations"
 const pkg/backup.TableSessionKeys untyped string = "session_keys"
 const pkg/backup.TableSessionPolicy untyped string = "session_policy"
@@ -1781,6 +1782,10 @@ const pkg/principal.DefaultRemovalAlertWindow time.Duration = 900000000000
 const pkg/principal.DemoSubject untyped string = "dev:demo"
 const pkg/principal.DevAdminSubject untyped string = "dev:admin"
 const pkg/principal.DevSubjectPrefix untyped string = "dev:"
+const pkg/principal.ExistingApply pkg/principal.ExistingPrincipals = "apply"
+const pkg/principal.ExistingConfirm pkg/principal.ExistingPrincipals = "confirm"
+const pkg/principal.ExistingRefuse pkg/principal.ExistingPrincipals = "refuse"
+const pkg/principal.ExistingSkip pkg/principal.ExistingPrincipals = "skip"
 const pkg/principal.FloorDisable untyped int = 1
 const pkg/principal.FloorWorkingPaths untyped int = 2
 const pkg/principal.GroupChangeAddMember pkg/principal.GroupChange = 0
@@ -1793,13 +1798,23 @@ const pkg/principal.KindPerson pkg/principal.Kind = "person"
 const pkg/principal.KindService pkg/principal.Kind = "service"
 const pkg/principal.KindWorkload pkg/principal.Kind = "workload"
 const pkg/principal.LocalSubjectPrefix untyped string = "local:"
+const pkg/principal.MatcherClaim pkg/principal.MatcherKind = "claim"
+const pkg/principal.MatcherGlob pkg/principal.MatcherKind = "glob"
+const pkg/principal.MatcherLDAPGroup pkg/principal.MatcherKind = "ldap-group"
+const pkg/principal.MatcherLDAPUnit pkg/principal.MatcherKind = "ldap-ou"
 const pkg/principal.MaxBreakGlassTestPeriod time.Duration = 3888000000000000
+const pkg/principal.MaxClassificationRules untyped int = 100
 const pkg/principal.MaxCursorLength untyped int = 512
+const pkg/principal.MaxExternalIDLength untyped int = 255
+const pkg/principal.MaxExternalSourceLength untyped int = 255
+const pkg/principal.MaxExternalUsernameLength untyped int = 255
+const pkg/principal.MaxGlobLength untyped int = 64
 const pkg/principal.MaxGroupClaimValueBytes untyped int = 256
 const pkg/principal.MaxGroupClaimValues untyped int = 1000
 const pkg/principal.MaxGroupSourceIDBytes untyped int = 128
 const pkg/principal.MaxLimit untyped int = 1000
 const pkg/principal.MaxMembershipGroupIDs untyped int = 100
+const pkg/principal.MaxReclassified untyped int = 10000
 const pkg/principal.MaxRemovalAlertCount untyped int = 10000
 const pkg/principal.MaxRemovalAlertPercent untyped int = 100
 const pkg/principal.MaxRemovalAlertWindow time.Duration = 86400000000000
@@ -3072,6 +3087,8 @@ func (*pkg/preferences.FieldError).Unwrap() []error
 func (*pkg/preferences.Service).Get(ctx context.Context, caller pkg/identity.Principal) (pkg/preferences.Document, error)
 func (*pkg/preferences.Service).Object(ctx context.Context, caller pkg/identity.Principal) string
 func (*pkg/preferences.Service).Update(ctx context.Context, caller pkg/identity.Principal, patch pkg/preferences.Patch, e pkg/audit.Entry, ifMatch *int64) (pkg/preferences.Result, error)
+func (*pkg/principal.ReclassifyError).Error() string
+func (*pkg/principal.ReclassifyError).Unwrap() error
 func (*pkg/principal.Service).AddMember(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, groupID string, principalID string) (pkg/principal.Membership, error)
 func (*pkg/principal.Service).BreakGlassTestPeriodNow(ctx context.Context) (time.Duration, error)
 func (*pkg/principal.Service).CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error)
@@ -3988,8 +4005,25 @@ func (pkg/preferences.Settings).Encode() (string, error)
 func (pkg/preferences.Settings).Validate() error
 func (pkg/principal.AdminOnlyGuard).CheckGroupGrants(_ context.Context, caller pkg/identity.Principal, _ string, _ string, _ pkg/principal.GroupChange) error
 func (pkg/principal.AdminOnlyGuard).CheckPrincipalGrants(_ context.Context, caller pkg/identity.Principal, _ string) error
+func (pkg/principal.Classification).At() time.Time
+func (pkg/principal.Classification).By() string
+func (pkg/principal.Classification).IsZero() bool
+func (pkg/principal.Classification).RuleID() pkg/principal.ClassificationRuleID
+func (pkg/principal.ClassificationRule).Fields() pkg/principal.ClassificationRuleFields
+func (pkg/principal.ClassificationRule).ID() pkg/principal.ClassificationRuleID
+func (pkg/principal.ClassificationRule).Matcher() pkg/principal.Matcher
+func (pkg/principal.ClassificationRule).Scope() pkg/principal.ClassificationScope
+func (pkg/principal.ClassificationRuleID).Validate() error
+func (pkg/principal.ClassificationScope).Namespace() pkg/namespace.Name
+func (pkg/principal.ClassificationScope).Validate() error
 func (pkg/principal.DevGuard).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/principal.DevGuard).OnRefused(f func(ctx context.Context, subject string)) pkg/principal.DevGuard
+func (pkg/principal.ExistingPrincipals).Decide(set pkg/principal.ReclassifySet, expectedDigest string) (pkg/principal.ReclassifySet, error)
+func (pkg/principal.ExternalAccount).Validate() error
+func (pkg/principal.ExternalKey).ID() string
+func (pkg/principal.ExternalKey).IsZero() bool
+func (pkg/principal.ExternalKey).Source() string
+func (pkg/principal.ExternalPrincipal).Account() pkg/principal.ExternalAccount
 func (pkg/principal.Group).Validate() error
 func (pkg/principal.GroupClaims).Validate() error
 func (pkg/principal.GroupMapping).Key() pkg/principal.GroupMappingKey
@@ -4002,11 +4036,18 @@ func (pkg/principal.HousekeepingPurpose).InstallationRole() string
 func (pkg/principal.HousekeepingPurpose).Name() string
 func (pkg/principal.HousekeepingPurpose).NamespaceRole() string
 func (pkg/principal.HousekeepingPurpose).Subject() string
+func (pkg/principal.Matcher).Kind() pkg/principal.MatcherKind
+func (pkg/principal.Matcher).Matches(a pkg/principal.ExternalAccount) bool
+func (pkg/principal.Matcher).Text() string
+func (pkg/principal.Matcher).Values() []string
 func (pkg/principal.Membership).Validate() error
 func (pkg/principal.Membership).WithDefaults() pkg/principal.Membership
 func (pkg/principal.NamespaceServiceGuard).AdminSubjects() []string
 func (pkg/principal.NamespaceServiceGuard).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/principal.Principal).Validate() error
+func (pkg/principal.ReclassifySet).Count() int
+func (pkg/principal.ReclassifySet).Digest() string
+func (pkg/principal.ReclassifySet).IDs() []string
 func (pkg/principal.Removal).Validate() error
 func (pkg/profile.At).Check() error
 func (pkg/profile.At).Newest() bool
@@ -5136,12 +5177,19 @@ func pkg/principal.BreakGlassDeleteNotice(id string, kind string, actor string, 
 func pkg/principal.BreakGlassDisableNotice(id string, kind string, actor string, at time.Time) (pkg/notify.Notification, error)
 func pkg/principal.BreakGlassTestDue(created time.Time, last time.Time, now time.Time, period time.Duration) (time.Time, bool, error)
 func pkg/principal.BreakGlassTestSettingDeclarations() []pkg/setting.Declaration
+func pkg/principal.ClaimMatcher(claim string, values []string) (pkg/principal.Matcher, error)
+func pkg/principal.ClassificationRuleRef(id pkg/principal.ClassificationRuleID) string
+func pkg/principal.Classify(rule pkg/principal.ClassificationRule, a pkg/principal.ExternalAccount, at time.Time, by string) (pkg/principal.Classification, bool)
+func pkg/principal.ClassifyNew(rules []pkg/principal.ClassificationRule, a pkg/principal.ExternalAccount, at time.Time, by string) (pkg/principal.Classification, bool)
+func pkg/principal.ClassifyRename(rules []pkg/principal.ClassificationRule, old string, a pkg/principal.ExternalAccount, at time.Time, by string) (pkg/principal.Classification, bool)
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
+func pkg/principal.GlobMatcher(pattern string) (pkg/principal.Matcher, error)
 func pkg/principal.GroupRef(id string) string
 func pkg/principal.Housekeeping(purpose pkg/principal.HousekeepingPurpose) pkg/identity.Principal
 func pkg/principal.HousekeepingPurposeNamed(name string) (pkg/principal.HousekeepingPurpose, bool)
 func pkg/principal.HousekeepingPurposes() []pkg/principal.HousekeepingPurpose
+func pkg/principal.InstallationScope() pkg/principal.ClassificationScope
 func pkg/principal.IsBootstrapIdentity(p pkg/identity.Principal) bool
 func pkg/principal.IsBootstrapSubject(s string) bool
 func pkg/principal.IsBuiltinHousekeeping(p pkg/principal.Principal) bool
@@ -5149,11 +5197,18 @@ func pkg/principal.IsDevSubject(s string) bool
 func pkg/principal.IsHousekeepingPrincipal(id string, subject string, source pkg/principal.Source) bool
 func pkg/principal.IsHousekeepingSubject(subject string) bool
 func pkg/principal.IsLocalSubject(s string) bool
+func pkg/principal.LDAPMatcher(kind pkg/principal.MatcherKind, id string) (pkg/principal.Matcher, error)
 func pkg/principal.MemberRef(groupID string, principalID string) string
+func pkg/principal.NamespaceScope(ns pkg/namespace.Name) (pkg/principal.ClassificationScope, error)
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
 func pkg/principal.NewBreakGlassWrite(r pkg/principal.writeReader, ns pkg/namespace.Name) *pkg/principal.BreakGlassChange
+func pkg/principal.NewClassificationRule(f pkg/principal.ClassificationRuleFields) (pkg/principal.ClassificationRule, error)
+func pkg/principal.NewClassificationRuleID() pkg/principal.ClassificationRuleID
+func pkg/principal.NewExternalKey(source string, id string) (pkg/principal.ExternalKey, error)
+func pkg/principal.NewReclassifySet(ids []string) pkg/principal.ReclassifySet
 func pkg/principal.NewService(cfg pkg/principal.Config) (*pkg/principal.Service, error)
 func pkg/principal.ParseBreakGlassTestPeriod(value string) (time.Duration, error)
+func pkg/principal.ParseExistingPrincipals(s string) (pkg/principal.ExistingPrincipals, error)
 func pkg/principal.ParseKind(s string) (pkg/principal.Kind, error)
 func pkg/principal.ParseMembershipSource(s string) (pkg/principal.MembershipSource, error)
 func pkg/principal.ParseMembershipState(s string) (pkg/principal.MembershipState, error)
@@ -5167,12 +5222,14 @@ func pkg/principal.RefuseHousekeepingCredential(id string, subject string, sourc
 func pkg/principal.RefuseHousekeepingMember(id string, subject string) error
 func pkg/principal.RefuseNamespaceServiceSubjects(next pkg/identity.Authenticator) pkg/principal.NamespaceServiceGuard
 func pkg/principal.RemovalAlertSettingDeclarations() []pkg/setting.Declaration
+func pkg/principal.StoredClassification(ruleID pkg/principal.ClassificationRuleID, at time.Time, by string) (pkg/principal.Classification, error)
 func pkg/principal.ValidID(id string) bool
 func pkg/principal.ValidateAgentRecord(in pkg/principal.AgentInput) error
 func pkg/principal.ValidateAgentSponsors(sponsors []string) error
 func pkg/principal.ValidateGroupName(s string) error
 func pkg/principal.ValidateGroupSource(source pkg/principal.MembershipSource, sourceID string) error
 func pkg/principal.ValidateGroupValue(v string) error
+func pkg/principal.ValidateNewExternal(p pkg/principal.Principal, a pkg/principal.ExternalAccount) error
 func pkg/principal.ValidateRemovalAlert(source pkg/principal.RemovalSource, at time.Time) error
 func pkg/principal.ValidateRemovalWindow(window time.Duration) error
 func pkg/principal.ValidateSubject(s string) error
@@ -5186,7 +5243,9 @@ func pkg/principal/principaltest.RunBreakGlassDeleteNoticeStore(t *testing.T, op
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
 func pkg/principal/principaltest.RunBreakGlassSignIns(t *testing.T, newStore func(t *testing.T) pkg/principal.Store)
+func pkg/principal/principaltest.RunClassification[S pkg/principal/principaltest.classificationStore](t *testing.T, newStore func(t *testing.T) S)
 func pkg/principal/principaltest.RunDisableNamespace(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, rename func(*testing.T, string, string), hide func())
+func pkg/principal/principaltest.RunExternalKey[S pkg/principal/principaltest.classificationStore](t *testing.T, newStore func(t *testing.T) S)
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
@@ -7132,8 +7191,22 @@ type pkg/principal.BreakGlassChange struct{}
 type pkg/principal.BreakGlassNoticeStore interface{DeleteBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error; DeleteNamespaceBreakGlassWithNotice(ctx context.Context, id string, fence pkg/namespace.Fence, e pkg/audit.Entry, n pkg/notify.Notification) error; DisableBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error}
 type pkg/principal.BreakGlassSignInReader interface{LastBreakGlassSignIns(ctx context.Context) (map[string]time.Time, error)}
 type pkg/principal.Change struct{DisplayName *string}
+type pkg/principal.Classification struct{}
+type pkg/principal.ClassificationRule struct{}
+type pkg/principal.ClassificationRuleFields struct{CreatedAt time.Time; UpdatedAt time.Time; Matcher pkg/principal.Matcher; Scope pkg/principal.ClassificationScope; ID pkg/principal.ClassificationRuleID; OwnerID string; CreatedBy string; Existing pkg/principal.ExistingPrincipals; Revision int64}
+type pkg/principal.ClassificationRuleID string
+type pkg/principal.ClassificationRuleStore interface{CreateClassificationRule(ctx context.Context, r pkg/principal.ClassificationRule, expectedDigest string, w pkg/principal.ClassificationWrite) (pkg/principal.ReclassifySet, error); DeleteClassificationRule(ctx context.Context, scope pkg/principal.ClassificationScope, id pkg/principal.ClassificationRuleID, revision int64, w pkg/principal.ClassificationWrite) error; GetClassificationRule(ctx context.Context, scope pkg/principal.ClassificationScope, id pkg/principal.ClassificationRuleID) (pkg/principal.ClassificationRule, error); ListClassificationRules(ctx context.Context, scope pkg/principal.ClassificationScope) ([]pkg/principal.ClassificationRule, error); PreviewClassificationRule(ctx context.Context, r pkg/principal.ClassificationRule) (pkg/principal.ReclassifySet, error); UpdateClassificationRule(ctx context.Context, r pkg/principal.ClassificationRule, expectedDigest string, w pkg/principal.ClassificationWrite) (pkg/principal.ReclassifySet, error)}
+type pkg/principal.ClassificationScope struct{}
+type pkg/principal.ClassificationStore interface{pkg/principal.ExternalPrincipalStore; pkg/principal.ClassificationRuleStore}
+type pkg/principal.ClassificationWrite struct{Fence pkg/namespace.Fence; Entry pkg/audit.Entry}
 type pkg/principal.Config struct{Store pkg/principal.Store; Guard pkg/principal.Guard; GroupReach pkg/principal.GroupReach; Namespaces pkg/principal.Namespaces; Tokens pkg/principal.Tokens; TempAdmins pkg/principal.TempAdmins; Now func() time.Time; NewID func(prefix string) string}
 type pkg/principal.DevGuard struct{}
+type pkg/principal.ExistingPrincipals string
+type pkg/principal.ExternalAccount struct{Claims map[string]string; DirectoryGroups []string; DirectoryUnits []string; Username string; Key pkg/principal.ExternalKey}
+type pkg/principal.ExternalKey struct{}
+type pkg/principal.ExternalPrincipal struct{Principal pkg/principal.Principal; Classification pkg/principal.Classification; Username string; OwnerID string; Key pkg/principal.ExternalKey}
+type pkg/principal.ExternalPrincipalStore interface{CreateExternalPrincipal(ctx context.Context, p pkg/principal.Principal, a pkg/principal.ExternalAccount, w pkg/principal.ClassificationWrite) (pkg/principal.ExternalPrincipal, error); GetExternalPrincipal(ctx context.Context, id string) (pkg/principal.ExternalPrincipal, error); GetExternalPrincipalByKey(ctx context.Context, key pkg/principal.ExternalKey) (pkg/principal.ExternalPrincipal, error); RemoveClassification(ctx context.Context, id string, w pkg/principal.ClassificationWrite) error; RenameExternalPrincipal(ctx context.Context, r pkg/principal.ExternalRename, w pkg/principal.ClassificationWrite) (pkg/principal.ExternalPrincipal, bool, error); SetExternalPrincipalOwner(ctx context.Context, id string, ownerID string, w pkg/principal.ClassificationWrite) error}
+type pkg/principal.ExternalRename struct{Key pkg/principal.ExternalKey; Username string; DisplayName string}
 type pkg/principal.Group struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Name string; Description string; Source pkg/principal.Source; MemberCount int64; ClosedToIdentityProvider bool}
 type pkg/principal.GroupChange int
 type pkg/principal.GroupClaimApplier interface{ApplyGroupClaims(ctx context.Context, e pkg/audit.Entry, c pkg/principal.GroupClaims) (pkg/principal.GroupClaimResult, error)}
@@ -7154,6 +7227,8 @@ type pkg/principal.HousekeepingPurpose struct{}
 type pkg/principal.Input struct{Subject string; DisplayName string; Kind pkg/principal.Kind}
 type pkg/principal.InstallationReach interface{GrantsReachNamespaces(ctx context.Context) (bool, error)}
 type pkg/principal.Kind string
+type pkg/principal.Matcher struct{}
+type pkg/principal.MatcherKind string
 type pkg/principal.Member struct{AddedAt time.Time; SuspendedAt time.Time; Principal pkg/principal.Principal; GroupID string; PrincipalID string; Source pkg/principal.MembershipSource; SourceID string; State pkg/principal.MembershipState; Pinned bool}
 type pkg/principal.MemberAudit func(ctx context.Context, r pkg/principal.GroupReads) ([]pkg/audit.Change, error)
 type pkg/principal.MemberCheck func(ctx context.Context, r pkg/principal.GroupReads) error
@@ -7169,6 +7244,8 @@ type pkg/principal.PageRequest struct{Prefix string; Cursor string; Limit int}
 type pkg/principal.Page[T any] struct{Items []T; NextCursor string; Total int64}
 type pkg/principal.Principal struct{CreatedAt time.Time; UpdatedAt time.Time; DisabledAt time.Time; ID string; Subject string; DisplayName string; Kind pkg/principal.Kind; Source pkg/principal.Source; Namespace pkg/namespace.Name; GroupCount int64; BreakGlass bool}
 type pkg/principal.Query struct{After string; Low string; High string; Limit int; InstallationOnly bool}
+type pkg/principal.ReclassifyError struct{Count int}
+type pkg/principal.ReclassifySet struct{}
 type pkg/principal.RecordStore interface{CreatePrincipal(ctx context.Context, p pkg/principal.Principal, e pkg/audit.Entry) error; DeletePrincipal(ctx context.Context, id string, e pkg/audit.Entry) error; DisablePrincipal(ctx context.Context, id string, e pkg/audit.Entry) error; EnablePrincipal(ctx context.Context, id string, e pkg/audit.Entry) error; GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error); ListPrincipals(ctx context.Context, q pkg/principal.Query, kind pkg/principal.Kind, source pkg/principal.Source) ([]pkg/principal.Principal, int64, error); UpdatePrincipal(ctx context.Context, p pkg/principal.Principal, e pkg/audit.Entry) error}
 type pkg/principal.Removal struct{Source pkg/principal.RemovalSource; GroupID string; Removed int; MembersBefore int; At time.Time}
 type pkg/principal.RemovalAlertLimits struct{Count int; Percent int; Window time.Duration}
@@ -8697,19 +8774,32 @@ var pkg/principal.ErrBreakGlassNoticeFailed error
 var pkg/principal.ErrBreakGlassNoticeUnavailable error
 var pkg/principal.ErrBreakGlassPassword error
 var pkg/principal.ErrBreakGlassUnavailable error
+var pkg/principal.ErrClassificationInvalid error
 var pkg/principal.ErrDisabled error
+var pkg/principal.ErrExternalAccountInvalid error
+var pkg/principal.ErrGlobInvalid error
 var pkg/principal.ErrHousekeepingMember error
 var pkg/principal.ErrHousekeepingPrincipal error
 var pkg/principal.ErrInvalid error
 var pkg/principal.ErrManagedByDirectory error
+var pkg/principal.ErrMatcherInvalid error
 var pkg/principal.ErrMissingDependency error
 var pkg/principal.ErrNoGroupMapping error
 var pkg/principal.ErrNoWorkingBreakGlass error
 var pkg/principal.ErrNotBreakGlass error
+var pkg/principal.ErrNotClassified error
 var pkg/principal.ErrNotDisabled error
 var pkg/principal.ErrNotFound error
 var pkg/principal.ErrNotSignInTarget error
+var pkg/principal.ErrOwnerInvalid error
+var pkg/principal.ErrPersonRecords error
+var pkg/principal.ErrReclassifyLimit error
+var pkg/principal.ErrReclassifyRefused error
+var pkg/principal.ErrReclassifyStale error
 var pkg/principal.ErrReservedSubject error
+var pkg/principal.ErrRuleLimit error
+var pkg/principal.ErrRuleScopeMissing error
+var pkg/principal.ErrRuleStale error
 var pkg/principal.ErrTempAdminRead error
 var pkg/profile.ErrConflict error
 var pkg/profile.ErrDeletionProtected error

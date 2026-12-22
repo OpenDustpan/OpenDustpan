@@ -1534,10 +1534,15 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 	return checkStagedForgeLinks(ctx, conn)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the classification rules, of the principals of external accounts
 // and of the staged agent records and sponsors.
 func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedTrustRules(ctx, conn, restoreAt); err != nil {
+		return err
+	}
+
+	if err := checkStagedClassifications(ctx, conn); err != nil {
 		return err
 	}
 

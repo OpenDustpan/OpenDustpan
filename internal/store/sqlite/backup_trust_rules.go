@@ -21,12 +21,12 @@ func sqliteTrustRuleBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColNamespace, backupColName, backupColIssuer, "audience", "key_source", "static_keys",
 				"conditions_json", backupColPrincipalID, backupColCreatedBy, backupColCreatedAtMs,
-				"revision", "spiffe_id_pattern", backupColBundleID,
+				backupColRevision, "spiffe_id_pattern", backupColBundleID,
 			},
 		},
 		{
 			table:   backup.TableTrustBundles,
-			columns: []string{"id", backupColNamespace, "active_version", "revision", backupColCreatedAtMs},
+			columns: []string{"id", backupColNamespace, "active_version", backupColRevision, backupColCreatedAtMs},
 		},
 		{
 			table:   backup.TableTrustBundleVersions,

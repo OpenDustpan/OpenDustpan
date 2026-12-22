@@ -28,8 +28,8 @@ func pgCopyGateTables() []pgCopyTable {
 		},
 		{
 			table:   "gate_references",
-			columns: []string{"ref_kind", "ref_id", pgColNamespaceID, pgColScopeKey, "owner_kind", "owner_id"},
-			orderBy: []string{"ref_kind", "ref_id", pgColNamespaceID, pgColScopeKey, "owner_kind", "owner_id"},
+			columns: []string{"ref_kind", "ref_id", pgColNamespaceID, pgColScopeKey, "owner_kind", pgColOwnerID},
+			orderBy: []string{"ref_kind", "ref_id", pgColNamespaceID, pgColScopeKey, "owner_kind", pgColOwnerID},
 		},
 		{
 			table: "gate_records",

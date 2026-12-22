@@ -19,14 +19,14 @@ func pgCopyTrustRuleTables() []pgCopyTable {
 			table: backup.TableTrustRules,
 			columns: []string{
 				"id", pgColNamespace, pgColName, pgColIssuer, "audience", "key_source", "static_keys",
-				"conditions_json", pgColPrincipalID, pgColCreatedBy, pgColCreatedAtMs, "revision",
+				"conditions_json", pgColPrincipalID, pgColCreatedBy, pgColCreatedAtMs, pgColRevision,
 				"spiffe_id_pattern", pgColBundleID,
 			},
 			orderBy: []string{"id"},
 		},
 		{
 			table:   backup.TableTrustBundles,
-			columns: []string{"id", pgColNamespace, "active_version", "revision", pgColCreatedAtMs},
+			columns: []string{"id", pgColNamespace, "active_version", pgColRevision, pgColCreatedAtMs},
 			orderBy: []string{"id"},
 		},
 		{

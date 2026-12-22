@@ -4,17 +4,19 @@ ADR 369 decisions 3 to 5 add external service principals, classification rules (
 
 ## Decisions
 
-1. **One classification type.** NEW type `principal.Classification` has unexported fields: the kind (`service`), the ID of the rule, the time and the actor. Only `principal.Classify(rule, account)` makes one. The zero value is "not classified", which keeps the principal as it is. A principal record holds at most one.
-2. **One rule type with three matchers.** NEW type `principal.ClassificationRule` has unexported fields and one NEW constructor `NewClassificationRule(scope, matcher, owner)`. The matcher is one of: a claim condition (reuses the checks of `trustrule.ValidateConditions`), an LDAP group or OU (by its stable ID), or a glob.
+1. **One classification type.** NEW type `principal.Classification` has unexported fields: the ID of the rule, the time and the actor. Only `principal.Classify` makes one from a rule, and `principal.StoredClassification` reads one back from a row and checks it. The zero value is "not classified", which keeps the principal as it is. A principal record holds at most one.
+2. **One rule type with three matchers.** NEW type `principal.ClassificationRule` has unexported fields and one NEW constructor `NewClassificationRule(scope, matcher, owner)`. The matcher is one of: a claim condition (the checks of one condition of a trust rule, in the shared package `internal/claimcond`; `pkg/principal` cannot import `pkg/trustrule`, because `pkg/trustrule` imports `pkg/principal`), an LDAP group or OU (by its stable ID), or a glob.
    - A glob holds 1 to 64 bytes of ASCII letters, digits, `-`, `_`, `.`, `@` and `*`. It needs at least one byte that is not `*`, so `*`, `**` and `***` are refused. The match compares exact bytes, with no case folding and no Unicode normalization.
-3. **The external key.** The principal record gets the NEW fields `ExternalID` and `ExternalSource` (for example `gitlab:<host>` or `ldap:<directory id>`). The pair is unique. A lookup of an external account uses the pair, never the name. A rename changes only the display name and the matched name.
-4. **The direction of a rename.** A rename into a glob of a live rule classifies the principal, with an audit entry. A rename out of it changes nothing. Only the NEW route `DELETE /api/server/principals/{id}/classification` (main serves `/api/server/principals/{id}`; the `DELETE` on `/classification` is NEW) with the action of the rules and a reason makes it a person again.
-5. **`existingPrincipals`.** The service computes the set of existing principals that the rule would classify. The set is the sorted list of principal IDs. The digest is the SHA-256 of the list, one ID per line. In one transaction, the service:
+3. **The external key.** NEW type `principal.ExternalKey` holds the source (for example `gitlab:<host>` or `ldap:<directory id>`) and the external ID. NEW type `principal.ExternalPrincipal` holds a principal with its key, its last external username, its classification and its owner. They are not fields of `principal.Principal`, so a plain create cannot store an external account without the rules. The pair is unique among the principals that are not deleted, on the whole installation. A lookup of an external account uses the pair, never the name. A rename changes only the display name and the matched name.
+4. **The direction of a rename.** A rename into a glob of a live rule classifies the principal, with an audit entry. A rename between two names that match the same glob is not a rename into it, so a principal that an administrator made a person again stays a person. A rename out of it changes nothing. Only the NEW route `DELETE /api/server/principals/{id}/classification` (main serves `/api/server/principals/{id}`; the `DELETE` on `/classification` is NEW) with the action of the rules and a reason makes it a person again.
+5. **`existingPrincipals`.** The store reads the set of existing principals that the rule would classify, in the transaction of the write, and calls the pure function `ExistingPrincipals.Decide` of `pkg/principal`. The set is the sorted list of principal IDs. The digest is the SHA-256 of the list, with a line feed after each ID. The set of a rule of the installation holds the principals of the installation only. The set of a rule of a namespace holds the principals of that namespace only. A new or renamed account of a namespace reads the rules of both. The database keeps the username of an account and not its claims or its groups, so the set of a claim, LDAP group or OU rule is empty: such a rule classifies an account at its next create only. In one transaction, the store:
    - writes the rule;
    - for `refuse` (or a missing value) with a non-empty set, refuses with 409 `principal.reclassify-refused`, the count and the preview route;
    - for `skip`, classifies nothing and answers the set;
    - for `confirm`, compares the digest of the current set with `expectedDigest`, and refuses with 409 `principal.reclassify-stale` on a difference;
    - for `apply`, classifies the current set;
+   - for `confirm` and `apply`, refuses a set of more than 10,000 principals;
+   - refuses to classify a break-glass account, the last site administrator, and a principal that sponsors an agent or has a password, a passkey or a second factor (a restore refuses a service principal with these records);
    - writes one audit entry with the rule change, the value, the set and its count.
 
    A value that is not one of the four is refused with 400 before the transaction. The preview runs the same computation in a read-only transaction.
@@ -31,6 +33,7 @@ ADR 369 decisions 3 to 5 add external service principals, classification rules (
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
+| Rule store (both dialects, `internal/store/classificationstore`) | The scope of the fence, the revision, the decision in the transaction, the guards of one classification, the check of each stored row, and the check of a staged backup. | `principaltest.RunClassification`, `principaltest.RunExternalKey`, `TestCreateRuleClassifyGuards`, `TestCheckStagedClassifications`, `TestClassificationConstraints`. |
 | Rule constructor (`pkg/principal`) | Glob grammar, at least one byte that is not `*`, exact bytes, claim checks reused. | `TestClassificationRuleHostile`: `*`, `**`, a glob with a newline, a 65-byte glob, a lookalike Cyrillic letter, `System-*` against `system-x`, a claim condition on `iss`. Each is refused or does not match. |
 | Classification service (NEW package `internal/principalsvc`) | The four values, the digest compare, the set in one transaction, the rename direction. | `TestReclassifyModes`: no value with matches (409), `skip`, `confirm` with the right digest, `confirm` with a stale digest (409, nothing changes), `confirm` with the digest of another set (409), `apply`, an unknown value (400), a rename out of the pattern (stays service), a rename into it (becomes service), a person matched by mistake (loses the console session). |
 | Exchange (`internal/trustrulesvc`) | The automated sources never act as a person; the account must be active. | `TestExchangeAutomatedNeverPerson`: a schedule token of a person, an API trigger, a pipeline started by a pipeline, a token with no user, an unknown event source, a rule that names a person for a schedule. `TestExchangeInactiveAccount`: an inactive account, a source that does not answer, a malformed answer. Each gives no token or a non-person actor. |
@@ -47,9 +50,10 @@ Every name below is NEW. Main has none of them.
 
 Types and functions (package `pkg/principal`):
 
-- `principal.NewClassificationRule(scope Scope, matcher Matcher, owner Ref) (ClassificationRule, error)`. It returns `ErrGlobInvalid` for a glob of `*` alone or a glob outside the grammar of decision 2, `ErrRuleScopeMissing` for a rule with no scope, and `ErrMatcherInvalid` for a claim condition that `trustrule.ValidateConditions` refuses.
-- `principal.Classify(rule ClassificationRule, account ExternalAccount) (Classification, bool)`. The bool is false when the rule does not match. The match compares exact bytes.
-- `principal.Principal` gets the fields `ExternalID`, `ExternalSource`, `Classification` and `Owner`. The pair `ExternalID` and `ExternalSource` is unique.
+- `principal.NewClassificationRule(f ClassificationRuleFields) (ClassificationRule, error)`. It returns `ErrRuleScopeMissing` for a rule with no scope and `ErrMatcherInvalid` for a rule with no matcher. `principal.GlobMatcher` returns `ErrGlobInvalid` for a glob of `*` alone or a glob outside the grammar of decision 2. `principal.ClaimMatcher` and `principal.LDAPMatcher` return `ErrMatcherInvalid`. Each of these errors wraps `ErrClassificationInvalid`.
+- `principal.Classify(rule ClassificationRule, a ExternalAccount, at time.Time, by string) (Classification, bool)`. The bool is false when the rule does not match. The match compares exact bytes.
+- `principal.ExternalPrincipal` holds the principal, the `ExternalKey`, the username, the `Classification` and the ID of the owner.
+- `principal.ClassificationStore` is the port. Each write appends its audit entry in its transaction.
 - Sentinels: `ErrReclassifyRefused`, `ErrReclassifyStale`, `ErrClassificationInvalid`.
 
 Service (package `internal/principalsvc`):
@@ -69,6 +73,7 @@ The other rule routes of the proposal follow the same form, with `namespace:mana
 
 Tables (both dialects, in the baseline of each):
 
-- `service_classification_rules`: ID, scope, kind, matcher, `existing_principals`, owner, creator, time.
-- `principals` gets the columns `external_id`, `external_source`, `classification_rule_id` and `owner_id`, with a unique index on `external_id` and `external_source`.
+- `service_classification_rules`: ID, namespace (empty for the installation), kind, matcher, `existing_principals`, owner, creator, time of the creation and of the update, revision (for `If-Match`).
+- `principals` gets the columns `external_source`, `external_id`, `external_username`, `classification_rule_id`, `classified_at_ms`, `classified_by` and `owner_id`, with a unique index on `external_source` and `external_id` for the rows that are not deleted. `classification_rule_id` has no foreign key: a delete of a rule keeps its classifications.
+- A backup holds the table and the columns. The table is an access table: a restore without `server:restore-access` keeps the current rows.
 - Error codes: `principal.reclassify-refused` (409), `principal.reclassify-stale` (409), `principal.classification-invalid` (400).

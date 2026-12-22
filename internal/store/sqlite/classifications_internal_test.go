@@ -1,0 +1,178 @@
+package sqlite
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// classificationTamper is one statement that makes a stored row fail the
+// checks of a stored row.
+type classificationTamper struct {
+	name string
+	stmt string
+}
+
+// uncheckedTampers are the bad rows that no constraint of the tables refuses.
+func uncheckedTampers() []classificationTamper {
+	return []classificationTamper{
+		{name: "a glob that matches all", stmt: `UPDATE service_classification_rules SET matcher = '{"text":"*"}'`},
+		{
+			name: "a rule of a namespace with no row",
+			stmt: `UPDATE service_classification_rules SET namespace_id = 'nsp-gone' WHERE namespace_id IS NOT NULL`,
+		},
+		{name: "a rule with no creator", stmt: `UPDATE service_classification_rules SET created_by = ''`},
+		{
+			name: "an external ID with a space",
+			stmt: `UPDATE principals SET external_id = 'a b' WHERE external_id <> ''`,
+		},
+		{name: "a source with no kind", stmt: `UPDATE principals SET external_source = 'corp' WHERE external_id <> ''`},
+		{name: "an owner that is no ID", stmt: `UPDATE principals SET owner_id = 'alice' WHERE external_id <> ''`},
+		{name: "an owner with no account", stmt: `UPDATE principals SET owner_id = 'prn-1' WHERE external_id = ''`},
+		{
+			name: "a rule ID of another form",
+			stmt: `UPDATE principals SET classification_rule_id = 'x' WHERE classification_rule_id <> ''`,
+		},
+	}
+}
+
+// checkedTampers are the bad rows that a constraint of the tables refuses too.
+func checkedTampers() []classificationTamper {
+	return []classificationTamper{
+		{name: "a classified person", stmt: `UPDATE principals SET kind = 'person' WHERE classification_rule_id <> ''`},
+		{
+			name: "an external ID with no source",
+			stmt: `UPDATE principals SET external_source = '' WHERE external_id <> ''`,
+		},
+		{
+			name: "an account with no username",
+			stmt: `UPDATE principals SET external_username = '' WHERE external_id <> ''`,
+		},
+		{
+			name: "a classification with no time",
+			stmt: `UPDATE principals SET classified_at_ms = 0 WHERE classification_rule_id <> ''`,
+		},
+		{
+			name: "a classification with no actor",
+			stmt: `UPDATE principals SET classified_by = '' WHERE classification_rule_id <> ''`,
+		},
+		{name: "a rule with an unknown kind", stmt: `UPDATE service_classification_rules SET kind = 'regex'`},
+		{
+			name: "a rule with an unknown choice",
+			stmt: `UPDATE service_classification_rules SET existing_principals = 'force'`,
+		},
+		{name: "a rule with revision 0", stmt: `UPDATE service_classification_rules SET revision = 0`},
+	}
+}
+
+// seedClassifications stores one rule of the installation, one rule of a
+// namespace and one classified principal.
+func seedClassifications(t *testing.T, s *Store) {
+	t.Helper()
+
+	fence, _ := seedTrustNamespace(t, s, "acme")
+	acme, err := principal.NamespaceScope("acme")
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+
+	glob, err := principal.GlobMatcher("svc-*")
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+	server := principal.ClassificationWrite{
+		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, Entry: stagedTrustEntry(audit.ServerScope),
+	}
+
+	writes := map[principal.ClassificationScope]principal.ClassificationWrite{
+		principal.InstallationScope(): server,
+		acme:                          {Fence: fence, Entry: stagedTrustEntry("acme")},
+	}
+
+	for scope := range writes {
+		w := writes[scope]
+
+		r, ruleErr := principal.NewClassificationRule(principal.ClassificationRuleFields{
+			CreatedAt: at, UpdatedAt: at, Matcher: glob, Scope: scope, ID: principal.NewClassificationRuleID(),
+			OwnerID: "", CreatedBy: "ana", Existing: principal.ExistingRefuse, Revision: 1,
+		})
+		if ruleErr != nil {
+			t.Fatalf("rule: %v", ruleErr)
+		}
+
+		if _, ruleErr = s.CreateClassificationRule(t.Context(), r, "", w); ruleErr != nil {
+			t.Fatalf("create the rule: %v", ruleErr)
+		}
+	}
+
+	key, err := principal.NewExternalKey("gitlab:gitlab.example.com", "42")
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ext", Subject: "gitlab:42", DisplayName: "",
+		Kind: principal.KindPerson, Source: principal.SourceOIDC, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
+	a := principal.ExternalAccount{
+		Claims: nil, DirectoryGroups: nil, DirectoryUnits: nil, Username: "svc-a", Key: key,
+	}
+
+	if _, err = s.CreateExternalPrincipal(t.Context(), p, a, server); err != nil {
+		t.Fatalf("create the principal: %v", err)
+	}
+}
+
+// TestCheckStagedClassifications proves the restore check: the rows that the
+// store wrote pass, and each hostile row is refused with backup.ErrCorrupt.
+func TestCheckStagedClassifications(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rows that the store wrote pass", func(t *testing.T) {
+		t.Parallel()
+
+		s := openInternalTemplated(t)
+		seedClassifications(t, s)
+
+		if err := checkStagedClassifications(t.Context(), s.conn); err != nil {
+			t.Fatalf("check = %v, want nil", err)
+		}
+	})
+
+	for _, tc := range append(uncheckedTampers(), checkedTampers()...) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openInternalTemplated(t)
+			seedClassifications(t, s)
+			tamperTrustStage(t, s, tc.stmt)
+
+			err := checkStagedClassifications(t.Context(), s.conn)
+			if !errors.Is(err, backup.ErrCorrupt) {
+				t.Fatalf("check = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// TestClassificationConstraints sends hostile rows straight to the tables,
+// with no check of the server before them.
+func TestClassificationConstraints(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	seedClassifications(t, s)
+
+	for _, tc := range checkedTampers() {
+		if _, err := s.conn.ExecContext(t.Context(), tc.stmt); err == nil {
+			t.Errorf("%s: the table took the row", tc.name)
+		}
+	}
+}

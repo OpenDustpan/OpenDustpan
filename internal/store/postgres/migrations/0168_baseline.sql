@@ -1292,7 +1292,17 @@ CREATE TABLE principals (
     last_active_at_ms bigint DEFAULT 0 NOT NULL,
     last_sign_in_at_ms bigint,
     namespace_id text,
-    break_glass boolean DEFAULT false NOT NULL
+    break_glass boolean DEFAULT false NOT NULL,
+    external_source text DEFAULT ''::text NOT NULL,
+    external_id text DEFAULT ''::text NOT NULL,
+    external_username text DEFAULT ''::text NOT NULL,
+    classification_rule_id text DEFAULT ''::text NOT NULL,
+    classified_at_ms bigint DEFAULT 0 NOT NULL,
+    classified_by text DEFAULT ''::text NOT NULL,
+    owner_id text DEFAULT ''::text NOT NULL,
+    CONSTRAINT principals_classification_check CHECK ((((classification_rule_id = ''::text) = (classified_at_ms = 0)) AND ((classification_rule_id = ''::text) = (classified_by = ''::text)))),
+    CONSTRAINT principals_classified_kind_check CHECK (((classification_rule_id = ''::text) OR ((kind = 'service'::text) AND (external_id <> ''::text)))),
+    CONSTRAINT principals_external_check CHECK ((((external_source = ''::text) = (external_id = ''::text)) AND ((external_source = ''::text) = (external_username = ''::text))))
 );
 
 CREATE TABLE profile_open_sessions (
@@ -1675,6 +1685,22 @@ CREATE TABLE self_service_blueprints (
     draft_json text NOT NULL,
     draft_updated_at_ms bigint NOT NULL,
     CONSTRAINT self_service_blueprints_draft_version_check CHECK ((draft_version >= 1))
+);
+
+CREATE TABLE service_classification_rules (
+    id text NOT NULL,
+    namespace_id text,
+    kind text NOT NULL,
+    matcher text NOT NULL,
+    existing_principals text NOT NULL,
+    owner_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    revision bigint NOT NULL,
+    CONSTRAINT service_classification_rules_existing_principals_check CHECK ((existing_principals = ANY (ARRAY['refuse'::text, 'skip'::text, 'confirm'::text, 'apply'::text]))),
+    CONSTRAINT service_classification_rules_kind_check CHECK ((kind = ANY (ARRAY['claim'::text, 'glob'::text, 'ldap-group'::text, 'ldap-ou'::text]))),
+    CONSTRAINT service_classification_rules_revision_check CHECK ((revision >= 1))
 );
 
 CREATE TABLE session_keys (
@@ -2574,6 +2600,9 @@ ALTER TABLE ONLY self_service_blueprint_versions
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_pkey PRIMARY KEY (namespace_id, name);
 
+ALTER TABLE ONLY service_classification_rules
+    ADD CONSTRAINT service_classification_rules_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY session_keys
     ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
 
@@ -2861,6 +2890,8 @@ CREATE INDEX passkeys_principal ON passkeys USING btree (principal_id, created_a
 CREATE INDEX placement_rules_order ON placement_rules USING btree (namespace, "position");
 
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups USING btree (name_key COLLATE "C") WHERE (deleted_at_ms IS NULL);
+
+CREATE UNIQUE INDEX principals_external ON principals USING btree (external_source COLLATE "C", external_id COLLATE "C") WHERE ((external_id <> ''::text) AND (deleted_at_ms IS NULL));
 
 CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
@@ -3191,6 +3222,9 @@ ALTER TABLE ONLY self_service_blueprint_versions
 
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY service_classification_rules
+    ADD CONSTRAINT service_classification_rules_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY sessions
     ADD CONSTRAINT sessions_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
