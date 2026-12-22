@@ -128,6 +128,7 @@ const (
 	ErrorCodeAuditEntryNotFound                    ErrorCode = "audit.entry-not-found"
 	ErrorCodeAuditEntryReadUnavailable             ErrorCode = "audit.entry-read-unavailable"
 	ErrorCodeAuditExportNotRecorded                ErrorCode = "audit.export-not-recorded"
+	ErrorCodeAuditObjectListUnavailable            ErrorCode = "audit.object-list-unavailable"
 	ErrorCodeAuditReasonInvalid                    ErrorCode = "audit.reason-invalid"
 	ErrorCodeAuthRateLimited                       ErrorCode = "auth.rate-limited"
 	ErrorCodeAuthUnauthenticated                   ErrorCode = "auth.unauthenticated"

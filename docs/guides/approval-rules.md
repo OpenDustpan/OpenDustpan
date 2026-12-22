@@ -165,8 +165,8 @@ plan read and the current version. The new plan needs approval again.
 ## Set the approval default of a namespace
 
 `PUT /api/dustpan/v1/namespaces/<namespace>/approval-default` sets the default.
-The request must come from a console session with a recent sign-in (see
-[Roles and actions](#roles-and-actions)). The body holds the count of approvals
+While the setting `freshAuthEnabled` is on, the request must come from a console
+session with a recent sign-in (see [Roles and actions](#roles-and-actions)). The body holds the count of approvals
 and the approvers:
 
 ```json
@@ -251,7 +251,8 @@ An approval rule has an ID, the approvers, a count and a timeout. A gate names a
 rule as `approval:<id>`.
 
 `PUT /api/dustpan/v1/namespaces/<namespace>/approval-rules/<id>` stores a rule.
-It needs a console session with a recent sign-in. The body is:
+While the setting `freshAuthEnabled` is on, it needs a console session with a
+recent sign-in. The body is:
 
 ```json
 {"count": 2, "approvers": {"groups": ["platform"]}, "timeoutSeconds": 86400}
@@ -511,8 +512,16 @@ the new value.
   if you can start a new directory to turn it off again.
 - A server has no console sign-in when it has no OIDC or LDAP provider and no
   `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a
-  loopback address). On such a server, an access token with the settings grant
-  can turn the setting off. This is a known gap. A later change closes it.
+  loopback address). Such a server cannot ask for a sign-in, so it refuses the
+  change to off with 403 `mfa.fresh-step-required`, and the setting stays on.
+  The refusal writes an audit entry, and the message names
+  `--fresh-auth-enabled`. To turn the setting off, restart
+  `opendustpan serve` with `--fresh-auth-enabled=false`.
+- `--fresh-auth-enabled`, `DUSTPAN_FRESH_AUTH_ENABLED` and the key
+  `freshAuthEnabled` of the configuration file lock the setting to on or to
+  off. A read of the settings then shows `locked: true` and the source `flag`,
+  `env` or `file`. A change of the setting to `true` or `false` through the
+  API gets 409 `settings.locked`. `opendustpan dev` does not read them.
 
 - With the setting off, an access token may approve a `destroy` when
   `machineIds` of the requirement names its principal. The server still checks
@@ -576,12 +585,13 @@ Only the `admin` role among the namespace roles can set or remove. A person
 whom a rule gates can read that rule. A grant on another namespace gives nothing
 here.
 
-A change needs a console session with a recent sign-in. If the sign-in is older
-than the freshness window of the installation, the server answers 401 with the
-path of a new sign-in, and changes nothing. An access token never gives a
-recent sign-in: a change with an access token answers 403 with the error code
-`mfa.fresh-step-required`, changes nothing, and adds a failure entry to the
-audit log. A read works with an access token.
+While the setting `freshAuthEnabled` is on, a change needs a console session with
+a recent sign-in. If the sign-in is older than the freshness window of the
+installation, the server answers 403 with the error code
+`mfa.fresh-step-required` and the path of a new sign-in, and changes nothing. An
+access token never gives a recent sign-in: a change with an access token answers
+403 with the same code, changes nothing, and adds a failure entry to the audit
+log. A read works with an access token.
 
 ## Errors
 
@@ -589,8 +599,9 @@ audit log. A read works with an access token.
 | --- | --- |
 | 400 | The body is not one JSON object, holds an unknown field, or is larger than 64 KiB. The error code is `request.body-invalid`. |
 | 400 | The `If-Match` value is not one version in quotes, for example `abc` or `"0"`. The error code is `request.if-match-invalid`. |
-| 401 | The request has no valid credential, or a console session must sign in again. |
-| 403 | The caller lacks the action on this namespace or on the installation, or a change came with an access token. |
+| 401 | The request has no valid credential. |
+| 403 | The caller lacks the action on this namespace or on the installation. |
+| 403 | `freshAuthEnabled` is on, and a change came with an access token or an old sign-in. |
 | 404 | The namespace, the default or the rule does not exist. |
 | 409 | The stored version changed, or (rule PUT) a wider scope holds a rule with this ID. |
 | 422 | A field is outside its bounds, the ID is not valid, or a stored gate names the rule. The approvers cannot be met, for example a group that does not exist or a count above the people who can approve. |

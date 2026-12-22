@@ -314,14 +314,15 @@ func gateEntry(r *http.Request, p identity.Principal, obj identity.Object) audit
 // namespace scope needs namespace:read-gates and a write needs
 // namespace:manage-gates, both on the namespace of the path. A read of the
 // installation needs installation:read-gates and a write needs
-// installation:manage-gates, both on the installation. A write also needs a
-// fresh sign-in of a console session.
+// installation:manage-gates, both on the installation. While
+// freshAuthEnabled is on, a write also needs a fresh sign-in of a console
+// session, except the install of a starter pack.
 func (h *Handler) gateConfigRoutes() []Route {
 	if h.gates == nil {
 		return nil
 	}
 
-	return append(h.gateObjectRoutes(), h.gatePackRoute())
+	return append(h.gateObjectRoutes(), h.gatePackRoutes()...)
 }
 
 // readApprovalDefault serves GET {scope}/approval-default.

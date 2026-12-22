@@ -3284,11 +3284,19 @@ func newAuditHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		reader = nil
 	}
 
+	// A store that keeps no ObjectLister answers 501 on a list with objectID;
+	// the SQL stores keep one.
+	objects, ok := cfg.namespaceStore.(audit.ObjectLister)
+	if !ok {
+		objects = nil
+	}
+
 	handler, err := auditapi.NewHandler(auditapi.Config{
 		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Entries:       entries,
 		EntryReader:   reader,
+		ObjectLister:  objects,
 		Authenticator: cfg.authenticator,
 		Authorizer:    cfg.authorizer,
 		Sessions:      cfg.sessionCookies,

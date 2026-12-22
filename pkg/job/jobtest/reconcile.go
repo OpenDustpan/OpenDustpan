@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // The pause that lets the clock of a store pass a millisecond, and the number
@@ -1118,6 +1119,10 @@ func testRequireDefaults(t *testing.T, h Harness) {
 		t.Fatalf("replay: %v", err)
 	}
 	checkRaisedDefault(t, h, &q)
+
+	if h.Outbox != nil {
+		assertNotices(t, h, "acme", notify.JobAwaitingApproval)
+	}
 }
 
 func checkRaisedDefault(t *testing.T, h Harness, q *job.Job) {
