@@ -108,15 +108,25 @@ Out of scope:
   that the spec of the job fixed, at the revisions that the spec fixed". The job
   comes from the claim of the job token. The service reads the job again.
 - ADR 201 decision 3: later imports win. The list of the CLI merges in list order.
+- ADR 462 decision 5 (owner; in review, #5888) gives a job token `yaml/open` and
+  `yaml/open/{id}` only. So `yaml/check` refuses a job token.
+- ADR 462 decision 2 (owner; in review, #5888) gives a plan no `unit:encrypt`. The
+  CLI encrypts each secret of the config before a preview, so a plan of a job stops
+  when its profile has a secret in `exports.pulumi`. The owner decides, see "Open
+  questions".
 - ADR 261 decisions 1 and 2: the prefix `/api/esc` only, and the e2e matrix.
 - ADR 250: the layers and their hostile tests are in `design.md`.
 - ADR 322: the baseline changes in place. ADR 362: the session keeps stable IDs.
 
-No conflict.
+The point about `unit:encrypt` is open. No other conflict.
 
 ## Open questions
 
-none
+1. May a plan of a job use `unit:encrypt` on its own stack? The project owner
+   decides (ADR 462, #5888). Evidence, with Pulumi CLI 3.262.0 and a local server
+   that answers 403 to the encrypt route: `pulumi preview` prints "validating stack
+   config: [403]" and exits before the preview starts. With no secret in the profile,
+   the same command goes on.
 
 Considered:
 

@@ -58,7 +58,7 @@ plan phase.
   does not change a key.
 - A secret leaf has `"secret": true`. A text that an expression makes from a secret
   has the mark too.
-- `yaml/check` decrypts nothing. A secret leaf is `"[secret]"` with the mark. A leaf
+- `yaml/check` refuses a job token and decrypts nothing. A secret leaf is `"[secret]"` with the mark. A leaf
   that an expression computes from a secret is the same.
 - `exprs` and `schema` are empty objects.
 - A refusal of a profile has no `diagnostics`, because `pulumi config --open` drops

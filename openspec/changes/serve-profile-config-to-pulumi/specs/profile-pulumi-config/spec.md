@@ -24,6 +24,10 @@ The server SHALL answer the list `environment:` of a stack with the merged `expo
 ### Requirement: A check shows no secret
 The server SHALL answer `yaml/check` with no decryption, and with the text `[secret]` for each secret and for each text that an expression makes from a secret.
 
+#### Scenario: Job token
+- **WHEN** a job token calls `yaml/check`
+- **THEN** the answer is 403 and the audit log has an entry with the outcome denied
+
 #### Scenario: List the config
 - **WHEN** a developer runs `pulumi config`
 - **THEN** the output has each key and no secret value
