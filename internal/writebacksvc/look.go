@@ -63,7 +63,7 @@ func (l *look) run(ctx context.Context) error {
 		return l.failed(ctx, "find the review request", err)
 	}
 
-	if inState(review, forge.ReviewMerged) {
+	if review != nil && review.State == forge.ReviewMerged {
 		e := l.entry("the cleanup changed nothing: " + reasonMerged + review.MergeCommit)
 
 		return l.keep(ctx, reasonMerged+review.MergeCommit, e)
