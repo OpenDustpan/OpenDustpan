@@ -345,24 +345,7 @@ func check(resp *Response, want int) error {
 // Post sends a signed POST of the session with a JSON body (nil sends
 // none) and returns the answer of any status.
 func (s *Session) Post(ctx context.Context, path string, body any) (*Response, error) {
-	return s.post(ctx, path, body, false)
-}
-
-// post is Post, on a new connection when newConn is true.
-func (s *Session) post(ctx context.Context, path string, body any, newConn bool) (*Response, error) {
-	var raw []byte
-
-	if body != nil {
-		var err error
-
-		if raw, err = json.Marshal(body); err != nil {
-			return nil, fmt.Errorf("encode the body of %s: %w", path, err)
-		}
-	}
-
-	return s.client.Signed(ctx, s.key, s.ID, &Request{
-		Method: methodPost, Path: path, Body: raw, Header: jsonHeader(), NewConn: newConn,
-	}, nil)
+	return s.send(ctx, path, body, false)
 }
 
 // Get sends a signed GET of the session, for example the read of a plan part,
@@ -492,7 +475,7 @@ func (s *Session) PutLog(ctx context.Context, step string, seq int, chunk []byte
 // sends its records to the server before it connects a new one, and the server
 // takes no record after the end of the phase.
 func (s *Session) Finish(ctx context.Context, f protocol.Finish) error {
-	resp, err := s.post(ctx, protocol.PathSessionFinish, f, true)
+	resp, err := s.send(ctx, protocol.PathSessionFinish, f, true)
 	if err != nil {
 		return err
 	}
@@ -502,6 +485,23 @@ func (s *Session) Finish(ctx context.Context, f protocol.Finish) error {
 	}
 
 	return nil
+}
+
+// send is Post, on a new connection when newConn is true.
+func (s *Session) send(ctx context.Context, path string, body any, newConn bool) (*Response, error) {
+	var raw []byte
+
+	if body != nil {
+		var err error
+
+		if raw, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("encode the body of %s: %w", path, err)
+		}
+	}
+
+	return s.client.Signed(ctx, s.key, s.ID, &Request{
+		Method: methodPost, Path: path, Body: raw, Header: jsonHeader(), NewConn: newConn,
+	}, nil)
 }
 
 // noContent sends a signed POST and wants 204.

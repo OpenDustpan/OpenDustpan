@@ -80,7 +80,7 @@ func (e *queueEnv) put(n int, path string) {
 	e.t.Helper()
 
 	for range n {
-		if err := e.q.reserve(1, toHost); err != nil {
+		if err := e.q.reserve(1); err != nil {
 			e.t.Fatalf("reserve: %v", err)
 		}
 
@@ -88,7 +88,7 @@ func (e *queueEnv) put(n int, path string) {
 		var r Record
 		r.ID, r.Path = e.last, path
 
-		e.q.put(queued{rec: r, to: toHost})
+		e.q.put(queued{rec: r, to: toHost, size: 0})
 	}
 
 	synctest.Wait()
@@ -183,48 +183,64 @@ func TestQueueWaitsBetweenBatches(t *testing.T) {
 	})
 }
 
-// TestQueueFlush checks that a flush does not wait for the interval, that it
-// returns only when the sink took each record, and that its context ends it.
-func TestQueueFlush(t *testing.T) {
+// TestQueueFullByBytes checks that records that reach the limit of the bytes do not
+// wait for the interval: long paths must not fill the buffer.
+//
+// Guard under test: bytes in fills.
+func TestQueueFullByBytes(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		e := newQueueEnv(t, 10, nil)
 
-		if err := e.q.flush(t.Context()); err != nil {
-			t.Errorf("flush of an empty queue = %v", err)
+		e.put(1, "/a")
+		e.put(1, strings.Repeat("a", maxBatchBytes*2/3))
+		e.want("under the limit", []int64{1})
+		e.put(1, strings.Repeat("a", maxBatchBytes*2/3))
+		e.want("over the limit", []int64{1}, []int64{2})
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
 		}
 
+		if e.q.bytes != 0 {
+			t.Errorf("%d bytes counted in an empty queue", e.q.bytes)
+		}
+	})
+}
+
+// TestQueueHurry checks that hurry does not wait for the sink, that the next batch
+// comes after a part of the interval, and that one call makes only one early batch.
+//
+// Guards under test: soon in urgent, and the end of soon in next.
+func TestQueueHurry(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+
+		e.q.hurry()
 		e.put(1, "/a")
 		e.put(1, "/b")
+		e.wait(queueInterval / flushGap)
+		e.want("with no call since the record", []int64{1})
 
-		short, stop := context.WithTimeout(t.Context(), queueInterval/2)
-		defer stop()
+		e.q.hurry()
+		synctest.Wait()
+		e.want("after hurry", []int64{1}, []int64{2})
 
-		if err := e.q.flush(short); err != nil {
-			t.Errorf("flush in the interval = %v", err)
-		}
-
-		e.want("after the flush", []int64{1}, []int64{2})
-
-		e.sink.answer(errQueueSink)
 		e.put(1, "/c")
+		e.wait(queueInterval - time.Millisecond)
+		e.want("before the end of the next interval", []int64{1}, []int64{2})
 
-		ctx, cancel := context.WithTimeout(t.Context(), queueRetry-time.Second)
-		defer cancel()
-
-		if err := e.q.flush(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("flush with a sink that is down = %v, want the end of the context", err)
-		}
-
-		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
-			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
 		}
 	})
 }
 
 // TestQueueRefused checks that a final error stops the queue: no other batch, no
-// place for a new request, no wait in a flush, and an error at the close.
+// place for a new request, and an error with the number of lost records at the close.
 func TestQueueRefused(t *testing.T) {
 	t.Parallel()
 
@@ -235,44 +251,15 @@ func TestQueueRefused(t *testing.T) {
 		e.wait(10 * queueRetry)
 		e.want("after a final error", []int64{1})
 
-		if err := e.q.reserve(1, toHost); !errors.Is(err, ErrRecordsRefused) {
+		if err := e.q.reserve(1); !errors.Is(err, ErrRecordsRefused) {
 			t.Errorf("reserve = %v, want %v", err, ErrRecordsRefused)
 		}
 
-		if err := e.q.flush(t.Context()); !errors.Is(err, ErrRecordsRefused) {
-			t.Errorf("flush = %v, want %v", err, ErrRecordsRefused)
-		}
-
-		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
-			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.Contains(err.Error(), "take: 1\n") {
+			t.Errorf("close = %v, want %v with the number 1", err, ErrRecordsLost)
 		}
 
 		e.want("after the close", []int64{1})
-	})
-}
-
-// TestQueueRefusedDuringFlush checks that a final error ends a flush that waits.
-func TestQueueRefusedDuringFlush(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		e := newQueueEnv(t, 10, errQueueSink)
-		e.put(1, "/a")
-
-		flushed := make(chan error, 1)
-
-		go func() { flushed <- e.q.flush(t.Context()) }()
-
-		synctest.Wait()
-		e.sink.answer(ErrRecordsRefused)
-
-		if err := <-flushed; !errors.Is(err, ErrRecordsRefused) {
-			t.Errorf("flush = %v, want %v", err, ErrRecordsRefused)
-		}
-
-		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
-			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
-		}
 	})
 }
 
@@ -319,14 +306,14 @@ func closeAfterFinal(t *testing.T, r queued, final, before error) error {
 
 	e := newQueueEnv(t, 10, final)
 
+	if err := e.q.reserve(1); err != nil {
+		t.Fatalf("reserve = %v", err)
+	}
+
 	if before != nil {
 		e.q.mu.Lock()
 		e.q.end(before)
 		e.q.mu.Unlock()
-	}
-
-	if err := e.q.reserve(1, toServer); err != nil {
-		t.Fatalf("reserve = %v", err)
 	}
 
 	e.q.put(r)
@@ -339,46 +326,34 @@ func closeAfterFinal(t *testing.T, r queued, final, before error) error {
 	return e.q.close()
 }
 
-// TestQueueServerSlots checks that a full buffer and a final error stop the
-// requests of the steps and not a connection to the server, and that a closed
-// queue stops both.
+// TestQueueStops checks that a full buffer, a final error and a closed queue each stop
+// a new request.
 //
-// Guards under test: serverSlots in reserve, and stopped.
-func TestQueueServerSlots(t *testing.T) {
+// Guards under test: the size in reserve, and stopped.
+func TestQueueStops(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		e := newQueueEnv(t, 2, errQueueSink)
 		e.put(2, "/a")
 
-		if err := e.q.reserve(1, toHost); !errors.Is(err, ErrRecordsFull) {
-			t.Errorf("a step with a full buffer = %v, want %v", err, ErrRecordsFull)
+		if err := e.q.reserve(1); !errors.Is(err, ErrRecordsFull) {
+			t.Errorf("reserve with a full buffer = %v, want %v", err, ErrRecordsFull)
 		}
 
-		if err := e.q.reserve(serverSlots, toServer); err != nil {
-			t.Errorf("the server with a full buffer = %v", err)
-		}
-
-		if err := e.q.reserve(1, toServer); !errors.Is(err, ErrRecordsFull) {
-			t.Errorf("the server with no slot left = %v, want %v", err, ErrRecordsFull)
-		}
-
-		e.q.free(serverSlots)
 		e.sink.answer(ErrRecordsRefused)
 		e.wait(queueRetry)
 
-		if err := e.q.reserve(1, toServer); err != nil {
-			t.Errorf("the server after a final error = %v", err)
+		if err := e.q.reserve(1); !errors.Is(err, ErrRecordsRefused) {
+			t.Errorf("reserve after a final error = %v, want %v", err, ErrRecordsRefused)
 		}
 
 		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
 			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
 		}
 
-		for _, to := range []peer{toServer, toHost} {
-			if err := e.q.reserve(1, to); !errors.Is(err, ErrClosed) {
-				t.Errorf("reserve after close, peer %d = %v, want %v", to, err, ErrClosed)
-			}
+		if err := e.q.reserve(1); !errors.Is(err, ErrClosed) {
+			t.Errorf("reserve after close = %v, want %v", err, ErrClosed)
 		}
 	})
 }
@@ -394,11 +369,11 @@ func TestQueuesAllOrNone(t *testing.T) {
 		wide, narrow := newQueueEnv(t, 10, nil), newQueueEnv(t, 1, nil)
 		qs := recordQueues{wide.q, narrow.q}
 
-		if err := qs.reserve(2, toHost); !errors.Is(err, ErrRecordsFull) || wide.q.used != 0 {
+		if err := qs.reserve(2); !errors.Is(err, ErrRecordsFull) || wide.q.used != 0 {
 			t.Errorf("reserve = %v with %d slots in use, want %v and none", err, wide.q.used, ErrRecordsFull)
 		}
 
-		if err := qs.reserve(1, toHost); err != nil {
+		if err := qs.reserve(1); err != nil {
 			t.Fatal(err)
 		}
 
@@ -417,75 +392,33 @@ func TestQueuesAllOrNone(t *testing.T) {
 			t.Errorf("the other sink got %v, want nothing", got)
 		}
 
-		r.to = toServer
-		if err := qs.start(r); err != nil {
-			t.Errorf("start of a connection to the server = %v", err)
-		}
-
 		if err := qs.close(); err != nil {
 			t.Errorf("close = %v", err)
 		}
 	})
 }
 
-// TestQueueCloseEndsFlush checks that a flush ends when the queue closes.
-//
-// Guard under test: done in waitFor.
-func TestQueueCloseEndsFlush(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		e := newQueueEnv(t, 10, errQueueSink)
-		e.put(1, "/a")
-
-		flushed := make(chan error, 1)
-
-		go func() { flushed <- e.q.flush(t.Context()) }()
-
-		synctest.Wait()
-
-		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
-			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
-		}
-
-		if err := <-flushed; !errors.Is(err, ErrRecordsLost) {
-			t.Errorf("flush = %v, want %v", err, ErrRecordsLost)
-		}
-	})
-}
-
-// TestQueueFlushGap checks that flushes do not make more than four batches in one
+// TestQueueHurryGap checks that hurry does not make more than four batches in one
 // interval.
 //
 // Guard under test: gap in drain.
-func TestQueueFlushGap(t *testing.T) {
+func TestQueueHurryGap(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		e := newQueueEnv(t, 100, nil)
 
-		ctx, cancel := context.WithTimeout(t.Context(), 2*queueInterval-time.Millisecond)
-		defer cancel()
+		const steps = 40
 
-		// The first batch does not wait, so the batch after these comes at the end of
-		// the second interval.
-		for range 2 * flushGap {
+		for range steps {
 			e.put(1, "/a")
-
-			if err := e.q.flush(ctx); err != nil {
-				t.Fatal(err)
-			}
+			e.q.hurry()
+			e.wait(queueInterval / steps)
 		}
 
-		e.put(1, "/a")
-
-		if err := e.q.flush(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf(
-				"flush %d = %v before the end of two intervals, want %v",
-				2*flushGap+1,
-				err,
-				context.DeadlineExceeded,
-			)
+		// The first batch does not wait.
+		if got := len(e.sink.got()); got > flushGap+1 {
+			t.Errorf("%d batches in one interval, want at most %d", got, flushGap+1)
 		}
 
 		if err := e.q.close(); err != nil {

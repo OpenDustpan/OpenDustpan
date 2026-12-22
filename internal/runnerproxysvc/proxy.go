@@ -356,10 +356,11 @@ func coreConfig(cfg *Config, guard Guard) (proxy.Config, *BlockedLog, error) {
 			&logSink{blocked: blocked, logged: 0}, &serverSink{blocked: blocked, sender: cfg.Records, seq: 0},
 		},
 		RecordBuffer: 0, RecordRetry: 0, RecordInterval: 0,
-		Barrier:  proxy.Barrier{Host: host, Port: port, Timeout: 0},
+		Server:   proxy.Server{Host: host, Port: port},
 		Resolver: cfg.Resolver, CALifetime: claimCALifetime, Now: nil, Limits: proxy.Limits{
 			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
 			IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+			MaxServerConnections: 0, HalfClosedTimeout: 0,
 		},
 	}
 

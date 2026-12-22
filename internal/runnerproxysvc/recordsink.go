@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,14 +79,26 @@ func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []jobp
 		return nil
 	}
 
-	switch refusalCode(err) {
-	case protocol.ErrorClaimLost:
+	code := refusalCode(err)
+
+	switch {
+	case code == protocol.ErrorClaimLost:
 		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsEnded, seq, err)
-	case protocol.ErrorInvalid, protocol.ErrorConflict, protocol.ErrorNotFound, protocol.ErrorWrongSessionKind,
-		protocol.ErrorRetired, protocol.ErrorGrantLost:
+	case slices.Contains(finalCodes(), code):
 		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsRefused, seq, err)
 	default:
 		return fmt.Errorf("send batch %d of the records: %w", seq, err)
+	}
+}
+
+// finalCodes are the codes that a later try cannot change. A code that is not of the
+// runner protocol is not one of them: another server between the two can send it.
+func finalCodes() []string {
+	return []string{
+		protocol.ErrorInvalid, protocol.ErrorConflict, protocol.ErrorNotFound, protocol.ErrorWrongSessionKind,
+		protocol.ErrorRetired, protocol.ErrorGrantLost, protocol.ErrorKeyExpired, protocol.ErrorTokenUsed,
+		protocol.ErrorTokenExpired, protocol.ErrorVersionUnsupported, protocol.ErrorUnprocessable,
+		protocol.ErrorForbidden, protocol.ErrorGone,
 	}
 }
 

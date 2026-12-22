@@ -6890,17 +6890,17 @@ type pkg/launcher/procwalk.HelperSystem struct{SetNoNewPrivs func() error; SetNo
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
 type pkg/launcher/procwalk.Sys interface{Open(pid int) (pkg/launcher/procwalk.Pidfd, error); StartTime(pid int) (uint64, error)}
 type pkg/launcher/procwalk.Walker struct{}
-type pkg/launcher/proxy.Barrier struct{Host string; Port int; Timeout time.Duration}
-type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records []pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; RecordInterval time.Duration; Barrier pkg/launcher/proxy.Barrier; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
+type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records []pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; RecordInterval time.Duration; Server pkg/launcher/proxy.Server; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
 type pkg/launcher/proxy.Credential struct{Kind pkg/launcher/proxy.CredentialKind; Name string; Value string; User string; Password string; Certificate *crypto/tls.Certificate}
 type pkg/launcher/proxy.CredentialKind int
 type pkg/launcher/proxy.Credentials interface{Credential(name string) (pkg/launcher/proxy.Credential, error)}
-type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTimeout time.Duration; DialTimeout time.Duration; ResponseHeaderTimeout time.Duration; IdleTimeout time.Duration; MaxHeaderBytes int; MaxRequestBody int64; MaxConnections int}
+type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTimeout time.Duration; DialTimeout time.Duration; ResponseHeaderTimeout time.Duration; IdleTimeout time.Duration; MaxHeaderBytes int; MaxRequestBody int64; MaxConnections int; MaxServerConnections int; HalfClosedTimeout time.Duration}
 type pkg/launcher/proxy.Proxy struct{}
 type pkg/launcher/proxy.Reason string
 type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy.RecordPart; Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
 type pkg/launcher/proxy.Records interface{Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
+type pkg/launcher/proxy.Server struct{Host string; Port int}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
 type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}

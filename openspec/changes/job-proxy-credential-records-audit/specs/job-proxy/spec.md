@@ -14,11 +14,11 @@ Before the job proxy connects to the host of an allowed request, the job proxy S
 
 ### Requirement: A connection to the server starts a send
 
-A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records at once, and SHALL NOT wait for the answer of that send. The launcher SHALL open a new connection to end a phase.
+A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records at most 250 ms after the last batch, and SHALL NOT wait for that send. The launcher SHALL open a new connection to end a phase.
 
 #### Scenario: Waiting records at the end of the phase
 - **WHEN** records wait and the launcher opens the connection that ends the phase
-- **THEN** the job proxy sends the records at once and does not wait for the next interval
+- **THEN** the job proxy sends the records at most 250 ms after the last batch, and does not wait for the whole interval of 1 second
 
 #### Scenario: Server is slow to take records
 - **WHEN** the server does not answer a batch and the buffer has room

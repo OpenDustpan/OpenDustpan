@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -85,18 +84,14 @@ const (
 	ReasonTooBusy Reason = "too-busy"
 	// ReasonTimeout: a time limit ended the request.
 	ReasonTimeout Reason = "timeout"
-	// ReasonRecordsUnavailable: the server did not take the records that wait, so
-	// the job proxy does not connect the step to the server.
+	// ReasonRecordsUnavailable: a sink of the records stopped, so the job proxy does
+	// not send the request.
 	ReasonRecordsUnavailable Reason = Reason(jobproxy.RecordReasonRecordsUnavailable)
 )
 
 // slotsPerRequest is the number of records that one request can make: a start
 // and an end.
 const slotsPerRequest = 2
-
-// serverSlots is the number of slots that only a connection to the barrier host
-// can take. A step that fills the buffer cannot stop the calls of its launcher.
-const serverSlots = 128
 
 // Record is one part of the record of one request. An allowed request has a
 // start, which is in the buffer before the job proxy connects to the host, and
@@ -131,7 +126,7 @@ type peer int
 const (
 	// toHost is a host of the rules.
 	toHost peer = iota
-	// toServer is the barrier host.
+	// toServer is the host of the server.
 	toServer
 )
 
@@ -139,14 +134,15 @@ const (
 type queued struct {
 	rec Record
 	to  peer
+	// size is recordBytes of rec. The queue sets it.
+	size int
 }
 
 // Records is the sink of the records. The job proxy gives it the records in
 // order, in batches of 1 to jobproxy.MaxBatchRecords. After an error it gives the
 // same batch again, with no other record in it. An error that wraps
 // ErrRecordsRefused or ErrRecordsEnded is final: the job proxy gives no more
-// records, and it refuses each new request, but not a connection to the barrier
-// host: the launcher must report the end of the phase. Write must not keep recs.
+// records, and it refuses each new request. Write must not keep recs.
 type Records interface {
 	Write(recs []Record) error
 }
@@ -182,7 +178,7 @@ func jsonBytes(s string) int {
 }
 
 // flushGap divides the interval between two batches into the shortest time
-// between them while a flush waits.
+// between them after a call of hurry.
 const flushGap = 4
 
 // recordQueue is the bounded buffer between the requests and the sink. A
@@ -197,7 +193,7 @@ type recordQueue struct {
 	retry    time.Duration
 	interval time.Duration
 
-	// wake tells drain that a record waits or that a flush began.
+	// wake tells drain that a record waits, or that hurry ran.
 	wake chan struct{}
 	done chan struct{}
 	wg   sync.WaitGroup
@@ -209,17 +205,16 @@ type recordQueue struct {
 	// held is the length of the batch that the sink did not take yet, at the
 	// start of waiting, or 0.
 	held int
-	// queued and taken count all the records of put and of the sink.
-	queued, taken int64
-	// flushes counts the calls of flush that wait.
-	flushes int
+	// bytes is the sum of the sizes in waiting.
+	bytes int
+	// soon is true from a call of hurry until the last record that waits is in a
+	// batch.
+	soon bool
 	// final is the final error of the sink, or nil.
 	final error
-	// lost is true when the final error of the sink lost a record.
-	lost   bool
+	// lost counts the records that a final error lost.
+	lost   int
 	closed bool
-	// changed closes when taken or final changes. Each change makes a new one.
-	changed chan struct{}
 }
 
 // queueConfig is the configuration of a recordQueue.
@@ -235,9 +230,8 @@ func newRecordQueue(cfg queueConfig) *recordQueue {
 	q := &recordQueue{
 		sink: cfg.sink, size: cfg.size, retry: cfg.retry, interval: cfg.interval,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), wg: sync.WaitGroup{},
-		mu: sync.Mutex{}, used: 0, waiting: nil, held: 0, queued: 0, taken: 0, flushes: 0, final: nil,
-		lost: false, closed: false,
-		changed: make(chan struct{}),
+		mu: sync.Mutex{}, used: 0, waiting: nil, held: 0, bytes: 0, soon: false, final: nil,
+		lost: 0, closed: false,
 	}
 
 	q.wg.Go(q.drain)
@@ -246,22 +240,16 @@ func newRecordQueue(cfg queueConfig) *recordQueue {
 }
 
 // reserve takes n slots, or none. It returns ErrRecordsFull when the buffer has
-// not enough free slots, the final error of the sink, and ErrClosed after close. A
-// connection to the server passes a final error and has slots of its own.
-func (q *recordQueue) reserve(n int, to peer) error {
+// not enough free slots, the final error of the sink, and ErrClosed after close.
+func (q *recordQueue) reserve(n int) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if err := q.stopped(to); err != nil {
+	if err := q.stopped(); err != nil {
 		return err
 	}
 
-	size := q.size
-	if to == toServer {
-		size += serverSlots
-	}
-
-	if q.used+n > size {
+	if q.used+n > q.size {
 		return ErrRecordsFull
 	}
 
@@ -272,15 +260,12 @@ func (q *recordQueue) reserve(n int, to peer) error {
 
 // stopped returns the error that stops a new request, or nil. The caller holds the
 // lock.
-func (q *recordQueue) stopped(to peer) error {
-	switch {
-	case q.closed:
+func (q *recordQueue) stopped() error {
+	if q.closed {
 		return ErrClosed
-	case to == toServer:
-		return nil
-	default:
-		return q.final
 	}
+
+	return q.final
 }
 
 // free gives back n slots that reserve took and put did not use.
@@ -309,8 +294,9 @@ func (q *recordQueue) add(r queued) {
 		return
 	}
 
+	r.size = recordBytes(&r.rec)
 	q.waiting = append(q.waiting, r)
-	q.queued++
+	q.bytes += r.size
 }
 
 // drop gives back the slot of a record that the sink never takes. It is a loss,
@@ -322,7 +308,7 @@ func (q *recordQueue) drop(r *queued) {
 
 	late := r.rec.Part == jobproxy.PartEnd && errors.Is(q.final, ErrRecordsEnded)
 	if r.to != toServer && !late {
-		q.lost = true
+		q.lost++
 	}
 }
 
@@ -334,51 +320,14 @@ func (q *recordQueue) signal() {
 	}
 }
 
-// flush waits until the sink took each record that is in the buffer now. It
-// returns the error of ctx when that takes too long.
-func (q *recordQueue) flush(ctx context.Context) error {
+// hurry asks for a batch that does not wait for the whole interval. It does not wait
+// for the sink.
+func (q *recordQueue) hurry() {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	target := q.queued
-
-	q.flushes++
-	defer func() { q.flushes-- }()
+	q.soon = len(q.waiting) > 0
+	q.mu.Unlock()
 
 	q.signal()
-
-	for q.taken < target {
-		if q.final != nil {
-			return q.final
-		}
-
-		changed := q.changed
-
-		q.mu.Unlock()
-
-		err := waitFor(ctx, changed, q.done)
-
-		q.mu.Lock()
-
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// waitFor waits until changed closes. It returns an error when ctx or the queue
-// ends first.
-func waitFor(ctx context.Context, changed, done <-chan struct{}) error {
-	select {
-	case <-changed:
-		return nil
-	case <-done:
-		return ErrRecordsLost
-	case <-ctx.Done():
-		return fmt.Errorf("wait for the records: %w", context.Cause(ctx))
-	}
 }
 
 // next returns the batch for the sink: the one that it did not take, or the
@@ -391,7 +340,7 @@ func (q *recordQueue) next() []Record {
 		size := 0
 
 		for i := range q.waiting {
-			size += recordBytes(&q.waiting[i].rec)
+			size += q.waiting[i].size
 			if i == jobproxy.MaxBatchRecords || (i > 0 && size > maxBatchBytes) {
 				break
 			}
@@ -403,6 +352,10 @@ func (q *recordQueue) next() []Record {
 	batch := make([]Record, q.held)
 	for i := range batch {
 		batch[i] = q.waiting[i].rec
+	}
+
+	if q.held == len(q.waiting) {
+		q.soon = false
 	}
 
 	return batch
@@ -423,18 +376,18 @@ func (q *recordQueue) write() (bool, error) {
 
 	switch {
 	case err == nil:
+		for i := range q.held {
+			q.bytes -= q.waiting[i].size
+		}
+
 		q.waiting = slices.Delete(q.waiting, 0, q.held)
 		q.used -= q.held
-		q.taken += int64(q.held)
 		q.held = 0
 	case errors.Is(err, ErrRecordsRefused), errors.Is(err, ErrRecordsEnded):
 		q.end(err)
 	default:
 		return true, fmt.Errorf("write the records: %w", err)
 	}
-
-	close(q.changed)
-	q.changed = make(chan struct{})
 
 	return true, q.final
 }
@@ -451,7 +404,7 @@ func (q *recordQueue) end(err error) {
 		q.drop(&q.waiting[i])
 	}
 
-	q.waiting, q.held = nil, 0
+	q.waiting, q.held, q.bytes = nil, 0, 0
 }
 
 // ended reports whether the sink gave its final error.
@@ -476,9 +429,9 @@ func (q *recordQueue) drain() {
 				return
 			}
 		case found:
-			// A flush does not wait for the whole interval, but it waits for a part of
-			// it: a step that opens many connections to the server must not fill the
-			// log of the phase with small batches.
+			// After hurry, the next batch waits only for a part of the interval. It
+			// does wait for that part: a step that opens many connections to the server
+			// must not fill the log of the phase with small batches.
 			gap := q.interval / flushGap
 			if !q.rest(gap, q.full) || !q.rest(q.interval-gap, q.urgent) {
 				return
@@ -493,13 +446,13 @@ func (q *recordQueue) drain() {
 	}
 }
 
-// urgent reports whether the next batch must not wait for the interval: a flush
-// waits, or the records fill a batch.
+// urgent reports whether the next batch must not wait for the interval: hurry ran, or
+// the records fill a batch.
 func (q *recordQueue) urgent() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	return q.flushes > 0 || len(q.waiting) >= jobproxy.MaxBatchRecords
+	return q.soon || q.fills()
 }
 
 // full reports whether the records fill a batch.
@@ -507,7 +460,13 @@ func (q *recordQueue) full() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	return len(q.waiting) >= jobproxy.MaxBatchRecords
+	return q.fills()
+}
+
+// fills reports whether the records that wait reach a limit of a batch. The caller
+// holds the lock.
+func (q *recordQueue) fills() bool {
+	return len(q.waiting) >= jobproxy.MaxBatchRecords || q.bytes > maxBatchBytes
 }
 
 // rest waits for d, or until early is true after a wake. It returns false when
@@ -547,7 +506,7 @@ func (q *recordQueue) close() error {
 		}
 
 		if err != nil {
-			return errors.Join(ErrRecordsLost, err)
+			return errors.Join(lostError(q.left()), err)
 		}
 
 		if !found {
@@ -556,17 +515,28 @@ func (q *recordQueue) close() error {
 	}
 }
 
+// left returns the number of records that wait.
+func (q *recordQueue) left() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return len(q.waiting)
+}
+
 // loss returns the error of a queue with a final error that lost a record, or nil.
 func (q *recordQueue) loss() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if !q.lost {
+	if q.lost == 0 {
 		return nil
 	}
 
-	return errors.Join(ErrRecordsLost, q.final)
+	return errors.Join(lostError(q.lost), q.final)
 }
+
+// lostError returns ErrRecordsLost with the number of lost records.
+func lostError(n int) error { return fmt.Errorf("%w: %d", ErrRecordsLost, n) }
 
 // recordQueues gives each record to every sink. Each sink has its own queue, so a
 // server that does not answer does not hold back the lines of the job log.
@@ -585,9 +555,9 @@ func newRecordQueues(cfg Config) recordQueues {
 }
 
 // reserve takes n slots in each queue, or none.
-func (qs recordQueues) reserve(n int, to peer) error {
+func (qs recordQueues) reserve(n int) error {
 	for i, q := range qs {
-		if err := q.reserve(n, to); err != nil {
+		if err := q.reserve(n); err != nil {
 			qs[:i].free(n)
 
 			return err
@@ -611,7 +581,7 @@ func (qs recordQueues) start(r queued) error {
 	defer qs.unlock()
 
 	for _, q := range qs {
-		if err := q.stopped(r.to); err != nil {
+		if err := q.stopped(); err != nil {
 			return err
 		}
 	}
@@ -645,15 +615,11 @@ func (qs recordQueues) put(r queued) {
 	}
 }
 
-// flush waits until every sink took each record that is in its buffer now.
-func (qs recordQueues) flush(ctx context.Context) error {
+// hurry asks each queue for a batch that does not wait for the whole interval.
+func (qs recordQueues) hurry() {
 	for _, q := range qs {
-		if err := q.flush(ctx); err != nil {
-			return err
-		}
+		q.hurry()
 	}
-
-	return nil
 }
 
 // close closes each queue, also after an error of another one.

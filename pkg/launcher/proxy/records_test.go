@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -499,108 +500,150 @@ func TestRequestNeedsTwoSlots(t *testing.T) {
 	}
 }
 
-// TestBarrier checks that a CONNECT to the barrier host waits for the records and
-// gets 503 when the sink does not take them. Another host has no barrier.
-//
-// Guard under test: passBarrier in connect.
-func TestBarrier(t *testing.T) {
+// serverHost makes the test host the server.
+func serverHost(o *options) {
+	o.edit = func(cfg proxy.Config) proxy.Config {
+		cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port}
+
+		return cfg
+	}
+}
+
+// TestServerDoesNotWait checks that records that wait do not hold back a CONNECT to the
+// server.
+func TestServerDoesNotWait(t *testing.T) {
 	t.Parallel()
 
-	e := newEnv(t, withRules(tunnelRules), func(o *options) {
-		o.edit = func(cfg proxy.Config) proxy.Config {
-			cfg.Barrier = proxy.Barrier{
-				Host: testHost, Port: cfg.Rendered.Rules()[0].Port, Timeout: 50 * time.Millisecond,
-			}
-
-			return cfg
-		}
-	})
-
+	e := newEnv(t, withRules(tunnelRules), serverHost)
 	e.sink.fail.Store(true)
 
 	if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
 		t.Fatalf("status %d, want 403", status)
 	}
 
-	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusServiceUnavailable {
-		t.Errorf("CONNECT = %d with records that wait, want 503", status)
+	if status := connectStatus(t, e); status != http.StatusOK {
+		t.Errorf("CONNECT to the server = %d with records that wait, want 200", status)
 	}
 
 	e.sink.fail.Store(false)
-
-	if got := e.sink.waitFor(t, 2)[1]; got.Reason != proxy.ReasonRecordsUnavailable || got.Allowed {
-		t.Errorf("record %+v, want a refusal with the reason records-unavailable", got)
-	}
-
-	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusOK {
-		t.Errorf("CONNECT = %d after the sink took the records, want 200", status)
-	}
+	e.sink.waitFor(t, 1)
 }
 
-// serverBarrier makes the test host the barrier host.
-func serverBarrier(o *options) {
-	o.edit = func(cfg proxy.Config) proxy.Config {
-		cfg.Barrier = proxy.Barrier{Host: testHost, Port: cfg.Rendered.Rules()[0].Port, Timeout: 0}
-
-		return cfg
-	}
-}
-
-// TestFinalErrorKeepsTheServer checks that after a final error of the sink the job
-// proxy refuses the requests of the steps, and still connects to the server: the
-// launcher must report the end of the phase.
+// TestServerConnectionHurriesTheRecords checks that a CONNECT to the server makes the
+// wait of a record shorter than the interval.
 //
-// Guards under test: the final errors in passBarrier, and server in connect.
-func TestFinalErrorKeepsTheServer(t *testing.T) {
+// Guard under test: hurry in connect.
+func TestServerConnectionHurriesTheRecords(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const interval = time.Minute
+
+		e := newPipeEnv(t, withRules(tunnelRules), func(o *options) {
+			o.edit = func(cfg proxy.Config) proxy.Config {
+				cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port}
+				cfg.RecordInterval = interval
+
+				return cfg
+			}
+		})
+
+		// The first batch does not wait. The record of the second connection waits until
+		// the third one.
+		for range 3 {
+			dialUnbound(t, e, e.up.pool)
+			synctest.Wait()
+		}
+
+		if got := len(e.sink.allStarts()); got != 1 {
+			t.Errorf("%d starts with the sink before a part of the interval, want 1", got)
+		}
+
+		pause(t, interval/4)
+		synctest.Wait()
+
+		if got := len(e.sink.allStarts()); got != 3 {
+			t.Errorf("%d starts with the sink after a part of the interval, want 3", got)
+		}
+	})
+}
+
+// TestFinalErrorStopsEachRequest checks that after a final error of the sink the job
+// proxy refuses each new request, also one to the server: no request passes without a
+// record.
+//
+// Guard under test: stopped in reserve.
+func TestFinalErrorStopsEachRequest(t *testing.T) {
 	t.Parallel()
 
 	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
-		e := newEnv(t, withRules(tunnelRules), serverBarrier)
-		// A record that waits does not hold back the connection to the server.
-		e.sink.fail.Store(true)
-
-		if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
-			t.Errorf("%v: a request before the end = %d, want 403", final, status)
-		}
-
+		e := newEnv(t, withRules(tunnelRules), serverHost)
 		proxy.EndRecordsForTest(e.p, final)
 
 		if status := plainStatus(t, e, fullRequest); status != http.StatusServiceUnavailable {
-			t.Errorf("%v: a request of a step = %d, want 503", final, status)
+			t.Errorf("%v: a request to a host = %d, want 503", final, status)
 		}
 
-		c, _, status := e.connectRaw(t, testHost+":"+portOf(e))
-		if status != http.StatusOK {
-			t.Errorf("%v: CONNECT to the server = %d, want 200", final, status)
-		}
-
-		if err := c.Close(); err != nil {
-			t.Errorf("close: %v", err)
-		}
-
-		if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
-			t.Errorf("%v: Close = %v, want %v", final, err, proxy.ErrRecordsLost)
+		if status := connectStatus(t, e); status != http.StatusServiceUnavailable {
+			t.Errorf("%v: CONNECT to the server = %d, want 503", final, status)
 		}
 	}
 }
 
-// TestBarrierPort checks that another port of the barrier host is not the server.
+// TestServerSlots checks that tunnels to a host of the rules cannot take the slots of
+// the server, that the server has a limit of its own, and that another port of the
+// server is a host of the rules.
 //
-// Guard under test: the port in isServer.
-func TestBarrierPort(t *testing.T) {
+// Guards under test: slots, and the port in peerOf.
+func TestServerSlots(t *testing.T) {
 	t.Parallel()
 
-	e := newEnv(t, withRules(tunnelRules), func(o *options) {
-		o.edit = func(cfg proxy.Config) proxy.Config {
-			cfg.Barrier = proxy.Barrier{Host: testHost, Port: cfg.Rendered.Rules()[0].Port + 1, Timeout: 0}
+	for name, tt := range map[string]struct {
+		offset, hosts, servers, want int
+	}{
+		"no slot for hosts":         {0, 0, 1, http.StatusOK},
+		"no slot for the server":    {0, 1, 0, http.StatusServiceUnavailable},
+		"another port, no slot":     {1, 0, 1, http.StatusServiceUnavailable},
+		"another port, with a slot": {1, 1, 0, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			return cfg
-		}
-	})
-	proxy.EndRecordsForTest(e.p, proxy.ErrRecordsEnded)
+			e := newEnv(t, withRules(tunnelRules), func(o *options) {
+				o.edit = func(cfg proxy.Config) proxy.Config {
+					cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port + tt.offset}
 
-	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusServiceUnavailable {
-		t.Errorf("CONNECT to another port = %d after a final error, want 503", status)
+					return cfg
+				}
+			})
+			proxy.TakeSlotsForTest(e.p, tt.hosts, tt.servers)
+
+			if status := connectStatus(t, e); status != tt.want {
+				t.Errorf("CONNECT = %d, want %d", status, tt.want)
+			}
+		})
+	}
+}
+
+// TestLongMethodIsNotKept checks that a record in the buffer does not hold a value that
+// a record must not have.
+//
+// Guard under test: cleanRecord in finish.
+func TestLongMethodIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	method := strings.Repeat("M", 20<<10)
+	c := dialRaw(t, e.addr)
+	send(t, c, method+" "+fullRequest+" HTTP/1.1\r\nHost: x.example\r\n\r\n")
+
+	if rep, _ := readReply(bufio.NewReader(c)); rep.status != http.StatusForbidden {
+		t.Errorf("status %d, want 403", rep.status)
+	}
+
+	if got := e.sink.waitFor(t, 1)[0]; got.Method != "" {
+		t.Errorf("the record has a method of %d bytes, want none", len(got.Method))
 	}
 }
 

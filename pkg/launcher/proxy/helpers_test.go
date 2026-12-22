@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -461,6 +462,10 @@ type options struct {
 	upstream *proxy.UpstreamProxy
 	// edit, when set, changes the Config before newEnv builds the proxy.
 	edit func(proxy.Config) proxy.Config
+	// host, when set, changes each connection of the fake host of newPipeEnv.
+	host func(net.Conn) net.Conn
+	// http1 makes the fake host of newPipeEnv serve only HTTP/1.1.
+	http1 bool
 }
 
 // option changes options.
@@ -482,7 +487,8 @@ func withConfig(f func(proxy.Config) proxy.Config) option { return func(o *optio
 func noLimits() proxy.Limits {
 	return proxy.Limits{
 		HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
-		IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+		IdleTimeout: 0, HalfClosedTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+		MaxServerConnections: 0,
 	}
 }
 
@@ -533,7 +539,7 @@ func baseConfig(s proxy.Records) proxy.Config {
 		Job: "job-1", Phase: "plan", Unit: "acme/payments",
 		Egress: egress.Rules{Allow: nil, LoopbackForTests: false}, Credentials: nil, Trust: nil,
 		SystemRoots: nil, Records: []proxy.Records{s}, RecordBuffer: 0, RecordRetry: 10 * time.Millisecond,
-		RecordInterval: time.Millisecond, Barrier: proxy.Barrier{Host: "", Port: 0, Timeout: 0},
+		RecordInterval: time.Millisecond, Server: proxy.Server{Host: "", Port: 0},
 		Resolver: nil, CALifetime: time.Hour, Now: nil, Limits: noLimits(),
 	}
 }
@@ -543,9 +549,18 @@ func newEnv(t *testing.T, opts ...option) *env {
 	t.Helper()
 
 	o := options{
-		maxTLS: 0,
-		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
-		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
+		maxTLS:   0,
+		rules:    defaultRules,
+		creds:    nil,
+		egress:   egress.Rules{Allow: nil, LoopbackForTests: true},
+		res:      loopbackResolver(),
+		limits:   noLimits(),
+		buffer:   0,
+		handler:  nil,
+		upstream: nil,
+		edit:     nil,
+		host:     nil,
+		http1:    false,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -658,6 +673,17 @@ func (e *env) dialProxy(t *testing.T) net.Conn {
 	bound(t, c, 2*ioWait)
 
 	return c
+}
+
+// sentRecords returns the records of requests after the queue sent what it holds. Call it
+// only in a synctest bubble: it lets the fake time of one send interval pass.
+func (e *env) sentRecords(t *testing.T) []proxy.Record {
+	t.Helper()
+
+	pause(t, time.Second)
+	synctest.Wait()
+
+	return e.sink.requestRecords()
 }
 
 // caPool returns the pool with the CA of the proxy.
