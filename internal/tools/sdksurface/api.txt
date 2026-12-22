@@ -992,6 +992,7 @@ const pkg/identity.NamespaceServicePrefix untyped string = "system:namespace-ser
 const pkg/installation.KindDev pkg/installation.Kind = "dev"
 const pkg/installation.KindProduction pkg/installation.Kind = "production"
 const pkg/installation.MaxInstanceFieldLength untyped int = 64
+const pkg/installation.MaxShownKeys untyped int = 4
 const pkg/installation.MaxTokenPositions untyped int = 32
 const pkg/installation.MaxTokenSaltBytes untyped int = 64
 const pkg/installation.MaxTokensPerPosition untyped int = 8
@@ -2896,11 +2897,14 @@ func (*pkg/identity.StaticTokens).AuthenticateToken(_ context.Context, token str
 func (*pkg/identity.StaticTokens).Verifiers(derive func(digest string) (string, error)) ([]string, error)
 func (*pkg/identity/identitytest.PolicyAuthorizer).Authorize(_ context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (*pkg/identity/identitytest.PolicyAuthorizer).ListObjects(_ context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
+func (*pkg/installation.LostHashingError).Error() string
+func (*pkg/installation.LostHashingError).Unwrap() error
 func (*pkg/installation.MismatchError).Error() string
 func (*pkg/installation.MismatchError).Is(target error) bool
 func (*pkg/installation.MovedTokenError).Error() string
 func (*pkg/installation.MovedTokenError).Unwrap() error
 func (*pkg/installation.UnknownKeysError).Error() string
+func (*pkg/installation.UnknownKeysError).Shown() []pkg/installation.SigningKey
 func (*pkg/installation.UnknownKeysError).Unwrap() error
 func (*pkg/inventory.Sweeper).CountDue(ctx context.Context) (int, error)
 func (*pkg/inventory.Sweeper).Sweep(ctx context.Context, e pkg/audit.Entry) (pkg/inventory.SweepResult, error)
@@ -3875,8 +3879,12 @@ func (pkg/installation.SigningKey).Validate() error
 func (pkg/installation.SigningKeyUse).Check(recorded []pkg/installation.SigningKey) (bool, error)
 func (pkg/installation.SigningKeyUse).Row(at time.Time) (pkg/installation.SigningKey, error)
 func (pkg/installation.SigningKeyUse).Validate() error
+func (pkg/installation.StartPlan).Entries(entries *pkg/installation.StartEntries) []pkg/audit.Entry
+func (pkg/installation.StartUse).Plan(record pkg/installation.StartRecord) (pkg/installation.StartPlan, error)
+func (pkg/installation.StartUse).Validate() error
 func (pkg/installation.StoredToken).Validate() error
 func (pkg/installation.TokenHashing).Validate() error
+func (pkg/installation.TokenHashing).VerifierPrefix() string
 func (pkg/installation.TokenPlan).Changes() []pkg/audit.Change
 func (pkg/installation.TokenPlan).Empty() bool
 func (pkg/installation.TokenUse).Plan(recorded []pkg/installation.StoredToken, at time.Time) (pkg/installation.TokenPlan, error)
@@ -5642,9 +5650,12 @@ func pkg/stack/stacktest.OutputCiphertextsCaseNames() []string
 func pkg/stack/stacktest.PlacedAll() pkg/stack/stacktest.Membership
 func pkg/stack/stacktest.RunOutputCiphertexts(t *testing.T, newHarness pkg/stack/stacktest.OutputCiphertextsFactory)
 func pkg/store/storetest.AddPortableRows(t *testing.T, files map[string][]byte, descs []pkg/backup.PortableFile, sum pkg/backup.Summary, table string, rows ...map[string]any) (map[string][]byte, []pkg/backup.PortableFile, pkg/backup.Summary)
+func pkg/store/storetest.AgreementRepairs(schema string) []pkg/store/storetest.AgreementRepair
 func pkg/store/storetest.AgreementRowCases() []pkg/store/storetest.AgreementRowCase
 func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
 func pkg/store/storetest.BenchUnitLookup(b *testing.B, s pkg/store/storetest.Store)
+func pkg/store/storetest.CheckAgreementGuide(t *testing.T, guide string, schema string)
+func pkg/store/storetest.CheckAgreementRepair(t *testing.T, s pkg/store/storetest.AgreementStore, schema string, exec func(statement string))
 func pkg/store/storetest.CheckAgreementRestore(t *testing.T, s pkg/store/storetest.AgreementStore, stage func(), apply func())
 func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/storetest.StagedAreaStore, settings pkg/setting.Store, install func(hook func(context.Context) error), tc pkg/store/storetest.SwapRetryCase)
 func pkg/store/storetest.DevAgentPrincipalRow(id string) map[string]any
@@ -6629,21 +6640,26 @@ type pkg/identity/identitytest.AuthenticatorFactory func(t *testing.T) (pkg/iden
 type pkg/identity/identitytest.AuthorizerFactory func(t *testing.T) pkg/identity.Authorizer
 type pkg/identity/identitytest.ListCheck struct{Authorizer pkg/identity.Authorizer; Principal pkg/identity.Principal; Action pkg/identity.Action; Every []pkg/identity.Object}
 type pkg/identity/identitytest.PolicyAuthorizer struct{}
-type pkg/installation.AgreementStore interface{DeleteBootstrapToken(ctx context.Context, id string, e pkg/audit.Entry) error; DeleteSigningKey(ctx context.Context, id string, e pkg/audit.Entry) error; KeepTokenHashing(ctx context.Context, candidate pkg/installation.TokenHashing) (pkg/installation.TokenHashing, error); ListBootstrapTokens(ctx context.Context) ([]pkg/installation.RecordedToken, error); ListSigningKeys(ctx context.Context) ([]pkg/installation.SigningKey, error); RecordBootstrapTokens(ctx context.Context, use pkg/installation.TokenUse, e pkg/audit.Entry) (pkg/installation.TokenPlan, error); RecordSigningKey(ctx context.Context, use pkg/installation.SigningKeyUse, e pkg/audit.Entry) (added bool, err error)}
+type pkg/installation.AgreementStore interface{DeleteBootstrapToken(ctx context.Context, id string, e pkg/audit.Entry) error; DeleteSigningKey(ctx context.Context, id string, e pkg/audit.Entry) error; GetTokenHashing(ctx context.Context) (pkg/installation.TokenHashing, error); ListBootstrapTokens(ctx context.Context) ([]pkg/installation.RecordedToken, error); ListSigningKeys(ctx context.Context) ([]pkg/installation.SigningKey, error); RecordStart(ctx context.Context, use pkg/installation.StartUse, entries *pkg/installation.StartEntries) (pkg/installation.StartPlan, error)}
 type pkg/installation.Instance struct{StartedAt time.Time; ID string; BinaryVersion string}
 type pkg/installation.InstanceStore interface{DeleteInstance(ctx context.Context, id string) error; ListInstances(ctx context.Context) ([]pkg/installation.Instance, error); RegisterInstance(ctx context.Context, inst pkg/installation.Instance) error; UnregisterInstance(ctx context.Context, id string) error; pkg/installation.MinimumChecker}
 type pkg/installation.Kind string
 type pkg/installation.KindStore interface{ClaimKind(ctx context.Context, kind pkg/installation.Kind) (pkg/installation.Kind, error)}
+type pkg/installation.LostHashingError struct{ID string; Missing bool}
 type pkg/installation.MinimumChecker interface{CheckBinaryMinimum(ctx context.Context) error}
 type pkg/installation.MismatchError struct{Stored pkg/installation.Kind; Want pkg/installation.Kind}
 type pkg/installation.MovedTokenError struct{ID string; Position int; Recorded int}
 type pkg/installation.RecordedToken struct{RecordedAt time.Time; ID string; RecordedBy string; Position int}
 type pkg/installation.SigningKey struct{RecordedAt time.Time; ID string; PublicKey string; RecordedBy string}
 type pkg/installation.SigningKeyUse struct{PublicKey string; Instance string; Accepts []string}
+type pkg/installation.StartEntries struct{SigningKey pkg/audit.Entry; Tokens pkg/audit.Entry}
+type pkg/installation.StartPlan struct{SigningKey *pkg/installation.SigningKey; Hashing *pkg/installation.TokenHashing; Tokens pkg/installation.TokenPlan}
+type pkg/installation.StartRecord struct{Hashing *pkg/installation.TokenHashing; SigningKeys []pkg/installation.SigningKey; Tokens []pkg/installation.StoredToken}
+type pkg/installation.StartUse struct{At time.Time; SigningKey *pkg/installation.SigningKeyUse; Tokens *pkg/installation.TokenUse}
 type pkg/installation.StoredToken struct{pkg/installation.RecordedToken; Verifier string}
 type pkg/installation.TokenHashing struct{Salt []byte; MemoryKiB uint32; Iterations uint32; Parallelism uint8}
-type pkg/installation.TokenPlan struct{Add []pkg/installation.StoredToken; Drop []pkg/installation.RecordedToken}
-type pkg/installation.TokenUse struct{Instance string; Verifiers []string}
+type pkg/installation.TokenPlan struct{Add []pkg/installation.StoredToken; Drop []pkg/installation.RecordedToken; Older []pkg/installation.RecordedToken}
+type pkg/installation.TokenUse struct{Instance string; Verifiers []string; Hashing pkg/installation.TokenHashing}
 type pkg/installation.UnknownKeysError struct{Keys []pkg/installation.SigningKey}
 type pkg/inventory.BlobPurge struct{PurgedAt time.Time; NamespaceID pkg/namespace.ID; Tool string; UnitID string}
 type pkg/inventory.BlobPurgeBacklog struct{Pending int64; OldestPurgedAt time.Time}
@@ -7912,6 +7928,7 @@ type pkg/stack/stacktest.OutputCiphertextsHarness struct{Port pkg/stack.OutputCi
 type pkg/stack/stacktest.Refusal struct{Namespace pkg/namespace.ID; Op string; Where internal/scopeaudit.Where}
 type pkg/stack/stacktest.Refusals struct{Err error}
 type pkg/store/storetest.AgreementFactory func(t *testing.T) pkg/store/storetest.AgreementStore
+type pkg/store/storetest.AgreementRepair struct{Statement string}
 type pkg/store/storetest.AgreementRowCase struct{Name string; Insert string; OK bool}
 type pkg/store/storetest.AgreementStore interface{List(ctx context.Context, scope pkg/namespace.Name, page pkg/audit.Page) (pkg/audit.Listing, error); pkg/installation.AgreementStore}
 type pkg/store/storetest.AuditBreaker interface{BreakAuditAppends(ctx context.Context) error}
@@ -8571,8 +8588,11 @@ var pkg/installation.ErrInvalidAgreement error
 var pkg/installation.ErrInvalidInstance error
 var pkg/installation.ErrInvalidKind error
 var pkg/installation.ErrKindMismatch error
+var pkg/installation.ErrNoTokenHashing error
 var pkg/installation.ErrSigningKeyNotFound error
 var pkg/installation.ErrSigningKeyUnknown error
+var pkg/installation.ErrTokenHashingLost error
+var pkg/installation.ErrTokenHashingStale error
 var pkg/installation.ErrTokenMoved error
 var pkg/installation.ErrTokenRecordNotFound error
 var pkg/installation.ErrUnavailable error
