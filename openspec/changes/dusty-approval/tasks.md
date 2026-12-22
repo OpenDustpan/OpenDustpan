@@ -1,6 +1,6 @@
 ## 1. Before implementation
 
-- [ ] 1.1 Confirm each linked code fact on current main. Record differences, complete the independent review and check the RFC 142 disposition. Check the proposal gate before starting code.
+- [ ] 1.1 Confirm each linked code fact on current main. Record differences. Check the proposal gate before starting code.
 - [ ] 1.2 Supply concrete contracts for each affected interface in its own change. Check authorization, errors, time units, paging, concurrency and both dialects against the project rules.
 - [ ] 1.3 Add the scenarios below as failing tests first. Show each failure on main for the stated reason before fixing it.
 

@@ -38,7 +38,7 @@ The response still names field seven `delegationID`. See the separate
 
 ## ADR check
 
-Follow the [index](../../../docs/adr/INDEX.md) through ADR 434. The quoted
+Follow the [index](../../../docs/adr/INDEX.md) through ADR 442. The quoted
 decisions below are owner-tagged. The PM set the hours bounds in 402 D3.
 
 - [354 D4](../../../docs/adr/0354-agent-principals-delegation-and-the-kind-agent.md)
@@ -63,6 +63,9 @@ decisions below are owner-tagged. The PM set the hours bounds in 402 D3.
   [431](../../../docs/adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md)
   narrows machine job approval to “only when the approval requirement names its principal by stable ID”.
   That separate job check grants no right to answer Dusty.
+- [442 D1–4](../../../docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md)
+  extends 402 D3. “An hours approval is not an approval rule with an expiry.”
+  “The step does not go to `ask`”.
 
 ## Decisions of the lead
 
@@ -78,6 +81,14 @@ The lead decided these points on 2026-12-22:
 - The lead agrees to the new capability `dusty-approval`. The withdrawn proposal
   required this agreement.
 
+## Tests and contracts of the implementation
+
+Each scenario describes behavior that main does not have: the search in "What
+changes" finds no session and no approval of Dusty on main. So each scenario
+can fail on main. [Tasks](tasks.md) 1.2, 1.3 and section 2 map each scenario to
+a named test, and require the failure on main and the concrete interface
+contracts before the code.
+
 ## Out of scope
 
 - Outside clients. ADR 402 decision 6 (owner) gives them this model, with the
@@ -89,8 +100,3 @@ The lead decided these points on 2026-12-22:
    administrator? ADR 402 decision 2 offers "no expiry" and caps the longest
    expiry. It does not say how the cap treats "no expiry". The draft requires
    the permission. The owner decides.
-2. What is the outcome of the pending review and ADR for RFC 142? The owner
-   answered its questions on 2026-12-19. The lead decides when the ADR lands.
-3. Can each scenario fail on main for the intended reason? The implementation
-   author must supply the tests and evidence in [tasks](tasks.md) and complete
-   the concrete interface contracts before implementation review.

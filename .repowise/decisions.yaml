@@ -4919,3 +4919,15 @@ decisions:
   accepted_artifact: "docs/adr/0434-the-pod-check-ignores-each-part-that-the-cluster-adds.md"
   evidence:
   - "docs/adr/0434-the-pod-check-ignores-each-part-that-the-cluster-adds.md"
+- id: "adr-0442"
+  title: "ADR 442: An hours approval is an object of its own, and an unknown state denies the step"
+  decision: "1. **An approval object of its own (owner, 2026-12-19).** An hours approval is not an approval rule with an expiry. It stores the fields of RFC 142 Proposal item 1, and only these. It has no field for an action family, a namespace-wide match or a pattern, so a wider match cannot be stored.\n2. **An unknown state denies the step (owner, 2026-12-19).** The use check reads the object, the expiry and the end causes in one transaction. A read error, a timeout, an unknown action, an unknown object kind and an unknown state deny the step with `approval-unavailable` and write a denial entry. The step does not go to `ask`, because an `ask` can then reach a person whom an administrator disabled.\n3. **A separate use entry (owner, 2026-12-19).** Each use writes an audit entry with the approval ID, the action and the object stable ID. The entry of the action also carries the approval ID, as ADR 402 decision 3 says.\n4. **The rest of the proposal.** Items 2 to 4 and 7 to 10 of the Proposal of RFC 142 give the detail of ADR 402 decisions 3 and 5 for this object: the refusals, the match on six values, the fixed expiry, the end transaction, the agent block and the reads. An approval that is known to be past its expiry or ended is no match, and the step goes to `ask`. Decision 2 is for a state that the server cannot know."
+  reason: "ADR 402 decision 3 adds the scope \"allow for N hours\" to the approvals of Dusty. It sets the bounds, the match and the ends. Its \"Consequences\" leave the stored form open: \"The design of each change can keep an hours approval as an approval rule of item 7 or as an approval object of its own.\""
+  scope:
+  - "docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md"
+  evidence:
+  - "docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md"

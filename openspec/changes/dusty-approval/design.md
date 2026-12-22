@@ -18,8 +18,9 @@ storing the credential. The run, conversation and source have separate IDs.
   only the answering person as creator and holder. Validate restored values
   too. With no rule selectors, this type cannot express a wildcard.
   [RFC 142 items 1–10 and outcome](../../../docs/rfc/0142-the-match-and-the-stored-form-of-an-hours-approval.md#outcome)
-  record the owner's answers on the object, unknown state and separate use
-  entry. The RFC still awaits review and an ADR.
+  give the detail. [ADR 442](../../../docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md)
+  records the owner's answers on the object, the unknown state and the
+  separate use entry.
 - A constructor cannot freeze time or grants. Read the approval, ends,
   effective policy and live grants together at use. Check before each
   protected read, write and dispatch, including durable retries. Serialize
@@ -77,7 +78,7 @@ consent and a final check against changed transaction data.
 
 ## ADR check
 
-Follow the [index](../../../docs/adr/INDEX.md) through ADR 434. The quoted
+Follow the [index](../../../docs/adr/INDEX.md) through ADR 442. The quoted
 decisions below are owner-tagged. The PM set the hours bounds in 402 D3.
 
 - [354 D4](../../../docs/adr/0354-agent-principals-delegation-and-the-kind-agent.md)
@@ -102,3 +103,6 @@ decisions below are owner-tagged. The PM set the hours bounds in 402 D3.
   [431](../../../docs/adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md)
   narrows machine job approval to “only when the approval requirement names its principal by stable ID”.
   That separate job check grants no right to answer Dusty.
+- [442 D1–4](../../../docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md)
+  extends 402 D3. “An hours approval is not an approval rule with an expiry.”
+  “The step does not go to `ask`”.

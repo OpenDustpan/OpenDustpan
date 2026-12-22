@@ -5,6 +5,7 @@ Status: accepted · 2026-12-05. Records the decision of the project owner of 5 D
 Changed by:
 
 - ADR 406 extends decision 7: the stop reason, the start, the fresh sign-in and the denials. They apply at the end of an approval or a Dusty session.
+- ADR 442 extends decision 3: the stored form, the deny on an unknown state and a use entry.
 
 Changes:
 
