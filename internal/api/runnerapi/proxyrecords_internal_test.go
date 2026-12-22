@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -106,5 +107,48 @@ func TestReadProxyRecordsBeforeTheConversion(t *testing.T) {
 
 	if _, _, refused := readProxyRecords("0", body); refused == nil || refused.message != want {
 		t.Errorf("refusal = %v, want %q", refused, want)
+	}
+}
+
+// TestOpenProxySessionNeedsARecorder checks that a server that stores no records
+// opens no proxy session.
+//
+// Guard under test: the check of the recorder in openProxySession.
+func TestOpenProxySessionNeedsARecorder(t *testing.T) {
+	t.Parallel()
+
+	h, c := bareCall(runner.SessionKindProxy)
+	h.proxies, h.operations = new(proxysessionsvc.Service), noOperations{Store: nil}
+	// The next check would refuse a step user with another status.
+	c.handoff.StepUser = []byte("{}")
+
+	w := httptest.NewRecorder()
+
+	h.openProxySession(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), c)
+
+	if w.Code != http.StatusNotFound {
+		t.Errorf("answer = %d %s, want 404", w.Code, w.Body)
+	}
+}
+
+// TestServerHost checks the host of the server for the tunnel rule: it has the port
+// when that is not 443, so that the job proxy knows a connection to the server.
+func TestServerHost(t *testing.T) {
+	t.Parallel()
+
+	for server, want := range map[string]string{
+		"https://dustpan.test":       "dustpan.test",
+		"https://dustpan.test:443":   "dustpan.test",
+		"https://dustpan.test:9443":  "dustpan.test:9443",
+		"http://dustpan.test":        "dustpan.test:80",
+		"https://[2001:db8::1]:8443": "[2001:db8::1]:8443",
+		"://":                        "",
+	} {
+		h, _ := bareCall(runner.SessionKindProxy)
+		h.serverURL = server
+
+		if got := h.serverHost(); got != want {
+			t.Errorf("serverHost of %q = %q, want %q", server, got, want)
+		}
 	}
 }

@@ -24,16 +24,10 @@ var ErrNoRecords = errors.New("the job proxy has no records sender")
 // sendTimeout is the longest wait for the answer to one batch.
 const sendTimeout = 10 * time.Second
 
-// The statuses of an answer that a later try can change.
-const (
-	statusTooManyRequests = 429
-	statusServerError     = 500
-)
-
 // RecordSender sends the batch with the number seq to the server. The same
 // number always comes with the same records. An error that wraps
-// proxy.ErrRecordsRefused is final; after any other error the job proxy sends the
-// batch again.
+// proxy.ErrRecordsRefused or proxy.ErrRecordsEnded is final; after any other error
+// the job proxy sends the batch again.
 type RecordSender interface {
 	SendRecords(ctx context.Context, seq int, records []jobproxy.Record) error
 }
@@ -51,9 +45,9 @@ func NewSessionSender(client *session.Client, id string, key ed25519.PrivateKey)
 	return &SessionSender{client: client, id: id, key: key}
 }
 
-// SendRecords implements RecordSender. The server refuses a batch for good with
-// each status from 400 to 499 but 429. No answer, 429 and a status from 500 are
-// failures that can end.
+// SendRecords implements RecordSender. Only a refusal of the runner protocol that
+// a later try cannot change is final. A load balancer can answer 403 or 404 for a
+// short time, and a proof can fail until a clock is right again.
 func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []jobproxy.Record) error {
 	req := protocol.ProxyRecordsRequest{Records: make([]protocol.ProxyRecord, len(records))}
 
@@ -80,16 +74,28 @@ func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []jobp
 		return fmt.Errorf("send batch %d of the records: %w", seq, err)
 	}
 
-	_, err = decodeAnswer(resp, statusNoContent)
-
-	switch {
-	case err == nil:
+	if _, err = decodeAnswer(resp, statusNoContent); err == nil {
 		return nil
-	case resp.Status >= statusServerError || resp.Status == statusTooManyRequests:
-		return fmt.Errorf("send batch %d of the records: %w", seq, err)
-	default:
-		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsRefused, seq, err)
 	}
+
+	switch refusalCode(err) {
+	case protocol.ErrorClaimLost:
+		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsEnded, seq, err)
+	case protocol.ErrorInvalid, protocol.ErrorConflict, protocol.ErrorNotFound, protocol.ErrorWrongSessionKind,
+		protocol.ErrorRetired, protocol.ErrorGrantLost:
+		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsRefused, seq, err)
+	default:
+		return fmt.Errorf("send batch %d of the records: %w", seq, err)
+	}
+}
+
+// refusalCode returns the code of the runner protocol in err, or "".
+func refusalCode(err error) string {
+	if oe, ok := errors.AsType[*OpenError](err); ok {
+		return oe.Code
+	}
+
+	return ""
 }
 
 // logSink is the record sink that writes the blocked lines to the job log. The
@@ -139,7 +145,7 @@ func (s *serverSink) Write(recs []proxy.Record) error {
 		if errors.Is(err, proxy.ErrRecordsRefused) {
 			// The next requests of the job get 503. This line tells the reader of
 			// the job log why.
-			return errors.Join(err, s.blocked.Write(coordinatorRecord(proxy.ReasonRecordsUnavailable)))
+			return errors.Join(err, s.blocked.recordsRefused(refusalCode(err)))
 		}
 
 		return fmt.Errorf("send the records: %w", err)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // sentBatch is one call of a sender.
@@ -119,7 +121,7 @@ func TestRecordSenderRefused(t *testing.T) {
 		t.Errorf("Write = %v, want %v", err, proxy.ErrRecordsRefused)
 	}
 
-	if want := "blocked by the job proxy: - -: records-unavailable\n"; log.String() != want {
+	if want := "blocked by the job proxy: - -: records-unavailable: unknown\n"; log.String() != want {
 		t.Errorf("the job log = %q, want %q", log, want)
 	}
 }
@@ -198,17 +200,21 @@ func TestSessionSender(t *testing.T) {
 		status int
 		body   string
 		ok     bool
-		final  bool
+		final  error
 	}{
-		"taken":           {http.StatusNoContent, "", true, false},
-		"no answer":       {0, "", false, false},
-		"too many":        {http.StatusTooManyRequests, `{"code":"rate-limited","message":"m"}`, false, false},
-		"unavailable":     {http.StatusServiceUnavailable, `{"code":"unavailable","message":"m"}`, false, false},
-		"a load balancer": {http.StatusBadGateway, "<html>", false, false},
-		"invalid":         {http.StatusBadRequest, `{"code":"invalid","message":"m"}`, false, true},
-		"claim lost":      {http.StatusConflict, `{"code":"claim-lost","message":"m"}`, false, true},
-		"bad proof":       {http.StatusUnauthorized, `{"code":"bad-proof","message":"m"}`, false, true},
-		"another 200":     {http.StatusOK, "", false, true},
+		"taken":            {http.StatusNoContent, "", true, nil},
+		"no answer":        {0, "", false, nil},
+		"too many":         {http.StatusTooManyRequests, `{"code":"rate-limited","message":"m"}`, false, nil},
+		"unavailable":      {http.StatusServiceUnavailable, `{"code":"unavailable","message":"m"}`, false, nil},
+		"a load balancer":  {http.StatusBadGateway, "<html>", false, nil},
+		"a 403 of a proxy": {http.StatusForbidden, "<html>", false, nil},
+		"a 404 of a proxy": {http.StatusNotFound, "", false, nil},
+		"invalid":          {http.StatusBadRequest, `{"code":"invalid","message":"m"}`, false, proxy.ErrRecordsRefused},
+		"claim lost":       {http.StatusConflict, `{"code":"claim-lost","message":"m"}`, false, proxy.ErrRecordsEnded},
+		"conflict":         {http.StatusConflict, `{"code":"conflict","message":"m"}`, false, proxy.ErrRecordsRefused},
+		"wrong kind":       {http.StatusForbidden, `{"code":"wrong-session-kind","message":"m"}`, false, proxy.ErrRecordsRefused},
+		"bad proof":        {http.StatusUnauthorized, `{"code":"bad-proof","message":"m"}`, false, nil},
+		"another 200":      {http.StatusOK, "", false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -235,8 +241,14 @@ func TestSessionSender(t *testing.T) {
 						Bytes:     0,
 					},
 				})
-			if (serr == nil) != tt.ok || errors.Is(serr, proxy.ErrRecordsRefused) != tt.final {
-				t.Errorf("SendRecords = %v, want ok %t and final %t", serr, tt.ok, tt.final)
+			if (serr == nil) != tt.ok {
+				t.Errorf("SendRecords = %v, want ok %t", serr, tt.ok)
+			}
+
+			for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+				if errors.Is(serr, final) != errors.Is(tt.final, final) {
+					t.Errorf("SendRecords = %v, want the final error %v", serr, tt.final)
+				}
 			}
 
 			var body protocol.ProxyRecordsRequest
@@ -294,6 +306,148 @@ func TestLogSinkWritesEachLineOnce(t *testing.T) {
 	for _, host := range []string{"a.", "b.", "c."} {
 		if got := strings.Count(log.text.String(), host); got != 1 {
 			t.Errorf("%d lines of the host %s, want 1: %q", got, host, log.text.String())
+		}
+	}
+}
+
+// hosts returns the hosts of all the records that the sender got.
+func (s *fakeSender) hosts() string {
+	var hosts []string
+
+	for _, b := range s.batches() {
+		for i := range b.records {
+			hosts = append(hosts, b.records[i].Host)
+		}
+	}
+
+	return strings.Join(hosts, " ")
+}
+
+// serverProxy starts a job proxy with sender. Its server is a target on the
+// loopback address. It returns the job proxy and the address of the server.
+func serverProxy(t *testing.T, sender runnerproxysvc.RecordSender) (*running, string) {
+	t.Helper()
+
+	a := assignment(inspectRule(testHost, 443))
+	a.ServerHost = net.JoinHostPort(serverName, strconv.Itoa(newTarget(t, "").port))
+
+	return startLoopbackWith(t, &runnerproxysvc.Config{
+		TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Records: sender, Log: nil,
+		Resolver: answering([]string{"127.0.0.1"}, serverName),
+	}), a.ServerHost
+}
+
+// connectTo sends one CONNECT to the job proxy and closes the connection.
+func connectTo(t *testing.T, r *running, address string) int {
+	t.Helper()
+
+	status, err := connectVia(t.Context(), proxyAt{addr: r.addr, auth: basicOf(testCredential)}, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return status
+}
+
+// TestServerGetsTheRecordsFirst checks the wiring of the job proxy: the sender
+// has each record of a step before a connection to the server opens.
+//
+// Guards under test: serverSink and Barrier in coreConfig.
+func TestServerGetsTheRecordsFirst(t *testing.T) {
+	t.Parallel()
+
+	sender := newSender()
+	r, server := serverProxy(t, sender)
+
+	// The second record waits for the interval after the first one.
+	for _, host := range []string{"one.example", "two.example"} {
+		if status := connectTo(t, r, host+":443"); status != http.StatusForbidden {
+			t.Errorf("CONNECT %s = %d, want 403", host, status)
+		}
+	}
+
+	if status := connectTo(t, r, server); status != http.StatusOK {
+		t.Errorf("CONNECT to the server = %d, want 200", status)
+	}
+
+	if got := sender.hosts(); !strings.HasPrefix(got, "one.example two.example") {
+		t.Errorf("hosts at the connection to the server = %q, want both refused ones", got)
+	}
+}
+
+// TestCleanEndOfAPhase checks that the answer claim-lost to the records of the
+// connection that ended the phase is no failure: the job log has no line, and
+// Close gives no error.
+//
+// Guard under test: ErrRecordsEnded in serverSink and in the queue.
+func TestCleanEndOfAPhase(t *testing.T) {
+	t.Parallel()
+
+	sender := newSender(proxy.ErrRecordsEnded)
+	r, server := serverProxy(t, sender)
+
+	if status := connectTo(t, r, server); status != http.StatusOK {
+		t.Errorf("CONNECT to the server = %d, want 200", status)
+	}
+
+	if err := r.srv.Close(); err != nil {
+		t.Errorf("Close = %v, want nil", err)
+	}
+
+	if got := r.log.text(); got != "" || sender.hosts() == "" {
+		t.Errorf("job log = %q after records of %q, want nothing", got, sender.hosts())
+	}
+}
+
+// TestRefusedRecordsKeepTheServer checks that a job whose records the server
+// refuses can still report its end, and that its other requests stop.
+func TestRefusedRecordsKeepTheServer(t *testing.T) {
+	t.Parallel()
+
+	sender := newSender(&runnerproxysvc.OpenError{Code: protocol.ErrorInvalid})
+	sender.errs[0] = errors.Join(proxy.ErrRecordsRefused, sender.errs[0])
+	r, server := serverProxy(t, sender)
+
+	if status := connectTo(t, r, "one.example:443"); status != http.StatusForbidden {
+		t.Errorf("CONNECT = %d, want 403", status)
+	}
+
+	if status := connectTo(t, r, server); status != http.StatusOK {
+		t.Errorf("CONNECT to the server = %d, want 200", status)
+	}
+
+	if status := connectTo(t, r, "two.example:443"); status != http.StatusServiceUnavailable {
+		t.Errorf("CONNECT after the refusal = %d, want 503", status)
+	}
+
+	if want := blockedPrefix + "- -: records-unavailable: invalid\n"; !strings.Contains(r.log.text(), want) {
+		t.Errorf("job log = %q, want the line %q", r.log.text(), want)
+	}
+
+	if err := r.srv.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
+	}
+}
+
+// TestRefusedRecordsLine checks that the limit of blocked lines does not hide the
+// line for the refused records, and that no hostile code is in it.
+//
+// Guards under test: recordsRefused has no limit, and safeCode.
+func TestRefusedRecordsLine(t *testing.T) {
+	t.Parallel()
+
+	for code, want := range map[string]string{
+		"invalid": "invalid", "": "unknown", "a\nforged": "unknown", "UPPER": "unknown",
+		strings.Repeat("a", 33): "unknown",
+	} {
+		log := &strings.Builder{}
+
+		if err := runnerproxysvc.RecordsRefusedForTest(log, code); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := log.String(); got != blockedPrefix+"- -: records-unavailable: "+want+"\n" {
+			t.Errorf("code %q: line = %q, want %s", code, got, want)
 		}
 	}
 }

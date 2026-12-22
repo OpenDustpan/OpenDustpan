@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 
@@ -164,14 +165,23 @@ func (h *Handler) upstreamCredential(w http.ResponseWriter, r *http.Request, c *
 }
 
 // serverHost returns the host of the public URL of the server, for the tunnel
-// rule of the job proxy.
+// rule of the job proxy. It has the port when that is not 443.
 func (h *Handler) serverHost() string {
 	u, err := url.Parse(h.serverURL)
 	if err != nil {
 		return ""
 	}
 
-	return u.Hostname()
+	port := u.Port()
+	if port == "" && u.Scheme == "http" {
+		port = "80"
+	}
+
+	if port == "" || port == "443" {
+		return u.Hostname()
+	}
+
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // proxyAssignmentOf returns the wire form of a.

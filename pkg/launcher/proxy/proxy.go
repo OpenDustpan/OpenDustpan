@@ -162,6 +162,10 @@ type Proxy struct {
 
 	// closeErrors counts the failed closes of connections that ended.
 	closeErrors atomic.Int64
+	// base gives the context of every request, and cancel ends it: Close waits for
+	// the requests.
+	base   func(net.Listener) context.Context
+	cancel context.CancelFunc
 	// requests counts the requests, for the IDs of their records.
 	requests atomic.Int64
 
@@ -213,7 +217,11 @@ func New(cfg Config) (*Proxy, error) {
 		return nil, err
 	}
 
+	base, cancel := context.WithCancel(context.Background())
+
 	return &Proxy{
+		base:   func(net.Listener) context.Context { return base },
+		cancel: cancel,
 		cfg:    cfg,
 		ca:     c,
 		byHost: byHost,
@@ -330,6 +338,7 @@ func (p *Proxy) Close() error {
 		p.shut(c)
 	}
 
+	p.cancel()
 	p.wg.Wait()
 
 	for _, t := range transports {
@@ -411,6 +420,7 @@ func (p *Proxy) shut(c io.Closer) {
 func (p *Proxy) newServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           h,
+		BaseContext:       p.base,
 		ReadHeaderTimeout: p.cfg.Limits.HeaderTimeout,
 		IdleTimeout:       p.cfg.Limits.IdleTimeout,
 		MaxHeaderBytes:    p.cfg.Limits.MaxHeaderBytes,
@@ -454,62 +464,100 @@ func (p *Proxy) acquire() bool {
 func (p *Proxy) release() { <-p.sem }
 
 // begin reserves the slots for the records of a request. It returns false, and
-// answers 503, when the buffer of records is full or the sink takes no more
-// records: no request passes without a record.
-func (p *Proxy) begin(w http.ResponseWriter) bool {
-	err := p.queue.reserve(slotsPerRequest)
+// answers 503, when the job proxy is closed, when the buffer of records is full or
+// when the sink takes no more records: no request passes without a record. A
+// connection to the server is the exception: it passes when the sink takes no more
+// records, because the launcher reports the end of the phase through it. Each begin
+// that returns true needs one finish, and Close waits for it.
+func (p *Proxy) begin(w http.ResponseWriter, server bool) bool {
+	err := p.enter()
 	if err == nil {
-		return true
+		if err = p.queue.reserve(slotsPerRequest, server); err == nil {
+			return true
+		}
+
+		p.wg.Done()
 	}
 
-	// The error is one of two fixed texts.
+	// The error is one of a few fixed texts.
 	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: "+err.Error())
 
 	return false
 }
 
-// passBarrier waits for the records before a CONNECT to the barrier host. It
-// returns false when the sink did not take them in time.
-func (p *Proxy) passBarrier(ctx context.Context, key hostKey) bool {
+// enter counts a request that Close waits for. It returns ErrClosed after Close.
+func (p *Proxy) enter() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return ErrClosed
+	}
+
+	p.wg.Add(1)
+
+	return nil
+}
+
+// isServer reports whether key is the barrier host.
+func (p *Proxy) isServer(key hostKey) bool {
 	b := p.cfg.Barrier
-	if b.Host == "" || key.host != b.Host || key.port != b.Port {
+
+	return b.Host != "" && key.host == b.Host && key.port == b.Port
+}
+
+// passBarrier waits for the records before a CONNECT to the barrier host. It
+// returns false when the sink did not take them in time. A sink with a final error
+// never takes them, so a wait has no use.
+func (p *Proxy) passBarrier(ctx context.Context, key hostKey) bool {
+	if !p.isServer(key) {
 		return true
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, b.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, p.cfg.Barrier.Timeout)
 	defer cancel()
 
-	return p.queue.flush(ctx) == nil
+	err := p.queue.flush(ctx)
+
+	return err == nil || errors.Is(err, ErrRecordsRefused) || errors.Is(err, ErrRecordsEnded)
 }
 
 // start queues the start of an allowed request. The caller calls it before it
 // connects to the host, so that a host never gets a request with no record. The
-// record of finish is then the end.
-func (p *Proxy) start(rec *Record) {
-	rec.Allowed = true
-	rec.Part, rec.Time = jobproxy.PartStart, p.cfg.Now()
-	p.queue.put(*rec)
+// record of finish is then the end. It returns false when a sink stopped: the
+// caller then refuses the request.
+func (p *Proxy) start(rec *Record, server bool) bool {
+	first := *rec
+	first.Allowed, first.Part, first.Time = true, jobproxy.PartStart, p.cfg.Now()
 
-	rec.Part = jobproxy.PartEnd
+	if p.queue.start(queued{rec: first, server: server}) != nil {
+		return false
+	}
+
+	rec.Allowed, rec.Part = true, jobproxy.PartEnd
+
+	return true
 }
 
 // finish queues the last record of a request: the end of an allowed one, or the
 // only record of a refused one, which needs one slot less.
-func (p *Proxy) finish(rec *Record) {
+func (p *Proxy) finish(rec *Record, server bool) {
 	rec.Time = p.cfg.Now()
-	p.queue.put(*rec)
+	p.queue.put(queued{rec: *rec, server: server})
 
 	if rec.Part == jobproxy.PartRefused {
 		p.queue.free(1)
 	}
+
+	p.wg.Done()
 }
 
 // note queues an extra record when a slot is free. It is for an event that
 // ends a connection, so a missing record cannot let a request pass.
 func (p *Proxy) note(rec *Record) {
-	if p.queue.reserve(1) == nil {
+	if p.queue.reserve(1, false) == nil {
 		rec.Time = p.cfg.Now()
-		p.queue.put(*rec)
+		p.queue.put(queued{rec: *rec, server: false})
 	}
 }
 

@@ -1,10 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -230,8 +229,13 @@ func recordSender(h *proxyHandoff, policy tlspolicy.Policy) (*runnerproxysvc.Ses
 		return nil, err
 	}
 
-	if want := h.Assignment.ServerHost; !strings.EqualFold(want, tr.base.Host) &&
-		!strings.EqualFold(want, serverAddress(tr.base)) {
+	// The assignment has no port when it is 443.
+	want := h.Assignment.ServerHost
+	if !strings.Contains(want, ":") {
+		want = net.JoinHostPort(want, "443")
+	}
+
+	if !strings.EqualFold(want, serverAddress(tr.base)) {
 		return nil, fmt.Errorf("%w: the server of the session is not the server of the assignment", errProxyHandoff)
 	}
 
@@ -310,10 +314,8 @@ func readProxyHandoff(stdin io.Reader) (proxyHandoff, error) {
 
 	var h proxyHandoff
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&h); err != nil {
+	// The decode also refuses a name that comes twice and data after the document.
+	if err := json.Unmarshal(data, &h, json.RejectUnknownMembers(true)); err != nil {
 		return none, fmt.Errorf("%w: it is not a handoff", errProxyHandoff)
 	}
 

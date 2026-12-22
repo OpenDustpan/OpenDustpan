@@ -6,9 +6,11 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -531,5 +533,202 @@ func TestBarrier(t *testing.T) {
 
 	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusOK {
 		t.Errorf("CONNECT = %d after the sink took the records, want 200", status)
+	}
+}
+
+// serverBarrier makes the test host the barrier host.
+func serverBarrier(o *options) {
+	o.edit = func(cfg proxy.Config) proxy.Config {
+		cfg.Barrier = proxy.Barrier{Host: testHost, Port: cfg.Rendered.Rules()[0].Port, Timeout: 0}
+
+		return cfg
+	}
+}
+
+// TestFinalErrorKeepsTheServer checks that after a final error of the sink the job
+// proxy refuses the requests of the steps, and still connects to the server: the
+// launcher must report the end of the phase.
+//
+// Guards under test: the final errors in passBarrier, and server in connect.
+func TestFinalErrorKeepsTheServer(t *testing.T) {
+	t.Parallel()
+
+	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+		e := newEnv(t, withRules(tunnelRules), serverBarrier)
+		// A record that waits does not hold back the connection to the server.
+		e.sink.fail.Store(true)
+
+		if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
+			t.Errorf("%v: a request before the end = %d, want 403", final, status)
+		}
+
+		proxy.EndRecordsForTest(e.p, final)
+
+		if status := plainStatus(t, e, fullRequest); status != http.StatusServiceUnavailable {
+			t.Errorf("%v: a request of a step = %d, want 503", final, status)
+		}
+
+		c, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+		if status != http.StatusOK {
+			t.Errorf("%v: CONNECT to the server = %d, want 200", final, status)
+		}
+
+		if err := c.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+
+		if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+			t.Errorf("%v: Close = %v, want %v", final, err, proxy.ErrRecordsLost)
+		}
+	}
+}
+
+// TestBarrierPort checks that another port of the barrier host is not the server.
+//
+// Guard under test: the port in isServer.
+func TestBarrierPort(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, withRules(tunnelRules), func(o *options) {
+		o.edit = func(cfg proxy.Config) proxy.Config {
+			cfg.Barrier = proxy.Barrier{Host: testHost, Port: cfg.Rendered.Rules()[0].Port + 1, Timeout: 0}
+
+			return cfg
+		}
+	})
+	proxy.EndRecordsForTest(e.p, proxy.ErrRecordsEnded)
+
+	if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusServiceUnavailable {
+		t.Errorf("CONNECT to another port = %d after a final error, want 503", status)
+	}
+}
+
+// TestFinalErrorAfterTheReserve checks that a request does not reach the host when
+// the sink gives its final error between the reserve and the start.
+//
+// Guards under test: the result of start in tunnel, in inspect and in exchange.
+func TestFinalErrorAfterTheReserve(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		rules func(int) string
+		// calls is the number of the time that comes with the final error.
+		calls int32
+		ask   func(t *testing.T, e *env) int
+	}{
+		"tunnel":  {tunnelRules, 1, connectStatus},
+		"inspect": {defaultRules, 1, connectStatus},
+		// The second time is that of the certificate for the host.
+		"a request in inspect": {defaultRules, 3, func(t *testing.T, e *env) int {
+			t.Helper()
+
+			return e.get(t, http1, "/v1/x").status
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				e     *env
+				calls atomic.Int32
+				dials atomic.Int32
+			)
+
+			e = newEnv(t, withRules(tt.rules), func(o *options) {
+				o.edit = func(cfg proxy.Config) proxy.Config {
+					// The clock gives the time of the start just before the start is
+					// queued.
+					cfg.Now = func() time.Time {
+						if e != nil && calls.Add(1) == tt.calls {
+							proxy.EndRecordsForTest(e.p, proxy.ErrRecordsEnded)
+						}
+
+						return time.Now()
+					}
+
+					return proxy.WithPipeDial(cfg, func(context.Context) (net.Conn, error) {
+						dials.Add(1)
+
+						return nil, proxy.ErrDialFailed
+					})
+				}
+			})
+
+			if status := tt.ask(t, e); status != http.StatusServiceUnavailable {
+				t.Errorf("status = %d, want 503", status)
+			}
+
+			if n := dials.Load(); n != 0 {
+				t.Errorf("%d connections to the host, want none", n)
+			}
+
+			// The refusal has no record on a sink that ended, so Close reports it.
+			if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+				t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
+			}
+		})
+	}
+}
+
+func connectStatus(t *testing.T, e *env) int {
+	t.Helper()
+
+	_, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+
+	return status
+}
+
+// TestCloseWaitsForTheRequests checks that Close ends a request that waits for its
+// host, that it keeps the record of that request, and that a later request gets
+// 503 and reaches no host.
+//
+// Guards under test: enter, and cancel and the wait in Close.
+func TestCloseWaitsForTheRequests(t *testing.T) {
+	t.Parallel()
+
+	dialing := make(chan struct{}, 2)
+	e := newEnv(t, func(o *options) {
+		o.edit = func(cfg proxy.Config) proxy.Config {
+			return proxy.WithPipeDial(cfg, func(ctx context.Context) (net.Conn, error) {
+				dialing <- struct{}{}
+				<-ctx.Done()
+				// Close comes before the end of the request without its wait.
+				pause(t, 50*time.Millisecond)
+
+				return nil, fmt.Errorf("dial: %w", ctx.Err())
+			})
+		}
+	})
+
+	target := testHost + ":" + portOf(e)
+	w := httptest.NewRecorder()
+	served := make(chan struct{})
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodConnect, target, http.NoBody)
+	r.RequestURI, r.Host = target, target
+
+	// The server does not see that the client is gone before it read the body, so only
+	// Close can end this request.
+	c, _ := e.rawTLS(t)
+	send(t, c, "GET /v1/x HTTP/1.1\r\n"+hostHeader(e)+"Content-Length: 5\r\n\r\n")
+	<-dialing
+
+	if err := e.p.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+
+	if got := e.sink.requestRecords(); len(got) != 1 || got[0].Part != jobproxy.PartEnd {
+		t.Errorf("records after Close = %+v, want the end of the request", got)
+	}
+
+	go func() {
+		defer close(served)
+
+		e.p.ServeHTTP(w, r)
+	}()
+	<-served
+
+	if w.Code != http.StatusServiceUnavailable || len(dialing) != 0 {
+		t.Errorf("a request after Close = %d with %d connections, want 503 and none", w.Code, len(dialing))
 	}
 }

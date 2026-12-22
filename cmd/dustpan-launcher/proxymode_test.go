@@ -298,6 +298,13 @@ func TestProxyModeUsage(t *testing.T) {
 			name:  "unknown field",
 			input: strings.Replace(handoff, `"credential":`, `"extra":"x","credential":`, 1),
 		},
+		// Guard under test: the strict decode. Two readers of a repeated name can
+		// take different values.
+		{
+			name:  "repeated field",
+			input: strings.Replace(handoff, `"credential":`, `"credential":"other","credential":`, 1),
+		},
+		{name: "data after the document", input: handoff + "{}"},
 		// Guard under test: the check that the claim has a rule. A claim
 		// with no rule needs no proxy, so the mode refuses to start one.
 		{name: "no rules", input: mutateHandoff(t, handoff, func(m map[string]any) {
