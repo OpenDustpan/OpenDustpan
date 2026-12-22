@@ -45,6 +45,8 @@ func TestMergeStateUpload_ClaimedInstanceMembers(t *testing.T) {
 			withMember(t, "a0", `"sensitive_attributes":[[{"type":"get_attr","value":"id"}]]`),
 		},
 		"create before destroy": {instanceObject("a0", ""), withMember(t, "a0", `"create_before_destroy":true`)},
+		"skip destroy":          {instanceObject("a0", ""), withMember(t, "a0", `"skip_destroy":true`)},
+		"identity":              {instanceObject("a0", ""), withMember(t, "a0", `"identity":{"id":"a0"}`)},
 		"an unknown member":     {instanceObject("a0", ""), withMember(t, "a0", `"later_member":{"x":1}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -63,32 +65,39 @@ func TestMergeStateUpload_ClaimedInstanceMembers(t *testing.T) {
 	}
 }
 
-// TestMergeStateUpload_UnclaimedInstanceMembers proves that a merge keeps the
-// stored form of an instance outside the claim for the members that OpenTofu
-// writes again by itself, and refuses the upload for each other member. A
-// difference that the merge dropped with no error would be a silent loss.
+// TestMergeStateUpload_UnclaimedInstanceMembers proves what a merge does with an
+// instance outside the claim that differs in one member. It keeps the stored form
+// of a member that OpenTofu refreshes, takes a member that comes from the
+// configuration, and refuses the upload for each other member. A difference that
+// the merge dropped with no error would be a silent loss.
 func TestMergeStateUpload_UnclaimedInstanceMembers(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
 		member string
+		taken  bool
 		want   error
 	}{
-		"private data":          {`"private":"new"`, nil},
-		"schema version":        {`"schema_version":1`, nil},
-		"dependencies":          {`"dependencies":["null_resource.a"]`, nil},
-		"create before destroy": {`"create_before_destroy":true`, nil},
-		"sensitive paths":       {`"sensitive_attributes":[[{"type":"get_attr","value":"id"}]]`, nil},
-		"a null member":         {`"status":null`, nil},
-		"a taint":               {`"status":"tainted"`, workspace.ErrOutsideClaim},
-		"legacy attributes":     {`"attributes_flat":{"id":"b1"}`, workspace.ErrOutsideClaim},
-		"an unknown member":     {`"later_member":{"x":1}`, workspace.ErrOutsideClaim},
+		"private data":            {`"private":"new"`, false, nil},
+		"schema version":          {`"schema_version":1`, false, nil},
+		"identity":                {`"identity":{"id":"b0"}`, false, nil},
+		"identity schema version": {`"identity_schema_version":1`, false, nil},
+		"sensitive paths":         {`"sensitive_attributes":[[{"type":"get_attr","value":"id"}]]`, false, nil},
+		"a null member":           {`"status":null`, false, nil},
+		"dependencies":            {`"dependencies":["null_resource.a"]`, true, nil},
+		"create before destroy":   {`"create_before_destroy":true`, true, nil},
+		"skip destroy":            {`"skip_destroy":true`, true, nil},
+		"a taint":                 {`"status":"tainted"`, false, workspace.ErrOutsideClaim},
+		"legacy attributes":       {`"attributes_flat":{"id":"b1"}`, false, workspace.ErrOutsideClaim},
+		"an unknown member":       {`"later_member":{"x":1}`, false, workspace.ErrOutsideClaim},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			body, err := mergeMembers(t, deposedState(instanceObject("a0", ""), instanceObject("b0", "")),
-				deposedState(instanceObject("a1", ""), withMember(t, "b0", tc.member)))
+			stored, uploaded := instanceObject("b0", ""), withMember(t, "b0", tc.member)
+
+			body, err := mergeMembers(t, deposedState(instanceObject("a0", ""), stored),
+				deposedState(instanceObject("a1", ""), uploaded))
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("merge = %v, want %v", err, tc.want)
 			}
@@ -97,11 +106,79 @@ func TestMergeStateUpload_UnclaimedInstanceMembers(t *testing.T) {
 				return
 			}
 
-			got, want := instanceOf(t, body, "b"), decodeObject(t, instanceObject("b0", ""))
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("instance outside the claim = %v, want its stored form %v", got, want)
+			want := decodeObject(t, stored)
+			if tc.taken {
+				want = decodeObject(t, uploaded)
+			}
+
+			if got := instanceOf(t, body, "b"); !reflect.DeepEqual(got, want) {
+				t.Errorf("instance outside the claim = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestMergeStateUpload_RemovedConfiguredMember proves that a merge removes a
+// configured member that the upload no longer holds.
+func TestMergeStateUpload_RemovedConfiguredMember(t *testing.T) {
+	t.Parallel()
+
+	body, err := mergeMembers(t,
+		deposedState(instanceObject("a0", ""), withMember(t, "b0", `"skip_destroy":true`)),
+		deposedState(instanceObject("a1", ""), instanceObject("b0", "")))
+	if err != nil {
+		t.Fatalf("merge = %v", err)
+	}
+
+	if got, want := instanceOf(t, body, "b"), decodeObject(t, instanceObject("b0", "")); !reflect.DeepEqual(got, want) {
+		t.Errorf("instance outside the claim = %v, want %v", got, want)
+	}
+}
+
+// TestMergeStateUpload_TwoJobsWriteMembers proves that the configured members that
+// one job writes on the instance of another job never refuse the upload of that
+// job, and that its upload wins for its own instance. The attributes of the
+// other instance keep the form of its own job.
+func TestMergeStateUpload_TwoJobsWriteMembers(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	pushPairBase(t, f, deposedState(instanceObject("a0", ""), instanceObject("b0", "")))
+
+	upload := func(job, a, b, serial string) string {
+		var in mergeInput
+
+		in.job = job
+		in.content = strings.Replace(deposedState(a, b), `"serial":1`, `"serial":`+serial, 1)
+
+		sv, err := mergeUpload(t.Context(), t, f, in)
+		if err != nil {
+			t.Fatalf("upload of %s: %v", job, err)
+		}
+
+		return readBody(t, f, sv)
+	}
+
+	dependsOnA := withMember(t, "b0", `"dependencies":["null_resource.a"]`)
+	if got := instanceOf(
+		t,
+		upload("job-a", instanceObject("a1", ""), dependsOnA, "2"),
+		"b",
+	); got["dependencies"] == nil {
+		t.Fatalf("instance after job-a = %v, want its dependencies", got)
+	}
+
+	newer := withMember(t, "b1", `"dependencies":["null_resource.c"]`)
+	staleA := withMember(t, "a0", `"skip_destroy":true`)
+
+	body := upload("job-b", staleA, newer, "3")
+	if got, want := instanceOf(t, body, "b"), decodeObject(t, newer); !reflect.DeepEqual(got, want) {
+		t.Errorf("instance of job-b = %v, want %v", got, want)
+	}
+
+	wantA := decodeObject(t, withMember(t, "a1", `"skip_destroy":true`))
+	if got := instanceOf(t, body, "a"); !reflect.DeepEqual(got, wantA) {
+		t.Errorf("instance of job-a = %v, want %v", got, wantA)
 	}
 }
 
