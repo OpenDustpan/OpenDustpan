@@ -662,9 +662,8 @@ func TestSweepWithoutGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			res, err := s.Sweep(t.Context())
-			if !errors.Is(err, identity.ErrDenied) || !strings.HasPrefix(res.Skipped, "denied: ") {
-				t.Errorf("Sweep = %+v, %v; want ErrDenied and the reason", res, err)
+			if _, err = s.Sweep(t.Context()); !errors.Is(err, identity.ErrDenied) {
+				t.Errorf("Sweep = %v, want ErrDenied", err)
 			}
 
 			if !slices.Equal(w.keys(t), []blob.Key{key}) || len(w.deletes) != 0 {
@@ -1173,7 +1172,11 @@ func TestSweepDeniedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err = s.Sweep(t.Context())
+		res, err := s.Sweep(t.Context())
+		if !strings.HasPrefix(res.Skipped, "denied: ") {
+			t.Errorf("%s: the result = %+v, want the reason", tc.name, res)
+		}
+
 		if final := reflect.TypeOf(err) == reflect.TypeOf(durable.Permanent(errBroken)); final != tc.final ||
 			!errors.Is(err, identity.ErrDenied) {
 			t.Errorf("%s: Sweep = %v, final %v; want ErrDenied and final %v", tc.name, err, final, tc.final)
