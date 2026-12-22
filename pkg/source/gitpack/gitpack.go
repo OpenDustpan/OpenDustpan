@@ -46,7 +46,7 @@ func (f Format) newHash() hash.Hash {
 	case SHA1:
 		// Git names the objects of such a repository with SHA-1. The launcher also
 		// checks the SHA-256 of the complete pack.
-		// nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-sha1.use-of-sha1
+		// nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-sha1
 		return sha1.New() //nolint:gosec // The object format SHA-1 of Git names its objects with it.
 	case SHA256:
 		return sha256.New()
