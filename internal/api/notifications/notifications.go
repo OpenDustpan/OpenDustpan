@@ -238,6 +238,10 @@ func sinkErrors(err error) (problem.Problem, bool) {
 		return p, true
 	}
 
+	if p, ok := signingKeyErrors(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, sinks.ErrLimitUnavailable):
 		// problem.Writer.Problem calls this classifier before
@@ -264,6 +268,33 @@ func sinkErrors(err error) (problem.Problem, bool) {
 			errcode.SinkConflict,
 			"the notification destination changed: read it, then send the request again",
 		), true
+	case errors.Is(err, sinks.ErrNoSender):
+		return problem.New(
+			http.StatusUnprocessableEntity,
+			errcode.SinkNoSender,
+			"this server cannot send to this kind of notification destination",
+		), true
+	case errors.Is(err, notify.ErrNoURL):
+		return problem.New(
+			http.StatusUnprocessableEntity,
+			errcode.SinkNoURL,
+			"the notification destination has no URL that the server can use: set the URL again",
+		), true
+	case errors.Is(err, sinks.ErrAccessToken):
+		return problem.New(http.StatusBadRequest, errcode.SinkAccessToken, accessTokenText(err)), true
+	case errors.Is(err, sinks.ErrPlatformHost):
+		return problem.New(http.StatusBadRequest, errcode.SinkPlatformHost, platformHostText(err)), true
+	case errors.Is(err, notify.ErrInvalid):
+		return problem.New(http.StatusBadRequest, errcode.SinkInvalid, invalidText(err)), true
+	default:
+		return problem.Pass()
+	}
+}
+
+// signingKeyErrors maps the errors of a change of the signing keys. Each text is
+// fixed.
+func signingKeyErrors(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, sinks.ErrNoSigningKeys):
 		return problem.New(
 			http.StatusUnprocessableEntity,
@@ -284,24 +315,6 @@ func sinkErrors(err error) (problem.Problem, bool) {
 		), true
 	case errors.Is(err, sinks.ErrSigningKeyNotFound):
 		return problem.New(http.StatusNotFound, errcode.SinkSigningKeyNotFound, "signing key not found"), true
-	case errors.Is(err, sinks.ErrNoSender):
-		return problem.New(
-			http.StatusUnprocessableEntity,
-			errcode.SinkNoSender,
-			"this server cannot send to this kind of notification destination",
-		), true
-	case errors.Is(err, notify.ErrNoURL):
-		return problem.New(
-			http.StatusUnprocessableEntity,
-			errcode.SinkNoURL,
-			"the notification destination has no URL that the server can use: set the URL again",
-		), true
-	case errors.Is(err, sinks.ErrAccessToken):
-		return problem.New(http.StatusBadRequest, errcode.SinkAccessToken, accessTokenText(err)), true
-	case errors.Is(err, sinks.ErrPlatformHost):
-		return problem.New(http.StatusBadRequest, errcode.SinkPlatformHost, platformHostText(err)), true
-	case errors.Is(err, notify.ErrInvalid):
-		return problem.New(http.StatusBadRequest, errcode.SinkInvalid, invalidText(err)), true
 	default:
 		return problem.Pass()
 	}

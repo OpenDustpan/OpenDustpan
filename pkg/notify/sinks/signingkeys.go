@@ -67,12 +67,8 @@ func (s *Service) AddSigningKey(
 		return AddedSigningKey{}, fmt.Errorf("add a signing key: %w", err)
 	}
 
-	if next, err = s.putKeys(
-		ctx,
-		c,
-		ns,
-		keyChange{sink: next, sealed: sealed, verb: "add-signing-key", key: ref},
-	); err != nil {
+	next, err = s.putKeys(ctx, c, ns, keyChange{sink: next, sealed: sealed, verb: "add-signing-key", key: ref})
+	if err != nil {
 		return AddedSigningKey{}, err
 	}
 

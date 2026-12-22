@@ -19,8 +19,10 @@ import (
 // notifications of the scope reads it. The store of Subscriptions.PutSink
 // appends it in the transaction of the change.
 func (s Sink) SigningKeyNotice(refs []string, version int64, e audit.Entry) (Notification, bool) {
+	var none Notification
+
 	if s.Kind != SinkWebhook || len(refs) == 0 {
-		return Notification{}, false
+		return none, false
 	}
 
 	before, after := refs[1:], s.SigningKeyIDs()
@@ -28,10 +30,10 @@ func (s Sink) SigningKeyNotice(refs []string, version int64, e audit.Entry) (Not
 	deleted := slices.DeleteFunc(slices.Clone(before), func(id string) bool { return slices.Contains(after, id) })
 
 	if len(added) == 0 && len(deleted) == 0 {
-		return Notification{}, false
+		return none, false
 	}
 
-	attributes := map[string]string{"sink": s.ID}
+	attributes := map[string]string{sinkAttribute: s.ID}
 	if len(added) > 0 {
 		attributes["signing-key.added"] = strings.Join(added, ",")
 	}

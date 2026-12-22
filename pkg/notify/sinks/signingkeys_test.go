@@ -88,11 +88,8 @@ func checkKeyEntries(t *testing.T, f fixture, hook sinks.Created, added sinks.Ad
 	for i := range f.store.entries {
 		e := f.store.entries[i]
 
-		if text := fmt.Sprintf(
-			"%+v",
-			e,
-		); strings.Contains(text, added.Value) ||
-			strings.Contains(text, hook.SigningKey) {
+		text := fmt.Sprintf("%+v", e)
+		if strings.Contains(text, added.Value) || strings.Contains(text, hook.SigningKey) {
 			t.Errorf("the entry %s holds a signing key", e.Action)
 		}
 
@@ -119,97 +116,104 @@ func checkKeyEntries(t *testing.T, f fixture, hook sinks.Created, added sinks.Ad
 	}
 }
 
-// TestSigningKeyRefusals sends each request that the service must refuse, and
-// proves that it changes nothing.
-func TestSigningKeyRefusals(t *testing.T) {
-	t.Parallel()
+// refusal is a request that the service must refuse. The key is empty for a
+// request that adds one, and else it is the ID to delete.
+type refusal struct {
+	sink, key string
+}
 
-	add := func(f fixture, t *testing.T, id string) error {
-		t.Helper()
-
-		_, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, id)
-
-		return err
-	}
-
-	cases := []struct {
-		name string
-		call func(f fixture, t *testing.T) error
-		want error
+// refusalCases returns the sink and the key of each request, by name, with the
+// error that the request must get.
+func refusalCases() map[string]struct {
+	setUp func(t *testing.T, f fixture) refusal
+	want  error
+} {
+	return map[string]struct {
+		setUp func(t *testing.T, f fixture) refusal
+		want  error
 	}{
-		{"a third key", func(f fixture, t *testing.T) error {
+		"a third key": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
-			id := makeHook(t, f).Sink.ID
-			if err := add(f, t, id); err != nil {
-				t.Fatalf("second key: %v", err)
-			}
-
-			return add(f, t, id)
+			return refusal{sink: twoKeys(t, f).ID, key: ""}
 		}, sinks.ErrSigningKeyLimit},
-		{"a key of a chat sink", func(f fixture, t *testing.T) error {
+		"a key of a chat sink": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
-			return add(f, t, makeChat(t, f).ID)
+			return refusal{sink: makeChat(t, f).ID, key: ""}
 		}, sinks.ErrNoSigningKeys},
-		{"a key of an unknown sink", func(f fixture, t *testing.T) error {
+		"a key of an unknown sink": {func(t *testing.T, _ fixture) refusal {
 			t.Helper()
 
-			return add(f, t, "snk-none")
+			return refusal{sink: "snk-none", key: ""}
 		}, notify.ErrNotFound},
-		{"a delete of the only key", func(f fixture, t *testing.T) error {
+		"a delete of the only key": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
 			s := makeHook(t, f).Sink
 
-			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SigningKeyIDs()[0])
+			return refusal{sink: s.ID, key: s.SigningKeyIDs()[0]}
 		}, sinks.ErrSigningKeyLast},
-		{"a delete of the URL item", func(f fixture, t *testing.T) error {
+		"a delete of the URL item": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
-			s := makeHook(t, f).Sink
-			if err := add(f, t, s.ID); err != nil {
-				t.Fatalf("second key: %v", err)
-			}
+			s := twoKeys(t, f)
 
-			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SecretRefs[0])
+			return refusal{sink: s.ID, key: s.SecretRefs[0]}
 		}, sinks.ErrSigningKeyNotFound},
-		{"a delete of a key of another sink", func(f fixture, t *testing.T) error {
+		"a delete of a key of another sink": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
-			other := makeHook(t, f).Sink
-
-			s := makeHook(t, f).Sink
-			if err := add(f, t, s.ID); err != nil {
-				t.Fatalf("second key: %v", err)
-			}
-
-			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, other.SigningKeyIDs()[0])
+			return refusal{sink: twoKeys(t, f).ID, key: makeHook(t, f).Sink.SigningKeyIDs()[0]}
 		}, sinks.ErrSigningKeyNotFound},
-		{"a delete of the access token of a chat sink", func(f fixture, t *testing.T) error {
+		"a delete of the access token of a chat sink": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
 			s := makeChat(t, f)
 
-			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SecretRefs[0])
+			return refusal{sink: s.ID, key: s.SecretRefs[0]}
 		}, sinks.ErrNoSigningKeys},
 	}
+}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+// twoKeys returns a webhook sink with two signing keys.
+func twoKeys(t *testing.T, f fixture) notify.Sink {
+	t.Helper()
+
+	added, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, makeHook(t, f).Sink.ID)
+	if err != nil {
+		t.Fatalf("second key: %v", err)
+	}
+
+	return added.Sink
+}
+
+// TestSigningKeyRefusals sends each request that the service must refuse, and
+// proves that it writes nothing.
+func TestSigningKeyRefusals(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range refusalCases() {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t, nil)
-			err := tc.call(f, t)
+			r := tc.setUp(t, f)
+			puts, entries := f.store.puts, len(f.store.entries)
+
+			var err error
+			if r.key == "" {
+				_, err = f.svc.AddSigningKey(t.Context(), f.caller, shop, r.sink)
+			} else {
+				err = f.svc.DeleteSigningKey(t.Context(), f.caller, shop, r.sink, r.key)
+			}
 
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 
-			for i := range f.store.entries {
-				if f.store.entries[i].Action == "sink:delete-signing-key" {
-					t.Error("a refused delete wrote a change")
-				}
+			if f.store.puts != puts || len(f.store.entries) != entries {
+				t.Error("a refused request wrote a change")
 			}
 		})
 	}
@@ -299,20 +303,6 @@ func (s *overtakenStore) Sinks(ctx context.Context, scope notify.Scope) ([]notif
 	return s.fakeStore.Sinks(ctx, scope)
 }
 
-func (s *overtakenStore) overtake(id string) {
-	s.once.Do(func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		sink := s.sinks[id]
-		sink.Version++
-		sink.SecretRefs = append(slices.Clone(sink.SecretRefs), "itm-other")
-		s.sinks[id] = sink
-		s.secrets[id] = nil
-		s.done = true
-	})
-}
-
 func (s *overtakenStore) PutSink(
 	ctx context.Context, sink notify.Sink, secrets []notify.SealedSecret, fence namespace.Fence, e audit.Entry,
 ) error {
@@ -333,6 +323,20 @@ func (s *overtakenStore) SinkSecrets(
 	}
 
 	return s.fakeStore.SinkSecrets(ctx, scope, id)
+}
+
+func (s *overtakenStore) overtake(id string) {
+	s.once.Do(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		sink := s.sinks[id]
+		sink.Version++
+		sink.SecretRefs = append(slices.Clone(sink.SecretRefs), "itm-other")
+		s.sinks[id] = sink
+		s.secrets[id] = nil
+		s.done = true
+	})
 }
 
 // TestOvertakenRotationIsAConflict proves that a change of the keys never

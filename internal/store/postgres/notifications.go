@@ -607,26 +607,31 @@ func (k NotificationStore) PutSink(
 			return secretsErr
 		}
 
-		if notice, ok := s.SigningKeyNotice(before.refs, stored.Version, e); ok {
-			if noticeErr := appendNotifications(ctx, q, s.Scope, []notify.Notification{notice}); noticeErr != nil {
-				return noticeErr
-			}
-		}
-
-		if before.exists && s.SendsElsewhere(before.target, before.refs) {
-			suspendErr := suspendSubscriptionsOf(
-				ctx,
-				q,
-				sinkChange{scope: s.Scope, sink: s.ID, version: stored.Version},
-				e,
-			)
-			if suspendErr != nil {
-				return suspendErr
-			}
+		if changeErr := applySinkChange(ctx, q, s, before, stored.Version, e); changeErr != nil {
+			return changeErr
 		}
 
 		return finishCompletion(ctx, q, stored)
 	})
+}
+
+// applySinkChange writes what follows from the write of s over the sink before:
+// the notice of a changed signing key, and the suspend of the subscriptions of a
+// sink that now sends to another place.
+func applySinkChange(
+	ctx context.Context, q *db.Queries, s notify.Sink, before sinkBefore, version int64, e audit.Entry,
+) error {
+	if notice, ok := s.SigningKeyNotice(before.refs, version, e); ok {
+		if err := appendNotifications(ctx, q, s.Scope, []notify.Notification{notice}); err != nil {
+			return err
+		}
+	}
+
+	if !before.exists || !s.SendsElsewhere(before.target, before.refs) {
+		return nil
+	}
+
+	return suspendSubscriptionsOf(ctx, q, sinkChange{scope: s.Scope, sink: s.ID, version: version}, e)
 }
 
 // sinkBefore is the part of a stored sink that decides what a write of the

@@ -280,13 +280,8 @@ func (m *memStore) PutSink(
 			return err
 		}
 
-		if notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e); changed {
-			add, err := m.planAppend([]notify.Notification{notice})
-			if err != nil {
-				return err
-			}
-
-			m.commitAppend(add)
+		if err := m.appendKeyNotice(old, s, e); err != nil {
+			return err
 		}
 
 		if ok && destinationChanged(old, s) {
@@ -301,6 +296,24 @@ func (m *memStore) PutSink(
 
 		return nil
 	}), notify.ErrInvalid)
+}
+
+// appendKeyNotice appends the notice of a write of s that changes the signing
+// keys of old, and nothing for another write.
+func (m *memStore) appendKeyNotice(old, s notify.Sink, e audit.Entry) error {
+	notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e)
+	if !changed {
+		return nil
+	}
+
+	add, err := m.planAppend([]notify.Notification{notice})
+	if err != nil {
+		return err
+	}
+
+	m.commitAppend(add)
+
+	return nil
 }
 
 // checkSinkWrite checks the write of s against the stored sink old, which is

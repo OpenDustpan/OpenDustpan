@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -114,14 +115,9 @@ func (s Sink) Validate() error {
 		return fmt.Errorf("%w: a sink ID starts with %q", ErrInvalid, SinkIDPrefix)
 	case s.Scope.Validate() != nil || s.Name == "" || len(s.Name) > MaxNameLen:
 		return fmt.Errorf("%w: a sink needs a scope and a name of 1 to %d bytes", ErrInvalid, MaxNameLen)
-	case len(s.SecretRefs) > MaxSinkSecrets || slices.ContainsFunc(s.SecretRefs, badRef):
-		return fmt.Errorf("%w: a sink has at most %d secrets, each an identifier of at most %d bytes", ErrInvalid,
-			MaxSinkSecrets, MaxRefLen)
-	case repeats(s.SecretRefs):
-		return fmt.Errorf("%w: each secret of a sink has its own identifier", ErrInvalid)
 	}
 
-	if err := s.validPlatform(); err != nil {
+	if err := cmp.Or(validRefs(s.SecretRefs), s.validPlatform()); err != nil {
 		return err
 	}
 
@@ -137,11 +133,19 @@ func (s Sink) Validate() error {
 	}
 }
 
-// repeats reports whether two refs of refs are the same.
-func repeats(refs []string) bool {
-	sorted := slices.Sorted(slices.Values(refs))
+// validRefs returns ErrInvalid for too many secret refs, for a ref that is not
+// an identifier and for a ref that repeats.
+func validRefs(refs []string) error {
+	if len(refs) > MaxSinkSecrets || slices.ContainsFunc(refs, badRef) {
+		return fmt.Errorf("%w: a sink has at most %d secrets, each an identifier of at most %d bytes", ErrInvalid,
+			MaxSinkSecrets, MaxRefLen)
+	}
 
-	return len(slices.Compact(sorted)) != len(refs)
+	if sorted := slices.Sorted(slices.Values(refs)); len(slices.Compact(sorted)) != len(refs) {
+		return fmt.Errorf("%w: each secret of a sink has its own identifier", ErrInvalid)
+	}
+
+	return nil
 }
 
 // ValidateWrite is Validate plus the host allowlist of WebhookHost and
@@ -241,34 +245,6 @@ func (s Sink) ValidateSecrets(secrets []SinkSecret) error {
 	return nil
 }
 
-// validAllowedHost applies the host allowlist to the target of a webhook or
-// chat sink. Any other kind has no host.
-func (s Sink) validAllowedHost() error {
-	if s.Kind != SinkChat && s.Kind != SinkWebhook {
-		return nil
-	}
-
-	if _, err := hostOf("https://"+s.Target+"/", "target"); err != nil {
-		return fmt.Errorf("a %s sink: %w", s.Kind, asInvalid(err))
-	}
-
-	return nil
-}
-
-// validPlatform returns ErrInvalid for a chat sink with no platform or with a
-// platform that ChatPlatforms does not list, and for a sink of another kind
-// that has a platform.
-func (s Sink) validPlatform() error {
-	switch {
-	case s.Kind == SinkChat && !slices.Contains(ChatPlatforms(), s.Platform):
-		return fmt.Errorf("%w: a chat sink needs a platform: %s", ErrInvalid, strings.Join(ChatPlatforms(), ", "))
-	case s.Kind != SinkChat && s.Platform != "":
-		return fmt.Errorf("%w: only a chat sink has a platform", ErrInvalid)
-	default:
-		return nil
-	}
-}
-
 // SendsElsewhere reports whether s sends to another place than the stored
 // sink with the target and the secret refs: a new target or a new URL, and for
 // a chat sink also a new access token. The signing keys of a webhook sink are
@@ -297,6 +273,34 @@ func (s Sink) SigningKeyIDs() []string {
 	}
 
 	return slices.Clone(s.SecretRefs[1:])
+}
+
+// validAllowedHost applies the host allowlist to the target of a webhook or
+// chat sink. Any other kind has no host.
+func (s Sink) validAllowedHost() error {
+	if s.Kind != SinkChat && s.Kind != SinkWebhook {
+		return nil
+	}
+
+	if _, err := hostOf("https://"+s.Target+"/", "target"); err != nil {
+		return fmt.Errorf("a %s sink: %w", s.Kind, asInvalid(err))
+	}
+
+	return nil
+}
+
+// validPlatform returns ErrInvalid for a chat sink with no platform or with a
+// platform that ChatPlatforms does not list, and for a sink of another kind
+// that has a platform.
+func (s Sink) validPlatform() error {
+	switch {
+	case s.Kind == SinkChat && !slices.Contains(ChatPlatforms(), s.Platform):
+		return fmt.Errorf("%w: a chat sink needs a platform: %s", ErrInvalid, strings.Join(ChatPlatforms(), ", "))
+	case s.Kind != SinkChat && s.Platform != "":
+		return fmt.Errorf("%w: only a chat sink has a platform", ErrInvalid)
+	default:
+		return nil
+	}
 }
 
 // validWebhook returns ErrInvalid for a webhook sink whose target is not a
@@ -1181,7 +1185,7 @@ func SinkTestNotification(s Sink, id string, at time.Time) Notification {
 		Severity:   SeverityInfo,
 		Summary:    "This is a test message. No event happened. It checks the notification sink " + s.ID + ".",
 		Links:      nil,
-		Attributes: map[string]string{"sink": s.ID, "test": "true"},
+		Attributes: map[string]string{sinkAttribute: s.ID, "test": "true"},
 		Recipients: nil,
 		DedupeKey:  id,
 		At:         at,

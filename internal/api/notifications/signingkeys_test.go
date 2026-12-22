@@ -3,6 +3,7 @@ package notifications_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,22 @@ func (f fixture) keysOf(t *testing.T, id string) []keyWire {
 	wantCode(t, "read", got, http.StatusOK)
 
 	return decode[keyListWire](t, got).SigningKeys
+}
+
+// wantKeys fails unless the sink id has the signing keys want, in order.
+func (f fixture) wantKeys(t *testing.T, id string, want ...string) {
+	t.Helper()
+
+	keys := f.keysOf(t, id)
+
+	got := make([]string, 0, len(keys))
+	for _, k := range keys {
+		got = append(got, k.ID)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
 }
 
 func TestSigningKeyRotation(t *testing.T) {
@@ -61,19 +78,14 @@ func TestSigningKeyRotation(t *testing.T) {
 	}
 
 	wantRefusal(t, f.do(t, send("admin", http.MethodPost, keysPath, "")), http.StatusConflict, "sink.signing-key-limit")
-
-	if keys := f.keysOf(t, s.ID); len(keys) != 2 || keys[0].ID != before[0].ID || keys[1].ID != added.ID {
-		t.Fatalf("keys = %+v, want the old one, then the new one", keys)
-	}
+	f.wantKeys(t, s.ID, before[0].ID, added.ID)
 
 	wantRefusal(t, f.do(t, send("admin", http.MethodDelete, keysPath+"/itm-none", "")), http.StatusNotFound,
 		"sink.signing-key-not-found")
 	wantCode(t, "delete the old key", f.do(t, send("admin", http.MethodDelete, keysPath+"/"+before[0].ID, "")),
 		http.StatusNoContent)
 
-	if keys := f.keysOf(t, s.ID); len(keys) != 1 || keys[0].ID != added.ID {
-		t.Fatalf("keys after the rotation = %+v, want the new one", keys)
-	}
+	f.wantKeys(t, s.ID, added.ID)
 
 	f.checkKeyHidden(t, s, added)
 }
@@ -83,9 +95,10 @@ func TestSigningKeyRotation(t *testing.T) {
 func (f fixture) checkKeyHidden(t *testing.T, s sinkWire, added keyWire) {
 	t.Helper()
 
-	shown := []string{f.logs.String(), f.do(t, get("reader", base)).body, f.do(t, get("reader", base+"/"+s.ID)).body}
-
 	entries := f.sinkEntries(t)
+	shown := append(make([]string, 0, len(entries)+3),
+		f.logs.String(), f.do(t, get("reader", base)).body, f.do(t, get("reader", base+"/"+s.ID)).body)
+
 	if len(entries) != 3 {
 		t.Errorf("audit entries = %d, want the create, the add and the delete", len(entries))
 	}

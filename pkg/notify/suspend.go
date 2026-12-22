@@ -11,10 +11,13 @@ import (
 // suspends because its creator lost the actions to read the scope.
 const ReasonCreatorAccess = "the creator lost access"
 
+// sinkAttribute names the attribute that holds the ID of a sink.
+const sinkAttribute = "sink"
+
 // subscriptionNoticeAttributes returns the attributes of a notice about the
 // subscription sub: the subscription, its sink and the reason.
 func subscriptionNoticeAttributes(sub Subscription, reason string) map[string]string {
-	return map[string]string{"subscription": sub.ID, "sink": sub.Sink, "reason": reason}
+	return map[string]string{"subscription": sub.ID, sinkAttribute: sub.Sink, "reason": reason}
 }
 
 // SubscriptionFailingNotice returns the notification subscription.suspended
