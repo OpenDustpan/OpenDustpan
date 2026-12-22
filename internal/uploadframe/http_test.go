@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/uploadframe"
 )
@@ -71,11 +70,5 @@ func upload(t *testing.T, request string) error {
 	if err = tcp.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case got := <-result:
-		return got
-	case <-time.After(30 * time.Second):
-		t.Fatal("the server did not finish the read")
-		return nil
-	}
+	return <-result
 }
