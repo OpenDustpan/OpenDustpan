@@ -33,10 +33,12 @@ var (
 	// ErrDigest reports a plaintext hash mismatch.
 	ErrDigest = errors.New("plan digest mismatch")
 	// ErrRead reports a body that cannot be read, without the cause. The fault is
-	// on the side of the sender or of the connection, so it is no outage of the
-	// server.
+	// usually on the side of the sender or of the connection. A server that stops
+	// during the read gives this error too.
 	ErrRead = errors.New("cannot read plan upload")
-	// ErrStage reports a failed write to a staging writer, without the cause.
+	// ErrStage reports a failed write to a staging writer, without the cause. A
+	// writer that uses the context of the request also fails when the sender
+	// leaves, so the caller checks that context before it reports an outage.
 	ErrStage = errors.New("cannot stage plan upload")
 )
 
