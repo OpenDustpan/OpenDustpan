@@ -9,7 +9,24 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
+
+// JobAuthorizer is an authorizer that also decides the start-up reads of a job token,
+// as identity.JobTokenRule does. The adapters ask the outermost authorizer for these
+// decisions. The field Rule.Next has this type, so the rule cannot hide them.
+type JobAuthorizer interface {
+	identity.Authorizer
+	// AuthorizeStartupRead decides the read of the entitlements of the organization ns.
+	// It returns the ID of the grant that allowed the read, or the empty string when no
+	// grant is named. A refusal wraps identity.ErrDenied.
+	AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error)
+	// JobOrganization returns the namespace of the job of p, with the grant ID and the
+	// errors of AuthorizeStartupRead.
+	JobOrganization(ctx context.Context, p identity.Principal) (namespace.Name, string, error)
+}
+
+var _ JobAuthorizer = Rule{Next: nil, Jobs: nil}
 
 // Reader answers whether a job is canceling, by the job ID of its job token.
 type Reader interface {
@@ -40,13 +57,14 @@ func isLastWrite(ctx context.Context) bool {
 // Rule ends what the job token of a canceling job can do. After a
 // cancel the token writes the last state of its unit and releases its lock, so
 // that no resource is left out of the state. Every other action is refused at
-// once: a read, a new lock, a secret, an output of another unit and a claim. The
+// once: a read, a start-up read of the tool, a new lock, a secret, an output of another
+// unit and a claim. The
 // rule asks Next for the rest, and for every other principal.
 //
 // The rule fails closed: with no port, or with a port that cannot answer, it
 // refuses each action of a job token.
 type Rule struct {
-	Next identity.Authorizer
+	Next JobAuthorizer
 	// Jobs answers whether the job of a job token is canceling.
 	Jobs Reader
 }
@@ -61,11 +79,7 @@ func (r Rule) Authorize(ctx context.Context, p identity.Principal, action identi
 	}
 
 	if canceling && (action != identity.ActionUnitWrite || !isLastWrite(ctx)) {
-		return fmt.Errorf(
-			"%w: %w",
-			identity.ErrJobCanceling,
-			&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj},
-		)
+		return denial(p, action, obj)
 	}
 
 	return r.Next.Authorize(ctx, p, action, obj)
@@ -84,6 +98,61 @@ func (r Rule) ListObjects(ctx context.Context, p identity.Principal, action iden
 	}
 
 	return r.Next.ListObjects(ctx, p, action)
+}
+
+// AuthorizeStartupRead refuses a canceling job, and asks Next for every other principal.
+func (r Rule) AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error) {
+	err := r.refuseCanceling(ctx, p, identity.ActionNamespaceRead, identity.NamespaceObject(ns))
+	if err != nil {
+		return "", err
+	}
+
+	return r.Next.AuthorizeStartupRead(ctx, p, ns)
+}
+
+// JobOrganization refuses a canceling job, and asks Next for every other principal.
+func (r Rule) JobOrganization(ctx context.Context, p identity.Principal) (namespace.Name, string, error) {
+	err := r.refuseCanceling(ctx, p, identity.ActionCallerRead, identity.CallerObject())
+	if err != nil {
+		return "", "", err
+	}
+
+	return r.Next.JobOrganization(ctx, p)
+}
+
+// DiscoveryGrantID names no grant for a canceling job, and asks Next for every other
+// principal.
+func (r Rule) DiscoveryGrantID(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error) {
+	canceling, err := r.canceling(ctx, p)
+	if err != nil || canceling {
+		return "", err
+	}
+
+	return identity.DiscoveryGrantOf(ctx, r.Next, p, ns)
+}
+
+// refuseCanceling returns the denial of action on obj for the job token of a canceling
+// job, and nil for every other principal.
+func (r Rule) refuseCanceling(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	canceling, err := r.canceling(ctx, p)
+	if err != nil {
+		return err
+	}
+
+	if canceling {
+		return denial(p, action, obj)
+	}
+
+	return nil
+}
+
+// denial returns the refusal of action on obj for the canceling job of p.
+func denial(p identity.Principal, action identity.Action, obj identity.Object) error {
+	return fmt.Errorf(
+		"%w: %w", identity.ErrJobCanceling, &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj},
+	)
 }
 
 // ScopeExact reports whether the scope of Next is exact. The rule only makes the
