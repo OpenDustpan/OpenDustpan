@@ -547,7 +547,7 @@ The answer has these fields:
 | --- | --- |
 | `id` | The ID of the attachment. It starts with `pat-` |
 | `profile` | The ID of the profile |
-| `object` | The `kind`, the `id` and the `name` of the object. The name is the reference of the object now |
+| `object` | The `kind`, the `id` and the `name` of the object. The name is the reference of the object now. A caller with `profile:read` sees it, also without `unit:read` |
 | `tag`, `position` | As in the request |
 | `authority` | The ID of the principal whose grants the attachment uses |
 | `createdBy`, `createdAt` | Who attached the profile, and when |
@@ -563,26 +563,29 @@ The caller of the attach becomes the attachment authority. The caller needs:
 - `unit:manage` on the object
 
 A refusal answers 403, stores nothing and writes an audit record. A credential
-with no principal, for example a bootstrap administrator token, and a job token
-cannot be an authority: 403 `profile.attachment-authority`. Attach the profile
-as a user or a service account.
+with no principal, for example a bootstrap administrator token, cannot be an
+authority: 403 `profile.attachment-authority`. Attach the profile as a user or a
+service account. A job token never has `profile:attach`: 403 `access.denied`.
 
 `POST /profile-attachments/{attachment}/reauthorize` makes the caller the
 authority. Use it when the authority leaves the team or loses an action. The
 caller needs each action of an attach. The query parameter `reason` goes into
 the audit record.
 
-### Change and remove an attachment
+### Change and delete an attachment
 
 An attachment does not change, except its authority. To change the tag or the
 position, delete the attachment and attach the profile again. A delete and a
 `reauthorize` need `If-Match` with the `ETag` of the attachment: 428 without it,
 and 412 when another request changed the attachment.
 
+A repeat of a delete with the same `Idempotency-Key` needs `profile:attach` and
+`unit:manage` on the namespace, because the attachment does not exist.
+
 A rename of the unit, the collection or the profile keeps the attachment. A
 unit that moves to another collection gets the attachments of that collection
 and loses those of the collection before. The purge of a unit and the delete of
-a collection remove their attachments.
+a collection delete their attachments.
 
 A delete of an attached profile answers 409 `profile.in-use`. The message has the
 number of attachments and names at most 10 objects that you may read.

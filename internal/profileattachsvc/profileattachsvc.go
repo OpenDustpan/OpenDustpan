@@ -27,6 +27,10 @@ var ErrNoPrincipal = fmt.Errorf(
 	profile.ErrAttachmentAuthority,
 )
 
+// ErrGone reports an attachment that does not exist. It wraps
+// profile.ErrNotFound. A profile or a tag that does not exist is not ErrGone.
+var ErrGone = fmt.Errorf("the profile attachment does not exist: %w", profile.ErrNotFound)
+
 // Profiles finds the live profiles. profile.Store satisfies it.
 type Profiles interface {
 	// Get returns the live profile ref of ns, or profile.ErrNotFound.
@@ -130,12 +134,12 @@ func (s *Service) Attach(ctx context.Context, a *profile.Actor, in Request) (pro
 		return profile.Attachment{}, fmt.Errorf("%w: %w", profile.ErrInvalid, err)
 	}
 
-	got, err := s.findAttach(ctx, s.recorded(a, in.Namespace), in)
+	got, err := s.findAttach(ctx, s.recorded(a), in)
 	if err != nil {
 		return profile.Attachment{}, err
 	}
 
-	authority, err := s.authority(ctx, a)
+	authority, err := s.authority(ctx, a, in.Namespace, got.profile.ID)
 	if err != nil {
 		return profile.Attachment{}, err
 	}
@@ -172,12 +176,16 @@ func (s *Service) Reauthorize(
 		return profile.Attachment{}, fmt.Errorf("%w: %w", profile.ErrInvalid, err)
 	}
 
-	att, err := s.findReauthorize(ctx, s.recorded(a, at.Namespace), at.Namespace, at.ID)
+	att, err := s.findReauthorize(ctx, s.recorded(a), at.Namespace, at.ID)
 	if err != nil {
 		return profile.Attachment{}, err
 	}
 
-	authority, err := s.authority(ctx, a)
+	if att.Version() != at.Version {
+		return profile.Attachment{}, staleError(at)
+	}
+
+	authority, err := s.authority(ctx, a, at.Namespace, att.Profile())
 	if err != nil {
 		return profile.Attachment{}, err
 	}
@@ -207,7 +215,7 @@ func (s *Service) Detach(ctx context.Context, a *profile.Actor, at profile.Attac
 		return fmt.Errorf("%w: %w", profile.ErrInvalid, err)
 	}
 
-	att, err := s.findDetach(ctx, s.recorded(a, at.Namespace), at.Namespace, at.ID)
+	att, err := s.findDetach(ctx, s.recorded(a), at.Namespace, at.ID)
 	if err != nil {
 		return err
 	}
@@ -219,9 +227,12 @@ func (s *Service) Detach(ctx context.Context, a *profile.Actor, at profile.Attac
 
 	var e audit.Entry
 
-	if att == (profile.Attachment{}) {
+	switch {
+	case att == (profile.Attachment{}):
 		e = s.damagedEntry(a, at, reason)
-	} else {
+	case att.Version() != at.Version:
+		return staleError(at)
+	default:
 		before := att.Authority()
 		e = s.entry(a, att, reason)
 		e.Changes = append(e.Changes, change("authority", &before, ""))
@@ -238,12 +249,12 @@ func (s *Service) Detach(ctx context.Context, a *profile.Actor, at profile.Attac
 func (s *Service) Get(
 	ctx context.Context, a *profile.Actor, ns namespace.Name, id profile.AttachmentID,
 ) (profile.Attachment, error) {
-	return s.findRead(ctx, s.recorded(a, ns), ns, id)
+	return s.findRead(ctx, s.recorded(a), ns, id)
 }
 
 // List reads one page, ordered by ID. It needs profile:read on the namespace.
 func (s *Service) List(ctx context.Context, a *profile.Actor, f Filter) ([]profile.Attachment, error) {
-	check := s.recorded(a, f.Namespace)
+	check := s.recorded(a)
 	if err := check(ctx, identity.ActionProfileRead, identity.NamespaceObject(f.Namespace)); err != nil {
 		return nil, err
 	}
@@ -278,8 +289,31 @@ func (s *Service) List(ctx context.Context, a *profile.Actor, f Filter) ([]profi
 	return page, nil
 }
 
-// authority returns the stable ID of the caller.
-func (s *Service) authority(ctx context.Context, a *profile.Actor) (string, error) {
+// staleError refuses a write of another version than the caller read. The store
+// compares the version too. This check stays, because the audit entry names the
+// authority of the version that the service read.
+func staleError(at profile.AttachmentAnchor) error {
+	return fmt.Errorf("%w: attachment %s is not at version %d", profile.ErrConflict, at.ID, at.Version)
+}
+
+// authority returns the stable ID of the caller, who becomes the authority of an
+// attachment of the profile id. A caller that cannot be one is refused, with an
+// audit entry.
+func (s *Service) authority(ctx context.Context, a *profile.Actor, ns namespace.Name, id profile.ID) (string, error) {
+	got, err := s.principalID(ctx, a)
+	if !errors.Is(err, ErrNoPrincipal) {
+		return got, err
+	}
+
+	obj, objErr := profile.ObjectOf(ns, id)
+	if objErr != nil {
+		return "", errors.Join(err, objErr)
+	}
+
+	return "", s.recordRefusal(ctx, a, identity.ActionProfileAttach, obj, err)
+}
+
+func (s *Service) principalID(ctx context.Context, a *profile.Actor) (string, error) {
 	// A job token acts for the job and not for its principal. A job must not
 	// give its principal as the authority of the next jobs.
 	if a.Principal.Credential == identity.CredentialJobToken || a.Principal.JobID != "" {

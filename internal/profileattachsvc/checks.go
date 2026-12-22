@@ -69,8 +69,8 @@ func (s *Service) findAttach(ctx context.Context, check Check, in Request) (chec
 			identity.ActionProfileAttach, identity.ActionProfileOpen)
 	}
 
-	if err := onProfile(ctx, check, p, identity.ActionProfileAttach, identity.ActionProfileOpen); err != nil {
-		return checked{}, err
+	if denied := onProfile(ctx, check, p, identity.ActionProfileAttach, identity.ActionProfileOpen); denied != nil {
+		return checked{}, denied
 	}
 
 	obj, err := s.object(ctx, in.Namespace, in.Kind, in.ObjectID)
@@ -92,7 +92,7 @@ func (s *Service) findReauthorize(
 ) (profile.Attachment, error) {
 	att, err := s.cfg.Attachments.Attachment(ctx, ns, id)
 	if err != nil {
-		return profile.Attachment{}, s.missing(ctx, check, ns, fmt.Errorf("get attachment %s: %w", id, err),
+		return profile.Attachment{}, s.missing(ctx, check, ns, attachmentError(id, err),
 			identity.ActionProfileAttach, identity.ActionProfileOpen, identity.ActionUnitManage)
 	}
 
@@ -125,7 +125,7 @@ func (s *Service) findDetach(
 	}
 
 	if err != nil {
-		return profile.Attachment{}, s.missing(ctx, check, ns, fmt.Errorf("get attachment %s: %w", id, err),
+		return profile.Attachment{}, s.missing(ctx, check, ns, attachmentError(id, err),
 			identity.ActionProfileAttach, identity.ActionUnitManage)
 	}
 
@@ -159,7 +159,7 @@ func (s *Service) findRead(
 ) (profile.Attachment, error) {
 	att, err := s.cfg.Attachments.Attachment(ctx, ns, id)
 	if err != nil {
-		return profile.Attachment{}, s.missing(ctx, check, ns, fmt.Errorf("get attachment %s: %w", id, err),
+		return profile.Attachment{}, s.missing(ctx, check, ns, attachmentError(id, err),
 			identity.ActionProfileRead)
 	}
 
@@ -193,13 +193,26 @@ func (s *Service) checkReads(ctx context.Context, check Check, p profile.Profile
 	return nil
 }
 
+// attachmentError wraps err, the failure to read the attachment id. An
+// attachment that does not exist gives ErrGone.
+func attachmentError(id profile.AttachmentID, err error) error {
+	if errors.Is(err, profile.ErrNotFound) {
+		return fmt.Errorf("%w: %s", ErrGone, id)
+	}
+
+	return fmt.Errorf("get attachment %s: %w", id, err)
+}
+
 // missing answers err, the failure to find a thing of ns. For a thing that
-// does not exist it checks the actions on the namespace first, so a caller
-// with no access gets the same refusal whether the thing exists or not.
+// does not exist, that is damaged or that the request names wrong, it checks
+// the actions on the namespace first. So a caller with no access gets a refusal
+// and no text about the thing. The refusal names the namespace, and the refusal
+// for a thing that exists names the kind of the thing.
 func (s *Service) missing(
 	ctx context.Context, check Check, ns namespace.Name, err error, actions ...identity.Action,
 ) error {
-	if !errors.Is(err, profile.ErrNotFound) && !errors.Is(err, profile.ErrUnknownObject) {
+	if !errors.Is(err, profile.ErrNotFound) && !errors.Is(err, profile.ErrUnknownObject) &&
+		!errors.Is(err, profile.ErrInvalid) {
 		return err
 	}
 
@@ -278,7 +291,7 @@ func onProfileID(
 // Defense in depth: the route runs the same checks before the handler. This
 // check stays at the point of use, so that a new caller of the service cannot
 // skip it, and it does not rely on the route.
-func (s *Service) recorded(a *profile.Actor, ns namespace.Name) Check {
+func (s *Service) recorded(a *profile.Actor) Check {
 	return func(ctx context.Context, action identity.Action, obj identity.Object) error {
 		err := s.cfg.Authorizer.Authorize(ctx, a.Principal, action, obj)
 		if err == nil {
@@ -290,21 +303,29 @@ func (s *Service) recorded(a *profile.Actor, ns namespace.Name) Check {
 			return err
 		}
 
-		fence, fenceErr := s.fence(ctx, ns)
-		if fenceErr != nil {
-			return errors.Join(err, fenceErr)
-		}
-
-		e := s.stamp(a, ns, action)
-		e.Object = obj.String()
-		e.Outcome = audit.OutcomeDenied
-
-		if _, appendErr := s.cfg.Audit.Append(ctx, fence, e); appendErr != nil {
-			return errors.Join(err, fmt.Errorf("record the refusal: %w", appendErr))
-		}
-
-		return err
+		return s.recordRefusal(ctx, a, action, obj, err)
 	}
+}
+
+// recordRefusal writes the audit entry of the refusal err, and answers err. If
+// the entry fails, the answer holds both errors.
+func (s *Service) recordRefusal(
+	ctx context.Context, a *profile.Actor, action identity.Action, obj identity.Object, err error,
+) error {
+	fence, fenceErr := s.fence(ctx, obj.Namespace())
+	if fenceErr != nil {
+		return errors.Join(err, fenceErr)
+	}
+
+	e := s.stamp(a, obj.Namespace(), action)
+	e.Object = obj.String()
+	e.Outcome = audit.OutcomeDenied
+
+	if _, appendErr := s.cfg.Audit.Append(ctx, fence, e); appendErr != nil {
+		return errors.Join(err, fmt.Errorf("record the refusal: %w", appendErr))
+	}
+
+	return err
 }
 
 // stamp makes an audit entry of the caller a.

@@ -3,6 +3,7 @@ package profile_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -143,6 +144,9 @@ func wantStaleRefused(t *testing.T, f fixture, a, next attachmentWire) {
 		wantCode(t, "detach with the ETag "+name,
 			f.do(t, send("admin", http.MethodDelete, path, "").withHeader("If-Match", tag)),
 			http.StatusPreconditionFailed)
+		wantCode(t, "re-authorize with the ETag "+name,
+			f.do(t, send("admin", http.MethodPost, path+"/reauthorize", "").withHeader("If-Match", tag)),
+			http.StatusPreconditionFailed)
 	}
 }
 
@@ -257,6 +261,83 @@ func TestAttachReplayNeedsTheActions(t *testing.T) {
 			wantCode(t, "replay without "+string(lost), f.do(t, call), http.StatusForbidden)
 		})
 	}
+}
+
+// TestReauthorizeReplayWithNoTag proves that a replay needs the actions on the
+// imports also after the tag of the attachment is gone.
+func TestReauthorizeReplayWithNoTag(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.create(t, "aws", minimalDoc)
+	tag := base + "/" + p.ID + "/tags/stable"
+	wantCode(t, "set the tag", f.do(t, send("admin", http.MethodPut, tag, `{"revision":1}`)), http.StatusOK)
+
+	a := decode[attachmentWire](t, f.do(t, send("admin", http.MethodPost, attachBase,
+		`{"profile":"aws","object":{"kind":"namespace"},"tag":"stable","position":1}`)), http.StatusCreated)
+	call := keyed(send("admin", http.MethodPost, attachBase+"/"+a.ID+"/reauthorize", ""), "k1").
+		withHeader("If-Match", a.ETag)
+	wantCode(t, "re-authorize", f.do(t, call), http.StatusOK)
+	wantCode(t, "replay", f.do(t, call), http.StatusOK)
+
+	wantCode(t, "delete the tag", f.do(t, send("admin", http.MethodDelete, tag, "")), http.StatusNoContent)
+	wantCode(t, "replay with no tag", f.do(t, call), http.StatusNotFound)
+}
+
+// exactAuthz allows the actions on the objects that it holds, and no other.
+type exactAuthz struct{ allow map[string]bool }
+
+func (a exactAuthz) Authorize(
+	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if a.allow[string(action)+" "+obj.String()] {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s on %s", identity.ErrDenied, action, obj)
+}
+
+func (exactAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
+	return identity.AdminScope(p), nil
+}
+
+// TestAttachWithGrantsOnTheObjects proves that each route checks the profile and
+// the unit, and not the namespace.
+func TestAttachWithGrantsOnTheObjects(t *testing.T) {
+	t.Parallel()
+
+	parts := newFixtureParts(t)
+	allow := map[string]bool{}
+	whole := identity.NamespaceObject("acme").String()
+	allow[string(write)+" "+whole], allow[string(open)+" "+whole] = true, true
+	parts.authz, parts.denied = exactAuthz{allow: allow}, map[identity.Action]bool{}
+
+	f := buildFixtureOn(t, parts, noMiddleware, nil)
+	p := f.create(t, "aws", minimalDoc)
+	unit := f.newUnit(t, "web")
+
+	clear(allow)
+
+	obj, err := profile.ObjectOf("acme", profile.ID(p.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, action := range []identity.Action{identity.ActionProfileAttach, open, read} {
+		allow[string(action)+" "+obj.String()] = true
+	}
+
+	allow[string(identity.ActionUnitManage)+" "+unit.String()] = true
+
+	a := decode[attachmentWire](t, f.do(t, send("admin", http.MethodPost, attachBase,
+		attachJSON(t, "aws", "unit", unit.UnitID(), 1))), http.StatusCreated)
+	path := attachBase + "/" + a.ID
+	wantCode(t, "read", f.do(t, get("admin", path)), http.StatusOK)
+
+	next := decode[attachmentWire](t, f.do(t,
+		send("admin", http.MethodPost, path+"/reauthorize", "").withHeader("If-Match", a.ETag)), http.StatusOK)
+	wantCode(t, "detach",
+		f.do(t, send("admin", http.MethodDelete, path, "").withHeader("If-Match", next.ETag)), http.StatusNoContent)
 }
 
 // TestAttachWithoutPrincipal proves the code of a caller that cannot be an

@@ -408,6 +408,8 @@ func TestAuthorityNeedsAPrincipal(t *testing.T) {
 	job.Principal.Credential = identity.CredentialJobToken
 	byID.Principal.JobID = "job-1"
 
+	refused := 0
+
 	for name, a := range map[string]*profile.Actor{"no record": caller("ghost"), "job token": job, "job ID": byID} {
 		in := f.request(p)
 		in.Kind, in.ObjectID = profile.AttachmentNamespace, ""
@@ -416,16 +418,22 @@ func TestAuthorityNeedsAPrincipal(t *testing.T) {
 			t.Errorf("%s: attach = %v, want ErrAttachmentAuthority", name, err)
 		}
 
-		if _, err = f.svc.Reauthorize(
-			t.Context(),
-			a,
-			anchor(att),
-			"",
-		); !errors.Is(
-			err,
-			profile.ErrAttachmentAuthority,
-		) {
+		_, err = f.svc.Reauthorize(t.Context(), a, anchor(att), "")
+		if !errors.Is(err, profile.ErrAttachmentAuthority) {
 			t.Errorf("%s: re-authorize = %v, want ErrAttachmentAuthority", name, err)
+		}
+
+		refused += 2
+	}
+
+	denied := f.entries(t, audit.OutcomeDenied)
+	if len(denied) != refused {
+		t.Fatalf("denied entries = %d, want %d", len(denied), refused)
+	}
+
+	for i := range denied {
+		if denied[i].Action != string(attach) || denied[i].Object != objectOf(t, p).String() {
+			t.Errorf("denied entry = %s on %s, want %s on the profile", denied[i].Action, denied[i].Object, attach)
 		}
 	}
 
@@ -694,5 +702,168 @@ func TestDetachDamaged(t *testing.T) {
 
 	if _, err := svc.Reauthorize(t.Context(), caller("bo"), at, ""); !errors.Is(err, profile.ErrInvalid) {
 		t.Errorf("re-authorize = %v, want ErrInvalid", err)
+	}
+
+	// A caller with no access reads nothing about the damaged row.
+	f.deny[string(attach)+" "+whole.String()] = true
+	f.deny[string(identity.ActionProfileRead)+" "+whole.String()] = true
+
+	_, err := svc.Reauthorize(t.Context(), caller("bo"), at, "")
+	f.wantDenied(t, err, attach, whole, 3)
+
+	_, err = svc.Get(t.Context(), caller("bo"), "acme", at.ID)
+	f.wantDenied(t, err, identity.ActionProfileRead, whole, 4)
+}
+
+// TestAttachChecksTheTaggedRevision proves that the check of the imports reads
+// the revision that the tag names, and not the newest one.
+func TestAttachChecksTheTaggedRevision(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	hidden := f.save(t, "hidden")
+	p := f.save(t, "aws", "hidden")
+	target := profile.Target{Namespace: "acme", Ref: profile.RefByID(p.ID)}
+
+	if _, _, err := f.profiles.SetTag(t.Context(), caller("maker"), target, "stable", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	change := profile.Change{Document: []byte("schemaVersion: 1\n"), Reason: "", Base: 1}
+	if _, _, err := f.profiles.Save(t.Context(), caller("maker"), target, change); err != nil {
+		t.Fatal(err)
+	}
+
+	in := f.request(p)
+	in.Tag = "stable"
+
+	att, err := f.svc.Attach(t.Context(), caller("bo"), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.deny[string(open)+" "+objectOf(t, hidden).String()] = true
+
+	_, err = f.svc.Reauthorize(t.Context(), caller("cy"), anchor(att), "")
+	f.wantDenied(t, err, open, objectOf(t, hidden), 1)
+
+	in.Kind, in.ObjectID = profile.AttachmentNamespace, ""
+	_, err = f.svc.Attach(t.Context(), caller("bo"), in)
+	f.wantDenied(t, err, open, objectOf(t, hidden), 2)
+
+	// The newest revision has no import.
+	in.Tag = ""
+	if _, err = f.svc.Attach(t.Context(), caller("bo"), in); err != nil {
+		t.Errorf("attach of the newest revision = %v", err)
+	}
+}
+
+func TestGetNeedsReadOnTheProfile(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.save(t, "aws")
+
+	att, err := f.svc.Attach(t.Context(), caller("bo"), f.request(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.deny[string(identity.ActionProfileRead)+" "+objectOf(t, p).String()] = true
+
+	_, err = f.svc.Get(t.Context(), caller("bo"), "acme", att.ID())
+	f.wantDenied(t, err, identity.ActionProfileRead, objectOf(t, p), 1)
+}
+
+// goneProfiles finds no profile.
+type goneProfiles struct{ profileattachsvc.Profiles }
+
+func (goneProfiles) Get(context.Context, namespace.Name, profile.Ref) (profile.Profile, error) {
+	return profile.Profile{}, profile.ErrNotFound
+}
+
+// TestReauthorizeWithNoProfile proves that a caller with no access is refused
+// when the profile of the attachment is gone.
+func TestReauthorizeWithNoProfile(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	att, err := f.svc.Attach(t.Context(), caller("bo"), f.request(f.save(t, "aws")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := f.cfg
+	cfg.Profiles = goneProfiles{Profiles: f.cfg.Profiles}
+	svc := f.build(t, cfg)
+
+	_, err = svc.Reauthorize(t.Context(), caller("bo"), anchor(att), "")
+	if !errors.Is(err, profile.ErrNotFound) || errors.Is(err, profileattachsvc.ErrGone) {
+		t.Errorf("re-authorize = %v, want ErrNotFound of the profile", err)
+	}
+
+	whole := identity.NamespaceObject("acme")
+	f.deny[string(attach)+" "+whole.String()] = true
+
+	_, err = svc.Reauthorize(t.Context(), caller("bo"), anchor(att), "")
+	f.wantDenied(t, err, attach, whole, 1)
+}
+
+// noWrites fails the test at each write.
+type noWrites struct {
+	profile.Attachments
+
+	t *testing.T
+}
+
+func (s noWrites) Reauthorize(
+	context.Context, profile.AttachmentAnchor, string, namespace.Fence, []audit.Entry,
+) (profile.Attachment, error) {
+	s.t.Error("the service wrote a new authority")
+
+	return profile.Attachment{}, nil
+}
+
+func (s noWrites) Detach(context.Context, profile.AttachmentAnchor, namespace.Fence, []audit.Entry) error {
+	s.t.Error("the service detached a profile")
+
+	return nil
+}
+
+// TestStaleVersion proves that the service refuses another version before it
+// writes, so that no audit entry names the wrong earlier authority.
+func TestStaleVersion(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	att, err := f.svc.Attach(t.Context(), caller("bo"), f.request(f.save(t, "aws")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at := anchor(att)
+	at.Version++
+
+	cfg := f.cfg
+	cfg.Attachments = noWrites{Attachments: f.cfg.Attachments, t: t}
+	svc := f.build(t, cfg)
+
+	if _, err = svc.Reauthorize(t.Context(), caller("cy"), at, ""); !errors.Is(err, profile.ErrConflict) {
+		t.Errorf("re-authorize = %v, want ErrConflict", err)
+	}
+
+	if err = svc.Detach(t.Context(), caller("bo"), at, ""); !errors.Is(err, profile.ErrConflict) {
+		t.Errorf("detach = %v, want ErrConflict", err)
+	}
+
+	long := strings.Repeat("a", audit.MaxReasonLen+1)
+	if _, err = svc.Reauthorize(t.Context(), caller("cy"), anchor(att), long); err == nil {
+		t.Error("re-authorize with a long reason passed")
+	}
+
+	if err = svc.Detach(t.Context(), caller("bo"), anchor(att), long); err == nil {
+		t.Error("detach with a long reason passed")
 	}
 }

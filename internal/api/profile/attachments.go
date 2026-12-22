@@ -122,8 +122,8 @@ func attachRequest(r *http.Request, ns namespace.Name) (profileattachsvc.Request
 	var body attachBody
 
 	r.Body = io.NopCloser(bytes.NewReader(raw))
-	if err := route.DecodeBody(nil, r, maxAttachBodyBytes, &body); err != nil {
-		return none, err
+	if decodeErr := route.DecodeBody(nil, r, maxAttachBodyBytes, &body); decodeErr != nil {
+		return none, decodeErr
 	}
 
 	r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -147,8 +147,8 @@ func attachRequest(r *http.Request, ns namespace.Name) (profileattachsvc.Request
 }
 
 // onNamespaceFirst answers err, the refusal of a malformed request, after the
-// checks of actions on the namespace: a caller with no access gets the same
-// refusal for each request.
+// checks of actions on the namespace: a caller with no access gets the refusal of
+// the namespace for each such request.
 func (h *Handler) onNamespaceFirst(
 	r *http.Request, p identity.Principal, obj identity.Object, err error, actions ...identity.Action,
 ) error {
@@ -192,7 +192,7 @@ func (h *Handler) checkReadAttachment(r *http.Request, p identity.Principal, obj
 // asked for each action on the namespace first. So the replay of a detach
 // answers the stored answer, and the handler answers 404 to a new request.
 func unlessGone(err error) error {
-	if errors.Is(err, profile.ErrNotFound) && !errors.Is(err, identity.ErrDenied) {
+	if errors.Is(err, profileattachsvc.ErrGone) {
 		return nil
 	}
 

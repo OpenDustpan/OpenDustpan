@@ -21,12 +21,17 @@ func TestProfileStoresAreNeeded(t *testing.T) {
 		attachments struct{ profile.Attachments }
 	)
 
+	var noSessions, noAttachments profileInputs
+
+	noSessions.store, noSessions.attachments = store{Store: nil}, attachments{Attachments: nil}
+	noAttachments.store, noAttachments.openSessions = store{Store: nil}, sessions{Sessions: nil}
+
 	for name, row := range map[string]struct {
 		want string
 		in   profileInputs
 	}{
-		"no sessions":    {"profile sessions", profileInputs{store: store{}, attachments: attachments{}}},
-		"no attachments": {"profile attachments", profileInputs{store: store{}, openSessions: sessions{}}},
+		"no sessions":    {"profile sessions", noSessions},
+		"no attachments": {"profile attachments", noAttachments},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
