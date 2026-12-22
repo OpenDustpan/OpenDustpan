@@ -9,6 +9,7 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 ### The server
 
 - One table, `source_snapshots`, holds the state of a snapshot. A second table, `source_snapshot_jobs`, names the jobs that use it. The sweep reads the end of a job from `jobs`, so no code must remember to move an expiry time.
+- The key of a snapshot is the SHA-256 of its connection, repository, commit and source filter. The text of a filter has no small limit, so the text itself does not fit in an index. The store computes the key of a stored request again: a row with another commit than its key is not used.
 - `Begin` returns the live snapshot of the key or makes one. A failed snapshot is not live: `Begin` makes a new one beside it. A partial unique index gives one live snapshot for each key.
 - The input of `source.fetch` is `{"snapshot":"src-..."}` and nothing else. The handler reads the rest from the row, so no value is in two places.
 - The handler writes each attempt to its own blob key, `.../pack-<attempt ID>`, and `Complete` names the key that counts. So a second worker after a takeover never changes a pack that a launcher reads. The handler deletes the blob of an attempt that failed, and the sweep deletes what a crash left.
@@ -64,7 +65,7 @@ The types are for SQLite. PostgreSQL uses `BIGINT` for `INTEGER`.
 | --- | --- | --- |
 | `id` | `TEXT` | primary key, `src-...` |
 | `namespace_id` | `TEXT` | references `namespaces (id)` |
-| `snapshot_key` | `TEXT` | unique with `namespace_id` where `state` is not `failed` |
+| `snapshot_key` | `TEXT` | 64 characters of hex, unique with `namespace_id` where `state` is not `failed` |
 | `request` | `TEXT` | JSON: connection ID, repository, commit, object format, filter |
 | `state` | `TEXT` | `fetching`, `ready` or `failed` |
 | `pack_blob` | `TEXT` | the last part of the blob key, empty until `ready` |
@@ -76,7 +77,8 @@ The types are for SQLite. PostgreSQL uses `BIGINT` for `INTEGER`.
 | `source_snapshot_jobs` | Type | |
 | --- | --- | --- |
 | `snapshot_id` | `TEXT` | primary key with `job_id`, references `source_snapshots (id)`. `Delete` removes the links first |
-| `job_id` | `TEXT` | the ID of a job. No foreign key: the job start links the job before it inserts the row of the job, and a link to a job that is gone does not count as open |
+| `job_id` | `TEXT` | the ID of a job. No foreign key: the job start links the job before it inserts the row of the job, and `linked_at_ms` keeps the snapshot until the row exists |
+| `linked_at_ms` | `INTEGER` | Unix milliseconds of the last `Begin` for the job |
 
 ### `source.Store` (`internal/source`)
 
@@ -84,7 +86,9 @@ The types are for SQLite. PostgreSQL uses `BIGINT` for `INTEGER`.
 type Store interface {
 	// Begin returns the live snapshot of r, or makes one, and links it to
 	// the job. created is true for a new one.
-	// source.ErrInvalid (pkg/source), namespace.ErrFenced, namespace.ErrNotFound.
+	// A job start calls the same rules in its own transaction.
+	// source.ErrInvalid (pkg/source), namespace.ErrFenced, namespace.ErrNotFound,
+	// ErrConflict when other calls end the live snapshot again and again.
 	Begin(ctx context.Context, r Request, job string, fence namespace.Fence) (s Snapshot, created bool, err error)
 	// Complete sets a snapshot ready. The same values again change nothing.
 	// ErrNotFound, ErrConflict for other values or a failed snapshot, namespace.ErrFenced.
@@ -93,10 +97,13 @@ type Store interface {
 	Fail(ctx context.Context, id, reason string, fence namespace.Fence) error
 	// Get returns the snapshot id of the namespace ns, or ErrNotFound.
 	Get(ctx context.Context, ns namespace.Name, id string) (Snapshot, error)
-	// Expired lists at most limit snapshots with no open job, whose last job ended before t.
-	Expired(ctx context.Context, t time.Time, limit int) ([]Snapshot, error)
-	// Delete removes a snapshot with no open job. ErrConflict when a job uses it, namespace.ErrFenced.
-	Delete(ctx context.Context, id string, fence namespace.Fence) error
+	// Expired names at most limit snapshots that nothing used since the time before: no
+	// job is open, and the creation, each link and the end of each job are before it.
+	// It does not read the request, so a damaged row does not stop the sweep.
+	Expired(ctx context.Context, before time.Time, limit int) ([]Expired, error)
+	// Delete checks the condition of Expired again, because a job can start after the
+	// read. ErrNotFound, ErrConflict when a job uses it, namespace.ErrFenced.
+	Delete(ctx context.Context, id string, before time.Time, fence namespace.Fence) error
 }
 ```
 
@@ -118,6 +125,7 @@ Authorization: the action `runner:claim`, with the proof of the session key.
 var (
 	ErrCorrupt  error // the pack breaks the format, or an object is missing or has another type
 	ErrTooLarge error // the pack is above a limit
+	ErrFormat   error // the object format is not known
 )
 
 type Format string // SHA1 = "sha1", SHA256 = "sha256"
@@ -135,9 +143,15 @@ type Spool interface { // *os.File implements it
 	io.ReaderAt
 }
 
-// Read checks the pack of size bytes in p. ErrCorrupt, ErrTooLarge, the
-// error of the context, and an error of p or of spool.
-func Read(ctx context.Context, p io.ReaderAt, size int64, f Format, spool Spool, l Limits) (*Pack, error)
+type Input struct {
+	Data   io.ReaderAt
+	Size   int64 // bytes
+	Format Format
+}
+
+// Read checks the pack in. ErrFormat, ErrCorrupt, ErrTooLarge, the error of
+// the context, and an error of in.Data or of spool.
+func Read(ctx context.Context, in Input, spool Spool, l Limits) (*Pack, error)
 
 // Size returns the size of the object id in bytes. ErrCorrupt when the pack
 // has no such object of the type t.

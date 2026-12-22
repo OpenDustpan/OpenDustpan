@@ -25,13 +25,15 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [ ] 3.1 Conformance first: `internal/source/sourcetest` with a case for each method and each error of the Contract.
 - [ ] 3.2 The tables in the baseline of both dialects, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL. The backup leaves both tables out, and the comment of `backup.EmptiedTables` says why.
 - [ ] 3.3 SECURITY. The fence and the namespace of each write. Test: the cases of `testFence` and `testForeignNamespace` of the suite. Removal test: remove the fence check, and the case fails. Denial entry: none; a stale fence is a retry of the worker and not a refusal of a caller.
+- [ ] 3.4 SECURITY. A stored row is not trusted. Test: `TestDecodeHostile`, one row for each field that is not valid, with a request that does not match its key. Removal test: remove a check, and its row fails. Denial entry: none; the store fails with an error of the server.
+- [ ] 3.5 The sweep never takes the snapshot of a job that starts or is open. Test: the cases of the suite for each state of a job and for a job with a link and no row. On PostgreSQL, `TestSourceSnapshotRowLock` proves that `Begin` and `Delete` wait for each other.
 
 ## 4. The operation `source.fetch`
 
 - [ ] 4.1 The handler, wired in the server with `gitfetch.New` and the address rules, the TLS policy and the root certificates of the Git host connections. Check: `TestFetchOperation` gets a commit from a fake Git host, and the opened blob has the recorded hash.
 - [ ] 4.2 A failure that cannot pass sets the reason. An error that can pass runs again. Test: `TestFetchFailure`, one row for each error of the port. A filter that needs submodules or large files fails with its reason.
 - [ ] 4.3 SECURITY. The pack is sealed and bound to the snapshot ID. Test: `TestSourceBlobSwap`: the blob of another snapshot and a changed blob do not open. Removal test: remove the binding, and the test fails. Denial entry: none; the reader fails with an error of the server.
-- [ ] 4.4 A failed fetch does not block its commit (ADR 438). Test: `TestFetchAgainAfterFailure`: a fetch fails because the Git host does not have the commit, the test pushes the commit, and the next job has a new operation that ends `ready`.
+- [ ] 4.4 A failed fetch does not block its commit (ADR 441). Test: `TestFetchAgainAfterFailure`: a fetch fails because the Git host does not have the commit, the test pushes the commit, and the next job has a new operation that ends `ready`.
 - [ ] 4.5 The sweep of old snapshots, with an audit entry for each delete. Check: `TestSnapshotSweep` keeps a snapshot with an open job, and deletes the row and each blob after 7 days.
 
 ## 5. The session route and the download
