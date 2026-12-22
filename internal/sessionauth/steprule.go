@@ -82,17 +82,16 @@ func (c *Checker) CheckSignIn(ctx context.Context, in SignIn, window time.Durati
 
 // stepRefusal returns the error of answer. Only StepPassed gives nil.
 func stepRefusal(answer StepAnswer) error {
-	switch answer.Verdict {
-	case StepPassed:
+	if answer.Verdict == StepPassed {
 		return nil
-	case StepStale:
-		return &FactorStepError{Path: answer.Path}
-	case StepRefused, StepNoFactor:
-		fallthrough
-	default:
-		// An unknown verdict gives no step (fail closed).
-		return &FactorStepError{Path: ""}
 	}
+
+	path := ""
+	if answer.Verdict == StepStale {
+		path = answer.Path
+	}
+
+	return &FactorStepError{Path: path}
 }
 
 // NewSignInPath returns the path of a new sign-in at provider that gives a
@@ -123,8 +122,9 @@ func NewSignInPath(facts StepFacts, provider string) string {
 	case StepMethodOwnFactor:
 		return PasskeySignInPath
 	case StepMethodUnknown:
-		fallthrough
-	default:
 		return ""
 	}
+
+	// Any other value gives no step either (fail closed).
+	return ""
 }

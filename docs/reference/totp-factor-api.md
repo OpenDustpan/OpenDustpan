@@ -22,11 +22,26 @@ A request with an access token gets 403 with `mfa.session-required`.
 The routes are present only when the server has a console sign-in, settings and
 a store that keeps the factors.
 
+## Before you start
+
+The setting `mfa.enabled` must be `true`. While it is `false`, a code of the app
+gives no fresh step. A person whose only factor is an app could then change no
+factor again. So the server refuses each enroll and each confirm.
+
+When an administrator sets `mfa.enabled` back to `false`, a person with only an
+app keeps the factor, but gets no fresh step from it. To let the person change
+the factor again, set `mfa.enabled` to `true`.
+
+A break-glass account cannot have a TOTP factor. It signs in with its passkey
+only.
+
 ## Enroll
 
 The server needs one proof before it gives a secret:
 
-- A fresh step of the session, as for a passkey. Send `{}`.
+- A fresh step of the session, as for a passkey. Send `{}`. A new password
+  sign-in of a person with no factor is a fresh step only when
+  `mfa.requireForAll` is `false` and the installation has no identity provider.
 - An enrollment code, when the person has no factor yet:
 
 ```json
@@ -50,7 +65,9 @@ The answer holds the secret. The server shows it one time:
 
 Give the `uri` to the app as a QR code, or type the `secret`. The factor is
 pending for 10 minutes and does nothing before the confirm. A new enroll
-replaces a pending factor. An active factor stays until the confirm.
+replaces a pending factor. A new password, a change of another factor or a
+sign-out of all sessions ends the pending factor. An active factor stays
+until the confirm.
 
 ## Confirm
 
@@ -60,8 +77,9 @@ Send the code that the app shows now:
 { "code": "123456" }
 ```
 
-The confirm makes the factor active and replaces an earlier TOTP factor. It ends
-every session of the person. The browser that sent the request gets a new session
+The confirm makes the factor active and replaces an earlier TOTP factor. It
+ends an open enrollment code of the person. It ends every session of the
+person. The browser that sent the request gets a new session
 cookie. This session has no fresh step. The code of the confirm does not work
 again at a sign-in, so wait for the next code.
 
@@ -95,11 +113,12 @@ that gives a fresh step, to add the next one.
 
 | Status | Error code | Cause |
 | --- | --- | --- |
-| 400 | `mfa.factor-invalid` | The body is not valid. |
+| 400 | `mfa.factor-invalid` | The body is not valid, or the person is a break-glass account. |
 | 403 | `mfa.fresh-step-required` | The request has no fresh step and no enrollment code, or the sign-in ended. |
 | 403 | `mfa.second-factor-failed` | The code is wrong or expired, the ID names no pending factor of the person, or the factors are locked. |
 | 403 | `mfa.session-required` | The request has no console session of a person. |
 | 404 | `mfa.factor-not-found` | The ID names no active TOTP factor of the caller. |
+| 409 | `mfa.off` | The setting `mfa.enabled` is `false`. |
 | 503 | `mfa.unavailable` | A store cannot answer. |
 
 Each code counts as one attempt in the lock of the factors, also a correct one.

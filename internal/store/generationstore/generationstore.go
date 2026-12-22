@@ -33,6 +33,10 @@ type Tx interface {
 	// Generation reads the stored generation of the principal id: 1 when it
 	// has no row.
 	Generation(ctx context.Context, id string) (int64, error)
+	// EndPendingFactor deletes the TOTP factor of the principal id that waits
+	// for its first code, if any. A person who starts a factor in a sign-in that
+	// ended starts it again.
+	EndPendingFactor(ctx context.Context, id string) error
 	// Append appends e to the audit log of the installation.
 	Append(ctx context.Context, e audit.Entry) error
 }
@@ -82,6 +86,10 @@ func Bump(ctx context.Context, tx Tx, r Request, e audit.Entry) (uint64, error) 
 
 	if n != 1 {
 		return 0, fmt.Errorf("bump the session generation: %w", session.ErrPrincipalNotFound)
+	}
+
+	if err = tx.EndPendingFactor(ctx, r.ID); err != nil {
+		return 0, fmt.Errorf("end the pending factor of the bump: %w", err)
 	}
 
 	stored, err := tx.Generation(ctx, r.ID)

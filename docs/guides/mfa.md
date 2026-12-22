@@ -71,6 +71,9 @@ sign-in.
 > `mfa.requireForAll` is `true`. The person cannot add a first factor either,
 > because that needs a session.
 
+A person adds an authenticator app only while `mfa.enabled` is `true`. So turn
+built-in MFA on first, let each person add a factor, and then require it.
+
 Do these steps before you set `mfa.requireForAll` to `true`:
 
 1. Ask each person with a password to add a passkey.
@@ -151,6 +154,7 @@ window ends.
 | --- | --- |
 | `sign-in.second-factor-asked` | A correct password waits for its second factor. |
 | `sign-in.second-factor-refused` | A second factor gave no session. The entry names the cause. |
+| `passkey.ceremony-refused` | A passkey gave no session. The entry names the passkey and the cause, and not always the person. |
 | `sign-in.name-locked` with the scope `factor` | 10 wrong factors locked the factors of the person. |
 | `session:sign-in` | The session started. The change `secondFactor` names the factor. |
 
@@ -160,9 +164,14 @@ mean that another person knows the password. Reset the password
 
 ## After a restore
 
-A backup does not hold the recovery codes . A restore
+A backup does not hold the recovery codes. A restore
 that replaces the access tables removes the recovery codes, and each person then
-makes new codes. It also replaces the passkeys with the ones of the backup. See
+makes new codes. It also replaces the passkeys and the settings with the ones of
+the backup.
+
+After the restore, read the settings `mfa.enabled` and `mfa.requireForAll` and
+set them again if they changed. A backup from before you turned built-in MFA on
+turns it off, and a password alone then gives a session. See
 [Backup, restore and upgrade](backup-restore-upgrade.md).
 
 ## If a sign-in fails

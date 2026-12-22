@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -11,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -36,6 +38,7 @@ type secondFactorStore interface {
 	stepup.TOTPStore
 	session.PrincipalStateStore
 	secret.InstallationKeyStore
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
 // newSecondFactorGate builds the gate between a password and a session.
@@ -111,8 +114,8 @@ func wireTOTPEnrollment(
 	}
 
 	svc, err := mfasvc.NewTOTPEnrollment(mfasvc.TOTPEnrollmentConfig{
-		TOTP: store, Passkeys: store, Codes: gate.codes, Enrollment: codes, Audit: entries, Locks: store,
-		Now: cfg.now, Log: cfg.logger,
+		TOTP: store, Passkeys: store, Persons: store, Codes: gate.codes, Policy: gate.policy, Enrollment: codes,
+		Audit: entries, Locks: store, Now: cfg.now, Log: cfg.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("TOTP enrollment: %w", err)

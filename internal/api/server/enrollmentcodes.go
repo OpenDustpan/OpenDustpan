@@ -35,8 +35,8 @@ const maxEnrollmentCodeBody = 8 * 1024
 var (
 	errEnrollmentCodeBody = &codedError{
 		status: http.StatusBadRequest, code: errcode.MFAEnrollmentCodeInvalid, args: nil,
-		message: `the request for an enrollment code is not valid: send {"reason":"..."} with 1 to 1024 bytes of ` +
-			`printable text, for a person that exists`,
+		message: `the request for an enrollment code is not valid: send {"reason":"..."} with 1 to 500 characters ` +
+			`of printable text, for a person that is not disabled and is not a break-glass account`,
 	}
 	errEnrollmentCodeNotFound = &codedError{
 		status: http.StatusNotFound, code: errcode.MFAEnrollmentCodeNotFound, args: nil,
@@ -125,10 +125,7 @@ func (h *Handler) enrollmentCodeRequest(
 		return nil, "", false
 	}
 
-	a := breakGlassActor(r, callerEntry(r, p, action), p)
-	a.Fresh = h.requireAlwaysFresh(r) == nil
-
-	return a, person, true
+	return h.breakGlassActor(r, callerEntry(r, p, action), p), person, true
 }
 
 // issueEnrollmentCode answers 201 with a new code. The code is a secret that

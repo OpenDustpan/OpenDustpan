@@ -139,11 +139,69 @@ func TestEnrollmentCodeWorksOnce(t *testing.T) {
 
 	for _, e := range append(issued, refused...) {
 		for _, ch := range e.Changes {
-			if ch.New == c.Text {
+			if strings.Contains(ch.New, c.Text) || strings.Contains(ch.New, strings.ReplaceAll(c.Text, "-", "")) {
 				t.Errorf("the entry %s holds the code", e.Action)
 			}
 		}
 	}
+}
+
+// TestEnrollmentCodeTakesTheLongestReason proves that the limit of a reason is the
+// limit of an audit entry, counted in characters.
+func TestEnrollmentCodeTakesTheLongestReason(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	svc := enrollmentCodesOf(t, f, nil)
+	in := mfasvc.IssueInput{PersonID: alice, Reason: strings.Repeat("é", audit.MaxReasonLen)}
+
+	c, err := svc.Issue(t.Context(), issuerOf(t, f, access.RoleSiteAdministrator), in)
+	if err != nil || c.Reason != in.Reason {
+		t.Fatalf("issue with %d characters: %v", audit.MaxReasonLen, err)
+	}
+}
+
+// downCodes is a store whose use of a code does not answer.
+type downCodes struct{ mfa.EnrollmentCodeStore }
+
+func (downCodes) UseEnrollmentCode(
+	context.Context, string, mfa.Digest, time.Time, audit.Entry, audit.Entry,
+) error {
+	return errLocksDown
+}
+
+// TestEnrollmentCodeWithNoStoreFails proves that a code that cannot be checked
+// is refused.
+func TestEnrollmentCodeWithNoStoreFails(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	c := mustIssue(t, enrollmentCodesOf(t, f, nil), issuerOf(t, f, access.RoleSiteAdministrator))
+	svc := enrollmentCodesOf(t, f, func(cfg *mfasvc.EnrollmentCodesConfig) {
+		cfg.Store = downCodes{EnrollmentCodeStore: f.store}
+	})
+
+	if err := svc.Use(t.Context(), person(alice), c.Text); !errors.Is(err, mfa.ErrUnavailable) {
+		t.Fatalf("use = %v, want ErrUnavailable", err)
+	}
+
+	wantOneEnrollmentRefusal(t, f, audit.OutcomeFailure, "the enrollment code cannot be checked")
+}
+
+// TestEnrollmentCodeRevokeRefusesAHostileID proves that the service checks the
+// ID of a code before the store reads it.
+func TestEnrollmentCodeRevokeRefusesAHostileID(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	svc := enrollmentCodesOf(t, f, nil)
+
+	err := svc.Revoke(t.Context(), issuerOf(t, f, access.RoleSiteAdministrator), alice, "enc-a\r\nx: y")
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("revoke = %v, want ErrNotFound", err)
+	}
+
+	wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, "ID not valid")
 }
 
 // TestEnrollmentCodeNewEndsOld proves that a person has at most one open code.
@@ -210,6 +268,19 @@ func issueRefusals() []issueRefusal {
 			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.Reason = " " },
 		},
 		{
+			name: "reason longer than an audit entry takes", role: admin, want: mfa.ErrInvalid,
+			cause:  "the request is not valid",
+			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.Reason = strings.Repeat("é", audit.MaxReasonLen+1) },
+		},
+		{
+			name: "break-glass account", role: admin, want: mfa.ErrInvalid, cause: "the person is a break-glass account",
+			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.PersonID = glass },
+		},
+		{
+			name: "disabled person", role: admin, want: mfa.ErrInvalid, cause: "the person is disabled",
+			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.PersonID = "prn-off" },
+		},
+		{
 			name: "reason with a line end", role: admin, want: mfa.ErrInvalid, cause: "the request is not valid",
 			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.Reason = "a\nb" },
 		},
@@ -225,7 +296,13 @@ func TestEnrollmentCodeIssueRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFixture(t)
+			f := newBreakGlassFixture(t)
+			seedCaller(t, f, "prn-off", "off")
+
+			if err := f.store.DisablePrincipal(t.Context(), "prn-off", base(f.clock.now(), "off")); err != nil {
+				t.Fatalf("disable: %v", err)
+			}
+
 			svc := enrollmentCodesOf(t, f, nil)
 			a := issuerOf(t, f, tc.role)
 			in := issueFor(alice)
@@ -238,7 +315,7 @@ func TestEnrollmentCodeIssueRefusals(t *testing.T) {
 
 			wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, tc.cause)
 
-			for _, id := range []string{alice, issuer} {
+			for _, id := range []string{alice, issuer, glass, "prn-off"} {
 				if _, err = f.store.EnrollmentCodeOf(t.Context(), id); !errors.Is(err, mfa.ErrNotFound) {
 					t.Errorf("code of %s = %v, want ErrNotFound", id, err)
 				}

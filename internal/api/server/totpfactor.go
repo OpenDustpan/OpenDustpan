@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -42,6 +43,15 @@ var (
 		status: http.StatusBadRequest, code: errcode.MFAFactorInvalid, args: nil,
 		message: "the request for a TOTP factor is not valid: to enroll, send an empty object or the field " +
 			"enrollmentCode, and to confirm, send the field code with 6 digits",
+	}
+	errFactorBreakGlass = &codedError{
+		status: http.StatusBadRequest, code: errcode.MFAFactorInvalid, args: nil,
+		message: "a break-glass account cannot have a TOTP factor: it signs in with its passkey only",
+	}
+	errFactorMFAOff = &codedError{
+		status: http.StatusConflict, code: errcode.MFAOff, args: nil,
+		message: "built-in MFA is off, so no factor can be added: " +
+			"ask an administrator to set mfa.enabled to true, then try again",
 	}
 	// errFactorCodeRefused is the one answer of a refused code. The audit entry
 	// holds the real reason.
@@ -294,6 +304,10 @@ func (h *Handler) factorError(r *http.Request, err error) error {
 		return errSecondFactorUnavailable
 	case errors.Is(err, mfasvc.ErrSecondFactorFailed):
 		return errFactorCodeRefused
+	case errors.Is(err, sessionauth.ErrMFAOff):
+		return errFactorMFAOff
+	case errors.Is(err, mfasvc.ErrBreakGlassFactor):
+		return errFactorBreakGlass
 	case errors.Is(err, mfa.ErrFreshStep):
 		if fresh := h.requireAlwaysFresh(r); fresh != nil {
 			return fresh

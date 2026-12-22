@@ -303,12 +303,29 @@ func TestBreakGlassRotate(t *testing.T) {
 }
 
 // TestBreakGlassRotateStaleSignInRefused checks the service's own fresh
-// sign-in check: a rotation with a stale sign-in returns the fresh-step
-// refusal and changes nothing. The service reads no fresh-step setting.
+// sign-in check: a rotation with a stale sign-in, or with a new sign-in whose
+// factor gives no fresh step, returns the fresh-step refusal and changes
+// nothing. The service reads no fresh-step setting.
 // TestBreakGlassRouteFreshStep in the HTTP adapter checks the step with the
 // installation setting off.
 func TestBreakGlassRotateStaleSignInRefused(t *testing.T) {
 	t.Parallel()
+
+	for name, change := range map[string]func(a *mfasvc.Actor){
+		"stale sign-in": func(a *mfasvc.Actor) { a.SignedInAt = a.SignedInAt.Add(-16 * time.Minute) },
+		"no fresh step": func(a *mfasvc.Actor) { a.Fresh = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkRotateNeedsFreshSignIn(t, change)
+		})
+	}
+}
+
+// checkRotateNeedsFreshSignIn rotates with the actor that change makes from a
+// good one, and fails unless the service refuses it.
+func checkRotateNeedsFreshSignIn(t *testing.T, change func(a *mfasvc.Actor)) {
+	t.Helper()
 
 	f := newBreakGlassFixture(t)
 	authz, _ := accessPortsOf(t, f)
@@ -322,7 +339,7 @@ func TestBreakGlassRotateStaleSignInRefused(t *testing.T) {
 	})
 
 	a := reachCaller(f, "prn-site", "corp:site")
-	a.SignedInAt = f.clock.now().Add(-16 * time.Minute)
+	change(a)
 
 	err := svc.RotatePasskey(t.Context(), a, glass, old.ID, newPasskey("new"))
 	if !errors.Is(err, identity.ErrDenied) {

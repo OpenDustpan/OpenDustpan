@@ -427,7 +427,7 @@ func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identi
 
 	// One call stores the person and its passkey in one transaction, so a
 	// failed passkey write leaves no person and needs no compensating delete.
-	account, stored, err := h.passkeys.AddBreakGlassPerson(ctx, breakGlassActor(r, entry, p), principal.Input{
+	account, stored, err := h.passkeys.AddBreakGlassPerson(ctx, h.breakGlassActor(r, entry, p), principal.Input{
 		Subject: req.Subject, DisplayName: req.DisplayName, Kind: principal.KindPerson,
 	}, key)
 	if err != nil {
@@ -581,7 +581,7 @@ func (h *Handler) rotatePasskeyOf(
 
 	entry := callerEntry(r, p, identity.ActionServerManagePrincipals)
 
-	err = h.passkeys.RotatePasskey(ctx, breakGlassActor(r, entry, p), accountID, req.OldPasskey, key)
+	err = h.passkeys.RotatePasskey(ctx, h.breakGlassActor(r, entry, p), accountID, req.OldPasskey, key)
 	if err != nil {
 		switch {
 		case errors.Is(err, mfa.ErrNotFound):
@@ -706,7 +706,7 @@ func rotateIDRefusal(id, oldPasskey string) string {
 // principal ID, an empty session ID and no sign-in time. The passkey service
 // refuses an actor with an empty principal ID ("no caller") and writes a
 // denial entry. This branch is fail closed and never passes.
-func breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
+func (h *Handler) breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
 	caller, ok := sessionFromRequest(r)
 	if !ok {
 		return &mfasvc.Actor{
@@ -720,7 +720,10 @@ func breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfas
 		SessionID:   caller.Match.Session.ID,
 		Caller:      &p,
 		SignedInAt:  caller.Match.Session.AuthTime,
-		Fresh:       false, Generation: 0,
+		// The wrapper of the route refused a request with no fresh step. This
+		// is a new check for the service, so a route with no wrapper gives
+		// false and the service refuses.
+		Fresh: h.requireAlwaysFresh(r) == nil, Generation: 0,
 	}
 }
 

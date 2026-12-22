@@ -280,6 +280,7 @@ func newFAFixture(t *testing.T) faFixture {
 	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:      nil,
 		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
@@ -1124,6 +1125,41 @@ func TestRedeemIgnoresFreshAuthEnabled(t *testing.T) {
 			t.Fatalf("firstadmin.go names %q: the redeem must not ask the setting", banned)
 		}
 	}
+}
+
+// TestRedeemNeedsAFactorThatCounts: while built-in MFA is on, a recent sign-in
+// that gave no second factor cannot redeem the code, and a policy that cannot be
+// read refuses too. The code stays open, so the same session redeems it after
+// the setting goes off.
+func TestRedeemNeedsAFactorThatCounts(t *testing.T) {
+	t.Parallel()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: nil})
+
+	// With no access cookie, the session has no record of a factor.
+	bare := f
+	bare.handler.jar = nil
+
+	noFactor := bare.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
+	faWant(t, "a sign-in with no second factor", noFactor, http.StatusForbidden, "mfa.fresh-step-required")
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: errNoAnswer})
+
+	if rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice")); rec.Code < 500 {
+		t.Fatalf("redeem with no policy answer = %d, want a server error: %s", rec.Code, rec.Body)
+	}
+
+	if got := f.state(t); got.made {
+		t.Fatal("the redeem made a first administrator with no fresh step")
+	}
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: false, err: nil})
+
+	passed := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
+	faWant(t, "built-in MFA off", passed, http.StatusOK, "")
 }
 
 // TestStepsThatStayAreNotGated: the handler of this fixture runs with the

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -245,11 +246,24 @@ func (f *Fake) PullRequestEvent(action ReviewAction, fullName string, pr PullReq
 			"base": branchRef{Ref: pr.BaseBranch, SHA: ""},
 		},
 		"repository": map[string]any{
-			"full_name": fullName, "name": name, "owner": map[string]string{"login": owner},
+			"id": repositoryID(
+				fullName,
+			),
+			"full_name": fullName,
+			"name":      name,
+			"owner":     map[string]string{"login": owner},
 		},
 		"installation": map[string]json.Number{"id": json.Number(f.cfg.InstallationID)},
 		"sender":       wireAccount(sender),
 	})
+}
+
+// repositoryID returns the ID of the repository fullName in the events. The
+// same name always has the same ID.
+func repositoryID(fullName string) uint32 {
+	sum := sha256.Sum256([]byte("repository-" + fullName))
+
+	return binary.BigEndian.Uint32(sum[:4])>>1 + 1
 }
 
 // RawEvent returns an event of any name and body, for example a name that

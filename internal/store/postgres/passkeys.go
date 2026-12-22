@@ -27,8 +27,12 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 		return 0, err
 	}
 
-	return s.changePasskeys(ctx, p.PersonID, generation, e, func(q *db.Queries) error {
-		return passkeystore.AddPasskey(ctx, passkeyTx{q: q}, p)
+	return s.changePasskeys(ctx, p.PersonID, generation, e, func(tx serverAuditTx) error {
+		if err := endCodeOfFactor(ctx, tx, p.PersonID, e); err != nil {
+			return err
+		}
+
+		return passkeystore.AddPasskey(ctx, passkeyTx{q: tx.q}, p)
 	})
 }
 
@@ -37,12 +41,12 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 // transaction and returns the new generation, so no change of a passkey leaves
 // an earlier session of the person valid.
 func (s *Store) changePasskeys(
-	ctx context.Context, personID string, expected uint64, e audit.Entry, fn func(q *db.Queries) error,
+	ctx context.Context, personID string, expected uint64, e audit.Entry, fn func(tx serverAuditTx) error,
 ) (uint64, error) {
 	var generation uint64
 
 	err := s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
-		if err := fn(tx.q); err != nil {
+		if err := fn(tx); err != nil {
 			return err
 		}
 
@@ -148,8 +152,8 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 func (s *Store) RemovePasskey(
 	ctx context.Context, personID, id string, generation uint64, e audit.Entry,
 ) (uint64, error) {
-	return s.changePasskeys(ctx, personID, generation, e, func(q *db.Queries) error {
-		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
+	return s.changePasskeys(ctx, personID, generation, e, func(tx serverAuditTx) error {
+		return passkeystore.RemovePasskey(ctx, passkeyTx{q: tx.q}, personID, id)
 	})
 }
 
@@ -162,8 +166,8 @@ func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next 
 		return err
 	}
 
-	_, err := s.changePasskeys(ctx, personID, 0, e, func(q *db.Queries) error {
-		return passkeystore.RotatePasskey(ctx, passkeyTx{q: q}, personID, oldID, next)
+	_, err := s.changePasskeys(ctx, personID, 0, e, func(tx serverAuditTx) error {
+		return passkeystore.RotatePasskey(ctx, passkeyTx{q: tx.q}, personID, oldID, next)
 	})
 
 	return err

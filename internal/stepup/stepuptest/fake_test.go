@@ -348,7 +348,7 @@ func (s *fakeTOTPStore) RemoveTOTP(
 	}
 	delete(s.active, r.PersonID)
 	s.forgetReservations(r.PersonID)
-	if s.is("remove-takes-pending") {
+	if !s.is("remove-keeps-pending") {
 		delete(s.pending, r.PersonID)
 	}
 	s.appendEntry(e)

@@ -213,7 +213,8 @@ type PasskeyStore interface {
 	// transaction, which ends every session of the person, and returns the new
 	// generation. generation is the one that the caller expects. When another
 	// change was first, nothing changes and the store returns
-	// session.ErrGenerationChanged. 0 expects no generation.
+	// session.ErrGenerationChanged. 0 expects no generation. The same transaction
+	// deletes the open enrollment code of the person, with an entry.
 	AddPasskey(ctx context.Context, p Passkey, generation uint64, e audit.Entry) (uint64, error)
 	// Passkeys returns the passkeys of the person personID in the order of
 	// the add.
@@ -292,8 +293,9 @@ type EnrollmentCodeStore interface {
 	// IssueEnrollmentCode stores c with the digest d and appends e, in one
 	// transaction. It deletes the earlier code of the person, and appends
 	// ended(old) for it before e. It returns ErrInvalid for a value that
-	// EnrollmentCode.Validate refuses and for a principal that is not a
-	// person that exists: such a refusal appends denial instead of e and
+	// EnrollmentCode.Validate refuses, for a principal that is not a
+	// person that exists, for a disabled person and for a break-glass
+	// account: such a refusal appends denial instead of e and
 	// changes nothing else. It returns ErrAlreadyExists for an ID or a digest
 	// that is taken, and then stores no change and no entry.
 	IssueEnrollmentCode(

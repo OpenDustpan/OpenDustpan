@@ -5,7 +5,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
+
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // Limits of an enrollment code.
@@ -17,8 +18,10 @@ const (
 	// DefaultEnrollmentCodeLife is the life of an enrollment code when the
 	// administrator names none.
 	DefaultEnrollmentCodeLife = time.Hour
-	// MaxEnrollmentReason is the largest size of a reason in bytes.
-	MaxEnrollmentReason = 1024
+	// MaxEnrollmentReason is the largest count of characters of a reason. The
+	// audit entry of the issue holds the reason, so its limit is the one of an
+	// entry.
+	MaxEnrollmentReason = audit.MaxReasonLen
 	// EnrollmentPruneBatch is the largest count of codes that one prune
 	// deletes, so that one transaction stays short.
 	EnrollmentPruneBatch = 500
@@ -76,10 +79,12 @@ func ValidateEnrollmentReason(reason string) error {
 	switch {
 	case strings.TrimSpace(reason) == "":
 		return fmt.Errorf("%w: an enrollment code needs a reason", ErrInvalid)
-	case len(reason) > MaxEnrollmentReason:
-		return fmt.Errorf("%w: the reason has %d bytes, the limit is %d", ErrInvalid, len(reason), MaxEnrollmentReason)
-	case !utf8.ValidString(reason) || strings.ContainsFunc(reason, notPrintable):
+	case strings.ContainsFunc(reason, notPrintable):
 		return fmt.Errorf("%w: the reason holds a character that does not print", ErrInvalid)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
 	return nil
