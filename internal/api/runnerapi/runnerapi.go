@@ -119,7 +119,8 @@ type Config struct {
 	PollInterval time.Duration
 	// Stopping is closed when the HTTP server of this instance shuts down.
 	// Then each waiting poll answers 204 at once: a shutdown waits for the
-	// open requests and does not cancel them. Nil never ends a poll.
+	// open requests and does not cancel them. A poll that comes later takes no
+	// claim. Nil never ends a poll.
 	Stopping <-chan struct{}
 	// Plans stores the plan of a plan phase. Without it, the upload and the
 	// commit of a plan answer not-found. Plans needs Jobs: NewHandler refuses

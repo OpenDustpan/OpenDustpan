@@ -279,3 +279,23 @@ func TestPollEndsWhenTheServerStops(t *testing.T) {
 		t.Fatal("the poll still waits after the stop signal")
 	}
 }
+
+// TestPollTakesNoClaimAfterTheStop checks that a server that shuts down gives no
+// queued work to a runner: the runner gets it from the next server.
+//
+// Removal test: remove the check of h.stopping before pollOnce.
+func TestPollTakesNoClaimAfterTheStop(t *testing.T) {
+	t.Parallel()
+
+	stopping := make(chan struct{})
+	e, _ := observedPollEnv(t, func(cfg *runnerapi.Config) { cfg.Stopping = stopping })
+	pool := e.createPool()
+	r := joinedBuilder(t, e, pool, "builder-1")
+
+	e.startOperation(pool)
+	close(stopping)
+
+	if w := r.poll(time.Second); w != nil {
+		t.Fatalf("poll after the stop = %v, want no work", w)
+	}
+}

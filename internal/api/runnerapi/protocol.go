@@ -397,7 +397,9 @@ func (h *Handler) waitForWork(
 
 	defer deadline.Stop()
 
-	for {
+	// A wake or a tick can come with the stop signal. A server that exits takes
+	// no new claim for a runner.
+	for !h.stopped() {
 		work, result, claimErr := h.pollOnce(r, rn, pool, req.AssignmentVersion)
 
 		switch {
@@ -419,9 +421,6 @@ func (h *Handler) waitForWork(
 		case <-ctx.Done():
 			return
 		case <-h.stopping:
-			w.WriteHeader(http.StatusNoContent)
-
-			return
 		case <-deadline.C:
 			w.WriteHeader(http.StatusNoContent)
 
@@ -429,6 +428,18 @@ func (h *Handler) waitForWork(
 		case <-tick.C:
 		case <-wake:
 		}
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// stopped reports whether the HTTP server shuts down.
+func (h *Handler) stopped() bool {
+	select {
+	case <-h.stopping:
+		return true
+	default:
+		return false
 	}
 }
 
