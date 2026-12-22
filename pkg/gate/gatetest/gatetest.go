@@ -1144,7 +1144,15 @@ func engineEvaluateCases(fx *fixtures) []EngineCase {
 			Scopes:   []gate.Scope{fx.acme},
 			Policies: []gate.PolicyID{pid(fx.acme, "cost-cap"), pid(fx.acme, "unknown")},
 			Want:     gate.ErrUnavailable,
-			Checks:   "For the external adapter: an answer that does not authenticate, that does not echo the request ID or the set version, or that names acme/unknown, which is not in the set, returns ErrUnavailable.",
+			Checks:   "For the external adapter: an answer that does not authenticate, that does not echo the request ID or the set version, or that names acme/unknown, which is not in the set, returns ErrUnavailable and not ErrNoAnswer, also when a retry then gets no answer.",
+		},
+		{
+			Name:     "external-no-answer",
+			Method:   gate.Engine.Evaluate,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "cost-cap")},
+			Want:     gate.ErrNoAnswer,
+			Checks:   "For the external adapter: a refused connection, a timeout and a connection that closes before the answer return ErrNoAnswer.",
 		},
 	}
 }

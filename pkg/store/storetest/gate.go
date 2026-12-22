@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,17 +172,6 @@ func RunGate(t *testing.T, newStore GateFactory) {
 		testGatePurgeChangeCap(t, newStore(t))
 	})
 
-	t.Run("a unit cannot join a collection that holds an ownership rule or a path set with its ID", func(t *testing.T) {
-		t.Parallel()
-
-		for _, tc := range gateUnitCases() {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				testGateJoinSameID(t, newStore(t), tc)
-			})
-		}
-	})
-
 	t.Run("a unit with a gate cannot join a collection whose final gate has its ID", func(t *testing.T) {
 		t.Parallel()
 
@@ -189,6 +179,17 @@ func RunGate(t *testing.T, newStore GateFactory) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				testGateJoinFinal(t, newStore(t), tc)
+			})
+		}
+	})
+
+	t.Run("a unit cannot join a collection with a rule or a path set of the same ID", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range gateUnitCases() {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testGateJoinSameID(t, newStore(t), tc)
 			})
 		}
 	})
@@ -1409,103 +1410,15 @@ func testGateRenameToUsedName(t *testing.T, s GateStore) {
 	}
 }
 
-// testGateJoinSameID moves a unit into two collections. The first one holds an
-// ownership rule with the ID of a rule of the unit, and the second one a path set
-// with the ID of a path set of the unit.
-func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
-	t.Helper()
-
-	d := gateDomain{s: s}
-
-	fence, err := d.CreateNamespace(t.Context(), "acme")
-	if err != nil {
-		t.Fatalf("CreateNamespace() = %v", err)
-	}
-
-	if err = d.CreateUnit(t.Context(), "acme", tc.tool, tc.unit, ""); err != nil {
-		t.Fatalf("CreateUnit() = %v", err)
-	}
-
-	unit, err := gate.UnitScope("acme", tc.tool, tc.unit)
-	if err != nil {
-		t.Fatalf("UnitScope() = %v", err)
-	}
-
-	for _, name := range []collection.Name{"rules", "sets", "free"} {
-		if err = d.CreateCollection(t.Context(), "acme", name); err != nil {
-			t.Fatalf("CreateCollection(%s) = %v", name, err)
-		}
-	}
-
-	putSharedIDs(t, s, unit, fence)
-
-	for _, name := range []collection.Name{"rules", "sets"} {
-		target, gerr := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: name})
-		if gerr != nil {
-			t.Fatalf("GetCollection(%s) = %v", name, gerr)
-		}
-
-		move := collection.Move{
-			Unit: collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: tc.unit}, From: "", To: target.Ref,
-			ToID: target.ID, EndsLock: false,
-		}
-
-		err = s.SetUnitCollection(t.Context(), move, fence, gateEntry("acme", "unit:set-collection"))
-		if !errors.Is(err, gate.ErrInvalid) {
-			t.Fatalf("SetUnitCollection(%s) = %v, want ErrInvalid", name, err)
-		}
-	}
-
-	if err = d.MoveUnit(t.Context(), "acme", tc.tool, tc.unit, "free"); err != nil {
-		t.Fatalf("MoveUnit(free) = %v", err)
-	}
-}
-
-// putSharedIDs stores the ownership rule shared in unit and in the collection
-// rules, and the path set shared in unit and in the collection sets.
-func putSharedIDs(t *testing.T, s GateStore, unit gate.Scope, fence namespace.Fence) {
-	t.Helper()
-
-	en := gateEntry("acme", "namespace:manage-gates")
-
-	for _, scope := range []gate.Scope{unit, gate.CollectionScope("acme", "rules")} {
-		if _, err := s.OwnershipRules().Put(t.Context(), joinRule(scope), 0, fence, en); err != nil {
-			t.Fatalf("Put(ownership rule at %s) = %v", scope, err)
-		}
-	}
-
-	for _, scope := range []gate.Scope{unit, gate.CollectionScope("acme", "sets")} {
-		set := gate.PathSet{Scope: scope, ID: "shared", Version: 0, Globs: []string{"net/**"}}
-		if _, err := s.PathSets().Put(t.Context(), set, 0, fence, en); err != nil {
-			t.Fatalf("Put(path set at %s) = %v", scope, err)
-		}
-	}
-}
-
-// joinRule returns the ownership rule shared of scope.
-func joinRule(scope gate.Scope) gate.OwnershipRule {
-	return gate.OwnershipRule{
-		Scope: scope, ID: "shared", Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
-		Approvers: gate.Approvers{
-			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
-		},
-		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
-	}
-}
-
 func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 	t.Helper()
 
 	d := gateDomain{s: s}
 
 	fence, err := d.CreateNamespace(t.Context(), "acme")
-	if err != nil {
-		t.Fatalf("CreateNamespace() = %v", err)
-	}
-
-	if err = d.CreateCollection(t.Context(), "acme", "prod"); err != nil {
-		t.Fatalf("CreateCollection() = %v", err)
-	}
+	mustJoin(t, "CreateNamespace()", err)
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "prod"))
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "dev"))
 
 	for _, unit := range []string{tc.unit, tc.unit + "-b"} {
 		if err = d.CreateUnit(t.Context(), "acme", tc.tool, unit, ""); err != nil {
@@ -1539,21 +1452,24 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 		t.Fatalf("Put(final gate) = %v", err)
 	}
 
-	target, err := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: "prod"})
-	if err != nil {
-		t.Fatalf("GetCollection() = %v", err)
-	}
+	// The gate of dev has the same ID, and it is not final.
+	putGateAt(t, s, gate.CollectionScope("acme", "dev"), fence)
 
 	tests := []struct {
 		name string
 		unit string
+		to   collection.Name
 		want error
 	}{
-		{"a unit with a gate of the same ID", tc.unit, gate.ErrFinal},
-		{"a unit with no gate", tc.unit + "-b", nil},
+		{"a unit with a gate of the ID of a final gate", tc.unit, "prod", gate.ErrFinal},
+		{"a unit with no gate", tc.unit + "-b", "prod", nil},
+		{"a unit with a gate of the ID of another gate", tc.unit, "dev", nil},
 	}
 
 	for _, tt := range tests {
+		target, terr := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: tt.to})
+		mustJoin(t, "GetCollection()", terr)
+
 		move := collection.Move{
 			Unit: collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: tt.unit}, From: "", To: target.Ref,
 			ToID: target.ID, EndsLock: false,
@@ -1563,5 +1479,111 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 		if !errors.Is(err, tt.want) {
 			t.Fatalf("SetUnitCollection(%s) = %v, want %v", tt.name, err, tt.want)
 		}
+
+		if tt.want != nil && !errors.Is(err, collection.ErrGateConflict) {
+			t.Fatalf("SetUnitCollection(%s) = %v, want ErrGateConflict too", tt.name, err)
+		}
 	}
+}
+
+// testGateJoinSameID moves units into a collection that has an approval rule, an
+// ownership rule and a path set. Only the units that have one with the same ID and of the same
+// kind are refused, and they stay in no collection.
+func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
+	t.Helper()
+
+	d := gateDomain{s: s}
+
+	fence, err := d.CreateNamespace(t.Context(), "acme")
+	mustJoin(t, "CreateNamespace()", err)
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "prod"))
+
+	prod := gate.CollectionScope("acme", "prod")
+	putJoinRule(t, s, prod, "two-eyes", fence)
+	putJoinSet(t, s, prod, "network", fence)
+	putJoinOwners(t, s, prod, "owners", fence)
+
+	target, err := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: "prod"})
+	mustJoin(t, "GetCollection()", err)
+
+	tests := []struct {
+		name   string
+		rule   gate.ID
+		set    gate.ID
+		owners gate.ID
+		want   error
+	}{
+		{"the rule", "two-eyes", "other", "other", collection.ErrGateConflict},
+		{"the path set", "other", "network", "other", collection.ErrGateConflict},
+		{"the ownership rule", "other", "other", "owners", collection.ErrGateConflict},
+		{"the ID of the other kind", "network", "owners", "two-eyes", nil},
+	}
+
+	for i, tt := range tests {
+		name := tc.unit + "-" + strconv.Itoa(i)
+		mustJoin(t, "CreateUnit()", d.CreateUnit(t.Context(), "acme", tc.tool, name, ""))
+
+		scope, serr := gate.UnitScope("acme", tc.tool, name)
+		mustJoin(t, "UnitScope()", serr)
+		putJoinRule(t, s, scope, tt.rule, fence)
+		putJoinSet(t, s, scope, tt.set, fence)
+		putJoinOwners(t, s, scope, tt.owners, fence)
+
+		unit := collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: name}
+		move := collection.Move{Unit: unit, From: "", To: target.Ref, ToID: target.ID, EndsLock: false}
+
+		err = s.SetUnitCollection(t.Context(), move, fence, gateEntry("acme", "unit:set-collection"))
+		if !errors.Is(err, tt.want) {
+			t.Fatalf("SetUnitCollection() with the same ID of %s = %v, want %v", tt.name, err, tt.want)
+		}
+
+		_, err = s.UnitCollection(t.Context(), unit)
+		if errors.Is(err, collection.ErrNoCollection) != (tt.want != nil) {
+			t.Fatalf("UnitCollection() after the same ID of %s = %v", tt.name, err)
+		}
+	}
+}
+
+func mustJoin(t *testing.T, call string, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("%s = %v", call, err)
+	}
+}
+
+func putJoinRule(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	rule := gate.ApprovalRule{
+		Scope: scope, ID: id, Version: 0,
+		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil},
+		Count:     1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+	}
+	_, err := s.ApprovalRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(approval rule)", err)
+}
+
+// putJoinOwners stores the ownership rule id at scope.
+func putJoinOwners(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	rule := gate.OwnershipRule{
+		Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
+		Approvers: gate.Approvers{
+			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
+		},
+		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
+	}
+
+	_, err := s.OwnershipRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(ownership rule)", err)
+}
+
+func putJoinSet(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	set := gate.PathSet{Scope: scope, ID: id, Version: 0, Globs: []string{"net/**"}}
+	_, err := s.PathSets().Put(t.Context(), set, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(path set)", err)
 }

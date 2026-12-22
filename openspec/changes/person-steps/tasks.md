@@ -89,6 +89,16 @@ only if the transcript leaves doubt; most need no second pass. Tick each task wh
 - [ ] 3.4 From `launcher-helper-socket` task 3.4. Usability check. A person who knows only the docs saves a profile with `exports.files` from docs/reference/profiles-api.md, and reads in the guide what a tool step gets today. Record in the PR body each step where the path costs time or surprises the person, and each error with its one command. Check: the PR body holds the record.
 - [ ] 4.4 From `launcher-step-user` task 4.4. Usability check: a runner operator follows only `docs/guides/runner-step-user.md` and sees `runAs` in the job API. Check: the PR body records where the path costs time. Open: a person does the usability check.
 - [ ] 4.5 From `launcher-namespace-sweep` task 4.5. Usability check: a runner operator follows docs/guides/step-process-cleanup.md and finds the mode of a step with the `curl` command of the page. Record where the path costs time in the pull request body. Check: the pull request body has the record.
+- [ ] 4.2 From `launcher-coordinator-step-user` task 4.2. SECURITY. Read the capability lines of `/proc/self/status` under gVisor. Nobody has run this check. It needs Linux with cgroup v2, Docker and `runsc` as a Docker runtime. Commands:
+
+  ```sh
+  runsc --version
+  docker run --rm --runtime=runsc --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \
+    --security-opt=no-new-privileges busybox:1.37 \
+    grep -E '^(Cap|NoNewPrivs)' /proc/self/status
+  ```
+
+  Expected, not verified: `CapPrm` and `CapEff` are `00000000000000c0` (`CAP_SETUID` and `CAP_SETGID`), `CapAmb` is `0000000000000000`, and `NoNewPrivs` is 1. Record `CapBnd` only: the launcher does not check it. An old version of `runsc` may write no `CapAmb` or no `NoNewPrivs` line. The launcher then ends with `ExitSandbox` (67). If a line is absent or another value, report it to the PM with the version. Check: the PR body holds the version of `runsc` and the lines, or the absent line.
 - [ ] 4.4 From `launcher-coordinator-step-user` task 4.4. Usability check: a runner operator follows only “The step user of a machine runner” in `docs/guides/runner-step-user.md`. Check: the PR body records where the path costs time.
 - [ ] 5.1 From `launcher-coordinator-step-user` task 5.1. A person with access to `OpenDustpan/dustpan-runner` files the follow-up there (Q1, lead, 2026-12-06). It holds:
   - The flag `--step-user <uid>:<gid>`, `runner.CheckStepUser` at the start, a log line with the effective value (also "none"), and the fill of `SandboxSpec`.

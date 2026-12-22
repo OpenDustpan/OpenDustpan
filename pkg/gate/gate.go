@@ -77,6 +77,10 @@ var (
 	// ErrUnavailable reports a policy engine or a store that does not
 	// answer, or an external engine whose answer does not authenticate.
 	ErrUnavailable = errors.New("the policy engine is unavailable")
+	// ErrNoAnswer reports a policy engine that gives no answer, for example
+	// because of a refused connection or a timeout. It is an ErrUnavailable.
+	// An answer that the server refuses is not an ErrNoAnswer.
+	ErrNoAnswer = fmt.Errorf("%w: it does not answer", ErrUnavailable)
 	// ErrNotFound reports a gate, a limit, a rule, a path set or a decision
 	// record that does not exist in the scope that the call names.
 	ErrNotFound = errors.New("gate: object not found")
@@ -253,8 +257,10 @@ const (
 	// OnErrorFail stops the change with ErrRuleFailed, or with
 	// ErrUnavailable when the engine does not answer.
 	OnErrorFail OnError = "fail"
-	// OnErrorSkip counts an error, or an engine that does not answer, as
-	// no match. The record shows the error and that the gate was skipped.
+	// OnErrorSkip counts an error of the gate, or an engine that gives
+	// ErrNoAnswer, as no match. The record shows the error and that the gate
+	// was skipped. Each other engine error, and state facts that the server
+	// cannot read, still stop the change.
 	OnErrorSkip OnError = "skip"
 )
 
