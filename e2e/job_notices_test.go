@@ -22,9 +22,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
-// jobNoticeSecret stands for a secret in the text of a failed job. No webhook
+// leakMarker stands for a secret in the text of a failed job. No webhook
 // body may hold it.
-const jobNoticeSecret = "e2e-job-notice-secret"
+const leakMarker = "e2e-job-notice-marker"
 
 // maxNotices is more than the number of requests that one test gets, so the
 // receiver never waits for the test.
@@ -145,7 +145,14 @@ func TestJobNotices(t *testing.T) {
 		t.Run(string(store), func(t *testing.T) {
 			t.Parallel()
 
-			recv := &signedReceiver{mu: sync.Mutex{}, key: nil, bodies: nil, raw: nil, bad: nil, arrived: make(chan struct{}, maxNotices)}
+			recv := &signedReceiver{
+				mu:      sync.Mutex{},
+				key:     nil,
+				bodies:  nil,
+				raw:     nil,
+				bad:     nil,
+				arrived: make(chan struct{}, maxNotices),
+			}
 			srv := httptest.NewTLSServer(recv)
 			t.Cleanup(srv.Close)
 
@@ -197,7 +204,7 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		t.Fatalf("job.succeeded has the sequence %d, want more than %d", ended.Sequence, started.Sequence)
 	}
 
-	failed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: false, Message: "exit 1: " + jobNoticeSecret})
+	failed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker})
 	recv.waitFor(t, failed, "job.failed")
 
 	canceled := startLoopJob(t, env)
@@ -211,7 +218,7 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 	recv.mu.Lock()
 	defer recv.mu.Unlock()
 
-	if all := strings.Join(recv.raw, "\n"); strings.Contains(all, jobNoticeSecret) ||
+	if all := strings.Join(recv.raw, "\n"); strings.Contains(all, leakMarker) ||
 		strings.Contains(all, "wrong branch") {
 		t.Fatalf("a webhook body holds the reason of a job: %s", all)
 	}
