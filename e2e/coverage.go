@@ -263,6 +263,7 @@ func CoverageAllowlist() []AllowEntry {
 		settingsAllowEntries(),
 		localUserAllowEntries(),
 		passkeyAllowEntries(),
+		factorAllowEntries(),
 		passkeySignInAllowEntries(),
 		savedViewAllowEntries(),
 		gitHostAllowEntries(),
