@@ -90,6 +90,7 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 
 	ctx := t.Context()
 	poolID := realRunSetup(t, env)
+	workspace := jobWorkspace(t, jobsUnit, readInventoryUnits(ctx, t, env, e2e.Namespace))
 	modules := newHeldModule(t)
 
 	cfg := e2e.MachineRunnerConfig{
@@ -117,17 +118,24 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 		continue // The launcher and tofu write other lines first.
 	}
 
-	if doc := realRunRead(t, env, jobID); doc.State != "running" {
-		t.Fatalf("state while the log streams = %q, want running", doc.State)
-	}
-
+	realRunClaim(t, env, jobID, first.ID(), 1)
+	since := checkJobInventory(ctx, t, env, workspace, "running")
 	first.Kill()
-	modules.release()
 
 	cfg.Join.Name = "host-2"
 	second := env.StartMachineRunner(ctx, t, cfg)
 
+	// Keep the module blocked until the server records the second init.
+	// A second HTTP request alone could be a retry from the first claim.
+	realRunWait(t, env, jobID, "running")
+	realRunClaim(t, env, jobID, second.ID(), 2)
+	if checkJobInventory(ctx, t, env, workspace, "running") != since {
+		t.Fatal("runner takeover changed the start time of running")
+	}
+	modules.release()
+
 	realRunWait(t, env, jobID, "succeeded")
+	checkJobInventory(ctx, t, env, workspace, "")
 
 	if err := second.Stop(); err != nil {
 		t.Fatalf("the second runner ended with %v", err)
@@ -152,6 +160,17 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 
 	if log := realRunLog(t, env, jobID); !strings.Contains(log, "1 to add, 0 to change, 0 to destroy") {
 		t.Fatalf("the log of the plan phase holds no plan of one new resource:\n%s", log)
+	}
+}
+
+func realRunClaim(t *testing.T, env *e2e.Env, id, runner string, claims int) {
+	t.Helper()
+
+	doc := realRunRead(t, env, id)
+	if doc.State != "running" || len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" ||
+		doc.Phases[0].Claims != claims || doc.Phases[0].Executor != runner {
+		t.Fatalf("want running plan claim %d on runner %s, got %s with phases %+v",
+			claims, runner, doc.State, doc.Phases)
 	}
 }
 
@@ -301,8 +320,11 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 	return doc
 }
 
-// realRunWait waits until the job id has the state want. It fails at once on
-// another final state.
+func secondInit(doc realRunDoc) bool {
+	return len(doc.Phases) == 1 && len(realRunInits(&doc.Phases[0])) == 2
+}
+
+// realRunWait waits for the second claim to run or for the job to finish.
 func realRunWait(t *testing.T, env *e2e.Env, id, want string) {
 	t.Helper()
 
@@ -313,8 +335,9 @@ func realRunWait(t *testing.T, env *e2e.Env, id, want string) {
 	defer tick.Stop()
 
 	for {
-		state := realRunRead(t, env, id).State
-		if state == want {
+		doc := realRunRead(t, env, id)
+		state := doc.State
+		if state == want && (want != "running" || secondInit(doc)) {
 			return
 		}
 
