@@ -41,6 +41,10 @@ B changes ADR 213 decision 10, an owner decision, in four points, for this lock 
 | "The holder removes the lock." | The holder cannot remove it. A manual lock that a person put before keeps its holder and reason and gets the mark. That person cannot remove it alone. |
 | "A lock request of a tool with the job token of a phase that started before the manual lock passes." | The job token of such a phase does not pass. |
 
+**Who can release the lock.** The built-in roles `admin`, `account-administrator` and `site-administrator`, when the grant covers
+the stack, the administrator of the installation, and a custom role with `unit:manage` and `unit:write-forced`. The roles `maintainer`
+and `installation-operator` do not have `unit:write-forced`, so a person with only one of them cannot release it.
+
 The mark also outlives the end of an import (ADR 241), whose lock is not in the store yet.
 
 **Question 2. Can a restore lose the record of the job?** ADR 439 decisions 15, 16.2 and 16.3 ask for an alert, for
