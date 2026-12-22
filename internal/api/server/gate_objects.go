@@ -174,20 +174,14 @@ func (sc *gateObjectScope) holds(res *gateObjectResource) bool {
 	return !res.single || sc.approvalDefault
 }
 
-// gateObjectRoutes returns the rows of the gates, the access limits, the
-// approval rules, the approval defaults and the path sets of each scope level. A read needs
-// the read action of its level, and a write needs the manage action of its
-// level and a fresh sign-in. The handlers of the ownership rules ask for the
-// sign-in themselves, because only some of their writes need it.
-func (h *Handler) gateObjectRoutes() []Route {
-	scopes, resources := gateObjectScopes(), gateObjectResources()
-	routes := make([]Route, 0, len(scopes)*len(resources)*routesPerObject)
+// gateObjectHandlers holds the handlers of one kind of object.
+type gateObjectHandlers struct{ list, read, write, remove RouteHandler }
 
-	// The handlers are bound here and not in gateObjectResources: the labels
-	// read the resources, and the handlers read the labels through queryOf.
-	type handlers struct{ list, read, write, remove RouteHandler }
-
-	bound := map[string]handlers{
+// gateObjectHandlers returns the handlers of each kind by its path segment. The
+// handlers are bound here and not in gateObjectResources: the labels read the
+// resources, and the handlers read the labels through queryOf.
+func (h *Handler) gateObjectHandlers() map[string]gateObjectHandlers {
+	return map[string]gateObjectHandlers{
 		"gates": {h.listGates, h.readGate, h.writeGate, h.removeGate},
 		"access-limits": {
 			h.listAccessLimits, h.readAccessLimit, h.writeAccessLimit, h.removeAccessLimit,
@@ -201,6 +195,18 @@ func (h *Handler) gateObjectRoutes() []Route {
 			h.listOwnershipRules, h.readOwnershipRule, h.writeOwnershipRule, h.removeOwnershipRule,
 		},
 	}
+}
+
+// gateObjectRoutes returns the rows of the gates, the access limits, the
+// approval rules, the approval defaults and the path sets of each scope level. A read needs
+// the read action of its level, and a write needs the manage action of its
+// level and a fresh sign-in. The handlers of the ownership rules ask for the
+// sign-in themselves, because only some of their writes need it.
+func (h *Handler) gateObjectRoutes() []Route {
+	scopes, resources := gateObjectScopes(), gateObjectResources()
+	routes := make([]Route, 0, len(scopes)*len(resources)*routesPerObject)
+
+	bound := h.gateObjectHandlers()
 
 	for i := range scopes {
 		sc := &scopes[i]

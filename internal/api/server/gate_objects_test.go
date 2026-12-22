@@ -1250,7 +1250,7 @@ func installationKinds() []installationKind {
 		{"approval-rules", `{"count":1,"approvers":{"groups":["ops"]}}`},
 		{"path-sets", networkSetDoc},
 		// Each write of a rule with an auto entry needs a fresh sign-in.
-		{"ownership-rules", ownersWith("evaluate", 1, autoEntry)},
+		{"ownership-rules", ownersWith("evaluate", autoEntry)},
 	}
 }
 

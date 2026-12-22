@@ -278,16 +278,23 @@ func gateObjectScenarios() map[string]headertest.Scenario {
 			}
 
 			out["get"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodGet, item, "")
-			out["set"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodPut, item, res.doc)
+			out["set"+sc.infix+res.singular] = res.putScenario(item, list+"/new")
 			out["delete"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodDelete, item, "")
-
-			if res.segment == "path-sets" || res.segment == "ownership-rules" {
-				out["set"+sc.infix+res.singular] = createOrReplaceScenario(item, list+"/new", res.doc)
-			}
 		}
 	}
 
 	return out
+}
+
+// putScenario returns the scenario of the PUT of res. A path set and an ownership
+// rule need If-Match for a replace, so created makes a new one.
+func (res gateScenarioResource) putScenario(seed, created string) headertest.Scenario {
+	switch res.segment {
+	case "path-sets", "ownership-rules":
+		return createOrReplaceScenario(seed, created, res.doc)
+	default:
+		return gateObjectScenario(seed, res.doc, http.MethodPut, seed, res.doc)
+	}
 }
 
 // gateObjectScenario returns the scenario of one operation: it saves the object

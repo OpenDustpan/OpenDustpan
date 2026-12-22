@@ -224,21 +224,7 @@ func (h *Handler) putOwnershipRule(
 ) (gate.OwnershipRule, error) {
 	ctx := r.Context()
 
-	scope, id, err := h.gateObjectKey(r, obj)
-	if err != nil {
-		return gate.OwnershipRule{}, err
-	}
-
-	var in ownershipRuleRequest
-	if err = decodeGateBody(w, r, &in); err != nil {
-		return gate.OwnershipRule{}, err
-	}
-
-	if in.ID != "" {
-		return gate.OwnershipRule{}, errInvalidBody
-	}
-
-	rule, err := in.domain(scope, id)
+	rule, err := h.ownershipRuleOfRequest(w, r, obj)
 	if err != nil {
 		return gate.OwnershipRule{}, err
 	}
@@ -249,8 +235,8 @@ func (h *Handler) putOwnershipRule(
 	}
 
 	if stepOfRequest(rule, prev) {
-		if err = requireFresh(r); err != nil {
-			return gate.OwnershipRule{}, err
+		if stepErr := requireFresh(r); stepErr != nil {
+			return gate.OwnershipRule{}, stepErr
 		}
 	}
 
@@ -266,6 +252,30 @@ func (h *Handler) putOwnershipRule(
 	default:
 		return gate.OwnershipRule{}, err
 	}
+}
+
+// ownershipRuleOfRequest returns the rule that the path and the body of r ask
+// for. The path is checked before the body.
+func (h *Handler) ownershipRuleOfRequest(
+	w http.ResponseWriter, r *http.Request, obj identity.Object,
+) (gate.OwnershipRule, error) {
+	scope, id, err := h.gateObjectKey(r, obj)
+	if err != nil {
+		return gate.OwnershipRule{}, err
+	}
+
+	var in ownershipRuleRequest
+
+	err = decodeGateBody(w, r, &in)
+	if err != nil {
+		return gate.OwnershipRule{}, err
+	}
+
+	if in.ID != "" {
+		return gate.OwnershipRule{}, errInvalidBody
+	}
+
+	return in.domain(scope, id)
 }
 
 // stepOfRequest reports whether the request alone shows that the write of rule
@@ -319,7 +329,8 @@ func (h *Handler) deleteOwnershipRule(r *http.Request, p identity.Principal, obj
 
 	// Defense in depth: the service asks for the step too. This check does not
 	// rely on it.
-	if err = requireFresh(r); err != nil {
+	err = requireFresh(r)
+	if err != nil {
 		return err
 	}
 

@@ -2,8 +2,8 @@ package server_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -20,23 +20,25 @@ const (
 	autoEntry  = `{"if":"context.source.kind == \"schedule\"","result":"auto"}`
 )
 
-// ownersWith returns the body of a rule in mode with count and the entries.
-func ownersWith(mode string, count int, entries ...string) string {
-	return `{"mode":"` + mode + `","count":` + strconv.Itoa(count) + `,"approvers":{"groups":["ops"]},"when":[` +
+// ownersWith returns the body of a rule in mode with the entries.
+func ownersWith(mode string, entries ...string) string {
+	return `{"mode":"` + mode + `","count":1,"approvers":{"groups":["ops"]},"when":[` +
 		strings.Join(entries, ",") + `]}`
 }
 
+type ownershipEntryDoc struct {
+	If     string `json:"if"`
+	Result string `json:"result"`
+}
+
 type ownershipDoc struct {
-	ID    string   `json:"id"`
-	Mode  string   `json:"mode"`
-	Paths []string `json:"paths"`
-	When  []struct {
-		If     string `json:"if"`
-		Result string `json:"result"`
-	} `json:"when"`
-	Count            int   `json:"count"`
-	FreshAuthSeconds *int  `json:"freshAuthSeconds"`
-	Version          int64 `json:"version"`
+	ID               string              `json:"id"`
+	Mode             string              `json:"mode"`
+	Paths            []string            `json:"paths"`
+	When             []ownershipEntryDoc `json:"when"`
+	Count            int                 `json:"count"`
+	FreshAuthSeconds *int                `json:"freshAuthSeconds"`
+	Version          int64               `json:"version"`
 }
 
 type ownershipListDoc struct {
@@ -78,20 +80,9 @@ func runOwnershipLifecycle(t *testing.T, base string) {
 	rec := serveGate(t, h, gateCall{http.MethodPut, item, ownersDoc, ""})
 	wantStatus(t, rec, http.StatusOK)
 
-	var created ownershipDoc
+	checkCreatedOwners(t, rec)
 
-	decodeGateJSON(t, rec, &created)
-
-	if created.ID != "net" || created.Mode != "evaluate" || created.Version != 1 || created.Paths == nil ||
-		created.When == nil || created.FreshAuthSeconds != nil || rec.Header().Get("ETag") != `"1"` {
-		t.Fatalf(
-			"created = %s, ETag %q; want net in evaluate mode at version 1",
-			rec.Body.String(),
-			rec.Header().Get("ETag"),
-		)
-	}
-
-	update := ownersWith("evaluate", 1, neverEntry, autoEntry)
+	update := ownersWith("evaluate", neverEntry, autoEntry)
 
 	refused(gateCall{http.MethodPut, item, update, ""},
 		http.StatusPreconditionRequired, errcode.RequestPreconditionRequired)
@@ -118,6 +109,21 @@ func runOwnershipLifecycle(t *testing.T, base string) {
 	refused(gateCall{http.MethodGet, item, "", ""}, http.StatusNotFound, errcode.GateNotFound)
 }
 
+// checkCreatedOwners checks the answer of a new rule with the defaults.
+func checkCreatedOwners(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	var created ownershipDoc
+
+	decodeGateJSON(t, rec, &created)
+
+	if created.ID != "net" || created.Mode != "evaluate" || created.Version != 1 || created.Paths == nil ||
+		created.When == nil || created.FreshAuthSeconds != nil || rec.Header().Get("ETag") != `"1"` {
+		t.Fatalf("created = %s, ETag %q; want net in evaluate mode at version 1",
+			rec.Body.String(), rec.Header().Get("ETag"))
+	}
+}
+
 // TestOwnershipRuleRoutesFreshStep proves which writes an access token can make.
 // A refused write answers 403, keeps the rule and adds one denied entry that
 // names the rule and the code. The same write works from a fresh session.
@@ -131,22 +137,22 @@ func TestOwnershipRuleRoutesFreshStep(t *testing.T) {
 		remove     bool
 		allowed    bool
 	}{
-		"create with never entries":   {"", ownersWith("evaluate", 1, neverEntry), false, true},
-		"create in enforce mode":      {"", ownersWith("enforce", 1), false, true},
-		"create with an auto entry":   {"", ownersWith("evaluate", 1, autoEntry), false, false},
-		"add a never entry":           {ownersWith("evaluate", 1), ownersWith("evaluate", 1, neverEntry), false, true},
-		"tighten in enforce mode":     {ownersWith("enforce", 1), ownersWith("enforce", 1, neverEntry), false, false},
-		"evaluate to enforce":         {ownersWith("evaluate", 1), ownersWith("enforce", 1), false, false},
-		"enforce to evaluate":         {ownersWith("enforce", 1), ownersWith("evaluate", 1), false, false},
-		"add an auto entry":           {ownersWith("evaluate", 1), ownersWith("evaluate", 1, autoEntry), false, false},
-		"auto entry moves above":      {ownersWith("evaluate", 1, neverEntry, autoEntry), ownersWith("evaluate", 1, autoEntry, neverEntry), false, false},
-		"never entry before auto off": {ownersWith("evaluate", 1, neverEntry, autoEntry), ownersWith("evaluate", 1, autoEntry), false, false},
+		"create with never entries":   {"", ownersWith("evaluate", neverEntry), false, true},
+		"create in enforce mode":      {"", ownersWith("enforce"), false, true},
+		"create with an auto entry":   {"", ownersWith("evaluate", autoEntry), false, false},
+		"add a never entry":           {ownersWith("evaluate"), ownersWith("evaluate", neverEntry), false, true},
+		"tighten in enforce mode":     {ownersWith("enforce"), ownersWith("enforce", neverEntry), false, false},
+		"evaluate to enforce":         {ownersWith("evaluate"), ownersWith("enforce"), false, false},
+		"enforce to evaluate":         {ownersWith("enforce"), ownersWith("evaluate"), false, false},
+		"add an auto entry":           {ownersWith("evaluate"), ownersWith("evaluate", autoEntry), false, false},
+		"auto entry moves above":      {ownersWith("evaluate", neverEntry, autoEntry), ownersWith("evaluate", autoEntry, neverEntry), false, false},
+		"never entry before auto off": {ownersWith("evaluate", neverEntry, autoEntry), ownersWith("evaluate", autoEntry), false, false},
 		"narrower paths": {
-			ownersWith("evaluate", 1),
+			ownersWith("evaluate"),
 			`{"count":1,"approvers":{"groups":["ops"]},"paths":["modules/**"]}`,
 			false, false,
 		},
-		"delete in evaluate mode": {ownersWith("evaluate", 1), "", true, false},
+		"delete in evaluate mode": {ownersWith("evaluate"), "", true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -208,9 +214,10 @@ func checkOwnershipRefusal(t *testing.T, g gateEnv, want string) {
 
 	var reasons []string
 
-	for _, e := range listNamespaceEntries(t, g.env.store, "acme") {
-		if e.Outcome == audit.OutcomeDenied {
-			reasons = append(reasons, e.Reason)
+	entries := listNamespaceEntries(t, g.env.store, "acme")
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeDenied {
+			reasons = append(reasons, entries[i].Reason)
 		}
 	}
 
@@ -259,7 +266,7 @@ func TestOwnershipRuleRoutesRefusals(t *testing.T) {
 	when := func(text string) string {
 		return `{"count":1,"approvers":{"groups":["ops"]},"when":` + text + `}`
 	}
-	many := ownersWith("evaluate", 1, slices.Repeat([]string{neverEntry}, gate.MaxOwnershipEntries+1)...)
+	many := ownersWith("evaluate", slices.Repeat([]string{neverEntry}, gate.MaxOwnershipEntries+1)...)
 
 	for name, tt := range map[string]struct {
 		body   string
@@ -287,13 +294,13 @@ func TestOwnershipRuleRoutesRefusals(t *testing.T) {
 		},
 		"unit owners":   {`{"count":1,"approvers":{"unitOwners":true}}`, invalid, errcode.GateInvalid, ""},
 		"no approvers":  {`{"count":1}`, invalid, errcode.GateInvalid, ""},
-		"unknown mode":  {ownersWith("warn", 1), invalid, errcode.GateInvalid, "unknown mode"},
+		"unknown mode":  {ownersWith("warn"), invalid, errcode.GateInvalid, "unknown mode"},
 		"unknown field": {`{"count":1,"approvers":{"groups":["ops"]},"scope":"x"}`, bad, errcode.RequestBodyInvalid, ""},
 		"ID in the body": {
 			`{"id":"other","count":1,"approvers":{"groups":["ops"]}}`, bad, errcode.RequestBodyInvalid, "",
 		},
 		"body over the limit": {
-			ownersWith("evaluate", 1, `{"if":"`+strings.Repeat("a", 64*1024)+`","result":"never"}`),
+			ownersWith("evaluate", `{"if":"`+strings.Repeat("a", 64*1024)+`","result":"never"}`),
 			bad, errcode.RequestBodyInvalid, "",
 		},
 	} {
