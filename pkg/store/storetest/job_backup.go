@@ -28,10 +28,10 @@ type JobBackup struct {
 	Namespaces job.NamespaceReader
 }
 
-// RunJobBackup proves that the values a job took by default and its proxy logs survive a
-// portable export, the stage of that export and the apply of the stage. The
-// store keeps them in the body of the job row, which the backup copies as it
-// is, so a restore must give back the list that the start wrote.
+// RunJobBackup proves that the values a job took by default and its proxy logs
+// survive a portable export, the stage of that export and the apply of the
+// stage. The store keeps them in the body of the job row, which the backup
+// copies as it is, so a restore must give back what the job had.
 func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 	t.Helper()
 

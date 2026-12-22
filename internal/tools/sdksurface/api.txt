@@ -1139,6 +1139,7 @@ const pkg/job.PhaseDeliver pkg/job.PhaseKind = "deliver"
 const pkg/job.PhasePlan pkg/job.PhaseKind = "plan"
 const pkg/job.PhaseVersion untyped int = 1
 const pkg/job.PlanIDPrefix untyped string = "pln-"
+const pkg/job.ProxyLogStep untyped string = ""
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
 const pkg/job.ReasonApprovalDefault untyped string = "the approval default added a requirement"
@@ -1197,6 +1198,7 @@ const pkg/job.WaitUnitBusy pkg/job.WaitReason = "unit-busy"
 const pkg/job.WriteBackStepCommit untyped string = "commit"
 const pkg/job.WriteBackStepReview untyped string = "review-request"
 const pkg/jobproxy.DefaultPort untyped int = 443
+const pkg/jobproxy.MaxBatchRecords untyped int = 1000
 const pkg/jobproxy.MaxDocumentBytes untyped int = 65536
 const pkg/jobproxy.MaxHostBytes untyped int = 253
 const pkg/jobproxy.MaxIDBytes untyped int = 64
@@ -1211,11 +1213,34 @@ const pkg/jobproxy.OperationApply pkg/jobproxy.Operation = "apply"
 const pkg/jobproxy.OperationDestroy pkg/jobproxy.Operation = "destroy"
 const pkg/jobproxy.OperationPlan pkg/jobproxy.Operation = "plan"
 const pkg/jobproxy.OperationRefresh pkg/jobproxy.Operation = "refresh"
+const pkg/jobproxy.PartEnd pkg/jobproxy.RecordPart = "end"
+const pkg/jobproxy.PartRefused pkg/jobproxy.RecordPart = "refused"
+const pkg/jobproxy.PartStart pkg/jobproxy.RecordPart = "start"
 const pkg/jobproxy.ReasonNoRuleHost pkg/jobproxy.Reason = "no-rule-host"
 const pkg/jobproxy.ReasonNoRuleMatched pkg/jobproxy.Reason = "no-rule-matched"
 const pkg/jobproxy.ReasonNone pkg/jobproxy.Reason = ""
 const pkg/jobproxy.ReasonPathNotCanonical pkg/jobproxy.Reason = "path-not-canonical"
 const pkg/jobproxy.ReasonPlainHTTPInjection pkg/jobproxy.Reason = "credential-over-http"
+const pkg/jobproxy.RecordReasonAuthInResponse pkg/jobproxy.RecordReason = "credential-in-response"
+const pkg/jobproxy.RecordReasonAuthOverHTTP pkg/jobproxy.RecordReason = "credential-over-http"
+const pkg/jobproxy.RecordReasonAuthUnavailable pkg/jobproxy.RecordReason = "credential-unavailable"
+const pkg/jobproxy.RecordReasonBadRequest pkg/jobproxy.RecordReason = "bad-request"
+const pkg/jobproxy.RecordReasonBadTarget pkg/jobproxy.RecordReason = "bad-target"
+const pkg/jobproxy.RecordReasonBodyTooLarge pkg/jobproxy.RecordReason = "body-too-large"
+const pkg/jobproxy.RecordReasonDialFailed pkg/jobproxy.RecordReason = "dial-failed"
+const pkg/jobproxy.RecordReasonEncodedResponse pkg/jobproxy.RecordReason = "encoded-response"
+const pkg/jobproxy.RecordReasonGuardRefused pkg/jobproxy.RecordReason = "guard-refused"
+const pkg/jobproxy.RecordReasonHostMismatch pkg/jobproxy.RecordReason = "host-mismatch"
+const pkg/jobproxy.RecordReasonModeNotAllowed pkg/jobproxy.RecordReason = "mode-not-allowed"
+const pkg/jobproxy.RecordReasonNoRuleHost pkg/jobproxy.RecordReason = "no-rule-host"
+const pkg/jobproxy.RecordReasonNoRuleMatched pkg/jobproxy.RecordReason = "no-rule-matched"
+const pkg/jobproxy.RecordReasonNone pkg/jobproxy.RecordReason = ""
+const pkg/jobproxy.RecordReasonPathNotCanonical pkg/jobproxy.RecordReason = "path-not-canonical"
+const pkg/jobproxy.RecordReasonResolveFailed pkg/jobproxy.RecordReason = "resolve-failed"
+const pkg/jobproxy.RecordReasonTLSVersion pkg/jobproxy.RecordReason = "tls-version-refused --tls12-destinations"
+const pkg/jobproxy.RecordReasonTimeout pkg/jobproxy.RecordReason = "timeout"
+const pkg/jobproxy.RecordReasonTooBusy pkg/jobproxy.RecordReason = "too-busy"
+const pkg/jobproxy.RecordReasonUpstreamFailed pkg/jobproxy.RecordReason = "upstream-failed"
 const pkg/jobproxy.ServerTrustSystem untyped string = "system"
 const pkg/jobproxy.VarInputPrefix untyped string = "inputs."
 const pkg/jobproxy.VarLabelPrefix untyped string = "unit.labels."
@@ -2893,12 +2918,14 @@ func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim,
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
 func (*pkg/job.DurableRecorder).AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error
 func (*pkg/job.DurableRecorder).AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error
+func (*pkg/job.DurableRecorder).AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error
 func (*pkg/job.DurableRecorder).BeginPlan(ctx context.Context, c pkg/job.PhaseClaim) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).BeginStep(ctx context.Context, c pkg/job.PhaseClaim, name string) error
 func (*pkg/job.DurableRecorder).CommitPlan(ctx context.Context, c pkg/job.PhaseClaim, named []pkg/job.PlanCommitPart) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error
 func (*pkg/job.DurableRecorder).EndStep(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord) error
 func (*pkg/job.DurableRecorder).EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error
+func (*pkg/job.DurableRecorder).OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error
 func (*pkg/job.DurableRecorder).PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, sum string) error
 func (*pkg/job.DurableRecorder).Retention() pkg/history.RetentionSettings
@@ -3861,6 +3888,10 @@ func (pkg/job/jobtest.AllowAll).ListObjects(context.Context, pkg/identity.Princi
 func (pkg/job/jobtest.NoGates).Enforced(context.Context, pkg/identity.Object) ([]pkg/job.EnforcedGate, error)
 func (pkg/jobproxy.Mode).Valid() bool
 func (pkg/jobproxy.Operation).Valid() bool
+func (pkg/jobproxy.Record).Clean() pkg/jobproxy.Record
+func (pkg/jobproxy.RecordBatch).Counts() pkg/jobproxy.RecordCounts
+func (pkg/jobproxy.RecordBatch).Lines() ([]byte, error)
+func (pkg/jobproxy.RecordReason).Valid() bool
 func (pkg/jobproxy.Rendered).Digest() string
 func (pkg/jobproxy.Rendered).Rules() []pkg/jobproxy.RenderedRule
 func (pkg/jobproxy.RuleSet).Validate() error
@@ -4804,10 +4835,12 @@ func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
 func pkg/job.ConfirmChunkRecord(j *pkg/job.Job, k pkg/job.StepKey, version string, seq int, row pkg/job.ChunkRow) (bool, error)
 func pkg/job.ConfirmationGate(bindPlan bool) pkg/job.Gate
-func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.LogRef)
+func pkg/job.CountProxyRecords(j *pkg/job.Job, k pkg/job.StepKey, n pkg/jobproxy.RecordCounts)
+func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.LogRef) error
 func pkg/job.CursorAfter(f *pkg/job.Freeze) pkg/job.FreezeCursor
 func pkg/job.DefaultPhases(k pkg/job.ExecutorKind, op pkg/job.Operation) ([]pkg/job.PhaseKind, error)
 func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []string
+func pkg/job.EndProxyLogs(j *pkg/job.Job, phase int, now time.Time) *pkg/audit.Entry
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
@@ -4833,6 +4866,7 @@ func pkg/job.NewReconciler(cfg pkg/job.ReconcilerConfig) (*pkg/job.Reconciler, e
 func pkg/job.NewRecorder(cfg pkg/job.RecorderConfig) (*pkg/job.DurableRecorder, error)
 func pkg/job.NewService(cfg pkg/job.ServiceConfig) (pkg/job.Starter, error)
 func pkg/job.Next(from pkg/job.State, ev pkg/job.Event) (pkg/job.State, error)
+func pkg/job.OpenProxyLogRecord(j *pkg/job.Job, pc *pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen, now time.Time) (bool, error)
 func pkg/job.ParseArtifactKey(id pkg/job.ID, rel string) (pkg/job.ArtifactKey, error)
 func pkg/job.ParseCleanupMode(s string) (pkg/job.CleanupMode, error)
 func pkg/job.ParseSourceKind(s string) (pkg/job.SourceKind, error)
@@ -4880,10 +4914,13 @@ func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.Record
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
 func pkg/job/jobtest.SeedArtifacts(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.ArtifactSeed
+func pkg/job/jobtest.SeededProxyLog(version pkg/job.LogRef) pkg/job.ProxyLog
 func pkg/jobproxy.CanonicalPath(p string) (#rv1 string, #rv2 bool)
 func pkg/jobproxy.Join(sets ...pkg/jobproxy.RuleSet) (pkg/jobproxy.RuleSet, error)
 func pkg/jobproxy.Match(r pkg/jobproxy.Rendered, req pkg/jobproxy.Request) pkg/jobproxy.Decision
+func pkg/jobproxy.NewRecordBatch(records []pkg/jobproxy.Record) (pkg/jobproxy.RecordBatch, error)
 func pkg/jobproxy.Parse(doc []byte, allowed ...net/netip.Prefix) (pkg/jobproxy.RuleSet, error)
+func pkg/jobproxy.ParseRecordLines(data []byte) (#rv1 []pkg/jobproxy.Record, #rv2 error)
 func pkg/jobproxy.Render(set pkg/jobproxy.RuleSet, vars pkg/jobproxy.Vars) (pkg/jobproxy.Rendered, error)
 func pkg/jobproxy/jobproxytest.CaseNames() []string
 func pkg/jobproxy/jobproxytest.RunRuleStore(t *testing.T, newHarness pkg/jobproxy/jobproxytest.Factory)
@@ -6593,8 +6630,8 @@ type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blocker
 type pkg/job.BreakGlass struct{Reason string; Freeze string}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
 type pkg/job.Change struct{Job pkg/job.ID; Version int64; Event pkg/job.Event; Wait pkg/job.WaitReason; Reason string; Dispatch *pkg/durable.StartRequest; PlanNotBefore time.Time; Executor string; Claim *pkg/durable.Claim; Delivery *pkg/job.DeliveryResult; MergedAt time.Time; Approval *pkg/job.Approval; End *pkg/job.OperationEnd}
-type pkg/job.CheckedRecorder interface{AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error; EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error; pkg/job.Recorder}
-type pkg/job.ChunkConfirm struct{Step string; Version string; Seq int; Stored pkg/blob.Digest; BlobKey string; AttemptStartedAt time.Time}
+type pkg/job.CheckedRecorder interface{AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error; EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error; pkg/job.Recorder; pkg/job.ProxyRecorder}
+type pkg/job.ChunkConfirm struct{Step string; Version string; Seq int; Stored pkg/blob.Digest; BlobKey string; AttemptStartedAt time.Time; Counts pkg/jobproxy.RecordCounts}
 type pkg/job.ChunkError struct{Rule pkg/job.ChunkRule; Next int}
 type pkg/job.ChunkPlan struct{Version string; CreateLog bool; Insert bool; Duplicate bool}
 type pkg/job.ChunkReserve struct{Seq int; SHA256 string; Size int64; Caps *pkg/job.LogCaps}
@@ -6667,7 +6704,7 @@ type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string
@@ -6681,11 +6718,15 @@ type pkg/job.PlanRef struct{ID string; ItemKey pkg/secret.ItemKeyID; StateVersio
 type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
+type pkg/job.ProxyAppend struct{Session string; Seq int; Batch pkg/jobproxy.RecordBatch; MaxChunks int; MaxBytes int64}
+type pkg/job.ProxyLog struct{Token int64; Owner string; Session string; RulesDigest string; OpenedAt time.Time; EndedAt time.Time; Counts pkg/jobproxy.RecordCounts; Log *pkg/job.LogRef}
+type pkg/job.ProxyLogOpen struct{Session string; RulesDigest string}
+type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error; OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error}
 type pkg/job.Purpose string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
 type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Batch int; Now func() time.Time; Log *log/slog.Logger}
-type pkg/job.RecordStore interface{BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
+type pkg/job.RecordStore interface{BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); OpenProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error; Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
 type pkg/job.Recorder interface{AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error; BeginStep(ctx context.Context, c pkg/job.PhaseClaim, name string) error; Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error; EndStep(ctx context.Context, c pkg/job.PhaseClaim, r pkg/job.StepRecord) error; PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)}
 type pkg/job.RecorderConfig struct{Store pkg/job.RecordStore; Jobs pkg/job.Store; Blobs *pkg/job.ArtifactBlobs; Sealer pkg/secret.ItemSealer; Namespaces pkg/job.NamespaceReader; Retention pkg/history.RetentionSettings; ApplyGate pkg/job.ApplyClaimGate; DenialAudit pkg/job.DenialAuditor; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RedactRequest struct{Version string; Substitutions []pkg/job.Substitution; Reason string}
@@ -6732,16 +6773,21 @@ type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Stor
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/job/jobtest.NoGates struct{}
 type pkg/job/jobtest.RecorderFactory func(t *testing.T) pkg/job/jobtest.RecorderHarness
-type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/secret.ItemKeyIndex; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
+type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Proxy pkg/job.ProxyRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/secret.ItemKeyIndex; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
 type pkg/job/jobtest.RecorderParts struct{Harness pkg/job/jobtest.Harness; Records pkg/job.RecordStore; ItemKeys pkg/secret.ItemKeyIndex; Blobs pkg/blob.Store; Wrapper pkg/secret.Wrapper}
 type pkg/job/jobtest.RedactionStoreFactory func(t *testing.T) pkg/job/jobtest.RedactionStoreFixture
-type pkg/job/jobtest.RedactionStoreFixture interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); Job(t *testing.T, id pkg/job.ID) pkg/job.Job; PlanRecord(t *testing.T, ns pkg/namespace.Name, id string) pkg/job.PlanRef; SeedJob(t *testing.T, ns pkg/namespace.Name, id pkg/job.ID, versions []pkg/job.LogRef); SeedPlan(t *testing.T, ns pkg/namespace.Name, id pkg/job.ID, state pkg/job.State, plan pkg/job.PlanRef); pkg/job.RedactionStore; pkg/namespace.Store; pkg/secret.ItemKeyIndex}
+type pkg/job/jobtest.RedactionStoreFixture interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); Job(t *testing.T, id pkg/job.ID) pkg/job.Job; PlanRecord(t *testing.T, ns pkg/namespace.Name, id string) pkg/job.PlanRef; pkg/job.RedactionStore; pkg/namespace.Store; pkg/secret.ItemKeyIndex; pkg/job/jobtest.redactionStoreSeeder}
 type pkg/job/jobtest.StateWriter func(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, final bool) (string, error)
 type pkg/job/jobtest.UnitReadFailure struct{Harness pkg/job/jobtest.Harness; Denials pkg/job.DenialAuditor; FailUnitRead func(t *testing.T) string; IsDriverError func(err error) bool}
 type pkg/jobproxy.Decision struct{Allowed bool; RuleID string; Reason pkg/jobproxy.Reason}
 type pkg/jobproxy.Mode string
 type pkg/jobproxy.Operation string
 type pkg/jobproxy.Reason string
+type pkg/jobproxy.Record struct{ID int64 "json:\"id\""; Part pkg/jobproxy.RecordPart "json:\"part\""; Time time.Time "json:\"time\""; Operation pkg/jobproxy.Operation "json:\"operation\""; Mode pkg/jobproxy.Mode "json:\"mode\""; Method string "json:\"method\""; Host string "json:\"host\""; Path string "json:\"path\""; Rule string "json:\"rule\""; Reason pkg/jobproxy.RecordReason "json:\"reason\""; Status int "json:\"status\""; Bytes int64 "json:\"bytes\""}
+type pkg/jobproxy.RecordBatch struct{}
+type pkg/jobproxy.RecordCounts struct{Allowed int64; Refused int64}
+type pkg/jobproxy.RecordPart string
+type pkg/jobproxy.RecordReason string
 type pkg/jobproxy.Rendered struct{}
 type pkg/jobproxy.RenderedRule struct{ID string "json:\"id\""; Operations []pkg/jobproxy.Operation "json:\"operations\""; Host string "json:\"host\""; Port int "json:\"port\""; Mode pkg/jobproxy.Mode "json:\"mode\""; Methods []string "json:\"methods\""; Paths []string "json:\"paths\""; Credential string "json:\"credential\""; ClientCertificate string "json:\"clientCertificate\""; ServerTrust string "json:\"serverTrust\""}
 type pkg/jobproxy.Request struct{Operation pkg/jobproxy.Operation; Host string; Port int; Method string; Path string; PlainHTTP bool}
@@ -8475,6 +8521,7 @@ var pkg/job.ErrUnitOutsideFence error
 var pkg/job.ErrUnsupported error
 var pkg/jobproxy.ErrCredential error
 var pkg/jobproxy.ErrInvalid error
+var pkg/jobproxy.ErrRecord error
 var pkg/jobproxy.ErrRender error
 var pkg/jobproxy/rulestore.ErrConflict error
 var pkg/jobproxy/rulestore.ErrNotFound error

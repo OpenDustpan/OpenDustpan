@@ -208,7 +208,7 @@ func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
 		textChange("phase", string(j.Phases[phase].Kind)),
 		textChange("allowed", strconv.FormatInt(total.Allowed, 10)),
 		textChange("refused", strconv.FormatInt(total.Refused, 10)),
-		textChange("rulesDigest", last.RulesDigest),
+		textChange("rulesDigest", "sha256:"+last.RulesDigest),
 		textChange("sessions", strconv.Itoa(ended)),
 		textChange("lastSession", last.Session),
 	})
