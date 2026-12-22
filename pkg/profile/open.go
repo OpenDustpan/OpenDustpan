@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -389,6 +390,9 @@ const endSessionTimeout = 10 * time.Second
 // this entry from the entry that a refused check writes.
 const reasonSessionEnded = "the server deletes the open session after a denied read"
 
+// reasonSessionNotEnded is the reason of the entry when the delete failed.
+const reasonSessionNotEnded = "the server could not delete the open session after a denied read"
+
 // denySessionRead ends the session after a refused read and answers the denial.
 func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
 	s.endSession(ctx, a, ns, id)
@@ -398,8 +402,8 @@ func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Na
 
 // endSession deletes the session after a refused read. The delete and the
 // denied entry share one transaction. A session
-// that does not read writes no entry and deletes nothing. A delete that fails
-// leaves the denial as the answer, and no value leaves.
+// that does not read writes no entry and deletes nothing. A step that fails
+// leaves the denial as the answer, no value leaves, and the log names the step.
 func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, id string) {
 	// A client that disconnects must not keep the session alive.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSessionTimeout)
@@ -410,7 +414,13 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	// The read names the root profile of the entry before the delete: after
 	// the delete the session reads as not found.
 	sess, err := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
+	if errors.Is(err, ErrNotFound) {
+		return
+	}
+
 	if err != nil {
+		s.warnSessionStays(ctx, "read the session")
+
 		return
 	}
 
@@ -423,6 +433,8 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
+		s.warnSessionStays(ctx, "read the namespace")
+
 		return
 	}
 
@@ -434,9 +446,19 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 
 	if delErr := s.sessions.Delete(ctx, id, owner, fence, []audit.Entry{entry}); delErr != nil {
 		// The delete and its entry share one transaction, so a failed delete
-		// wrote no entry. The denial still needs its record: write it alone.
-		s.appendRefused(ctx, fence, entry)
+		// wrote no entry. The denial still needs its record: write it alone, with
+		// the reason that the session stays.
+		s.warnSessionStays(ctx, "delete the session")
+		s.appendRefused(ctx, fence, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
 	}
+}
+
+// warnSessionStays logs the step that failed at the end of a session. Each read
+// of the session checks the grants again, so the session gives no value. The
+// line holds no error text, because it can hold data of the store.
+func (s *Service) warnSessionStays(ctx context.Context, step string) {
+	s.logger.LogAttrs(ctx, slog.LevelWarn, "profile: could not end an open session after a denied read",
+		slog.String("step", step))
 }
 
 // openPayload opens the sealed answer of sess.

@@ -270,7 +270,8 @@ outcome `denied`.
 
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
-same limit of 4 MiB in total. The server sets no limit on the number of live
+same limit of 4 MiB in total. Each computed value also counts 24 bytes of
+overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -291,7 +292,10 @@ A read checks `profile:open` again on the profile and on each profile that the
 open imported. After one of these grants ends, the read answers 403 and
 deletes the session. A new grant does not bring the session back. The audit
 entry of the delete has the reason `the server deletes the open session after
-a denied read`.
+a denied read`. If the delete fails, the
+reason is `the server could not delete the open session after a denied read`.
+The session then stays until it expires, and each read of it checks the grants
+again.
 
 A read by another principal answers 404: it never shows that the session
 exists. A session that ended answers 404. A forged ID answers 404.

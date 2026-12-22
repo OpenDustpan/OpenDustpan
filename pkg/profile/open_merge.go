@@ -158,6 +158,10 @@ func (r *openResolver) computeTemplates(
 			return err
 		}
 
+		// Defense in depth: a save refuses $neverStore without $secret, so each
+		// never-store value is a secret already. The never mark still counts as a
+		// secret here, so that a stored document of another source cannot lose the
+		// mark; it does not rely on the check of the save.
 		leaf := tmpl.leaf
 		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
 			leaf.never || got.never
