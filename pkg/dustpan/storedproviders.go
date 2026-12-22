@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -38,6 +39,17 @@ func WithSignInLoopbackForTests(roots *x509.CertPool) Option {
 	return func(o *settings) { o.signInLoopback, o.signInRoots = true, roots }
 }
 
+// WithCASAllowedRanges sets the address ranges that a connection to a CAS server
+// may reach in addition to public addresses, for example the range of a CAS server
+// on a private network. A range opens private-network addresses only (RFC 1918 and
+// unique local). The server never opens loopback, link-local, cloud metadata,
+// unspecified or multicast addresses, also inside a range, and NewServer refuses a
+// range that is too wide (see egress.ParseAllowedRanges). The ranges are for the
+// CAS providers only, and the provider API shows them.
+func WithCASAllowedRanges(ranges ...netip.Prefix) Option {
+	return func(o *settings) { o.casAllowed = slices.Clone(ranges) }
+}
+
 // providerStores is a store that keeps the sign-in providers of the API:
 // their records, their issuer bindings and the data keys of their client
 // secrets. Both SQL adapters are one.
@@ -48,9 +60,18 @@ type providerStores interface {
 }
 
 // newProviderAdmin returns the service of the sign-in providers of the API
-// for the store s. The providers of cfg are static: the API never changes
-// them.
-func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, error) {
+// for the store s and the public URL base. The providers of cfg are static: the
+// API never changes them.
+func newProviderAdmin(cfg *settings, s providerStores, base string) (*session.ProviderAdmin, error) {
+	// Defense in depth: the flag parser refuses a range that is too wide, and the
+	// egress rules never open loopback or metadata addresses. This check stays so
+	// that an embedder cannot pass a wide range.
+	for _, r := range cfg.casAllowed {
+		if err := egress.CheckAllowedRange(r); err != nil {
+			return nil, fmt.Errorf("%w: CAS allowed ranges: %w", errSignInSetup, err)
+		}
+	}
+
 	secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
 		Keys: s, Wrapper: cfg.secretWrapper, Now: cfg.now,
 	})
@@ -67,7 +88,7 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
-		Logger: cfg.logger, Egress: signInEgress(cfg.signInLoopback),
+		Logger: cfg.logger, Egress: signInEgress(cfg.signInLoopback), PublicURL: base, CASAllowed: cfg.casAllowed,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sign-in provider service: %w", err)
@@ -78,6 +99,7 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 
 // signInEgress returns the address rules of the server URL of a stored provider
 // and of the requests to it: public addresses only, and the loopback for tests.
+// It holds no allowed range of the CAS servers.
 func signInEgress(loopback bool) egress.Rules {
 	return egress.Rules{Allow: nil, LoopbackForTests: loopback}
 }
@@ -97,8 +119,12 @@ type storedProviders struct {
 	roots   *x509.CertPool
 	cache   map[string]cachedProvider
 	base    string
-	rules   egress.Rules
-	mu      sync.Mutex
+	// casRules are the egress rules of the requests to a CAS server.
+	casRules egress.Rules
+	// headerRules are the egress rules of the read of the keys of a trusted
+	// header. They never hold the allowed ranges of the CAS servers.
+	headerRules egress.Rules
+	mu          sync.Mutex
 }
 
 // storedProvidersConfig holds the dependencies of storedProviders. Base is the
@@ -112,6 +138,8 @@ type storedProvidersConfig struct {
 	Now        func() time.Time
 	Tickets    *usedTicketStore
 	RootCAs    *x509.CertPool
+	// CASAllowed are the private-network ranges of a CAS server.
+	CASAllowed []netip.Prefix
 	Base       string
 	Loopback   bool
 }
@@ -123,10 +151,13 @@ type cachedProvider struct {
 }
 
 func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
+	casRules := signInEgress(cfg.Loopback)
+	casRules.Allow = slices.Clone(cfg.CASAllowed)
+
 	return &storedProviders{
 		admin: cfg.Admin, http: cfg.HTTPClient, tls: cfg.TLS, now: cfg.Now, tickets: cfg.Tickets,
 		roots: cfg.RootCAs, cache: map[string]cachedProvider{}, base: cfg.Base,
-		rules: signInEgress(cfg.Loopback), mu: sync.Mutex{},
+		casRules: casRules, headerRules: signInEgress(cfg.Loopback), mu: sync.Mutex{},
 	}
 }
 
@@ -269,7 +300,7 @@ func (s *storedProviders) casMethod(p *session.ProviderConfig) (*casauth.Method,
 		TLS: s.tls, Enabled: s.enabled(p.ID), Tickets: tickets, Now: s.now, RootCAs: s.roots, Resolver: nil,
 		ServerURL: p.CASServerURL, ExternalURL: s.base, ProviderID: p.ID,
 		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "",
-		EmailAttribute: "", GroupsAttribute: "", Rules: s.rules, Timeout: 0,
+		EmailAttribute: "", GroupsAttribute: "", Rules: s.casRules, Timeout: 0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("CAS method: %w", err)
@@ -283,7 +314,7 @@ func (s *storedProviders) casMethod(p *session.ProviderConfig) (*casauth.Method,
 // rules, over HTTPS only, and follows no redirect.
 func (s *storedProviders) headerMethod(p *session.ProviderConfig) (*headerauth.Method, error) {
 	method, err := headerauth.New(headerauth.Config{
-		HTTPClient: egresshttp.ClientWith(s.rules, egress.NoRedirect, egress.HTTPSOnly, egresshttp.Options{
+		HTTPClient: egresshttp.ClientWith(s.headerRules, egress.NoRedirect, egress.HTTPSOnly, egresshttp.Options{
 			TLS: s.tls, RootCAs: s.roots, Resolver: nil,
 		}),
 		Enabled: s.enabled(p.ID), Now: s.now, ProviderID: p.ID, Mode: headerauth.ModeJWT,

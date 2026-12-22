@@ -26,7 +26,7 @@ func TestCheckAddrRefusesCloudMetadataAddresses(t *testing.T) {
 
 	for _, addr := range []string{
 		"169.254.169.254", "169.254.170.2", "168.63.129.16", "100.100.100.200", "192.0.0.192", "fd00:ec2::254",
-		"::ffff:168.63.129.16",
+		"fd20:ce::254", "fd00:c1::a9fe:a9fe", "::ffff:168.63.129.16",
 	} {
 		t.Run(addr, func(t *testing.T) {
 			t.Parallel()
@@ -211,6 +211,8 @@ func TestAllowedRangeOpensPrivateAddressesOnly(t *testing.T) {
 		{"IPv6 link-local", "fe80::1", false},
 		{"cloud metadata", "169.254.169.254", false},
 		{"IPv6 cloud metadata", "fd00:ec2::254", false},
+		{"Google Cloud IPv6 metadata", "fd20:ce::254", false},
+		{"Oracle Cloud IPv6 metadata", "fd00:c1::a9fe:a9fe", false},
 		{"unspecified", "0.0.0.0", false},
 		{"IPv6 unspecified", "::", false},
 		{"multicast", "224.0.0.1", false},

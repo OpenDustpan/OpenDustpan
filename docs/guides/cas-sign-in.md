@@ -40,8 +40,12 @@ The rules:
 
 - `cas.serverURL` and `cas.subjectAttribute` are required. A request with no
   subject attribute answers 400, and the server stores nothing.
-- `cas.serverURL` with the host `localhost`, a private, loopback, link-local or
-  cloud metadata address, or a number for a host name answers 400.
+- `cas.serverURL` with the host `localhost`, a loopback, link-local or cloud
+  metadata address, or a number for a host name answers 400. A private address
+  answers 400 too, unless `--cas-allowed-ranges` allows it. See
+  [Outbound connections](#outbound-connections).
+- A server with a public URL that is not `https` answers 400, because no CAS
+  sign-in can start there.
 - A CAS provider has no `clientID`, no `clientSecret`, no `scopes` and no
   `issuer`. A request that has one of them answers 400.
 - `autoCreate` is true when absent: the first sign-in of a person makes the
@@ -68,7 +72,7 @@ The state is a random value of each sign-in. It binds the ticket to the
 browser that started the sign-in. Register a service pattern that allows
 this URL with any value of `state`. For example, in a service registry of
 the CAS server, use a pattern such as
-`^https://dustpan\.example/api/server/sign-in/corp/callback\?state=.*$`.
+`^https://dustpan\.example/api/server/sign-in/campus/callback\?state=.*$`.
 
 The server never reads the service URL from a request. It builds the URL
 again when it checks the ticket. A ticket that the CAS server issued for
@@ -157,7 +161,7 @@ the future.
 | --- | --- |
 | Size of the answer | 64 KiB |
 | Depth of the XML elements | 64 |
-| Time of the check | 10 seconds |
+| Time of the check | 30 seconds |
 | Redirects | none |
 
 The server refuses an answer with a document type declaration (DTD), an
@@ -169,12 +173,40 @@ that holds an element. The answer must be UTF-8.
 ## Outbound connections
 
 The request to the CAS server goes through the egress rules of the server.
-The server refuses such an address in `cas.serverURL` when you save the
-provider, and checks the resolved address when the connection opens. A CAS
-URL whose name resolves to a private, loopback, link-local or cloud
-metadata address fails. No setting allows a private range for a CAS server,
-so the CAS server must have a public address.
-The server follows no redirect of the CAS server.
+By default, a connection reaches public addresses only. The server checks an
+address in `cas.serverURL` when you save the provider, and it checks the
+resolved address when each connection opens.
+
+For a CAS server on a private network, set the ranges of that network with
+`--cas-allowed-ranges` (`DUSTPAN_CAS_ALLOWED_RANGES`), for example
+`10.20.0.0/16`, and start the server again. The setting applies to each CAS
+provider and to no other sign-in provider. A range opens private-network
+addresses only: RFC 1918 and unique local addresses. An IPv4 range has at
+least 8 bits, and an IPv6 range has at least 32 bits. The server always
+refuses loopback, link-local, cloud metadata, unspecified and multicast
+addresses, also inside a range.
+
+The answer for a CAS provider shows the effective ranges in
+`cas.allowedRanges`. An empty list means public addresses only. A request
+cannot set this field:
+
+```sh
+curl https://dustpan.example/api/server/sign-in-providers/campus \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+A range outside the private-network addresses opens nothing, although the list
+shows it.
+
+When you remove a range that a provider needs, each sign-in through the provider
+fails. With an IP address in `cas.serverURL`, the start answers 502. With a host
+name, the browser goes to the CAS server first, and the callback then answers
+400. The log names the refused address.
+
+The server checks the certificate of the CAS server against the system roots
+and the host name of the URL. It requires TLS 1.3 by default. For a CAS server
+with TLS 1.2 only, set `--tls12-destinations` to its host and port, for example
+`cas.example.com:443`. The server follows no redirect of the CAS server.
 
 ## Errors
 

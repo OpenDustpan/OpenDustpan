@@ -245,9 +245,12 @@ func TestCASProviderRequests(t *testing.T) {
 		t.Fatalf("read after the refused creates = %d, want 404", rec.Code)
 	}
 
-	const settings = `"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"employeeNumber"}`
+	const (
+		values   = `"serverURL":"https://cas.example/cas","subjectAttribute":"employeeNumber"}`
+		settings = `"cas":{"allowedRanges":[],` + values
+	)
 
-	rec := e.adminDo(t, http.MethodPost, path, `{"id":"campus","mode":"cas",`+settings+`}`)
+	rec := e.adminDo(t, http.MethodPost, path, `{"id":"campus","mode":"cas","cas":{`+values+`}`)
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), settings) ||
 		!strings.Contains(rec.Body.String(), `"clientSecretSet":false`) {
 		t.Fatalf("create = %d %s, want 201 with the CAS settings and no client secret", rec.Code, rec.Body.String())

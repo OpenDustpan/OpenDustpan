@@ -314,6 +314,9 @@ type settings struct {
 	// claimTiming is the lease and the sweep period of the apply claims. See
 	// WithClaimTimingForTests.
 	claimTiming claimTiming
+	// casAllowed are the private-network ranges that a CAS server can be in. See
+	// WithCASAllowedRanges.
+	casAllowed []netip.Prefix
 	// signInLoopback and signInRoots let the requests of a stored provider
 	// that the egress rules guard reach a test server. See
 	// WithSignInLoopbackForTests.
@@ -933,6 +936,7 @@ func defaultSettings() *settings {
 		ldapProviders:               nil,
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
+		casAllowed:                  nil,
 		signInLoopback:              false,
 		signInRoots:                 nil,
 		signInHTTPClient:            nil,

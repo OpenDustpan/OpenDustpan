@@ -148,7 +148,11 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // makes the store apply its strictest rule. Logger gets the alert of each
 // change of a stored provider. Egress holds the address rules that a create and
 // a change apply to the server URL of a CAS provider and to the key URL of a
-// trusted header, the same rules as the requests to them. The zero value lets only a public address pass.
+// trusted header, the same rules as the requests to them. The zero value lets only
+// a public address pass. CASAllowed lists the private-network ranges that a CAS
+// server can be in, in addition; they never apply to a key URL. PublicURL is the
+// public URL of the server. A CAS provider needs one with https, so an empty
+// PublicURL refuses each of them.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Secrets SecretSealer
@@ -156,7 +160,10 @@ type ProviderAdminConfig struct {
 	Guard   setting.Guard
 	Logger  *slog.Logger
 	Static  []string
-	Egress  egress.Rules
+	// PublicURL and CASAllowed are for a CAS provider only.
+	PublicURL  string
+	CASAllowed []netip.Prefix
+	Egress     egress.Rules
 }
 
 // ProviderAdmin manages the sign-in providers that the API keeps. The store
@@ -172,7 +179,12 @@ type ProviderAdmin struct {
 	static  []string
 	guard   setting.Guard
 	logger  *slog.Logger
-	egress  egress.Rules
+	// casEgress holds the address rules of the server URL of a CAS provider.
+	casEgress egress.Rules
+	// egress holds the address rules of the key URL of a trusted header. The
+	// allowed ranges of the CAS servers are not in it.
+	egress    egress.Rules
+	publicURL string
 }
 
 // NewProviderAdmin returns a ProviderAdmin. Store, Secrets and Logger
@@ -193,9 +205,13 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 		now = time.Now
 	}
 
+	casEgress := cfg.Egress
+	casEgress.Allow = slices.Concat(cfg.Egress.Allow, cfg.CASAllowed)
+
 	return &ProviderAdmin{
 		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard, logger: cfg.Logger, egress: cfg.Egress,
+		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress, egress: cfg.Egress,
+		publicURL: cfg.PublicURL,
 	}, nil
 }
 
@@ -430,7 +446,8 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 
 // validate returns ErrInvalidProvider when p is not valid, or when the egress
 // rules of a refuse the URL that the server calls for p, for example a private or
-// a loopback address. No sign-in through such a provider can work.
+// a loopback address, or when a CAS provider has no public URL with https. No
+// sign-in through such a provider can work.
 //
 // Defense in depth: the client of the method checks the URL and the address again
 // at each request. This check does not see the address of a host name and does not
@@ -441,17 +458,31 @@ func (a *ProviderAdmin) validate(p ProviderConfig) error {
 		return err
 	}
 
-	if p.Mode != ModeCAS && p.Mode != ModeHeader {
+	switch p.Mode {
+	case ModeCAS:
+		return a.validateCASURLs(p)
+	case ModeHeader:
+		if err := a.egress.CheckURL(p.HeaderKeyURL, egress.HTTPSOnly); err != nil {
+			return fmt.Errorf("%w: the key URL: %w", ErrInvalidProvider, err)
+		}
+
+		return nil
+	default:
 		return nil
 	}
+}
 
-	name, raw := "CAS server URL", p.CASServerURL
-	if p.Mode == ModeHeader {
-		name, raw = "key URL", p.HeaderKeyURL
+// validateCASURLs returns ErrInvalidProvider when the server has no public URL with
+// https, or when the egress rules of a CAS server refuse the server URL of p.
+func (a *ProviderAdmin) validateCASURLs(p ProviderConfig) error {
+	if !strings.HasPrefix(a.publicURL, schemeHTTPS+"://") {
+		return fmt.Errorf("%w: a CAS provider needs a public URL with https: set --public-url "+
+			"(DUSTPAN_PUBLIC_URL) and start the server again", ErrInvalidProvider)
 	}
 
-	if err := a.egress.CheckURL(raw, egress.HTTPSOnly); err != nil {
-		return fmt.Errorf("%w: the %s: %w", ErrInvalidProvider, name, err)
+	if err := a.casEgress.CheckURL(p.CASServerURL, egress.HTTPSOnly); err != nil {
+		return fmt.Errorf("%w: the CAS server URL: %w (--cas-allowed-ranges can open a private-network range)",
+			ErrInvalidProvider, err)
 	}
 
 	return nil
