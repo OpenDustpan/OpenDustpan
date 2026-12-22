@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -1102,4 +1103,47 @@ func runToExit(t *testing.T, code int, logger *slog.Logger) (runnerproxysvc.Outc
 	}
 
 	return out, op
+}
+
+// TestLostRecordsAreLogged checks that the coordinator logs the number of the records
+// that did not get to the server: no other place shows these requests.
+//
+// Guard under test: the log line in stopProxy.
+func TestLostRecordsAreLogged(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationGVisor)
+	sb.launcher = func(ctx context.Context, spec runner.SandboxSpec) int {
+		status, err := connectVia(ctx, proxyOf(t, spec), "blocked.example:443")
+		if err != nil || status != http.StatusForbidden {
+			t.Errorf("CONNECT = %d, %v, want 403", status, err)
+		}
+
+		return 0
+	}
+
+	op := openerFor(inspectRule(testHost, 443))
+	op.opened.Records = newSender(proxy.ErrRecordsRefused)
+
+	claim := claimWith(newLogBuf())
+	claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = launcherArgs(
+		"--step-uid 3000 --step-gid 3000",
+	), 3000, 3000
+
+	logs := newLogBuf()
+
+	ph, err := coordinatorWithLog(sb, op, slog.New(slog.NewTextHandler(logs, nil))).Start(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	if _, err = ph.Wait(t.Context()); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Wait = %v, want %v", err, proxy.ErrRecordsLost)
+	}
+
+	for _, want := range []string{"records of the job proxy are not complete", "operation=plan", "confirm: 1"} {
+		if got := logs.text(); !strings.Contains(got, want) {
+			t.Errorf("log = %q, want %q", got, want)
+		}
+	}
 }

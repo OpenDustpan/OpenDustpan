@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -595,4 +596,75 @@ func TestStartAndNoteCleanTheRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// after waits for d on the fake clock.
+func after(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+
+	<-ctx.Done()
+}
+
+// TestQueueHurryDuringABatch checks that hurry during the only batch does not let the
+// next record pass the interval.
+//
+// Guard under test: held in hurry.
+func TestQueueHurryDuringABatch(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const slow = 20 * time.Millisecond
+
+		var writes atomic.Int32
+
+		e := newQueueEnv(t, 10, nil)
+		e.q.sink = slowSink{wait: func() {
+			writes.Add(1)
+			after(t, slow)
+		}}
+
+		e.put(1, "/a")
+		e.q.hurry()
+		e.wait(slow)
+		e.put(1, "/b")
+
+		if got := writes.Load(); got != 1 {
+			t.Errorf("%d batches in the interval, want 1", got)
+		}
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestQueueCloseAfterALateRefusal checks that the close names the lost records when the
+// sink gives its final error after the time limit of the close.
+//
+// Guard under test: the order of the checks in close.
+func TestQueueCloseAfterALateRefusal(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+		e.q.sink = refusingSink{wait: func() { after(t, flushLimit+time.Second) }}
+
+		e.put(2, "/a")
+
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.Contains(err.Error(), "confirm: 2\n") {
+			t.Errorf("close = %v, want %v with the number 2", err, ErrRecordsLost)
+		}
+	})
+}
+
+// refusingSink refuses each batch for good after a time.
+type refusingSink struct{ wait func() }
+
+func (s refusingSink) Write([]Record) error {
+	s.wait()
+
+	return ErrRecordsRefused
 }

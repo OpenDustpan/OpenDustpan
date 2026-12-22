@@ -232,7 +232,7 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	spec.Env = append(slices.Clone(spec.Env), proxyEnv(sp.ln.Addr().String(), sp.credential)...)
 
 	if err = c.startSandbox(ctx, claim, &spec, ph); err != nil {
-		return nil, errors.Join(err, ph.stopProxy())
+		return nil, errors.Join(err, ph.stopProxy(ctx))
 	}
 
 	return ph, nil
@@ -240,6 +240,9 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 
 // msgReleaseFailed is the log message of a release that failed.
 const msgReleaseFailed = "the release of the claim failed, and the claim ends when its lease expires"
+
+// msgRecordsLost is the log message of records that did not get to the server.
+const msgRecordsLost = "the records of the job proxy are not complete"
 
 // releaseTimeout bounds the release of a claim. The release does not stop when
 // the context of the caller ends, so a canceled caller does not leave a claim
@@ -510,7 +513,7 @@ func (p *Phase) Wait(ctx context.Context) (Outcome, error) {
 
 	select {
 	case r := <-exit:
-		stopErr := p.stopProxy()
+		stopErr := p.stopProxy(ctx)
 
 		if r.err != nil {
 			out := Outcome{ExitCode: -1, Failed: true, Reason: "", Released: false}
@@ -570,7 +573,9 @@ func (p *Phase) serve(credential string) {
 }
 
 // stopProxy stops the job proxy on purpose, after the sandbox ended.
-func (p *Phase) stopProxy() error {
+// The records show each request of the steps, so it logs the records that did not get to
+// the server, with their number.
+func (p *Phase) stopProxy(ctx context.Context) error {
 	if p.proxy == nil {
 		return nil
 	}
@@ -580,6 +585,12 @@ func (p *Phase) stopProxy() error {
 	err := closeProxy(p.proxy, p.listener)
 
 	<-p.done
+
+	if errors.Is(err, proxy.ErrRecordsLost) {
+		p.logger.ErrorContext(
+			ctx, msgRecordsLost, slog.String("operation", p.operation), slog.String("reason", err.Error()),
+		)
+	}
 
 	return err
 }
@@ -593,7 +604,7 @@ func (p *Phase) loseProxy(ctx context.Context, exit <-chan waitResult) (Outcome,
 
 	<-exit
 
-	stopErr := p.stopProxy()
+	stopErr := p.stopProxy(ctx)
 
 	out := Outcome{ExitCode: -1, Failed: true, Reason: ReasonProxyLost, Released: false}
 
