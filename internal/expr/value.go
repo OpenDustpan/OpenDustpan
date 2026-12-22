@@ -371,7 +371,7 @@ type readCollector struct {
 }
 
 // Visit implements ast.Visitor.
-func (c *readCollector) Visit(node *ast.Node) { //nolint:gocritic // The interface ast.Visitor gives the pointer.
+func (c *readCollector) Visit(node nodeRef) {
 	switch n := (*node).(type) {
 	case *ast.IdentifierNode:
 		c.env = c.env || n.Value == "$env"
