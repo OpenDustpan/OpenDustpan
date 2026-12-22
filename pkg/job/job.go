@@ -89,7 +89,7 @@ var (
 	ErrUnprovenSuccess = errors.New("the step records do not support the success of the phase")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
-	// fails closed. The job stays queued.
+	// fails closed. The reconcile ends such a job with ReasonUnitGone.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
