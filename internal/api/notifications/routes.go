@@ -48,6 +48,9 @@ const (
 	sinksPath = v1Prefix + "/namespaces/{namespace}/sinks"
 	sinkPath  = sinksPath + "/{sink_id}"
 	testPath  = sinkPath + "/test"
+
+	signingKeysPath = sinkPath + "/signing-keys"
+	signingKeyPath  = signingKeysPath + "/{key_id}"
 )
 
 // buildRoutes returns the route table. It is the single source of the
@@ -74,6 +77,14 @@ func (h *Handler) buildRoutes() []Route {
 		keyedRoute(keyedSpec{
 			method: http.MethodPost, path: testPath, actions: manage, serve: h.test, answer: testedAnswer,
 			secret: nil,
+		}),
+		keyedRoute(keyedSpec{
+			method: http.MethodPost, path: signingKeysPath, actions: manage, serve: h.addSigningKey,
+			answer: signingKeyAnswer, secret: newestSigningKeyID,
+		}),
+		keyedRoute(keyedSpec{
+			method: http.MethodDelete, path: signingKeyPath, actions: manage, serve: h.deleteSigningKey,
+			answer: deletedAnswer, secret: nil,
 		}),
 		h.readRoute(subscriptionsPath, read, h.listSubscriptions),
 		keyedRoute(keyedSpec{

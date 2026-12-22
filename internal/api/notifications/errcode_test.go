@@ -54,6 +54,10 @@ func TestErrorsHaveCodes(t *testing.T) {
 		},
 		{"unknown sink", notify.ErrNotFound, http.StatusNotFound, errcode.SinkNotFound, nil},
 		{"changed sink", notify.ErrConflict, http.StatusConflict, errcode.SinkConflict, nil},
+		{"no signing keys", sinks.ErrNoSigningKeys, http.StatusUnprocessableEntity, errcode.SinkNoSigningKeys, nil},
+		{"two signing keys", sinks.ErrSigningKeyLimit, http.StatusConflict, errcode.SinkSigningKeyLimit, nil},
+		{"last signing key", sinks.ErrSigningKeyLast, http.StatusConflict, errcode.SinkSigningKeyLast, nil},
+		{"unknown signing key", sinks.ErrSigningKeyNotFound, http.StatusNotFound, errcode.SinkSigningKeyNotFound, nil},
 		{"no sender", sinks.ErrNoSender, http.StatusUnprocessableEntity, errcode.SinkNoSender, nil},
 		{"no URL", notify.ErrNoURL, http.StatusUnprocessableEntity, errcode.SinkNoURL, nil},
 		{

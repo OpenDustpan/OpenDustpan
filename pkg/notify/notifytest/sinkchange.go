@@ -412,3 +412,71 @@ func checkSecrets(t *testing.T, h Harness, want string) {
 		t.Fatalf("SinkSecrets of another scope: err = %v, want ErrNotFound", otherErr)
 	}
 }
+
+// testKeyRotationKeepsSending checks that a second signing key, and then a
+// delete of the first, suspends no subscription, skips no pending delivery and
+// keeps the claim of a delivery, and that each write leaves the values of the
+// refs that the sink names, in their order.
+func testKeyRotationKeepsSending(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()), delivery("dlv-2", "ntf-2", now()))
+
+	held := claim(t, h, fence, now(), 1)
+	if len(held) != 1 {
+		t.Fatalf("Claim = %s, want one", ids(held))
+	}
+
+	s := sink("snk-1", shop)
+	url, first, second := s.SecretRefs[0], s.SecretRefs[1], "itm-snk-1-second"
+
+	steps := []struct {
+		name string
+		refs []string
+	}{
+		{"with a second key", []string{url, first, second}},
+		{"with the second key only", []string{url, second}},
+	}
+
+	for i, step := range steps {
+		s.Version, s.SecretRefs = int64(i)+1, step.refs
+
+		var added []notify.SealedSecret
+		if i == 0 {
+			added = []notify.SealedSecret{secret(t.Context(), s, second)}
+		}
+
+		if err := h.Subscriptions.PutSink(t.Context(), s, added, fence, manage()); err != nil {
+			t.Fatalf("PutSink %s: %v", step.name, err)
+		}
+
+		if got := subscriptionOf(t, h, "sub-1"); got.State != notify.SubscriptionStateActive || got.Version != 1 {
+			t.Fatalf("subscription after a sink %s = %+v, want active at version 1", step.name, got)
+		}
+
+		sealed, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), s.ID)
+		if err != nil || !slices.Equal(refsOf(sealed), step.refs) {
+			t.Fatalf("secrets of a sink %s = %v (%v), want %v", step.name, refsOf(sealed), err, step.refs)
+		}
+	}
+
+	if got := states(history(t, h, shop)); got != "[dlv-1=pending dlv-2=pending]" {
+		t.Fatalf("deliveries after the rotation = %s, want both pending", got)
+	}
+
+	if err := h.Deliveries.Record(t.Context(), fence, attempt(held[0], now())); err != nil {
+		t.Fatalf("Record of a claim from before the rotation: %v", err)
+	}
+}
+
+// refsOf returns the refs of the sealed items, in order.
+func refsOf(sealed []notify.SealedSecret) []string {
+	out := make([]string, 0, len(sealed))
+	for i := range sealed {
+		out = append(out, sealed[i].Ref())
+	}
+
+	return out
+}

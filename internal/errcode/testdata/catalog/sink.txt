@@ -3,6 +3,10 @@ sink.delivery-not-found
 sink.delivery-not-redeliverable
 sink.delivery-redeliver-limit
 sink.delivery-too-soon
+sink.no-signing-keys
+sink.signing-key-last
+sink.signing-key-limit
+sink.signing-key-not-found
 sink.subscription-conflict
 sink.subscription-invalid
 sink.subscription-not-found

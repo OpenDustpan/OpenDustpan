@@ -624,8 +624,8 @@ func (k NotificationStore) PutSink(
 }
 
 // sinkDestinationChanged reports whether the write of s sends to another place
-// than the stored sink: a new target or other secret refs. The kind cannot
-// change. A new sink changes nothing.
+// than the stored sink, by the rule of notify.Sink.SendsElsewhere. The kind
+// cannot change. A new sink changes nothing.
 func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (bool, error) {
 	old, err := q.GetNotificationSink(ctx, s.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -653,7 +653,7 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 		refs = append(refs, r.Ref)
 	}
 
-	return old.Target != s.Target || !slices.Equal(refs, s.SecretRefs), nil
+	return s.SendsElsewhere(old.Target, refs), nil
 }
 
 // sinkChange names the sink whose destination a write changed, and the version

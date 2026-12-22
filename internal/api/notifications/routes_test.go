@@ -16,7 +16,8 @@ import (
 // routeTarget fills the path values of a route.
 func routeTarget(rt apinotifications.Route) string {
 	return strings.NewReplacer("{namespace}", "acme", "{sink_id}", "snk-aaaaaaaaaaaaaaaaaaaa",
-		"{subscription_id}", "sub-aaaaaaaaaaaaaaaaaaaa", "{delivery_id}", "dlv-aaaaaaaaaaaaaaaaaaaa").Replace(rt.Path)
+		"{subscription_id}", "sub-aaaaaaaaaaaaaaaaaaaa", "{delivery_id}", "dlv-aaaaaaaaaaaaaaaaaaaa",
+		"{key_id}", "itm-aaaaaaaaaaaaaaaaaaaa").Replace(rt.Path)
 }
 
 // TestRoutesDeclareActions proves that each route is authorized, declares its
@@ -44,6 +45,7 @@ func TestRoutesDeclareActions(t *testing.T) {
 	want := replaceNamespace([]string{
 		"GET " + base, "POST " + base, "GET " + base + "/{sink_id}", "PUT " + base + "/{sink_id}",
 		"DELETE " + base + "/{sink_id}", "POST " + base + "/{sink_id}/test",
+		"POST " + base + "/{sink_id}/signing-keys", "DELETE " + base + "/{sink_id}/signing-keys/{key_id}",
 		"GET " + subscriptionsBase, "POST " + subscriptionsBase, "GET " + subscriptionsBase + "/{subscription_id}",
 		"PUT " + subscriptionsBase + "/{subscription_id}", "DELETE " + subscriptionsBase + "/{subscription_id}",
 		"GET " + subscriptionsBase + "/{subscription_id}/deliveries",

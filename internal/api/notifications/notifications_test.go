@@ -194,7 +194,7 @@ func checkKeyNotAnsweredAgain(t *testing.T, f fixture, s sinkWire) {
 		again := f.do(t, get("reader", target))
 		wantCode(t, "read", again, http.StatusOK)
 
-		if strings.Contains(again.body, s.SigningKey) || strings.Contains(again.body, "signingKey") {
+		if strings.Contains(again.body, s.SigningKey) || strings.Contains(again.body, `"signingKey"`) {
 			t.Errorf("read of %s answers the key: %s", target, again.body)
 		}
 	}

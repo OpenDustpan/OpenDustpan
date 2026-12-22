@@ -51,6 +51,10 @@ type sinkDocument struct {
 	Version   int64  `json:"version"`
 
 	HostNeedsUpdate bool `json:"hostNeedsUpdate,omitempty"`
+
+	// SigningKeys lists the signing keys of a webhook sink, the oldest first.
+	// It holds their IDs and never their values.
+	SigningKeys []signingKeyDocument `json:"signingKeys,omitempty"`
 }
 
 // createdDocument is the answer of a create. SigningKey is set for a webhook
@@ -112,7 +116,7 @@ func (h *Handler) toDocument(s *notify.Sink) sinkDocument {
 	return sinkDocument{
 		ID: s.ID, Namespace: s.Scope.String(), Kind: string(s.Kind), Platform: s.Platform, Name: s.Name,
 		Target: h.answerTarget(s), URLSet: hasURL(s), CreatedBy: s.CreatedBy,
-		Version: s.Version, HostNeedsUpdate: s.HostNeedsUpdate(),
+		Version: s.Version, HostNeedsUpdate: s.HostNeedsUpdate(), SigningKeys: signingKeysOf(s),
 	}
 }
 

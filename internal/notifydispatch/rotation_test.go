@@ -1,0 +1,70 @@
+package notifydispatch_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/notify"
+)
+
+// rotatingStore rotates the signing key of the sink one time, between the read
+// of the sink and the read of its secrets.
+type rotatingStore struct {
+	notifStore
+
+	once   sync.Once
+	rotate func() error
+}
+
+func (s *rotatingStore) SinkSecrets(
+	ctx context.Context, scope notify.Scope, id string,
+) ([]notify.SealedSecret, error) {
+	var err error
+
+	s.once.Do(func() { err = s.rotate() })
+
+	if err != nil {
+		return nil, fmt.Errorf("rotate: %w", err)
+	}
+
+	return s.notifStore.SinkSecrets(ctx, scope, id) //nolint:wrapcheck // The double passes the error of the store.
+}
+
+// TestRotationDuringASendKeepsTheDelivery proves that a rotation of the
+// signing keys between the two reads of a send does not abandon the delivery:
+// it stays pending for the next attempt.
+func TestRotationDuringASendKeepsTheDelivery(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+
+	rec := newRecorder()
+	r.senders = webhookSenders(fakeSender{err: nil, rec: rec})
+
+	inner := r.st
+	r.st = &rotatingStore{notifStore: inner, once: sync.Once{}, rotate: func() error {
+		s := r.sink("snk-1")
+		s.Version, s.SecretRefs = 1, append(s.SecretRefs, "itm-second")
+
+		sealed, err := testSealer().Seal(t.Context(), s, []notify.SinkSecret{{Ref: "itm-second", Value: []byte("key-2")}})
+		if err != nil {
+			return fmt.Errorf("seal: %w", err)
+		}
+
+		return inner.PutSink(t.Context(), s, sealed, r.fence, r.entry()) //nolint:wrapcheck // The test prints it.
+	}}
+
+	r.tryRun(r.dispatcher())
+
+	hist := r.history("sub-1")
+	if len(hist) != 1 || hist[0].State != notify.DeliveryPending || hist[0].Attempts != 1 {
+		t.Fatalf("History = %+v, want one delivery that stays pending", hist)
+	}
+
+	if got := len(rec.all()); got != 0 {
+		t.Fatalf("the sender got %d messages, want none before the next attempt", got)
+	}
+}

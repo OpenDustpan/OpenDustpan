@@ -861,7 +861,7 @@ func (m *memStore) check(d notify.Delivery, add map[string]notify.Delivery) (boo
 // destinationChanged reports whether s sends to another place than old: a
 // new kind, target or secret.
 func destinationChanged(old, s notify.Sink) bool {
-	return old.Kind != s.Kind || old.Target != s.Target || !slices.Equal(old.SecretRefs, s.SecretRefs)
+	return old.Kind != s.Kind || s.SendsElsewhere(old.Target, old.SecretRefs)
 }
 
 // suspendSubscriptionsOf suspends each active subscription of the sink id

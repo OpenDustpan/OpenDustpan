@@ -74,7 +74,7 @@ The answer is 201. It holds the ID of the destination, its version, and the
 **Save the signing key now.** The server shows it once. No route answers it
 again, and a replay of the same `Idempotency-Key` does not answer it either:
 the replay answers 409 with the ID of the destination. If you lose the key,
-make a new destination.
+rotate it as "Rotate the signing key" shows.
 
 The server seals the key with the data key of the namespace. A list or a read
 of the destination shows no key.
@@ -106,7 +106,7 @@ Each request to a webhook has three headers:
 | --- | --- |
 | `Dustpan-Notification-Id` | The ID of the notification, `ntf-...` |
 | `Dustpan-Timestamp` | The time of the request in Unix seconds |
-| `Dustpan-Signature` | `v1=` and the hex HMAC-SHA256 of `<id>.<timestamp>.<body>` |
+| `Dustpan-Signature` | `v1=` and the hex HMAC-SHA256 of `<id>.<timestamp>.<body>`. Two such values with a comma between them while the destination has two signing keys |
 
 The key of the HMAC is the text of the signing key, as the server answered it.
 Your receiver must:
@@ -122,6 +122,42 @@ ID, up to 15 attempts in all.
 The body is JSON with the fields `schemaVersion`, `id`, `type`, `scope`,
 `object`, `objectId`, `subject`, `agent`, `severity`, `summary`, `links`,
 `attributes`, `dedupeKey`, `at` and `sequence`.
+
+## Rotate the signing key
+
+A webhook can have two signing keys for as long as your receiver needs to move
+to the new one. No message is lost, and each subscription keeps sending.
+
+1. Read the destination and note the `id` of the old key in `signingKeys`:
+
+   ```sh
+   curl -H "Authorization: token $DUSTPAN_TOKEN" \
+     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-...
+   ```
+
+2. Add the second key. Save the `signingKey` of the answer: the server shows it
+   once.
+
+   ```sh
+   curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys
+   ```
+
+   From now on, `Dustpan-Signature` has two values with a comma between them,
+   `v1=<old>,v1=<new>`. Your receiver must split the header at the comma and
+   accept the request when one value matches its key.
+
+3. Give your receiver the new key. Then send a test message.
+
+4. Delete the old key:
+
+   ```sh
+   curl -X DELETE -H "Authorization: token $DUSTPAN_TOKEN" \
+     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
+   ```
+
+If someone else knows the old key, do all the steps at once: your receiver
+accepts requests that this person signs until it stops using the old key.
 
 ## Send a test message
 
@@ -235,7 +271,7 @@ the answer is 409 and nothing changes.
 A change of the `target` of a webhook is a new URL. Send the whole URL. The
 server seals it as a new secret, deletes the old URL, and keeps the signing
 key. The new receiver must use the key of the destination. To give the new
-receiver a new key, delete the destination and make it again.
+receiver a new key, rotate the signing key.
 
 `DELETE /api/dustpan/v1/namespaces/<namespace>/sinks/<id>` deletes the
 destination and its secrets. The answer is 204.
@@ -305,7 +341,8 @@ with a count.
 ## Audit entries
 
 Each create, change and delete writes one audit entry of the kind `change` in
-the namespace. The actions are `sink:create`, `sink:update` and `sink:delete`.
+the namespace. The actions are `sink:create`, `sink:update`, `sink:delete`,
+`sink:add-signing-key` and `sink:delete-signing-key`.
 A test that sends a message writes two entries with the action `sink:test`:
 one with the reason `started` before the server sends, and one with the class
 of the result in its reason, for example `class: temporary`, after it. Each

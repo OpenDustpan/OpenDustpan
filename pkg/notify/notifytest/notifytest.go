@@ -103,6 +103,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a change of the target or the secrets of a sink suspends its subscriptions", testSinkChangeSuspends},
 		{"a put of a subscription read before a sink change does not undo the suspend", testSinkChangeRace},
 		{"a sink change skips the pending deliveries of its subscriptions", testSinkChangeSkipsPending},
+		{"a rotation of the signing keys keeps the subscriptions and their deliveries", testKeyRotationKeepsSending},
 		{"redeliver refuses a delivery that its subscription no longer sends", testRedeliverAfterSinkChange},
 		{"a sink change appends one notice for each subscription it suspends", testSinkChangeNotices},
 		{"a ref of a sink names one value for good", testSinkSecretRefs},

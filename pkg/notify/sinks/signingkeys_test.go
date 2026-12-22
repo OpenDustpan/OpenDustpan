@@ -1,0 +1,254 @@
+package sinks_test
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/notify/sinks"
+)
+
+// TestRotateSigningKey follows a rotation: a second key, a request that both
+// keys sign, then the delete of the first key.
+func TestRotateSigningKey(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	hook := makeHook(t, f)
+	oldID := hook.Sink.SigningKeyIDs()[0]
+
+	added, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, hook.Sink.ID)
+	if err != nil {
+		t.Fatalf("AddSigningKey = %v", err)
+	}
+
+	if ids := added.Sink.SigningKeyIDs(); !slices.Equal(ids, []string{oldID, added.ID}) || added.Value == hook.SigningKey ||
+		len(added.Value) != 64 || added.Sink.Version != 2 {
+		t.Fatalf("added = keys %v at version %d, want the old key, then the new one, at version 2", ids, added.Sink.Version)
+	}
+
+	checkKeysOfTest(t, f, hook.Sink.ID, hook.SigningKey, added.Value)
+
+	if err = f.svc.DeleteSigningKey(t.Context(), f.caller, shop, hook.Sink.ID, oldID); err != nil {
+		t.Fatalf("DeleteSigningKey = %v", err)
+	}
+
+	got, err := f.svc.Get(t.Context(), shop, hook.Sink.ID)
+	if err != nil || !slices.Equal(got.SigningKeyIDs(), []string{added.ID}) || got.SecretRefs[0] != hook.Sink.SecretRefs[0] {
+		t.Fatalf("sink after the rotation = %+v (%v), want the URL and the new key", got, err)
+	}
+
+	checkKeyEntries(t, f, hook, added, oldID)
+}
+
+// checkKeysOfTest checks that a test message of the sink id carries the keys
+// want, in order.
+func checkKeysOfTest(t *testing.T, f fixture, id string, want ...string) {
+	t.Helper()
+
+	if _, err := f.svc.SendTest(t.Context(), f.caller, shop, id); err != nil {
+		t.Fatalf("SendTest = %v", err)
+	}
+
+	m := f.hook.got[len(f.hook.got)-1]
+
+	keys := make([]string, 0, len(m.Secrets))
+	for _, k := range m.Secrets {
+		keys = append(keys, string(k))
+	}
+
+	if !slices.Equal(keys, want) {
+		t.Fatalf("the message has %d keys, want the %d keys of the sink", len(keys), len(want))
+	}
+}
+
+// checkKeyEntries checks that each change of a key has one audit entry that
+// names the key by its ID and holds no key.
+func checkKeyEntries(t *testing.T, f fixture, hook sinks.Created, added sinks.AddedSigningKey, oldID string) {
+	t.Helper()
+
+	want := map[string]string{"sink:add-signing-key": added.ID, "sink:delete-signing-key": oldID}
+
+	for i := range f.store.entries {
+		e := f.store.entries[i]
+
+		if text := fmt.Sprintf("%+v", e); strings.Contains(text, added.Value) || strings.Contains(text, hook.SigningKey) {
+			t.Errorf("the entry %s holds a signing key", e.Action)
+		}
+
+		if key, ok := want[e.Action]; ok {
+			if e.Reason != "signing key: "+key || e.ObjectID != hook.Sink.ID || e.Subject != f.caller.Principal.Subject {
+				t.Errorf("entry %s = reason %q of %s by %s, want key %s of %s", e.Action, e.Reason, e.ObjectID, e.Subject,
+					key, hook.Sink.ID)
+			}
+
+			delete(want, e.Action)
+		}
+	}
+
+	if len(want) != 0 {
+		t.Errorf("no audit entry for %v", want)
+	}
+}
+
+// TestSigningKeyRefusals sends each request that the service must refuse, and
+// proves that it changes nothing.
+func TestSigningKeyRefusals(t *testing.T) {
+	t.Parallel()
+
+	add := func(f fixture, t *testing.T, id string) error {
+		t.Helper()
+
+		_, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, id)
+
+		return err
+	}
+
+	cases := []struct {
+		name string
+		call func(f fixture, t *testing.T) error
+		want error
+	}{
+		{"a third key", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			id := makeHook(t, f).Sink.ID
+			if err := add(f, t, id); err != nil {
+				t.Fatalf("second key: %v", err)
+			}
+
+			return add(f, t, id)
+		}, sinks.ErrSigningKeyLimit},
+		{"a key of a chat sink", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			return add(f, t, makeChat(t, f).ID)
+		}, sinks.ErrNoSigningKeys},
+		{"a key of an unknown sink", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			return add(f, t, "snk-none")
+		}, notify.ErrNotFound},
+		{"a delete of the only key", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			s := makeHook(t, f).Sink
+
+			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SigningKeyIDs()[0])
+		}, sinks.ErrSigningKeyLast},
+		{"a delete of the URL item", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			s := makeHook(t, f).Sink
+			if err := add(f, t, s.ID); err != nil {
+				t.Fatalf("second key: %v", err)
+			}
+
+			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SecretRefs[0])
+		}, sinks.ErrSigningKeyNotFound},
+		{"a delete of a key of another sink", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			other := makeHook(t, f).Sink
+
+			s := makeHook(t, f).Sink
+			if err := add(f, t, s.ID); err != nil {
+				t.Fatalf("second key: %v", err)
+			}
+
+			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, other.SigningKeyIDs()[0])
+		}, sinks.ErrSigningKeyNotFound},
+		{"a delete of the access token of a chat sink", func(f fixture, t *testing.T) error {
+			t.Helper()
+
+			s := makeChat(t, f)
+
+			return f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SecretRefs[0])
+		}, sinks.ErrNoSigningKeys},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t, nil)
+			err := tc.call(f, t)
+
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+
+			for i := range f.store.entries {
+				if f.store.entries[i].Action == "sink:delete-signing-key" {
+					t.Error("a refused delete wrote a change")
+				}
+			}
+		})
+	}
+}
+
+// TestSigningKeyOnAnotherInstallation proves that an installation that is not
+// the primary installation of the namespace changes no key.
+func TestSigningKeyOnAnotherInstallation(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	hook := makeHook(t, f)
+
+	away, err := sinks.NewService(config(f.store, fakeNamespaces{notHome: true}, f.hook))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	puts := f.store.puts
+
+	if _, err = away.AddSigningKey(t.Context(), f.caller, shop, hook.Sink.ID); !errors.Is(err, namespace.ErrNotHome) {
+		t.Errorf("AddSigningKey = %v, want ErrNotHome", err)
+	}
+
+	if f.store.puts != puts {
+		t.Error("a refused change of a key wrote the sink")
+	}
+}
+
+// TestReceiverAcceptsBothKeysDuringARotation proves the point of the second
+// key: a receiver with either key accepts the request that both keys sign, and
+// a receiver with another key refuses it.
+func TestReceiverAcceptsBothKeysDuringARotation(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	hook := makeHook(t, f)
+
+	added, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, hook.Sink.ID)
+	if err != nil {
+		t.Fatalf("AddSigningKey = %v", err)
+	}
+
+	now, body := time.Unix(1_790_000_000, 0), []byte(`{"id":"ntf-1"}`)
+
+	signature, err := notify.Sign([][]byte{[]byte(hook.SigningKey), []byte(added.Value)}, "ntf-1", now.Unix(), body)
+	if err != nil {
+		t.Fatalf("Sign = %v", err)
+	}
+
+	h := notify.Headers{
+		NotificationID: "ntf-1", Timestamp: strconv.FormatInt(now.Unix(), 10), Signature: signature,
+	}
+
+	for _, key := range []string{hook.SigningKey, added.Value} {
+		if err = notify.Verify([][]byte{[]byte(key)}, h, body, now); err != nil {
+			t.Errorf("Verify with one key of the rotation = %v, want nil", err)
+		}
+	}
+
+	if err = notify.Verify([][]byte{[]byte("another key")}, h, body, now); !errors.Is(err, notify.ErrSignature) {
+		t.Errorf("Verify with another key = %v, want ErrSignature", err)
+	}
+}

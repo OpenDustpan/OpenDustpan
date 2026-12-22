@@ -260,6 +260,36 @@ func (s Sink) validPlatform() error {
 	}
 }
 
+// SendsElsewhere reports whether s sends to another place than the stored
+// sink with the target and the secret refs: a new target or a new URL, and for
+// a chat sink also a new access token. The signing keys of a webhook sink are
+// not its place. A key proves to the receiver who sent a request, so a person
+// can rotate the keys while each approved subscription keeps sending.
+func (s Sink) SendsElsewhere(target string, refs []string) bool {
+	if s.Target != target {
+		return true
+	}
+
+	if s.Kind != SinkWebhook {
+		return !slices.Equal(s.SecretRefs, refs)
+	}
+
+	// Defense in depth: Validate keeps one URL item first in each webhook
+	// sink. This check stays so that a sink that skipped it counts as another
+	// place, and suspends.
+	return len(refs) == 0 || len(s.SecretRefs) == 0 || s.SecretRefs[0] != refs[0]
+}
+
+// SigningKeyIDs returns the IDs of the signing keys of a webhook sink, the
+// oldest first, and nil for every other sink. An ID is no secret.
+func (s Sink) SigningKeyIDs() []string {
+	if s.Kind != SinkWebhook || len(s.SecretRefs) < 2 {
+		return nil
+	}
+
+	return slices.Clone(s.SecretRefs[1:])
+}
+
 // validWebhook returns ErrInvalid for a webhook sink whose target is not a
 // host that the egress rules accept, and for a webhook sink that has not
 // exactly a URL item and one or two signing keys. It does not apply the

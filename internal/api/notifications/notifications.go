@@ -264,6 +264,26 @@ func sinkErrors(err error) (problem.Problem, bool) {
 			errcode.SinkConflict,
 			"the notification destination changed since you read it: read it again and send the new version",
 		), true
+	case errors.Is(err, sinks.ErrNoSigningKeys):
+		return problem.New(
+			http.StatusUnprocessableEntity,
+			errcode.SinkNoSigningKeys,
+			"only a webhook destination has signing keys",
+		), true
+	case errors.Is(err, sinks.ErrSigningKeyLimit):
+		return problem.New(
+			http.StatusConflict,
+			errcode.SinkSigningKeyLimit,
+			"the notification destination has two signing keys: delete one before you add another",
+		), true
+	case errors.Is(err, sinks.ErrSigningKeyLast):
+		return problem.New(
+			http.StatusConflict,
+			errcode.SinkSigningKeyLast,
+			"the notification destination needs one signing key: add a new one before you delete this one",
+		), true
+	case errors.Is(err, sinks.ErrSigningKeyNotFound):
+		return problem.New(http.StatusNotFound, errcode.SinkSigningKeyNotFound, "signing key not found"), true
 	case errors.Is(err, sinks.ErrNoSender):
 		return problem.New(
 			http.StatusUnprocessableEntity,
