@@ -5449,6 +5449,7 @@ func pkg/session.ParseKeyRotationDays(value string) (int, error)
 func pkg/session.ParseSecret(raw string) (pkg/session.Secret, error)
 func pkg/session.ProviderRef(id string) string
 func pkg/session.Ref(id string) string
+func pkg/session.ReservedProviderID(id string) bool
 func pkg/session.SecretScope(id string) string
 func pkg/session.SettingDeclarations() []pkg/setting.Declaration
 func pkg/session.SortKeys(ks []pkg/session.WrappedKey)

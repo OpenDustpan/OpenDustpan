@@ -424,6 +424,10 @@ func disabledCases() []disabledCase {
 			"break-glass account", signinsvc.ReasonDisableNotTarget, false, true,
 		},
 		{
+			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrReservedSubject },
+			"reserved subject", signinsvc.ReasonDisableNotTarget, false, true,
+		},
+		{
 			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrDisabled },
 			"already disabled", signinsvc.ReasonSubjectDisabled, false, true,
 		},
@@ -525,6 +529,26 @@ func TestCompleteDisableFailure(t *testing.T) {
 	}
 
 	checkRefusedEntry(t, w, signinsvc.ReasonDisableFailed, "corp", session.MethodOIDC)
+}
+
+// TestDisabledRefusalNamesNoReservedSubject reports a person as disabled whose
+// subject the principal service refuses as reserved. The entry names the
+// sign-in, and never the reserved subject.
+func TestDisabledRefusalNamesNoReservedSubject(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	w.principalErr = principal.ErrReservedSubject
+
+	_, err := w.service(t).Complete(t.Context(),
+		requestOf(oidcProvider(), disabledAssertion(), session.ErrSubjectDisabled))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 {
+		t.Fatalf("Complete() = %v with %d entries, want a refusal with one entry", err, len(w.entries))
+	}
+
+	if got := w.entries[0].Subject; got != "sign-in:corp" {
+		t.Errorf("subject of the entry = %q, want sign-in:corp", got)
+	}
 }
 
 // TestCompleteStartRefusals checks the refusal for each error of the start of
@@ -993,7 +1017,7 @@ func hostileLookups() []lookupCase {
 	return []lookupCase{
 		{func(w *world) { w.principal.Subject = "other:sub-9" }, nil, "other subject"},
 		{func(w *world) { w.principal.Kind = principal.KindService }, nil, "not a person"},
-		{func(w *world) { w.principal.Namespace = "team-a" }, nil, "principal of the housekeeping"},
+		{func(w *world) { w.principal.Namespace = "team-a" }, nil, "principal of a namespace"},
 		{func(w *world) { w.principal.BreakGlass = true }, nil, "break-glass account"},
 		{func(w *world) { w.tempAdmin = true }, nil, "temporary administrator"},
 		{
