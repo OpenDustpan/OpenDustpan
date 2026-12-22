@@ -172,6 +172,7 @@ var (
 	profileNames  = []apidesc.Declaration{
 		apidesc.Named[revisionEntry]("ProfileRevision"),
 		apidesc.Named[entryValue]("ProfileEntry"),
+		apidesc.Named[loginBlock]("ProfileLoginBlock"),
 		apidesc.Declare[jsonValue](map[string]any{"description": "Any JSON value."}),
 	}
 )

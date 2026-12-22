@@ -183,6 +183,7 @@ type View struct {
 	Profile  Profile
 	Revision Revision
 	Entries  []Entry
+	Blocks   []LoginBlock
 	Secrets  map[string]string
 }
 
@@ -280,7 +281,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, err
 	}
 
-	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc})
+	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc, rollback: false})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -376,7 +377,7 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 		return View{}, fmt.Errorf("stored revision %d of %s: %w", r.Number, p.Name, err)
 	}
 
-	v := View{Profile: p, Revision: r, Entries: doc.Entries(), Secrets: nil}
+	v := View{Profile: p, Revision: r, Entries: doc.Entries(), Blocks: doc.LoginBlocks(), Secrets: nil}
 
 	if !o.Reveal {
 		return v, nil
@@ -415,7 +416,9 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil})
+	return s.commit(ctx, a, p, pending{
+		prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil, rollback: false,
+	})
 }
 
 // record is what the audit entry of one write names.
@@ -439,6 +442,9 @@ type pending struct {
 	// changes are more changes for the audit entry of the save, for
 	// example the revision of a rollback.
 	changes []audit.Change
+	// rollback reports that doc is an earlier revision of the profile, so its
+	// IDs are IDs of the profile.
+	rollback bool
 }
 
 // base is the newest revision that a save builds on: its document and its
@@ -455,6 +461,8 @@ type sealJob struct {
 	id     ID
 	before *Document
 	doc    *Document
+	// rollback reports that doc is an earlier revision of the profile.
+	rollback bool
 }
 
 func (s *Service) require(ctx context.Context, a *Actor, ns namespace.Name, action identity.Action) error {
@@ -497,18 +505,26 @@ func (s *Service) entry(a *Actor, r record) audit.Entry {
 	return e
 }
 
-// seal checks the routing rule against the revision that the document
-// replaces, checks each $sealed value, seals each $secret and returns the
-// text to store.
+// seal checks the IDs and the routing rule against the revision that the
+// document replaces, checks each $sealed value, gives an ID to each entry and
+// login block that has none, seals each $secret and returns the text to store.
 func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, error) {
 	sc, err := scopeOf(job.ns, job.id)
 	if err != nil {
 		return nil, err
 	}
 
+	if !job.rollback {
+		if idErr := job.doc.checkKnownIDs(job.before); idErr != nil {
+			return nil, idErr
+		}
+	}
+
 	if sealErr := s.checkSealed(ctx, sc, job.doc); sealErr != nil {
 		return nil, sealErr
 	}
+
+	job.doc.assignIDs()
 
 	text, err := job.doc.Seal(func(plain [][]byte) ([][]byte, error) {
 		out, encErr := s.sealer.Encrypt(ctx, sc, plain)
@@ -750,7 +766,11 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		return Profile{}, Revision{}, err
 	}
 
-	stored, err := s.seal(ctx, a, sealJob{ns: p.Namespace, id: p.ID, before: ch.prev, doc: ch.doc})
+	stored, err := s.seal(
+		ctx,
+		a,
+		sealJob{ns: p.Namespace, id: p.ID, before: ch.prev, doc: ch.doc, rollback: ch.rollback},
+	)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}

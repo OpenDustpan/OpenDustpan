@@ -1,7 +1,7 @@
 ## 0. Before the code
 
 - [x] 0.1 Get the answers to the open questions of the proposal and write "none" with the answers. Check: the section "Open questions" says "none".
-- [ ] 0.2 Read each fact of "What main already does" on the current main, and record each difference in the pull request body. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.2 Read each fact of "What main already does" on the current main, and record each difference in the pull request body. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests
 
@@ -12,7 +12,7 @@
 ## 2. Build
 
 - [ ] 2.1 Add the entry keys, the block fields and their checks to `pkg/profile/document_check.go` and `pkg/profile/document.go`. Each check has a removal test in 1.1. A read of a stored document runs the same checks. Check: 1.1 passes.
-- [ ] 2.2 Write the IDs at the save and refuse an unknown or repeated ID, in NEW file `pkg/profile/entry_id.go`. The removal test saves the ID of another profile. Check: the ID scenarios pass.
+- [x] 2.2 Write the IDs at the save and refuse an unknown or repeated ID, in NEW file `pkg/profile/entry_id.go`. The removal test saves the ID of another profile. Check: the ID scenarios pass.
 - [ ] 2.3 Add `FlagChanges` and `FlagError`, and add the access to `RoutingChanges`, which ignores `$id`. Bind each stored secret to its ID and access. Ignore `$id` and the block `id` in the text comparison. Call one shared function from `pkg/profile/service.go`, `pkg/profile/service_tags.go` and `pkg/profile/service_retract.go`. For each of the five callers (create, save, rollback, tag move, and a retract for the routing part), a removal test fails without the guard, and a test reads the denied audit entry. Check: 1.2 and the service tests pass.
 - [ ] 2.3a Give each value of an expression the access of its reads, with one function for the read of a revision and the open, in `pkg/profile/open_merge.go` and `pkg/profile/open_resolve.go`, and drop the flags of an import. Show the access of an expression, `none` and `unknown` in a read of a revision, in `pkg/profile/service.go`. Check: the scenarios of both requirements pass.
 - [ ] 2.3b Add `MissingIDs` to `RoutingError` and the sentence about the `$id` line to the answer. Keep a regression test: an open of a person gives every entry, as on main. Check: a handler test reads the message, and the open test passes.

@@ -89,6 +89,8 @@ A revision holds one YAML document. The top-level keys are
 | `$sealed` | A sealed secret. Only the server writes it. |
 | `$final` | `true` or `false` |
 | `$neverStore` | `true` or `false`. It needs `$secret` or `$sealed`. |
+| `$access` | `read` or `write`. It needs `$secret` or `$sealed`. See [Access of a secret](#access-of-a-secret). |
+| `$id` | The stable ID of the entry. Only the server makes it. |
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
@@ -97,11 +99,41 @@ starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
-`$secret`. Comments and the order of keys stay, and the spacing can change.
+`$secret` or an entry with no ID. Comments and the order of keys stay, and the spacing can change.
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
 has at most 1,000 profiles. An answer with status 422 names the limit.
+
+### Access of a secret
+
+`$access` says which jobs can get a static secret:
+
+| `$access` | The read of a revision shows | Who can get it |
+| --- | --- | --- |
+| `read` | `read` | A plan |
+| `write` | `write` | An apply |
+| No key | `read+write (default)` | A plan and an apply |
+
+No job opens a profile yet, so today `$access` is a record only. It does not
+limit a person: a person with `profile:open` sees every secret.
+
+### IDs of entries and login blocks
+
+A save writes an ID into each entry map that has none, as `$id`, and into each
+block of `providers`, as `id`. The ID starts with `ent-`. A plain value with no
+entry map has none.
+
+Keep the `$id` line when you rename or move an entry: the ID then stays. An
+entry with no `$id` is a new entry, also when it has the name of an earlier
+entry. A rollback brings back the IDs of the earlier revision.
+
+An ID that the newest revision does not hold, or that a document holds two
+times, answers 400. Save the entry with no ID, and the server makes one. So a document
+that you copy to another profile must have no IDs.
+
+The read of a revision gives `id` and `access` for each entry, and `loginBlocks`
+with the `name` and the `id` of each block of `providers`.
 
 ## Exports
 

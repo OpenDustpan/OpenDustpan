@@ -273,6 +273,11 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 			ErrInvalid, path, keyNeverStore, keySecret, keyValue)
 	}
 
+	if e.Access != "" && !e.Secret {
+		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because each job gets a %s",
+			ErrInvalid, path, keyEntryAccess, keySecret, keyValue)
+	}
+
 	return e, nil
 }
 
@@ -310,6 +315,16 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 		return setFlag(&e.Final, key, val)
 	case keyNeverStore:
 		return setFlag(&e.NeverStore, key, val)
+	case keyID:
+		id, err := parseEntryID(val)
+		e.ID = id
+
+		return err
+	case keyEntryAccess:
+		access, err := parseAccess(val)
+		e.Access = access
+
+		return err
 	case keyDescription:
 		if val.Kind != yaml.ScalarNode {
 			return fmt.Errorf("%w: %s must be text", ErrInvalid, key)

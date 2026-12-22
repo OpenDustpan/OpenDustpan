@@ -347,7 +347,7 @@ func profileWrites(t *testing.T, env *e2e.Env, one string, tag *profileTag) {
 	t.Helper()
 
 	withEntries, err := json.Marshal(map[string]string{"document": "schemaVersion: 1\nvalues:\n  region: eu-west-1\n" +
-		"  tags:\n    team: payments\n  db:\n    password: { $secret: " + profileSecret + ", $neverStore: true }\n"})
+		"  tags:\n    team: payments\n  db:\n    password: { $secret: " + profileSecret + ", $neverStore: true, $access: read }\n"})
 	if err != nil {
 		t.Fatalf("encode profile body: %v", err)
 	}
@@ -355,6 +355,13 @@ func profileWrites(t *testing.T, env *e2e.Env, one string, tag *profileTag) {
 	profileStep(t, env, profileRequest("save a revision with a plain entry and a never-store secret",
 		http.MethodPost, one+"/revisions", http.StatusCreated).
 		withBody(string(withEntries)).withTag(tag.etag).checking(tag.remember))
+	profileStep(t, env, profileRequest("the read shows the access and the ID of an entry",
+		http.MethodGet, one+"/revisions/latest", http.StatusOK).
+		checking(profileMasked(`"access":"read"`, `"id":"ent-`)))
+	profileStep(t, env, profileRequest("save an ID that the caller made",
+		http.MethodPost, one+"/revisions", http.StatusBadRequest).
+		withBody(`{"document":"schemaVersion: 1\nvalues:\n  a: { $value: 1, $id: ent-aaaaaaaaaaaaaaaaaaaaaaaaaa }\n"}`).
+		withTag(tag.etag))
 	profileStep(t, env, profileRequest("save a revision",
 		http.MethodPost, one+"/revisions", http.StatusCreated).
 		withBody(`{"document":"schemaVersion: 1\nvalues:\n  region: eu-central-1\n","reason":"e2e"}`).

@@ -64,6 +64,8 @@ type revisionEntry struct {
 	Reason    string       `json:"reason,omitempty"`
 	Document  *string      `json:"document,omitempty"`
 	Entries   []entryValue `json:"entries,omitempty"`
+	// LoginBlocks are the blocks of providers.
+	LoginBlocks []loginBlock `json:"loginBlocks,omitempty"`
 	// Retracted is set for a retracted revision: nobody opens, imports,
 	// tags or rolls back to it.
 	Retracted *retractionEntry `json:"retracted,omitempty"`
@@ -84,13 +86,23 @@ type jsonValue any
 // entryValue is one entry. A secret entry holds no value unless the caller
 // revealed it with showSecrets.
 type entryValue struct {
-	Path        string    `json:"path"`
-	Secret      bool      `json:"secret"`
-	Final       bool      `json:"final,omitempty"`
-	NeverStore  bool      `json:"neverStore,omitempty"`
-	Description string    `json:"description,omitempty"`
-	Kind        string    `json:"kind,omitempty"`
-	Value       jsonValue `json:"value,omitempty"`
+	Path        string `json:"path"`
+	Secret      bool   `json:"secret"`
+	Final       bool   `json:"final,omitempty"`
+	NeverStore  bool   `json:"neverStore,omitempty"`
+	Description string `json:"description,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	// ID is the stable ID of an entry map.
+	ID string `json:"id,omitempty"`
+	// Access is read, write or read+write (default), for a static secret.
+	Access string    `json:"access,omitempty"`
+	Value  jsonValue `json:"value,omitempty"`
+}
+
+// loginBlock is one block of providers.
+type loginBlock struct {
+	Name string `json:"name"`
+	ID   string `json:"id,omitempty"`
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -105,8 +117,18 @@ func toProfile(p profile.Profile) profileEntry {
 
 func toRevision(r profile.Revision) revisionEntry {
 	out := revisionEntry{
-		Profile: string(r.Profile), Revision: r.Number, SHA256: r.SHA256, Author: r.Author,
-		CreatedAt: formatTime(r.CreatedAt), Reason: r.Reason, Document: nil, Entries: nil, Retracted: nil,
+		Profile:  string(r.Profile),
+		Revision: r.Number,
+		SHA256:   r.SHA256,
+		Author:   r.Author,
+		CreatedAt: formatTime(
+			r.CreatedAt,
+		),
+		Reason:      r.Reason,
+		Document:    nil,
+		Entries:     nil,
+		LoginBlocks: nil,
+		Retracted:   nil,
 	}
 
 	if r.Retracted != nil {
@@ -119,13 +141,29 @@ func toRevision(r profile.Revision) revisionEntry {
 	return out
 }
 
+func toLoginBlocks(blocks []profile.LoginBlock) []loginBlock {
+	out := make([]loginBlock, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, loginBlock{Name: b.Name, ID: string(b.ID)})
+	}
+
+	return out
+}
+
 func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue {
 	out := make([]entryValue, 0, len(entries))
 
 	for _, e := range entries {
 		v := entryValue{
-			Path: e.Path, Secret: e.Secret, Final: e.Final, NeverStore: e.NeverStore,
-			Description: e.Description, Kind: e.Kind, Value: e.Value,
+			Path:        e.Path,
+			ID:          string(e.ID),
+			Access:      string(e.EffectiveAccess()),
+			Secret:      e.Secret,
+			Final:       e.Final,
+			NeverStore:  e.NeverStore,
+			Description: e.Description,
+			Kind:        e.Kind,
+			Value:       e.Value,
 		}
 
 		if e.Secret {
@@ -731,6 +769,7 @@ func (h *Handler) readRevision(w http.ResponseWriter, r *http.Request, p identit
 	doc := string(view.Revision.Document)
 	rev.Document = &doc
 	rev.Entries = toEntries(view.Entries, view.Secrets)
+	rev.LoginBlocks = toLoginBlocks(view.Blocks)
 
 	h.writeJSON(r.Context(), w, http.StatusOK, rev)
 }
