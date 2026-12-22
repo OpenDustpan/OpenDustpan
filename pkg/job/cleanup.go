@@ -100,6 +100,19 @@ func (j *Job) NeedsAbandon() bool {
 	return slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Claims > 0 })
 }
 
+// pushUnknown reports whether a direct push of j began and has no record of its
+// delivery. Nobody can undo a push, so a cancel must not hide it.
+func (j *Job) pushUnknown() bool {
+	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil
+}
+
+// reasonPushUnknown is the reason of a canceled job for which pushUnknown is
+// true.
+func reasonPushUnknown(id ID) string {
+	return fmt.Sprintf("canceled after the direct push began: its commit can be on the branch. "+
+		"Search the branch for the trailer %q.", TrailerJob+": "+string(id))
+}
+
 // AbandonedJob returns the job of the operation of KindAbandon with the start
 // key key, and false for a key of another operation.
 func AbandonedJob(key string) (ID, bool) {

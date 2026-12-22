@@ -3178,7 +3178,6 @@ func (*pkg/reviewrequest.PlanGraph).Provable() bool
 func (*pkg/reviewrequest.PlanGraph).Reads() []string
 func (*pkg/runner.CapabilityError).Error() string
 func (*pkg/runner.CapabilityError).Is(target error) bool
-func (*pkg/runner.Executor).Abandon(context.Context, *pkg/job.Job) error
 func (*pkg/runner.Executor).Kind() pkg/job.ExecutorKind
 func (*pkg/runner.Executor).Phases(ctx context.Context, spec pkg/job.Spec) ([]pkg/job.PhaseKind, error)
 func (*pkg/runner.FieldError).Error() string
@@ -6641,7 +6640,7 @@ type pkg/job.DurableRecorder struct{}
 type pkg/job.EndKind string
 type pkg/job.EnforcedGate struct{Scope string; ID string; Point string}
 type pkg/job.Event string
-type pkg/job.Executor interface{Abandon(ctx context.Context, j *pkg/job.Job) error; Kind() pkg/job.ExecutorKind; Phases(ctx context.Context, spec pkg/job.Spec) ([]pkg/job.PhaseKind, error)}
+type pkg/job.Executor interface{Kind() pkg/job.ExecutorKind; Phases(ctx context.Context, spec pkg/job.Spec) ([]pkg/job.PhaseKind, error)}
 type pkg/job.ExecutorKind string
 type pkg/job.FenceSource interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
 type pkg/job.FileEdit struct{Path string; Keys map[string][]byte}

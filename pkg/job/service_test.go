@@ -383,8 +383,6 @@ func (e svcExecutor) Phases(_ context.Context, spec job.Spec) ([]job.PhaseKind, 
 	return job.PhasesFor(e.kind, spec.Operation, spec.Purpose)
 }
 
-func (svcExecutor) Abandon(context.Context, *job.Job) error { return nil }
-
 type svcDecider struct {
 	mu       sync.Mutex
 	decision job.Decision

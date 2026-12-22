@@ -158,7 +158,7 @@ The server SHALL delete the branch of a job that ended without success only when
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push and its deliver phase had a claim and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
+When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job

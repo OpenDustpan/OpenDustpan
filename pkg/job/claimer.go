@@ -365,6 +365,10 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 		}
 	}
 
+	if j.State == StateCanceling && j.pushUnknown() {
+		why = reasonPushUnknown(j.ID)
+	}
+
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil,
 		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
