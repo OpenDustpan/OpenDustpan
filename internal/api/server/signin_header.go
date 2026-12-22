@@ -31,18 +31,6 @@ func (p *SignInProvider) Kind() session.MethodKind {
 	}
 }
 
-// classifyHeaderSignIn maps the errors of a sign-in with a trusted header.
-func classifyHeaderSignIn(err error) (failure, bool) {
-	switch {
-	case errors.Is(err, errUntrustedProxy):
-		return failCoded(http.StatusUnauthorized, errUntrustedProxy.Error(), errcode.SignInUntrustedProxy), true
-	case errors.Is(err, errHeaderFresh):
-		return failCoded(http.StatusBadRequest, errHeaderFresh.Error(), errcode.SignInFreshUnsupported), true
-	default:
-		return fail(0, ""), false
-	}
-}
-
 // headerSignIn signs a person in with the signed token that the proxy of
 // provider put into the request r. It makes no request to an identity provider
 // and needs no callback: the proxy did both. The method checks the address of
