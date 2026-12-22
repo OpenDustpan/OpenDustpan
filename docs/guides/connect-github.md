@@ -368,7 +368,7 @@ The reasons are:
 | `no-registration` | The server has no registration | `GET /api/dustpan/v1/git-host-apps/github` |
 | `signature` | The signature matches no event secret that is valid now | Compare `eventSecret.setID` and `oldSecretEndsAt` with the secret in GitHub |
 | `too-large` | The body is more than 2 MiB | Not a delivery of GitHub |
-| `malformed` | The body is not valid, has no installation, repository, pull request number or sender. Or the header `X-GitHub-Event` names another event than the body. Or the header `X-GitHub-Delivery` is not a UUID | Open the delivery in GitHub and read the body |
+| `malformed` | The body is not valid, or has no installation, repository, pull request number or sender. Or the header `X-GitHub-Event` names another event than the body. Or the header `X-GitHub-Delivery` is not a UUID | Open the delivery in GitHub and read the body |
 | `unsupported` | The event or its action is not one that the server uses. The server uses `ping` and the pull request actions `opened`, `reopened`, `synchronize` and `closed` | Subscribe to "Pull requests" only |
 | `duplicate` | The delivery ID, or the body, came in the last 24 hours | None: a person redelivered it from GitHub, or someone sent the same body again |
 | `not-assigned` | No installation of the map owns the installation of the event | `PUT /api/dustpan/v1/git-host-installations/{installation_id}` |
