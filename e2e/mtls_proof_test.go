@@ -68,10 +68,10 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 				want:  http.StatusCreated,
 				check: nil,
 				req: e2e.HeaderedSessionRequest{
-					Method:    http.MethodPost,
-					Path:      trustBundlesPath,
-					Body:      `{"pem":` + jsonText(t, bundle) + `}`,
-					IfMatch:   "", IfNoneMatch: "",
+					Method:  http.MethodPost,
+					Path:    trustBundlesPath,
+					Body:    `{"pem":` + jsonText(t, bundle) + `}`,
+					IfMatch: "", IfNoneMatch: "",
 					UserAgent: trustRuleAgent,
 				},
 			})

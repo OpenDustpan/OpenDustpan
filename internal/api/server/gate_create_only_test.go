@@ -13,18 +13,23 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 )
 
-// putPrecondition sends a PUT of doc to target with the given values of
-// If-None-Match and of If-Match.
+// preconditions are the values of If-None-Match and of If-Match.
+type preconditions struct{ noneMatch, match []string }
+
+// onlyCreate is the header If-None-Match: *.
+func onlyCreate() preconditions { return preconditions{noneMatch: []string{"*"}, match: nil} }
+
+// putPrecondition sends a PUT of doc to target with the headers of pre.
 func putPrecondition(
-	t *testing.T, h http.Handler, target, doc string, noneMatch, match []string,
+	t *testing.T, h http.Handler, target, doc string, pre preconditions,
 ) *httptest.ResponseRecorder {
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, target, strings.NewReader(doc))
 	req.RemoteAddr = ipTestRemote
 	req.Header.Set("Authorization", "Bearer test-token")
-	req.Header["If-None-Match"] = noneMatch
-	req.Header["If-Match"] = match
+	req.Header["If-None-Match"] = pre.noneMatch
+	req.Header["If-Match"] = pre.match
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -70,14 +75,14 @@ func TestCreateOnlyPutNeverReplaces(t *testing.T) {
 
 			_, h := newGateHandler(t, adminGatesAndInstallation())
 
-			first := putPrecondition(t, h, item.target, item.doc, []string{"*"}, nil)
+			first := putPrecondition(t, h, item.target, item.doc, onlyCreate())
 			wantStatus(t, first, http.StatusOK)
 
 			if got := first.Header().Get("ETag"); got != `"1"` {
 				t.Errorf("ETag of the new object = %s, want version 1", got)
 			}
 
-			again := putPrecondition(t, h, item.target, item.doc, []string{"*"}, nil)
+			again := putPrecondition(t, h, item.target, item.doc, onlyCreate())
 			wantStatus(t, again, http.StatusPreconditionFailed)
 			wantCode(t, again, errcode.GateObjectExists)
 
@@ -118,7 +123,7 @@ func TestCreateOnlyPutRefusesAnUnclearPrecondition(t *testing.T) {
 			_, h := newGateHandler(t, adminGates())
 			target := gateBase + "acme/gates/once"
 
-			rec := putPrecondition(t, h, target, freezeGateDoc, tt.noneMatch, tt.match)
+			rec := putPrecondition(t, h, target, freezeGateDoc, preconditions{noneMatch: tt.noneMatch, match: tt.match})
 			wantStatus(t, rec, http.StatusBadRequest)
 			wantCode(t, rec, errcode.RequestIfNoneMatchInvalid)
 
@@ -166,27 +171,36 @@ func TestCreateOnlyPutIsCheckedInTheWrite(t *testing.T) {
 				target += "/once"
 			}
 
-			wantStatus(t, putPrecondition(t, h, target, res.doc, []string{"*"}, nil), http.StatusOK)
+			wantStatus(t, putPrecondition(t, h, target, res.doc, onlyCreate()), http.StatusOK)
 
-			late := putPrecondition(t, h, target, res.doc, []string{"*"}, nil)
+			late := putPrecondition(t, h, target, res.doc, onlyCreate())
 			wantStatus(t, late, http.StatusPreconditionFailed)
 			wantCode(t, late, errcode.GateObjectExists)
 
-			plain := putPrecondition(t, h, target, res.doc, nil, nil)
+			plain := putPrecondition(t, h, target, res.doc, preconditions{noneMatch: nil, match: nil})
 			wantStatus(t, plain, http.StatusConflict)
 			wantCode(t, plain, errcode.GateVersionConflict)
 
-			writes := 0
-
-			for _, e := range listNamespaceEntries(t, h.env.store, "acme") {
-				if e.Outcome == audit.OutcomeSuccess && strings.HasSuffix(e.Object, res.segment+"/once") {
-					writes++
-				}
-			}
-
-			if !res.single && writes != 1 {
-				t.Errorf("the audit log holds %d writes of the object, want 1", writes)
+			if got := successfulWrites(t, h, res.segment+"/once"); !res.single && got != 1 {
+				t.Errorf("the audit log holds %d writes of the object, want 1", got)
 			}
 		})
 	}
+}
+
+// successfulWrites returns the count of the audit entries of acme for a write
+// that the server made of the object with the suffix.
+func successfulWrites(t *testing.T, h gateEnv, suffix string) int {
+	t.Helper()
+
+	writes := 0
+
+	entries := listNamespaceEntries(t, h.env.store, "acme")
+	for i := range entries {
+		if e := &entries[i]; e.Outcome == audit.OutcomeSuccess && strings.HasSuffix(e.Object, suffix) {
+			writes++
+		}
+	}
+
+	return writes
 }

@@ -20,7 +20,7 @@ const (
 		`"outcome":"deny","message":"Locks are frozen","mode":"enforce"}`
 	gateRoutesRule    = `{"count":1,"approvers":{"groups":[],"users":[],"unitOwners":true}}`
 	gateRoutesDefault = `{"count":1,"approvers":{"groups":[],"users":[],"unitOwners":true}}`
-	gateRoutesLimit = `{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}`
+	gateRoutesLimit   = `{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}`
 )
 
 // TestGateRoutes proves the gate and access limit routes of a namespace, a
@@ -272,7 +272,7 @@ func gateRoutesCreateOnly(ctx context.Context, t *testing.T, env *e2e.Env, c gat
 
 		status, body := env.FreshAdminHeaderedStatus(ctx, t, e2e.HeaderedSessionRequest{
 			Method: http.MethodPut, Path: c.list, Body: c.doc,
-			IfMatch:        ifMatch, IfNoneMatch: "*", UserAgent: "",
+			IfMatch: ifMatch, IfNoneMatch: "*", UserAgent: "",
 		})
 		if status != want {
 			t.Fatalf("create-only put of the %s = %d (%s), want %d", c.level, status, body, want)

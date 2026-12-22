@@ -513,15 +513,20 @@ func sameOperation(a, b Operation) bool {
 		a.Path == b.Path &&
 		a.Public == b.Public &&
 		slices.Equal(a.Statuses, b.Statuses) &&
-		a.IdempotencyKey == b.IdempotencyKey &&
-		a.IfMatch == b.IfMatch &&
-		a.IfMatchRequired == b.IfMatchRequired &&
-		a.CreateOnly == b.CreateOnly &&
-		a.ETag == b.ETag &&
+		sameHeaders(a, b) &&
 		slices.Equal(a.Tags, b.Tags) &&
 		slices.Equal(sortedQuery(a.Query), sortedQuery(b.Query)) &&
 		sameActions(a.Actions, b.Actions) &&
 		maps.Equal(a.ActionObjects, b.ActionObjects)
+}
+
+// sameHeaders reports whether two operations take and answer the same headers.
+func sameHeaders(a, b Operation) bool {
+	return a.IdempotencyKey == b.IdempotencyKey &&
+		a.IfMatch == b.IfMatch &&
+		a.IfMatchRequired == b.IfMatchRequired &&
+		a.CreateOnly == b.CreateOnly &&
+		a.ETag == b.ETag
 }
 
 // index maps the key of each operation to the operation. It refuses an ID

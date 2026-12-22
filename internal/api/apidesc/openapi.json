@@ -44,9 +44,6 @@
         "name": "If-None-Match",
         "required": false,
         "schema": {
-          "enum": [
-            "*"
-          ],
           "type": "string"
         }
       }

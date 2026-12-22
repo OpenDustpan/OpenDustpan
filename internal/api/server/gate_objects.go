@@ -480,8 +480,7 @@ func (h *Handler) gateObjectKey(r *http.Request, obj identity.Object) (gate.Scop
 // writeGate serves PUT {scope}/gates/{id}. It answers 200 with the stored gate.
 // With If-Match, the write replaces that version only. Without it, the write
 // replaces the stored gate, or creates it. With If-None-Match: *, it only
-// creates the gate. The body names no ID: the path names
-// it.
+// creates the gate. The body names no ID: the path names it.
 func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 

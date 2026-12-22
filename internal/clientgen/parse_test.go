@@ -2,6 +2,7 @@ package clientgen_test
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -499,6 +500,37 @@ func TestParsePublishedDescription(t *testing.T) {
 	}
 }
 
+// TestParseCreateOnlyFlag checks that only an operation that refers to the shared
+// parameter of If-None-Match takes it.
+func TestParseCreateOnlyFlag(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(descriptionPath)
+	if err != nil {
+		t.Fatalf("read the description: %v", err)
+	}
+
+	api, err := clientgen.NewParser("setGate", "deleteGate").Parse(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	got := make(map[string]bool)
+
+	for i := range api.Operations {
+		op := &api.Operations[i]
+		got[op.ID] = op.CreateOnly
+
+		if op.IfMatch != model.IfMatchOptional {
+			t.Errorf("%s: IfMatch = %v, want optional", op.ID, op.IfMatch)
+		}
+	}
+
+	if want := map[string]bool{"setGate": true, "deleteGate": false}; !maps.Equal(got, want) {
+		t.Errorf("CreateOnly = %v, want %v", got, want)
+	}
+}
+
 type publishedCheck struct {
 	id    string
 	what  string
@@ -524,12 +556,6 @@ func profileChecks() []publishedCheck {
 		{"createProfile", "takes Idempotency-Key, no If-Match, and has a required body", func(o model.Operation) bool {
 			return o.IdempotencyKey && o.IfMatch == model.IfMatchNone && o.Body != nil && o.Body.Required &&
 				o.Result.ETag
-		}},
-		{"setGate", "takes If-Match or If-None-Match", func(o model.Operation) bool {
-			return o.CreateOnly && o.IfMatch == model.IfMatchOptional
-		}},
-		{"deleteGate", "takes no If-None-Match", func(o model.Operation) bool {
-			return !o.CreateOnly && o.IfMatch == model.IfMatchOptional
 		}},
 		{"createProfileRevision", "takes Idempotency-Key and a required If-Match", func(o model.Operation) bool {
 			return o.IdempotencyKey && o.IfMatch == model.IfMatchRequired && o.Body != nil && o.Body.Required &&
