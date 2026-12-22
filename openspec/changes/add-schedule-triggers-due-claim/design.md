@@ -1,42 +1,113 @@
 ## Context
 
-The cursor answers which slot a caller can claim next. It cannot tell a restart whether a claimed slot led to a job. Keep that evidence separately.
+The store keeps the next slot of each enabled schedule trigger (the cursor). `ClaimDue` moves the cursor and appends the audit entry in one transaction. After that commit nothing knows that a job is still missing, so a crash before the start loses the slot. No production code calls `ClaimDue` or `Dispatcher.Scheduled` today.
+
+This design keeps the claimed slot in a row until the slot has an outcome.
 
 ## ADR check
 
-See the [proposal check](proposal.md#adr-check) for ADR 263 and the amendments to ADR 267. Decision 6 says “A schedule fires once per period across several instances.” Decision 18 says “After an outage, at most one catch-up run starts, for the latest missed slot.” Keep the minute tick, the shared parser and spread, the one-hour minimum and the job service gates. ADR 369 decision 7 and ADR 370 decision 1 rule out using the namespace principal to start the job.
+The [proposal](proposal.md#adr-check) holds the ADR check. Three rules shape this design:
 
-## Current contract
+- ADR 267 decision 18 (product manager): "After an outage, at most one catch-up run starts, for the latest missed slot."
+- ADR 369 decision 7 (owner): the job acts as the run-as principal of the trigger, "not with the grants of the last saver".
+- ADR 370 decision 1 (owner): no fallback to a principal of the namespace.
 
-- In `pkg/trigger/ports.go`, `Store.NextSlot` reads the persisted cursor. Neither that read nor `ClaimDue(ctx, claim, fence, entry) error` checks access. The caller supplies the audit actor and time. A claim names a namespace, trigger and slot. It carries no save revision.
-- Both adapters in `internal/store/{sqlite,postgres}/triggers.go` check the inputs and use a fenced, audited transaction. `triggerstore.ApplyClaim` reads and validates the row. `trigger.CheckClaim` checks identity, enabled schedule, whole UTC minute, schedule membership and due bounds. It accepts a matching slot from the cursor through store time plus `MaxClaimSkew` (two minutes inclusive).
-- `MoveNextSlot` compares the old cursor and sets it to `trigger.NextSlot(t, claimedSlot)`, strictly after the claim. An earlier slot or a lost comparison gives `ErrNotDue`. The same transaction appends the entry for the stable unit ID. Errors leave both cursor and audit unchanged. Success starts no job and grants no recovery lease. Read “Advance on success” in the schedule spec as a postcondition. The claim already made that advance. A start must never advance a second time.
-- In `pkg/trigger/dispatcher.go`, `Scheduled` rejects a zero slot before lookup and a foreign slot with `ErrInvalid` before start, without a denial record. Membership proves neither claim nor authority. A valid schedule still lacks a run-as binding. Keep `ErrRunAs` and one system `trigger.run-as-denied` audit attempt before pool lookup. Surface audit errors. Keep the independent automatic-source refusal in `pkg/job/trigger.go`.
+## Decisions
 
-## Proposed recovery for 2.1
+These points are proposals of the agent. None of them is an owner decision.
 
-This is an agent proposal. It follows the transactional outbox pattern (AWS Prescriptive Guidance) and the redelivery rule in Amazon SQS visibility timeouts. A lease bounds the wait after a crash. A durable unique key prevents a second admission even after expiry. This costs a pending row and retained completion evidence.
+1. **The claim writes a run.** The transaction that moves the cursor also writes one `pending` row in `schedule_runs`. Both are stored, or none is.
+2. **The store selects the slot.** `ClaimDue` takes no slot. In its transaction it reads the trigger, the cursor and the clock of the store, and takes the latest due slot (`LatestSlot`). It checks the slot with `CheckClaim` before the write. So no caller can give a foreign, old or future slot, and the time of the tick is not an input.
+3. **A newer slot wins.** The claim of a newer slot ends an older pending run of the trigger as `superseded`, in the same transaction. So a trigger has at most one pending run, and an outage gives at most one job, for the latest slot.
+4. **One delivery engine.** A run uses the delivery worker, the claim of a try, the waits, `classify`, `job.ErrCheckUnavailable`, `StartForDelivery` and the retention of the change `write-state-version-unit-state-follows-trigger-start`. This design states only the differences. That change lands first.
+5. **A rule refuses the slot. An outage and a full job limit wait.** A refusal ends the run with its reason and one audit entry. The next slot is the next try. An outage gets more tries, until a newer slot is due or 24 hours after the claim.
+6. **Five refused slots in a row pause the trigger.** Only the outcome `refused` counts, one time for each slot. `started` sets the count to 0. An outage, a full job limit, `superseded`, `canceled` and `expired` do not change it. An hourly trigger pauses after 5 hours and a daily one after 5 days. A pool that is away for some minutes pauses nothing.
+7. **A pause is not a disable.** The trigger keeps `enabled`, and the API shows the pause and its reason. A save does not end it. A person ends it with the resume route.
+8. **Only a change that matters cancels.** A save that changes the frequency, the run-as principal or `enabled` cancels the pending run. Any other save keeps it, also a save by another person.
+9. **A restore starts no old slot.** The restore cancels each pending run. The cursor then gives at most one catch-up run.
 
-### Claim and retry
+## Structure
 
-1. Give the minute tick an internal operation that shares the fenced transaction and `ApplyClaim` with the public port. Only the internal operation adds recovery work. Preserve direct calls, including successive claims of later slots. Never infer dispatch permission from a public success or a cursor read.
-2. Read the row, a unique save revision and cursor together. Under the installation and namespace fences, lock the trigger and compare all three again. Check pending work first. While a lease is live, skip this trigger. Otherwise retry its pending slot before selecting new work. With none pending, use `LatestSlot(t, cursor, tickTime)` from `pkg/trigger/slot.go`. Check the result against the store clock in the transaction. Collapse missed periods into this one claim. Consider later unclaimed periods on a later tick.
-3. Commit the cursor move, claim audit and pending insert together. Key the row by namespace and `ScheduleKey(triggerID, slot)`. Bind the stable unit, trigger, UTC slot, revision, fences, unique attempt token and expiry. Return a private handle only after commit. A conflict or failed append rolls everything back. A crash before commit leaves the old cursor.
-4. Set expiry to transaction store time plus two minutes. Use the database clock on PostgreSQL and the store clock on SQLite. Sample again after lock waits for lease decisions. Tick time, audit time and skew never extend a lease. At or after expiry, compare and replace the old token and expiry under the same locks. Keep the recorded failure cause. If the previous attempt has no result, record the slot and unknown outcome once. Commit this evidence with the new attempt. Check completion first. A retry must match the saved intent and the current authority. Never apply the new-claim cursor test to a pending slot. Never repeat `ApplyClaim` or rewind the cursor. A crash after claim but before start follows this path.
+- **No claim without a run.** `ClaimDue` is the only writer of the cursor after a save or a resume, and it always writes the run. There is no second claim path.
+- **No slot from outside.** No port, route or operation takes a slot. The worker reads it from the run, and checks it again with `IsSlot` before the start.
+- **One way to start.** The activation removes `Dispatcher.Scheduled`. The job starter accepts a schedule start only from a claimed run that is not the zero value, as for a follows delivery. A start for a forge event stays refused.
 
-### Save and admission
+## The tick
 
-- Lock saves, disable, delete, pause and resume against admission. Authorize access before reading the edit snapshot. Carry its revision through validation. Compare it and recheck authority under lock. Rotate the revision on every save, even for equal slots or delete and recreate. Preserve `PutSlot`: clear on disable or non-schedule, keep an existing cursor for the same enabled frequency, otherwise take the first slot after store time. Reject stale edits without mutation.
-- In the save transaction retire the old token. For an unchanged enabled schedule, unit, saver and run-as binding, move the intent to the new revision. Preserve its retry deadline and failure count. Require a fresh attempt. On disable, deletion or replacement, including a different binding for the same minute, cancel the pending intent with a reason. Keep completed keys across saves. Record the pending slot and new cursor even when equal. Only a fresh selection can use a replacement binding. Do not transfer a pending claim to another principal. For a stale tick before claim, write that comparison once in a separate fenced tick record from trusted snapshots. The failed claim itself appends nothing.
-- At each retry, admission and outcome write, serialize with saves and fence changes. Match the current namespace, trigger, unit, revision, binding, fences, pending key and token. Require an unresolved attempt and a live lease for the holder and an expired one for takeover. Recheck enabled state, pause and slot membership. A stale holder cannot start, settle or count a failure. Check the deadline at the final conditional write. Hold the lock through commit so expiry during commit cannot admit a second writer.
-- Before protected lookups check scope and permission. At admission verify current saver and run-as authority, stored grants, jobs pool and job gates. Serialize those checks with revocation through the job write. A dispatcher read followed by a separate start leaves a race. Keep automatic start blocked until the binding and job service can enforce this boundary. Leave manual, push, upstream and drift paths unchanged.
-- In one job service transaction admit a schedule plan, persist its job ID, run-as principal, unit and schedule source with the unique namespace and schedule key, append the required audit, settle pending work and reset the failure count. Publish only after commit. Exclude revision and attempt from the key. A crash before commit rolls back the start. After commit, even with a lost reply, match the receipt to the exact intent and return the existing outcome. Retain the receipt beyond job cleanup. Stop on conflicting evidence. Never start again to resolve uncertainty.
+The durable schedule `trigger.schedule` runs one operation each minute (ADR 267 decision 18). The operation has no input that it trusts. It only does this:
 
-### Failure and restore
+1. It reads a page of due triggers: enabled, not paused, with a cursor at or before the clock of the store, in a namespace that the fence of this installation covers. A page has at most 100 triggers and at most 10 of one namespace, in the order of the namespace ID and the trigger ID.
+2. It calls `ClaimDue` for each of them, one transaction for each trigger. An error of one trigger is logged with its ID and does not stop the others.
+3. It reads the next page until none is left or 45 seconds passed. The next tick continues with the triggers that are still due.
 
-- For a definitive refusal commit the slot, safe reason, attempt outcome and consecutive count together. The admission transaction owns denial logging. The dispatcher must not append the same denial again. Name a missing grant or use `runner.pool-required` for a missing jobs pool. Scope the audit to the trusted namespace and unit. Exclude raw input and dependency errors. Write no job or success metadata. Retry at lease expiry. Count each failed attempt once, including retries of one slot. Duplicate ticks, stale tokens, crashes and indeterminate reads do not count. Roll back on audit failure. If a dependency read fails, stop before admission. Record a safe cause if the store permits it. Otherwise recover as an unknown outcome.
-- On the fifth consecutive failure pause and enqueue one notification in that transaction. Disable the trigger with the pause so public claims also fail. Block retries and new claims until explicit resume. Resume with a fresh revision and count, using the enable rule and recording disposition of the paused slot.
-- Migrate existing cursors as they stand. Do not invent pending work for past claims. Gate activation until all writers understand the new rows. Drain and reconcile before downgrade. Restore cursor, pending rows, receipts, jobs, counters and audit from one consistent point. Rotate fences and invalidate old handles. Verify clock, identity, current authority and completion history before issuing fresh attempts. Quarantine malformed or mismatched rows and uncertain history, including jobs outside the backup. Require reconciliation before replay.
+The worker then tries the pending runs, with the fairness of the follows deliveries: at most one try for each namespace in a round. Two processes that run the tick at the same time are safe, because the second claim finds no due slot (`ErrNotDue`).
+
+## The claim
+
+In one transaction, in this order:
+
+1. Check the fence and take the namespace row.
+2. Read the trigger row. It must validate and be an enabled schedule trigger that is not paused. If not, `ErrNotDue` or `ErrInvalid`.
+3. Read the clock of the store after the lock. Take the latest slot from the cursor to that time. With none, `ErrNotDue`.
+4. End an older pending run as `superseded` with the newer slot.
+5. Write the run with the target unit and the run-as principal of the trigger.
+6. Move the cursor to the first time of the frequency after the slot (`NextSlot`).
+7. Append one audit entry with the trigger, the slot, the older slot that it superseded, and the number of periods that it skipped.
+
+A failure of a step changes nothing. The same slot is due at the next tick.
+
+## The try
+
+The checks of a try, in this order. Each one that fails stops the try before the next lookup:
+
+1. The run: valid IDs, a slot in whole UTC minutes, the namespace of the fence.
+2. The trigger: it exists, validates, is enabled and not paused, the slot is a time of its frequency, and its target and its run-as principal are the ones of the run.
+3. The run-as principal: an enabled service principal of this namespace with the same ID.
+4. Its current grants and reach for the start on the target. The last saver is not checked. The saver is only the configurer in the entry.
+5. The runner pool with the purpose `jobs`, and the gates of the job service.
+
+**The commit** is `job.Store.CreateForDelivery`. It stores the job with the source kind `schedule`, the dispatch, the audit entry, the outcome `started` and the count 0 in one transaction. In it, it checks again the claim ID and `pending`, the trigger, and the principal with its grant under the grant lock.
+
+**The key.** The primary key of the run is the durable proof that a slot was used. `ScheduleKey(trigger, slot)` is the idempotency key of the job and only a second layer, because a job key names its job for 24 hours only.
+
+**Lock order**, the same as for a follows delivery: the grant lock, the fence (the namespace row), the trigger row, the run, the job rows. The claim, a save and a resume take no grant lock, except the save with a binding (`PutBound`), which takes it first. No step goes back.
+
+**The clock.** Each time comes from the clock of the store, read after the locks. When that clock moves back, a try that is planned more than 61 minutes ahead is due at once, because no wait is longer than the claim and 60 minutes.
+
+## Results
+
+The table "Results of one try" of the follows design applies, with these differences:
+
+| Result | Outcome | Reason | Count |
+| --- | --- | --- | --- |
+| A refusal by a rule or a missing right | `refused` | the code of the follows table | plus 1, and a pause at 5 |
+| The slot is not a time of the present frequency, or the trigger changed | `canceled` | `trigger-changed` | no change |
+| A newer slot is due | `superseded` | none, the row names the newer slot | no change |
+| 24 hours after the claim | `expired` | the code of the last try | no change |
+
+A refusal by the job service writes no entry of its own (`StartForDelivery`). The end of the run writes the one entry. The actor is the run-as principal, and the entry names the trigger, the slot, the reason and the last saver as the configurer. The entry of a claim has the same actor. When the server cannot resolve the principal, the entry names the actor that the dispatcher uses today for that refusal, and no value from the row.
+
+An outage of 20 minutes or more appends the notification `trigger.delivery-delayed`, one for each trigger and outage, as for a follows delivery.
+
+## Pause and resume
+
+The transaction that ends the fifth refused run in a row also sets the pause with the last reason, and appends one notification `trigger.schedule-paused` and one audit entry. A paused trigger gets no claim. A fire by hand still works, as the caller.
+
+`POST .../resume` needs `unit:manage` on the target. It clears the pause and the count, sets the cursor to the first slot after the clock of the store, and appends an audit entry that names the person. So no catch-up runs for the paused time. It checks the runner pool, as a save does. On a trigger that is not paused it changes nothing and answers 200.
+
+## Saves, deletes and restore
+
+| Change | The pending run | The cursor |
+| --- | --- | --- |
+| Another frequency | canceled, `trigger-changed` | the first slot after the save |
+| Another run-as principal | canceled, `trigger-changed` | kept |
+| Off | canceled, `trigger-changed` | none |
+| On again | none | the first slot after the save |
+| Any other save | kept | kept |
+| Delete of the trigger or of the target | canceled, `trigger-gone` or `unit-gone` | goes with the trigger |
+| Restore of a backup | canceled, `restored`, one entry for each namespace with the count | kept, so at most one catch-up run |
+
+Each cancel is in the transaction of the change and has an audit entry. The answer of a save gives `canceledDeliveries`. The backup holds the runs, the count and the pause. The staged check applies the rules of a row. The restore clears `started_by`, as for a follows delivery.
 
 ## Diagrams
 
@@ -60,82 +131,162 @@ After this change:
 
 ```mermaid
 sequenceDiagram
-tick->>Store: claim latest or recover pending
-Store-->>tick: committed attempt
-tick->>Dispatcher: present attempt
-Dispatcher->>Jobs: check and admit atomically
+participant T as Tick
+participant S as SQL store
+participant W as Delivery worker
+participant J as Job service
+T->>S: due triggers
+T->>S: ClaimDue moves the cursor and writes one pending run
+W->>S: claim one due run
+W->>J: StartForDelivery
+J->>S: job, audit entry and outcome in one transaction
 ```
 
-Modules that the change touches, and their imports on main:
+The states of a run:
+
+```mermaid
+stateDiagram-v2
+[*] --> pending: claim of a slot
+pending --> pending: outage or full job limit
+pending --> started: job stored
+pending --> refused: rule
+pending --> canceled: save, delete, restore
+pending --> superseded: newer slot
+pending --> expired: 24 hours
+```
+
+Modules that the change touches:
 
 ```mermaid
 flowchart LR
-P1[internal/api/triggers]
-P2[pkg/trigger/triggertest]
-P3[pkg/trigger]
-P4[pkg/durable]
-P1 --> P3
-P2 --> P3
-```
-
-New imports of this change (each one allowed by the module rules):
-
-- `internal/api/triggers` imports `pkg/trigger`
-
-States on main in the touched packages:
-
-```mermaid
-stateDiagram-v2
-pending
-running
-succeeded
-failed
-canceled
-```
-
-States and transitions after this change:
-
-```mermaid
-stateDiagram-v2
-[*] --> due
-due --> claimed: advance cursor and retain intent
-claimed --> started: commit receipt and job
-claimed --> claimed: replace expired attempt
-claimed --> paused: 5 failures
+P1[internal/api/triggers] --> P3[pkg/trigger]
+P2[pkg/trigger/triggertest] --> P3
+P5[internal/store/triggerstore] --> P3
+P5 --> P4[pkg/job]
+P6[pkg/job/jobtest] --> P4
 ```
 
 ## Quality attributes
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
-| reliability | 1 | plan job per period | one schedule trigger across two server processes |
-| recovery | 1 | catch-up job | one trigger after an outage |
-| timeliness | 1 | tick per minute | trigger.schedule |
+| reliability | 1 | plan job at most for a slot | one schedule trigger across two server processes |
+| recovery | 1 | catch-up job at most | one trigger after an outage |
+| reliability | 0 | claimed slots with no run after a crash | the claim |
+| timeliness | 1 | tick per minute | `trigger.schedule` |
+
+## Risks
+
+- One tick claims many triggers when many slots are at the same minute. The spread, the page and the limit of 45 seconds bound it. A claim that comes later takes the same slot.
+- A schedule that is refused each time needs 5 slots to pause. Until then each slot has one audit entry.
+- The commit takes the one grant lock of the installation, as each follows start does.
 
 ## Threat model
 
 Data flow and trust boundaries:
 
-```mermaid
-flowchart LR
-Tick --> Store --> Dispatcher --> Jobs
+```text
+tick -> ClaimDue -> run -> delivery worker -> job service
+resume route -> trigger manager -> store
+backup file -> staged check -> runs
 ```
+
+Each row names the guard of one layer. The hostile test sends its input straight to that layer. The test must fail when the guard is removed.
 
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
-| API and tick input | T | A caller forces extra runs with a foreign slot or a sub-hour frequency. | boundary check | Save allows presets and 5-field UTC cron, and refuses sub-hour and never-run. | Save lists and steps below one hour; each is refused. |
-| API and tick input | T | A caller forces extra runs with a foreign slot or a sub-hour frequency. | encode or contain | CheckClaim calls IsSlot. Store queries use placeholders. | Send a non-slot value straight to ClaimDue; it claims nothing. |
-| API and tick input | T | A caller forces extra runs with a foreign slot or a sub-hour frequency. | authorize at point of use | The tick checks the stored grants of the run-as principal. | Tick with a revoked grant; nothing starts and a record is written. |
+| Save | T | A frequency below one hour forces extra runs. | boundary check | Save allows presets and 5-field UTC cron, and refuses a gap below one hour and an expression that never runs. | Save lists and steps below one hour. Each is refused. |
+| Claim | T | A changed cursor gives a slot that the frequency does not have. | boundary check | `CheckClaim` on the selected slot. | Store a cursor between two slots. The claim takes only a time of the frequency. |
+| Run | T | A changed or restored run names another slot, namespace, target or principal. | boundary check | Checks 1 and 2 of a try. | Change one field at a time. No job starts, and one entry is written. |
+| Claim | T | Two processes claim one slot. | limit | The cursor moves in the transaction, and the primary key of the run. | Race two claims. One run and one entry. |
+| Commit | E | The binding, the frequency or the grant changes after the checks. | authorize at point of use | The checks of the commit. | Pause before the commit, then rebind, change the frequency, disable and revoke, on both stores. |
+| Commit | T | A worker with an old claim commits. | limit | The claim ID and `pending`. | Claim two times, then commit with the first claim. |
+| Try | E | The run uses the grants of the last saver. | authorize at point of use | Only the run-as principal is checked. | Remove the grant of the principal and keep the one of the saver. Refused. Then the reverse. Started. |
+| Tick | D | One namespace takes the whole tick. | limit | At most 10 triggers of a namespace in a page. | 1000 due triggers in one namespace and 1 in another. |
+| Worker | D | An outage makes endless tries. | limit | The waits, the newer slot and 24 hours. | Fail each try with a controlled clock and count the tries. |
+| Worker | D | An outage pauses each schedule. | fail closed and record | Only `refused` counts. | Fail each read of a try for 5 slots. No pause. |
+| Worker | R | A refusal has no record, or two. | fail closed and record | The outcome, the count and the entry are one transaction with one writer. | Fail the audit write. The run stays pending and the count does not change. |
+| Resume | E | A person with no right starts a paused schedule again. | authorize at point of use | `unit:manage` in the route and in the manager. | Call each layer without the grant. 404 or 403 as for a save, and one denied entry. |
+| Restore | T | A backup starts an old slot. | fail closed | The restore cancels pending runs. | Restore a pending run that is due. No try runs. |
 
-## Contracts
+## Failure modes
 
-**trigger**
+| Step | Failure | Retry | State after |
+| --- | --- | --- | --- |
+| Claim | The process stops before the commit. | The next tick. | The slot is still due. |
+| Start | The process stops after the claim. | The worker, when the claim of the try and its wait end. | One pending run. |
+| Commit | The answer is lost. | The next claim of a try finds no pending run. | One job. |
+| Try | A dependency is down, or a job limit is full. | 1, 5, 15 and 60 minutes, then each 60 minutes. | `pending`, then `started`, `superseded` or `expired`. |
+| Tick | An outage misses periods. | The next tick claims the latest slot only. | One run. |
 
-- Invariant: One slot of one trigger starts at most one plan job.
-- Invariant: Missed slots collapse to the latest slot.
-- Invariant: The trigger holds the stable unit ID.
-- A public claim commits the cursor and audit together.
-- A retry uses the original schedule key and a new token.
+## Activation
+
+The run-as principal of a schedule trigger, the proof in the job service and the delivery engine must exist first. Then one pull request starts the tick, removes `Dispatcher.Scheduled` and removes the refusal of a schedule start in the dispatcher and in the job starter. Before it, no production code calls `ClaimDue`. No tag shipped a trigger table, so each dialect gets the tables in its baseline, with no conversion.
+
+A schedule plan that reads an output of another unit stays refused, as on main. A later change decides its proof.
+
+## Contract
+
+Times are Unix milliseconds in the store and RFC 3339 in UTC in the JSON.
+
+**Ports in `pkg/trigger`.** These replace the present `ClaimDue`, which takes a slot, and add three methods to `Store`:
+
+```go
+// DueTriggers returns up to limit due triggers after the cursor after, at most
+// perNamespace of one namespace, in the order of the namespace ID and the
+// trigger ID. The clock of the store decides what is due.
+DueTriggers(ctx context.Context, after DueCursor, limit, perNamespace int) ([]DueTrigger, error)
+// ClaimDue takes the latest due slot of the trigger and writes its pending
+// run. It returns ErrNotDue, ErrNotFound, ErrInvalid, namespace.ErrFenced and
+// audit.ErrInvalidEntry. e holds the actor; the store adds the slots.
+ClaimDue(ctx context.Context, ns namespace.Name, id ID, fence namespace.Fence, e audit.Entry) (time.Time, error)
+// Resume ends the pause of the trigger. It returns ErrNotFound, ErrInvalid for
+// a trigger of another kind, and namespace.ErrFenced.
+Resume(ctx context.Context, ns namespace.Name, id ID, fence namespace.Fence, e audit.Entry) error
+// LastRun returns the newest run of the trigger, or ErrNotFound.
+LastRun(ctx context.Context, ns namespace.Name, id ID) (Run, error)
+
+type DueCursor struct {
+	Namespace namespace.ID
+	Trigger   ID
+}
+type DueTrigger struct {
+	Cursor DueCursor
+	Name   namespace.Name
+}
+```
+
+`Claim`, `Wait` and `End` of `DeliveryStore` also serve the runs. `ClaimedDelivery` gets the method `Slot() (time.Time, bool)`, and `job.DeliveryRef` gets the field `Slot time.Time`, which is zero for a follows delivery. A value has a version or a slot, never both, and the constructor checks it.
+
+**Tables.** IDs, outcomes and codes are `TEXT`. Times and counts are `INTEGER` on SQLite and `BIGINT` on PostgreSQL.
+
+`schedule_runs`, primary key (`namespace_id`, `trigger_id`, `slot_ms`):
+
+| Column | Meaning |
+| --- | --- |
+| `namespace_id`, `trigger_id`, `slot_ms` | what the run is for |
+| `target_unit_id`, `run_as_id` | the values of the trigger at the claim, `run_as_id` can be empty |
+| `outcome`, `reason`, `limit_name`, `limit_value`, `job_id`, `started_by` | as in `follows_deliveries` |
+| `newer_slot_ms` | only for `superseded`, else 0 |
+| `claimed_at_ms`, `ended_at_ms` | `ended_at_ms` is 0 while pending |
+| `attempt_count`, `next_attempt_ms`, `claim_id`, `outage_since_ms`, `notified_at_ms` | as in `follows_deliveries` |
+
+The partial indexes are (`namespace_id`, `next_attempt_ms`) for the pending rows and (`namespace_id`, `ended_at_ms`) for the rows that can go. The claim deletes old rows with the rule of the follows design.
+
+`triggers` gets `failed_starts` (default 0), `paused_at_ms` (0 when not paused) and `pause_reason` (default empty). An index on the cursor of enabled triggers that are not paused serves `DueTriggers`.
+
+**`GET .../triggers/{trigger_id}`** (`unit:read` on the target, as today). A schedule trigger gets:
+
+```json
+{"nextSlot": "2026-12-23T01:22:00Z", "failedStarts": 5,
+  "paused": {"at": "2026-12-22T01:22:04Z", "reason": "runner.pool-required"},
+  "run": {"slot": "2026-12-22T01:22:00Z", "state": "refused", "reason": "runner.pool-required",
+    "attempts": 1, "claimedAt": "2026-12-22T01:22:02Z", "endedAt": "2026-12-22T01:22:04Z"}}
+```
+
+`paused` is not there when the trigger is not paused, and `run` is not there before the first claim. A paused trigger and one that is off have no `nextSlot`. A pending run has `nextAttemptAt` and `expiresAt` in place of `endedAt`. `started` adds `job.id`, and `superseded` adds `newerSlot`.
+
+**`POST .../triggers/{trigger_id}/resume`** (`unit:manage` on the target), no body. It answers 200 with the trigger. Errors: 400 `trigger.invalid` (`trigger.ErrInvalid`) for a trigger of another kind, 404 as for each trigger route, and 409 `runner.pool-required` (`runner.ErrPoolRequired`).
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
