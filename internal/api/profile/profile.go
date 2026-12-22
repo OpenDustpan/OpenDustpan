@@ -188,8 +188,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // tool-neutral APIs, with the classes of the profile service.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
 	if errors.Is(err, profileattachsvc.ErrNoPrincipal) && err.Error() != profileattachsvc.ErrNoPrincipal.Error() {
-		faultlog.LogInternal(ctx, h.logger, "record the refusal of an attachment authority", faultlog.Cause(err),
-			errcode.ProfileAttachmentAuthority)
+		// The answer is the refusal, so this line is the only trace of the entry.
+		faultlog.LogFault(ctx, h.logger, "audit append of a refused attachment failed", faultlog.Cause(err),
+			"audit.append")
 	}
 
 	problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: profileErrors}.Write(ctx, w, err)

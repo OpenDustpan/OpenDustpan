@@ -1,9 +1,11 @@
 package profile_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -368,9 +370,12 @@ func (lostAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.En
 func TestAttachWithoutPrincipalHidesTheDatabase(t *testing.T) {
 	t.Parallel()
 
+	var log bytes.Buffer
+
 	f := buildFixtureWith(t, noMiddleware,
 		func(cfg *apiprofile.Config, store *sqlite.Store, _ *namespace.Service) {
 			cfg.Attachments = testAttachments(t, store, lostAudit{Store: store}, cfg.Profiles, cfg.Authorizer)
+			cfg.Logger = slog.New(slog.NewJSONHandler(&log, nil))
 		})
 	f.create(t, "aws", minimalDoc)
 
@@ -378,6 +383,12 @@ func TestAttachWithoutPrincipalHidesTheDatabase(t *testing.T) {
 	if got.code != http.StatusForbidden || !strings.Contains(got.body, "profile.attachment-authority") ||
 		strings.Contains(got.body, "db.internal") {
 		t.Errorf("attach = %d %s, want the fixed text", got.code, got.body)
+	}
+
+	// The operator needs a trace of the lost entry, with no text of the database.
+	if text := log.String(); !strings.Contains(text, `"op":"audit.append"`) || strings.Contains(text, `"status":500`) ||
+		strings.Contains(text, "db.internal") {
+		t.Errorf("log = %s, want one line for the lost audit entry", text)
 	}
 }
 
