@@ -26,7 +26,12 @@ func TestTokenFreshCheck(t *testing.T) {
 	signedIn := func(at time.Time) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
 			return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
-				At: at, Provider: "test", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+				At: at, Provider: "test",
+				Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+				Owner: session.Owner{
+					ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+					Kind: "", BreakGlass: false,
+				},
 			})
 		}
 	}
@@ -42,7 +47,12 @@ func TestTokenFreshCheck(t *testing.T) {
 			name: "sign-in with no session", refuse: true,
 			with: func(ctx context.Context) context.Context {
 				return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-					At: now, Provider: "test", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+					At: now, Provider: "test",
+					Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+					Owner: session.Owner{
+						ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+						Kind: "", BreakGlass: false,
+					},
 				})
 			},
 		},
@@ -93,16 +103,22 @@ func TestTokenFreshCheckAsksTheRule(t *testing.T) {
 		}
 
 		checker.SetStepRule(
-			func(context.Context, sessionauth.SignIn, time.Duration) (sessionauth.StepVerdict, error) {
-				return verdict, nil
-			})
+			func(context.Context, sessionauth.SignIn, time.Duration) (sessionauth.StepAnswer, error) {
+				return sessionauth.StepAnswer{Path: "", Verdict: verdict}, nil
+			},
+		)
 
 		check := tokenFreshCheck(
 			nil, func() *sessionauth.Checker { return checker }, time.Now, slog.New(slog.DiscardHandler),
 		)
 
 		ctx := sessionauth.WithSignIn(sessionauth.WithSession(t.Context()), sessionauth.SignIn{
-			At: time.Now(), Provider: "local", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+			At: time.Now(), Provider: "local",
+			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+			Owner: session.Owner{
+				ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+				Kind: "", BreakGlass: false,
+			},
 		})
 
 		if err := check(ctx, "alice"); errors.Is(err, identity.ErrDenied) != refuse || (err != nil) != refuse {

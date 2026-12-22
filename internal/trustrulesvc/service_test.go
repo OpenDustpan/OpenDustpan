@@ -689,7 +689,12 @@ func freshSessionContext(t *testing.T) context.Context {
 	ctx := sessionauth.WithSession(t.Context())
 
 	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-		At: exchangeNow(), Provider: "password", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+		At: exchangeNow(), Provider: "password",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
 	})
 }
 

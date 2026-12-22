@@ -283,6 +283,8 @@ const (
 	ErrorCodeMfaCeremonyFailed                     ErrorCode = "mfa.ceremony-failed"
 	ErrorCodeMfaCeremonyNotOpen                    ErrorCode = "mfa.ceremony-not-open"
 	ErrorCodeMfaCeremonyWrongPerson                ErrorCode = "mfa.ceremony-wrong-person"
+	ErrorCodeMfaEnrollmentCodeInvalid              ErrorCode = "mfa.enrollment-code-invalid"
+	ErrorCodeMfaEnrollmentCodeNotFound             ErrorCode = "mfa.enrollment-code-not-found"
 	ErrorCodeMfaFreshStepRequired                  ErrorCode = "mfa.fresh-step-required"
 	ErrorCodeMfaPasskeyExists                      ErrorCode = "mfa.passkey-exists"
 	ErrorCodeMfaPasskeyInvalid                     ErrorCode = "mfa.passkey-invalid"

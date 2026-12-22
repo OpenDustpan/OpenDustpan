@@ -21,11 +21,14 @@ const freshStepCode = "mfa.fresh-step-required"
 // stepRoute is a route that needs a fresh step.
 type stepRoute struct{ name, path, body string }
 
-// sensitiveState is an OpenTofu state with one sensitive output.
-const sensitiveState = `{"version":4,"serial":1,"lineage":"l1","resources":[],` +
-	`"outputs":{"password":{"value":"made-up-value","type":"string","sensitive":true}}}`
+// sensitiveState is an OpenTofu state with one sensitive attribute.
+const sensitiveState = `{"version":4,"terraform_version":"1.11.0","serial":1,"lineage":"l1","outputs":{},` +
+	`"resources":[{"mode":"managed","type":"terraform_data","name":"x",` +
+	`"provider":"provider[\"terraform.io/builtin/terraform\"]","instances":[{"schema_version":0,` +
+	`"attributes":{"token":"made-up-value"},` +
+	`"sensitive_attributes":[[{"type":"get_attr","value":"token"}]]}]}]}`
 
-// seedReveal makes a workspace with a sensitive output and a stack, makes alice
+// seedReveal makes a workspace with a sensitive attribute and a stack, makes alice
 // an administrator of their namespace, and returns the routes of the test.
 func (s mfaServer) seedReveal(t *testing.T) []stepRoute {
 	t.Helper()
@@ -64,13 +67,16 @@ func (s mfaServer) seedReveal(t *testing.T) []stepRoute {
 	admin(http.MethodPost, "/api/stacks/acme/web", `{"stackName":"prod"}`, http.StatusOK)
 
 	id := func(path string) string {
-		var doc struct {
-			Data struct {
-				ID string `json:"id"`
-			} `json:"data"`
+		type resource struct {
+			ID string `json:"id"`
 		}
 
-		if err := json.Unmarshal(admin(http.MethodGet, path, "", http.StatusOK), &doc); err != nil || doc.Data.ID == "" {
+		var doc struct {
+			Data resource `json:"data"`
+		}
+
+		err := json.Unmarshal(admin(http.MethodGet, path, "", http.StatusOK), &doc)
+		if err != nil || doc.Data.ID == "" {
 			t.Fatalf("GET %s: no data.id (%v)", path, err)
 		}
 
@@ -82,8 +88,9 @@ func (s mfaServer) seedReveal(t *testing.T) []stepRoute {
 	return []stepRoute{
 		{name: "token", path: "/api/dustpan/v1/me/tokens", body: `{"name":"laptop"}`},
 		{
-			name: "TFE reveal", path: "/api/v2/state-versions/" + version + "/actions/reveal",
-			body: `{"data":{"type":"state-version-reveals","attributes":{"path":"outputs.password.value"}}}`,
+			name: "TFE reveal",
+			path: "/api/v2/state-versions/" + version + "/actions/reveal",
+			body: `{"data":{"type":"state-version-reveals","attributes":{"path":"/resources/0/instances/0/attributes/token"}}}`,
 		},
 		{
 			name: "Pulumi reveal", path: "/api/stacks/acme/web/prod/state/latest/reveal",
@@ -113,7 +120,7 @@ func (s mfaServer) step(t *testing.T, signIn *httptest.ResponseRecorder, route s
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, route.path, strings.NewReader(route.body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", localPublicURL)
-	r.Header.Set("X-Dustpan-CSRF", s.readSession(t, cookie).csrf)
+	r.Header.Set("X-Dustpan-Csrf", s.readSession(t, cookie).csrf)
 	r.Header.Set("Cookie", sessionauth.Cookie+"="+cookie+"; "+
 		sessionauth.AccessCookie+"="+cookieOf(signIn, sessionauth.AccessCookie))
 
@@ -133,6 +140,11 @@ func (s mfaServer) wantStep(t *testing.T, what string, signIn *httptest.Response
 		rec := s.step(t, signIn, route)
 		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
 			t.Errorf("%s: %s = %d, want the step to pass: %s", what, route.name, rec.Code, rec.Body)
+		}
+
+		// The TFE row reveals the value, so its absence in a refusal has a meaning.
+		if route.name == "TFE reveal" && !strings.Contains(rec.Body.String(), "made-up-value") {
+			t.Errorf("%s: %s = %d with no value: %s", what, route.name, rec.Code, rec.Body)
 		}
 	}
 }
@@ -178,7 +190,7 @@ func (s mfaServer) wantNoStep(t *testing.T, what string, signIn *httptest.Respon
 			t.Errorf("%s: %s = %d, want 403 %s: %s", what, route.name, rec.Code, freshStepCode, body)
 		}
 
-		if !strings.Contains(body, "/sign-in/") || strings.Contains(body, "made-up-value") {
+		if !strings.Contains(body, sessionauth.LocalSignInPath) || strings.Contains(body, "made-up-value") {
 			t.Errorf("%s: %s: no path of a new sign-in, or the secret value: %s", what, route.name, body)
 		}
 	}
@@ -196,8 +208,9 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	routes := s.seedReveal(t)
 	reveals := routes[1:]
 
-	// A window under the idle time of a session, so that the session outlives it.
-	policy := s.do(t, http.MethodPatch, "/api/server/session-policy", `{"freshAuthSeconds":300}`, administrator())
+	// A window under the life of the access cookie, so that the window decides and
+	// not the end of the cookie.
+	policy := s.do(t, http.MethodPatch, "/api/server/session-policy", `{"freshAuthSeconds":60}`, administrator())
 	wantAnswer(t, "window", policy, http.StatusOK, "")
 	s.set(t, `{"freshAuthEnabled":true}`)
 
@@ -222,6 +235,6 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	wantAnswer(t, "TOTP", factor, http.StatusNoContent, "")
 	s.wantStep(t, "a new second factor", factor, routes)
 
-	ahead.Store(int64(6 * time.Minute))
+	ahead.Store(int64(2 * time.Minute))
 	s.wantNoStep(t, "an old second factor", factor, routes)
 }

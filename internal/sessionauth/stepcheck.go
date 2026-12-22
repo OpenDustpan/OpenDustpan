@@ -63,6 +63,9 @@ type StepFacts struct {
 	SSOProviderExists bool
 	// RequireForAll is the effective value of the setting mfa.requireForAll.
 	RequireForAll bool
+	// MFAOn is the effective value of the setting mfa.enabled. It changes no
+	// verdict, only the path of the new sign-in (NewSignInPath).
+	MFAOn bool
 }
 
 // passwordCounts reports whether a fresh fact of the kind password gives a
