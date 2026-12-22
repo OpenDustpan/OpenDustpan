@@ -48,6 +48,10 @@ While a group is trusted, the server SHALL accept an add of a member from the id
 - **WHEN** the identity provider removes a member from a trusted protected group while full sync is off
 - **THEN** the server suspends the membership
 
+#### Scenario: Suspended member of a trusted group
+- **WHEN** the identity provider names a trusted group again for a person whose membership in it is suspended
+- **THEN** the membership stays suspended
+
 ### Requirement: Refusal without a fresh step
 
 While the setting `freshAuthEnabled` is on, if the caller has no fresh authentication, then the server SHALL refuse the trust change with 403.

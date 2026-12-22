@@ -517,6 +517,7 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AFailedMapperReadChangesNothingAndReturnsTheError", testFailedMapper},
 		{"AFailedWriteChangesNothingAndReturnsTheError", testFailedWrite},
 		{"AFailedAuditWriteChangesNothing", testFailedAudit},
+		{"AFailedAuditWriteChangesNoTrust", "", testFailedAuditTrust},
 	}
 
 	for _, tc := range cases {

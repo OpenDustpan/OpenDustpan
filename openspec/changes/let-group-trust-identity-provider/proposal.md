@@ -21,7 +21,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Trust or full sync change without a fresh step | The server answers 403 with error code mfa.fresh-step-required and names the way to get a fresh step. Do the fresh step, then repeat the call. | `curl -s $SERVER/api/dustpan/v1/me/freshness` |
-| Trust change by a caller whose reach does not cover the group | The server answers 403 and names the missing reach. Ask a caller whose reach covers the group to set trust. | `curl -s -H "Authorization: Bearer $TOKEN" $SERVER/api/dustpan/v1/me/access` |
+| Trust change by a caller whose reach does not cover the group | The server answers 403 and names the group. The audit entry names the missing actions. Ask a caller whose reach covers the group to set trust. | `curl -s -H "Authorization: Bearer $TOKEN" $SERVER/api/dustpan/v1/me/access` |
 
 Evidence for the claims above:
 
@@ -36,6 +36,7 @@ Evidence for the claims above:
 - New route PUT and DELETE /api/server/groups/{id}/trust sets and clears the group attribute trusted from the identity provider, with setter and time, default off. It needs a fresh step and the reach cover check of the dependency. Changes on one group run in one write transaction, the last commit wins, and each is audited.
 - Trust overrides the protected-group refusal for that group, as ADR 70 decision 16 says. A group that a person closed with the switch of ADR 70 decision 15 stays closed. A cleared group refuses the add again.
 - The membership function skips the protected-group refusal for a trusted group, and for every group when full sync is on. A sync reads the trust value committed when it starts. A removed and recreated group has a new stable ID and starts not trusted.
+- The trust stays when the group gets a stronger role later. The change refuse-protecting-grant-without-trust-decision closes this case: it also covers a group that is trusted already.
 - When full sync is on, each removal is final with no suspension.
 - Trust lifts only the protected-group refusal. The cover rule of a member add stays, because ADR 70 decision 16 lifts decision 14 only.
 - The rules go into the one function `ApplyGroupClaims` (`internal/store/groupclaims/groupclaims.go`), after the closed and protected rules of one-membership-function-identity-provider. This change takes over its trusted, full-sync, closed-plus-trusted and closed-plus-full-sync cases and the race with a trust change.

@@ -57,3 +57,34 @@ func TestSchemaRefusesHalfATrust(t *testing.T) {
 		t.Fatalf("insert of a whole trust: %v", err)
 	}
 }
+
+// TestGroupWithHalfATrustGivesNoTrust proves the check of the claim read alone,
+// as if the schema held a row with a setter and no time: the group is not
+// trusted for the identity provider.
+func TestGroupWithHalfATrustGivesNoTrust(t *testing.T) {
+	t.Parallel()
+
+	s := openUnmanagedScansInternalStore(t)
+
+	for _, stmt := range []string{
+		`ALTER TABLE principal_groups DROP CONSTRAINT principal_groups_trust_check`,
+		`INSERT INTO principal_groups
+		(id, name, name_key, description, source, created_at_ms, updated_at_ms, trusted_by, trusted_at_ms)
+		VALUES ('grp-half', 'half', 'half', '', 'local', 1, 1, 'ann', NULL)`,
+	} {
+		if _, err := s.pool.Exec(t.Context(), stmt); err != nil {
+			t.Fatalf("make the damaged row: %v", err)
+		}
+	}
+
+	tx := claimTx{claimReads: claimReads{q: s.queries}, srv: serverAuditTx{q: s.queries}}
+
+	info, ok, err := tx.Group(t.Context(), "grp-half")
+	if err != nil || !ok {
+		t.Fatalf("read the group: found %t, %v", ok, err)
+	}
+
+	if info.TrustedBy != "" {
+		t.Fatalf("trusted by %q, want no trust", info.TrustedBy)
+	}
+}
