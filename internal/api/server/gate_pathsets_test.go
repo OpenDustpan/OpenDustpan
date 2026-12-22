@@ -228,7 +228,10 @@ func checkOneRefusalEntry(t *testing.T, entries []audit.Entry, outcome audit.Out
 
 	for i := range entries {
 		e := &entries[i]
-		if e.Action == gate.AuditSetPathSet || e.Action == gate.AuditDeletePathSet {
+		if slices.Contains([]string{
+			gate.AuditSetPathSet, gate.AuditDeletePathSet,
+			gate.AuditSetOwnershipRule, gate.AuditDeleteOwnershipRule,
+		}, e.Action) {
 			t.Errorf("a refused write has the entry %+v", e)
 		}
 

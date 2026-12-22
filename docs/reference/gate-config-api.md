@@ -101,12 +101,14 @@ A change (`PUT` or `DELETE`) works with a console session or an access token
 while the installation setting
 [`freshAuthEnabled`](../guides/approval-rules.md#the-setting-freshauthenabled)
 is off, which is the default. While the setting is on, a change needs a console
-session with a recent sign-in. Some changes of an ownership rule are the only
-exception (see [the changes that an access token can make](#changes-that-an-access-token-can-make)). An access token never gives one, so a change with
+session with a recent sign-in. An access token never gives one, so a change with
 a token then fails with 403 and the code `mfa.fresh-step-required`. Sign in to
 the console again and repeat the call with the session (see
-[Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
-server writes an audit entry for each successful change.
+[Sign in for a change](#sign-in-for-a-change)). The only exception is some changes
+of an ownership rule (see
+[the changes that an access token can make](#changes-that-an-access-token-can-make)).
+A read works with a token. The server writes an audit entry for each successful
+change.
 
 ## List starter packs
 
@@ -664,9 +666,10 @@ condition too. When a set changes the mode of an ownership rule, the entry holds
 old and the new mode, as the change `ownership-rule/<id>.mode`.
 
 A refused write of an ownership rule has the outcome `denied`, or `failure` when
-the answer is a 5xx status. Its reason starts with the error code. After the
-action is allowed, the reason also holds the scope and the ID of the rule, for
-example `namespace/acme/net`, and, for a rule that is not valid, the cause.
+the answer is a 5xx status. When the caller does not have the action, the reason
+names the method and the route. When the caller has the action, the reason starts
+with the error code. It also holds the scope and the ID of the rule, for example
+`namespace/acme/net`, and, for a rule that is not valid, the cause.
 
 ## Errors
 
