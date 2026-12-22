@@ -1287,6 +1287,7 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 		last = p.HeldToken
 	case p.Claims == 0:
 		return op, nil
+	default:
 	}
 
 	p.HeldToken = 0
@@ -1343,19 +1344,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return m.dispatch(ctx, next, c, now)
 	}
 
-	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind.Changes() &&
-		(next.Phases[next.Current].Kind != job.PhaseDeliver || !next.ChangeBegan()) {
-		if err := m.checkManualLock(next); err != nil {
+	if c.Event == job.EventClaim && next.Current < len(next.Phases) {
+		if err := m.checkPhaseClaim(next, now); err != nil {
 			return err
 		}
-
-		if err := m.checkFreeze(next, now); err != nil {
-			return err
-		}
-	}
-
-	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
-		next.Phases[next.Current].StateVersion = ""
 	}
 
 	if f, ok := changes[c.Event]; ok {
@@ -1363,6 +1355,25 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	return nil
+}
+
+// checkPhaseClaim checks the manual lock and the freeze for a claim of a phase that
+// changes, as the SQL adapters do. It clears the state version of a plan phase.
+func (m *memDB) checkPhaseClaim(next *job.Job, now time.Time) error {
+	p := &next.Phases[next.Current]
+	if p.Kind == job.PhasePlan {
+		p.StateVersion = ""
+	}
+
+	if !p.Kind.Changes() || p.Kind == job.PhaseDeliver && next.ChangeBegan() {
+		return nil
+	}
+
+	if err := m.checkManualLock(next); err != nil {
+		return err
+	}
+
+	return m.checkFreeze(next, now)
 }
 
 // checkDestroyProof checks the approval of a destroy. kind is the kind of the

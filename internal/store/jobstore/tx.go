@@ -143,6 +143,13 @@ type Query struct {
 // nothing, which may run again after each of its claims.
 const AnyClaim int64 = -1
 
+// KnowsClaim reports whether an operation may run again for a caller that knows
+// the claim last. token is the token of the last claim of the operation. An
+// operation with no claim has the token 0 and passes.
+func KnowsClaim(token, last int64) bool {
+	return last == AnyClaim || token == 0 || token == last
+}
+
 // Tx reads and writes the rows of one transaction. An adapter implements it
 // over its queries. Every method runs in the transaction that Runner.Write or
 // Runner.Read opened, after the check of the installation state and the

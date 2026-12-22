@@ -1035,7 +1035,7 @@ func restartDurable(
 		return "", false, fmt.Errorf("read durable operation: %w", err)
 	}
 
-	if last != jobstore.AnyClaim && row.ClaimToken != 0 && row.ClaimToken != last {
+	if !jobstore.KnowsClaim(row.ClaimToken, last) {
 		return "", false, durable.ErrFinished
 	}
 

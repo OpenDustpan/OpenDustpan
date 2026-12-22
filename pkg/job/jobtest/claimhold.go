@@ -42,6 +42,10 @@ func claimStops() []claimStop {
 	}
 }
 
+// secondClaim is the count of claims of a phase after its takeover, and the least
+// token of that claim.
+const secondClaim = 2
+
 // testClaimHeld checks that a stop that starts between the dispatch and the
 // claim gives the runner no phase, and that the phase runs one time after it.
 func testClaimHeld(t *testing.T, h Harness) {
@@ -56,15 +60,7 @@ func testClaimHeld(t *testing.T, h Harness) {
 
 		// The second poll finds no operation: the held phase left the queue.
 		for range 2 {
-			if a, err := h.Claimer.Claim(
-				t.Context(),
-				request(runnerOne, longRenew, kind),
-			); !errors.Is(
-				err,
-				durable.ErrNoWork,
-			) {
-				t.Fatalf("%s: Claim = %s, %v; want ErrNoWork", tc.name, a.Job.ID, err)
-			}
+			claimsNothing(t, h, runnerOne, kind)
 		}
 
 		held := checkHeld(t, h, &j, tc, 1)
@@ -84,17 +80,35 @@ func testClaimHeld(t *testing.T, h Harness) {
 			t.Fatalf("%s: reconcile after the stop = %+v; want one dispatch", tc.name, res)
 		}
 
-		a := claimOf(t, h, runnerOne, longRenew, kind)
-		if p := &a.Job.Phases[0]; a.Job.ID != j.ID || p.Claims != 2 || p.HeldToken != 0 || a.Claim.Claim.Token < 2 {
-			t.Fatalf("%s: claim after the stop = %s, phase %+v, token %d; want the job, 2 claims, a later token",
-				tc.name, a.Job.ID, p, a.Claim.Claim.Token)
-		}
-
-		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
-			t.Fatalf("%s: Release = %v", tc.name, err)
-		}
-
+		checkRunsAgain(t, h, &j, tc)
 		cancelJob(t, h, f, j.ID)
+	}
+}
+
+// checkRunsAgain checks that a runner gets the job j after the stop tc, with a
+// later token, and gives it back.
+func checkRunsAgain(t *testing.T, h Harness, j *job.Job, tc claimStop) {
+	t.Helper()
+
+	a := claimOf(t, h, runnerOne, longRenew, runnerKind(j))
+	if p := &a.Job.Phases[0]; a.Job.ID != j.ID || p.Claims != secondClaim || p.HeldToken != 0 ||
+		a.Claim.Claim.Token < secondClaim {
+		t.Fatalf("%s: claim after the stop = %s, phase %+v, token %d; want the job, 2 claims, a later token",
+			tc.name, a.Job.ID, p, a.Claim.Claim.Token)
+	}
+
+	if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+		t.Fatalf("%s: Release = %v", tc.name, err)
+	}
+}
+
+// claimsNothing checks that the claimer gives owner no phase of kind.
+func claimsNothing(t *testing.T, h Harness, owner string, kind durable.Kind) {
+	t.Helper()
+
+	a, err := h.Claimer.Claim(t.Context(), request(owner, longRenew, kind))
+	if !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim of %s = %s, %v; want ErrNoWork", owner, a.Job.ID, err)
 	}
 }
 
@@ -169,7 +183,7 @@ func testClaimHoldTakeover(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 
-	for i, step := range []string{stepPrepare, "apply"} {
+	for i, step := range []string{stepPrepare, stepApply} {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: changeSteps()})
 		unit := fixture{fence: f.fence, unit: j.Spec.Unit}
 		a := claimOf(t, h, runnerOne, longRenew, runnerKind(&j))
@@ -181,19 +195,15 @@ func testClaimHoldTakeover(t *testing.T, h Harness) {
 		lockUnit(t, h, unit)
 		lapse(t, h, a)
 
-		if got, err := h.Claimer.Claim(t.Context(), request("runner-2", longRenew, runnerKind(&j))); !errors.Is(
-			err, durable.ErrNoWork,
-		) {
-			t.Fatalf("takeover after %s = %s, %v; want ErrNoWork", step, got.Job.ID, err)
-		}
+		claimsNothing(t, h, "runner-2", runnerKind(&j))
 
-		if step == "apply" {
+		if step == stepApply {
 			assertState(t, h, j.ID, job.StateFailed)
 
 			continue
 		}
 
-		held := checkHeld(t, h, &j, claimStops()[1], 2)
+		held := checkHeld(t, h, &j, claimStops()[1], secondClaim)
 		unlockUnit(t, h, unit)
 		apply(t, h, unit, dispatch(&held))
 
@@ -243,7 +253,7 @@ func testClaimHoldDeliver(t *testing.T, h Harness) {
 			t.Fatalf("takeover before the commit = %s, %v; want ErrNoWork", b.Job.ID, err)
 		}
 
-		checkHeld(t, h, &stored, claimStops()[1], 2)
+		checkHeld(t, h, &stored, claimStops()[1], secondClaim)
 	}
 }
 
@@ -260,10 +270,7 @@ func testClaimUnitGone(t *testing.T, h Harness) {
 		t.Fatalf("RemoveUnit = %v", err)
 	}
 
-	a, err := h.Claimer.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
-	if !errors.Is(err, durable.ErrNoWork) {
-		t.Fatalf("Claim = %s, %v; want ErrNoWork", a.Job.ID, err)
-	}
+	claimsNothing(t, h, runnerOne, runnerKind(&j))
 
 	got := jobOf(t, h, j.ID)
 	if got.State != job.StateFailed || got.Reason == "" {
@@ -288,7 +295,7 @@ func testHoldHostile(t *testing.T, h Harness) {
 		{"a plan phase", job.OperationPlan, "", job.EndComplete},
 		{"no end", job.OperationRefresh, "", ""},
 		{"an end that keeps the operation in the queue", job.OperationRefresh, "", job.EndRelease},
-		{"a claim that began a change", job.OperationRefresh, "apply", job.EndComplete},
+		{"a claim that began a change", job.OperationRefresh, stepApply, job.EndComplete},
 	} {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: changeSteps()})
 		a := claimOf(t, h, runnerOne, longRenew, runnerKind(&j))

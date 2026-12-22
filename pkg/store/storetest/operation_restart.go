@@ -30,28 +30,28 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 	for _, tc := range []struct {
 		name string
 		// end brings the operation of the claim c to its state.
-		end  func(s durable.Store, ctx context.Context, c durable.Claim) error
+		end  func(ctx context.Context, s durable.Store, c durable.Claim) error
 		want error
 		// state is the state of the operation after the restart.
 		state durable.State
 		steps int
 	}{
-		{"succeeded", durable.Store.Complete, nil, durable.StatePending, 0},
-		{"pending", durable.Store.Release, nil, durable.StatePending, 1},
+		{"succeeded", complete, nil, durable.StatePending, 0},
+		{"pending", release, nil, durable.StatePending, 1},
 		{
-			"running", func(durable.Store, context.Context, durable.Claim) error { return nil },
+			"running", func(context.Context, durable.Store, durable.Claim) error { return nil },
 			nil, durable.StateRunning, 1,
 		},
-		{"failed", func(s durable.Store, ctx context.Context, c durable.Claim) error {
+		{"failed", func(ctx context.Context, s durable.Store, c durable.Claim) error {
 			return s.Fail(ctx, c, durable.Failure{Message: "no", Final: true, RetryAfter: 0})
 		}, durable.ErrFinished, durable.StateFailed, 1},
-		{"canceled", func(s durable.Store, ctx context.Context, c durable.Claim) error {
+		{"canceled", func(ctx context.Context, s durable.Store, c durable.Claim) error {
 			return errors.Join(s.Release(ctx, c), s.Cancel(ctx, c.Operation))
 		}, durable.ErrFinished, durable.StateCanceled, 1},
 		{"ended by a later claim", completeLater, durable.ErrFinished, durable.StateSucceeded, 1},
 		{"given back by a later claim", releaseLater, durable.ErrFinished, durable.StatePending, 1},
-		{"held by a later claim", func(s durable.Store, ctx context.Context, c durable.Claim) error {
-			_, err := claimLater(s, ctx, c)
+		{"held by a later claim", func(ctx context.Context, s durable.Store, c durable.Claim) error {
+			_, err := claimLater(ctx, s, c)
 
 			return err
 		}, durable.ErrFinished, durable.StateRunning, 1},
@@ -62,7 +62,7 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 			w := newWorld(t)
 			c := restartClaim(t, w)
 
-			if err := tc.end(w.Durable, t.Context(), c); err != nil {
+			if err := tc.end(t.Context(), w.Durable, c); err != nil {
 				t.Fatalf("end the operation = %v", err)
 			}
 
@@ -110,10 +110,11 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 
 	first := restartClaim(t, w)
 
-	if err := errors.Join(
+	err := errors.Join(
 		w.Durable.Complete(t.Context(), first),
 		w.Restart(t.Context(), first.Operation, first.Token),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("complete and restart = %v", err)
 	}
 
@@ -127,27 +128,37 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 	}
 }
 
+// complete completes the operation of c.
+func complete(ctx context.Context, s durable.Store, c durable.Claim) error {
+	return s.Complete(ctx, c)
+}
+
+// release gives the operation of c back.
+func release(ctx context.Context, s durable.Store, c durable.Claim) error {
+	return s.Release(ctx, c)
+}
+
 // claimLater gives the operation of c back and claims it again.
-func claimLater(s durable.Store, ctx context.Context, c durable.Claim) (durable.Claim, error) {
+func claimLater(ctx context.Context, s durable.Store, c durable.Claim) (durable.Claim, error) {
 	if err := s.Release(ctx, c); err != nil {
-		return c, err //nolint:wrapcheck // The case prints the error of the store.
+		return c, err
 	}
 
 	op, err := s.Claim(ctx, restartRequest())
 
-	return op.Claim, err //nolint:wrapcheck // The case prints the error of the store.
+	return op.Claim, err
 }
 
 // completeLater completes the operation of c with a later claim.
-func completeLater(s durable.Store, ctx context.Context, c durable.Claim) error {
-	later, err := claimLater(s, ctx, c)
+func completeLater(ctx context.Context, s durable.Store, c durable.Claim) error {
+	later, err := claimLater(ctx, s, c)
 
 	return errors.Join(err, s.Complete(ctx, later))
 }
 
 // releaseLater gives the operation of c back with a later claim.
-func releaseLater(s durable.Store, ctx context.Context, c durable.Claim) error {
-	later, err := claimLater(s, ctx, c)
+func releaseLater(ctx context.Context, s durable.Store, c durable.Claim) error {
+	later, err := claimLater(ctx, s, c)
 
 	return errors.Join(err, s.Release(ctx, later))
 }

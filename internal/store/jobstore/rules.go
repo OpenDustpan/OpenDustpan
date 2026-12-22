@@ -98,6 +98,7 @@ func restartPhase(ctx context.Context, tx Tx, j *job.Job, op durable.ID) error {
 		last = p.HeldToken
 	case p.Claims == 0:
 		return nil
+	default:
 	}
 
 	if err := tx.RestartOperation(ctx, op, last); err != nil {
