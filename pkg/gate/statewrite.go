@@ -124,7 +124,7 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 		Author: subject.ID, Operation: w.Operation,
 		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "",
-		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil,
+		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil, PathSets: nil,
 	})
 	if denied != nil {
 		return withJobClaim(denied, subject.Job)

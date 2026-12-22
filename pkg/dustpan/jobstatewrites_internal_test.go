@@ -63,7 +63,9 @@ func TestJobStateWritesConformance(t *testing.T) {
 func TestJobStateWritesFailClosed(t *testing.T) {
 	t.Parallel()
 
-	apply := jobwritestest.Job[workspace.ID]{ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: false}
+	apply := jobwritestest.Job[workspace.ID]{
+		ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: false,
+	}
 	onStack := jobOnUnit(t, apply, "pulumi")
 
 	for _, tc := range []struct {
