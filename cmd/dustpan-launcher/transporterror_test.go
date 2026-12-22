@@ -878,6 +878,7 @@ func TestVersionRefusal(t *testing.T) {
 		err  error
 		want bool
 	}{
+		{nil, false},
 		{valueError(local), true},
 		{alert("remote error", versionAlert), true},
 		{valueError(versionAlert), false},
