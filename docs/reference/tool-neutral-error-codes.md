@@ -108,7 +108,7 @@ Each error answer has the header `Cache-Control: no-store`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `organization` query value is missing, or the request holds `page[number]` or `page[size]`, which the list no longer reads |
+| 400 | `request.invalid-query` | The `organization` query value is missing. Or the request holds `page[number]` or `page[size]`, which the list no longer reads. Or `objectID` is not valid or repeated. Or the server cannot read a part of the query |
 | 400 | `request.page-size-invalid` | `pageSize` is not a decimal number from 1 to 200, or the request sends it twice |
 | 400 | `request.page-token-invalid` | `pageToken` does not decode, is longer than 4096 bytes, the request sends it twice, or comes from another scope |
 | 400 | `request.invalid-path` | The sequence in the path is not a positive number |
@@ -116,6 +116,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `audit.entry-not-found` | No entry at this sequence |
 | 501 | `audit.entry-read-unavailable` | The store cannot read one entry: list the entries |
+| 501 | `audit.object-list-unavailable` | The store cannot list the entries of one object: send the request without `objectID` |
 | 500 | `audit.export-not-recorded` | The server could not write the audit entry of the export, so it sent no entries |
 
 ## First administrator API
