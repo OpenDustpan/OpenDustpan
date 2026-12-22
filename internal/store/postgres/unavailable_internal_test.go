@@ -8,6 +8,7 @@ import (
 	"net"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -88,6 +89,145 @@ func TestTranslate(t *testing.T) {
 	if got := translate(nil); got != nil {
 		t.Fatalf("translate(nil) = %v, want nil", got)
 	}
+}
+
+// TestTranslateAfterTheCallerEnded checks that a connection that pgx closed for
+// the canceled context of the caller is not an outage. An error of another kind
+// keeps its class, and so does a closed connection while the caller waits.
+func TestTranslateAfterTheCallerEnded(t *testing.T) {
+	t.Parallel()
+
+	closed := fmt.Errorf("roll back: %w", pgconn.ErrConnClosed)
+
+	for _, tc := range []struct {
+		name   string
+		ended  error
+		err    error
+		outage bool
+	}{
+		{"closed after a cancel", context.Canceled, closed, false},
+		{"closed after the deadline of the caller", context.DeadlineExceeded, closed, false},
+		{"closed while the caller waits", nil, closed, true},
+		{"shutdown after a cancel", context.Canceled, pgError("57P01"), true},
+		{"reset after a cancel", context.Canceled, syscall.ECONNRESET, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The wrapper ended its own bounded context: that is not the caller.
+			end := callEnd{
+				bounded: func() error { return context.Canceled }, caller: func() error { return tc.ended },
+			}
+
+			for _, got := range []error{translateFor(tc.ended, tc.err), translateIn(end, tc.err)} {
+				if !errors.Is(got, tc.err) || errors.Is(got, namespace.ErrUnavailable) != tc.outage {
+					t.Fatalf("translate = %v, want the same error and outage %t", got, tc.outage)
+				}
+
+				if again := translate(got); errors.Is(again, namespace.ErrUnavailable) != tc.outage {
+					t.Fatalf("a second translate = %v, want outage %t", again, tc.outage)
+				}
+			}
+		})
+	}
+
+	if translateFor(context.Canceled, nil) != nil {
+		t.Fatal("translateFor of no error gives an error")
+	}
+}
+
+// closedRunner is a connection that the server closed while it sent the rows.
+type closedRunner struct{ dbRunner }
+
+func (closedRunner) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return closedRows{Rows: nil}, nil
+}
+
+// closedRows has no row and ends with a closed connection.
+type closedRows struct{ pgx.Rows }
+
+func (closedRows) Next() bool { return false }
+func (closedRows) Err() error { return pgconn.ErrConnClosed }
+
+// TestClosedConnectionInARowReadIsAnOutage checks that a read of rows that the
+// server cuts is an outage while the caller waits. The wrapper ends its own
+// bounded context at the last row, and that is not the end of the caller.
+func TestClosedConnectionInARowReadIsAnOutage(t *testing.T) {
+	t.Parallel()
+
+	g := guardedDB{
+		inner: closedRunner{dbRunner: nil}, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false},
+	}
+
+	rows, err := statementOf("SELECT 1").query(t.Context(), g)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+
+	for rows.Next() {
+		t.Fatal("the closed connection gives a row")
+	}
+
+	if err = rows.Err(); !errors.Is(err, namespace.ErrUnavailable) {
+		t.Fatalf("Err = %v, want an outage", err)
+	}
+}
+
+// TestDeadlineOfTheCallerIsNoOutage runs a statement past the deadline of the
+// caller on a real connection. pgx closes the connection, so the rollback, a
+// later statement and a later read find it closed. No error reads as an outage.
+func TestDeadlineOfTheCallerIsNoOutage(t *testing.T) {
+	t.Parallel()
+
+	const wait = 300 * time.Millisecond
+
+	sleep := statementOf("SELECT pg_sleep(30)")
+
+	t.Run("long path", func(t *testing.T) {
+		t.Parallel()
+
+		s := longTestStore(t, testURL(t), nil)
+
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		defer cancel()
+
+		err := s.inLongTx(ctx, backupBound(), defaultTx(), func(tx pgx.Tx) error {
+			_, sleepErr := sleep.exec(ctx, tx)
+
+			return sleepErr
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, namespace.ErrUnavailable) {
+			t.Fatalf("inLongTx = %v, want the deadline of the caller and no outage", err)
+		}
+	})
+
+	t.Run("guarded transaction", func(t *testing.T) {
+		t.Parallel()
+
+		g := guardedPool{
+			pool: longTestStore(t, testURL(t), nil).pool, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false},
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		defer cancel()
+
+		tx, err := g.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+
+		_, sleepErr := sleep.exec(ctx, tx)
+		_, laterErr := sleep.exec(ctx, tx)
+		_, readErr := readWritable(ctx, tx, readStateSQL, nil, "")
+
+		for step, got := range map[string]error{
+			"statement": sleepErr, "later statement": laterErr, "read of the state": readErr, "rollback": tx.Rollback(ctx),
+		} {
+			if got == nil || errors.Is(got, namespace.ErrUnavailable) {
+				t.Errorf("%s = %v, want an error that is no outage", step, got)
+			}
+		}
+	})
 }
 
 // checkTranslation checks the answer of translate for one case.
