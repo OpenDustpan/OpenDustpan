@@ -346,10 +346,22 @@ The body has three fields:
 | `duration` | The life of the session, for example `"90m"`. Empty means 2 hours. From 1 minute to 12 hours. |
 
 A later import wins over an earlier one: a map merges key by key, a list or
-a scalar replaces, and a `null` deletes. A value that is `$final` in an
-import cannot change: the open answers 422. An expression reads `values`
-only: any other name answers 422. A profile with a provider block answers
-422, because no provider runs yet.
+a scalar replaces, and a `null` deletes. A `null` for a part of a map that an
+expression computed answers 400: set `null` for the whole map. A value that is
+`$final` in an import cannot change: the open answers 422. An expression reads
+`values` only: any other name answers 422. A profile with a provider block
+answers 422, because no provider runs yet.
+
+An import with `@<tag>` or `@<number>`, or with `at` in a map, reads that
+revision. An import with no revision reads the newest one. A revision that
+does not exist answers 404, and a retracted one answers 400. An import with
+`merge: false` is not supported yet: the save answers 400, and so does the open
+of a revision that an earlier build stored.
+
+A value that an expression computes from a secret is a secret too. The server
+finds the reads in the syntax of the expression. An index that is not a string
+literal, for example `values.db[values.key]`, counts as a read of all of
+`values.db`.
 
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
@@ -366,7 +378,11 @@ outcome `denied`.
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
 same limit of 4 MiB in total. Each computed value also counts 24 bytes of
-overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
+overhead, so many small values reach the limit earlier. The profiles that one
+open reads store at most 500,000 paths together. Each profile also stores the
+paths of its imports, so one path can count more than once. The paths of the own
+values of these profiles have at most 32 MiB in total. An open takes at most 60 seconds. After that, it
+answers 422 with the code `profile.limit`. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -731,7 +747,7 @@ errors, `errorCode`.
 | 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
-| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
+| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |
 | 428 | A write with no `If-Match` |
 
 ## Backups and deletes

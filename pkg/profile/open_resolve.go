@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,13 +37,21 @@ type openResolver struct {
 	// the cycle check.
 	visiting []ID
 	names    []string
-	cache    map[ID]*profileTree
+	cache    map[profileRevision]*profileTree
 	// budget is the bytes that the computed values of the open can still
 	// take.
 	budget int
+	// paths is the budget for the paths that the trees of the open store.
+	paths pathBudget
 	// reads names each profile and revision that the open read, for the audit
 	// entry.
 	reads []profileRead
+}
+
+// profileRevision is one revision of one profile.
+type profileRevision struct {
+	id  ID
+	rev int
 }
 
 // profileRead names one profile and revision that an open read.
@@ -64,19 +73,8 @@ type mergeLeaf struct {
 	reach    reach
 	final    bool
 	from     ID
+	fromRev  int
 	fromName Name
-}
-
-// profileTree is the merged values of one profile: its imports in list
-// order, then its own values, with each expression of its own tree computed.
-type profileTree struct {
-	leaves []mergeLeaf
-	byKey  map[string]int
-	// gone holds the marks of each key whose presence depends on a secret, also when the
-	// tree has no value there. An expression can see that a key is not there, so the
-	// marks count for a read of a map above it. The key of the map keeps it small when
-	// many profiles import one.
-	gone map[string]mergeLeaf
 }
 
 // newOpenResolver checks the actor, the ref, the paths, the consumer and the
@@ -121,8 +119,8 @@ func (s *Service) newOpenResolver(a *Actor, in OpenInput) (*openResolver, error)
 	return &openResolver{
 		svc: s, actor: a, ns: in.Namespace, ref: in.Ref, consumer: consumer,
 		asked: nilIfEmpty(asked), duration: duration,
-		revisions: 0, visiting: nil, names: nil, cache: map[ID]*profileTree{},
-		budget: MaxResultBytes, reads: nil,
+		revisions: 0, visiting: nil, names: nil, cache: map[profileRevision]*profileTree{},
+		budget: MaxResultBytes, paths: pathBudget{left: MaxOpenPaths, text: MaxOpenPathBytes}, reads: nil,
 	}, nil
 }
 
@@ -262,24 +260,66 @@ func (s *Service) accessRefusedEntry(
 // not silent.
 func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e audit.Entry) {
 	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
-			slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(e.Outcome)))
+		s.warnNoRefusalEntry(ctx, e.Outcome)
 	}
 }
 
+// warnNoRefusalEntry logs that the entry of a refusal is missing.
+func (s *Service) warnNoRefusalEntry(ctx context.Context, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
+		slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(outcome)))
+}
+
+// refusalEntryTime is the longest time for the write of the entry of a refusal.
+const refusalEntryTime = 10 * time.Second
+
 // recordAccessRefused writes the audit entry of a denied or refused open:
-// the kind access with the outcome and no value.
+// the kind access with the outcome and no value. The end of the request does not
+// stop the write: the refusal happened.
 func (s *Service) recordAccessRefused(
 	ctx context.Context, a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome,
 ) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
+	defer cancel()
+
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
+		s.warnNoRefusalEntry(ctx, outcome)
+
 		return
 	}
 
 	e := s.accessRefusedEntry(a, ns, root, outcome, "")
 
 	s.appendRefused(ctx, fence, e)
+}
+
+// errOpenTime is the cause of the context of an open that took too long.
+var errOpenTime = errors.New("the open took too long")
+
+// resolveInTime resolves the root profile within MaxOpenTime, and returns
+// ErrLimit after it. The size of a document does not limit the work of an open:
+// many small expressions can each read all of the values.
+func (r *openResolver) resolveInTime(ctx context.Context, root Profile) (*profileTree, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, MaxOpenTime, errOpenTime)
+	defer cancel()
+
+	tree, err := r.resolveRoot(ctx, root)
+	if err == nil {
+		// The last step can pass the time without a check of its own.
+		err = ctx.Err()
+	}
+
+	// A denial stays a denial: its audit entry has another outcome.
+	if err != nil && !errors.Is(err, identity.ErrDenied) && errors.Is(context.Cause(ctx), errOpenTime) {
+		return nil, fmt.Errorf("%w: open of %s takes more than %s", ErrLimit, root.Name, MaxOpenTime)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("open of %s: %w", root.Name, err)
+	}
+
+	return tree, nil
 }
 
 // resolveRoot resolves the root profile and its imports.
@@ -305,13 +345,10 @@ func (r *openResolver) resolveRoot(ctx context.Context, root Profile) (*profileT
 	return r.resolveDoc(ctx, root, rev.Number, doc, 0)
 }
 
-// resolve resolves the profile id at the given import depth and answers its
-// tree. It reads each revision once: a second reach reads the cache.
-func (r *openResolver) resolve(ctx context.Context, id ID, depth int) (*profileTree, error) {
-	if tree, ok := r.cache[id]; ok {
-		return tree, nil
-	}
-
+// resolve resolves the revision at of the profile id at the given import depth
+// and answers its tree. It computes each revision once: a second reach reads
+// the cache.
+func (r *openResolver) resolve(ctx context.Context, id ID, at At, depth int) (*profileTree, error) {
 	if depth > MaxOpenDepth {
 		return nil, fmt.Errorf("%w: imports are deeper than %d levels", ErrLimit, MaxOpenDepth)
 	}
@@ -329,9 +366,13 @@ func (r *openResolver) resolve(ctx context.Context, id ID, depth int) (*profileT
 		return nil, recheckErr
 	}
 
-	rev, err := r.svc.store.Revision(ctx, r.ns, id, At{Number: 0, Tag: ""})
+	rev, err := r.svc.store.Revision(ctx, r.ns, id, at)
 	if err != nil {
 		return nil, fmt.Errorf("read revision of %s: %w", p.Name, err)
+	}
+
+	if tree, ok := r.cache[profileRevision{id: id, rev: rev.Number}]; ok {
+		return tree, nil
 	}
 
 	if retractErr := refuseRetracted(rev, p.Name); retractErr != nil {
@@ -385,37 +426,17 @@ func (r *openResolver) resolveDoc(
 		r.names = r.names[:len(r.names)-1]
 	}()
 
-	merged := newProfileTree()
-
-	for _, item := range importsOf(doc) {
-		base, _, _ := strings.Cut(item, "@")
-
-		name, err := ParseName(base)
-		if err != nil {
-			return nil, fmt.Errorf("%w: imports: %q is not a profile name", ErrInvalid, item)
-		}
-
-		imp, err := r.svc.store.Get(ctx, r.ns, RefByName(name))
-		if err != nil {
-			return nil, fmt.Errorf("get import %s of %s: %w", name, p.Name, err)
-		}
-
-		tree, err := r.resolve(ctx, imp.ID, depth+1)
-		if err != nil {
-			return nil, err
-		}
-
-		if err := merged.merge(tree, p); err != nil {
-			return nil, err
-		}
-	}
-
-	own, templates, err := r.ownLeaves(ctx, p, doc)
+	merged, err := r.mergeImports(ctx, p, doc, depth)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := merged.merge(own, p); err != nil {
+	own, templates, err := r.ownLeaves(ctx, p, rev, doc)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := merged.merge(ctx, own, p); err != nil {
 		return nil, err
 	}
 
@@ -423,8 +444,36 @@ func (r *openResolver) resolveDoc(
 		return nil, err
 	}
 
-	r.cache[p.ID] = merged
+	r.cache[profileRevision{id: p.ID, rev: rev}] = merged
 	r.reads = append(r.reads, profileRead{id: p.ID, name: p.Name, rev: rev})
+
+	return merged, nil
+}
+
+// mergeImports resolves the imports of doc and merges them in list order.
+func (r *openResolver) mergeImports(ctx context.Context, p Profile, doc *Document, depth int) (*profileTree, error) {
+	merged := newProfileTree(&r.paths)
+
+	imports, err := importsOf(doc)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, item := range imports {
+		imp, err := r.svc.store.Get(ctx, r.ns, RefByName(item.name))
+		if err != nil {
+			return nil, fmt.Errorf("get import %s of %s: %w", item.name, p.Name, err)
+		}
+
+		tree, err := r.resolve(ctx, imp.ID, item.at, depth+1)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := merged.merge(ctx, tree, p); err != nil {
+			return nil, err
+		}
+	}
 
 	return merged, nil
 }
@@ -446,53 +495,129 @@ func hasChecks(doc *Document) bool {
 	return checks != nil && checks.Kind == yaml.SequenceNode && len(checks.Content) > 0
 }
 
-// importsOf answers the import items of doc in list order.
-func importsOf(doc *Document) []string {
+// hasImports reports whether doc has an import. An item that importsOf refuses counts.
+func hasImports(doc *Document) bool {
+	imports := mapGet(doc.root, topImports)
+
+	return imports != nil && len(imports.Content) > 0
+}
+
+// openImport is one import of a document: a profile name and the revision that
+// the item names.
+type openImport struct {
+	name Name
+	at   At
+}
+
+// importsOf answers the imports of doc in list order. An item with no "@" and
+// no "at" reads the newest revision.
+//
+// Defense in depth: the save refuses an item that asks for no merge too. This
+// check stays because an earlier build or a restored backup can store one.
+func importsOf(doc *Document) ([]openImport, error) {
+	imports := mapGet(doc.root, topImports)
+	if imports == nil {
+		return nil, nil
+	}
+
+	out := make([]openImport, 0, len(imports.Content))
+
+	for _, item := range imports.Content {
+		ref, err := importReference(item)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := checkMerged(item, ref.Name); err != nil {
+			return nil, err
+		}
+
+		out = append(out, openImport{name: ref.Name, at: atOf(ref.At)})
+	}
+
+	return out, nil
+}
+
+// checkMergedImports refuses a document with an import that asks for no merge.
+func checkMergedImports(doc *Document) error {
 	imports := mapGet(doc.root, topImports)
 	if imports == nil {
 		return nil
 	}
 
-	out := make([]string, 0, len(imports.Content))
-
 	for _, item := range imports.Content {
-		if name := importName(item); name != "" {
-			out = append(out, name)
+		if err := checkMerged(item, Name(importName(item))); err != nil {
+			return err
 		}
 	}
 
-	return out
+	return nil
+}
+
+// checkMerged refuses the import item of the profile name when its key "merge"
+// is not true: the open cannot keep an import out of the merge yet, and it
+// never merges what the document keeps apart. It returns ErrInvalid.
+func checkMerged(item *yaml.Node, name Name) error {
+	if item.Kind != yaml.MappingNode {
+		return nil
+	}
+
+	merge := mapGet(item, "merge")
+	if merge == nil {
+		return nil
+	}
+
+	// The decoder reads each YAML form of true. A null leaves on as false.
+	var on bool
+	if err := merge.Decode(&on); err != nil || !on {
+		return fmt.Errorf("%w: the import %s has merge: false, which is not supported yet: remove the key merge",
+			ErrInvalid, name)
+	}
+
+	return nil
+}
+
+// atOf returns the revision that the text after "@" names: a number, a tag, or
+// the newest revision for no text. The caller checked the text.
+func atOf(text string) At {
+	if n, err := strconv.Atoi(text); err == nil {
+		return At{Number: n, Tag: ""}
+	}
+
+	return At{Number: 0, Tag: TagName(text)}
 }
 
 // ownLeaves splits the values of doc into literal leaves and template
 // leaves: a plain string that holds "${". A $secret entry is literal: the
 // stored document holds $sealed values, which the open decrypts.
 func (r *openResolver) ownLeaves(
-	ctx context.Context, p Profile, doc *Document,
+	ctx context.Context, p Profile, rev int, doc *Document,
 ) (*profileTree, []templateLeaf, error) {
 	plain, err := r.decryptSecrets(ctx, p, doc)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	own, templates := newProfileTree(), []templateLeaf{}
+	own, templates := newProfileTree(&r.paths), []templateLeaf{}
 
 	for _, l := range doc.leaves {
+		// Before the split, which copies the path.
+		if err := r.paths.takeText(l.entry.Path); err != nil {
+			return nil, nil, err
+		}
+
 		leaf := mergeLeaf{
-			segments: splitJoined(l.entry.Path),
-			key:      l.entry.Path,
-			value:    nil,
-			secret:   l.entry.Secret,
-			never:    l.entry.NeverStore,
-			reach:    reachOf(l.entry.Access),
-			final:    l.entry.Final,
-			from:     p.ID,
-			fromName: p.Name,
+			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
+			never: l.entry.NeverStore, reach: reachOf(l.entry.Access), final: l.entry.Final,
+			from: p.ID, fromRev: rev, fromName: p.Name,
 		}
 
 		if l.entry.Secret {
 			leaf.value = plain[l.entry.Path]
-			own.set(leaf)
+
+			if _, err := own.set(&leaf); err != nil {
+				return nil, nil, err
+			}
 
 			continue
 		}
@@ -505,7 +630,10 @@ func (r *openResolver) ownLeaves(
 		}
 
 		leaf.value = l.entry.Value
-		own.set(leaf)
+
+		if _, err := own.set(&leaf); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return own, templates, nil
@@ -566,8 +694,8 @@ type templateLeaf struct {
 }
 
 // refuseRetracted refuses an open that reads a retracted revision. The
-// service and the store never retract the newest revision, and an open reads
-// only newest revisions, but a restored backup can hold a retraction of one.
+// service and the store never retract the newest revision, but an import can
+// name an older one, and a restored backup can hold a retraction of the newest.
 //
 // Defense in depth: the retract of the service and of the store refuses the
 // newest revision too; this check stays so that an open does not rely on

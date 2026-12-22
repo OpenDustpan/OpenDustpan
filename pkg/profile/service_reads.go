@@ -44,6 +44,10 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 		return nil, err
 	}
 
+	if mergeErr := checkMergedImports(job.doc); mergeErr != nil {
+		return nil, mergeErr
+	}
+
 	targets, err := s.resolveTargets(ctx, job, refs)
 	if err != nil {
 		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, err)

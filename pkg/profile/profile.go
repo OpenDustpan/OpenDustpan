@@ -116,6 +116,12 @@ const (
 	// MaxOpenRevisions is the largest number of profile revisions that one
 	// open reads.
 	MaxOpenRevisions = 64
+	// MaxOpenPaths is the largest number of paths that the merged values of all
+	// profiles of one open store. It limits the memory of an open.
+	MaxOpenPaths = 500_000
+	// MaxOpenPathBytes is the largest size of the paths of the own values of all
+	// profiles that one open reads.
+	MaxOpenPathBytes = 32 << 20
 	// MaxOpenDepth is the deepest import chain that one open follows.
 	MaxOpenDepth = 16
 )

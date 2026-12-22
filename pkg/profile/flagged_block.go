@@ -164,7 +164,7 @@ func (in *blockInputs) followPath(p []string) error {
 		return nil
 	}
 
-	if n.Kind == yaml.MappingNode && !isEntryMap(n) && len(importsOf(in.doc)) > 0 {
+	if n.Kind == yaml.MappingNode && !isEntryMap(n) && hasImports(in.doc) {
 		return in.refuse(at + ", because an import can add values to a map: read one value")
 	}
 

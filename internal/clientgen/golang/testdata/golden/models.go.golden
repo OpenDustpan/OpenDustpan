@@ -766,7 +766,7 @@ func (v *Profile) UnmarshalJSON(data []byte) error {
 
 // ProfileEntry is a schema of the API description.
 type ProfileEntry struct {
-	// Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.
+	// Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.
 	Access *string `json:"access,omitempty"`
 	// The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.
 	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`

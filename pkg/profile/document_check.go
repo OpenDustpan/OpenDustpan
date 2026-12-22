@@ -290,10 +290,15 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 			return fmt.Errorf("%w: line %d: a key of values is empty", ErrInvalid, n.Content[i].Line)
 		}
 
+		// Before joinPath: each leaf holds its whole path, so one long key would be
+		// copied once for each leaf under it.
+		if len(path)+len(n.Content[i].Value) > MaxPathBytes {
+			return pathTooLong(path, n.Content[i])
+		}
+
 		child := joinPath(path, n.Content[i].Value)
 		if len(child) > MaxPathBytes {
-			return fmt.Errorf("%w: line %d: the path of a value that starts with %.40q is longer than %d bytes",
-				ErrLimit, n.Content[i].Line, child, MaxPathBytes)
+			return pathTooLong(path, n.Content[i])
 		}
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
@@ -303,6 +308,15 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 	}
 
 	return nil
+}
+
+// pathTooLong refuses the path of key under parent. The message gives the start of the
+// path only.
+func pathTooLong(parent string, key *yaml.Node) error {
+	start := joinPath(parent, key.Value[:min(len(key.Value), MaxPathBytes)])
+
+	return fmt.Errorf("%w: line %d: the path of a value that starts with %.40q is longer than %d bytes",
+		ErrLimit, key.Line, start, MaxPathBytes)
 }
 
 func leaf(e Entry, n *yaml.Node, count *int, visit func(Entry, *yaml.Node)) error {

@@ -24,6 +24,9 @@ const (
 	// DefaultSessionDuration is the duration of an open session when the
 	// request names none.
 	DefaultSessionDuration = 2 * time.Hour
+	// MaxOpenTime is the longest time that one open reads, merges and computes
+	// its values.
+	MaxOpenTime = 60 * time.Second
 	// MaxResultBytes is the largest result of one open, before it is sealed.
 	MaxResultBytes = 4 << 20
 	// MaxSealedBytes is the largest sealed result that a store accepts. It
@@ -32,7 +35,7 @@ const (
 	// MaxSessionPaths is the largest number of paths that one open asks.
 	MaxSessionPaths = 1024
 	// MaxSessionPathBytes is the longest path that one open asks.
-	MaxSessionPathBytes = 1024
+	MaxSessionPathBytes = MaxPathBytes
 	// MaxSessionOwnerBytes is the longest subject of an owner.
 	MaxSessionOwnerBytes = 256
 
