@@ -124,7 +124,9 @@ func newJobSourceWorld(t *testing.T, cli e2e.Install, store e2e.Store, bin strin
 			CLI:        cli,
 			SecretsDir: memoryDir,
 			CodeDir:    "",
-			Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
+			Join: e2e.RunnerJoin{
+				Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: "",
+			},
 		},
 	}
 
@@ -158,7 +160,9 @@ func (w *jobSourceWorld) location(connection, ref, revision string) string {
 
 // planBody is the body of a start of a plan on location.
 func planBody(location string) string {
-	return fmt.Sprintf(`{"unit":{"tool":"opentofu","name":%q},"operation":"plan","pool":%q,"location":%s,"reason":"e2e"}`,
+	const body = `{"unit":{"tool":"opentofu","name":%q},"operation":"plan","pool":%q,"location":%s,"reason":"e2e"}`
+
+	return fmt.Sprintf(body,
 		jobsUnit, jobsPool, location)
 }
 

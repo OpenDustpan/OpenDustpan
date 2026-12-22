@@ -41,17 +41,17 @@ type GitHostFake struct {
 func NewGitHostFakeWithWorker(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return newGitHostFake(tb, time.Now, true)
+	return startGitHostFake(tb, time.Now, true)
 }
 
 // NewGitHostFake starts the fake. It stops when the test ends.
 func NewGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return newGitHostFake(tb, nil, false)
+	return startGitHostFake(tb, nil, false)
 }
 
-func newGitHostFake(tb testing.TB, now func() time.Time, worker bool) *GitHostFake {
+func startGitHostFake(tb testing.TB, now func() time.Time, worker bool) *GitHostFake {
 	tb.Helper()
 
 	return &GitHostFake{worker: worker, fake: githubfake.New(tb, githubfake.Config{
