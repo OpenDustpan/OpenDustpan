@@ -1596,7 +1596,18 @@ func (h *Handler) changeGroup(
 		return failed(object), hidden
 	}
 
-	g, err := svc.UpdateGroup(r.Context(), e, caller, r.PathValue("id"), principal.GroupUpdate{
+	ctx := h.withFreshness(r.Context())
+
+	if req.ClosedToIdentityProvider != nil && !*req.ClosedToIdentityProvider {
+		// Defense in depth: the principal service asks for the same step before
+		// it opens a group; this check stays so that a stale session gets the
+		// code that asks for a new sign-in, and it does not rely on the service.
+		if stale := requireFresh(r.WithContext(ctx)); stale != nil {
+			return failed(object), stale
+		}
+	}
+
+	g, err := svc.UpdateGroup(ctx, e, caller, r.PathValue("id"), principal.GroupUpdate{
 		Name:                     req.Name,
 		Description:              req.Description,
 		ClosedToIdentityProvider: req.ClosedToIdentityProvider,

@@ -44,6 +44,10 @@ func (s *Service) GroupOpenCheck(
 			return err
 		}
 
+		// Defense in depth: the cover check that runs after this function
+		// refuses with no reach ports and on a failed read too; these two
+		// refusals stay so that the group never counts as not protected, and
+		// they do not rely on the cover check.
 		if err = w.reachReady(); err != nil {
 			return groupReachRefusal(groupID, nil, err)
 		}

@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // trustDoc is the trust of a group.
@@ -297,7 +298,7 @@ func TestGroupTrustUnknownGroup(t *testing.T) {
 
 // TestOpenAClosedProtectedGroupIsRefused proves through the API that the holder
 // of server:manage-groups cannot open a closed group with a reach that it does
-// not have. The refusal has one denied entry, and the group stays closed.
+// not have. The refusal has one failure entry, and the group stays closed.
 func TestOpenAClosedProtectedGroupIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -322,16 +323,72 @@ func TestOpenAClosedProtectedGroupIsRefused(t *testing.T) {
 		`{"subject":"group:` + id + `#member","role":"site-administrator"}`, http.StatusCreated,
 	}, nil)
 
-	f.as(t, "gus", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusForbidden}, nil)
+	f.asFresh(t, "gus", apiCall{
+		http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusForbidden,
+	}, nil)
+
+	e := auditEntryOf(t, f, "gus", identity.ActionServerManageGroups, audit.OutcomeFailure)
+	if e.Object != principal.GroupRef(id) {
+		t.Fatalf("object of the refusal = %q, want the group", e.Object)
+	}
+
 	f.as(t, "gus", apiCall{http.MethodPatch, path, `{"description":"Runs it"}`, http.StatusOK}, &group)
 
 	if !group.ClosedToIdentityProvider {
 		t.Fatalf("group = %+v, want it closed", group)
 	}
 
-	f.as(t, "admin", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusOK}, &group)
+	f.asFresh(t, "admin", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusOK}, &group)
 
 	if group.ClosedToIdentityProvider {
 		t.Fatalf("group = %+v, want it open", group)
+	}
+}
+
+// TestOpenAClosedGroupNeedsAFreshSignIn proves through the API that a fresh
+// console sign-in opens a closed group, and that a stale one and an access token
+// get the code that asks for a sign-in. A close and a rename need no step.
+func TestOpenAClosedGroupNeedsAFreshSignIn(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	id := f.trustGroup(t)
+	path := "/api/server/groups/" + id
+	open := `{"closedToIdentityProvider":false}`
+
+	f.as(t, "admin", apiCall{http.MethodPatch, path, `{"closedToIdentityProvider":true}`, http.StatusOK}, nil)
+	f.as(t, "admin", apiCall{http.MethodPatch, path, `{"description":"Runs it"}`, http.StatusOK}, nil)
+
+	var refused struct {
+		ErrorCode string `json:"errorCode"`
+	}
+
+	f.as(t, "admin", apiCall{http.MethodPatch, path, open, http.StatusForbidden}, &refused)
+
+	if refused.ErrorCode != errcode.MFAFreshStepRequired {
+		t.Fatalf("code for an access token = %q, want the fresh step", refused.ErrorCode)
+	}
+
+	call := trustCall{subject: "admin", method: http.MethodPatch, path: path, body: open, age: 48 * time.Hour}
+
+	f.seedSessionAdmin(t, "admin")
+
+	rec := f.trustRequest(t, call)
+	got := decodeErrorBody(t, rec)
+	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired {
+		t.Fatalf("a stale sign-in = %d %q, want 403 and the fresh step", rec.Code, got.ErrorCode)
+	}
+
+	var group groupDoc
+	f.as(t, "admin", apiCall{http.MethodGet, path, "", http.StatusOK}, &group)
+
+	if !group.ClosedToIdentityProvider {
+		t.Fatal("a refused request opened the group")
+	}
+
+	call.age = 0
+
+	if rec = f.trustRequest(t, call); rec.Code != http.StatusOK {
+		t.Fatalf("a fresh sign-in = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 }

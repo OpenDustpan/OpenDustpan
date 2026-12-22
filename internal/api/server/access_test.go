@@ -368,7 +368,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	}
 
 	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
-		WithGroupTrust(grants, noFreshStepGuard(t))
+		WithGroupTrust(grants, sessionStepGuard(t))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
