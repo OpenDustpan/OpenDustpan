@@ -3,7 +3,7 @@ Each guard task names its removal test. The removal test sends the hostile input
 ## 0. Confirm
 
 - [ ] 0.1 Read each fact of "What main already does" on the current main. Check: the pull request body lists the differences, or says that there are none.
-- [ ] 0.2 Agree the contract with the owner of #1211, task 2.3.2, and move the sub-item for the count out of that task. Check: the pull request body names who confirmed the methods and the table of errors.
+- [x] 0.2 Agree the contract with the owner of #1211, task 2.3.2, and move the sub-item for the count out of that task. The project lead confirmed the contract and the split on 2026-12-22, and this change moved the sub-item.
 
 ## 1. Service and store
 

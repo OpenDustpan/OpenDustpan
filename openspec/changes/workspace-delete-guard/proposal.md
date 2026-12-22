@@ -34,9 +34,9 @@ Three parts, in this order:
 2. **The refusal of a safe delete.** The workspace service gets `SafeDelete`. It refuses a workspace with resources, a workspace whose state the server cannot read, and a workspace with followers.
 3. **`can-force-delete`.** Each workspace document has this permission, for each caller. Its value is true when the caller has `unit:manage`.
 
-**Part 3 lands in the same pull request as the two safe-delete routes, or after them, never before.** OpenTofu tests only that `can-force-delete` is present, and then calls safe-delete. With the permission and without the routes, the call gets 404. The `cloud` backend of OpenTofu ignores a "not found" of a delete, so the command reports success and the workspace stays.
+**Part 3 lands in the same pull request as the two safe-delete routes, or after them, never before.** It is the last part. OpenTofu tests only that `can-force-delete` is present, and then calls safe-delete. With the permission and without the routes, the call gets 404. The `cloud` backend of OpenTofu ignores a "not found" of a delete, so the command reports success and the workspace stays.
 
-Shared with another change: task 2.3.2 of `write-state-version-unit-state-follows-trigger-start` (#1211) adds the two safe-delete routes and their answers. This change adds the service method that the routes call, with the refusal for resources and for followers in the service and in both stores. The sub-item of task 2.3.2 that reads the current state version and compares it again at the delete moves to this change (tasks 1.1 and 1.2 here). Task 0.2 makes that move in both changes, after the owner of #1211 agrees. The contract is in `design.md`.
+Shared with another change: task 2.3.2 of `write-state-version-unit-state-follows-trigger-start` (#1211) adds the two safe-delete routes and their answers. This change adds the service method that the routes call, with the refusal for resources and for followers in the service and in both stores. The sub-item of task 2.3.2 that reads the current state version and compares it again at the delete moves to this change (tasks 1.1 and 1.2 here). The project lead confirmed the split on 2026-12-22. The contract is in `design.md`.
 
 Out of scope:
 
