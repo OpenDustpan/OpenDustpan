@@ -31,6 +31,10 @@ const (
 // refuses. The settings resource shows the text, so it holds no value.
 var errSettingValue = errors.New("the value is outside the allowed values")
 
+// errRequireForAll is the reason of a refused "true" of SettingRequireForAll.
+var errRequireForAll = errors.New(
+	"a person with no factor cannot enroll one at the sign-in in this version, so the value true would lock them out")
+
 // PolicySource reads the MFA policy of the installation.
 type PolicySource interface {
 	// Policy returns the effective policy. With an error it returns
@@ -55,8 +59,7 @@ func SettingDeclarations() []setting.Declaration {
 	return []setting.Declaration{
 		boolDeclaration(SettingEnabled,
 			"Built-in MFA. On asks a person with a factor for a second factor after a password."),
-		boolDeclaration(SettingRequireForAll,
-			"Each password sign-in needs a second factor while built-in MFA is on."),
+		requireForAllDeclaration(),
 		{
 			Key: SettingEnrollmentGraceDays, Level: setting.LevelInstallation, Kind: setting.KindInt, Default: "0",
 			Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive, Check: checkGrace,
@@ -66,6 +69,24 @@ func SettingDeclarations() []setting.Declaration {
 			Limit: 0,
 		},
 	}
+}
+
+// requireForAllDeclaration returns the declaration of SettingRequireForAll. Its
+// check refuses "true": a person with no factor would get no session, and only a
+// session can enroll a factor. The check also covers a stored value of another
+// version or of a restored backup, which the settings resource then ignores.
+func requireForAllDeclaration() setting.Declaration {
+	d := boolDeclaration(SettingRequireForAll,
+		"Each password sign-in needs a second factor while built-in MFA is on. This version refuses true.")
+	d.Check = func(value string) error {
+		if value != textFalse {
+			return errRequireForAll
+		}
+
+		return nil
+	}
+
+	return d
 }
 
 // boolDeclaration returns the declaration of a boolean setting that is off by
