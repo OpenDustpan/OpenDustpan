@@ -9,6 +9,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
+// operationPage is the page size of the operation lists of the cancel cases.
+const operationPage = 10
+
 // queuedAfterPlan stores an apply job on the unit of f and finishes its plan
 // phase through the claimer. The job waits in queued for its apply phase, and
 // the operation of the plan phase ended succeeded.
@@ -60,7 +63,7 @@ func checkCanceledAfterPlan(t *testing.T, h Harness, f fixture, j *job.Job) {
 			op.CancelRequested)
 	}
 
-	ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: runnerKind(j), States: nil, Limit: 2})
+	ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: runnerKind(j), States: nil, Limit: operationPage})
 	if err != nil || len(ops) != 1 {
 		t.Fatalf("runner operations after the cancel = %d, %v; want only the one of the plan phase", len(ops), err)
 	}
@@ -132,8 +135,8 @@ func testDamagedCancelKeepsOperation(t *testing.T, h Harness) {
 
 	damage(t, h, j.ID)
 
-	if _, err := h.Jobs.CancelDamaged(t.Context(), j.ID, f.fence,
-		[]audit.Entry{entry(f.unit, job.ActionJobCancel)}); err != nil {
+	entries := []audit.Entry{entry(f.unit, job.ActionJobCancel)}
+	if _, err := h.Jobs.CancelDamaged(t.Context(), j.ID, f.fence, entries); err != nil {
 		t.Fatalf("CancelDamaged = %v", err)
 	}
 

@@ -63,20 +63,20 @@ func RunCancelRollback(t *testing.T, setup func(*testing.T) CancelFault) {
 func newRollbackCase(t *testing.T, h Harness, f fixture, state job.State) rollbackCase {
 	t.Helper()
 
-	c := rollbackCase{
-		before: job.Job{}, operation: "", attempt: nil, after: job.StateCanceled, opAfter: durable.StateCanceled,
-		requested: false, abandons: false,
-	}
+	var (
+		c rollbackCase
+		a job.Assignment
+	)
 
-	var a job.Assignment
+	c.after, c.opAfter = job.StateCanceled, durable.StateCanceled
 
-	switch state { //nolint:exhaustive // A job in a final state takes no cancel.
-	case job.StateQueued, job.StateAwaitingApproval:
+	switch {
+	case state == job.StateQueued || state == job.StateAwaitingApproval:
 		c.before, c.opAfter = queuedAfterPlan(t, h, f), durable.StateSucceeded
 		if state == job.StateAwaitingApproval {
 			c.before = apply(t, h, f, change(&c.before, job.EventNeedApproval))
 		}
-	case job.StateAwaitingState:
+	case state == job.StateAwaitingState:
 		// The helper leaves the claim of the deliver phase open, and the
 		// cancel does not change it.
 		c.before = deliver(t, h, f, f.unit, job.DeliveryReviewRequest)
@@ -115,7 +115,7 @@ func newRollbackCase(t *testing.T, h Harness, f fixture, state job.State) rollba
 func abandonCount(t *testing.T, h Harness) int {
 	t.Helper()
 
-	ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: job.KindAbandon, States: nil, Limit: 2})
+	ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: job.KindAbandon, States: nil, Limit: operationPage})
 	if err != nil {
 		t.Fatalf("list the %s operations: %v", job.KindAbandon, err)
 	}
