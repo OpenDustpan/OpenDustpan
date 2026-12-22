@@ -17,6 +17,20 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
 )
 
+// firstKey returns the ID of the oldest signing key of s.
+func firstKey(t *testing.T, s notify.Sink) string {
+	t.Helper()
+
+	ids := s.SigningKeyIDs()
+	if len(ids) == 0 {
+		t.Fatalf("sink %s has no signing key", s.ID)
+
+		return ""
+	}
+
+	return ids[0]
+}
+
 // TestRotateSigningKey follows a rotation: a second key, a request that both
 // keys sign, then the delete of the first key.
 func TestRotateSigningKey(t *testing.T) {
@@ -24,7 +38,7 @@ func TestRotateSigningKey(t *testing.T) {
 
 	f := newFixture(t, nil)
 	hook := makeHook(t, f)
-	oldID := hook.Sink.SigningKeyIDs()[0]
+	oldID := firstKey(t, hook.Sink)
 
 	added, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, hook.Sink.ID)
 	if err != nil {
@@ -152,7 +166,7 @@ func refusalCases() map[string]struct {
 
 			s := makeHook(t, f).Sink
 
-			return refusal{sink: s.ID, key: s.SigningKeyIDs()[0]}
+			return refusal{sink: s.ID, key: firstKey(t, s)}
 		}, sinks.ErrSigningKeyLast},
 		"a delete of the URL item": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
@@ -164,7 +178,7 @@ func refusalCases() map[string]struct {
 		"a delete of a key of another sink": {func(t *testing.T, f fixture) refusal {
 			t.Helper()
 
-			return refusal{sink: twoKeys(t, f).ID, key: makeHook(t, f).Sink.SigningKeyIDs()[0]}
+			return refusal{sink: twoKeys(t, f).ID, key: firstKey(t, makeHook(t, f).Sink)}
 		}, sinks.ErrSigningKeyNotFound},
 		"a delete of the access token of a chat sink": {func(t *testing.T, f fixture) refusal {
 			t.Helper()

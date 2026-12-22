@@ -607,12 +607,8 @@ func (k NotificationStore) PutSink(
 			return secretsErr
 		}
 
-		if changeErr := applySinkChange(
-			ctx,
-			q,
-			sinkWrite{sink: s, before: before, version: stored.Version},
-			e,
-		); changeErr != nil {
+		write := sinkWrite{sink: s, before: before, version: stored.Version}
+		if changeErr := applySinkChange(ctx, q, write, e); changeErr != nil {
 			return changeErr
 		}
 

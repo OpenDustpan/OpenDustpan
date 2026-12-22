@@ -173,7 +173,7 @@ func TestKeysOfAStoredSinkNeedAHostThatPasses(t *testing.T) {
 		t.Errorf("AddSigningKey = %v, want ErrNoURL", err)
 	}
 
-	err := f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, s.SigningKeyIDs()[0])
+	err := f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, firstKey(t, s))
 	if !errors.Is(err, notify.ErrNoURL) {
 		t.Errorf("DeleteSigningKey = %v, want ErrNoURL", err)
 	}
