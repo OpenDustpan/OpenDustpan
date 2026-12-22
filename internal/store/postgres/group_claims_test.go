@@ -143,11 +143,11 @@ func groupMapperFixture(s *postgres.Store, schemaURL string) principaltest.Group
 			e := groupClaimsEntry("server:manage-principals", "principal:prn-ns")
 			e.Namespace = "acme"
 
-			err = s.CreateNamespacePrincipal(t.Context(), principal.Principal{
+			err = s.CreateNamespacePrincipal(t.Context(), principaltest.AsNamespaceService(principal.Principal{
 				CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ns", Subject: "ci-deploy",
 				DisplayName: "CI", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme",
 				GroupCount: 0, BreakGlass: false,
-			}, namespace.Fence{Namespace: "acme", FailoverVersion: 1}, e)
+			}), namespace.Fence{Namespace: "acme", FailoverVersion: 1}, e)
 			if err != nil {
 				t.Fatalf("create namespace principal: %v", err)
 			}

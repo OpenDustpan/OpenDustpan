@@ -35,7 +35,11 @@ func RunNamespace(t *testing.T, newStore NamespaceFactory) {
 		{name: "housekeeping subjects are reserved", test: testNamespaceHousekeepingReserved},
 		{name: "a principal of a namespace round trips", test: testNamespacePrincipalRoundTrip},
 		{name: "a write audits in the namespace and checks its fence", test: testNamespacePrincipalFence},
-		{name: "a subject is unique on the whole installation", test: testNamespaceSubjectUnique},
+		{name: "a name is unique in its namespace only", test: testNamespaceNameUnique},
+		{name: "a name is free again after the delete, with another subject", test: testNamespaceNameReuse},
+		{name: "a row with the subject or the name of another principal is refused", test: testNamespaceSubjectForged},
+		{name: "a principal of the installation cannot have the prefix", test: testInstallationSubjectPrefix},
+		{name: "the list of a namespace is in the order of the names", test: testNamespaceListByName},
 		{name: "the writes of the installation do not act on it", test: testInstallationWritesRefuse},
 		{name: "update and delete act in its own namespace only", test: testNamespacePrincipalUpdateDelete},
 		{name: "a principal of a namespace cannot join a group", test: testNamespacePrincipalNoGroup},
@@ -84,12 +88,29 @@ func nsEntry(ns namespace.Name) audit.Entry {
 	return e
 }
 
-// nsPrincipal returns a service principal of the namespace ns.
-func nsPrincipal(id, subject string, ns namespace.Name) principal.Principal {
-	p := newPrincipal(id, subject, principal.KindService)
+// AsNamespaceService returns p with the subject and the name that the server
+// gives to a service principal of a namespace: the name is the subject of p,
+// and the subject is made from the ID. It returns p unchanged when p is not a
+// service or has no namespace. It checks nothing, so a test can also build a
+// row that a store must refuse.
+func AsNamespaceService(p principal.Principal) principal.Principal {
+	if p.Namespace == "" || p.Kind != principal.KindService {
+		return p
+	}
+
+	name := p.Subject
+	p.Subject = principal.NamespaceSubjectPrefix + p.ID
+
+	return p.WithStoredName(name)
+}
+
+// nsPrincipal returns a service principal of the namespace ns with the name
+// name.
+func nsPrincipal(id, name string, ns namespace.Name) principal.Principal {
+	p := newPrincipal(id, name, principal.KindService)
 	p.Namespace = ns
 
-	return p
+	return AsNamespaceService(p)
 }
 
 // mustCreateNamespacePrincipal stores p in its namespace.
@@ -141,7 +162,11 @@ func testInstallationOnlyQuery(t *testing.T, s NamespaceStore) {
 		want []string
 	}{
 		{name: "installation only", only: true, want: withSeededSubjects("alice")},
-		{name: "every principal", only: false, want: withSeededSubjects("alice", "ci-deploy")},
+		{
+			name: "every principal",
+			only: false,
+			want: withSeededSubjects("alice", principal.NamespaceSubjectPrefix+"prn-1"),
+		},
 	}
 
 	for _, tc := range cases {
@@ -181,7 +206,7 @@ func testNamespacePrincipalRoundTrip(t *testing.T, s NamespaceStore) {
 
 	for _, read := range []func() (principal.Principal, error){
 		func() (principal.Principal, error) { return s.GetPrincipal(ctx, "prn-1") },
-		func() (principal.Principal, error) { return s.GetPrincipalBySubject(ctx, "ci-deploy") },
+		func() (principal.Principal, error) { return s.GetPrincipalBySubject(ctx, p.Subject) },
 	} {
 		got, err := read()
 		if err != nil || got != p {
@@ -254,20 +279,150 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	}
 }
 
-func testNamespaceSubjectUnique(t *testing.T, s NamespaceStore) {
+// testNamespaceNameUnique checks that the installation and each namespace can
+// use one name, and that one namespace cannot use it two times.
+func testNamespaceNameUnique(t *testing.T, s NamespaceStore) {
 	t.Helper()
 
 	mustCreatePrincipal(t, s, newPrincipal("prn-1", "ci-deploy", principal.KindService))
+	mustCreateNamespacePrincipal(t, s, nsPrincipal("prn-2", "ci-deploy", "acme"))
+	mustCreateNamespacePrincipal(t, s, nsPrincipal("prn-3", "ci-deploy", "beta"))
 
-	err := s.CreateNamespacePrincipal(t.Context(), nsPrincipal("prn-2", "ci-deploy", "acme"), fenceOf("acme"),
+	err := s.CreateNamespacePrincipal(t.Context(), nsPrincipal("prn-4", "ci-deploy", "acme"), fenceOf("acme"),
 		nsEntry("acme"))
-	wantErr(t, "a subject of the installation in a namespace", err, principal.ErrAlreadyExists)
+	wantErr(t, "a name two times in one namespace", err, principal.ErrAlreadyExists)
 
-	mustCreateNamespacePrincipal(t, s, nsPrincipal("prn-3", "ci-other", "acme"))
+	for id, ns := range map[string]namespace.Name{"prn-1": "", "prn-2": "acme", "prn-3": "beta"} {
+		if got, getErr := s.GetPrincipal(t.Context(), id); getErr != nil || got.Namespace != ns {
+			t.Errorf("principal %s = %+v, %v; want the namespace %q", id, got, getErr, ns)
+		}
+	}
+}
 
-	err = s.CreateNamespacePrincipal(t.Context(), nsPrincipal("prn-4", "ci-other", "beta"), fenceOf("beta"),
-		nsEntry("beta"))
-	wantErr(t, "a subject of one namespace in another", err, principal.ErrAlreadyExists)
+// testNamespaceNameReuse checks that a principal that is made again gets a new
+// subject, and that the subject of the deleted one names no principal.
+func testNamespaceNameReuse(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	old := nsPrincipal("prn-1", "ci-deploy", "acme")
+	mustCreateNamespacePrincipal(t, s, old)
+
+	if err := s.DeleteNamespacePrincipal(ctx, old.ID, fenceOf("acme"), nsEntry("acme")); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	again := nsPrincipal("prn-2", "ci-deploy", "acme")
+	mustCreateNamespacePrincipal(t, s, again)
+
+	if again.Subject == old.Subject {
+		t.Fatalf("both principals have the subject %q", old.Subject)
+	}
+
+	_, err := s.GetPrincipalBySubject(ctx, old.Subject)
+	wantErr(t, "the subject of the deleted principal", err, principal.ErrNotFound)
+}
+
+// testNamespaceSubjectForged sends rows to the store as if the service
+// checked nothing.
+func testNamespaceSubjectForged(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	good := nsPrincipal("prn-1", "ci-deploy", "acme")
+
+	cases := []struct {
+		want    error
+		name    string
+		subject string
+		label   string
+	}{
+		{
+			name:    "the subject of another ID",
+			subject: "namespace-principal:prn-2",
+			label:   "ci",
+			want:    principal.ErrReservedSubject,
+		},
+		{name: "a chosen subject", subject: "alice", label: "ci", want: principal.ErrReservedSubject},
+		{
+			name:    "another letter case",
+			subject: "Namespace-Principal:prn-1",
+			label:   "ci",
+			want:    principal.ErrReservedSubject,
+		},
+		{name: "no name", subject: good.Subject, label: "", want: principal.ErrInvalid},
+		{name: "a name with a colon", subject: good.Subject, label: "local:alice", want: principal.ErrInvalid},
+		{name: "a name with a slash", subject: good.Subject, label: "beta/ci", want: principal.ErrInvalid},
+		{name: "a name with a line break", subject: good.Subject, label: "ci\n", want: principal.ErrInvalid},
+	}
+
+	for _, tc := range cases {
+		p := good.WithStoredName(tc.label)
+		p.Subject = tc.subject
+
+		err := s.CreateNamespacePrincipal(t.Context(), p, fenceOf("acme"), nsEntry("acme"))
+		wantErr(t, tc.name, err, tc.want)
+	}
+
+	rows, total, err := s.ListNamespacePrincipals(t.Context(), "acme", all())
+	if err != nil || total != 0 {
+		t.Fatalf("principals after refused writes = %+v, %d, %v; want none", rows, total, err)
+	}
+}
+
+// testInstallationSubjectPrefix checks that no principal of the installation
+// takes a subject with the prefix, in any letter case.
+func testInstallationSubjectPrefix(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	for _, subject := range []string{
+		"namespace-principal:", "namespace-principal:prn-1", "NAMESPACE-PRINCIPAL:prn-1", "Namespace-principal:x",
+	} {
+		for _, kind := range []principal.Kind{principal.KindPerson, principal.KindService} {
+			err := s.CreatePrincipal(t.Context(), newPrincipal("prn-1", subject, kind), entry())
+			wantErr(t, string(kind)+" with the subject "+subject, err, principal.ErrReservedSubject)
+		}
+	}
+}
+
+// testNamespaceListByName checks the order, the cursor and the prefix of the
+// list of a namespace. The IDs have the opposite order of the names.
+func testNamespaceListByName(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	for i, name := range []string{"ci-deploy", "ci-plan", "drift"} {
+		mustCreateNamespacePrincipal(t, s, nsPrincipal("prn-"+string(rune('9'-i)), name, "acme"))
+	}
+
+	mustCreateNamespacePrincipal(t, s, nsPrincipal("prn-5", "ci-other", "beta"))
+
+	page := func(after, low, high string, limit int) principal.Query {
+		return principal.Query{After: after, Low: low, High: high, Limit: limit, InstallationOnly: false}
+	}
+
+	cases := []struct {
+		name  string
+		want  []string
+		q     principal.Query
+		total int64
+	}{
+		{name: "first page", q: page("", "", "", 2), want: []string{"ci-deploy", "ci-plan"}, total: 3},
+		{name: "second page", q: page("ci-plan", "", "", 2), want: []string{"drift"}, total: 3},
+		{name: "prefix", q: page("", "ci-", "ci.", 10), want: []string{"ci-deploy", "ci-plan"}, total: 2},
+	}
+
+	for _, tc := range cases {
+		rows, total, err := s.ListNamespacePrincipals(t.Context(), "acme", tc.q)
+		if err != nil || total != tc.total {
+			t.Fatalf("%s: total = %d, %v; want %d", tc.name, total, err, tc.total)
+		}
+
+		names := make([]string, 0, len(rows))
+		for i := range rows {
+			names = append(names, rows[i].Name())
+		}
+
+		equalStrings(t, tc.name, names, tc.want)
+	}
 }
 
 func testInstallationWritesRefuse(t *testing.T, s NamespaceStore) {
@@ -347,7 +502,8 @@ func testNamespaceHousekeepingReserved(t *testing.T, s NamespaceStore) {
 	t.Helper()
 
 	for _, subject := range []string{"housekeeping:", "housekeeping:x", "HOUSEKEEPING:token-sweep"} {
-		p := nsPrincipal("prn-forged", subject, "acme")
+		p := nsPrincipal("prn-forged", "ci", "acme")
+		p.Subject = subject
 		err := s.CreateNamespacePrincipal(t.Context(), p, fenceOf(p.Namespace), nsEntry(p.Namespace))
 		wantErr(t, "reserved namespace create", err, principal.ErrReservedSubject)
 	}

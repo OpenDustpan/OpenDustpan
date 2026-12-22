@@ -139,7 +139,7 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
 func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
-	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	p, err := principalRowBySubject(ctx, t.q, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

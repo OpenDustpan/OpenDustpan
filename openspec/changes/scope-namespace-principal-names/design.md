@@ -4,7 +4,7 @@ The server finds a principal by its subject in the authorizer, the tokens, the j
 
 ## Structure
 
-- `principal.Principal` keeps its name in an unexported field. Only `principal.NewNamespaceService` and the read of a stored row (`principal.WithStoredName`) set it. Both check the subject against the ID. So no code makes a service principal of a namespace with a chosen subject.
+- `principal.Principal` keeps its name in an unexported field. Only the create of the service and the read of a stored row (`principal.WithStoredName`) set it. The store checks the subject against the ID on each insert (`principal.CheckNamespaceSubject`). So no code stores a service principal of a namespace with a chosen subject.
 - The table constraint `principals_name` refuses each row that breaks the rule. A restore and a direct write meet it too.
 - The audit store fills the name and the namespace of the subject in the transaction of the append, from the row of the principal. The writers of entries do not pass them, so no writer can forget or forge them. The fields are unexported in `audit.Entry`.
 
@@ -15,15 +15,15 @@ The server finds a principal by its subject in the authorizer, the tokens, the j
 const NamespaceSubjectPrefix = "namespace-principal:"
 func IsNamespaceSubject(subject string) bool // ASCII letters ignore case
 func ValidateName(name string) error         // ErrInvalid, ErrReservedSubject
-func NewNamespaceService(in NamespaceService) (Principal, error) // ErrInvalid, ErrReservedSubject
+func CheckNamespaceSubject(p Principal) error // ErrInvalid, ErrReservedSubject; each store insert calls it
+func (p Principal) WithStoredName(name string) Principal // for a store that reads a row
 func (p Principal) Name() string             // empty for each other principal
+func (p Principal) ListKey() string          // the name, or the subject of a principal with no name
+var ErrAmbiguousSubject error                // two principals have the subject
 
 // CreateNamespacePrincipal returns ErrAlreadyExists when a principal that
 // exists in the namespace has the name.
 // ListNamespacePrincipals orders and filters by the name.
-
-// package access
-var ErrAmbiguousSubject error // two principals have the subject of the caller
 
 // package audit
 func (e Entry) SubjectName() string
@@ -32,11 +32,11 @@ func (e Entry) SubjectNamespace() namespace.Name
 
 | Dialect | Table | Change |
 | --- | --- | --- |
-| SQLite | `principals` | column `name TEXT`, constraint `principals_name`, unique index `principals_namespace_name (namespace_id, name) WHERE deleted_at_ms IS NULL AND name IS NOT NULL` |
+| SQLite | `principals` | column `name TEXT`, constraint `principals_name`, unique index `principals_namespace_name (namespace_id, COALESCE(name, subject)) WHERE deleted_at_ms IS NULL AND namespace_id IS NOT NULL` |
 | PostgreSQL | `principals` | the same, with `COLLATE "C"` |
 | both | `audit_entries` | columns `subject_name` and `subject_namespace`, `TEXT NOT NULL DEFAULT ''` |
 
-The unique index `principals_subject` stays.
+The unique index `principals_subject` stays. The new index uses the key of the list: the name, or the subject of a person of the namespace. So two rows never have one key, and a cursor never skips a principal in a walk over the grants.
 
 `POST /api/server/namespaces/{namespace}/principals` takes `subject` (the short name: 1 to 128 characters, `^[A-Za-z0-9][A-Za-z0-9._@+-]*$`) and `displayName`. The action stays `namespace:manage-principals`. The answer 201 is:
 

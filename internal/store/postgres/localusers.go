@@ -226,7 +226,7 @@ func (t localUserTx) InstallationKind(ctx context.Context) (string, error) {
 }
 
 func (t localUserTx) PrincipalBySubject(ctx context.Context, subject string) (string, error) {
-	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	p, err := principalRowBySubject(ctx, t.q, subject)
 	if err != nil {
 		return "", localUserReadErr(err)
 	}

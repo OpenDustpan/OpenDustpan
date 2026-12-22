@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -82,6 +83,7 @@ func (p *followsPlan) service(t *testing.T) string {
 	actor.ID, actor.Subject, actor.DisplayName = "prn-ci", "ci-plan", "CI"
 	actor.Namespace, actor.Kind, actor.Source = p.row.Unit.Namespace, principal.KindService, principal.SourceLocal
 	actor.CreatedAt, actor.UpdatedAt = followsNow(), followsNow()
+	actor = principaltest.AsNamespaceService(actor)
 	f, entry := storetest.GrantWrite(
 		t,
 		p.records,

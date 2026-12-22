@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -171,11 +172,11 @@ func seedReachBot(t *testing.T, st *sqlite.Store) {
 	t.Helper()
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
-	bot := principal.Principal{
+	bot := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ns-bot", Subject: "ns-bot",
 		DisplayName: "ns-bot", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: "acme", GroupCount: 0, BreakGlass: false,
-	}
+	})
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject("acme"), at, principal.Ref(bot.ID))
 
 	if err := st.CreateNamespacePrincipal(t.Context(), bot, fence, e); err != nil {
@@ -606,7 +607,7 @@ func TestInstallationReachPrincipalReadFailsAfterFirstRead(t *testing.T) {
 				status != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d %s, want 403, 500 or 503", status, body)
 			}
-			if strings.Contains(body, "prn-ns-bot") || strings.Contains(body, `"subject":"ns-bot"`) {
+			if strings.Contains(body, "prn-ns-bot") || strings.Contains(body, `"name":"ns-bot"`) {
 				t.Fatalf("body holds principal data: %s", body)
 			}
 

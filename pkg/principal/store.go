@@ -56,7 +56,8 @@ type RecordStore interface {
 	// when no such principal exists or it was deleted.
 	GetPrincipal(ctx context.Context, id string) (Principal, error)
 	// GetPrincipalBySubject returns the principal that exists with the
-	// subject subject, or ErrNotFound.
+	// subject subject, or ErrNotFound. It returns ErrAmbiguousSubject when two
+	// principals have the subject.
 	GetPrincipalBySubject(ctx context.Context, subject string) (Principal, error)
 	// ListPrincipals returns the principals that exist, ordered by subject:
 	// the rows of q, with the subject as the key. A kind that is not empty
@@ -109,12 +110,15 @@ type RecordStore interface {
 type NamespaceRecordStore interface {
 	// CreateNamespacePrincipal persists p, a principal of the namespace
 	// p.Namespace. It returns ErrAlreadyExists when the ID is taken, or when
-	// a principal that exists has the subject: a subject is unique on the
-	// whole installation.
+	// a principal that exists has the subject, or has the name in the same
+	// namespace. The same name in another namespace is no conflict. It returns
+	// ErrReservedSubject for a service whose subject is not
+	// NamespaceSubjectPrefix and its ID, and for another principal whose
+	// subject starts with that prefix.
 	CreateNamespacePrincipal(ctx context.Context, p Principal, fence namespace.Fence, e audit.Entry) error
 	// ListNamespacePrincipals returns the principals of the namespace ns
-	// that exist, ordered by subject: the rows of q, with the subject as the
-	// key.
+	// that exist, ordered by name: the rows of q, with the name as the key. A
+	// principal with no name has its subject as the key.
 	ListNamespacePrincipals(ctx context.Context, ns namespace.Name, q Query) ([]Principal, int64, error)
 	// UpdateNamespacePrincipal replaces the display name and the update time
 	// of the principal with the ID p.ID in the namespace p.Namespace. It

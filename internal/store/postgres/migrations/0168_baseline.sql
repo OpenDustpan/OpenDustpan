@@ -1292,7 +1292,13 @@ CREATE TABLE principals (
     last_active_at_ms bigint DEFAULT 0 NOT NULL,
     last_sign_in_at_ms bigint,
     namespace_id text,
-    break_glass boolean DEFAULT false NOT NULL
+    break_glass boolean DEFAULT false NOT NULL,
+    name text,
+    CONSTRAINT principals_name CHECK (CASE
+        WHEN kind = 'service' AND namespace_id IS NOT NULL
+            THEN name IS NOT NULL AND name <> '' AND subject = 'namespace-principal:' || id
+        ELSE name IS NULL AND lower(substr(subject, 1, 20) COLLATE "C") <> 'namespace-principal:'
+    END)
 );
 
 CREATE TABLE profile_open_sessions (
@@ -2863,6 +2869,7 @@ CREATE INDEX placement_rules_order ON placement_rules USING btree (namespace, "p
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups USING btree (name_key COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
 CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
+CREATE UNIQUE INDEX principals_namespace_name ON principals USING btree (namespace_id, COALESCE(name, subject) COLLATE "C") WHERE ((deleted_at_ms IS NULL) AND (namespace_id IS NOT NULL));
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 

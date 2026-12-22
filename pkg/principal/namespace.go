@@ -18,16 +18,18 @@ type Namespaces interface {
 	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 }
 
-// NamespaceInput names the fields of a new principal of a namespace. An
-// empty display name takes the subject.
+// NamespaceInput names the fields of a new service principal of a namespace.
+// The name is unique in the namespace. An empty display name takes the name.
 type NamespaceInput struct {
-	Subject     string
+	Name        string
 	DisplayName string
 }
 
 // CreateNamespacePrincipal validates and stores a new service principal of
 // the namespace ns, with the entry e. The entry goes to the audit log of ns.
-// It returns namespace.ErrNotFound when ns does not exist.
+// The server makes its subject from its ID. It returns namespace.ErrNotFound
+// when ns does not exist, and ErrAlreadyExists when a principal of ns has the
+// name.
 func (s *Service) CreateNamespacePrincipal(
 	ctx context.Context, e audit.Entry, ns namespace.Name, in NamespaceInput,
 ) (Principal, error) {
@@ -36,25 +38,18 @@ func (s *Service) CreateNamespacePrincipal(
 		return Principal{}, err
 	}
 
-	displayName := in.DisplayName
-	if displayName == "" {
-		displayName = in.Subject
-	}
-
 	at := s.Now()
-	p := Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: s.newID(principalIDPrefix),
-		Subject: in.Subject, DisplayName: displayName, Kind: KindService, Source: SourceLocal,
-		Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
 
-	if validErr := p.Validate(); validErr != nil {
-		return Principal{}, validErr
+	p, err := newNamespaceService(namespaceService{
+		At: at, ID: s.newID(principalIDPrefix), Name: in.Name, DisplayName: in.DisplayName, Namespace: ns,
+	})
+	if err != nil {
+		return Principal{}, err
 	}
 
 	err = s.store.CreateNamespacePrincipal(ctx, p, fence, namespaceChange(e, at, ns, Ref(p.ID)))
 	if err != nil {
-		return Principal{}, fmt.Errorf("create principal %q in namespace %q: %w", in.Subject, ns.String(), err)
+		return Principal{}, fmt.Errorf("create principal %q in namespace %q: %w", in.Name, ns.String(), err)
 	}
 
 	return p, nil
@@ -85,8 +80,9 @@ func (s *Service) checkInNamespace(ctx context.Context, ns namespace.Name, id st
 }
 
 // ListNamespacePrincipals returns one page of the principals of the
-// namespace ns, ordered by subject. The prefix matches the start of the
-// subject, exactly.
+// namespace ns, ordered by name. The prefix matches the start of the name,
+// exactly. A principal with no name, for example a person of the namespace,
+// has its subject in place of the name.
 func (s *Service) ListNamespacePrincipals(
 	ctx context.Context, ns namespace.Name, req PageRequest,
 ) (Page[Principal], error) {
@@ -100,7 +96,7 @@ func (s *Service) ListNamespacePrincipals(
 		return Page[Principal]{}, fmt.Errorf("list principals of namespace %q: %w", ns.String(), err)
 	}
 
-	return pageOf(rows, total, limit, func(p Principal) string { return p.Subject }), nil
+	return pageOf(rows, total, limit, Principal.ListKey), nil
 }
 
 // UpdateNamespacePrincipal applies c to the principal with the ID id of the

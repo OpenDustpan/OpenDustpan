@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -95,12 +96,12 @@ func seedStagedTrustNamespace(t *testing.T, s *Store, name namespace.Name) (name
 
 	fence := ns.Fence()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), UpdatedAt: time.UnixMilli(1_700_000_000_000).UTC(),
 		DisabledAt: time.Time{}, ID: "prn-" + name.String(), Subject: "subject-" + name.String(),
 		DisplayName: "worker", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: name,
 		GroupCount: 0, BreakGlass: false,
-	}
+	})
 	if err := s.CreateNamespacePrincipal(t.Context(), p, fence, stagedTrustEntry(name)); err != nil {
 		t.Fatalf("create principal: %v", err)
 	}

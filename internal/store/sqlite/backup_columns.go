@@ -990,6 +990,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				backupColName,
 			},
 		},
 		{

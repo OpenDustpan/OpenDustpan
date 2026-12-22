@@ -80,7 +80,7 @@ func namespaceEscalation(t *testing.T, f *fixture) namespaceEscalationResult {
 
 	return namespaceEscalationResult{
 		bot: identity.Principal{
-			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: "ci-acme", DisplayName: "",
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: ciAcmeSubject, DisplayName: "",
 			Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: identity.KindService,
 			Credential: identity.CredentialAccessToken, JobID: "",
 		},
@@ -206,7 +206,7 @@ func TestNewAuthorizerRequiresPrincipals(t *testing.T) {
 // of the namespace acme.
 func namespacePrincipalCaller() identity.Principal {
 	return identity.Principal{
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: "ci-acme", DisplayName: "",
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: ciAcmeSubject, DisplayName: "",
 		Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: identity.KindService,
 		Credential: identity.CredentialAccessToken, JobID: "",
 	}
@@ -253,7 +253,7 @@ func TestNamespacePrincipalGroupGrants(t *testing.T) {
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
 		Now:   nil,
-		Store: f.store, Callers: groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID},
+		Store: f.store, Callers: groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID},
 		Collections: f.units, Units: f.store, Principals: f.store,
 	})
 	if err != nil {
@@ -293,7 +293,7 @@ func TestNamespacePrincipalGroupReadFailsClosed(t *testing.T) {
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
 		Now:   nil,
-		Store: f.store, Callers: groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID},
+		Store: f.store, Callers: groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID},
 		Collections: f.units, Units: f.store, Principals: failingPrincipals{},
 	})
 	if err != nil {

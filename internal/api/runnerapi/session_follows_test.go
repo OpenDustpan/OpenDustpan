@@ -586,7 +586,7 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 	t.Helper()
 	ns := p.row.Unit.Namespace
 	want := trigger.ErrSaverDenied
-	subject := "ci-plan"
+	subject := principal.NamespaceSubjectPrefix + "prn-ci"
 	reason := "the last saver of the trigger no longer holds the actions of a start"
 	switch mode {
 	case "disabled", "missing", "unwired":
@@ -617,7 +617,7 @@ func checkActorMetadata(t *testing.T, e *audit.Entry, reason string) {
 		return
 	}
 	kind := ""
-	if e.Subject == "ci-plan" {
+	if e.Subject == principal.NamespaceSubjectPrefix+"prn-ci" {
 		kind = string(identity.KindService)
 	}
 	if len(e.Changes) != 1 || e.PrincipalKind != kind || e.TokenID != "" ||

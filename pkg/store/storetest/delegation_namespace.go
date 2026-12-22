@@ -21,7 +21,7 @@ func (d *delegation) acmeBot(t *testing.T) principal.Principal {
 
 	p, err := d.principals.CreateNamespacePrincipal(t.Context(),
 		changeEntry(bootstrap(), identity.ActionNamespaceManagePrincipals), "acme",
-		principal.NamespaceInput{Subject: "ci-acme", DisplayName: ""})
+		principal.NamespaceInput{Name: "ci-acme", DisplayName: ""})
 	if err != nil {
 		t.Fatalf("create principal ci-acme in acme: %v", err)
 	}

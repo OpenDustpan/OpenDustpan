@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -139,11 +140,11 @@ func seedKeeperGroup(t *testing.T, st *sqlite.Store) string {
 		t.Fatalf("create namespace acme: %v", err)
 	}
 
-	bot := principal.Principal{
+	bot := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-acmebot", Subject: "acme-bot",
 		DisplayName: "acme-bot", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: "acme", GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject("acme"), at, principal.Ref(bot.ID))
 	if err := st.CreateNamespacePrincipal(t.Context(), bot, fence, e); err != nil {

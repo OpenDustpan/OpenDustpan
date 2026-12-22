@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -1834,20 +1835,25 @@ func TestRequestCache(t *testing.T) {
 	}
 }
 
-// namespaceBot stores a service principal of ns with the ID id.
-func (f *fixture) namespaceBot(tb testing.TB, id, subject string, ns namespace.Name) {
+// ciAcmeSubject is the subject of the principal prn-ci-acme that namespaceBot
+// stores.
+const ciAcmeSubject = principal.NamespaceSubjectPrefix + "prn-ci-acme"
+
+// namespaceBot stores a service principal of ns with the ID id and the name
+// name.
+func (f *fixture) namespaceBot(tb testing.TB, id, name string, ns namespace.Name) {
 	tb.Helper()
 
 	at := time.Unix(0, 0)
-	p := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: subject,
-		DisplayName: subject, Kind: principal.KindService, Source: principal.SourceLocal,
+	p := principaltest.AsNamespaceService(principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: name,
+		DisplayName: name, Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	fence, e := storetest.GrantWrite(tb, f.store, identity.NamespaceObject(ns), at, principal.Ref(id))
 	if err := f.store.CreateNamespacePrincipal(tb.Context(), p, fence, e); err != nil {
-		tb.Fatalf("create principal %q in %q: %v", subject, ns, err)
+		tb.Fatalf("create principal %q in %q: %v", name, ns, err)
 	}
 }
 

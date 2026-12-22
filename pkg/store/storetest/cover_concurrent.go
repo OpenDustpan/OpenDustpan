@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -593,11 +594,11 @@ func (c *coverConcurrent) setupLockWait(t *testing.T) lockWaitState {
 
 // coverNamespacePrincipal returns a service principal of the namespace ns.
 func coverNamespacePrincipal(id, subject string, ns namespace.Name) principal.Principal {
-	return principal.Principal{
+	return principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
 		ID: id, Subject: subject, DisplayName: subject, Kind: principal.KindService,
 		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 }
 
 // coverCollection returns the collection name of ns with the stable ID id.

@@ -2,11 +2,13 @@ package sqlite
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // principalNamespaceFixture sends raw SQL to the database of a seeded store.
@@ -59,7 +61,10 @@ const (
 		VALUES (?, 'eu-west', 1, 0, ?)`
 	pnPrincipalInsert = `INSERT INTO principals
 		(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id)
-		VALUES (?, ?, 'Check', 'service', 'local', 1000, 1000, ?)`
+		VALUES (?, ?, 'Check', 'person', 'local', 1000, 1000, ?)`
+	pnNamedInsert = `INSERT INTO principals
+		(id, subject, kind, source, created_at_ms, updated_at_ms, namespace_id, name)
+		VALUES (?, ?, ?, 'local', 1000, 1000, ?, ?)`
 	pnPrincipalUpdate   = `UPDATE principals SET namespace_id = ? WHERE id = 'prn-ns-install'`
 	pnNamespaceDelete   = `DELETE FROM namespaces WHERE id = ?`
 	pnNamespaceChangeID = `UPDATE namespaces SET id = ? WHERE id = ?`
@@ -172,11 +177,17 @@ func TestPrincipalQueriesKeepTheScope(t *testing.T) {
 	}
 }
 
-// scopedPrincipal returns the parameters of a service principal of ns.
+// scopedPrincipal returns the parameters of a service principal of ns, or of
+// the installation when ns is empty.
 func scopedPrincipal(id, ns string) db.CreatePrincipalParams {
+	subject, name := principal.NamespaceSubjectPrefix+id, id
+	if ns == "" {
+		subject, name = id, ""
+	}
+
 	return db.CreatePrincipalParams{
-		ID: id, Subject: id, DisplayName: "", Kind: "service", Source: "local",
-		CreatedAtMs: 1000, UpdatedAtMs: 1000, Namespace: ns, BreakGlass: false,
+		ID: id, Subject: subject, DisplayName: "", Kind: "service", Source: "local",
+		CreatedAtMs: 1000, UpdatedAtMs: 1000, Namespace: ns, BreakGlass: false, Name: name,
 	}
 }
 
@@ -220,12 +231,110 @@ func wantNoScopedWrite(t *testing.T, q *db.Queries, id, ns string) {
 func countInNamespace(t *testing.T, q *db.Queries, ns string) int64 {
 	t.Helper()
 
-	n, err := q.CountPrincipals(t.Context(), db.CountPrincipalsParams{
-		Low: "", High: "", Kind: "", Namespace: ns, InstallationOnly: 0, Source: "",
+	n, err := q.CountNamespacePrincipals(t.Context(), db.CountNamespacePrincipalsParams{
+		Low: "", High: "", Namespace: ns,
 	})
 	if err != nil {
 		t.Fatalf("count of namespace %q: %v", ns, err)
 	}
 
 	return n
+}
+
+// TestPrincipalNameConstraint sends rows straight to the database, as a
+// restored backup or a write that skipped the store would. It fails when the
+// constraint principals_name or the index principals_namespace_name is removed
+// from the baseline. Defense in depth: the service and the insert of the store
+// refuse the same rows; this test does not rely on them.
+func TestPrincipalNameConstraint(t *testing.T) {
+	t.Parallel()
+
+	f := principalNamespaceFixture{s: openSeededKeepStore(t)}
+	f.mustExec(t, pnNamespaceInsert, "pnnc-acme", "ns-pnnc-acme")
+	f.mustExec(t, pnNamespaceInsert, "pnnc-beta", "ns-pnnc-beta")
+
+	const (
+		acme = "ns-pnnc-acme"
+		good = "namespace-principal:prn-pnnc-1"
+	)
+
+	cases := []struct {
+		ns, label               any
+		name, kind, id, subject string
+	}{
+		{
+			name:    "the subject of another ID",
+			kind:    "service",
+			id:      "prn-pnnc-1",
+			subject: "namespace-principal:prn-2",
+			ns:      acme,
+			label:   "ci",
+		},
+		{name: "a chosen subject", kind: "service", id: "prn-pnnc-1", subject: "pnnc-alice", ns: acme, label: "ci"},
+		{name: "no name", kind: "service", id: "prn-pnnc-1", subject: good, ns: acme, label: nil},
+		{name: "an empty name", kind: "service", id: "prn-pnnc-1", subject: good, ns: acme, label: ""},
+		{name: "a person with a name", kind: "person", id: "prn-pnnc-1", subject: "pnnc-alice", ns: acme, label: "ci"},
+		{name: "a person with the prefix", kind: "person", id: "prn-pnnc-1", subject: good, ns: acme, label: nil},
+		{
+			name:    "the installation with the prefix",
+			kind:    "service",
+			id:      "prn-pnnc-1",
+			subject: good,
+			ns:      nil,
+			label:   nil,
+		},
+		{
+			name:    "the prefix in another case",
+			kind:    "person",
+			id:      "prn-pnnc-1",
+			subject: "Namespace-Principal:x",
+			ns:      nil,
+			label:   nil,
+		},
+	}
+
+	for _, tc := range cases {
+		err := f.exec(t, pnNamedInsert, tc.id, tc.subject, tc.kind, tc.ns, tc.label)
+		if err == nil || !strings.Contains(err.Error(), "principals_name") {
+			t.Errorf("%s: err = %v, want a refusal by the constraint", tc.name, err)
+		}
+	}
+
+	f.mustExec(t, pnNamedInsert, "prn-pnnc-1", good, "service", acme, "ci")
+	f.mustExec(t, pnNamedInsert, "prn-pnnc-2", "namespace-principal:prn-pnnc-2", "service", "ns-pnnc-beta", "ci")
+
+	for _, row := range [][]any{
+		{"prn-pnnc-3", "namespace-principal:prn-pnnc-3", "service", acme, "ci"},
+		{"prn-pnnc-4", "ci", "person", acme, nil},
+	} {
+		if err := f.exec(t, pnNamedInsert, row...); err == nil {
+			t.Errorf("a second principal with the key ci in one namespace: %v is stored, want a refusal", row)
+		}
+	}
+}
+
+// TestTwoPrincipalsOfOneSubjectAreRefused removes the unique index on the
+// subject and stores two principals with one subject. Each read of a caller
+// must fail, and must not answer with one of the two.
+func TestTwoPrincipalsOfOneSubjectAreRefused(t *testing.T) {
+	t.Parallel()
+
+	f := principalNamespaceFixture{s: openSeededKeepStore(t)}
+	f.mustExec(t, "DROP INDEX principals_subject")
+	f.mustExec(t, pnNamedInsert, "prn-pntw-1", "pntw-alice", "person", nil, nil)
+	f.mustExec(t, pnNamedInsert, "prn-pntw-2", "pntw-alice", "person", nil, nil)
+
+	ctx := t.Context()
+	reads := grantReads{q: f.queries()}
+
+	for name, read := range map[string]func() error{
+		"principal by subject": func() error { _, err := f.s.GetPrincipalBySubject(ctx, "pntw-alice"); return err },
+		"subjects of a caller": func() error { _, err := f.s.SubjectsOf(ctx, "pntw-alice"); return err },
+		"principal in a write": func() error { _, err := reads.GetPrincipalBySubject(ctx, "pntw-alice"); return err },
+		"subjects in a write":  func() error { _, err := reads.SubjectsOf(ctx, "pntw-alice"); return err },
+	} {
+		if err := read(); !errors.Is(err, principal.ErrAmbiguousSubject) {
+			t.Errorf("%s = %v, want ErrAmbiguousSubject", name, err)
+		}
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -1102,7 +1103,7 @@ func checkKeepMismatchPrincipal(t *testing.T, s RestoreStore) {
 		t.Fatalf("get live namespace: %v", err)
 	}
 
-	person := principal.Principal{
+	person := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt:   now(),
 		UpdatedAt:   now(),
 		DisabledAt:  time.Time{},
@@ -1114,7 +1115,7 @@ func checkKeepMismatchPrincipal(t *testing.T, s RestoreStore) {
 		Namespace:   fresh.Name,
 		GroupCount:  0,
 		BreakGlass:  false,
-	}
+	})
 
 	entry := ServerChange(now(), "principal:prn-fresh")
 	entry.Namespace = fresh.Name

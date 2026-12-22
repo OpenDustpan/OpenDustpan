@@ -282,7 +282,7 @@ func MarkAllTempAdminForTest(bodies ...any) []any {
 // PrincipalBodiesForTest returns one body of each type that holds a person.
 func PrincipalBodiesForTest() []any {
 	p := principalResponse{
-		ID: "p1", Subject: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
+		ID: "p1", Subject: "", Name: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
 		DisabledAt: nil, Namespace: "", GroupCount: 0, TemporaryAdministrator: false, TemporaryExpiresAt: nil,
 	}
 	m := memberResponse{AddedAt: "", Principal: p}

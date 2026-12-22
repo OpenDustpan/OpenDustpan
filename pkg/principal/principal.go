@@ -51,6 +51,9 @@ var (
 	// and keeps, such as a principal of the source builtin, which no API
 	// deletes.
 	ErrReservedSubject = errors.New("reserved subject")
+	// ErrAmbiguousSubject reports a subject that two principals have. A read
+	// fails with it and never answers with one of them.
+	ErrAmbiguousSubject = errors.New("two principals have this subject")
 	// ErrAgentSubjectReserved reports the subject of the agent record for a
 	// principal of another kind. The error wraps ErrReservedSubject too.
 	ErrAgentSubjectReserved = errors.New("the subject of the agent record is reserved")
@@ -217,6 +220,11 @@ type Principal struct {
 	Namespace   namespace.Name
 	GroupCount  int64
 	BreakGlass  bool
+
+	// name is the short name of a service principal of a namespace.
+	// newNamespaceService and WithStoredName set it, so no other code makes
+	// such a principal.
+	name string
 }
 
 // Group is the stored record of one group. ID is stable and opaque, with the
@@ -402,6 +410,10 @@ func ValidateSubject(s string) error {
 
 	if IsLocalSubject(s) {
 		return errLocalSubject(s)
+	}
+
+	if err := refuseNamespaceSubject(s); err != nil {
+		return err
 	}
 
 	return refuseNamespaceServiceSubject(s)
@@ -628,10 +640,20 @@ func (p Principal) Validate() error {
 			ErrInvalid, p.Kind, AgentSubject, p.Subject)
 	}
 
-	if p.Kind != KindAgent && p.Source != SourceBuiltin {
-		if err := ValidateSubject(p.Subject); err != nil {
-			return err
-		}
+	if p.isNamespaceService() {
+		return p.validateNamespaceService()
+	}
+
+	// Defense in depth: only newNamespaceService and WithStoredName set the
+	// name. This check stays so that a change of the kind or the namespace of
+	// a copy never keeps the name or the subject. The dev, local and builtin
+	// paths do not call ValidateSubject.
+	if err := CheckNamespaceSubject(p); err != nil {
+		return err
+	}
+
+	if err := p.validateChosenSubject(); err != nil {
+		return err
 	}
 
 	// Defense in depth: ValidateSubject refuses this subject too; this check
@@ -653,6 +675,16 @@ func (p Principal) Validate() error {
 	}
 
 	return p.validateFields()
+}
+
+// validateChosenSubject checks the subject of a principal that a caller names.
+// The server sets the subject of an agent and of a built-in principal.
+func (p Principal) validateChosenSubject() error {
+	if p.Kind == KindAgent || p.Source == SourceBuiltin {
+		return nil
+	}
+
+	return ValidateSubject(p.Subject)
 }
 
 // validateLocalPerson is Validate for the person of a local user: it

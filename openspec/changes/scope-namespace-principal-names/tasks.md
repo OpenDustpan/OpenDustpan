@@ -1,7 +1,7 @@
 ## 1. The identity
 
 - [ ] 1.1 Conformance tests of the two stores: one name in two namespaces, a name two times in one namespace, a hostile row for each part of the rule, and the order and the prefix of the list. Check: `TestPrincipalConformance` fails on main and passes after 1.3.
-- [ ] 1.2 `ValidateName`, `NewNamespaceService` and the refusal of the prefix in `ValidateSubject` and at each sign-in. Guard tests: each letter case of the prefix. Check: `go test ./pkg/principal/...`.
+- [ ] 1.2 `ValidateName`, `CheckNamespaceSubject` and the refusal of the prefix in `ValidateSubject` and at each sign-in. Guard tests: each letter case of the prefix. Check: `go test ./pkg/principal/...`.
 - [ ] 1.3 The column, the constraint and the index in both baselines, the queries and the adapters. Check: `sqlc diff` is clean and the suites pass on SQLite and PostgreSQL.
 - [ ] 1.4 The authorizer and the grant write fail for two rows of one subject. Check: a removal test with a store that gives two rows.
 - [ ] 1.5 The API answers `name`, with a hostile table for the create body, and the denial entry of a refused create. Check: `go test ./internal/api/server`.

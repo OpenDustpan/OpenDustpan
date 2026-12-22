@@ -106,7 +106,7 @@ func (r grantReads) GetPrincipal(ctx context.Context, id string) (principal.Prin
 
 // GetPrincipalBySubject implements access.ReachReads.
 func (r grantReads) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
-	row, err := r.q.GetPrincipalBySubject(ctx, subject)
+	row, err := principalRowBySubject(ctx, r.q, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return principal.Principal{}, principal.ErrNotFound
 	}
@@ -127,18 +127,17 @@ func (r grantReads) ListNamespacePrincipals(
 		return nil, 0, fmt.Errorf("%w: no namespace", principal.ErrInvalid)
 	}
 
-	filter := principalFilter{kind: "", source: "", ns: ns}
-	rows, err := listPrincipalRows(ctx, r.q, pq, filter)
+	rows, err := listNamespacePrincipalRows(ctx, r.q, ns, pq)
 	if err != nil {
 		return nil, 0, fmt.Errorf("select page: %w", err)
 	}
 
-	total, err := countPrincipalRows(ctx, r.q, pq, filter)
+	total, err := countNamespacePrincipalRows(ctx, r.q, ns, pq)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count rows: %w", err)
 	}
 
-	return mapRows(rows, principalFromList), total, nil
+	return mapRows(rows, principalFromNamespaceList), total, nil
 }
 
 // UnitObjects implements access.ReachReads.
@@ -889,7 +888,7 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 		return nil, fmt.Errorf("select subjects of caller: %w", err)
 	}
 
-	return callerSubjects(rows), nil
+	return callerSubjects(rows)
 }
 
 // SubjectsOf implements access.GrantReads. A disabled principal has no
@@ -902,26 +901,34 @@ func (r grantReads) SubjectsOf(ctx context.Context, subject string) ([]access.Su
 
 	return callerSubjects(mapRows(rows, func(r db.SubjectsOfEnabledCallerRow) db.SubjectsOfCallerRow {
 		return db.SubjectsOfCallerRow(r)
-	})), nil
+	}))
 }
 
 // callerSubjects maps the rows of SubjectsOfCaller to subjects: the
-// principal once, then each group.
-func callerSubjects(rows []db.SubjectsOfCallerRow) []access.Subject {
+// principal once, then each group. It returns principal.ErrAmbiguousSubject
+// for the rows of two principals.
+func callerSubjects(rows []db.SubjectsOfCallerRow) ([]access.Subject, error) {
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	out := make([]access.Subject, 0, len(rows)+1)
 	out = append(out, access.Subject{Kind: access.SubjectPrincipal, ID: rows[0].PrincipalID})
 
 	for i := range rows {
+		// Defense in depth: the unique index on the subject refuses the second
+		// principal. This check stays so that a caller never gets the grants
+		// of one of two principals by the order of the rows.
+		if rows[i].PrincipalID != rows[0].PrincipalID {
+			return nil, principal.ErrAmbiguousSubject
+		}
+
 		if rows[i].GroupID != "" {
 			out = append(out, access.Subject{Kind: access.SubjectGroup, ID: rows[i].GroupID})
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // CreateRole implements access.RoleStore.

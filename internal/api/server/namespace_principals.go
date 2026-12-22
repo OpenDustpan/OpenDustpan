@@ -167,8 +167,9 @@ func (h *Handler) runNamespacePrincipalOp(
 
 // createNamespacePrincipal serves POST
 // /api/server/namespaces/{namespace}/principals: it answers 201 with the
-// new service principal. A taken subject answers 409, and a bad or reserved
-// subject or a bad body 400.
+// new service principal. The field subject of the body is the short name: the
+// server makes the subject from the ID. A name that a principal of the
+// namespace has answers 409, and a bad or reserved name or a bad body 400.
 func createNamespacePrincipal(
 	w http.ResponseWriter, r *http.Request, svc *principal.Service, c *call,
 ) (principalResult, error) {
@@ -185,7 +186,7 @@ func createNamespacePrincipal(
 		return failed("principals"), hidden
 	}
 
-	in := principal.NamespaceInput{Subject: *req.Subject, DisplayName: ""}
+	in := principal.NamespaceInput{Name: *req.Subject, DisplayName: ""}
 	if req.DisplayName != nil {
 		in.DisplayName = *req.DisplayName
 	}
@@ -200,7 +201,7 @@ func createNamespacePrincipal(
 
 // listNamespacePrincipals serves GET
 // /api/server/namespaces/{namespace}/principals: one page, ordered by
-// subject, with the query parameters limit, cursor and prefix.
+// name, with the query parameters limit, cursor and prefix.
 func listNamespacePrincipals(
 	_ http.ResponseWriter, r *http.Request, svc *principal.Service, c *call,
 ) (principalResult, error) {

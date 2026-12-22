@@ -20,6 +20,7 @@ import (
 type e2ePrincipal struct {
 	ID          string `json:"id"`
 	Subject     string `json:"subject"`
+	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Kind        string `json:"kind"`
 	Source      string `json:"source"`

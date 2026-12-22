@@ -118,7 +118,7 @@ func TestReachAndAuthorizerFailClosedOnHostileSubjects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			callers := fixedCallers{Callers: f.store, subject: "ci-acme", subjects: subjects}
+			callers := fixedCallers{Callers: f.store, subject: ciAcmeSubject, subjects: subjects}
 
 			cfg := f.reach()
 			cfg.Callers = callers
@@ -158,7 +158,7 @@ func TestReachMatchesAuthorizerOnHostileFixture(t *testing.T) {
 	f.grant(t, team, access.RoleSiteAdministrator, identity.ServerObject())
 	f.grant(t, team, access.RoleViewer, identity.NamespaceObject("beta"))
 
-	callers := groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID}
+	callers := groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID}
 
 	cfg := f.reach()
 	cfg.Callers = callers
@@ -276,7 +276,7 @@ func TestReachFailsClosedOnAFailedSubjectConfinementRead(t *testing.T) {
 	team := f.group(t, "team")
 
 	cfg := f.reach()
-	cfg.Callers = groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID}
+	cfg.Callers = groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID}
 	// The first read is the visit of the principal; the second is the
 	// confinement of its subjects.
 	cfg.Principals = failAfterPrincipals{PrincipalNamespaces: f.store, reads: new(atomic.Int64), limit: 2}
@@ -357,7 +357,7 @@ func TestEmptyPrincipalSubjectIsRefusedOnItsOwn(t *testing.T) {
 
 	team := f.group(t, "team")
 	subjects := []access.Subject{empty, prn("ci-acme"), {Kind: access.SubjectGroup, ID: team.ID}}
-	callers := fixedCallers{Callers: f.store, subject: "ci-acme", subjects: subjects}
+	callers := fixedCallers{Callers: f.store, subject: ciAcmeSubject, subjects: subjects}
 
 	cfg := f.reach()
 	cfg.Callers = callers
@@ -410,7 +410,7 @@ func TestServiceGrantReachDropsPlantedNamespacePrincipalRows(t *testing.T) {
 	team := f.group(t, "team")
 	hostile := f.reach()
 	hostile.Callers = fixedCallers{
-		Callers: f.store, subject: "ci-acme",
+		Callers: f.store, subject: ciAcmeSubject,
 		subjects: []access.Subject{{Kind: access.SubjectGroup, ID: team.ID}},
 	}
 

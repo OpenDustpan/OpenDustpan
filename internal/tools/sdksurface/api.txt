@@ -1817,6 +1817,7 @@ const pkg/principal.MinBreakGlassTestPeriod time.Duration = 86400000000000
 const pkg/principal.MinRemovalAlertCount untyped int = 1
 const pkg/principal.MinRemovalAlertPercent untyped int = 1
 const pkg/principal.MinRemovalAlertWindow time.Duration = 60000000000
+const pkg/principal.NamespaceSubjectPrefix untyped string = "namespace-principal:"
 const pkg/principal.NoticeActorBootstrap untyped string = "bootstrap-token"
 const pkg/principal.NoticeActorRestoreReplay untyped string = "restore-replay"
 const pkg/principal.NoticeAttrActorID untyped string = "actor.id"
@@ -4007,7 +4008,10 @@ func (pkg/principal.Membership).Validate() error
 func (pkg/principal.Membership).WithDefaults() pkg/principal.Membership
 func (pkg/principal.NamespaceServiceGuard).AdminSubjects() []string
 func (pkg/principal.NamespaceServiceGuard).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
+func (pkg/principal.Principal).ListKey() string
+func (pkg/principal.Principal).Name() string
 func (pkg/principal.Principal).Validate() error
+func (pkg/principal.Principal).WithStoredName(name string) pkg/principal.Principal
 func (pkg/principal.Removal).Validate() error
 func (pkg/profile.At).Check() error
 func (pkg/profile.At).Newest() bool
@@ -5137,6 +5141,7 @@ func pkg/principal.BreakGlassDeleteNotice(id string, kind string, actor string, 
 func pkg/principal.BreakGlassDisableNotice(id string, kind string, actor string, at time.Time) (pkg/notify.Notification, error)
 func pkg/principal.BreakGlassTestDue(created time.Time, last time.Time, now time.Time, period time.Duration) (time.Time, bool, error)
 func pkg/principal.BreakGlassTestSettingDeclarations() []pkg/setting.Declaration
+func pkg/principal.CheckNamespaceSubject(p pkg/principal.Principal) error
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
 func pkg/principal.GroupRef(id string) string
@@ -5150,6 +5155,7 @@ func pkg/principal.IsDevSubject(s string) bool
 func pkg/principal.IsHousekeepingPrincipal(id string, subject string, source pkg/principal.Source) bool
 func pkg/principal.IsHousekeepingSubject(subject string) bool
 func pkg/principal.IsLocalSubject(s string) bool
+func pkg/principal.IsNamespaceSubject(s string) bool
 func pkg/principal.MemberRef(groupID string, principalID string) string
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
 func pkg/principal.NewBreakGlassWrite(r pkg/principal.writeReader, ns pkg/namespace.Name) *pkg/principal.BreakGlassChange
@@ -5174,10 +5180,12 @@ func pkg/principal.ValidateAgentSponsors(sponsors []string) error
 func pkg/principal.ValidateGroupName(s string) error
 func pkg/principal.ValidateGroupSource(source pkg/principal.MembershipSource, sourceID string) error
 func pkg/principal.ValidateGroupValue(v string) error
+func pkg/principal.ValidateName(name string) error
 func pkg/principal.ValidateRemovalAlert(source pkg/principal.RemovalSource, at time.Time) error
 func pkg/principal.ValidateRemovalWindow(window time.Duration) error
 func pkg/principal.ValidateSubject(s string) error
 func pkg/principal.WorkingGrantScope(objectKind string, role string, conditional pkg/principal.HasCondition, ns pkg/namespace.Name) (pkg/namespace.Name, bool)
+func pkg/principal/principaltest.AsNamespaceService(p pkg/principal.Principal) pkg/principal.Principal
 func pkg/principal/principaltest.Bench(b *testing.B, s pkg/principal.Store)
 func pkg/principal/principaltest.DevSubjectCases() []pkg/principal/principaltest.DevSubjectCase
 func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, s pkg/principal.Store)
@@ -7162,7 +7170,7 @@ type pkg/principal.MemberStore interface{AddMember(ctx context.Context, m pkg/pr
 type pkg/principal.Membership struct{AddedAt time.Time; SuspendedAt time.Time; GroupID string; PrincipalID string; Source pkg/principal.MembershipSource; SourceID string; State pkg/principal.MembershipState; Pinned bool}
 type pkg/principal.MembershipSource string
 type pkg/principal.MembershipState string
-type pkg/principal.NamespaceInput struct{Subject string; DisplayName string}
+type pkg/principal.NamespaceInput struct{Name string; DisplayName string}
 type pkg/principal.NamespaceRecordStore interface{CreateNamespacePrincipal(ctx context.Context, p pkg/principal.Principal, fence pkg/namespace.Fence, e pkg/audit.Entry) error; DeleteNamespacePrincipal(ctx context.Context, id string, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error); UpdateNamespacePrincipal(ctx context.Context, p pkg/principal.Principal, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/principal.NamespaceServiceGuard struct{}
 type pkg/principal.Namespaces interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
@@ -8691,6 +8699,7 @@ var pkg/preferences.ErrUnknownField error
 var pkg/principal.ErrAgentSponsorInvalid error
 var pkg/principal.ErrAgentSubjectReserved error
 var pkg/principal.ErrAlreadyExists error
+var pkg/principal.ErrAmbiguousSubject error
 var pkg/principal.ErrBreakGlassActorRefused error
 var pkg/principal.ErrBreakGlassKind error
 var pkg/principal.ErrBreakGlassNeedsNotice error

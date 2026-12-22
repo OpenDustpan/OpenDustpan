@@ -100,7 +100,10 @@ type principalResponse struct {
 	DisabledAt  *string `json:"disabledAt"`
 	// Namespace is empty for a principal of the installation, and names the
 	// namespace of a service principal of a namespace.
-	Namespace  string `json:"namespace"`
+	Namespace string `json:"namespace"`
+	// Name is the short name of a service principal of a namespace, unique in
+	// that namespace. It is empty for each other principal.
+	Name       string `json:"name"`
 	GroupCount int64  `json:"groupCount"`
 	// TemporaryAdministrator and TemporaryExpiresAt name a working
 	// temporary administrator and its fixed expiry. A true flag with a null
@@ -339,6 +342,7 @@ func principalOf(p principal.Principal) principalResponse {
 		UpdatedAt:              wireTime(p.UpdatedAt),
 		DisabledAt:             optionalWireTime(p.DisabledAt),
 		Namespace:              p.Namespace.String(),
+		Name:                   p.Name(),
 		GroupCount:             p.GroupCount,
 		TemporaryAdministrator: false,
 		TemporaryExpiresAt:     nil,

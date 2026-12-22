@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -1111,11 +1112,11 @@ func seedReachInventory(t *testing.T, s access.Store, ps principal.Store) {
 	seedCollections(t, s)
 	mustCreateWorkspace(t, s, ws, "live", "ws-live")
 
-	svc := principal.Principal{
+	svc := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at(0), UpdatedAt: at(0), ID: "prn-ns", Subject: "ns-bot", DisplayName: "",
 		Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme", GroupCount: 0,
 		BreakGlass: false, DisabledAt: time.Time{},
-	}
+	})
 	fence := fenceOf(t, s, "acme")
 	if err := ps.CreateNamespacePrincipal(t.Context(), svc, fence, scoped(entry(), "acme")); err != nil {
 		t.Fatalf("create namespace principal: %v", err)

@@ -46,6 +46,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/preferences"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
@@ -765,11 +766,11 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 func seedNamespacePrincipal(t *testing.T, st *sqlite.Store, at time.Time) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: testNamespacePrincipalID, Subject: "ci-routes",
 		DisplayName: "CI routes", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: testNamespace, GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject(testNamespace), at, principal.Ref(p.ID))
 	if err := st.CreateNamespacePrincipal(t.Context(), p, fence, e); err != nil {

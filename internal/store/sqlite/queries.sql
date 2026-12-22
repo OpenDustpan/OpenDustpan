@@ -1900,26 +1900,29 @@ WHERE principal_id = ?
 ORDER BY sponsor_id;
 
 -- name: CreatePrincipal :execrows
-INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass, name)
 VALUES (sqlc.arg('id'), sqlc.arg('subject'), sqlc.arg('display_name'), sqlc.arg('kind'), sqlc.arg('source'),
-  sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms'), (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')), '') END), sqlc.arg('break_glass'))
+  sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms'), (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')), '') END), sqlc.arg('break_glass'),
+  NULLIF(CAST(sqlc.arg('name') AS TEXT), ''))
 ON CONFLICT DO NOTHING;
 
 -- name: GetPrincipal :one
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = ? AND p.deleted_at_ms IS NULL;
 
--- name: GetPrincipalBySubject :one
+-- name: GetPrincipalBySubject :many
+-- Reads two rows at most, so that the adapter refuses a subject of two principals.
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
-FROM principals p WHERE p.subject = sqlc.arg('subject') AND p.deleted_at_ms IS NULL;
+FROM principals p WHERE p.subject = sqlc.arg('subject') AND p.deleted_at_ms IS NULL
+LIMIT 2;
 
 -- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
 WHERE p.deleted_at_ms IS NULL
@@ -1927,7 +1930,6 @@ WHERE p.deleted_at_ms IS NULL
   AND p.subject >= sqlc.arg('low')
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR p.subject < sqlc.arg('high'))
   AND (CAST(sqlc.arg('kind') AS TEXT) = '' OR p.kind = sqlc.arg('kind'))
-  AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')))
   AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR p.namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR p.source = sqlc.arg('source'))
 ORDER BY p.subject
@@ -1939,9 +1941,31 @@ WHERE deleted_at_ms IS NULL
   AND subject >= sqlc.arg('low')
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR subject < sqlc.arg('high'))
   AND (CAST(sqlc.arg('kind') AS TEXT) = '' OR kind = sqlc.arg('kind'))
-  AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')))
   AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR source = sqlc.arg('source'));
+
+-- name: CountNamespacePrincipals :one
+SELECT COUNT(*) FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) >= CAST(sqlc.arg('low') AS TEXT)
+  AND (CAST(sqlc.arg('high') AS TEXT) = '' OR COALESCE(p.name, p.subject) < sqlc.arg('high'))
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace'));
+
+-- name: ListNamespacePrincipals :many
+-- The key of the list is the name, and the subject for a principal with no
+-- name. The index principals_namespace_name makes the key unique in the
+-- namespace, so a cursor never skips a principal.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
+FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) > CAST(sqlc.arg('after') AS TEXT)
+  AND COALESCE(p.name, p.subject) >= CAST(sqlc.arg('low') AS TEXT)
+  AND (CAST(sqlc.arg('high') AS TEXT) = '' OR COALESCE(p.name, p.subject) < sqlc.arg('high'))
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace'))
+ORDER BY COALESCE(p.name, p.subject)
+LIMIT sqlc.arg('row_limit');
 
 -- name: GetPrincipalDisableTarget :one
 -- Read the stored namespace ID before a disable. Never infer the scope from a label.
@@ -2077,7 +2101,7 @@ WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 's
 
 -- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
   m.suspended_at_ms AS member_suspended_at_ms, m.pinned AS member_pinned

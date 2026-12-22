@@ -11,17 +11,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // reviewPrincipal returns a service principal with the ID id in ns.
 func reviewPrincipal(at time.Time, id, subject, ns string) principal.Principal {
-	return principal.Principal{
+	return principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: subject,
 		DisplayName: subject, Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: namespace.Name(ns), GroupCount: 0, BreakGlass: false,
-	}
+	})
 }
 
 // createNamespacePrincipal stores a service principal in the namespace acme

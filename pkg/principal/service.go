@@ -188,7 +188,7 @@ func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) 
 		DisplayName: displayName,
 		Kind:        in.Kind,
 		Source:      SourceLocal,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	// Validate refuses the reserved subject dusty, the sign-in methods of an
@@ -846,6 +846,14 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 		return Principal{}, false, err
 	}
 
+	// Defense in depth: Validate and the store refuse the prefix of the service
+	// principals of a namespace too, but only for a principal that this call
+	// makes. This check runs before the read, so a provider with the ID
+	// namespace-principal never reaches such a principal.
+	if err := refuseNamespaceSubject(in.Subject); err != nil {
+		return Principal{}, false, err
+	}
+
 	// Defense in depth: validation and the store check new records only.
 	// Refuse the reserved subject before a lookup can return an existing row.
 	// A provider puts its ID and a colon before each subject, so a provider
@@ -882,7 +890,7 @@ func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, 
 		DisplayName: displayName,
 		Kind:        KindPerson,
 		Source:      SourceLocal,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	if err := p.validateLocalPerson(userID); err != nil {
@@ -945,7 +953,7 @@ func (s *Service) signIn(
 		DisplayName: signInDisplayName(in),
 		Kind:        KindPerson,
 		Source:      in.Source,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	if validErr := validate(p); validErr != nil {
@@ -1291,7 +1299,7 @@ func (s *Service) applyStoredPrincipalChange(
 	if c.DisplayName != nil {
 		p.DisplayName = *c.DisplayName
 		if p.DisplayName == "" {
-			p.DisplayName = p.Subject
+			p.DisplayName = p.ListKey()
 		}
 	}
 

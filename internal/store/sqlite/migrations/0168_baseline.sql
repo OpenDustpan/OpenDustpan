@@ -213,7 +213,13 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1)),
+    name          TEXT,
+    CONSTRAINT principals_name CHECK (CASE
+        WHEN kind = 'service' AND namespace_id IS NOT NULL
+            THEN name IS NOT NULL AND name <> '' AND subject = 'namespace-principal:' || id
+        ELSE name IS NULL AND lower(substr(subject, 1, 20)) <> 'namespace-principal:'
+    END)) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -2200,6 +2206,9 @@ CREATE INDEX sign_in_requests_expiry ON sign_in_requests (expires_at_ms);
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
 CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;
+
+CREATE UNIQUE INDEX principals_namespace_name ON principals (namespace_id, COALESCE(name, subject))
+    WHERE deleted_at_ms IS NULL AND namespace_id IS NOT NULL;
 
 CREATE UNIQUE INDEX backups_one_running ON backups ((state = 'running'))
     WHERE state = 'running';

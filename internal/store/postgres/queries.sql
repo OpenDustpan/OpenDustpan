@@ -2121,26 +2121,29 @@ WHERE principal_id = $1
 ORDER BY sponsor_id;
 
 -- name: CreatePrincipal :execrows
-INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass, name)
 VALUES (@id, @subject, @display_name, @kind, @source,
-  @created_at_ms, @updated_at_ms, (CASE WHEN @namespace::text = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = @namespace::text), '') END), @break_glass)
+  @created_at_ms, @updated_at_ms, (CASE WHEN @namespace::text = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = @namespace::text), '') END), @break_glass,
+  NULLIF(@name::text, ''))
 ON CONFLICT DO NOTHING;
 
 -- name: GetPrincipal :one
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = $1 AND p.deleted_at_ms IS NULL;
 
--- name: GetPrincipalBySubject :one
+-- name: GetPrincipalBySubject :many
+-- Reads two rows at most, so that the adapter refuses a subject of two principals.
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
-FROM principals p WHERE p.subject COLLATE "C" = @subject::text AND p.deleted_at_ms IS NULL;
+FROM principals p WHERE p.subject COLLATE "C" = @subject::text AND p.deleted_at_ms IS NULL
+LIMIT 2;
 
 -- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
 WHERE p.deleted_at_ms IS NULL
@@ -2148,7 +2151,6 @@ WHERE p.deleted_at_ms IS NULL
   AND p.subject COLLATE "C" >= @low::text
   AND (@high::text = '' OR p.subject COLLATE "C" < @high::text)
   AND (@kind::text = '' OR p.kind = @kind::text)
-  AND (@namespace::text = '' OR p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = @namespace::text))
   AND (@installation_only::boolean = false OR p.namespace_id IS NULL)
   AND (@source::text = '' OR p.source = @source::text)
 ORDER BY p.subject COLLATE "C"
@@ -2160,9 +2162,31 @@ WHERE deleted_at_ms IS NULL
   AND subject COLLATE "C" >= @low::text
   AND (@high::text = '' OR subject COLLATE "C" < @high::text)
   AND (@kind::text = '' OR kind = @kind::text)
-  AND (@namespace::text = '' OR namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = @namespace::text))
   AND (@installation_only::boolean = false OR namespace_id IS NULL)
   AND (@source::text = '' OR source = @source::text);
+
+-- name: CountNamespacePrincipals :one
+SELECT COUNT(*) FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) COLLATE "C" >= @low::text
+  AND (@high::text = '' OR COALESCE(p.name, p.subject) COLLATE "C" < @high::text)
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = @namespace::text);
+
+-- name: ListNamespacePrincipals :many
+-- The key of the list is the name, and the subject for a principal with no
+-- name. The index principals_namespace_name makes the key unique in the
+-- namespace, so a cursor never skips a principal.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
+FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) COLLATE "C" > @after::text
+  AND COALESCE(p.name, p.subject) COLLATE "C" >= @low::text
+  AND (@high::text = '' OR COALESCE(p.name, p.subject) COLLATE "C" < @high::text)
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = @namespace::text)
+ORDER BY COALESCE(p.name, p.subject) COLLATE "C"
+LIMIT @row_limit;
 
 -- name: CountWorkingBreakGlassPrincipals :one
 -- The working break-glass accounts of one scope: the installation (an empty
@@ -2363,7 +2387,7 @@ WHERE group_id = $1 AND principal_id = $2 AND removed_at_ms IS NULL AND state = 
 
 -- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
   m.suspended_at_ms AS member_suspended_at_ms, m.pinned AS member_pinned

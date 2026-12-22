@@ -159,7 +159,7 @@ func (s *Service) CreateAgent(ctx context.Context, e audit.Entry, in AgentInput)
 		DisplayName: in.Subject,
 		Kind:        KindAgent,
 		Source:      SourceLocal,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	record := AgentRecord{

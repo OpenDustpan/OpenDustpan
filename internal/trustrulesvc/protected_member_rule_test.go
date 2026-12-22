@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
@@ -327,11 +328,11 @@ func newProtectedRuleEnv(t *testing.T) *protectedRuleEnv {
 func (e *protectedRuleEnv) namespacePrincipal(id string) string {
 	e.t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: exchangeNow(), UpdatedAt: exchangeNow(), DisabledAt: time.Time{}, ID: id, Subject: id,
 		DisplayName: id, Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme",
 		GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	n, err := e.store.GetNamespace(e.t.Context(), "acme")
 	if err != nil {

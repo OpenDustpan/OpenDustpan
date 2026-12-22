@@ -31,7 +31,8 @@ func TestCheckStagedHousekeepingPrincipals(t *testing.T) {
 		{"external", change + "source = 'oidc'" + row, backup.ErrCorrupt},
 		{"external person", change + "kind = 'person', source = 'oidc'" + row, backup.ErrCorrupt},
 		{"subject", change + "subject = 'untrusted'" + row, backup.ErrCorrupt},
-		{"namespace", change + "namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')" + row, backup.ErrCorrupt},
+		{"namespace", change + "namespace_id = (SELECT id FROM namespaces WHERE name = 'acme'), name = 'other'," +
+			" subject = 'namespace-principal:' || id" + row, backup.ErrCorrupt},
 		{"break glass", change + "break_glass = TRUE" + row, backup.ErrCorrupt},
 		{"deleted", change + "deleted_at_ms = 1" + row, backup.ErrCorrupt},
 		{"missing", "DELETE FROM principals" + row, backup.ErrCorrupt},

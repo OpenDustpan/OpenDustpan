@@ -1133,6 +1133,7 @@ type Principal struct {
 	LastSignInAtMs pgtype.Int8
 	NamespaceID    pgtype.Text
 	BreakGlass     bool
+	Name           pgtype.Text
 }
 
 type PrincipalGroup struct {
