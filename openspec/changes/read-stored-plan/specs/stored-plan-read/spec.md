@@ -22,6 +22,16 @@ The server SHALL answer a tool-neutral summary of the stored plan of one job to 
 - **WHEN** a developer reads the summary
 - **THEN** the change has the kind `unknown`, needs attention and names the action of the tool
 
+#### Scenario: A tool that says that nothing changes
+- **GIVEN** a Pulumi step `same` whose inputs hold a value that is not known
+- **WHEN** a developer reads the summary
+- **THEN** the change is listed with the kind `unknown`, `toolAction` is `same`, and the value is `unknown`
+
+#### Scenario: An old copy of a resource
+- **GIVEN** a plan that deletes an old copy that a failed replacement left behind
+- **WHEN** a developer reads the summary
+- **THEN** the change has the kind `delete`, and `deposed` holds the key of the copy
+
 ### Requirement: The summary shows what the plan leaves open
 The server SHALL show each value that the plan leaves unknown as `unknown`, before the other values of its change, and SHALL count them for the change and for the plan before it applies a limit.
 
@@ -52,6 +62,11 @@ The server SHALL mask each value that the tool marks as sensitive and each value
 - **GIVEN** a plan that marks a value at one path and holds the same value at a path with no mark
 - **WHEN** a developer reads the summary
 - **THEN** both paths are `masked`
+
+#### Scenario: A key of a sensitive map
+- **GIVEN** a resource with a sensitive map, and an attribute with no mark that holds the same map
+- **WHEN** a developer reads the summary
+- **THEN** the summary holds no key and no value of the map
 
 ### Requirement: An unmasked read is a recorded reveal
 The server SHALL answer unmasked values only to a principal that also has `unit:read-secrets`, and a fresh authentication when the installation asks for one. It SHALL write an audit entry of the kind `reveal` before it answers. When the write fails, it SHALL answer no value.
