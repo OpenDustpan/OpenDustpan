@@ -8,10 +8,10 @@ import (
 )
 
 // planOf returns the spec of a start, with the facts that only the server gives.
-func (s *service) planOf(ctx context.Context, unit identity.Object, req *StartRequest) (Spec, error) {
+func (s *service) planOf(ctx context.Context, a Actor, unit identity.Object, req *StartRequest) (Spec, error) {
 	var none Spec
 
-	if err := s.checkEditsBeforePlan(ctx, unit, req); err != nil {
+	if err := s.checkEditsBeforePlan(ctx, a, unit, req); err != nil {
 		return none, err
 	}
 
@@ -32,12 +32,18 @@ func (s *service) planOf(ctx context.Context, unit identity.Object, req *StartRe
 }
 
 // checkEditsBeforePlan refuses a start with edits that an enforced gate covers,
-// before the planner calls the Git host. The caller holds the start action of a
-// write-back, so the answer can name the gate. StartOnce checks the gates of
+// before the planner calls the Git host. It first asks for the start action of a
+// write-back, because preAuthorize accepts any start action for a request with no
+// executor. So the answer can name the gate. StartOnce checks the gates of
 // each start again after the plan, and does not rely on this check.
-func (s *service) checkEditsBeforePlan(ctx context.Context, unit identity.Object, req *StartRequest) error {
+func (s *service) checkEditsBeforePlan(ctx context.Context, a Actor, unit identity.Object, req *StartRequest) error {
 	if len(req.Edits) == 0 {
 		return nil
+	}
+
+	err := s.authorizeAll(ctx, a, []Requirement{{Action: ActionUnitWriteBack, Object: unit}})
+	if err != nil {
+		return err
 	}
 
 	if err := s.checkGates(ctx, unit); err != nil {

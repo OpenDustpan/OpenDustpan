@@ -117,6 +117,7 @@ func TestStartRefusesHostileEdits(t *testing.T) {
 			"exact names",
 		},
 		{"null edits", editStart(`null`, ""), "edits"},
+		{"null edits in upper case", strings.Replace(goodBody, "{", `{"EDITS":null,`, 1), ""},
 		{"null edits of a plan", strings.Replace(goodBody, "{", `{"edits":null,`, 1), ""},
 		{
 			"a path in two cases",

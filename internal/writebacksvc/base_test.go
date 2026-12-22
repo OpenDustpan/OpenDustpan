@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -80,6 +81,20 @@ func TestBaseHasABudget(t *testing.T) {
 	}
 
 	w.connection = "con-1"
+	other = w.job.Spec
+
+	unit, err := identity.UnitObject("opentofu", "beta", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other.Unit, w.namespace = unit, "beta"
+
+	if _, err := s.Base(t.Context(), &other); err != nil {
+		t.Errorf("Base of a different namespace = %v", err)
+	}
+
+	w.namespace = "acme"
 
 	w.now = w.now.Add(time.Second)
 
