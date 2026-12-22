@@ -475,6 +475,51 @@ func TestOpenExpressionsSecretMark(t *testing.T) {
 	}
 }
 
+// TestOpenMarksEachFormOfARead reads one secret in each form that the engine
+// accepts. The result has the secret mark, and a never-store value does not reach
+// the session.
+func TestOpenMarksEachFormOfARead(t *testing.T) {
+	t.Parallel()
+
+	for name, x := range map[string]string{
+		"path":                         "values.g.k",
+		"path under a computed map":    "values.m.k",
+		"path under two computed maps": "values.n.k",
+		"index":                        `values["g"]["k"]`,
+		"computed index":               "values.g[values.name]",
+		"optional":                     "values?.g?.k",
+		"parentheses":                  "(values).g.k",
+		"list":                         "[values][0].g.k",
+		"spaces":                       "values . g . k",
+		"comment":                      "values/**/.g.k",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			doc := "schemaVersion: 1\nvalues:\n  name: k\n  plain: ${ values.name }\n" +
+				"  g:\n    k: { $secret: " + openSecret + "%s }\n" +
+				"  m: ${ values.g }\n  n: ${ values.m }\n  x: ${ " + x + " }\n"
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", fmt.Sprintf(doc, ""))
+
+			_, data := openRef(t, fx)
+			if data.Values["x"] != openSecret || !data.Secrets["x"] || data.Secrets["plain"] {
+				t.Errorf("x is the secret: %t, its mark: %t, the mark of plain: %t",
+					data.Values["x"] == openSecret, data.Secrets["x"], data.Secrets["plain"])
+			}
+
+			fx = newOpenFixture(t)
+			createOpenProfile(t, fx, "root", fmt.Sprintf(doc, ", $neverStore: true"))
+
+			_, data = openRef(t, fx)
+			if _, ok := data.Values["x"]; ok {
+				t.Error("the session holds a value that comes from a never-store secret")
+			}
+		})
+	}
+}
+
 func TestOpenExpressionsOtherName(t *testing.T) {
 	t.Parallel()
 

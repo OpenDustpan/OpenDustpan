@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -242,16 +243,16 @@ type leafMarks struct {
 	never  bool
 }
 
-// marksOf answers the secret and never-store marks of the leaves at or under
-// ref: an expression that reads a secret feeds a secret result.
+// marksOf answers the secret and never-store marks of the leaves that a read of
+// ref can reach: an expression that reads a secret feeds a secret result. These
+// are the leaves at and under ref, and a leaf above ref, because a computed
+// leaf can hold a map. An empty ref reads all values.
 func (t *profileTree) marksOf(ref []string) leafMarks {
 	var marks leafMarks
 
-	prefix := strings.Join(ref, "\x00")
-
 	for _, leaf := range t.leaves {
-		joined := strings.Join(leaf.segments, "\x00")
-		if joined == prefix || strings.HasPrefix(joined, prefix+"\x00") {
+		n := min(len(ref), len(leaf.segments))
+		if slices.Equal(ref[:n], leaf.segments[:n]) {
 			marks.secret, marks.never = marks.secret || leaf.secret, marks.never || leaf.never
 		}
 	}
