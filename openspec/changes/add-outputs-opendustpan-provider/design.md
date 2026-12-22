@@ -176,7 +176,7 @@ type Output struct {
 	Secret bool
 }
 
-// Request gets Origin, which the open fills. The zero value is refused.
+// Request gets Origin, which the open fills. An adapter that needs it refuses the zero value.
 type Origin struct {
 	Claim        durable.Claim      // of the job session; zero for a direct open
 	RefProtected bool               // from the stored spec
@@ -194,7 +194,8 @@ outputs below one leaf with different secret marks, because a leaf has one mark.
 `CheckResult` then refuses with `ErrAdapter`:
 
 - a declared output that is missing from the result
-- a value in the result that no output declares, at each depth
+- a value in the result that no output declares, at each depth. The value of a declared output can be an
+  object. The check does not look below the path of a declared output.
 - a leaf with a secret mark where the declaration has none, and a leaf with no mark where the
   declaration has one.
 
@@ -208,7 +209,9 @@ value. The other adapters ignore it.
 `BlockError` keeps only the classes of the port today. It must also pass the classes of the table
 "Errors": `identity.ErrDenied`, `profile.ErrAttachmentAuthority`, `job.ErrSecretsWithheld`,
 `profile.ErrOutputNotShared` and `profile.ErrSecretOutput`. The second and the third come from
-`open-profiles-in-runner-jobs`, so this part waits for the code of that change. The text rule of the port holds
+`open-profiles-in-runner-jobs`, so this part waits for the code of that change.
+`profile.ErrAttachmentAuthority` wraps `identity.ErrDenied`, and `BlockError` keeps the first class that
+matches. So the authority comes before the denial in the list. The text rule of the port holds
 for each class: no value, no secret input, and no name of a unit that the reader cannot see.
 
 Inputs of the block:
@@ -240,7 +243,7 @@ has no HTTP answer to a person: the step fails, and the job log has the message.
 | An input that is not valid, or a flag on the block | `profile.ErrInvalid` | 400 `profile.invalid` | yes | | |
 | No such unit, a unit of another namespace, or a unit that the caller cannot see | `profile.ErrUnknownObject` | 404 `profile.object-not-found` | yes | | |
 | The caller sees the unit and lacks `unit:read-outputs` | `identity.ErrDenied` | 403 `access.denied` | yes | | direct |
-| The authority is not live or lacks `unit:read-outputs` | `profile.ErrAttachmentAuthority` | 409 `profile.attachment-authority` | | yes | yes |
+| The authority is not live or lacks `unit:read-outputs` | `profile.ErrAttachmentAuthority` | 403 `profile.attachment-authority` | | yes | yes |
 | No sharing rule names the unit of the job | `profile.ErrOutputNotShared`, new | 409 `profile.output-not-shared` | | yes | yes |
 | The source is gone or has no state | `provider.ErrRemoteNotFound` | 422 `profile.provider` | | yes | yes |
 | The output is not in the shared outputs | `profile.ErrOutputNotShared` | 409 `profile.output-not-shared` | | | yes |
@@ -275,6 +278,10 @@ of this table replace it.
    narrowed during step 2 counts here.
 4. The final check writes the audit entry. When the write fails, the open answers no value.
 
+**A claim that ends during the open** (ADR 451 decision 4). The server checks the claim and its job again
+after the open. When one of them is not live, no value leaves the server. The issue of the job token makes
+this check. A renewal of credentials issues no job token, so it makes the check itself.
+
 A Pulumi source is pinned to one completed checkpoint, so it never moves. A workspace state that moved before step 4 starts the read again one time. It is not a denial: it writes no denied
 entry and does not count toward the limit.
 
@@ -287,7 +294,7 @@ entry and does not count toward the limit.
 - An allowed direct open writes no entry for a source unit, as each read by a principal on main. The
   entry of the open itself names the source units with their IDs, the state IDs and the outputs.
 - A denied open writes a denied entry with the check that denied. The limit on denied reads of
-  `output-sharing` applies, with the job as its key. Above the limit the open still fails, and no
+  `output-sharing` applies, with the operation of the claim as its key. Above the limit the open still fails, and no
   entry is written.
 - An allowed check at the job start writes no entry, because it reads no output. A denied one gives
   the denied entry of the job start.
