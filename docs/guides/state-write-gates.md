@@ -153,8 +153,10 @@ decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
-A job token never changes the tags of a stack or a manual lock, in any phase.
-The server answers `403` with the code `access.denied`.
+A job token never changes the tags of a stack or a manual lock, in any phase. It
+also never changes a grant, even when the person who started the job is an
+administrator. The server answers `403` with the code `access.denied`, and the
+audit entry of the refusal has the ID of the job.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
