@@ -61,10 +61,10 @@ func (h *Handler) guardStateWrite(
 		State: nil, StateErr: nil,
 		// This API does not read the header of a break-glass pass yet.
 		BreakGlass: "",
-	}, func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, r, p, refusal.Denial{
+	}, func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	})
 
 	switch {

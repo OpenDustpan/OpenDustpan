@@ -239,7 +239,9 @@ func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPo
 		// Defense in depth: a pass is of a person, and the check of the holder
 		// refuses a job too. This check does not rely on it.
 		if c.BreakGlass != "" {
-			return Decision{}, fmt.Errorf("%w: a job token sets no break-glass pass", identity.ErrDenied)
+			return Decision{}, fmt.Errorf(
+				"%w: a job token sets no break-glass pass: %w", identity.ErrDenied, ErrPassRefused,
+			)
 		}
 	}
 
@@ -1158,7 +1160,7 @@ func (r *gateRun) breakGlassKey() (BreakGlassKey, error) {
 // record: the input is refused before any evaluation.
 func breakGlassRefusal(err error) error {
 	return &RefusalError{
-		Err: err, Record: "",
+		Err: fmt.Errorf("%w: %w", err, ErrPassRefused), Record: "",
 		Messages: []string{"The break-glass pass of the request is not valid, so the write is refused."},
 		Job:      nil,
 	}
@@ -1250,8 +1252,9 @@ func hasFinalGate(rec *Record) bool {
 }
 
 // ErrPassRefused marks the refusal of a write whose break-glass pass was not
-// valid: missing, used, expired, of another write or of a person who no longer
-// holds the action. The refusal keeps its own kind. The audit entry of the
+// valid: malformed, missing, used, expired, of another write, of a person who no
+// longer holds the action, or sent by a caller that is not a person. The refusal keeps its own kind. The audit entry of
+// the
 // refusal names the pass as a cause.
 var ErrPassRefused = errors.New("the break-glass pass was refused")
 

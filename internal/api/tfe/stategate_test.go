@@ -880,3 +880,32 @@ func routeIsGated(method, pattern string, gated map[string]bool) bool {
 
 	return false
 }
+
+// TestRefusedPassHasItsOwnEntry proves that a plain refusal just before does
+// not hide a refused break-glass pass: the limiter of the audit log keeps one
+// key for each of the two.
+func TestRefusedPassHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	plain := &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "", Messages: []string{"A gate failed."}, Job: nil}
+	pass := &gate.RefusalError{
+		Err:    fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused),
+		Record: "", Messages: []string{"A gate failed."}, Job: nil,
+	}
+
+	guard, entries := newFakeGuard(plain), newTestAudit()
+	h := newAuditedHandler(t, newWriteCounter(), guard, entries)
+
+	serveGuarded(t, h, guardRoutes()[0])
+	guard.err = pass
+	serveGuarded(t, h, guardRoutes()[0])
+	serveGuarded(t, h, guardRoutes()[0])
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 2 || strings.Contains(entries.entries[0].Reason, "break-glass pass") ||
+		!strings.Contains(entries.entries[1].Reason, "the break-glass pass of the request was refused") {
+		t.Fatalf("audit entries = %+v, want a plain refusal and then a refused pass", entries.entries)
+	}
+}
