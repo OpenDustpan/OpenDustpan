@@ -74,7 +74,8 @@ type Limits struct {
 	// ResponseHeaderTimeout is the time a host has to answer a request.
 	ResponseHeaderTimeout time.Duration
 	// IdleTimeout ends a connection, on any side, that moves no byte for this
-	// time, and a request that moves no byte of its bodies for this time.
+	// time. A request that moves no byte of its bodies ends a little earlier, after
+	// 15/16 of this time, so that its record has the reason timeout.
 	IdleTimeout time.Duration
 	// MaxHeaderBytes is the largest request line plus headers.
 	MaxHeaderBytes int

@@ -497,7 +497,7 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 	for {
 		n, err := src.Read(buf)
 		if n > 0 && !emit(w, rc, buf[:n], moves.idle) {
-			rec.Reason = ReasonUpstreamFailed
+			rec.Reason = moves.reason()
 
 			panic(http.ErrAbortHandler)
 		}
@@ -519,10 +519,8 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 		switch {
 		case errors.Is(err, ErrAuthInResponse):
 			rec.Reason = ReasonAuthInResponse
-		case moves.stalled():
-			rec.Reason = ReasonTimeout
 		default:
-			rec.Reason = ReasonUpstreamFailed
+			rec.Reason = moves.reason()
 		}
 
 		panic(http.ErrAbortHandler)

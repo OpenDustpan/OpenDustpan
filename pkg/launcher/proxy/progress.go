@@ -57,6 +57,15 @@ func (p *progress) stop() {
 // stalled reports whether the watch ended the request.
 func (p *progress) stalled() bool { return errors.Is(p.cause(), errStalled) }
 
+// reason returns the reason for the record of an answer that did not end.
+func (p *progress) reason() Reason {
+	if p.stalled() {
+		return ReasonTimeout
+	}
+
+	return ReasonUpstreamFailed
+}
+
 // reader returns r, whose bytes count as progress.
 func (p *progress) reader(r io.ReadCloser) io.ReadCloser { return &progressReader{ReadCloser: r, p: p} }
 

@@ -359,8 +359,11 @@ func TestStreamThatIsNotRead(t *testing.T) {
 			}
 		}
 
-		if !slices.ContainsFunc(e.sink.requestRecords(), func(r proxy.Record) bool { return r.Path == "/v1/large" }) {
-			t.Error("the answer that the client does not read is still open")
+		if !slices.ContainsFunc(
+			e.sink.requestRecords(),
+			func(r proxy.Record) bool { return r.Path == "/v1/large" && r.Reason == proxy.ReasonTimeout },
+		) {
+			t.Errorf("records = %+v, want the unread answer with the reason timeout", e.sink.requestRecords())
 		}
 
 		if err = large.Body.Close(); err != nil {
