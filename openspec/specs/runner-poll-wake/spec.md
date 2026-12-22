@@ -63,11 +63,15 @@ When a runner with one open poll opens a second poll, the server SHALL answer 42
 
 ### Requirement: Wait lifetime
 
-When the poll request ends or the server shuts down, the server SHALL unsubscribe the wait and leak no goroutine.
+When the poll request ends or the server shuts down, the server SHALL unsubscribe the wait and leak no goroutine. At the shutdown of its HTTP server, after the drain, the server SHALL answer 204 to each waiting poll at once.
 
 #### Scenario: Client end unsubscribes
 - **WHEN** the client ends the request or the server shuts down during a wait
 - **THEN** the server unsubscribes the poll and leaks no goroutine
+
+#### Scenario: A stop with an idle runner
+- **WHEN** the server process gets SIGTERM while the poll of an idle runner waits
+- **THEN** the poll answers 204, and the process exits with status 0
 
 ### Requirement: Retired runner ends wait
 

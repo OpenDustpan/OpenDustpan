@@ -2022,6 +2022,18 @@ SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, 
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
 FROM principal_groups g WHERE g.id = ? AND g.deleted_at_ms IS NULL;
 
+-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = ? AND deleted_at_ms IS NULL;
+
+-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id IN (sqlc.slice('ids')) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL;
+
+-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = ?, trusted_at_ms = ?, updated_at_ms = ?
+WHERE id = ? AND deleted_at_ms IS NULL;
+
 -- name: GroupIDByNameKey :one
 SELECT id FROM principal_groups WHERE name_key = sqlc.arg('name_key') AND deleted_at_ms IS NULL;
 
@@ -3489,6 +3501,9 @@ SELECT ciphertext
 FROM agent_secret_items
 WHERE ref = ?;
 
+-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = ?);
+
 -- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES (?, ?);
@@ -3501,6 +3516,13 @@ VALUES (?, ?, ?, ?);
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
 VALUES (?, ?, ?, 'pending')
 ON CONFLICT (probe_id) DO NOTHING;
+
+-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES (?, ?, ?, 'probe', ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)

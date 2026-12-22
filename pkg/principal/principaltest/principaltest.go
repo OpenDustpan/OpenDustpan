@@ -122,6 +122,13 @@ func Run(t *testing.T, newStore Factory) {
 			tc.test(t, newStore(t))
 		})
 	}
+
+	for _, tc := range groupTrustCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.test(t, newStore(t))
+		})
+	}
 }
 
 // at is a fixed, millisecond-precision instant: stores keep milliseconds.
