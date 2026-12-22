@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ type env struct {
 	issueErr error
 	policy   error
 	denied   []identity.Action
+	// grantErr is the answer of the grant store for a final gate.
+	grantErr error
 
 	checks []string
 	pass   gate.BreakGlassPass
@@ -80,6 +83,10 @@ func (e *env) Authorize(_ context.Context, _ identity.Principal, a identity.Acti
 		return identity.ErrDenied
 	}
 
+	if a == identity.ActionInstallationBreakGateError {
+		return e.grantErr
+	}
+
 	return nil
 }
 
@@ -98,9 +105,18 @@ func (e *env) Policy(context.Context) (session.Policy, error) {
 // errorGate returns an enforced gate in error at scope.
 func errorGate(scope gate.Scope, id gate.ID, final bool) gate.PolicyResult {
 	return gate.PolicyResult{
-		Policy: gate.PolicyID{Scope: scope, ID: id}, Version: 1, Mode: gate.ModeEnforce, Final: final,
-		Outcome: gate.OutcomeDeny, Matched: false, Error: true, Diagnostic: "no such key", Skipped: false,
-		BrokenBy: "", Message: "",
+		Policy:     gate.PolicyID{Scope: scope, ID: id},
+		Version:    1,
+		Mode:       gate.ModeEnforce,
+		Final:      final,
+		Outcome:    gate.OutcomeDeny,
+		Matched:    false,
+		Error:      true,
+		Diagnostic: "no such key",
+		Unanswered: false,
+		Skipped:    false,
+		BrokenBy:   "",
+		Message:    "",
 	}
 }
 
@@ -508,6 +524,52 @@ func TestIssueForAFinalGate(t *testing.T) {
 	}
 	if !slices.Equal(e.checks, want) {
 		t.Errorf("checks = %q, want %q", e.checks, want)
+	}
+}
+
+// TestIssueForUnansweredGates checks that only the record of a write that the
+// engine did not answer for gives a pass for unanswered gates.
+func TestIssueForUnansweredGates(t *testing.T) {
+	t.Parallel()
+
+	for _, unanswered := range []bool{false, true} {
+		e := newEnv(t)
+		e.rec.Units[0].Gates[0].Unanswered = unanswered
+
+		got, err := e.service(t).Issue(signedIn(t, time.Minute), request())
+		if err != nil || got.Pass.UnansweredGates() != unanswered || e.pass.UnansweredGates() != unanswered {
+			t.Errorf("Issue = %+v, %v, want a pass for unanswered gates %v", got, err, unanswered)
+		}
+
+		want := ""
+		if unanswered {
+			want = e.rec.Units[0].Gates[0].Policy.String()
+		}
+
+		for key, value := range map[string]string{
+			"gates.unanswered": want, "pass.unansweredGates": strconv.FormatBool(unanswered),
+		} {
+			if !slices.ContainsFunc(e.entry.Changes, func(c audit.Change) bool {
+				return c.Key == key && c.New == value
+			}) {
+				t.Errorf("changes = %+v, want %s %q", e.entry.Changes, key, value)
+			}
+		}
+	}
+}
+
+// TestIssueForAFinalGateFailsClosed checks that an error of the grant store is
+// no grant: the issue gives no pass.
+func TestIssueForAFinalGateFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.rec.Units[0].Gates = append(e.rec.Units[0].Gates, errorGate(gate.InstallationScope(), "no-public", true))
+	e.grantErr = errDown
+
+	_, err := e.service(t).Issue(signedIn(t, time.Minute), request())
+	if !errors.Is(err, errDown) || e.issued != 0 {
+		t.Errorf("Issue = %v and %d passes, want the error of the store and none", err, e.issued)
 	}
 }
 

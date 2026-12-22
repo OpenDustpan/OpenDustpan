@@ -37,7 +37,7 @@ func TestApplyBreakGlassOnlyPassesRuleFailed(t *testing.T) {
 
 	for name, refusalErr := range map[string]error{
 		"a deny":           ErrDenied,
-		"an engine down":   ErrUnavailable,
+		"a bad answer":     ErrUnavailable,
 		"an invalid input": ErrInvalid,
 	} {
 		spy := &spyBreakGlassStore{uses: 0}
@@ -74,15 +74,24 @@ func TestDecideOnlyErrors(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		denies, errs, approvals int
-		blocked, engineDown     bool
+		blocked                 bool
+		stop, fault             error
 		want                    bool
 	}{
-		"errors only":      {denies: 0, errs: 1, approvals: 0, blocked: false, engineDown: false, want: true},
-		"denies and errs":  {denies: 1, errs: 1, approvals: 0, blocked: false, engineDown: false, want: false},
-		"errs, engineDown": {denies: 0, errs: 1, approvals: 0, blocked: false, engineDown: true, want: false},
-		"no errs, no deny": {denies: 0, errs: 0, approvals: 0, blocked: false, engineDown: false, want: false},
-		"approvals + errs": {denies: 0, errs: 1, approvals: 1, blocked: false, engineDown: false, want: false},
-		"blocked + errs":   {denies: 0, errs: 1, approvals: 0, blocked: true, engineDown: false, want: false},
+		"errors only":      {denies: 0, errs: 1, approvals: 0, blocked: false, stop: nil, fault: nil, want: true},
+		"denies and errs":  {denies: 1, errs: 1, approvals: 0, blocked: false, stop: nil, fault: nil, want: false},
+		"a bad answer":     {denies: 0, errs: 1, approvals: 0, blocked: false, stop: errEngineDown, fault: errEngineDown, want: false},
+		"no answer":        {denies: 0, errs: 1, approvals: 0, blocked: false, stop: ErrNoAnswer, fault: nil, want: true},
+		"a stop and trust": {denies: 0, errs: 1, approvals: 0, blocked: false, stop: errEngineDown, fault: nil, want: false},
+		"a hidden fault":   {denies: 0, errs: 1, approvals: 0, blocked: false, stop: ErrNoAnswer, fault: errEngineDown, want: false},
+		"no answer + deny": {denies: 1, errs: 1, approvals: 0, blocked: false, stop: ErrNoAnswer, fault: nil, want: false},
+		"no answer + rule": {denies: 0, errs: 1, approvals: 1, blocked: false, stop: ErrNoAnswer, fault: nil, want: false},
+		"a fault, no stop": {
+			denies: 0, errs: 0, approvals: 0, blocked: false, stop: nil, fault: errEngineDown, want: false,
+		},
+		"no errs, no deny": {denies: 0, errs: 0, approvals: 0, blocked: false, stop: nil, fault: nil, want: false},
+		"approvals + errs": {denies: 0, errs: 1, approvals: 1, blocked: false, stop: nil, fault: nil, want: false},
+		"blocked + errs":   {denies: 0, errs: 1, approvals: 0, blocked: true, stop: nil, fault: nil, want: false},
 	} {
 		total := unitEffect{
 			denies:    make([]string, tc.denies),
@@ -97,12 +106,15 @@ func TestDecideOnlyErrors(t *testing.T) {
 			rec Record
 		)
 
-		run.engineErr = errEngineDown
-
-		run.decide(&rec, &total, tc.engineDown)
+		run.engine.fault = tc.fault
+		run.decide(&rec, &total, tc.stop)
 
 		if run.onlyErrors != tc.want {
 			t.Errorf("%s: onlyErrors = %v, want %v", name, run.onlyErrors, tc.want)
+		}
+
+		if refuse := tc.stop != nil || tc.denies+tc.errs+tc.approvals > 0; (run.refusal != nil) != refuse {
+			t.Errorf("%s: refusal = %v, want a refusal %v", name, run.refusal, refuse)
 		}
 	}
 }
@@ -142,7 +154,7 @@ func TestPassedRecordKeepsTheInput(t *testing.T) {
 		inErr PolicyResult
 	)
 
-	inErr.Error = true
+	inErr.Error, inErr.Mode = true, ModeEnforce
 	skipped := inErr
 	skipped.Skipped = true
 

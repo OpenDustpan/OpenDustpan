@@ -1992,6 +1992,18 @@ WHERE namespace = $1 AND sequence < $2
 ORDER BY sequence DESC
 LIMIT $3;
 
+-- name: ListAuditEntriesOfObjectBefore :many
+-- One page of the entries of one object of a namespace below a sequence,
+-- newest first. It reads the index audit_entries_ns_object, so a page reads no
+-- entry of another object.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND object_id = $2 AND sequence < $3
+ORDER BY sequence DESC
+LIMIT $4;
+
 -- name: ListAuditChainPage :many
 -- One bounded page of the chain of a namespace oldest first, for the chain
 -- check. The check reads the chain with this query in pages of
@@ -2295,6 +2307,18 @@ ON CONFLICT DO NOTHING;
 SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, g.closed_to_identity_provider,
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
 FROM principal_groups g WHERE g.id = $1 AND g.deleted_at_ms IS NULL;
+
+-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = $1 AND deleted_at_ms IS NULL;
+
+-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id = ANY(@ids::text[]) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL;
+
+-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = $1, trusted_at_ms = $2, updated_at_ms = $3
+WHERE id = $4 AND deleted_at_ms IS NULL;
 
 -- name: GroupIDByNameKey :one
 SELECT id FROM principal_groups WHERE name_key COLLATE "C" = @name_key::text AND deleted_at_ms IS NULL;
@@ -3804,6 +3828,9 @@ SELECT ciphertext
 FROM agent_secret_items
 WHERE ref = $1;
 
+-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = $1);
+
 -- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES ($1, $2);
@@ -3816,6 +3843,13 @@ VALUES ($1, $2, $3, $4);
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
 VALUES ($1, $2, $3, 'pending')
 ON CONFLICT (probe_id) DO NOTHING;
+
+-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES ($1, $2, $3, 'probe', $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
@@ -4741,10 +4775,10 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key);
 -- name: InsertGateBreakGlassPass :exec
 -- The issue of a break-glass pass. A pass ends 15 minutes after its issue.
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
-                                     issued_at_ms, expires_at_ms, final_gates)
+                                     issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(holder), sqlc.arg(unit_id), sqlc.arg(operation_kind),
         sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms),
-        sqlc.arg(final_gates));
+        sqlc.arg(final_gates), sqlc.arg(unanswered_gates));
 
 -- name: UseGateBreakGlassPass :one
 -- The use of a break-glass pass, in one conditional statement: it marks the
@@ -4761,7 +4795,7 @@ WHERE id = sqlc.arg(id)
   AND used_at_ms = 0
   AND issued_at_ms <= sqlc.arg(window_start_ms)
   AND expires_at_ms > sqlc.arg(window_end_ms)
-RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates;
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates, unanswered_gates;
 
 -- name: InsertGateRecord :exec
 INSERT INTO gate_records (id, namespace_id, point, change_kind, change_id, at_ms, last_at_ms, count, refusal_key, body)

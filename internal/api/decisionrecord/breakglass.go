@@ -59,9 +59,12 @@ type breakGlassPass struct {
 	Reason        string        `json:"reason"`
 	// FinalGates is true for a pass that also passes a final gate of the
 	// installation in error.
-	FinalGates bool      `json:"finalGates"`
-	IssuedAt   time.Time `json:"issuedAt"`
-	ExpiresAt  time.Time `json:"expiresAt"`
+	FinalGates bool `json:"finalGates"`
+	// UnansweredGates is true for a pass that also passes a gate that nobody
+	// evaluated, because the policy engine did not answer.
+	UnansweredGates bool      `json:"unansweredGates"`
+	IssuedAt        time.Time `json:"issuedAt"`
+	ExpiresAt       time.Time `json:"expiresAt"`
 }
 
 // issueBreakGlass serves POST on the break-glass path of a record. It answers
@@ -101,7 +104,8 @@ func (h *Handler) issueBreakGlass(w http.ResponseWriter, r *http.Request, p iden
 	h.writeJSON(ctx, w, http.StatusCreated, breakGlassPass{
 		ID: pass.ID(), Record: pass.Record(), Unit: issued.Unit.String(), UnitID: key.UnitID,
 		OperationKind: string(key.Kind), Reason: pass.Reason(), FinalGates: pass.FinalGates(),
-		IssuedAt: pass.IssuedAt(), ExpiresAt: pass.ExpiresAt(),
+		UnansweredGates: pass.UnansweredGates(),
+		IssuedAt:        pass.IssuedAt(), ExpiresAt: pass.ExpiresAt(),
 	})
 }
 

@@ -72,6 +72,10 @@ type RegistryService interface {
 // and no providers.v1 entry.
 type RegistryConfig struct {
 	Service RegistryService
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil sends each
+	// refusal of a registry route to the installation scope.
+	Grants refusal.GrantHolders
 	// Host is the host of the server, as the clients write it in a provider
 	// address: lowercase, with the port only when it is not the default port of
 	// the scheme. The routes answer 404 for every request whose host is another
@@ -90,6 +94,8 @@ type RegistryConfig struct {
 
 // registryState is the registry part of a Handler.
 type registryState struct {
+	// guard records the refusals of the registry routes. NewHandler sets it.
+	guard       *refusal.Recorder
 	service     RegistryService
 	host        string
 	defaultPort string
@@ -117,6 +123,7 @@ func newRegistryState(cfg *RegistryConfig) (*registryState, error) {
 	}
 
 	st := &registryState{
+		guard:       nil,
 		service:     cfg.Service,
 		host:        strings.ToLower(cfg.Host),
 		defaultPort: cfg.DefaultPort,
@@ -294,7 +301,7 @@ func (h *Handler) denyHost(w http.ResponseWriter, r *http.Request) {
 
 	// Every client has the one gate subject, so the limiter keys the entry by
 	// the client address. One client cannot hide the refusal of another.
-	h.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj, Reason: "request for another host",
 		ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: "", ByClient: true})
@@ -363,7 +370,7 @@ func (h *Handler) registryAuthorize(
 	ctx context.Context, r *http.Request, route Route, p identity.Principal, obj identity.Object,
 ) error {
 	for _, action := range route.Actions {
-		if err := h.guard.Authorize(ctx, r, p, action, obj); err != nil {
+		if err := h.registry.guard.Authorize(ctx, r, p, action, obj); err != nil {
 			return err
 		}
 	}
@@ -610,7 +617,7 @@ func (h *Handler) refuseRevoked(
 	ctx := r.Context()
 	text := "version " + version + " is revoked"
 
-	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj, Reason: text, ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: registryRevokedCode, ByClient: false})
 
@@ -631,7 +638,7 @@ func (h *Handler) refuseFlagged(
 ) {
 	ctx := r.Context()
 
-	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj,
 		Reason:       "version " + version + " has a file that failed its integrity check",
 		ReasonWithin: nil, Window: 0,
@@ -728,5 +735,14 @@ func (h *Handler) registryFile(w http.ResponseWriter, r *http.Request, _ identit
 
 	if _, err := io.Copy(w, body); err != nil {
 		h.logger.WarnContext(ctx, "write registry file failed")
+	}
+}
+
+// setGuard sets the guard of the registry routes: the guard of the handler,
+// with the log of each refusal chosen by the grants of the caller. A handler
+// with no registry has no state and needs no guard.
+func (s *registryState) setGuard(guard *refusal.Recorder, cfg *RegistryConfig) {
+	if s != nil && cfg != nil {
+		s.guard = guard.WithGrantScope(cfg.Grants)
 	}
 }
