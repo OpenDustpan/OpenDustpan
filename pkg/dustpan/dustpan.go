@@ -2282,6 +2282,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}

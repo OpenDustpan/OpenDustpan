@@ -364,6 +364,8 @@ values:
   `true`. The server compares the values with no case. An entry with no
   value is not disabled.
 
+The project did not test this server with 389 Directory Server.
+
 When the directory reports the person as disabled, the server sends no
 password bind. The sign-in service then disables the principal of that
 subject. A person that the search does not find gets the same answer as a
