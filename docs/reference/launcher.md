@@ -134,7 +134,7 @@ exit code 68.
    step user, a child of the launcher does it as that user.
 5. It opens the directory of the code location in the checkout. The steps start
    there. The directory of a step is relative to it. A directory that the commit
-   does not have, a file, or a link that leads out of the checkout ends the phase
+   does not have, a file, a submodule, or a link that leads out of the checkout ends the phase
    before the first step, with the exit code 68.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop

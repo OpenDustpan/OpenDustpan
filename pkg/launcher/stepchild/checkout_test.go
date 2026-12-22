@@ -18,7 +18,7 @@ import (
 func checkoutInput(dir string) stepchild.CheckoutInput {
 	return stepchild.CheckoutInput{
 		Commit: strings.Repeat("1", 40), Format: "sha1", PackSHA256: strings.Repeat("2", 64), PackSize: 4,
-		Limits: checkout.DefaultLimits(), Millis: 60_000, Directory: dir,
+		Limits: checkout.DefaultLimits(), Millis: 60_000, Directory: dir, Code: "",
 	}
 }
 
@@ -91,6 +91,14 @@ func TestCheckoutInput(t *testing.T) {
 		{
 			"a directory that is not clean", encode(func(in *stepchild.CheckoutInput) { in.Directory += "/../x" }),
 			"not a clean absolute path",
+		},
+		{
+			"a code location outside", encode(func(in *stepchild.CheckoutInput) { in.Code = "../x" }),
+			"is not a local path",
+		},
+		{
+			"an absolute code location", encode(func(in *stepchild.CheckoutInput) { in.Code = "/etc" }),
+			"is not a local path",
 		},
 		{
 			"a limit above the default", encode(func(in *stepchild.CheckoutInput) { in.Limits.Delta++ }),
