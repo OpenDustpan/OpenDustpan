@@ -171,9 +171,11 @@ while :; do
   body=$(curl -fsS -G -H "Authorization: Bearer $TOKEN" -d pageSize=200 \
     ${page:+--data-urlencode "pageToken=$page"} "$url") ||
     { page=failed; break; }
-  printf '%s\n' "$body" | jq -ac '.changes[] | [.needsAttention, .kind, .address]'
-  page=$(printf '%s\n' "$body" | jq -r '.nextPageToken // empty')
-  [ -n "$page" ] || break
+  printf '%s\n' "$body" | jq -ac '.changes[] | [.needsAttention, .kind, .address]' &&
+    page=$(printf '%s\n' "$body" |
+      jq -er 'if .changes then .nextPageToken // "" else error("no plan") end') ||
+    page=failed
+  case $page in "" | failed) break ;; esac
 done
 [ -z "$page" ] || { echo "The plan is not complete. Start again." >&2; false; }
 ```
@@ -190,9 +192,9 @@ them, so use the API. Send the plan ID from `planBinding.plan` of the summary. E
 writes one entry to the audit log:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
   -d '{"plan":"<plan_id>"}' \
-  "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal"
+  "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal" | jq -a .
 ```
 
 With the setting `freshAuthEnabled` on, an access token cannot see the values. Use a
