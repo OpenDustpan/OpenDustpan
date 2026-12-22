@@ -5,10 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -65,9 +72,7 @@ func TestRenewClaimSetsTheEndOfTheLease(t *testing.T) {
 		want  time.Duration
 	}{
 		{"the lease of the answer", 30 * time.Second, 30 * time.Second},
-		{"no lease in the answer", 0, time.Minute},
 		{"a lease over the limit", 24 * time.Hour, runner.MaxLease},
-		{"a negative lease", -time.Second, -time.Second},
 	}
 
 	for _, tc := range cases {
@@ -102,12 +107,16 @@ func TestRenewClaimSetsTheEndOfTheLease(t *testing.T) {
 func TestARenewalHasALimit(t *testing.T) {
 	t.Parallel()
 
-	tr := &renewTransport{guardTransport: newGuardTransport(), lease: 0, hook: func(ctx context.Context) {
-		end, ok := ctx.Deadline()
-		if left := time.Until(end); !ok || left > runner.MinLease/3 {
-			t.Errorf("the renewal has %v left, want at most %v", left, runner.MinLease/3)
-		}
-	}}
+	tr := &renewTransport{
+		guardTransport: newGuardTransport(),
+		lease:          protocol.FromStd(time.Minute),
+		hook: func(ctx context.Context) {
+			end, ok := ctx.Deadline()
+			if left := time.Until(end); !ok || left > runner.MinLease/3 {
+				t.Errorf("the renewal has %v left, want at most %v", left, runner.MinLease/3)
+			}
+		},
+	}
 
 	if err := leaseRun(t, tr).renewClaim(t.Context()); err != nil {
 		t.Fatalf("renewClaim: %v", err)
@@ -178,5 +187,287 @@ func TestBootClockMoves(t *testing.T) {
 
 	if d := second - first; d < 20*time.Millisecond || d > time.Minute {
 		t.Fatalf("the clock moved by %v in 20 ms", d)
+	}
+}
+
+// TestRenewClaimRefusesAnAnswerWithNoLease checks that such an answer, and a
+// clock that fails, do not move the end of the lease.
+func TestRenewClaimRefusesAnAnswerWithNoLease(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		lease time.Duration
+		clock error
+		want  error
+	}{
+		{"no lease", 0, nil, errNoLease},
+		{"a negative lease", -time.Second, nil, errNoLease},
+		{"no clock", time.Minute, errClock, errClock},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tr := &renewTransport{guardTransport: newGuardTransport(), lease: protocol.FromStd(tc.lease), hook: nil}
+			r := leaseRun(t, tr)
+			r.leaseEnds = time.Second
+			r.clock = func() (time.Duration, error) { return time.Hour, tc.clock }
+
+			if err := r.renewClaim(t.Context()); !errors.Is(err, tc.want) || r.leaseEnds != time.Second {
+				t.Fatalf("renewClaim = %v, the lease ends at %v; want %v and 1s", err, r.leaseEnds, tc.want)
+			}
+		})
+	}
+}
+
+// TestRenewalsKeepAShortLease runs the renewals and the watch of the lease on a
+// fake clock for ten minutes. One renewal with no answer, and slow answers, never
+// lose the claim, also with the shortest lease.
+func TestRenewalsKeepAShortLease(t *testing.T) {
+	t.Parallel()
+
+	slow := func(d time.Duration) func(context.Context, *renewTransport, int) {
+		return func(context.Context, *renewTransport, int) {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+
+			<-timer.C
+		}
+	}
+	hung := func(ctx context.Context, _ *renewTransport, n int) {
+		if n%5 == 0 {
+			<-ctx.Done()
+		}
+	}
+	// An answer with no lease is a renewal that fails at once.
+	failsTwice := func(_ context.Context, tr *renewTransport, n int) {
+		tr.lease = protocol.FromStd(runner.MinLease)
+		if n%4 > 1 {
+			tr.lease = 0
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		lease time.Duration
+		hook  func(ctx context.Context, tr *renewTransport, n int)
+	}{
+		{"each fifth renewal hangs", runner.MinLease, hung},
+		{"two renewals of four fail", runner.MinLease, failsTwice},
+		{"answers after 9 seconds", runner.MinLease, slow(9 * time.Second)},
+		{"the default lease", runner.DefaultLease, hung},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) { keepsTheLease(t, tc.lease, tc.hook) })
+		})
+	}
+}
+
+// keepsTheLease fails when the claim is lost in ten minutes.
+func keepsTheLease(t *testing.T, lease time.Duration, hook func(ctx context.Context, tr *renewTransport, n int)) {
+	t.Helper()
+
+	n := 0
+	tr := &renewTransport{guardTransport: newGuardTransport(), lease: protocol.FromStd(lease), hook: nil}
+	tr.hook = func(ctx context.Context) {
+		n++
+		hook(ctx, tr, n)
+	}
+
+	const length = 10 * time.Minute
+
+	ctx, cancel := context.WithTimeout(t.Context(), length)
+	defer cancel()
+
+	end, _ := ctx.Deadline()
+	r := leaseRun(t, tr)
+	r.clock = func() (time.Duration, error) { return length - time.Until(end), nil }
+
+	if err := r.renewClaim(t.Context()); err != nil {
+		t.Fatalf("renewClaim: %v", err)
+	}
+
+	var loops sync.WaitGroup
+
+	loops.Go(func() { r.renewLoop(ctx) })
+	loops.Go(func() { r.watchLease(ctx) })
+	loops.Wait()
+
+	if r.isLost() {
+		t.Fatalf("the claim is lost after %d renewals", n)
+	}
+}
+
+// sleeper starts a process that runs for a minute in its own session.
+func sleeper(t *testing.T) *exec.Cmd {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	cmd.SysProcAttr = sysProcAttr()
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	return cmd
+}
+
+// wantKilled reaps cmd and checks that SIGKILL ended it.
+func wantKilled(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+
+	var exit *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exit) || exit.String() != "signal: killed" {
+		t.Fatalf("the process ended with %v, want SIGKILL", err)
+	}
+}
+
+// TestAFailedKillIsSentAgain checks that a step of a lost claim ends also when
+// the first signal fails.
+func TestAFailedKillIsSentAgain(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+
+	var kills atomic.Int32
+
+	r.kill = func(pid int, sig syscall.Signal) error {
+		if kills.Add(1) == 1 {
+			return syscall.EAGAIN
+		}
+
+		return syscall.Kill(pid, sig)
+	}
+
+	cmd := sleeper(t)
+	step := stepOf()
+	step.Timeout = protocol.FromStd(20 * time.Second)
+
+	r.markLost()
+
+	if why, _ := r.wait(t.Context(), cmd, &step); why != stopNone {
+		t.Errorf("the reason of the stop = %v, want none: the claim is lost", why)
+	}
+
+	wantKilled(t, cmd)
+}
+
+// TestALostClaimEndsASlowStart checks that a lost claim kills the process while
+// the launcher still reads and stores its identity.
+func TestALostClaimEndsASlowStart(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	killed := make(chan struct{})
+
+	var once sync.Once
+
+	r.kill = func(pid int, sig syscall.Signal) error {
+		once.Do(func() { close(killed) })
+
+		return syscall.Kill(pid, sig)
+	}
+	// The identity comes only after the kill, or after a long time.
+	limit, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	r.processIdent = func(int) (processIdentity, error) {
+		select {
+		case <-killed:
+		case <-limit.Done():
+			t.Error("no signal came during the start")
+		}
+
+		return processIdentity{}, errClock
+	}
+
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	cmd.SysProcAttr = sysProcAttr()
+
+	r.markLost()
+
+	if err := r.waitStarted("one", cmd); !errors.Is(err, ErrStepRefused) {
+		t.Errorf("waitStarted = %v, want the refusal of a lost claim", err)
+	}
+
+	wantKilled(t, cmd)
+}
+
+// blockedWriter is a log whose reader stopped.
+type blockedWriter struct{ open chan struct{} }
+
+func (b blockedWriter) Write(p []byte) (int, error) {
+	<-b.open
+
+	return len(p), nil
+}
+
+// TestABlockedLogDoesNotHoldTheLoss checks that the end of the lease counts also
+// when the log of the launcher blocks.
+func TestABlockedLogDoesNotHoldTheLoss(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	w := blockedWriter{open: make(chan struct{})}
+	r.log = slog.New(slog.NewTextHandler(w, nil))
+	r.clock = func() (time.Duration, error) { return time.Hour, nil }
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		r.watchLease(t.Context())
+	}()
+
+	limit, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	select {
+	case <-r.events:
+	case <-limit.Done():
+	}
+
+	if !r.isLost() {
+		t.Error("the claim is not lost while the log blocks")
+	}
+
+	close(w.open)
+	<-done
+}
+
+// TestAStepOfAnEarlierLauncherEndsWithTheClaim checks that the launcher ends a
+// step that an earlier launcher left running before the first renewal, also when
+// the server refuses that renewal.
+func TestAStepOfAnEarlierLauncherEndsWithTheClaim(t *testing.T) {
+	t.Parallel()
+
+	step := stepOf()
+	a := assignmentOf("", "")
+	a.Steps = []protocol.Step{step}
+
+	tr := &renewTransport{guardTransport: newGuardTransport(), lease: 0, hook: nil}
+	r := guardRun(t, tr.guardTransport, a)
+	r.cfg.Client.Transport = tr
+
+	cmd := sleeper(t)
+
+	if err := r.store.Store(step.Name, newStartingState(step.Name, guardClock())); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+
+	if err := r.onStart(step.Name, cmd.Process.Pid); err != nil {
+		t.Fatalf("onStart: %v", err)
+	}
+
+	if code := r.runPhase(t.Context()); code != launcher.ExitUnreported {
+		t.Errorf("runPhase = %d, want %d", code, launcher.ExitUnreported)
+	}
+
+	wantKilled(t, cmd)
+
+	if st, err := r.store.Load(step.Name); err != nil || st.State != stepDone || st.Reported {
+		t.Errorf("state = %+v, %v, want an end that is not reported", st, err)
 	}
 }

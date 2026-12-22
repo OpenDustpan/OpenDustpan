@@ -103,7 +103,7 @@ func TestNoStepStartsBeforeARenewal(t *testing.T) {
 		want   launcher.ExitCode
 	}{
 		{"claim lost", refusal(409, protocol.ErrorClaimLost), launcher.ExitClaimLost},
-		{"server not available", refusal(503, protocol.ErrorInvalid), launcher.ExitUnreported},
+		{"server not available", refusal(503, protocol.ErrorUnavailable), launcher.ExitUnreported},
 		{"refused", refusal(400, protocol.ErrorInvalid), launcher.ExitUnreported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,5 +118,77 @@ func TestNoStepStartsBeforeARenewal(t *testing.T) {
 				t.Fatalf("begun = %v, finishes = %d; want no step and no report", f.begun, f.finishes)
 			}
 		})
+	}
+}
+
+// hungServer is a server that gives no answer to any call after a cut.
+type hungServer struct {
+	*fakeServer
+
+	down *atomic.Bool
+}
+
+// Do implements session.Transport.
+func (h hungServer) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if !h.down.Load() {
+		return h.fakeServer.Do(ctx, req)
+	}
+
+	<-ctx.Done()
+
+	return nil, errNoServer
+}
+
+// TestALostClaimEndsTheCallsThatWait checks that the launcher ends soon after the
+// lease, also when a log upload gets no answer.
+func TestALostClaimEndsTheCallsThatWait(t *testing.T) {
+	t.Parallel()
+
+	var (
+		down atomic.Bool
+		now  atomic.Int64
+	)
+
+	f := newFake(step("wait", "sh", "-c", "while :; do echo line; sleep 0.05; done"))
+	f.renew = func(int) *session.Response {
+		if len(f.logs["wait"]) > 0 {
+			down.Store(true)
+			now.Store(int64(time.Hour))
+		}
+
+		return nil
+	}
+
+	cfg := config(t, f)
+	cfg.Clock = func() (time.Duration, error) { return time.Duration(now.Load()), nil }
+	cfg.Client.Transport = hungServer{fakeServer: f, down: &down}
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+}
+
+// TestAStopEndsTheFirstRenewal checks that a stop signal ends the wait for a
+// server that is not available.
+func TestAStopEndsTheFirstRenewal(t *testing.T) {
+	t.Parallel()
+
+	stop := make(chan struct{})
+	f := newFake(step("one", "true"))
+	f.renew = func(n int) *session.Response {
+		if n == 1 {
+			close(stop)
+		}
+
+		return refusal(503, protocol.ErrorUnavailable)
+	}
+
+	cfg := config(t, f)
+	cfg.Stop = stop
+	cfg.Retry = time.Hour
+	cfg.Sleep = nil
+
+	wantExit(t, cfg, launcher.ExitUnreported)
+
+	if len(f.begun) != 0 || f.renewals != 1 {
+		t.Fatalf("begun = %v, renewals = %d; want no step and one renewal", f.begun, f.renewals)
 	}
 }

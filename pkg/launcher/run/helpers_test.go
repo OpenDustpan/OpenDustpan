@@ -273,7 +273,12 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 
 		return answer(
 			200,
-			&protocol.RenewResponse{ExpiresAt: time.Now(), Lease: 0, Canceled: false, SessionOpen: false},
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    false,
+				SessionOpen: false,
+			},
 		), nil
 	case protocol.PathSessionCredentials:
 		return f.credentialsAnswer(req), nil

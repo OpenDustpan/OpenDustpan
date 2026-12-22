@@ -75,13 +75,9 @@ func endsTheStepWithItsLease(t *testing.T, env *e2e.Env, bin string) {
 
 	env.KillServer(t)
 
-	killed := time.Now()
-
 	if code := waitLauncher(t, cmd); code != int(launcher.ExitClaimLost) {
 		t.Fatalf("the launcher ended with %d, want %d:\n%s", code, launcher.ExitClaimLost, stderr)
 	}
-
-	t.Logf("the launcher ended %v after the server", time.Since(killed).Round(time.Second))
 
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("the process %d of the step: %v, want no process", pid, err)
