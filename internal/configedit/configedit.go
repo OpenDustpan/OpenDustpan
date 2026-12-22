@@ -65,19 +65,19 @@ func FormatOf(p string) (Format, bool) {
 }
 
 // editor changes the files of one format.
-type editor interface {
+type editor struct {
 	// checkKey refuses a key that is not valid in the format.
-	checkKey(key string) error
+	checkKey func(key string) error
 	// checkValue refuses a new value that the format cannot hold.
-	checkValue(v *value) error
+	checkValue func(v *value) error
 	// apply changes the keys of edits in doc. A nil doc is a missing file.
-	apply(doc []byte, edits []edit) ([]byte, error)
+	apply func(doc []byte, edits []edit) ([]byte, error)
 	// verify refuses the change from before to after when a key that edits
 	// does not name differs, or when a key of edits has a different value.
-	verify(before, after []byte, edits []edit) error
+	verify func(before, after []byte, edits []edit) error
 	// lookup returns a text for the value of each key of keys that doc holds.
 	// Two values are equal when their texts are equal.
-	lookup(doc []byte, keys []string) (map[string]string, error)
+	lookup func(doc []byte, keys []string) (map[string]string, error)
 }
 
 // edit is one key and its new value. A nil value deletes the key.
@@ -86,15 +86,25 @@ type edit struct {
 	value *value
 }
 
-//nolint:ireturn // The interface is private: each format has its own editor.
 func (f Format) editor() (editor, error) {
 	switch f {
 	case FormatTofuVariables:
-		return tofuEditor{}, nil
+		return editor{
+			checkKey:   checkTofuKey,
+			checkValue: checkTofuValue,
+			apply:      applyTofu,
+			verify:     verifyTofu,
+			lookup:     lookupTofu,
+		}, nil
 	case FormatPulumiSettings:
-		return pulumiEditor{}, nil
+		return editor{
+			checkKey: checkPulumiKey, checkValue: checkPulumiValue, apply: applyPulumi, verify: verifyPulumi,
+			lookup: lookupPulumi,
+		}, nil
 	default:
-		return nil, fmt.Errorf("%w: unknown format", ErrFile)
+		var none editor
+
+		return none, fmt.Errorf("%w: unknown format", ErrFile)
 	}
 }
 
@@ -109,7 +119,8 @@ func Check(f Format, keys map[string][]byte) error {
 
 // Apply returns doc with the new value of each key of keys. A nil doc is a
 // file that does not exist, and Apply makes its content. The result equals doc
-// when the edit changes nothing. The errors wrap ErrInvalid, ErrFile or
+// when the edit changes nothing, so it is nil for a delete in a missing file. The
+// errors wrap ErrInvalid, ErrFile or
 // ErrSecret.
 func Apply(f Format, doc []byte, keys map[string][]byte) ([]byte, error) {
 	ed, edits, err := parseEdits(f, keys)
@@ -120,6 +131,11 @@ func Apply(f Format, doc []byte, keys map[string][]byte) ([]byte, error) {
 	err = checkSize(doc)
 	if err != nil {
 		return nil, err
+	}
+
+	// A delete in a file that does not exist makes no file.
+	if doc == nil && !slices.ContainsFunc(edits, func(e edit) bool { return e.value != nil }) {
+		return nil, nil
 	}
 
 	out, err := ed.apply(doc, edits)
@@ -141,6 +157,19 @@ func Apply(f Format, doc []byte, keys map[string][]byte) ([]byte, error) {
 	}
 
 	return out, nil
+}
+
+// Verify refuses the change of a file from before to after when it is not the
+// edit of keys: a key that keys does not name differs, or a key of keys does not
+// have its new value. A nil before is a file that did not exist. The errors
+// wrap ErrInvalid, ErrFile or ErrSecret.
+func Verify(f Format, before, after []byte, keys map[string][]byte) error {
+	ed, edits, err := parseEdits(f, keys)
+	if err != nil {
+		return err
+	}
+
+	return ed.verify(before, after, edits)
 }
 
 // Changed returns the names in keys whose values differ between base and head,
@@ -200,28 +229,28 @@ func checkSize(doc []byte) error {
 
 // parseEdits checks the keys and the values, and returns them in the order of
 // the keys, so that the same edit always makes the same bytes.
-//
-//nolint:ireturn // The interface is private: each format has its own editor.
 func parseEdits(f Format, keys map[string][]byte) (editor, []edit, error) {
+	var none editor
+
 	ed, err := f.editor()
 	if err != nil {
-		return nil, nil, err
+		return none, nil, err
 	}
 
 	if len(keys) == 0 {
-		return nil, nil, fmt.Errorf("%w: it names no key", ErrInvalid)
+		return none, nil, fmt.Errorf("%w: it names no key", ErrInvalid)
 	}
 
 	edits := make([]edit, 0, len(keys))
 
 	for _, k := range slices.Sorted(maps.Keys(keys)) {
 		if err := ed.checkKey(k); err != nil {
-			return nil, nil, err
+			return none, nil, err
 		}
 
 		v, err := parseValue(keys[k])
 		if err != nil {
-			return nil, nil, fmt.Errorf("key %q: %w", k, err)
+			return none, nil, fmt.Errorf("key %q: %w", k, err)
 		}
 
 		if v.kind == kindNull {
@@ -231,7 +260,7 @@ func parseEdits(f Format, keys map[string][]byte) (editor, []edit, error) {
 		}
 
 		if err := ed.checkValue(v); err != nil {
-			return nil, nil, fmt.Errorf("key %q: %w", k, err)
+			return none, nil, fmt.Errorf("key %q: %w", k, err)
 		}
 
 		edits = append(edits, edit{key: k, value: v})

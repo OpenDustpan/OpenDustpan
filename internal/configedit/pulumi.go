@@ -25,10 +25,7 @@ const (
 // pulumiKey is a config key: the namespace, one ':' and the name.
 var pulumiKey = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*:[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
 
-// pulumiEditor edits a Pulumi.<stack>.yaml file.
-type pulumiEditor struct{}
-
-func (pulumiEditor) checkKey(key string) error {
+func checkPulumiKey(key string) error {
 	if !pulumiKey.MatchString(key) {
 		return fmt.Errorf("%w: key %q is not <namespace>:<name>", ErrInvalid, key)
 	}
@@ -36,10 +33,10 @@ func (pulumiEditor) checkKey(key string) error {
 	return nil
 }
 
-// checkValue refuses a value with the key secure at any level. The Pulumi CLI
+// checkPulumiValue refuses a value with the key secure at any level. The Pulumi CLI
 // reads such a value as ciphertext, and a person can write a secret there by
 // mistake.
-func (pulumiEditor) checkValue(v *value) error {
+func checkPulumiValue(v *value) error {
 	if v.hasKey(secureKey) {
 		return fmt.Errorf("%w: a value with the key %q", ErrSecret, secureKey)
 	}
@@ -47,7 +44,8 @@ func (pulumiEditor) checkValue(v *value) error {
 	return nil
 }
 
-func (pulumiEditor) apply(doc []byte, edits []edit) ([]byte, error) {
+// applyPulumi changes the keys of edits in a Pulumi.<stack>.yaml file.
+func applyPulumi(doc []byte, edits []edit) ([]byte, error) {
 	var out []byte
 
 	if doc != nil {
@@ -56,7 +54,7 @@ func (pulumiEditor) apply(doc []byte, edits []edit) ([]byte, error) {
 	}
 
 	for _, e := range edits {
-		next, err := applyPulumi(out, e)
+		next, err := applyOne(out, e)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +65,7 @@ func (pulumiEditor) apply(doc []byte, edits []edit) ([]byte, error) {
 	return out, nil
 }
 
-func applyPulumi(doc []byte, e edit) ([]byte, error) {
+func applyOne(doc []byte, e edit) ([]byte, error) {
 	s, err := parseSettings(doc)
 	if err != nil {
 		return nil, err
@@ -145,7 +143,7 @@ func parseSettings(doc []byte) (*settings, error) {
 		s.lines = s.lines[:len(s.lines)-1]
 	}
 
-	if root == nil {
+	if len(root.Content) == 0 {
 		return s, nil
 	}
 
@@ -169,8 +167,8 @@ func parseSettings(doc []byte) (*settings, error) {
 	return s, err
 }
 
-// parseYAML returns the root mapping of doc, or nil for a file with no
-// content. It refuses what a plain edit of lines could break: an anchor, an
+// parseYAML returns the root mapping of doc. The mapping is empty for a file
+// with no content. It refuses what a plain edit of lines could break: an anchor, an
 // alias, a tag, a second document and an unusual line break.
 func parseYAML(doc []byte) (*yaml.Node, error) {
 	if !utf8.Valid(doc) || bytes.ContainsAny(doc, "\u0085\u2028\u2029\ufeff\x00") ||
@@ -184,7 +182,7 @@ func parseYAML(doc []byte) (*yaml.Node, error) {
 
 	err := dec.Decode(&file)
 	if errors.Is(err, io.EOF) {
-		return nil, nil //nolint:nilnil // A file with no content has no root and is no error.
+		return new(yaml.Node), nil
 	}
 
 	if err != nil || len(file.Content) != 1 {
@@ -198,7 +196,7 @@ func parseYAML(doc []byte) (*yaml.Node, error) {
 
 	root := file.Content[0]
 	if isNull(root) {
-		return nil, nil //nolint:nilnil // A file with no content has no root and is no error.
+		return new(yaml.Node), nil
 	}
 
 	if root.Kind != yaml.MappingNode {
@@ -428,9 +426,9 @@ func sameNode(a, b *yaml.Node) bool {
 	return a.Kind == b.Kind && a.Tag == b.Tag && a.Value == b.Value && slices.EqualFunc(a.Content, b.Content, sameNode)
 }
 
-// verify reads both files with the YAML parser only. It does not use the lines
+// verifyPulumi reads both files with the YAML parser only. It does not use the lines
 // that apply worked with.
-func (pulumiEditor) verify(before, after []byte, edits []edit) error {
+func verifyPulumi(before, after []byte, edits []edit) error {
 	was, err := sections(before)
 	if err != nil {
 		return err
@@ -485,7 +483,7 @@ func sections(doc []byte) (parts, error) {
 	var out parts
 
 	n, err := parseYAML(doc)
-	if err != nil || n == nil {
+	if err != nil {
 		return out, err
 	}
 
@@ -523,7 +521,7 @@ func pairs(n *yaml.Node) []pair {
 	return out
 }
 
-func (pulumiEditor) lookup(doc []byte, keys []string) (map[string]string, error) {
+func lookupPulumi(doc []byte, keys []string) (map[string]string, error) {
 	file, err := sections(doc)
 	if err != nil {
 		return nil, err

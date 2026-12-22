@@ -10,9 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// tofuEditor edits a *.tfvars.json file.
-type tofuEditor struct{}
-
 // member is one key of the object of a file, with its positions.
 type member struct {
 	key string
@@ -32,9 +29,9 @@ func (o *object) find(key string) int {
 	return slices.IndexFunc(o.members, func(m member) bool { return m.key == key })
 }
 
-// checkKey accepts the name of an OpenTofu variable: a letter or '_', then
+// checkTofuKey accepts the name of an OpenTofu variable: a letter or '_', then
 // letters, digits, marks, '_' and '-'.
-func (tofuEditor) checkKey(key string) error {
+func checkTofuKey(key string) error {
 	for i, r := range key {
 		first := unicode.IsLetter(r) || r == '_'
 		if first || i > 0 && (unicode.IsDigit(r) || unicode.IsMark(r) || r == '-') {
@@ -51,14 +48,13 @@ func (tofuEditor) checkKey(key string) error {
 	return nil
 }
 
-func (tofuEditor) checkValue(*value) error { return nil }
+// checkTofuValue accepts each JSON value.
+func checkTofuValue(*value) error { return nil }
 
-func (tofuEditor) apply(doc []byte, edits []edit) ([]byte, error) {
+// applyTofu changes the keys of edits in a *.tfvars.json file.
+func applyTofu(doc []byte, edits []edit) ([]byte, error) {
 	if doc == nil {
 		doc = []byte("{}\n")
-		if !slices.ContainsFunc(edits, func(e edit) bool { return e.value != nil }) {
-			return nil, nil
-		}
 	}
 
 	out := slices.Clone(doc)
@@ -94,7 +90,11 @@ func (tofuEditor) apply(doc []byte, edits []edit) ([]byte, error) {
 func sameJSON(raw []byte, v *value) bool {
 	old, err := parseValue(raw)
 
-	return err == nil && old.render(quoteJSON) == v.render(quoteJSON)
+	if err != nil || old == nil {
+		return false
+	}
+
+	return old.render(quoteJSON) == v.render(quoteJSON)
 }
 
 // span is a range of bytes: from, up to and without to.
@@ -135,11 +135,8 @@ func (o *object) insert(doc []byte, text string) []byte {
 	return slices.Insert(doc, last.valueEnd, append(add, text...)...)
 }
 
-func (tofuEditor) verify(before, after []byte, edits []edit) error {
-	if after == nil && before == nil {
-		return nil
-	}
-
+// verifyTofu parses both files and compares the keys.
+func verifyTofu(before, after []byte, edits []edit) error {
 	if before == nil {
 		before = []byte("{}")
 	}
@@ -178,7 +175,7 @@ func (o *object) others(edits []edit) []member {
 	})
 }
 
-func (tofuEditor) lookup(doc []byte, keys []string) (map[string]string, error) {
+func lookupTofu(doc []byte, keys []string) (map[string]string, error) {
 	found := map[string]string{}
 
 	if doc == nil {
