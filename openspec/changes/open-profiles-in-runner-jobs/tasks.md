@@ -16,10 +16,10 @@
 ## 3. Job start
 
 - [ ] 3.1 `Service.FixForUnit` pins each attachment, each import by ID, and refuses each row of the table "Refusals at job start". Hostile cases: a moved tag, an import made again, a retracted import, 65 revisions, `merge: false`, `profiles[...]`, one variable from two files, a secret below a computed map, and a final value that arrives on two paths (this one passes). Removal and denial entry test: `TestFixForUnit`. Check: `go test -run TestFixForUnit ./pkg/profile/profiletest/`.
-- [ ] 3.2 `StartOnce` calls `job.ProfileFixer` after `fixServerFacts` and `authorize`. It refuses an unprotected ref, a commit, another connection, another repository and pins of the planner. Removal and denial entry test: `TestStartProfiles`. Check: `go test -run TestStartProfiles ./pkg/job/`.
+- [ ] 3.2 `StartOnce` calls the profile port after `fixServerFacts` and `authorize`. It refuses an unprotected ref, a commit, another connection, another repository and pins of the planner. Removal and denial entry test: `TestStartProfiles`. Check: `go test -run TestStartProfiles ./pkg/job/`.
 - [ ] 3.3 The jobs API shows `profiles` with the name, the ID and the revision. `Spec.Profile`, `DefaultedProfile` and the field `profile` go. Check: `go test ./internal/api/jobs/ ./pkg/job/...`.
 - [ ] 3.4 `job_profiles` in both baselines and in the backup. A profile that a job which is not terminal reads cannot be deleted, and `InUseError.Jobs` names the job. A delete between the pins and the create fails the start. Each terminal write deletes the rows, `CancelDamaged` too. A retry with the same key after a new revision answers the first job. Check: `jobtest` and `profiletest` cases on both stores.
-- [ ] 3.5 The wiring in `pkg/dustpan`: the adapters of `job.ProfileFixer` and `profile.Authorities`. A nil port refuses the start of each job (fail closed). `internal/api/jobs` answers each new error with the code of the refusal table. Check: `go test ./pkg/dustpan/ ./internal/api/jobs/`.
+- [ ] 3.5 The wiring in `pkg/dustpan`: the adapters of the profile port and of the authority reader. A nil port refuses the start of each job (fail closed). `internal/api/jobs` answers each new error with the code of the refusal table. Check: `go test ./pkg/dustpan/ ./internal/api/jobs/`.
 
 ## 4. Open and delivery
 

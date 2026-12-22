@@ -181,6 +181,7 @@ type readFailPlanner struct{}
 
 func (readFailPlanner) Plan(_ context.Context, unit identity.Object, req *job.StartRequest) (job.Spec, error) {
 	s := spec(unit, req.Operation)
+	s.Profiles = nil // Only the server fixes the profiles of a job.
 
 	return s, nil
 }

@@ -33,7 +33,7 @@ The server SHALL order the attachments of a unit as the namespace, then its coll
 
 #### Scenario: Same position
 - **WHEN** a caller attaches a second profile at a position that is in use on the object
-- **THEN** the server answers 409 and names the attachment that holds the position
+- **THEN** the server answers 409 and names the position
 
 ### Requirement: An attached profile stays
 The server SHALL refuse the delete of a profile that an attachment names, or that a job which is not terminal reads.

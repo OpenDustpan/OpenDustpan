@@ -88,6 +88,7 @@ func TestProfilePinHostile(t *testing.T) {
 		"no attachment":            func(p *job.ProfilePinParams) { p.Attachment = "" },
 		"SQL in the attachment":    func(p *job.ProfilePinParams) { p.Attachment = "pat-1' OR 1=1" },
 		"no authority":             func(p *job.ProfilePinParams) { p.Authority = "" },
+		"authority with a prefix only": func(p *job.ProfilePinParams) { p.Authority = "prn-" },
 		"line end in an authority": func(p *job.ProfilePinParams) { p.Authority = "prn-bo\r\nX: 1" },
 		"long authority":           func(p *job.ProfilePinParams) { p.Authority = strings.Repeat("a", 65) },
 		"no object":                func(p *job.ProfilePinParams) { p.Object = identity.Object{} },

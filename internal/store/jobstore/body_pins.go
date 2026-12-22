@@ -64,6 +64,7 @@ func decodePins(unit identity.Object, bodies []profilePinBody) ([]job.ProfilePin
 	}
 
 	// The counts come first, so that a hostile row costs no check of each part.
+	// CheckProfilePins refuses the same row later: these counts limit the cost.
 	imports := 0
 	for i := range bodies {
 		imports += len(bodies[i].Reads)

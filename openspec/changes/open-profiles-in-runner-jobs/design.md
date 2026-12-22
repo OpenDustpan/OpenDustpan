@@ -5,14 +5,14 @@
   position. So a store never gets an attachment with a name in place of an ID.
 - The job service fixes the profiles, not the planner. `StartOnce` calls the
   planner first and sets `Spec.RefProtected` and `Spec.LocationSource` after it
-  (`fixServerFacts`). So the port `job.ProfileFixer` runs after `fixServerFacts`
+  (`fixServerFacts`). So the profile port of the job service runs after `fixServerFacts`
   and `authorize`, and it reads the values that the server set. A planner that
   returns pins fails the start with `job.ErrInvalid`.
 - `job.ProfilePin` has unexported fields. Only `job.NewProfilePin` makes one, and it
   checks each ID and revision. `OpenForJob` takes pins and never a tag, so a job
   open cannot read a revision that the spec did not fix.
 - `OpenForJob` takes no `Actor`. The pin holds the authority as a stable principal
-  ID, and the port `profile.Authorities` gives the live principal. So no caller can
+  ID, and the authority reader of `WithJobs` gives the live principal. So no caller can
   open for a job with the grants of another principal.
 
 ## Contract
@@ -77,40 +77,19 @@ const MaxAttachmentsPerObject = 20
 var ErrUnknownObject, ErrSecretVariable error
 var ErrAttachmentAuthority error // wraps identity.ErrDenied
 
-// Authorities reads the principal of an attachment authority.
-type Authorities interface {
-	// LivePrincipal answers the principal with the stable ID, with its subject and
-	// kind as they are now. ErrAttachmentAuthority for a principal that is
-	// disabled, deleted or not in the namespace. Each other error fails closed.
-	LivePrincipal(ctx context.Context, ns namespace.Name, id string) (identity.Principal, error)
-}
+// WithJobs gives the service the attachments and the reader of an attachment
+// authority. The reader answers the principal with the stable ID, with its subject
+// and kind as they are now. ErrAttachmentAuthority for a principal that is disabled,
+// deleted or not in the namespace. Each other error fails closed.
+func WithJobs(
+	attachments Attachments,
+	authority func(ctx context.Context, ns namespace.Name, id string) (identity.Principal, error),
+) Option
 
 // FixForUnit resolves the attachments of the unit to pins, in merge order, and
 // opens nothing. It checks the authority of each attachment, and it evaluates what
 // needs no secret (the table "Refusals at job start"). No attachment answers no pin.
-func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]Fixed, error)
-
-// Fixed is one attachment at fixed revisions. The job service copies it into a pin.
-type Fixed struct {
-	Attachment AttachmentID
-	Object     identity.Object // the object of the attachment, with its stable ID
-	Authority  string          // stable principal ID
-	Root       FixedProfile
-	Reads      []FixedRead
-}
-
-type FixedProfile struct {
-	ID       ID
-	Name     Name // at the start, for people only
-	Revision int
-}
-
-// FixedRead is one import of one revision.
-type FixedRead struct {
-	By        ID     // the profile whose document holds the import
-	Reference string // reference.String(): the name, and "@" with the revision, for example "aws/prod@stable"
-	Target    FixedProfile
-}
+func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]job.ProfilePin, error)
 
 // JobOpen is the input of OpenForJob. The server fills it from the stored job.
 type JobOpen struct {
@@ -121,7 +100,7 @@ type JobOpen struct {
 	Unit      identity.Object
 	Access    Access // the phase decides: read in a plan phase, write in an apply phase
 	Tool      string // the tool of the unit: it selects the export key of the tool
-	Profiles  []Fixed
+	Profiles  []job.ProfilePin
 }
 
 // Access is a new type of pkg/profile. The zero value is not valid.
@@ -141,8 +120,9 @@ type JobValues struct {
 // error and no value.
 func (s *Service) OpenForJob(ctx context.Context, in JobOpen) (JobValues, error)
 
-// pkg/job
-type ProfileFixer interface {
+// pkg/job. The type is the field Profiles of ServiceConfig, and it is not exported.
+// NewService refuses a config without it.
+type profileFixer interface {
 	// FixProfiles answers the pins of a job of unit, in merge order.
 	FixProfiles(ctx context.Context, unit identity.Object) ([]ProfilePin, error)
 	// HasProfiles tells if an attachment covers the unit. It checks no authority.
@@ -154,8 +134,13 @@ type ProfileFixer interface {
 
 func NewProfilePin(p ProfilePinParams) (ProfilePin, error) // ErrInvalid
 
-// ProfilePinParams has the fields of profile.Fixed in the types of pkg/job, which
-// does not import pkg/profile: each ID and name is a string.
+// CheckProfilePins checks the pins of one job of unit: the limits, the namespace,
+// the stable ID of the unit and the merge order. The start, the write of the job row
+// and the read of the job row call it. ErrInvalid.
+func CheckProfilePins(unit identity.Object, pins []ProfilePin) error
+
+// pkg/profile imports pkg/job, and not the other way. So each ID and name of a pin
+// is a string.
 type ProfilePinParams struct {
 	Attachment, Authority string
 	Object                identity.Object
@@ -169,7 +154,8 @@ var ErrSecretsWithheld error
 
 `Assignment.Profile`, `DefaultedProfile` and the field `profile` of the job answer
 go. `protocol.Assignment.Profile` stays, because a field of the protocol is never
-removed: the server leaves it empty. The new field is `Profiles
+removed. Until the delivery exists, it has the name of the first profile of the job,
+so that a launcher refuses each tool step. Then the server leaves it empty. The new field is `Profiles
 []protocol.AssignmentProfile` (`json:"profiles,omitempty"`), with `name` and
 `revision`. The launcher shows them in the log and asks for no profile by name.
 
@@ -193,8 +179,8 @@ Request of `POST`:
 
 `kind` is `namespace`, `collection` or `unit`. `id` is absent for `namespace`.
 `reason` is optional. `DELETE` and `reauthorize` take it as the query parameter `reason`.
-The answer has `id`, `profileId`, `object` (`kind`, `id` and `name`, the name at the
-time of the read), `tag`, `position`, `authorityId` (the stable ID of the principal),
+The answer has `id`, `profile`, `object` (`kind`, `id` and `name`, the name at the
+time of the read), `tag`, `position`, `authority` (the stable ID of the principal),
 `createdBy` and `createdAt` (RFC 3339). A missing `If-Match` answers 428, a stale one 412.
 
 A caller with no principal record, for example the bootstrap admin token, has no
@@ -243,6 +229,14 @@ of an expression. `OpenForJob` makes them, and the step fails.
 Each sentinel keeps the status that it has on main. `ErrRetracted` is new, so that a
 retraction does not answer as a bad request.
 
+A job of the write-back executor runs no tool step, so its start fixes no profile
+and refuses nothing here.
+
+A replay of a detach needs `profile:attach` and `unit:manage` on the namespace,
+because the attachment does not exist. A caller with the same actions on the
+namespace can detach a damaged attachment. `InUseError` names at most 10 objects
+that the caller may read, and gives the count of all.
+
 ### The location of a job
 
 `jobRefProtected` compares the name of the branch only. A caller with
@@ -282,6 +276,9 @@ Main also merges an import with `merge: false`, and its evaluator knows only
 refuses `merge: false`, `profiles[...]` and `imports[...]` at the start until the
 evaluator supports them. The attach still checks `profile:open` on each of them.
 
+The walk of the imports reads at most 256 names, 4 times the limit of the revisions.
+A pin holds only the imports that its attached profile reaches, with no cycle.
+
 ### Merge and exports
 
 The job is one document with no values of its own. It imports each attached profile
@@ -289,8 +286,12 @@ in merge order, so one merge rule serves imports and attachments:
 
 1. Each profile evaluates each expression of `values` and `exports` in its own tree
    (ADR 201 decision 4). It never sees a value of a wider or a narrower attachment.
-2. The computed `values` and `exports` merge key by key. A later one wins, a `null`
-   removes the key, and a list or a scalar replaces the earlier value.
+   The own values compute in the order of their dependencies, also in a list. A cycle
+   is `profile.ErrReference`. So is an expression that reads `context`, `providers`,
+   `rotators`, `imports` or `profiles`: the start refuses it.
+2. A computed value replaces the earlier value as a whole. The computed `values` and
+   `exports` merge key by key. A later one wins, a `null` removes the key, and a list
+   or a scalar replaces the earlier value. A `$final` null stays.
 3. A `$final` value of a wider attachment stays. A replace or a remove fails with
    `profile.ErrFinal`, which names the path, the profile of the final value and the
    attached profile that replaces it. A leaf with the same origin profile and the
