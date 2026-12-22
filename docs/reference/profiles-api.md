@@ -97,7 +97,9 @@ starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
-`$secret`. Comments and the order of keys stay, and the spacing can change.
+`$secret`. Each value, the comments and the order of
+keys stay. The spacing and the quotes can change, and a folded text (`>`) becomes
+a literal text (`|`).
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
