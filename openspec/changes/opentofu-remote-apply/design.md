@@ -17,13 +17,20 @@ adds the second phase and the request to apply.
    also approve, in a second call, only when the rule allows it (`allowSelf`).
    On main, `allowSelf` limits the starter only (`Gate.counts`). This change
    gives the same limit to the requester, because the requester asks for the
-   change too.
+   change too. The order does not matter: `RequestApply` refuses a person whose
+   approval already fills such a gate, with `job.self-approval`. The answer says
+   that the starter or another person must send the request.
 3. **`auto-apply` is a request with a condition.** The run record keeps
    `auto-apply`. The server evaluates the condition after the plan phase, and again
    in the transaction of each approval. It fills the gate for the starter
    only when the decision record of `change.planned` has `autoApply: true` and
    no approval gate of the phase is open. A missing record counts as `false`. It
-   checks `unit:run-apply` again at that time, because the start can be old. While the condition is not met, the run is
+   checks `unit:run-apply` again at that time, because the start can be old. The record of the plan phase has the result
+   `awaiting-approval`, and so `autoApply: false`, while a gate asks for an
+   approval. So after the last approval the server evaluates `change.planned`
+   again, for the same plan and with the signatures, and writes a new decision
+   record. The newest record gives `autoApply`. A `warn` keeps it `false`.
+   While the condition is not met, the run is
    `confirmed`, as ADR 452 decision 4 says. A person can still send the request.
 4. **A stale plan ends the run.** `Spec` gets the field `StalePlan` with the
    values `replan` (the default) and `fail`. The start of a CLI run sets `fail`.
@@ -49,34 +56,50 @@ adds the second phase and the request to apply.
    gives `awaiting-approval`. So the store applies `phase-done` and
    `need-approval` in one transaction when the next phase has an open
    `apply-request` gate. And the call that fills the last gate starts the
-   dispatch of this job after its commit. The reconcile stays the second path
-   after a crash.
+   dispatch of this job after its commit. It runs the step of the reconcile for
+   this one job, with the principal of the reconcile. So the freeze, the
+   approval defaults, the lock, the busy unit and the plan are checked as in
+   each tick, and there is no second dispatch path. After a crash, the next
+   tick does it. `need-approval` keeps its own audit entry.
 9. **A gate that no code evaluates refuses the job.** `jobGates.Enforced` reads
    only `change.propose` and `state.write`. Until the server evaluates
    `change.planned` and `change.apply` for a job, it refuses the start and the
    claim of each job with an apply phase on a unit that an enforced gate of
-   these two points covers, with `job.gate-enforced`. The answer names the gate.
-10. **The wait ends with the plan.** The run waits until the approval timeout or
-    until the maximum plan age, what comes first. The API shows this time.
+   these two points covers, with `job.gate-enforced`. The answer names the gate. `Enforced` gets the
+   phases of the job, so a job with a plan phase only still starts.
+10. **The wait has an end.** Main has none: the reconcile expires a job in
+    `queued`, `dispatched` and `awaiting-state`, and nothing reads the timeout
+    of a gate. So abandoned runs would fill the limit of open jobs of the unit.
+    The reconcile gets the end of `awaiting-approval`. It applies `expire` to a
+    job whose wait passed the shortest timeout of its gates (7 days by default),
+    or whose plan passed the maximum plan age, what comes first. The API shows
+    this time. This holds for each job that waits.
 11. **The action of the requester holds at the dispatch.** The wait can take
     days. The dispatch checks `unit:run-apply` or `unit:run-destroy` of the
     requester again. When it is gone, the run ends `errored`, with an audit
-    entry with the outcome denied.
+    entry with the outcome denied. On an error of the authorizer the job stays
+    `queued`, and nothing is applied.
 12. **The variables are in the masker of the apply too.** A saved plan holds the
     values, so a provider can print one. The launcher of the apply phase reads
     the variables for the masker only, and writes no file. They stay sealed
     until the job ends.
-13. **The CLI shows a reason only from a log.** The server makes the log of an
-    apply that did not run, as the plan change does for a plan: stale, rejected,
-    expired, refused, canceled. The CLI drops the first 3 lines of each apply
-    log, so the text has 3 lines before it: the run, the workspace and an empty
-    line.
+13. **An apply that did nothing fails in the terminal.** The CLI shows a reason
+    only when it reads the apply log, and it ends with exit code 0 unless the
+    run is `errored` or `canceled`.
+    - For a run that is `errored` or `canceled`, the server makes the log, as the
+      plan change does for a plan. The CLI drops the first 3 lines of each apply
+      log, so the text has 3 lines before it: the run, the workspace and an empty
+      line.
+    - For a run that is `discarded`, the log URL of the apply answers 422 with a
+      JSON:API error that holds the text. go-tfe returns it as an error, so the
+      CLI shows the text and ends with exit code 1.
 14. **`tofu apply -auto-approve FILE`.** The CLI then sends no request, and reads
-    the apply log at once. While a saved plan has no request, the status of the
-    apply is `unreachable`, and the log says: "This run waits for a request to
-    apply. Run tofu apply FILE without -auto-approve." So the CLI ends and does
-    not hang. It may end with exit code 0. The docs page says so. After a
-    request, the status is `pending`.
+    the apply log at once. A read must never start an apply. So while a saved plan
+    has no request, the log URL answers 422, as in decision 13, with "This run
+    waits for a request to apply. Run tofu apply FILE without -auto-approve."
+    The run does not change. RFC 30 says that such a run applies by the rule for
+    `-auto-approve`. The server gets no signal for that, so this differs, and the
+    lead confirms it.
 
 ### The map of a run
 
@@ -125,13 +148,15 @@ DiscardRequest(ctx context.Context, a Actor, id ID) (Job, error)
 `RequestApply` returns `ErrNotFound` for a job that the caller cannot read,
 `identity.ErrDenied` with no `unit:run-apply` (or `unit:run-destroy` for a
 destroy), `ErrPlanChanged` when `plan` is not the plan of the job,
-`ErrPlanStale` for a plan above the maximum age, `ErrTransition` when no
-`apply-request` gate is open, `ErrFinished` for a job at its end, and
+`ErrPlanStale` for a plan above the maximum age, `ErrSelfApproval` for the case
+of decision 2, `ErrTransition` when no `apply-request` gate is open, `ErrFinished` for a job at its end, and
 `ErrPolicyDenied` for a job token.
 
 `DiscardRequest` needs the same action as `RequestApply`, for the starter and for
 each other person. It never uses `Approve`, whose reject needs `job:cancel`. It
-returns the errors of `RequestApply` without the two of the plan. It writes one
+returns `ErrNotFound`, `identity.ErrDenied`, `ErrFinished`, `ErrPolicyDenied` for
+a job token, and `ErrTransition` when the job does not wait in
+`awaiting-approval`. An open or a filled request makes no difference. It writes one
 audit entry that names the principal.
 
 | Route | Action | Object | Success | Errors |
@@ -179,7 +204,7 @@ denied.
 
 | Step | Failure | State after |
 | --- | --- | --- |
-| The CLI ends while the run waits | none | the job waits until its approval timeout, then `expired` |
+| The CLI ends while the run waits | none | the job waits until the end of decision 10, then `expired` |
 | The server restarts while the run waits | the CLI polls again | the gate is in the store, nothing is lost |
 | The runner stops in the apply phase | ADR 100 decision 9 | `failed`. The change is never repeated |
 | The gate engine does not answer | the decision has no `autoApply` | the run stays `confirmed`, and a person sends the request |

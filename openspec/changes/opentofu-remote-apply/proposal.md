@@ -21,7 +21,7 @@ The user path:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The state changed after the plan. | The run is `errored`: "The state changed after the plan. Run tofu apply again." | `tofu apply` |
-| The person may plan, but not apply. | 403 with the action `unit:run-apply` or `unit:run-destroy`. | `tofu plan` |
+| The person may plan, but not apply. | The CLI stops with its own text, "Insufficient rights to apply changes". The API answers 403 with the action `unit:run-apply` or `unit:run-destroy`. | `tofu plan` |
 | An approver rejected the job, or nobody approved in time. | The run is `discarded`. The job names who rejected it, or says that the wait ended. | `tofu apply` |
 | The saved plan is older than the maximum plan age. | The run is not confirmable, and the CLI names its status. | `tofu plan -out FILE` |
 | An address of `-target` or `-replace` is not valid. | 422 that names the attribute, not the value. | `tofu plan -target ADDRESS` |

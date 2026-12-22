@@ -33,8 +33,12 @@ The server SHALL record `actions/apply` as a request to apply, and SHALL NOT cou
 - **THEN** the server answers 403, stores no request and writes a denied audit entry
 
 #### Scenario: Approval rejected
-- **WHEN** an approver rejects the job, or nobody approves before the timeout
-- **THEN** the run is `discarded`
+- **WHEN** an approver rejects the job, or nobody approves before the end of the wait
+- **THEN** the run is `discarded`, and a CLI that waits shows the reason and ends with exit code 1
+
+#### Scenario: Abandoned run
+- **WHEN** nobody sends a request to apply before the end of the wait
+- **THEN** the server ends the job `expired`, and the workspace takes a new run
 
 #### Scenario: Run confirmable after the plan
 - **WHEN** the CLI reads the run directly after the end of the plan log
@@ -106,7 +110,7 @@ The server SHALL keep the plan of `tofu plan -out FILE` until a request to apply
 
 #### Scenario: Saved plan with -auto-approve
 - **WHEN** the person runs `tofu apply -auto-approve FILE`
-- **THEN** the CLI ends with a text that says to omit `-auto-approve`, and the run still waits
+- **THEN** the CLI shows a text that says to omit `-auto-approve` and ends with exit code 1, and the run still waits
 
 ### Requirement: Remote backend
 
