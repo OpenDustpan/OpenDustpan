@@ -1,4 +1,4 @@
-package fileset //nolint:testpackage // The write step takes a Set that Read refuses, as if Read had no checks.
+package fileset
 
 import (
 	"io"
@@ -13,7 +13,8 @@ const (
 	Symlink = modeSymlink
 )
 
-// Forge returns a Set that no check saw.
+// Forge returns a Set that no check saw. The write step takes it as if Read had
+// no checks.
 func Forge(entries []entry, dirs []string, tarSHA256 string) *Set {
 	return &Set{
 		digest: "", manifest: nil, entries: slices.Clone(entries), dirs: slices.Clone(dirs),
