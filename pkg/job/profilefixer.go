@@ -43,7 +43,7 @@ func (s *service) checkUnitRules(ctx context.Context, unit identity.Object, req 
 // unit, the job starts with it or not at all, and never silently without it. A
 // write-back job runs no tool, so it reads no profile.
 func fixProfiles(ctx context.Context, port profileFixer, unit identity.Object, req *StartRequest, spec *Spec) error {
-	// Defense in depth: fixServerFacts clears the pins of the planner too. This
+	// Defense in depth: fixServerFacts refuses the pins of the planner. This
 	// line stays so that no path gives a job a pin that the port did not make.
 	spec.Profiles = nil
 
@@ -79,7 +79,7 @@ func fixProfiles(ctx context.Context, port profileFixer, unit identity.Object, r
 		return fmt.Errorf("fix the profiles of the job: %w", err)
 	}
 
-	if err := CheckProfilePins(pins); err != nil {
+	if err := CheckProfilePins(unit, pins); err != nil {
 		return err
 	}
 

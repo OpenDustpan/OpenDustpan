@@ -3875,6 +3875,9 @@ func (pkg/job.Verification).Valid() bool
 func (pkg/job/jobtest.AllowAll).Authorize(context.Context, pkg/identity.Principal, pkg/identity.Action, pkg/identity.Object) error
 func (pkg/job/jobtest.AllowAll).ListObjects(context.Context, pkg/identity.Principal, pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/job/jobtest.NoGates).Enforced(context.Context, pkg/identity.Object) ([]pkg/job.EnforcedGate, error)
+func (pkg/job/jobtest.NoProfiles).FixProfiles(context.Context, pkg/identity.Object) ([]pkg/job.ProfilePin, error)
+func (pkg/job/jobtest.NoProfiles).HasProfiles(context.Context, pkg/identity.Object) (bool, error)
+func (pkg/job/jobtest.NoProfiles).OwnLocation(context.Context, pkg/identity.Object, pkg/job.Location) (bool, error)
 func (pkg/jobproxy.Mode).Valid() bool
 func (pkg/jobproxy.Operation).Valid() bool
 func (pkg/jobproxy.Rendered).Digest() string
@@ -6775,6 +6778,7 @@ type pkg/job/jobtest.Factory func(t *testing.T) pkg/job/jobtest.Harness
 type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore}
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/job/jobtest.NoGates struct{}
+type pkg/job/jobtest.NoProfiles struct{}
 type pkg/job/jobtest.RecorderFactory func(t *testing.T) pkg/job/jobtest.RecorderHarness
 type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/secret.ItemKeyIndex; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
 type pkg/job/jobtest.RecorderParts struct{Harness pkg/job/jobtest.Harness; Records pkg/job.RecordStore; ItemKeys pkg/secret.ItemKeyIndex; Blobs pkg/blob.Store; Wrapper pkg/secret.Wrapper}

@@ -115,11 +115,11 @@ func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]job.P
 		return nil, err
 	}
 
-	return pinsOf(fixed)
+	return pinsOf(unit, fixed)
 }
 
-// pinsOf returns the pins that a job stores.
-func pinsOf(fixed []fixedPin) ([]job.ProfilePin, error) {
+// pinsOf returns the pins that a job of unit stores.
+func pinsOf(unit identity.Object, fixed []fixedPin) ([]job.ProfilePin, error) {
 	out := make([]job.ProfilePin, 0, len(fixed))
 
 	for i := range fixed {
@@ -148,7 +148,7 @@ func pinsOf(fixed []fixedPin) ([]job.ProfilePin, error) {
 		out = append(out, pin)
 	}
 
-	if err := job.CheckProfilePins(out); err != nil {
+	if err := job.CheckProfilePins(unit, out); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLimit, err)
 	}
 

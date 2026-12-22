@@ -1,0 +1,168 @@
+package dustpan
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
+)
+
+var errRecordsDown = errors.New("records are down")
+
+// onePrincipal is a principal store that answers record for each ID.
+type onePrincipal struct {
+	principal.Store
+
+	record principal.Principal
+	err    error
+}
+
+func (s onePrincipal) GetPrincipal(context.Context, string) (principal.Principal, error) {
+	return s.record, s.err
+}
+
+// TestProfileAuthority proves that only a live principal of the namespace or
+// of the installation can be an authority, and that it gets no more than the
+// grants of its record.
+func TestProfileAuthority(t *testing.T) {
+	t.Parallel()
+
+	good := func() principal.Principal {
+		var p principal.Principal
+
+		p.ID, p.Subject, p.Kind = "prn-1", "user:ada", principal.KindPerson
+
+		return p
+	}
+
+	for name, row := range map[string]struct {
+		change func(s *onePrincipal)
+		want   error
+	}{
+		"a person":                     {func(*onePrincipal) {}, nil},
+		"a principal of the namespace": {func(s *onePrincipal) { s.record.Namespace = "acme" }, nil},
+		"no record": {
+			func(s *onePrincipal) { s.err = principal.ErrNotFound }, profile.ErrAttachmentAuthority,
+		},
+		"a disabled principal": {
+			func(s *onePrincipal) { s.record.DisabledAt = time.Unix(1, 0) }, profile.ErrAttachmentAuthority,
+		},
+		"another record": {func(s *onePrincipal) { s.record.ID = "prn-2" }, profile.ErrAttachmentAuthority},
+		"a principal of another namespace": {
+			func(s *onePrincipal) { s.record.Namespace = "victim" }, profile.ErrAttachmentAuthority,
+		},
+		"a principal of the server": {
+			func(s *onePrincipal) { s.record.Subject = identity.NamespaceServicePrefix + "acme" },
+			profile.ErrAttachmentAuthority,
+		},
+		"a failed store": {func(s *onePrincipal) { s.err = errRecordsDown }, errRecordsDown},
+	} {
+		records := onePrincipal{Store: nil, record: good(), err: nil}
+		row.change(&records)
+
+		got, err := profileAuthority(records)(t.Context(), "acme", "prn-1")
+		if !errors.Is(err, row.want) {
+			t.Errorf("%s: error = %v, want %v", name, err, row.want)
+		}
+
+		if err != nil && got.Subject != "" {
+			t.Errorf("%s: principal = %+v, want none", name, got)
+		}
+
+		if err == nil && (got.Subject != "user:ada" || got.Admin || got.TemporaryAdministrator || got.JobID != "") {
+			t.Errorf("%s: principal = %+v, want the plain record", name, got)
+		}
+	}
+}
+
+func TestJobProfilesOwnLocation(t *testing.T) {
+	t.Parallel()
+
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
+	own := plannerLocation("fcn-1", "acme/infra", "main", "web")
+	conns := fakeForge{records: []forge.ConnectionRecord{forgeRecord("acme", "fcn-1", true)}, getErr: nil, listErr: nil}
+	planner := newSettingsPlanner(fakePools{}, conns, unitRecord("", own), "")
+	port := jobProfiles{attachments: nil, profiles: nil, settings: &planner}
+
+	for name, row := range map[string]struct {
+		loc  job.Location
+		want bool
+	}{
+		"the settings":               {own, true},
+		"another ref and directory":  {plannerLocation("fcn-1", "acme/infra", "prod", "db"), true},
+		"another repository":         {plannerLocation("fcn-1", "acme/evil", "main", "web"), false},
+		"another connection":         {plannerLocation("fcn-2", "acme/infra", "main", "web"), false},
+		"no connection":              {plannerLocation("", "acme/infra", "main", "web"), false},
+		"other letter cases":         {plannerLocation("fcn-1", "Acme/Infra", "main", "web"), false},
+		"a location with no content": {plannerLocation("", "", "", ""), false},
+	} {
+		if got, err := port.OwnLocation(t.Context(), unit, row.loc); err != nil || got != row.want {
+			t.Errorf("%s: OwnLocation = %v, %v, want %v", name, got, err, row.want)
+		}
+	}
+
+	// The default connection of the namespace fills a setting with none.
+	byDefault := newSettingsPlanner(
+		fakePools{},
+		conns,
+		unitRecord("", plannerLocation("", "acme/infra", "main", "")),
+		"",
+	)
+	port.settings = &byDefault
+
+	if got, err := port.OwnLocation(t.Context(), unit, own); err != nil || !got {
+		t.Errorf("the default connection: OwnLocation = %v, %v, want true", got, err)
+	}
+
+	// A unit with no settings owns no location, not even an empty one.
+	none := newSettingsPlanner(fakePools{}, conns, nil, "")
+	port.settings = &none
+
+	for _, l := range []job.Location{own, plannerLocation("fcn-1", "", "", ""), plannerLocation("", "", "", "")} {
+		if got, err := port.OwnLocation(t.Context(), unit, l); err != nil || got {
+			t.Errorf("no settings: OwnLocation(%+v) = %v, %v, want false", l, got, err)
+		}
+	}
+
+	port.settings = nil
+
+	if got, err := port.OwnLocation(t.Context(), unit, own); err != nil || got {
+		t.Errorf("no settings store: OwnLocation = %v, %v, want false", got, err)
+	}
+
+	broken := newSettingsPlanner(fakePools{}, conns, nil, "")
+	broken.settings = settingsFailing(nil, errRecordsDown, nil)
+	port.settings = &broken
+
+	if got, err := port.OwnLocation(t.Context(), unit, own); !errors.Is(err, errRecordsDown) || got {
+		t.Errorf("a failed store: OwnLocation = %v, %v, want the error", got, err)
+	}
+}
+
+// TestNoJobProfilesFailsClosed proves that a server with no profile store finds
+// no profile, and that it never answers one.
+func TestNoJobProfilesFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	var port noJobProfiles
+
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
+
+	if covered, err := port.HasProfiles(t.Context(), unit); err != nil || covered {
+		t.Errorf("HasProfiles = %v, %v, want false", covered, err)
+	}
+
+	if own, err := port.OwnLocation(t.Context(), unit, plannerLocation("", "", "", "")); err != nil || own {
+		t.Errorf("OwnLocation = %v, %v, want false", own, err)
+	}
+
+	if pins, err := port.FixProfiles(t.Context(), unit); err == nil || pins != nil {
+		t.Errorf("FixProfiles = %v, %v, want an error", pins, err)
+	}
+}

@@ -59,7 +59,10 @@ func profileRig(t *testing.T) *rig {
 	r := newRig(t, func(c *job.ServiceConfig, _ *rig) {
 		c.RefProtected = &svcRefProtected{mu: sync.Mutex{}, branches: []string{"main"}, err: nil, calls: nil}
 	})
-	r.profiles.pins = []job.ProfilePin{pinOf(t, goodPin(t))}
+
+	pin := goodPin(t)
+	pin.Object = r.unit
+	r.profiles.pins = []job.ProfilePin{pinOf(t, pin)}
 
 	return r
 }
@@ -89,6 +92,10 @@ func TestStartProfiles(t *testing.T) {
 func TestStartProfilesRefuses(t *testing.T) {
 	t.Parallel()
 
+	foreign := goodPin(t)
+	foreign.Object = foreign.Object.WithUnitID("ws-foreign")
+	foreignPin := pinOf(t, foreign)
+
 	at := func(repo, ref, revision string) job.Location {
 		return job.Location{Connection: "", Repository: repo, Ref: ref, Directory: "", Revision: revision}
 	}
@@ -113,6 +120,9 @@ func TestStartProfilesRefuses(t *testing.T) {
 		"no attachments":   {func(r *rig, _ *job.StartRequest) { r.profiles.hasErr = errPort }, errPort, ""},
 		"no settings":      {func(r *rig, _ *job.StartRequest) { r.profiles.ownErr = errPort }, errPort, ""},
 		"a failed profile": {func(r *rig, _ *job.StartRequest) { r.profiles.fixErr = errPort }, errPort, ""},
+		"the pin of another unit": {func(r *rig, _ *job.StartRequest) {
+			r.profiles.pins = []job.ProfilePin{foreignPin}
+		}, job.ErrInvalid, "another unit"},
 		"a pin with no constructor": {func(r *rig, _ *job.StartRequest) {
 			r.profiles.pins = make([]job.ProfilePin, 1)
 		}, job.ErrInvalid, ""},

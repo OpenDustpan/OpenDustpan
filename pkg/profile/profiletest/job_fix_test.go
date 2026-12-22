@@ -302,19 +302,20 @@ func TestFixForUnitPasses(t *testing.T) {
 func TestFixForUnitOfAnotherTool(t *testing.T) {
 	t.Parallel()
 
+	stack, err := identity.UnitObject("pulumi", "acme", "web/prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	fx := newJobFixture(t)
+	fx.unit = stack.WithUnitID("st-1")
 	fx.save(
 		t,
 		"app",
 		"values: {k: {$secret: s3cret-value, $neverStore: true}}\nexports: {opentofu: {k: '${ values.k }'}}\n",
 	)
 
-	stack, err := identity.UnitObject("pulumi", "acme", "web/prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err = fx.svc.FixForUnit(t.Context(), stack.WithUnitID("st-1")); err != nil {
+	if _, err = fx.svc.FixForUnit(t.Context(), fx.unit); err != nil {
 		t.Errorf("FixForUnit of a stack = %v, want nil", err)
 	}
 }

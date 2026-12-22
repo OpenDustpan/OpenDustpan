@@ -66,10 +66,6 @@ func newJobProfiles(svc services, cfg *settings, planner job.Planner) (jobProfil
 		return nil, err
 	}
 
-	if profiles == nil {
-		return nil, fmt.Errorf("%w: the sessions and the attachments of the profiles", ErrMissingOption)
-	}
-
 	out := jobProfiles{attachments: cfg.profiles.attachments, profiles: profiles, settings: nil}
 	if p, ok := planner.(settingsPlanner); ok {
 		out.settings = &p
@@ -118,9 +114,9 @@ func (p jobProfiles) FixProfiles(ctx context.Context, unit identity.Object) ([]j
 }
 
 // sharedProfileService returns the one profile service of the server, for the
-// profile API and for the jobs, or nil when the server keeps no profiles or
-// lacks a store of them. One service has one limit on the expressions that run
-// at the same time.
+// profile API and for the jobs. One service has one limit on the expressions
+// that run at the same time. It answers ErrMissingOption when the server lacks
+// a store that the jobs need.
 func sharedProfileService(svc services, cfg *settings) (*profile.Service, error) {
 	if cfg.profiles.service != nil {
 		return cfg.profiles.service, nil
@@ -128,7 +124,9 @@ func sharedProfileService(svc services, cfg *settings) (*profile.Service, error)
 
 	records := principalStoreOf(cfg)
 	if cfg.profiles.store == nil || cfg.profiles.sessions == nil || cfg.profiles.attachments == nil || records == nil {
-		return nil, nil //nolint:nilnil // No profile service: the callers name the option that is missing.
+		return nil, fmt.Errorf(
+			"%w: the sessions and the attachments of the profiles, and the principals", ErrMissingOption,
+		)
 	}
 
 	var in profileInputs

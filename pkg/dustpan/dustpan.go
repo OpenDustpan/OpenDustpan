@@ -1782,9 +1782,16 @@ func newProfileAPIs(
 		return profileAPIs{}, err
 	}
 
-	service, err := sharedProfileService(svc, cfg)
-	if err != nil {
-		return profileAPIs{}, err
+	var service *profile.Service
+
+	// newProfileHandler names the store that is missing.
+	if cfg.profiles.store != nil && cfg.profiles.sessions != nil {
+		var err error
+
+		service, err = sharedProfileService(svc, cfg)
+		if err != nil {
+			return profileAPIs{}, err
+		}
 	}
 
 	profiles, err := newProfileHandler(profileInputs{

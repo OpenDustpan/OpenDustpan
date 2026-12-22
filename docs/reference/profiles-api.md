@@ -513,8 +513,9 @@ imported profile can make a cycle.
 ## Attachments
 
 An attachment names a profile and an object: a namespace, a collection or a
-unit. It is the setting for the jobs that will read the profile. No job reads
-an attached profile yet.
+unit. A job of a covered unit fixes the revision of the profile when it starts.
+See [the start of a job with a profile](jobs-api.md#start-a-job-of-a-workspace-with-a-profile).
+This version does not deliver the profile to the runner yet.
 
 `POST /profile-attachments` attaches a profile:
 

@@ -35,7 +35,7 @@ changes no snapshot that exists.
 | `submodules` | A list of URL patterns. The server fetches a submodule whose URL matches a pattern. |
 | `largeFiles` | A list of URL patterns. The server fetches the Git LFS objects of a repository whose URL matches a pattern. |
 | `failOnDenied` | `true` fails the fetch when the commit has a submodule or a Git LFS pointer that the filter does not allow. `false` keeps the gitlink or the pointer file as it is. |
-| `protectedBranches` | A list of exact branch names. The server stores the list. No gate reads it yet. |
+| `protectedBranches` | A list of exact branch names. The server stores the list. A job of a workspace with an attached profile starts only from one of these branches. No gate reads the list yet. |
 
 Each list has at most 64 entries. A list is never `null`.
 

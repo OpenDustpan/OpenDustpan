@@ -123,8 +123,30 @@ API can set them.
 The server does not decide the steps from the request. For an OpenTofu
 workspace, the plan steps are `tofu init -input=false` and
 `tofu plan -input=false -out=tfplan`. They change no resource. The server
-starts no job of a Pulumi stack in this version. A job starts with
-no profile, so a runner gives it no secrets of a profile.
+starts no job of a Pulumi stack in this version.
+
+### Start a job of a workspace with a profile
+
+A [profile attachment](profiles-api.md#attachments) can cover the
+workspace, its collection or its namespace. The start then fixes the revision
+of each attached profile and of each profile that it imports. A later change of
+a profile applies to the next job.
+
+The server gives the secrets of a profile only to reviewed code. A start of a
+workspace with a profile needs all of these:
+
+- The ref is in `protectedBranches` of the
+  [source filter](source-filter-api.md) of the namespace.
+- The location names no commit in `revision`.
+- The connection and the repository are those of the settings of the workspace.
+  The defaults of the namespace count too.
+
+Otherwise the answer is 409 `job.secrets-withheld`. The start also fails when
+the job could not open one of the profiles, and the message names the
+attachment. The server never starts such a job without its profile.
+
+This version does not deliver a profile to the runner yet. The launcher refuses
+each tool step of a job with a profile, and the job fails.
 
 ### Retry a start
 
@@ -166,6 +188,14 @@ The `errorCode` is a stable code for a program.
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs` and `feature=job-start`. |
+| 409 | `job.secrets-withheld` | A profile covers the workspace, and the code is not a protected branch of the repository of the workspace |
+| 403 | `profile.attachment-authority` | The authority of an attachment does not exist, is disabled, or may not open the profile: authorize the attachment again |
+| 409 | `profile.retracted` | The revision that a tag or an import names is retracted |
+| 422 | `profile.secret-variable` | `exports.variables` holds a secret |
+| 422 | `profile.final`, `profile.never-store`, `profile.reference`, `profile.import-cycle`, `profile.provider` | An attached profile replaces a final value, or exports a value marked never store. Or it reads a name that a job cannot read, imports itself, or has a provider block |
+| 422 | `profile.limit` | The attached profiles are over a limit, for example 64 revisions in one job |
+| 404 | `profile.not-found` | An attached profile, its tag or a profile that it imports does not exist |
+| 400 | `profile.invalid` | An attached profile is not valid for a job |
 | 409 | `job.frozen` | A change freeze refuses the start |
 | 409 | `namespace.fenced` | The primary installation of the namespace changed while the request ran: send the request again |
 | 422 | `request.idempotency-key-reused` | The key names a job with another request |
