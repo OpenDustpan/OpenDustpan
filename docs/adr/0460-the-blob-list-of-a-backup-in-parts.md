@@ -1,6 +1,6 @@
 # 460. The blob list of a backup is in parts, and a backup reads what it writes
 
-Status: accepted · 2026-12-22. Records the decision of the project owner of 22 December 2026 on five facts (the lists in parts of 10,000, the limit of 10 million blobs, the SHA-256 of each blob, no restore of a backup of the old format, and an estimate of 3 to 5 GB of memory near the limit), and decisions of the lead
+Status: accepted · 2026-12-22. Records a decision of the project owner of 22 December 2026, and decisions of the lead. The owner knew five facts. They are parts of 10,000 entries, the limit of 10 million blobs, and the SHA-256 of each blob. They are also that a backup of the old format does not restore, and 3 to 5 GB of memory near the limit (an estimate)
 
 Changes:
 
@@ -27,8 +27,6 @@ Two other facts are important for the format. A backup has no authentication,
 and the project owner has the question about it (issue #5708). No tag shipped a
 backup format, so a change needs no code for an earlier one (ADR 72).
 
-## Decision
-
 The lead told the project owner five facts on 22 December 2026, and the owner
 answered:
 
@@ -47,6 +45,8 @@ The five facts have the tag "(owner, 2026-12-22)" below:
 The lead decided the rest. It has the tag "(lead, 2026-12-22)". The
 authentication of a backup (issue #5708) is not a part of this answer and stays
 open.
+
+## Decision
 
 1. **Lists in parts (owner, 2026-12-22).** The blobs, the damaged blobs and the registry files of a
    backup are three lists. Each list is in parts of 10,000 entries, and the last
