@@ -70,10 +70,10 @@ func TestRegisterStrictHostile(t *testing.T) {
 		"no reader":               {nil, "", workspace.StrictDataSourceUnproven},
 		"unproven plan":           {planAnswer("", false, claimplan.ErrUnproven), "", workspace.StrictDataSourceUnproven},
 		"plan store down":         {planAnswer("", false, errPlanStore), "", workspace.StrictDataSourceUnproven},
-		"error with a plan":       {planAnswer("pln-1", false, errPlanStore), "", workspace.StrictDataSourceUnproven},
+		"error with a plan":       {planAnswer("pln-1", false, errPlanStore), "pln-1", workspace.StrictDataSourceUnproven},
 		"plan with no ID":         {planAnswer("", false, nil), "", workspace.StrictDataSourceUnproven},
 		"data source with no ID":  {planAnswer("", true, nil), "", workspace.StrictDataSourceUnproven},
-		"canceled by the storage": {planAnswer("pln-1", false, context.Canceled), "", workspace.StrictDataSourceUnproven},
+		"canceled by the storage": {planAnswer("pln-1", false, context.Canceled), "pln-1", workspace.StrictDataSourceUnproven},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -133,12 +133,16 @@ func TestApplyClaimOfAnotherPlan(t *testing.T) {
 		newest string
 		want   error
 	}{
-		"the plan of the claim":              {planAnswer(planned, false, nil), planned, nil},
-		"a newer plan":                       {planAnswer(planned, false, nil), "pln-2", workspace.ErrClaimRequired},
-		"no plan any more":                   {planAnswer(planned, false, nil), "", workspace.ErrClaimRequired},
-		"a newer plan after a data source":   {planAnswer(planned, true, nil), "pln-2", workspace.ErrClaimRequired},
-		"the plan of a data source claim":    {planAnswer(planned, true, nil), planned, nil},
-		"a plan that the server cannot read": {nil, planned, nil},
+		"the plan of the claim":            {planAnswer(planned, false, nil), planned, nil},
+		"a newer plan":                     {planAnswer(planned, false, nil), "pln-2", workspace.ErrClaimRequired},
+		"no plan any more":                 {planAnswer(planned, false, nil), "", workspace.ErrClaimRequired},
+		"a newer plan after a data source": {planAnswer(planned, true, nil), "pln-2", workspace.ErrClaimRequired},
+		"the plan of a data source claim":  {planAnswer(planned, true, nil), planned, nil},
+		"a newer plan after an unread one": {
+			planAnswer(planned, false, claimplan.ErrUnproven), "pln-2", workspace.ErrClaimRequired,
+		},
+		"the unread plan of the claim":         {planAnswer(planned, false, claimplan.ErrUnproven), planned, nil},
+		"a first plan after a claim with none": {nil, planned, workspace.ErrClaimRequired},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -155,16 +159,68 @@ func TestApplyClaimOfAnotherPlan(t *testing.T) {
 	}
 }
 
-// TestRegisterAfterAnotherPlan proves that a job that planned again does not
-// get its old claim back as a retry.
+// TestRegisterAfterAnotherPlan proves that a job that planned again gets a new
+// claim, also on the addresses of its old claim, and that the old claim ends.
 func TestRegisterAfterAnotherPlan(t *testing.T) {
 	t.Parallel()
 
 	f := newClaimFixture()
 	first := f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
+	r := f.registryWith(t, planAnswer("pln-2", false, nil))
 
-	overlap := f.refuse(t, f.registryWith(t, planAnswer("pln-2", false, nil)), "job-1", "aws_instance.a")
-	if overlap.Blocker != first.ID || overlap.Refused.PlanID != "pln-2" {
-		t.Fatalf("second plan = %+v, want a refusal behind the claim %s of the first plan", overlap, first.ID)
+	second := f.register(t, r, "job-1", "aws_instance.a")
+	if second.ID == first.ID || second.PlanID != "pln-2" {
+		t.Fatalf("second claim = %+v, want a new claim of pln-2", second)
+	}
+
+	list := f.list(t, r)
+	if len(list) != 2 || list[0].State != workspace.ClaimEnded || list[0].EndedAt.IsZero() ||
+		list[1].State != workspace.ClaimAccepted {
+		t.Fatalf("claims = %+v, want the first ended and the second accepted", list)
+	}
+
+	// The claim of another job never ends this way.
+	if overlap := f.refuse(t, r, "job-2", "aws_instance.a"); overlap.Blocker != second.ID {
+		t.Fatalf("refusal of job-2 = %+v, want the blocker %s", overlap, second.ID)
+	}
+}
+
+// TestRegisterRetryReadsThePlanAgain proves that a retry gets the stored claim
+// when the server reads the same plan better or worse than the first time, and
+// that no answer about the plan is an error that stores and ends nothing.
+func TestRegisterRetryReadsThePlanAgain(t *testing.T) {
+	t.Parallel()
+
+	good, bad := planAnswer("pln-1", false, nil), planAnswer("pln-1", false, claimplan.ErrUnproven)
+
+	for name, tc := range map[string][2]claimplantest.Plans{
+		"worse":  {good, bad},
+		"better": {bad, good},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			first := f.register(t, f.registryWith(t, tc[0]), "job-1", "aws_instance.a")
+
+			again := f.register(t, f.registryWith(t, tc[1]), "job-1", "aws_instance.a")
+			if again.ID != first.ID || again.StrictCase != first.StrictCase {
+				t.Fatalf("retry = %+v, want the stored claim %+v", again, first)
+			}
+
+			down := f.registryWith(t, planAnswer("", false, namespace.ErrUnavailable))
+
+			_, err := down.Register(t.Context(), &workspace.RegisterClaimRequest{
+				ViaJobToken: false, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+				Addresses: []string{"aws_instance.a"}, Principal: "ada", JobID: "job-1", Replace: false, Trigger: "",
+			}, f.fence)
+			if !errors.Is(err, namespace.ErrUnavailable) {
+				t.Fatalf("register with no answer = %v, want ErrUnavailable", err)
+			}
+
+			if list := f.list(t, down); len(list) != 1 || list[0].State != workspace.ClaimAccepted {
+				t.Fatalf("claims = %+v, want the first claim alone", list)
+			}
+		})
 	}
 }

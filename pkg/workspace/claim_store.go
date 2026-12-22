@@ -187,6 +187,11 @@ type ClaimTx interface {
 	// fails validation or names another namespace than the fence changes
 	// nothing and returns audit.ErrInvalidEntry.
 	Insert(ctx context.Context, c Claim, entry audit.Entry) error
+	// EndSuperseded ends the accepted claim claimID of the workspace at the time
+	// at, for the cause ClaimEndedByNewPlan, and appends its ClaimEndEntry in the
+	// same transaction. A claim that is not an accepted claim of a job on the
+	// workspace changes nothing and returns ErrClaimNotFound.
+	EndSuperseded(ctx context.Context, claimID string, at time.Time) error
 }
 
 // MemoryClaimStore is the ClaimStore that keeps claims in memory. A restart
@@ -295,15 +300,16 @@ func (m *MemoryClaimStore) WithClaims(
 		return fmt.Errorf("%w: workspace %s is not in namespace %q", ErrNotFound, ws, fence.Namespace)
 	}
 
-	tx := &memoryClaimTx{store: m, ws: ws, fence: fence, pending: nil, entry: nil}
+	tx := &memoryClaimTx{store: m, ws: ws, fence: fence, pending: nil, entry: nil, ended: map[string]time.Time{}}
 
 	if err := fn(tx); err != nil {
 		return err
 	}
 
 	// The transaction commits only when fn returns nil.
-	for i := range tx.pending {
-		m.claims[ws] = append(m.claims[ws], tx.pending[i])
+	m.claims[ws] = tx.view()
+
+	for i := range tx.entry {
 		m.entries = append(m.entries, *tx.entry[i])
 	}
 
@@ -574,6 +580,8 @@ type memoryClaimTx struct {
 	fence   namespace.Fence
 	pending []Claim
 	entry   []*audit.Entry
+	// ended holds the time of each claim that the transaction ends.
+	ended map[string]time.Time
 }
 
 // Workspace implements ClaimTx.
@@ -592,7 +600,7 @@ func (t *memoryClaimTx) ManualLocks(ctx context.Context) ([]manuallock.Lock, err
 
 // Claims implements ClaimTx.
 func (t *memoryClaimTx) Claims(context.Context) ([]Claim, error) {
-	return cloneClaims(append(slices.Clone(t.store.claims[t.ws]), t.pending...)), nil
+	return t.view(), nil
 }
 
 // CurrentVersion implements ClaimTx.
@@ -639,6 +647,49 @@ func (t *memoryClaimTx) Insert(_ context.Context, c Claim, entry audit.Entry) er
 	t.entry = append(t.entry, &entry)
 
 	return nil
+}
+
+// EndSuperseded implements ClaimTx.
+func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID string, at time.Time) error {
+	list := t.store.claims[t.ws]
+
+	i := slices.IndexFunc(list, func(c Claim) bool {
+		return c.ID == claimID && c.JobID != "" && c.State == ClaimAccepted
+	})
+	if _, done := t.ended[claimID]; i < 0 || done {
+		return fmt.Errorf("%w: accepted claim %s", ErrClaimNotFound, claimID)
+	}
+
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	entry, err := ClaimEndEntry(&ClaimEnd{
+		Namespace: t.fence.Namespace, Workspace: w.Ref.Name, ClaimID: claimID, JobID: list[i].JobID,
+		Cause: ClaimEndedByNewPlan, At: at,
+	})
+	if err != nil {
+		return err
+	}
+
+	t.ended[claimID] = at
+	t.entry = append(t.entry, &entry)
+
+	return nil
+}
+
+// view returns the claims as the transaction leaves them.
+func (t *memoryClaimTx) view() []Claim {
+	out := cloneClaims(append(slices.Clone(t.store.claims[t.ws]), t.pending...))
+
+	for i := range out {
+		if at, ended := t.ended[out[i].ID]; ended {
+			out[i].State, out[i].EndedAt = ClaimEnded, at
+		}
+	}
+
+	return out
 }
 
 // validateClaimEntry returns audit.ErrInvalidEntry when the entry fails

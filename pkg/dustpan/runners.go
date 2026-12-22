@@ -167,7 +167,7 @@ func newClaimPlans(cfg *settings, svc services) (*claimplan.Reader, error) {
 		return none, nil
 	}
 
-	reader, err := claimplan.New(cfg.jobStore, parts)
+	reader, err := claimplan.New(cfg.jobStore, parts, cfg.logger)
 	if err != nil {
 		return none, fmt.Errorf("claim plans: %w", err)
 	}

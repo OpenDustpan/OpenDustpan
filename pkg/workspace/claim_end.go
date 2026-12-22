@@ -21,6 +21,9 @@ const (
 	// durable claim of the current phase of the job: the runner stopped, its
 	// lease expired or it gave the job back, and the job did not end.
 	ClaimEndedByLostRun = "the durable claim of the job ended"
+	// ClaimEndedByNewPlan is the cause of an end that follows a new plan of the
+	// job of the claim: the job registered a claim for its newer plan.
+	ClaimEndedByNewPlan = "the job planned again"
 )
 
 // ValidClaimEndCause reports whether cause is one of the causes of an
@@ -28,7 +31,7 @@ const (
 // entry never holds a cause that the code did not write.
 func ValidClaimEndCause(cause string) bool {
 	switch cause {
-	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun:
+	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun, ClaimEndedByNewPlan:
 		return true
 	default:
 		return false

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -89,7 +90,7 @@ func jobOf(id string, unit identity.Object, plans ...string) job.Job {
 func newReader(t *testing.T, jobs claimplan.Jobs, parts claimplan.Parts) *claimplan.Reader {
 	t.Helper()
 
-	r, err := claimplan.New(jobs, parts)
+	r, err := claimplan.New(jobs, parts, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,18 +172,20 @@ func TestReaderHostile(t *testing.T) {
 		job   job.Job
 		err   error
 		parts partsFunc
+		// plan is the ID that the reader still names.
+		plan string
 	}{
-		"the store fails":            {good, errFault, part},
-		"another job":                {jobOf("job-2", good.Spec.Unit, "pln-1"), nil, part},
-		"a job of the Pulumi CLI":    {jobOf("job-1", unitOf(t, "pulumi", "acme", "ws-1"), "pln-1"), nil, part},
-		"a job with no phase":        {jobOf("job-1", good.Spec.Unit), nil, part},
-		"a job with no plan phase":   {applyOnly, nil, part},
-		"a job before its first one": {ahead, nil, part},
-		"a plan with no ID":          {noPlanID, nil, part},
-		"the part does not open":     {good, nil, func() (io.ReadCloser, error) { return nil, errFault }},
+		"no job":                     {good, job.ErrNotFound, part, ""},
+		"another job":                {jobOf("job-2", good.Spec.Unit, "pln-1"), nil, part, ""},
+		"a job of the Pulumi CLI":    {jobOf("job-1", unitOf(t, "pulumi", "acme", "ws-1"), "pln-1"), nil, part, ""},
+		"a job with no phase":        {jobOf("job-1", good.Spec.Unit), nil, part, ""},
+		"a job with no plan phase":   {applyOnly, nil, part, ""},
+		"a job before its first one": {ahead, nil, part, ""},
+		"a plan with no ID":          {noPlanID, nil, part, ""},
+		"the part does not open":     {good, nil, func() (io.ReadCloser, error) { return nil, errFault }, "pln-1"},
 		"the part fails at its close": {good, nil, func() (io.ReadCloser, error) {
 			return closeFault{strings.NewReader(managedPlan)}, nil
-		}},
+		}, "pln-1"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -191,11 +194,23 @@ func TestReaderHostile(t *testing.T) {
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return tc.job, tc.err }), tc.parts)
 
 			got, data, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
-			if got != "" || data ||
-				!errors.Is(err, claimplan.ErrUnproven) {
-				t.Fatalf("ReadClaimPlan = %q, %t, %v, want ErrUnproven", got, data, err)
+			if got != tc.plan || data || !errors.Is(err, claimplan.ErrUnproven) {
+				t.Fatalf("ReadClaimPlan = %q, %t, %v, want plan %q and ErrUnproven", got, data, err, tc.plan)
 			}
 		})
+	}
+}
+
+// TestReaderReportsAStoreThatDoesNotAnswer proves that an error of the job store
+// is no answer about the plan: the caller tries again.
+func TestReaderReportsAStoreThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	r := newReader(t, jobsFunc(func() (job.Job, error) { return job.Job{}, errFault }), fakeParts{})
+
+	got, data, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+	if got != "" || data || !errors.Is(err, namespace.ErrUnavailable) || errors.Is(err, claimplan.ErrUnproven) {
+		t.Fatalf("ReadClaimPlan = %q, %t, %v, want ErrUnavailable alone", got, data, err)
 	}
 }
 
@@ -301,11 +316,17 @@ func TestReaderErrorsHoldNoPlanText(t *testing.T) {
 func TestNewRefusesAMissingPort(t *testing.T) {
 	t.Parallel()
 
-	if _, err := claimplan.New(nil, fakeParts{}); !errors.Is(err, claimplan.ErrMissingDependency) {
+	logger := slog.New(slog.DiscardHandler)
+
+	if _, err := claimplan.New(nil, fakeParts{}, logger); !errors.Is(err, claimplan.ErrMissingDependency) {
 		t.Errorf("New with no jobs = %v, want ErrMissingDependency", err)
 	}
 
-	if _, err := claimplan.New(fakeJobs{}, nil); !errors.Is(err, claimplan.ErrMissingDependency) {
+	if _, err := claimplan.New(fakeJobs{}, nil, logger); !errors.Is(err, claimplan.ErrMissingDependency) {
 		t.Errorf("New with no parts = %v, want ErrMissingDependency", err)
+	}
+
+	if _, err := claimplan.New(fakeJobs{}, fakeParts{}, nil); !errors.Is(err, claimplan.ErrMissingDependency) {
+		t.Errorf("New with no logger = %v, want ErrMissingDependency", err)
 	}
 }

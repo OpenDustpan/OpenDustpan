@@ -543,7 +543,7 @@ func (c *DurableClaimer) Block(
 		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
 	}
 
-	return c.block(ctx, id, BlockReason(blockerClaimID, address), fence)
+	return c.storeBlock(ctx, id, BlockReason(blockerClaimID, address), fence)
 }
 
 // BlockForCase blocks the job id as Block does, when the refused claim shares
@@ -560,11 +560,11 @@ func (c *DurableClaimer) BlockForCase(
 		return fmt.Errorf("%w: a block needs the blocking claim and the case", ErrInvalid)
 	}
 
-	return c.block(ctx, id, BlockCaseReason(blockerClaimID, strictCase), fence)
+	return c.storeBlock(ctx, id, BlockCaseReason(blockerClaimID, strictCase), fence)
 }
 
-// block moves the job id to the state blocked with the safe form of the reason.
-func (c *DurableClaimer) block(ctx context.Context, id ID, text string, fence namespace.Fence) error {
+// storeBlock moves the job id to the state blocked with the safe form of the reason.
+func (c *DurableClaimer) storeBlock(ctx context.Context, id ID, text string, fence namespace.Fence) error {
 	reason := auditSafeBlockReason(text)
 
 	ctx, cancel := endContext(ctx)

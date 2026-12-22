@@ -2080,7 +2080,7 @@ CREATE TABLE workspace_claims (
     CONSTRAINT workspace_claims_lease_job_check CHECK (((job_id = ''::text) = (lease_ends_at_ms > 0))),
     CONSTRAINT workspace_claims_one_refusal_check CHECK (((overlap_address = ''::text) OR (refusal_case = ''::text))),
     CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = ((overlap_address = ''::text) AND (refusal_case = ''::text)))),
-    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR ((plan_id = ''::text) = (strict_case = 'data-source-unproven'::text)))),
+    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = 'data-source-unproven'::text))),
     CONSTRAINT workspace_claims_principal_check CHECK ((principal <> ''::text)),
     CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
     CONSTRAINT workspace_claims_refused_job_check CHECK (((state <> 'refused'::text) OR (job_id <> ''::text))),

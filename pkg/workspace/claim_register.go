@@ -470,7 +470,7 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID, p
 			continue
 		}
 
-		if c.State == ClaimAccepted && c.holdsForPlan(planID) {
+		if c.State == ClaimAccepted && c.PlanID == planID {
 			return nil
 		}
 
@@ -662,6 +662,11 @@ func (r *ClaimRegistry) registerIn(
 		return stored, nil
 	}
 
+	claims, err = r.endSuperseded(ctx, tx, claims, call)
+	if err != nil {
+		return Claim{}, err
+	}
+
 	touches, err := tx.Touches(ctx)
 	if err != nil {
 		return Claim{}, fmt.Errorf("read touches: %w", err)
@@ -684,6 +689,31 @@ func (r *ClaimRegistry) registerIn(
 	}
 
 	return r.insert(ctx, tx, w, call)
+}
+
+// endSuperseded ends each live claim that the job of the call holds for an older
+// plan, with its audit entry, and returns the other claims. Without it, the old
+// claim of a job that planned again would refuse the new one, and the refusal
+// would block the job for good. The end and the new claim commit together.
+func (r *ClaimRegistry) endSuperseded(
+	ctx context.Context, tx ClaimTx, claims []Claim, call *registerCall,
+) ([]Claim, error) {
+	now := r.now().UTC().Truncate(time.Millisecond)
+	kept := make([]Claim, 0, len(claims))
+
+	for i := range claims {
+		if !claims[i].supersededBy(call.req.JobID, call.proof) {
+			kept = append(kept, claims[i])
+
+			continue
+		}
+
+		if err := tx.EndSuperseded(ctx, claims[i].ID, now); err != nil {
+			return nil, fmt.Errorf("end the claim %s of the older plan: %w", claims[i].ID, err)
+		}
+	}
+
+	return kept, nil
 }
 
 // insertRefused stores the refused claim of a job that overlapped the accepted
@@ -896,7 +926,9 @@ func (r *ClaimRegistry) checkBase(ctx context.Context, w Workspace, base StateVe
 
 // findClaimRetry returns the stored claim when the same job sends the same
 // base and the same normalized set again for the same plan: the retry is
-// idempotent. A job that planned again sends a new claim. The match
+// idempotent. A job that planned again sends a new claim. The strict case is no
+// part of the match: a plan does not change, so a retry that reads it better or
+// worse than the first call still gets the stored claim. The match
 // includes the principal, so the local wrapper, which registers with no job
 // ID, never gets the claim of another person.
 func findClaimRetry(
@@ -913,7 +945,6 @@ func findClaimRetry(
 		retryable := stored.State == ClaimAccepted || stored.State == ClaimRefused
 		if retryable && stored.JobID == req.JobID && stored.Principal == req.Principal &&
 			stored.Base == req.Base && stored.PlanID == call.proof.planID &&
-			stored.StrictCase == call.proof.strict &&
 			slices.Equal(stored.Addresses, call.normalized) {
 			return *stored, true
 		}

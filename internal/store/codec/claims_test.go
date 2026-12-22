@@ -76,7 +76,6 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 			r.State, r.BlockerID, r.OverlapAddress, r.RefusalCase = "refused", "clm-0", "a", "data-source"
 		}},
 		{"claim of a job with no plan and no case", func(r *codec.ClaimRow) { r.PlanID = "" }},
-		{"unproven claim that names a plan", func(r *codec.ClaimRow) { r.StrictCase = "data-source-unproven" }},
 		{"data source claim with no plan", func(r *codec.ClaimRow) { r.PlanID, r.StrictCase = "", "data-source" }},
 		{"claim with no job and a plan", func(r *codec.ClaimRow) { r.JobID, r.LeaseEndsAtMs = "", 1 }},
 		{"claim with no job and a case", func(r *codec.ClaimRow) {

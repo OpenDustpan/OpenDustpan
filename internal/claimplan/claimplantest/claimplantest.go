@@ -69,6 +69,19 @@ func jobWith(plans ...string) []Job {
 	return []Job{{ID: suiteJob, Namespace: suiteNamespace, Workspace: suiteWorkspace, Plans: plans}}
 }
 
+// wantID returns the ID of the newest plan of the job, also when the plan cannot
+// be read. It is empty when the question finds no plan.
+func (tc *suiteCase) wantID() string {
+	held := tc.jobs[0]
+	last := len(held.Plans) - 1
+
+	if tc.job != held.ID || tc.ns != held.Namespace || tc.ws != held.Workspace || held.Plans[last] == "" {
+		return ""
+	}
+
+	return PlanID(tc.job, last)
+}
+
 // suiteCases returns the cases of Run by name.
 func suiteCases() map[string]suiteCase {
 	return map[string]suiteCase{
@@ -131,10 +144,7 @@ func Run(t *testing.T, newPlans Factory) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			want := ""
-			if tc.err == nil {
-				want = PlanID(tc.job, len(tc.jobs[0].Plans)-1)
-			}
+			want := tc.wantID()
 
 			got, data, err := newPlans(t, tc.jobs).ReadClaimPlan(t.Context(), tc.ns, tc.ws, tc.job)
 			if got != want || data != tc.want || !errors.Is(err, tc.err) {
