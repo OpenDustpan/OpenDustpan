@@ -313,16 +313,18 @@ type Handler struct {
 	firstAdmin     FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
-	passkeys      PasskeyService
-	passkeyBegins *beginLimiter
-	settings      *setting.Service
-	gitHost       *forge.Service
-	idem          *idempotent.Middleware
-	instances     installation.InstanceStore
-	storeChecks   *storecheck.Service
-	cursors       secret.Wrapper
-	proxyRules    *jobproxysvc.Service
-	agent         *agentsvc.Service
+	passkeys PasskeyService
+	// enrollmentCodes is the service of the enrollment codes, or nil.
+	enrollmentCodes EnrollmentCodeService
+	passkeyBegins   *beginLimiter
+	settings        *setting.Service
+	gitHost         *forge.Service
+	idem            *idempotent.Middleware
+	instances       installation.InstanceStore
+	storeChecks     *storecheck.Service
+	cursors         secret.Wrapper
+	proxyRules      *jobproxysvc.Service
+	agent           *agentsvc.Service
 	// freshGuard says if a change needs a fresh authentication. Without a
 	// SetFreshPolicy call it requires the step (fail closed).
 	freshGuard freshstep.Guard
@@ -417,7 +419,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+		passkeys:         nil, passkeyBegins: newBeginLimiter(), enrollmentCodes: nil,
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
@@ -439,6 +441,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 
 	if signIn != nil {
 		h.passkeys = signIn.passkeys
+		h.enrollmentCodes = signIn.enrollmentCodes
 	}
 
 	return h

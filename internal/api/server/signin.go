@@ -147,6 +147,9 @@ type SignIn struct {
 	// SecondFactor turns a pending sign-in into a session. Nil mounts no
 	// second-factor route: the server has no built-in MFA.
 	SecondFactor SecondFactorService
+	// EnrollmentCodes issues the codes that let a person with no factor enroll
+	// the first one. Nil mounts no enrollment code route.
+	EnrollmentCodes EnrollmentCodeService
 	// MFA reads the policy of built-in MFA for the fresh step. Nil means the
 	// default policy.
 	MFA mfa.PolicySource
@@ -176,11 +179,12 @@ type StoredProviders interface {
 
 // signInState is the sign-in of a handler.
 type signInState struct {
-	service   *signinsvc.Service
-	sessions  *session.Sessions
-	limiter   SignInLimiter
-	passwords SignInLimiter
-	passkeys  PasskeyService
+	service         *signinsvc.Service
+	sessions        *session.Sessions
+	limiter         SignInLimiter
+	passwords       SignInLimiter
+	passkeys        PasskeyService
+	enrollmentCodes EnrollmentCodeService
 	// passkeySignIn, passkeyBegins and passkeyFailures are the passkey
 	// sign-in and its two budgets.
 	passkeySignIn   PasskeySignInService
@@ -276,12 +280,13 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
-		service:       cfg.Service,
-		sessions:      cfg.Sessions,
-		limiter:       cfg.Limiter,
-		passwords:     cfg.PasswordLimiter,
-		passkeys:      cfg.Passkeys,
-		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
+		service:         cfg.Service,
+		sessions:        cfg.Sessions,
+		limiter:         cfg.Limiter,
+		passwords:       cfg.PasswordLimiter,
+		passkeys:        cfg.Passkeys,
+		enrollmentCodes: cfg.EnrollmentCodes,
+		passkeySignIn:   cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
 		passkeyFailures:   cfg.PasskeyLimiter,
 		secondFactor:      cfg.SecondFactor,
 		mfa:               cfg.MFA,

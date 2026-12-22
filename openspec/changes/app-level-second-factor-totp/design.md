@@ -6,8 +6,8 @@ Persons who sign in with plain OAuth 2.0 or trusted-header sign-in have no provi
 
 1. **One factor service.** Reuse the local-user MFA factor service for enrollment, challenge, check and audit entries behind one Factor port in internal/mfasvc, with no new WebAuthn dependency. The existing /me/passkeys routes stay and share the same service with the new /me/factors routes.
 2. **Fresh step bound to one sign-in.** Record the fresh step in the sealed access cookie of the sign-in that did it, with kind passkey, totp or ssh and time. A factor change adds 1 to the session generation, which ends other sign-ins; the sign-in that did the change keeps its fresh step.
-3. **First-enrollment proof and sealed storage.** Enroll the first factor only with an administrator enrollment code (128 bits, single use, one hour) or a one-time first-enrollment-only email code. Seal TOTP secrets and WebAuthn credentials with the installation key hierarchy. TOTP accepts one step of skew each way; used codes persist durably per person. After a restore into a new installation or a lost key, factors stay unreadable until re-enrollment.
-4. **Actions for each route.** Per-person routes use me:read-factors on GET and me:manage-factors on enroll, step-up and delete, on the caller. The setting and the enrollment-code issue route use server:manage-sign-in on the installation.
+3. **First-enrollment proof and sealed storage.** Enroll the first factor only with an administrator enrollment code (128 bits, single use, a life of one hour by default) or a one-time first-enrollment-only email code. Seal TOTP secrets and WebAuthn credentials with the installation key hierarchy. TOTP accepts one step of skew each way; used codes persist durably per person. After a restore into a new installation or a lost key, factors stay unreadable until re-enrollment.
+4. **Actions for each route.** Per-person routes use me:read-factors on GET and me:manage-factors on enroll, step-up and delete, on the caller. The setting uses server:manage-sign-in on the installation. The enrollment-code routes use principal:issue-enrollment-code on the installation (ADR 301 decision 14).
 5. **Start state and the enroll-only session.** After the mfa change, a person with no factor and a required factor gets no session, because `NeedsSecondFactor` fails closed, also inside `mfa.enrollmentGraceDays`. This change replaces that failure (ADR 285 decision 21, ADR 297). Inside the grace the person gets a session from the password alone, which is never a fresh authentication. After the grace the person gets cookies with the restriction `enroll-only`, which reach only the enroll routes, the session read, refresh and sign-out; each other route answers 403 with error code mfa.enrollment-required. The first enrollment bumps the session generation and sets cookies with no restriction. The enroll-only session is not the first-enrollment proof: the enrollment code or email code is still needed.
 
 ## Structure
@@ -41,7 +41,7 @@ P1[internal/mfasvc]
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
 | Step-up latency | 95 | percent of step-up requests answered within 300 ms | POST /api/dustpan/v1/me/factors/step-up on one server process |
-| Brute-force resistance | 5 | failed TOTP or enrollment-code attempts per person per 15 minutes before 429 | all factor routes |
+| Brute-force resistance | 10 | attempts per person before the factor lock of 30 minutes (ADR 285 decision 14) | all factor routes |
 | Replay window | 0 | accepted replays of a used code | all replicas and restarts |
 
 ## Threat model
@@ -69,7 +69,7 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | Browser to server | S | A stolen session cookie passes a fresh step or enrolls the first factor. | boundary check | First enrollment needs an enrollment code or email code. | Send enroll with a stolen cookie and no code; expect 403. |
 | Browser to server | S | A stolen session cookie passes a fresh step or enrolls the first factor. | encode or contain | The fresh step is sealed in the cookie of one sign-in. | Present a step from another sign-in; expect 403. |
-| Browser to server | S | A stolen session cookie passes a fresh step or enrolls the first factor. | limit | Per-person retry limit on codes. | Send 6 wrong enrollment codes; expect 429. |
+| Browser to server | S | A stolen session cookie passes a fresh step or enrolls the first factor. | limit | Per-person retry limit on codes. | Send 10 wrong enrollment codes, then the good one; expect a refusal. |
 | Browser to server | S | A stolen session cookie passes a fresh step or enrolls the first factor. | authorize at point of use | Fresh-step check on token creation, reveal and factor change. | Create a token with another sign-in's step; expect 403 mfa.fresh-step-required. |
 | Browser to server | S | A stolen session cookie passes a fresh step or enrolls the first factor. | fail closed | An unreadable cookie seal denies and writes an audit entry. | Send a tampered cookie; expect 403 and an audit entry. |
 | Server to database | T | A replayed TOTP code or assertion passes after a restart. | boundary check | Allowlist code shape before lookup. | Send a malformed code; expect 400. |
@@ -77,9 +77,9 @@ flowchart LR
 | Server to database | T | A replayed TOTP code or assertion passes after a restart. | limit | Retry limit on step-up. | Replay 6 times; expect 429. |
 | Server to database | T | A replayed TOTP code or assertion passes after a restart. | authorize at point of use | Step-up checks the caller owns the factor. | Use a factor of another person; expect 403. |
 | Server to database | T | A replayed TOTP code or assertion passes after a restart. | fail closed | An unreadable used-code record denies. | Replay with the store unreadable; expect rejection. |
-| Browser to server | D | Brute force of TOTP or enrollment codes. | boundary check | Reject codes of the wrong length at once. | Send a 3 digit code; expect 400 with no counter use. |
+| Browser to server | D | Brute force of TOTP or enrollment codes. | boundary check | Reject codes of the wrong length at once. | Send a 3 digit code; expect a refusal. |
 | Browser to server | D | Brute force of TOTP or enrollment codes. | encode or contain | Constant-time compare of codes. | Compare timing of near and far codes; expect no difference beyond noise. |
-| Browser to server | D | Brute force of TOTP or enrollment codes. | limit | Per-person retry limit with 429. | Send 6 wrong codes in 15 minutes; expect 429 on the sixth. |
+| Browser to server | D | Brute force of TOTP or enrollment codes. | limit | The factor lock of the person. | Send 10 wrong codes, then a good one; expect a refusal. |
 | Browser to server | D | Brute force of TOTP or enrollment codes. | authorize at point of use | The limit key is the person, not the cookie. | Switch sign-ins between attempts; expect the same counter. |
 | Browser to server | D | Brute force of TOTP or enrollment codes. | fail closed | A counter store error denies the attempt. | Break the counter store; expect 503 and no acceptance. |
 | Server to database | I | Factor secrets leak from a database copy. | boundary check | List and read routes never return a secret after enrollment. | List factors; expect no secret field. |

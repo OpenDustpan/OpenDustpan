@@ -2,7 +2,7 @@
 
 ### Requirement: enroll-first-totp
 
-When a person with no factor presents a valid unused 128-bit enrollment code inside its one-hour life or a one-time first-enrollment-only email code with a valid TOTP setup, the server SHALL store one TOTP factor for the person.
+When a person with no factor presents a valid unused 128-bit enrollment code inside its life or a one-time first-enrollment-only email code with a valid TOTP setup, the server SHALL store one TOTP factor for the person.
 
 #### Scenario: Enroll with code then list
 - **WHEN** a person with no factor presents a valid unused enrollment code with a valid TOTP setup
@@ -14,7 +14,7 @@ When a person with no factor presents a valid unused 128-bit enrollment code ins
 
 ### Requirement: enroll-first-passkey
 
-When a person with no factor presents a valid unused 128-bit enrollment code inside its one-hour life or a one-time first-enrollment-only email code with a valid attestation, the server SHALL store one passkey credential for the person.
+When a person with no factor presents a valid unused 128-bit enrollment code inside its life or a one-time first-enrollment-only email code with a valid attestation, the server SHALL store one passkey credential for the person.
 
 #### Scenario: Enroll with code
 - **WHEN** a person with no factor presents a valid unused enrollment code with a valid attestation
@@ -26,11 +26,29 @@ When a person with no factor presents a valid unused 128-bit enrollment code ins
 
 ### Requirement: issue-enrollment-code
 
-When an administrator with server:manage-sign-in requests an enrollment code for a person, the server SHALL issue one 128-bit single-use code with a one-hour life.
+When an administrator with `principal:issue-enrollment-code` requests an enrollment code for another person with a fresh step, a reason and a reach that covers the person, the server SHALL issue one 128-bit single-use code. The life of the code is the value of the setting `mfa.enrollmentCodeLife`: 1 hour by default, from 10 minutes to 7 days. The server SHALL show the code one time and store only its hash.
+
+A person has at most one open code. The routes are under the principal of the person: POST and GET /api/dustpan/v1/principals/{principal}/enrollment-codes, and DELETE /api/dustpan/v1/principals/{principal}/enrollment-codes/{code}. Each issue, use, revoke, expiry and refusal writes one audit entry, and no entry holds the code.
 
 #### Scenario: Administrator issues code
-- **WHEN** an administrator with server:manage-sign-in requests an enrollment code for a person
-- **THEN** the server shows the code one time, stores only its hash with a one-hour expiry and writes one audit entry
+- **WHEN** an administrator with `principal:issue-enrollment-code`, a fresh step and a reason requests an enrollment code for a person in their reach
+- **THEN** the server answers 201 with the code, stores only its hash with the expiry, and writes one audit entry with the reason
+
+#### Scenario: New code ends the old one
+- **WHEN** an administrator issues a second code for the same person
+- **THEN** the first code does not work, and the server writes one entry for its end and one for the issue
+
+#### Scenario: Issue refused
+- **WHEN** the caller has no such action, no fresh step, no reason, or a reach that does not cover the person, or names their own account
+- **THEN** the server issues no code and writes one denial entry
+
+#### Scenario: Administrator revokes code
+- **WHEN** an administrator with `principal:issue-enrollment-code` revokes the open code of a person
+- **THEN** the server answers 204, the code does not work, and the server writes one audit entry
+
+#### Scenario: Code expires
+- **WHEN** the life of a code ends
+- **THEN** the code does not work, and the prune deletes it and writes one audit entry
 
 ### Requirement: concurrent-enrollment
 
@@ -118,11 +136,11 @@ When the same TOTP code or WebAuthn assertion arrives twice, the server SHALL re
 
 ### Requirement: rate-limit-attempts
 
-When TOTP or enrollment-code attempts pass the per-person retry limit, the server SHALL refuse further attempts until the limit resets.
+The server SHALL add each TOTP, recovery-code and enrollment-code attempt to the one count of wrong factors of the person before it checks the code. After 10 attempts with no full sign-in, the server SHALL refuse every factor of the person for 30 minutes.
 
-#### Scenario: Brute force slows
-- **WHEN** attempts pass the per-person retry limit
-- **THEN** the server answers 429 and writes one audit entry
+#### Scenario: Brute force locks the factors
+- **WHEN** a person makes 10 wrong attempts
+- **THEN** the server refuses the next attempt, also with a good code, does not spend that code, and writes one audit entry for each refusal
 
 ### Requirement: require-second-factor-setting
 

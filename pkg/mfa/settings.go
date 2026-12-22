@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -19,6 +20,9 @@ const (
 	// SettingEnrollmentGraceDays is the count of days in which a person with
 	// no factor can skip the enrollment.
 	SettingEnrollmentGraceDays = "mfa.enrollmentGraceDays"
+	// SettingEnrollmentCodeLife is the life of a new enrollment code, as a Go
+	// duration.
+	SettingEnrollmentCodeLife = "mfa.enrollmentCodeLife"
 )
 
 // The text forms of a boolean setting.
@@ -65,7 +69,45 @@ func SettingDeclarations() []setting.Declaration {
 				MaxEnrollmentGraceDays),
 			Limit: 0,
 		},
+		{
+			Key: SettingEnrollmentCodeLife, Level: setting.LevelInstallation, Kind: setting.KindString,
+			Default: DefaultEnrollmentCodeLife.String(), Secret: false, Database: true, StaticCredentialHost: false,
+			Apply: setting.ApplyLive, ReducesSecurity: codeLifeReducesSecurity,
+			Check: func(value string) error {
+				_, err := ParseEnrollmentCodeLife(value)
+
+				return err
+			},
+			Doc: fmt.Sprintf("The life of a new enrollment code, as a duration: %s to %s.",
+				MinEnrollmentCodeLife, MaxEnrollmentCodeLife),
+			Limit: 0,
+		},
 	}
+}
+
+// codeLifeReducesSecurity reports a longer life. A value that is not a life
+// counts as weaker.
+func codeLifeReducesSecurity(old, next string) bool {
+	o, oErr := ParseEnrollmentCodeLife(old)
+	n, nErr := ParseEnrollmentCodeLife(next)
+
+	return oErr != nil || nErr != nil || n > o
+}
+
+// ParseEnrollmentCodeLife parses the value of SettingEnrollmentCodeLife. It
+// returns ErrInvalid for a value that is not a Go duration of
+// MinEnrollmentCodeLife to MaxEnrollmentCodeLife in whole seconds.
+//
+// Defense in depth: the settings resource checks each value before it stores
+// it, and EnrollmentCode.Validate checks the life of each code. This check does
+// not rely on them.
+func ParseEnrollmentCodeLife(value string) (time.Duration, error) {
+	d, err := time.ParseDuration(value)
+	if err != nil || d < MinEnrollmentCodeLife || d > MaxEnrollmentCodeLife || d%time.Second != 0 {
+		return 0, fmt.Errorf("%w: %w", ErrInvalid, errSettingValue)
+	}
+
+	return d, nil
 }
 
 // boolDeclaration returns the declaration of a boolean setting that is off by

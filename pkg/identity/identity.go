@@ -392,6 +392,11 @@ const (
 	// holder can act as the principal, with every grant that the principal
 	// has now or gets later.
 	ActionPrincipalManageTokens Action = "principal:manage-tokens"
+	// ActionPrincipalIssueEnrollmentCode allows issuing, showing and revoking
+	// the enrollment code of a person, which lets a person with no factor
+	// enroll the first one. Its object is ServerObject. A holder also needs a
+	// fresh step and a reach that covers the person.
+	ActionPrincipalIssueEnrollmentCode Action = "principal:issue-enrollment-code"
 	// ActionTokenManageOwn allows a person to list, create, rotate and
 	// revoke its own personal tokens (ADR 53, decisions 3 and 10). Its
 	// object is CallerObject. Every authenticated person holds it with no
@@ -759,7 +764,8 @@ func Actions() []Action {
 		ActionNamespaceManagePrincipals, ActionNamespaceManagePrincipalTokens,
 		ActionNamespaceManageTrustRules, ActionNamespaceReadAccess, ActionCollectionReadAccess,
 		ActionUnitReadAccess, ActionRoleRead, ActionServerReadTokens, ActionServerManageTokens,
-		ActionServerManageServiceTokens, ActionPrincipalManageTokens, ActionTokenManageOwn,
+		ActionServerManageServiceTokens, ActionPrincipalManageTokens, ActionPrincipalIssueEnrollmentCode,
+		ActionTokenManageOwn,
 		ActionCallerManagePreferences, ActionCallerManageGitHostLinks, ActionCallerManageSignIn,
 		ActionCollectionRead, ActionCollectionCreate, ActionCollectionUpdate, ActionCollectionDelete,
 		ActionCollectionCreateUnit, ActionNamespaceReadPlacementRules, ActionNamespaceManagePlacementRules,

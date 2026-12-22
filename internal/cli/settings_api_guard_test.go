@@ -30,6 +30,7 @@ func TestOnlyKnownSettingsTakeDatabaseValues(t *testing.T) {
 		"ipAllowlist.enabled",
 		"ipAllowlist.installation",
 		"mfa.enabled",
+		"mfa.enrollmentCodeLife",
 		"mfa.enrollmentGraceDays",
 		"mfa.requireForAll",
 		"password.minLength",

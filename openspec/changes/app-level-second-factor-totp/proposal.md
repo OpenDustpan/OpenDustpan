@@ -37,7 +37,7 @@ Evidence for the claims above:
 - New route `POST /api/dustpan/v1/me/factors/passkeys/enroll` enrolls a passkey factor with an enrollment code or a one-time email code with action me:manage-factors
 - New route `POST /api/dustpan/v1/me/factors/step-up` records a fresh second-factor step in one sign-in with action me:manage-factors
 - New route `DELETE /api/dustpan/v1/me/factors/{id}` removes a TOTP or passkey factor for the caller with action me:manage-factors and needs a fresh step
-- New route `POST /api/dustpan/v1/principals/{id}/enrollment-code` issues a 128-bit single-use one-hour enrollment code with action server:manage-sign-in
+- New routes `POST` and `GET /api/dustpan/v1/principals/{principal}/enrollment-codes` and `DELETE /api/dustpan/v1/principals/{principal}/enrollment-codes/{code}` issue, show and revoke a 128-bit single-use enrollment code with action principal:issue-enrollment-code. The setting `mfa.enrollmentCodeLife` sets its life
 - Installation setting `require-second-factor-for-plain-oauth` off by default through `PATCH /api/dustpan/v1/settings` with action server:manage-sign-in
 - First enrollment only with an administrator enrollment code or a one-time email code; existing /me/passkeys routes stay and share one code path
 - Start state: after the mfa change, a local or LDAP person with a required factor and no factor enrolled gets no session, because `NeedsSecondFactor` in `internal/mfasvc/policy.go` fails closed and that includes a person inside `mfa.enrollmentGraceDays`. This change replaces that closed failure. After `mfa.enrollmentGraceDays` the person gets an enroll-only session (cookie restriction `enroll-only`) that can only enroll a factor, read the session, refresh and sign out. Inside the grace the person gets a session from the password alone, which is not a fresh authentication (ADR 285 decision 21)
@@ -101,7 +101,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 142 changes decision 26; ADR 142 extends decision 13; ADR 210 changes; ADR 216 changes decisions 11, 23, 24 and 28; ADR 222 extends decisions 16, 17 and 23; ADR 227 extends decisions 16, 17 and 23; ADR 245 changes decisions 26 and 27; ADR 306 changes decisions 24, 25 and 26; ADR 306 extends decision 21; ADR 320 extends decision 12; ADR 321 extends decision 19; ADR 332 extends decisions 12, 14, 16 and 22; ADR 354 changes decision 13; ADR 369 changes decision 9. Chain to the end: ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 369, ADR 149, ADR 297, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 301, ADR 339, ADR 295, ADR 370, ADR 333.
 - Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369.
 - Quote: "`server:manage-sign-in` gates the sign-in settings."
-- Effect: The installation setting and the enrollment-code issue action use the sign-in settings action; per-person factor routes use a self action on the caller.
+- Effect: The installation setting uses the sign-in settings action, and the enrollment codes have their own action principal:issue-enrollment-code (ADR 301 decision 14); per-person factor routes use a self action on the caller.
 - Conflict: none.
 
 **ADR 285: Local users sign in with a password and with a passkey** (owner-tagged: decisions 1 and 21; the ADR is decided by the project owner).

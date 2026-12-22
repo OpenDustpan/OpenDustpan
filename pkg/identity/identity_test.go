@@ -469,9 +469,10 @@ func TestServerActionsProveWireForms(t *testing.T) {
 	}
 
 	for action, want := range map[identity.Action]string{
-		identity.ActionServerReadPrincipals:   "server:read-principals",
-		identity.ActionServerManagePrincipals: "server:manage-principals",
-		identity.ActionServerManageGroups:     "server:manage-groups",
+		identity.ActionPrincipalIssueEnrollmentCode: "principal:issue-enrollment-code",
+		identity.ActionServerReadPrincipals:         "server:read-principals",
+		identity.ActionServerManagePrincipals:       "server:manage-principals",
+		identity.ActionServerManageGroups:           "server:manage-groups",
 	} {
 		if string(action) != want {
 			t.Fatalf("action = %q, want %q", action, want)

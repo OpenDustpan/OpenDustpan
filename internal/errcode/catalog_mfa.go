@@ -11,6 +11,10 @@ const (
 	MFACeremonyWrongPerson = "mfa.ceremony-wrong-person"
 	// MFABreakGlassReasonRequired means that the sign-in of a break-glass account needs a reason that the person types.
 	MFABreakGlassReasonRequired = "mfa.break-glass-reason-required"
+	// MFAEnrollmentCodeInvalid means that the request for an enrollment code has no valid reason or names no person.
+	MFAEnrollmentCodeInvalid = "mfa.enrollment-code-invalid"
+	// MFAEnrollmentCodeNotFound means that the person has no open enrollment code with this ID.
+	MFAEnrollmentCodeNotFound = "mfa.enrollment-code-not-found"
 	// MFAFreshStepRequired means that the write needs a fresh authentication step.
 	MFAFreshStepRequired = "mfa.fresh-step-required"
 	// MFAKeyExists means that a person already holds the passkey of the authenticator.
@@ -59,6 +63,16 @@ func mfaSpecs() []Spec {
 		{
 			Code:    MFABreakGlassReasonRequired,
 			Meaning: "the sign-in of a break-glass account needs a reason that the person types",
+			Args:    nil,
+		},
+		{
+			Code:    MFAEnrollmentCodeInvalid,
+			Meaning: "the request for an enrollment code has no valid reason or names no person",
+			Args:    nil,
+		},
+		{
+			Code:    MFAEnrollmentCodeNotFound,
+			Meaning: "the person has no open enrollment code with this ID",
 			Args:    nil,
 		},
 		{Code: MFAFreshStepRequired, Meaning: "the write needs a fresh authentication step", Args: nil},
