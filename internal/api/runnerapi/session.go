@@ -896,9 +896,9 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		}
 	}
 
-	code, err := h.assignedSource(ctx, sp.claim.Fence.Namespace, &j)
-	if err != nil {
-		return none, err
+	var code *protocol.Source
+	if j.Spec.Location.Revision != "" {
+		code = h.assignedSource(ctx, sp.claim.Fence.Namespace, &j)
 	}
 
 	resp := protocol.SessionResponse{

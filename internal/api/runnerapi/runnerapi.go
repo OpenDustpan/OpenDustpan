@@ -211,7 +211,7 @@ type Handler struct {
 	routes        []Route
 	plans         job.PlanRecorder
 	artifacts     job.ArtifactReader
-	sources       SourceReader
+	sources       *jobSources
 	proxies       *proxysessionsvc.Service
 	claims        *workspace.ClaimRegistry
 	authenticator identity.Authenticator
@@ -389,7 +389,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:              nil,
 		plans:               cfg.Plans,
 		artifacts:           cfg.Artifacts,
-		sources:             cfg.Sources,
+		sources:             newJobSources(cfg.Sources),
 		proxies:             cfg.Proxies,
 		claims:              cfg.Claims,
 		authenticator:       cfg.Authenticator,
