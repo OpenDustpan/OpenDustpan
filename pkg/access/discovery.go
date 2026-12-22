@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -31,16 +32,11 @@ var ErrInvalidDiscoveryGrantID = fmt.Errorf("%w: discovery grant ID", ErrInvalid
 func DiscoveryGrantID(
 	ctx context.Context, authz identity.Authorizer, p identity.Principal, ns namespace.Name,
 ) (string, bool, error) {
-	namer, ok := authz.(interface {
-		DiscoveryGrantID(
-			ctx context.Context, p identity.Principal, ns namespace.Name,
-		) (string, error)
-	})
-	if !ok {
+	id, err := identity.DiscoveryGrantOf(ctx, authz, p, ns)
+	if errors.Is(err, identity.ErrGrantsNotNamed) {
 		return "", false, nil
 	}
 
-	id, err := namer.DiscoveryGrantID(ctx, p, ns)
 	if err != nil {
 		return "", true, err
 	}

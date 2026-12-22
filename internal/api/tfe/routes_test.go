@@ -1296,7 +1296,7 @@ func validateRoute(route tfe.Route, public map[string]bool) error {
 	switch route.Scope {
 	case tfe.ScopePublic:
 		return validatePublicRoute(route, public)
-	case tfe.ScopeAuthorized, tfe.ScopeDiscovery:
+	case tfe.ScopeAuthorized, tfe.ScopeDiscovery, tfe.ScopeStartupRead:
 		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeConsole:
 		if route.Method+" "+route.Path != revealPattern() {
@@ -2156,7 +2156,7 @@ func checkRouteObject(t *testing.T, route tfe.Route) {
 		checkUploadRouteObject(t, route)
 
 		return
-	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery:
+	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery, tfe.ScopeStartupRead:
 		checkAuthorizedRouteObject(t, route)
 
 		return

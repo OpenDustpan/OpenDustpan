@@ -368,6 +368,12 @@ records `unit:write` with outcome `denied` in the audit log.
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can also read the entitlement set of the organization of its job,
+  because OpenTofu with a `cloud` block reads it at its start. The person who
+  started the job must still have a grant that opens the namespace. The answer
+  names that grant in the header `X-Dustpan-Grant-Id`. For another organization,
+  the server answers the 404 of an unknown organization and writes an audit entry
+  with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

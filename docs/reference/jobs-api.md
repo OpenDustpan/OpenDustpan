@@ -19,6 +19,9 @@ when the policy supplies a version. The built-in policy writes
 `approval-defaults` even for a plan. The value identifies the policy that
 made the decision. It does not mean that the job needs an approval.
 
+The steps of a job use a job token, not the token of the person who started the job.
+[Jobs and agents](code-rules.md#jobs-and-agents) lists what a job token can do.
+
 ## Paths
 
 The paths of the API start with `/api/dustpan/v1`. Each path in this page is
