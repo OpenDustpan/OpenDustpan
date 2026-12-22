@@ -353,18 +353,16 @@ func changeEntry(in ChangeInput, scope Scope, values entryValues, changed []Edit
 // static layer locks the setting on and the database value is on: a later
 // start without the lock would otherwise turn the setting off with no step.
 func needOf(decl Declaration, old, next Item) stepNeed {
-	if decl.ReducesSecurity == nil {
-		return needNone
-	}
-
 	isFreshAuth := decl.Level == LevelInstallation && decl.Key == SettingFreshAuthEnabled
 
 	switch {
-	case isFreshAuth && decl.ReducesSecurity(old.Value, next.Value):
+	// The rule of this key compares the values itself: a declaration with
+	// another ReducesSecurity, or with none, cannot turn the rule off.
+	case isFreshAuth && old.Value != valueFalse && next.Value != old.Value:
 		return needAlways
 	case isFreshAuth && old.Shadowed && old.Value != valueFalse && old.DatabaseValue != valueFalse:
 		return needAlways
-	case decl.ReducesSecurity(old.Value, next.Value):
+	case decl.ReducesSecurity != nil && decl.ReducesSecurity(old.Value, next.Value):
 		return needWhereAsked
 	default:
 		return needNone

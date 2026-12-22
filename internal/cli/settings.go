@@ -336,7 +336,7 @@ var Settings = []*Setting{
 		"(none: no lock). Without the option, an administrator changes the setting `freshAuthEnabled`, which is "+
 			"off by default. `true` locks the setting on and `false` locks it off, and the settings API then "+
 			"refuses a change of it. A server with no console sign-in refuses the change from on to off "+
-			"through the API, so only this option turns the setting off there. "+
+			"through the API. Use this option to turn the setting off there. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile(setting.SettingFreshAuthEnabled),
 	stringSetting(

@@ -12,9 +12,15 @@ import (
 func TestSettingDeclarationsHoldFreshAuthEnabledOnce(t *testing.T) {
 	t.Parallel()
 
+	// A declaration of the caller with no security rule must not replace the one
+	// of the server.
+	weak := setting.FreshAuthEnabledDeclaration()
+	weak.ReducesSecurity = nil
+
 	for name, given := range map[string][]setting.Declaration{
 		"given":     {setting.FreshAuthEnabledDeclaration()},
 		"not given": nil,
+		"weaker":    {weak},
 	} {
 		cfg := defaultSettings()
 		cfg.settingsConfig.declarations = given
@@ -30,6 +36,10 @@ func TestSettingDeclarationsHoldFreshAuthEnabledOnce(t *testing.T) {
 		for i := range decls {
 			if decls[i].Key == setting.SettingFreshAuthEnabled {
 				count++
+
+				if decls[i].ReducesSecurity == nil {
+					t.Errorf("%s: freshAuthEnabled has no security rule", name)
+				}
 			}
 		}
 
