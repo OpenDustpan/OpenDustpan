@@ -12,7 +12,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-var _ audit.EntryReader = (*Store)(nil)
+var (
+	_ audit.EntryReader  = (*Store)(nil)
+	_ audit.ObjectLister = (*Store)(nil)
+)
 
 // EntryAt implements audit.EntryReader.
 func (s *Store) EntryAt(ctx context.Context, ns namespace.Name, seq int64) (audit.Entry, error) {

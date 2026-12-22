@@ -81,7 +81,7 @@ func mutateKeepGitHost(t *testing.T, ports keepGitHostPorts) {
 // new again after it.
 func restoreReceipt() forge.EventReceipt {
 	return forge.EventReceipt{
-		ReceivedAt: now(), Audit: nil, Kind: forge.KindGitHub, DeliveryID: "restore-delivery",
+		ReceivedAt: now(), Audit: nil, Start: nil, Kind: forge.KindGitHub, DeliveryID: "restore-delivery",
 		BodyDigest: strings.Repeat("ab", 32), InstallationID: keepLiveInstallation, EventKind: forge.EventReview,
 		Repo: "acme/widgets", ReviewID: "7",
 	}
