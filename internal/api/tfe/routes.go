@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -656,7 +657,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		}
 
 		if route.Scope == ScopeLastWrite {
-			ctx = identity.WithLastWrite(ctx)
+			ctx = jobcancel.WithLastWrite(ctx)
 			r = r.WithContext(ctx)
 		}
 

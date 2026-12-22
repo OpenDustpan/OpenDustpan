@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -304,7 +305,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 		}
 
 		if route.LastWrite {
-			ctx = identity.WithLastWrite(ctx)
+			ctx = jobcancel.WithLastWrite(ctx)
 			r = r.WithContext(ctx)
 		}
 

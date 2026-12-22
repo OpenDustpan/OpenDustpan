@@ -1,28 +1,25 @@
-package identity
+// Package jobcancel holds the rule that ends what the job token of a canceling job can
+// do. The rule is the outermost authorizer of the server, so no other rule can give a
+// right back.
+package jobcancel
 
 import (
 	"context"
 	"errors"
 	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// ErrJobCanceling reports a job token of a job that a user canceled, on a request
-// that is not the last state write or the unlock. It wraps ErrDenied, so each
-// adapter answers 403.
-//
-// Code rule: the job token of a canceled job can only write the last state and release
-// the lock, whatever grants the person who started the job holds.
-var ErrJobCanceling = fmt.Errorf("%w: the job is canceling", ErrDenied)
-
-// JobCancels answers whether a job is canceling, by the job ID of its job token.
-type JobCancels interface {
+// Reader answers whether a job is canceling, by the job ID of its job token.
+type Reader interface {
 	// Canceling reports whether a cancel of the job jobID waits for the end of
-	// its process. It returns an error that wraps ErrJobNotFound for a job that
+	// its process. It returns an error that wraps identity.ErrJobNotFound for a job that
 	// does not exist, and another error for a store that cannot answer.
 	Canceling(ctx context.Context, jobID string) (bool, error)
 }
 
-// lastWriteKey is the context key of LastWrite.
+// lastWriteKey is the context key of WithLastWrite.
 type lastWriteKey struct{}
 
 // WithLastWrite returns a context for a request that writes state under a lock
@@ -40,7 +37,7 @@ func isLastWrite(ctx context.Context) bool {
 	return ok && marked
 }
 
-// CancelingJobRule ends what the job token of a canceling job can do. After a
+// Rule ends what the job token of a canceling job can do. After a
 // cancel the token writes the last state of its unit and releases its lock, so
 // that no resource is left out of the state. Every other action is refused at
 // once: a read, a new lock, a secret, an output of another unit and a claim. The
@@ -48,23 +45,27 @@ func isLastWrite(ctx context.Context) bool {
 //
 // The rule fails closed: with no port, or with a port that cannot answer, it
 // refuses each action of a job token.
-type CancelingJobRule struct {
-	Next Authorizer
+type Rule struct {
+	Next identity.Authorizer
 	// Jobs answers whether the job of a job token is canceling.
-	Jobs JobCancels
+	Jobs Reader
 }
 
-var _ Authorizer = CancelingJobRule{Next: nil, Jobs: nil}
+var _ identity.Authorizer = Rule{Next: nil, Jobs: nil}
 
 // Authorize implements Authorizer.
-func (r CancelingJobRule) Authorize(ctx context.Context, p Principal, action Action, obj Object) error {
+func (r Rule) Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error {
 	canceling, err := r.canceling(ctx, p)
 	if err != nil {
 		return err
 	}
 
-	if canceling && (action != ActionUnitWrite || !isLastWrite(ctx)) {
-		return fmt.Errorf("%w: %w", ErrJobCanceling, &DeniedError{Subject: p.Subject, Action: action, Object: obj})
+	if canceling && (action != identity.ActionUnitWrite || !isLastWrite(ctx)) {
+		return fmt.Errorf(
+			"%w: %w",
+			identity.ErrJobCanceling,
+			&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj},
+		)
 	}
 
 	return r.Next.Authorize(ctx, p, action, obj)
@@ -72,7 +73,7 @@ func (r CancelingJobRule) Authorize(ctx context.Context, p Principal, action Act
 
 // ListObjects gives a canceling job nothing, and asks Next for every other
 // principal.
-func (r CancelingJobRule) ListObjects(ctx context.Context, p Principal, action Action) (Scope, error) {
+func (r Rule) ListObjects(ctx context.Context, p identity.Principal, action identity.Action) (identity.Scope, error) {
 	canceling, err := r.canceling(ctx, p)
 	if err != nil {
 		return emptyScope(), fmt.Errorf("list objects: %w", err)
@@ -87,25 +88,25 @@ func (r CancelingJobRule) ListObjects(ctx context.Context, p Principal, action A
 
 // ScopeExact reports whether the scope of Next is exact. The rule only makes the
 // scope empty.
-func (r CancelingJobRule) ScopeExact() bool {
-	return HasExactScope(r.Next)
+func (r Rule) ScopeExact() bool {
+	return identity.HasExactScope(r.Next)
 }
 
 // canceling reports whether p is the job token of a canceling job. A job that does
 // not exist is not canceling: Next refuses its token.
-func (r CancelingJobRule) canceling(ctx context.Context, p Principal) (bool, error) {
-	if !claimsJobToken(p) || p.JobID == "" {
+func (r Rule) canceling(ctx context.Context, p identity.Principal) (bool, error) {
+	if !p.ClaimsJob() || p.JobID == "" {
 		return false, nil
 	}
 
 	if r.Jobs == nil {
-		return false, errNoJobCancels
+		return false, errNoReader
 	}
 
 	canceling, err := r.Jobs.Canceling(ctx, p.JobID)
 
 	switch {
-	case errors.Is(err, ErrJobNotFound):
+	case errors.Is(err, identity.ErrJobNotFound):
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("read the cancel of the job of the job token: %w", err)
@@ -114,5 +115,10 @@ func (r CancelingJobRule) canceling(ctx context.Context, p Principal) (bool, err
 	}
 }
 
-// errNoJobCancels reports a rule of canceling jobs with no port.
-var errNoJobCancels = errors.New("identity: the rule of canceling jobs has no job port")
+// errNoReader reports a rule of canceling jobs with no port.
+var errNoReader = errors.New("jobcancel: the rule of canceling jobs has no job port")
+
+// emptyScope returns the scope that names no object.
+func emptyScope() identity.Scope {
+	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}
+}

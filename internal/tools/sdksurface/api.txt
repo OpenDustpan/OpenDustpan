@@ -3787,9 +3787,6 @@ func (pkg/idempotency.Retention).Expired(created time.Time, now time.Time) (bool
 func (pkg/identity.AdminOnly).Authorize(_ context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/identity.AdminOnly).ListObjects(_ context.Context, p pkg/identity.Principal, _ pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.AdminOnly).ScopeExact() bool
-func (pkg/identity.CancelingJobRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
-func (pkg/identity.CancelingJobRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
-func (pkg/identity.CancelingJobRule).ScopeExact() bool
 func (pkg/identity.Chain).AdminSubjects() []string
 func (pkg/identity.Chain).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
@@ -4783,7 +4780,6 @@ func pkg/identity.ProfileFolderObject(ns pkg/namespace.Name, folder string) (pkg
 func pkg/identity.ProfileObject(ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func pkg/identity.ServerObject() pkg/identity.Object
 func pkg/identity.UnitObject(tool string, ns pkg/namespace.Name, name string) (pkg/identity.Object, error)
-func pkg/identity.WithLastWrite(ctx context.Context) context.Context
 func pkg/identity/identitytest.CheckExactScope(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
 func pkg/identity/identitytest.CheckListWithinAuthorize(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
 func pkg/identity/identitytest.NewPolicyAuthorizer(subject string, allow map[pkg/identity.Action][]string) *pkg/identity/identitytest.PolicyAuthorizer
@@ -6541,12 +6537,10 @@ type pkg/identity.Action string
 type pkg/identity.AdminOnly struct{}
 type pkg/identity.Authenticator interface{AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)}
 type pkg/identity.Authorizer interface{Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error; ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)}
-type pkg/identity.CancelingJobRule struct{Next pkg/identity.Authorizer; Jobs pkg/identity.JobCancels}
 type pkg/identity.Chain []pkg/identity.Authenticator
 type pkg/identity.Credential string
 type pkg/identity.DeniedError struct{Subject string; Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/identity.ExactScoper interface{ScopeExact() bool}
-type pkg/identity.JobCancels interface{Canceling(ctx context.Context, jobID string) (bool, error)}
 type pkg/identity.JobTokenRule struct{Next pkg/identity.Authorizer; Units pkg/identity.JobUnits; UnitIDs pkg/identity.UnitIDReader}
 type pkg/identity.JobUnit struct{}
 type pkg/identity.JobUnits interface{UnitOfJob(ctx context.Context, jobID string) (pkg/identity.JobUnit, error)}
