@@ -2,14 +2,20 @@ package storetest
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
@@ -35,6 +41,7 @@ func restoreLostEndCases() []restoreCase {
 				testLostSwapAnswer(t, newStore, true)
 			},
 		},
+		{name: "the steps of the guide bring back the data when many live blobs are missing", test: testGuideAfterSwap},
 	}
 }
 
@@ -51,8 +58,9 @@ type lossyLive struct {
 	// finishes and checks count the calls that fail before they write.
 	finishes atomic.Int32
 	checks   atomic.Int32
-	// swap says that a swap commits and gives an error.
+	// swap says that a swap commits and gives an error. lost says that it did.
 	swap atomic.Bool
+	lost atomic.Bool
 }
 
 func newLossyLive(t *testing.T, r *workerRig) *lossyLive {
@@ -67,6 +75,7 @@ func newLossyLive(t *testing.T, r *workerRig) *lossyLive {
 
 	return &lossyLive{
 		restoreWorkerStore: r.st, audit: log, finishes: atomic.Int32{}, checks: atomic.Int32{}, swap: atomic.Bool{},
+		lost: atomic.Bool{},
 	}
 }
 
@@ -120,26 +129,40 @@ func (l *lossyLive) ApplyRestoreArea(
 	}
 
 	if l.swap.Load() {
+		l.lost.Store(true)
+
 		return out, errLostAnswer
 	}
 
 	return out, nil
 }
 
-// noReadOps is a durable store whose Get fails.
+// noReadOps is a durable store whose Get fails after live lost the answer of a
+// swap.
 type noReadOps struct {
 	*stepGate
+
+	live *lossyLive
 }
 
 // Get implements durable.Store.
-func (noReadOps) Get(context.Context, durable.ID) (durable.Operation, error) {
-	return durable.Operation{}, errLostAnswer
+func (n noReadOps) Get(ctx context.Context, id durable.ID) (durable.Operation, error) {
+	if n.live.lost.Load() {
+		return durable.Operation{}, errLostAnswer
+	}
+
+	op, err := n.stepGate.Get(ctx, id)
+	if err != nil {
+		return op, fmt.Errorf("get: %w", err)
+	}
+
+	return op, nil
 }
 
 // mustSayRestored proves that row failed, that the data of the backup is live,
-// that the text says so with the backup from before the restore, and that no
-// audit entry says that the live data did not change.
-func (r *workerRig) mustSayRestored(t *testing.T, row backup.RestoreRecord, start string) {
+// that the text has start and the command that restores the backup next, and that
+// no audit entry says that the live data did not change.
+func (r *workerRig) mustSayRestored(t *testing.T, row backup.RestoreRecord, start string, next backup.ID) {
 	t.Helper()
 
 	if row.State != backup.RestoreFailed {
@@ -150,8 +173,9 @@ func (r *workerRig) mustSayRestored(t *testing.T, row backup.RestoreRecord, star
 		t.Fatal("the live data is the one from before the restore, want the data of the backup")
 	}
 
-	if row.PreBackupID == "" || !strings.HasPrefix(row.Error, start) || !strings.Contains(row.Error, restorePre(row)) {
-		t.Errorf("restore error = %q, want the start %q and the command %q", row.Error, start, restorePre(row))
+	command := backup.AfterSwapCommand + next.String() + " "
+	if next == "" || !strings.HasPrefix(row.Error, start) || !strings.Contains(row.Error, command) {
+		t.Errorf("restore error = %q, want the start %q and the command %q", row.Error, start, command)
 	}
 
 	of := "restore " + row.ID.String() + " of backup " + r.backupID.String()
@@ -196,7 +220,8 @@ func testStopsAfterSwap(t *testing.T, newStore RestoreFactory) {
 		}
 	}
 
-	r.mustSayRestored(t, r.driveToEnd(t, first, id), "restore stopped with no end: "+backup.AfterSwapText+": ")
+	row := r.driveToEnd(t, first, id)
+	r.mustSayRestored(t, row, "restore stopped with no end: "+backup.AfterSwapText+": ", row.PreBackupID)
 }
 
 // testLostEndAfterSwap fails the end write of a restore that failed after its
@@ -215,9 +240,8 @@ func testLostEndAfterSwap(t *testing.T, newStore RestoreFactory) {
 		afterApply: func(context.Context) error { return errHookFailed },
 	})
 
-	r.mustSayRestored(
-		t, r.driveToEnd(t, a, r.start(t, a, false, false)), "restore stopped with no end: "+backup.AfterSwapText+": ",
-	)
+	row := r.driveToEnd(t, a, r.start(t, a, false, false))
+	r.mustSayRestored(t, row, "restore stopped with no end: "+backup.AfterSwapText+": ", row.PreBackupID)
 }
 
 // testLostSwapAnswer commits the swap of the last try and gives an error. With
@@ -237,7 +261,7 @@ func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, noRead bool) {
 
 	var ops durable.Store
 	if noRead {
-		ops, want = noReadOps{stepGate: newStepGate(t, r, "", gateNone)}, backup.UnknownSwapText
+		ops, want = noReadOps{stepGate: newStepGate(t, r, "", gateNone), live: live}, backup.UnknownSwapText
 	}
 
 	a := r.service(
@@ -245,5 +269,173 @@ func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, noRead bool) {
 		workerService{owner: "instance-a", ops: ops, live: live, maint: nil, blobs: nil, lockWait: 0, afterApply: nil},
 	)
 
-	r.mustSayRestored(t, r.driveToEnd(t, a, r.start(t, a, false, false)), "restore failed: "+want+": ")
+	// The backup is good, so a restore of it again is the next step. When the
+	// state is not known, only the backup from before the restore is right.
+	row := r.driveToEnd(t, a, r.start(t, a, false, false))
+
+	next := r.backupID
+	if noRead {
+		next = row.PreBackupID
+	}
+
+	r.mustSayRestored(t, row, "restore failed: "+want+": ", next)
+}
+
+// testGuideAfterSwap does the steps of the guide after a restore that failed
+// after its swap, with more missing live blobs than the bound allows and one
+// changed object that has no good bytes.
+func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRig(t, newStore)
+	small := r.backupID
+	keys := r.addBlobs(t, 19)
+	big := r.backupID
+
+	// The data from before the failed restore names one of the blobs.
+	r.backupID = small
+	if row := r.restoreAgain(t); row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore of the first backup = %q %q, want succeeded", row.State, row.Error)
+	}
+
+	r.backupID = big
+
+	// The restore copies the blobs in key order and stops at the changed one.
+	// So the changed one is the first key that only the big backup names.
+	changed := slices.MinFunc(keys[1:], func(a, b blob.Key) int { return strings.Compare(a.String(), b.String()) })
+	row := r.restoreAfterChange(t, func() {
+		for _, key := range keys {
+			r.deleteLive(t, key)
+		}
+
+		putBlob(t, r.target, mustBlobKey(t, "blobs/"+changed.String()), []byte("changed"))
+	}, strconv.Quote("blobs/"+changed.String()))
+
+	// Check both backups: the restored one names the changed object, and the one
+	// from before the restore is good.
+	if err := r.backups.Check(t.Context(), big); !errors.Is(err, backup.ErrCorrupt) ||
+		!strings.Contains(err.Error(), changed.String()) {
+		t.Fatalf("check of the restored backup = %v, want the changed object", err)
+	}
+
+	if err := r.backups.Check(t.Context(), row.PreBackupID); err != nil {
+		t.Fatalf("check of the backup from before the restore: %v", err)
+	}
+
+	// The restore stops at the bound, and the audit log leads to the full list.
+	r.backupID = row.PreBackupID
+	stopped := r.mustStopAt(t, backup.ErrLiveBlobsMissing)
+	list := r.foundList(t, stopped.ID)
+
+	if limit := backup.EffectiveMissingBlobLimit().Count; len(list) <= limit {
+		t.Fatalf("the list names %d blobs, want more than the %d of the bound", len(list), limit)
+	}
+
+	var left []string
+
+	for _, entry := range list {
+		data := readBlob(t, r.target, "blobs/"+entry.Key)
+		sum := blob.NewMD5()
+		_, _ = sum.Write(data)
+
+		if entry.Sealed || int64(len(data)) != entry.Size || hex.EncodeToString(sum.Sum(nil)) != entry.MD5 {
+			left = append(left, entry.Key)
+
+			continue
+		}
+
+		putBlob(t, r.live.Store, mustBlobKey(t, entry.Key), data)
+	}
+
+	if len(left) != 1 || left[0] != changed.String() {
+		t.Fatalf("keys with no good bytes = %q, want only %q", left, changed)
+	}
+
+	// A wrong copy at a live key stops the restore, and its delete helps.
+	putBlob(t, r.live.Store, changed, []byte("changed"))
+	r.mustStopAt(t, backup.ErrLiveBlobsDamaged)
+	r.deleteLive(t, changed)
+
+	if last := r.restoreAgain(t); last.State != backup.RestoreSucceeded {
+		t.Fatalf("restore after the steps = %q %q, want succeeded", last.State, last.Error)
+	}
+}
+
+// addBlobs makes n more item keys in the live store of the rig, takes the
+// backup of the rig again, and returns the keys of all blobs.
+func (r *workerRig) addBlobs(t *testing.T, n int) []blob.Key {
+	t.Helper()
+
+	source := &ItemKeyBackupRig{Store: r.st, Backups: nil, Restores: nil, Live: r.live.Store}
+
+	ns, err := r.st.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get namespace acme: %v", err)
+	}
+
+	sealer, blobs := itemKeySealerOf(t, source, r.key)
+	keys := []blob.Key{r.seed.liveBlob}
+
+	for i := range n {
+		ref := mustItemRef(t, r.seed.liveRef.Scope, fmt.Sprintf("pln-more%d", i))
+		keys = append(keys, itemKeyBlobKey(t, blobs, ns.ID, newItemKeyIn(t, source, sealer, ns, ref)))
+	}
+
+	r.backupID = backup.ID(ident.NewID("bkp-"))
+	if _, err := r.backups.Run(t.Context(), r.backupID); err != nil {
+		t.Fatalf("run backup %s: %v", r.backupID, err)
+	}
+
+	return keys
+}
+
+// mustStopAt restores the backup of the rig and proves that the restore stopped
+// before its swap with the text of want.
+func (r *workerRig) mustStopAt(t *testing.T, want error) backup.RestoreRecord {
+	t.Helper()
+
+	row := r.restoreAgain(t)
+	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, want.Error()) ||
+		strings.Contains(row.Error, backup.AfterSwapText) {
+		t.Fatalf("restore = %q %q, want failed before the swap with %q", row.State, row.Error, want)
+	}
+
+	return row
+}
+
+// foundList reads the full list of the missing and damaged live blobs of the
+// stopped restore id: the audit log names the backup, and its manifest in the
+// target holds the list.
+func (r *workerRig) foundList(t *testing.T, id backup.RestoreID) []backup.DamagedBlob {
+	t.Helper()
+
+	listing, err := r.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit log: %v", err)
+	}
+
+	for i := range listing.Entries {
+		before, counts, found := strings.Cut(listing.Entries[i].Object, " before restore "+id.String()+" found ")
+		if !found {
+			continue
+		}
+
+		named := *r
+		named.backupID = backup.ID(strings.TrimPrefix(before, "backup "))
+
+		var manifest backup.Manifest
+		if err := json.Unmarshal(readBlob(t, r.target, named.manifestKey(t).String()), &manifest); err != nil {
+			t.Fatalf("decode the manifest: %v", err)
+		}
+
+		if want := strconv.Itoa(len(manifest.Damaged)) + " missing and 0 damaged "; !strings.HasPrefix(counts, want) {
+			t.Fatalf("the audit entry counts %q, want %q as in the list", counts, want)
+		}
+
+		return manifest.Damaged
+	}
+
+	t.Fatalf("no audit entry names the backup before restore %s", id)
+
+	return nil
 }
