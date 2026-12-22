@@ -52,8 +52,10 @@ func TestServerRechecksJobClaim(t *testing.T) {
 	}{
 		{"inventory", "/api/dustpan/v1/namespaces/acme/units/%/outputs", "job-1", nil},
 		{"tfe", "/api/v2/workspaces/%/current-state-version-outputs", "job-1", nil},
+		{"tfe single output", "/api/v2/state-version-outputs/@", "job-1", nil},
 		{"inventory with another job", "/api/dustpan/v1/namespaces/acme/units/%/outputs", "job-2", jobclaim.ErrChanged},
 		{"tfe with another job", "/api/v2/workspaces/%/current-state-version-outputs", "job-2", jobclaim.ErrChanged},
+		{"tfe single output with another job", "/api/v2/state-version-outputs/@", "job-2", jobclaim.ErrChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,7 +67,7 @@ func TestServerRechecksJobClaim(t *testing.T) {
 
 // checkServerRecheck reads route with the token of job-1, and rechecks the
 // claim against a job with the ID consumer. The character % in route is the ID
-// of the workspace.
+// of the workspace, and @ is the ID of an output in its current state.
 func checkServerRecheck(t *testing.T, route string, consumer job.ID, want error) {
 	t.Helper()
 
@@ -89,7 +91,7 @@ func checkServerRecheck(t *testing.T, route string, consumer job.ID, want error)
 		probe.consumer.ID = consumer
 	})
 
-	path := strings.Replace(route, "%", e.wsID, 1)
+	path := strings.NewReplacer("%", e.wsID, "@", e.writeOutput(t)).Replace(route)
 
 	auth := "token " + e.token
 	if strings.HasPrefix(path, "/api/v2/") {
@@ -113,4 +115,25 @@ func checkServerRecheck(t *testing.T, route string, consumer job.ID, want error)
 			t.Errorf("Recheck = %v, want %v", got, want)
 		}
 	}
+}
+
+// writeOutput writes a state with one output that is not secret, and returns
+// the ID of the output.
+func (e gateEnv) writeOutput(t *testing.T) string {
+	t.Helper()
+
+	const state = `{"version":4,"serial":2,"lineage":"l1",` +
+		`"outputs":{"greeting":{"value":"hello","type":"string"}},"resources":[]}`
+
+	for _, step := range []struct{ method, path, body string }{
+		{"LOCK", "/tofu/state/acme/web", `{"ID":"output"}`},
+		{http.MethodPost, "/tofu/state/acme/web?ID=output", state},
+		{"UNLOCK", "/tofu/state/acme/web", `{"ID":"output"}`},
+	} {
+		if status, body := tofuDoPath(t, e.f, step.method, step.path, step.body); status != http.StatusOK {
+			t.Fatalf("%s %s = %d %s", step.method, step.path, status, body)
+		}
+	}
+
+	return e.dataID(t, "/api/v2/workspaces/"+e.wsID+"/current-state-version") + ".greeting"
 }
