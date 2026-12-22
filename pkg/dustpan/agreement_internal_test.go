@@ -242,3 +242,29 @@ func TestCheckAgreementReadsTheSaltAgain(t *testing.T) {
 		}
 	}
 }
+
+// TestAgreementRecordNamesTheOwnKey proves that the installation API knows the
+// key that the server signs with, and no key with signed checkpoints off.
+func TestAgreementRecordNamesTheOwnKey(t *testing.T) {
+	t.Parallel()
+
+	signer, err := audit.NewSigner(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatalf("new signer: %v", err)
+	}
+
+	cfg := new(settings)
+	if got := agreementRecord(cfg); got != nil {
+		t.Errorf("record with no store = %+v, want nil", got)
+	}
+
+	cfg.agreementStore = new(fixedAgreement)
+	if got := agreementRecord(cfg); got == nil || got.SigningKeyID != "" {
+		t.Errorf("record with checkpoints off = %+v, want no key", got)
+	}
+
+	cfg.auditSigner = signer
+	if got := agreementRecord(cfg); got == nil || got.SigningKeyID != signer.KeyID() {
+		t.Errorf("record = %+v, want the key %s", got, signer.KeyID())
+	}
+}

@@ -208,10 +208,10 @@ type Config struct {
 	// store keeps none: the instance routes are not mounted. Both SQL adapters
 	// keep them.
 	Instances installation.InstanceStore
-	// Agreement keeps the record that each start compares its signing key and
-	// its bootstrap admin tokens with. Nil means the store keeps none: the
-	// routes of the record are not mounted. Both SQL adapters keep it.
-	Agreement installation.AgreementStore
+	// Agreement is the record that each start compares its signing key and its
+	// bootstrap admin tokens with. Nil means the store keeps none: the routes
+	// of the record are not mounted. Both SQL adapters keep it.
+	Agreement *Agreement
 	// StoreChecks runs the deep checks of the blob store. Nil means the server
 	// has none: the store check routes are not mounted.
 	StoreChecks *storecheck.Service
@@ -330,7 +330,7 @@ type Handler struct {
 	gitHost       *forge.Service
 	idem          *idempotent.Middleware
 	instances     installation.InstanceStore
-	agreement     installation.AgreementStore
+	agreement     *Agreement
 	storeChecks   *storecheck.Service
 	cursors       secret.Wrapper
 	proxyRules    *jobproxysvc.Service

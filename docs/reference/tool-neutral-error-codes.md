@@ -39,6 +39,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `instance.not-found` | No instance version row has this ID |
 | 404 | `agreement.not-found` | No recorded audit signing key or bootstrap admin token has this ID |
+| 409 | `agreement.key-in-use` | The server that answers signs its audit checkpoints with this key. Start each instance with `--audit-checkpoints=false`, then delete the key |
 | 400 | `storecheck.invalid-target` | The target of a store check is not `blobs` or `backup` |
 | 404 | `storecheck.not-found` | No store check has this ID, or the ID has a form that the server never makes |
 | 409 | `storecheck.running` | Another store check runs. One check runs at a time |

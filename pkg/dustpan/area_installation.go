@@ -91,7 +91,7 @@ type serverHandlerInputs struct {
 	shipper          *audit.Shipper
 	workers          *workerWatch
 	instances        installation.InstanceStore
-	agreement        installation.AgreementStore
+	agreement        *serverapi.Agreement
 	installationKind installation.Kind
 	denialLimiter    *denylimit.Limiter
 	version          string

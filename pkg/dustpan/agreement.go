@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -87,6 +88,21 @@ func newAgreementStart(cfg *settings) agreementStart {
 		store: cfg.agreementStore, audit: server, signer: cfg.auditSigner, tokens: cfg.bootstrapTokens,
 		budgetKiB: cfg.passwordHashBudgetKiB,
 	}
+}
+
+// agreementRecord returns the record for the installation API with the ID of the
+// key that this server signs with, or nil for a server that compares nothing.
+func agreementRecord(cfg *settings) *serverapi.Agreement {
+	if cfg.agreementStore == nil {
+		return nil
+	}
+
+	record := serverapi.Agreement{Store: cfg.agreementStore, SigningKeyID: ""}
+	if cfg.auditSigner != nil {
+		record.SigningKeyID = cfg.auditSigner.KeyID()
+	}
+
+	return &record
 }
 
 // checkAgreement compares the signing key and the admin tokens of this process

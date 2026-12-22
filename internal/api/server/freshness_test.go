@@ -116,7 +116,28 @@ func freshRoutes() []freshRoute {
 		freshOwnRoutes(createBeta, ownToken, seedDefault, seedRule, principalTokens),
 		freshAccessRoutes(freshAdministrator, makeRole, grantBody),
 		freshOtherRoutes(),
+		freshAgreementRoutes(),
 	)
+}
+
+// freshAgreementRoutes lists the deletes of the record that each start compares
+// itself with. A delete removes a comparison.
+func freshAgreementRoutes() []freshRoute {
+	seedKey := func(t *testing.T, e providerEnv) string {
+		t.Helper()
+
+		return signingKeysRoute + "/" + seedAgreement(t, e.store).key
+	}
+	seedToken := func(t *testing.T, e providerEnv) string {
+		t.Helper()
+
+		return adminRecordsRoute + "/" + seedAgreement(t, e.store).token
+	}
+
+	return []freshRoute{
+		{seedKey, "delete recorded signing key", http.MethodDelete, "", "", http.StatusNoContent},
+		{seedToken, "delete recorded token", http.MethodDelete, "", "", http.StatusNoContent},
+	}
 }
 
 // makeFreshGroup is the setup of a group route: it makes the person of the

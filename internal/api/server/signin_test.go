@@ -449,7 +449,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
-		Agreement:          nil,
+		Agreement:          &apiserver.Agreement{Store: st, SigningKeyID: ""},
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

@@ -34,7 +34,7 @@ func newInstanceHandler(
 // newInstallationHandler is newInstanceHandler with the routes of the record
 // of the starts on agreement.
 func newInstallationHandler(
-	t *testing.T, st *sqlite.Store, instances installation.InstanceStore, agreement installation.AgreementStore,
+	t *testing.T, st *sqlite.Store, instances installation.InstanceStore, agreement *apiserver.Agreement,
 	deny ...identity.Action,
 ) testHandler {
 	t.Helper()

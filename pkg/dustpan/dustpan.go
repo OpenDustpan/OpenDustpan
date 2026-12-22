@@ -3646,7 +3646,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
-		agreement:        cfg.agreementStore,
+		agreement:        agreementRecord(cfg),
 		installationKind: cfg.installationKind, denialLimiter: cfg.denialLimiter,
 		version: cfg.version, logger: cfg.logger, now: cfg.now,
 	})

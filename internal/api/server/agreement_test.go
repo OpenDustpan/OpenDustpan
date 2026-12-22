@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"net/http"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -58,6 +61,19 @@ func seedAgreement(t *testing.T, st *sqlite.Store) agreementIDs {
 	return agreementIDs{key: plan.SigningKey.ID, token: plan.Tokens.Add[1].ID}
 }
 
+// newAgreementHandler returns a handler of the record in st, for a server that
+// signs with the key signingKeyID and with the setting freshAuthEnabled off.
+func newAgreementHandler(
+	t *testing.T, st *sqlite.Store, signingKeyID string, deny ...identity.Action,
+) testHandler {
+	t.Helper()
+
+	handler := newInstallationHandler(t, st, nil, &apiserver.Agreement{Store: st, SigningKeyID: signingKeyID}, deny...)
+	handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return false }))
+
+	return handler
+}
+
 // requireAgreementRows fails the test when the record does not hold the counts.
 func requireAgreementRows(t *testing.T, st *sqlite.Store, keys, tokens int) {
 	t.Helper()
@@ -76,7 +92,7 @@ func TestAgreementLists(t *testing.T) {
 
 	st := openEpochStore(t)
 	ids := seedAgreement(t, st)
-	handler := newInstallationHandler(t, st, nil, st)
+	handler := newAgreementHandler(t, st, "")
 
 	for path, want := range map[string][]string{
 		signingKeysRoute: {
@@ -106,7 +122,7 @@ func TestAgreementDelete(t *testing.T) {
 
 	st := openEpochStore(t)
 	ids := seedAgreement(t, st)
-	handler := newInstallationHandler(t, st, nil, st)
+	handler := newAgreementHandler(t, st, "")
 
 	for _, tc := range []struct{ route, id, action string }{
 		{route: signingKeysRoute, id: ids.key, action: string(identity.ActionServerManageAudit)},
@@ -146,7 +162,7 @@ func TestAgreementRoutesHostileID(t *testing.T) {
 	st := openEpochStore(t)
 	seedAgreement(t, st)
 	before := len(serverEntries(t, st))
-	handler := newInstallationHandler(t, st, nil, st)
+	handler := newAgreementHandler(t, st, "")
 
 	for _, route := range []string{signingKeysRoute, adminRecordsRoute} {
 		for _, id := range []string{
@@ -195,7 +211,7 @@ func TestAgreementRoutesNeedTheirActions(t *testing.T) {
 	st := openEpochStore(t)
 
 	for _, call := range agreementCalls(seedAgreement(t, st)) {
-		handler := newInstallationHandler(t, st, nil, st, call.action)
+		handler := newAgreementHandler(t, st, "", call.action)
 
 		path := strings.TrimSuffix(call.path+"/"+call.id, "/")
 		if status, body := serveMaintenance(t, handler, call.method, path, ""); status != http.StatusForbidden {
@@ -237,7 +253,7 @@ func TestAgreementHandlersAuthorize(t *testing.T) {
 	st := openEpochStore(t)
 
 	for _, call := range agreementCalls(seedAgreement(t, st)) {
-		rec := serveUnrouted(t, newInstallationHandler(t, st, nil, st, call.action), call)
+		rec := serveUnrouted(t, newAgreementHandler(t, st, "", call.action), call)
 		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "recordedAt") {
 			t.Errorf("%s %s: status %d, body %s, want 403", call.method, call.path, rec.Code, rec.Body)
 		}
@@ -249,4 +265,33 @@ func TestAgreementHandlersAuthorize(t *testing.T) {
 	}
 
 	requireAgreementRows(t, st, 1, 2)
+}
+
+// TestAgreementDeleteKeyInUse proves that a server refuses the delete of the key
+// that it signs with, and that a server with signed checkpoints off or with
+// another key takes it.
+func TestAgreementDeleteKeyInUse(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+	ids := seedAgreement(t, st)
+	path := signingKeysRoute + "/" + ids.key
+
+	status, body := serveMaintenance(t, newAgreementHandler(t, st, ids.key), http.MethodDelete, path, "")
+	if status != http.StatusConflict || !strings.Contains(body, "agreement.key-in-use") ||
+		!strings.Contains(body, "--audit-checkpoints=false") {
+		t.Errorf("DELETE %s: status %d, body %s, want 409 with the setting", path, status, body)
+	}
+
+	requireAgreementRows(t, st, 1, 2)
+
+	if entry := serverEntries(t, st)[0]; entry.Outcome != audit.OutcomeFailure ||
+		!strings.HasSuffix(entry.Object, ids.key) {
+		t.Errorf("newest entry = %+v, want a failed delete", entry)
+	}
+
+	status, body = serveMaintenance(t, newAgreementHandler(t, st, "ffffffffffffffff"), http.MethodDelete, path, "")
+	if status != http.StatusNoContent {
+		t.Errorf("DELETE %s on a server with another key: status %d, body %s, want 204", path, status, body)
+	}
 }

@@ -95,6 +95,7 @@ func moduleOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
 
 	return []dustpan.Option{
 		dustpan.WithDurableStore(st.DurableOperations()),
+		dustpan.WithAgreementStore(st),
 		dustpan.WithJobStore(st.Jobs()),
 		dustpan.WithDriftStore(st.DriftResults()),
 		dustpan.WithChangeOrderStore(st),

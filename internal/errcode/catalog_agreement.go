@@ -9,6 +9,9 @@ const (
 	// AgreementNotFound is an ID that names no recorded signing key or no
 	// recorded bootstrap token.
 	AgreementNotFound = "agreement.not-found"
+	// AgreementKeyInUse is a delete of the recorded signing key that the
+	// server itself signs with.
+	AgreementKeyInUse = "agreement.key-in-use"
 )
 
 // agreementSpecs are the codes of the record that each start compares itself
@@ -23,6 +26,11 @@ func agreementSpecs() []Spec {
 		{
 			Code:    AgreementNotFound,
 			Meaning: "no recorded signing key or bootstrap token has the ID",
+			Args:    nil,
+		},
+		{
+			Code:    AgreementKeyInUse,
+			Meaning: "the server signs its audit checkpoints with the recorded signing key, so it cannot delete the record",
 			Args:    nil,
 		},
 	}

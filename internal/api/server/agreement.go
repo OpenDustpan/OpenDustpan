@@ -15,6 +15,10 @@ package server
 //
 // No answer holds a private key, a token or a verifier of a token. A delete
 // does not change a server that runs: only the next start reads the record.
+//
+// A delete removes a comparison, so it reduces security: both DELETE routes
+// need a fresh authentication while the setting freshAuthEnabled is on. The
+// server refuses the delete of the signing key that it signs with itself.
 
 import (
 	"context"
@@ -36,6 +40,22 @@ const (
 	adminRecordsPath = "/api/dustpan/v1/bootstrap-tokens"
 	adminRecordPath  = "/api/dustpan/v1/bootstrap-tokens/{id}"
 )
+
+// Agreement is the record of the installation with what this server knows about
+// it.
+type Agreement struct {
+	// Store keeps the record.
+	Store installation.AgreementStore
+	// SigningKeyID is the ID of the key that this server signs its audit
+	// checkpoints with. It is empty when signed checkpoints are off. The server
+	// knows no key of another instance.
+	SigningKeyID string
+}
+
+// errSigningKeyInUse reports a delete of the key that this server signs with.
+// Without the row, a start that does not know the key passes and then reports a
+// changed audit log.
+var errSigningKeyInUse = errors.New("this server signs its audit checkpoints with the key")
 
 // tagAgreement is the tag of the routes of the record.
 const tagAgreement = "agreement"
@@ -84,11 +104,11 @@ func (h *Handler) agreementRoutes() []Route {
 		authorizedRoute(http.MethodGet, signingKeysPath, only(identity.ActionServerReadAudit),
 			resolveServer, h.listSigningKeys),
 		authorizedRoute(http.MethodDelete, signingKeyPath, only(identity.ActionServerManageAudit),
-			resolveServer, h.deleteSigningKey),
+			resolveServer, h.fresh(identity.ActionServerManageAudit, h.deleteSigningKey)),
 		authorizedRoute(http.MethodGet, adminRecordsPath, only(identity.ActionServerReadSettings),
 			resolveServer, h.listBootstrapTokens),
 		authorizedRoute(http.MethodDelete, adminRecordPath, only(identity.ActionServerManageSettings),
-			resolveServer, h.deleteBootstrapToken),
+			resolveServer, h.fresh(identity.ActionServerManageSettings, h.deleteBootstrapToken)),
 	}
 }
 
@@ -102,6 +122,10 @@ func agreementOperationLabels() map[string]apidesc.Label {
 				apidesc.Named[signingKeyBody]("AuditSigningKey"))),
 		apidesc.Pattern(http.MethodDelete, signingKeyPath): apidesc.Name("deleteAuditSigningKey", tagAgreement).
 			On(apidesc.KindServer).
+			Describe("Deletes one recorded audit signing key. The server that answers refuses the key that it "+
+				"signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running "+
+				"instances. So first start each instance with --audit-checkpoints=false. With the setting "+
+				"freshAuthEnabled on, the request needs a fresh authentication.").
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 		apidesc.Pattern(http.MethodGet, adminRecordsPath): apidesc.Name("listBootstrapTokens", tagAgreement).
 			On(apidesc.KindServer).
@@ -109,6 +133,9 @@ func agreementOperationLabels() map[string]apidesc.Label {
 				apidesc.Named[bootstrapTokenBody]("BootstrapToken"))),
 		apidesc.Pattern(http.MethodDelete, adminRecordPath): apidesc.Name("deleteBootstrapToken", tagAgreement).
 			On(apidesc.KindServer).
+			Describe("Deletes the record of one bootstrap admin token. The token itself stays valid on each "+
+				"instance that has it. The next start with the token records it again, at any position. With the "+
+				"setting freshAuthEnabled on, the request needs a fresh authentication.").
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 	}
 }
@@ -163,7 +190,7 @@ func (h *Handler) listSigningKeys(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
-	rows, err := h.agreement.ListSigningKeys(ctx)
+	rows, err := h.agreement.Store.ListSigningKeys(ctx)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -198,7 +225,7 @@ func (h *Handler) listBootstrapTokens(
 		return
 	}
 
-	rows, err := h.agreement.ListBootstrapTokens(ctx)
+	rows, err := h.agreement.Store.ListBootstrapTokens(ctx)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -220,8 +247,18 @@ func (h *Handler) listBootstrapTokens(
 func (h *Handler) deleteSigningKey(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	h.deleteAgreementRow(w, r, p, agreementDelete{
 		action: identity.ActionServerManageAudit, object: "audit-signing-keys",
-		valid: installation.ValidKeyID, run: h.agreement.DeleteSigningKey,
+		valid: installation.ValidKeyID, run: h.deleteUnusedSigningKey,
 	})
+}
+
+// deleteUnusedSigningKey deletes the row of a key that this server does not sign
+// with.
+func (h *Handler) deleteUnusedSigningKey(ctx context.Context, id string, e audit.Entry) error {
+	if id == h.agreement.SigningKeyID {
+		return errSigningKeyInUse
+	}
+
+	return h.agreement.Store.DeleteSigningKey(ctx, id, e)
 }
 
 // deleteBootstrapToken serves DELETE /api/dustpan/v1/bootstrap-tokens/{id}.
@@ -230,7 +267,7 @@ func (h *Handler) deleteBootstrapToken(
 ) {
 	h.deleteAgreementRow(w, r, p, agreementDelete{
 		action: identity.ActionServerManageSettings, object: "bootstrap-tokens",
-		valid: installation.ValidRecordID, run: h.agreement.DeleteBootstrapToken,
+		valid: installation.ValidRecordID, run: h.agreement.Store.DeleteBootstrapToken,
 	})
 }
 
@@ -287,8 +324,9 @@ func (h *Handler) deleteAgreementRow(
 }
 
 // classifyAgreement maps the errors of the record: an ID that is not allowed
-// answers 400, and an ID without a row answers 404. The texts are fixed, so
-// the ID of the request never reaches an answer.
+// answers 400, an ID without a row answers 404, and the key that this server
+// signs with answers 409. The texts are fixed, so the ID of the request never
+// reaches an answer.
 func classifyAgreement(err error) (failure, bool) {
 	if errors.Is(err, installation.ErrInvalidAgreement) {
 		return failCoded(http.StatusBadRequest,
@@ -298,6 +336,12 @@ func classifyAgreement(err error) (failure, bool) {
 	if errors.Is(err, installation.ErrSigningKeyNotFound) {
 		return failCoded(http.StatusNotFound,
 			"recorded signing key not found: GET "+signingKeysPath+" lists the IDs", errcode.AgreementNotFound), true
+	}
+
+	if errors.Is(err, errSigningKeyInUse) {
+		return failCoded(http.StatusConflict,
+			"this server signs with the key: start each instance with --audit-checkpoints=false, "+
+				"then delete the key", errcode.AgreementKeyInUse), true
 	}
 
 	if errors.Is(err, installation.ErrTokenRecordNotFound) {
