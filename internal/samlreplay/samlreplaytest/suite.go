@@ -325,7 +325,7 @@ func casePruneDeletesTheEndedRecordsOnly(t *testing.T, h Harness) {
 	}
 
 	// At minute 2, the records of minutes 1 and 2 ended; a record ends at its until.
-	n, err := s.PruneAssertions(t.Context(), suiteStart().Add(2*time.Minute))
+	n, err := s.PruneAssertions(t.Context(), suiteStart().Add(endedCount*time.Minute))
 	if err != nil {
 		t.Fatalf("PruneAssertions() = %v", err)
 	}

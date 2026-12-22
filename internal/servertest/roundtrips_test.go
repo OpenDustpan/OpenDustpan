@@ -1946,6 +1946,7 @@ const attemptClaimTrips = 23
 // The restore keeps the used_tickets table too, so that a restore cannot let
 // a ticket that a server used work again. The measured cost of that table is
 // 1 round trip more than perOther gives, so the fixed part holds 1 more.
+// The fixed part also holds usedAssertionTableTrips, for the same reason.
 //
 // perOther counts 2 round trips for each table that a backup leaves out. An
 // emptied table that the restore only reads for its column check costs 1. So
@@ -2041,7 +2042,7 @@ const attemptClaimTrips = 23
 // backups/.
 func restoreModel() costModel {
 	return costModel{
-		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
+		fixed: 331 + 1 + usedAssertionTableTrips + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
@@ -2062,6 +2063,12 @@ func restoreModel() costModel {
 		perUnit:      0,
 	}
 }
+
+// usedAssertionTableTrips is the number of round trips that the table of the
+// used SAML assertions adds to the fixed part. The restore keeps the table, so
+// that a restore cannot let a used assertion work again. The measured cost is 1
+// round trip more than perOther gives, as for used_tickets.
+const usedAssertionTableTrips = 1
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
