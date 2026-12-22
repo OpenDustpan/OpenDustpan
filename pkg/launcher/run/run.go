@@ -620,18 +620,20 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return code
 	}
 
+	// The end of the claim ends each call that still waits for the server. The
+	// function is set before the loops start, because each of them can end the
+	// claim.
+	work, endWork := context.WithCancel(ctx)
+	defer endWork()
+
+	r.set(func() { r.endWork = endWork })
+
 	renewCtx, stopRenew := context.WithCancel(ctx)
 
 	var loops sync.WaitGroup
 
 	loops.Go(func() { r.renewLoop(renewCtx) })
 	loops.Go(func() { r.watchLease(renewCtx) })
-
-	// The end of the claim ends each call that still waits for the server.
-	work, endWork := context.WithCancel(ctx)
-	defer endWork()
-
-	r.set(func() { r.endWork = endWork })
 
 	outcome := r.runSteps(work)
 
@@ -699,6 +701,12 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // wait raises the wait, up to runner.MinLease: the shortest claim lease, so
 // one wait never outlasts a lease. The backoff of the next wait is unchanged.
 func (r *phaseRun) retry(ctx context.Context, call func() error) error {
+	return r.retryWithin(ctx, call)
+}
+
+// retryWithin is retry with a context that ends only the waits: a call that
+// runs goes on until it has its answer.
+func (r *phaseRun) retryWithin(waits context.Context, call func() error) error {
 	wait := r.cfg.Retry
 	if wait <= 0 {
 		wait = DefaultRetry
@@ -716,7 +724,7 @@ func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 			d = min(serr.RetryAfter, runner.MinLease)
 		}
 
-		if !r.sleep(ctx, d) {
+		if !r.sleep(waits, d) {
 			return err
 		}
 

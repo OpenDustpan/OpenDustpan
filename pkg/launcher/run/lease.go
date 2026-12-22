@@ -121,15 +121,7 @@ func leaseOf(resp *protocol.RenewResponse) (time.Duration, error) {
 // later code reaches these steps, and another runner can have the work. A step
 // that it cannot end keeps its state, and resumeStep tries again and refuses.
 func (r *phaseRun) endLeftSteps(ctx context.Context) {
-	for i := range r.sess.Assignment.Steps {
-		name := r.sess.Assignment.Steps[i].Name
-
-		// Defense in depth: runStep checks the name too; this check stays so that a
-		// hostile name never reaches a path here.
-		if !job.ValidStepName(name) {
-			continue
-		}
-
+	for _, name := range validStepNames(r.sess.Assignment.Steps) {
 		st, err := r.store.Load(name)
 		if err != nil || st.State != stepRunning {
 			continue
@@ -142,16 +134,33 @@ func (r *phaseRun) endLeftSteps(ctx context.Context) {
 	}
 }
 
+// validStepNames returns the names of the steps that can name a file.
+//
+// Defense in depth: runStep and the step store check the name too; this check
+// stays so that a hostile name never reaches a path at the end of a left step.
+func validStepNames(steps []protocol.Step) []string {
+	names := make([]string, 0, len(steps))
+
+	for i := range steps {
+		if job.ValidStepName(steps[i].Name) {
+			names = append(names, steps[i].Name)
+		}
+	}
+
+	return names
+}
+
 // startLease renews the claim before the first step. The answer that opened the
 // session does not say how much of the lease is left, so the launcher starts no
 // step before a renewal. It returns false and the exit code when the server did
 // not renew the claim.
 func (r *phaseRun) startLease(ctx context.Context) (launcher.ExitCode, bool) {
-	// A stop signal ends the wait between two tries.
-	work, end := r.interruptible(ctx)
+	// A stop signal ends the wait between two tries, and not the call that runs:
+	// an answer to it lets the launcher report the end of the phase.
+	wait, end := r.interruptible(ctx)
 	defer end()
 
-	err := r.retry(work, func() error { return r.renewClaim(work) })
+	err := r.retryWithin(wait, func() error { return r.renewClaim(ctx) })
 
 	switch {
 	case err == nil:

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -469,5 +471,83 @@ func TestAStepOfAnEarlierLauncherEndsWithTheClaim(t *testing.T) {
 
 	if st, err := r.store.Load(step.Name); err != nil || st.State != stepDone || st.Reported {
 		t.Errorf("state = %+v, %v, want an end that is not reported", st, err)
+	}
+}
+
+// TestValidStepNames checks that a name that can leave the directory of the step
+// states is dropped alone, without help from the store.
+func TestValidStepNames(t *testing.T) {
+	t.Parallel()
+
+	names := []string{"plan", "../plan", "", "a/b", "a\x00", "apply"}
+	steps := make([]protocol.Step, 0, len(names))
+
+	for _, name := range names {
+		var s protocol.Step
+
+		s.Name = name
+		steps = append(steps, s)
+	}
+
+	if got := validStepNames(steps); !slices.Equal(got, []string{"plan", "apply"}) {
+		t.Fatalf("validStepNames = %q, want only plan and apply", got)
+	}
+}
+
+// signalRun returns a run that records each signal in place of sending it.
+func signalRun(t *testing.T) (*phaseRun, *[]syscall.Signal) {
+	t.Helper()
+
+	sent := new([]syscall.Signal)
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.kill = func(_ int, sig syscall.Signal) error {
+		*sent = append(*sent, sig)
+
+		return nil
+	}
+
+	return r, sent
+}
+
+// TestACancelAfterTheKillKeepsTheNextKill checks that a cancel that comes after
+// the first SIGKILL sends no SIGINT and does not put the next SIGKILL off by the
+// grace period.
+func TestACancelAfterTheKillKeepsTheNextKill(t *testing.T) {
+	t.Parallel()
+
+	r, sent := signalRun(t)
+	cmd := exec.CommandContext(t.Context(), "true")
+	cmd.Process = &os.Process{Pid: 4242}
+
+	var step protocol.Step
+
+	w := &waiter{r: r, cmd: cmd, step: &step, why: stopNone, kill: nil, killing: false}
+	w.killNow()
+
+	next := w.kill
+	w.interrupt(stopCanceled)
+
+	if w.kill != next || !slices.Equal(*sent, []syscall.Signal{syscall.SIGKILL}) {
+		t.Fatalf("signals = %v, next kill changed = %t; want one SIGKILL and the same timer", *sent, w.kill != next)
+	}
+}
+
+// TestARefusedStartIsKilledWhenItRuns checks that a process whose start was
+// refused before it had a number gets SIGKILL at once, not at the next check.
+func TestARefusedStartIsKilledWhenItRuns(t *testing.T) {
+	t.Parallel()
+
+	r, sent := signalRun(t)
+	w := &startWaiter{r: r, pid: 0, refused: nil}
+	w.refuse(ErrStepRefused)
+
+	if len(*sent) != 0 {
+		t.Fatalf("signals = %v before the process runs, want none", *sent)
+	}
+
+	w.runs(4242)
+
+	if len(*sent) == 0 || (*sent)[0] != syscall.SIGKILL {
+		t.Fatalf("signals = %v, want SIGKILL", *sent)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,6 +120,52 @@ func TestNoStepStartsBeforeARenewal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAStopDuringTheFirstRenewalIsReported checks that a stop signal does not cut
+// off a renewal that runs: the claim is live, so the server gets the end of the
+// phase and does not wait for the lease.
+func TestAStopDuringTheFirstRenewalIsReported(t *testing.T) {
+	t.Parallel()
+
+	stop := make(chan struct{})
+	f := newFake(step("one", "echo", "ran"))
+	cfg := config(t, f)
+	cfg.Stop = stop
+	cfg.Client.Transport = stoppedRenewal{fakeServer: f, stop: sync.OnceFunc(func() { close(stop) })}
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if strings.Contains(f.log("one"), "ran") || f.finish == nil || f.finish.Succeeded ||
+		f.finish.Message != "step one: the launcher got a stop signal" {
+		t.Fatalf("log = %q, finish = %+v; want no process and the stop in the report", f.log("one"), f.finish)
+	}
+}
+
+// stoppedRenewal is a server whose first renewal takes a while after a stop
+// signal.
+type stoppedRenewal struct {
+	*fakeServer
+
+	stop func()
+}
+
+// Do implements session.Transport.
+func (s stoppedRenewal) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if req.Path == protocol.PathSessionRenew {
+		s.stop()
+
+		wait := time.NewTimer(100 * time.Millisecond)
+		defer wait.Stop()
+
+		select {
+		case <-ctx.Done():
+			return nil, errNoServer
+		case <-wait.C:
+		}
+	}
+
+	return s.fakeServer.Do(ctx, req)
 }
 
 // hungServer is a server that gives no answer to any call after a cut.
