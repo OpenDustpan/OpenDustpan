@@ -76,6 +76,22 @@ func RunCoverConcurrent(t *testing.T, newStore CoverConcurrentFactory) {
 			test: testDisabledTargetGainsGrant,
 		},
 		{
+			name: "disabled target gains an uncovered role through a group",
+			test: testDisabledTargetGainsGroupReach,
+		},
+		{
+			name: "a covered grant on a disabled target is stored",
+			test: testDisabledTargetCovered,
+		},
+		{
+			name: "a member add counts the reach of a disabled target",
+			test: testMemberAddDisabledTarget,
+		},
+		{
+			name: "the write of a member add alone counts the reach of a disabled target",
+			test: testMemberWriteDisabledTarget,
+		},
+		{
 			name: "disabled granter loses authority",
 			test: testDisabledGranter,
 		},
@@ -1108,6 +1124,80 @@ func testDisabledTargetGainsGrant(t *testing.T, c *coverConcurrent) {
 	checkDisabledGrantRace(t, c, func(_, svc principal.Principal) {
 		c.mustGrant(t, c.bootstrap(), svc, access.RoleInstallationOperator, identity.ServerObject())
 	})
+}
+
+func testDisabledTargetGainsGroupReach(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	ops := c.groupOf(t, "ops")
+	c.mustGrantToGroup(t, c.bootstrap(), ops, access.RoleInstallationOperator, identity.ServerObject())
+	checkDisabledGrantRace(t, c, func(_, svc principal.Principal) {
+		c.mustAddMember(t, ops, svc)
+	})
+}
+
+func (c *coverConcurrent) mustAddMember(t *testing.T, g principal.Group, p principal.Principal) {
+	t.Helper()
+	_, err := c.principals.AddMember(t.Context(), ServerChange(now(), "group:"+g.ID), c.bootstrap(), g.ID, p.ID)
+	if err != nil {
+		t.Fatalf("add %s to %s: %v", p.ID, g.ID, err)
+	}
+}
+
+// testDisabledTargetCovered proves that a disabled target does not refuse a
+// grant that the granter covers, also through a group of the target.
+func testDisabledTargetCovered(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	bob := c.personOf(t, "bob@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	viewers := c.groupOf(t, "viewers")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	c.mustGrantToGroup(t, c.bootstrap(), viewers, access.RoleViewer, identity.ServerObject())
+	c.mustAddMember(t, viewers, svc)
+	disableForGrant(t, c, svc)
+	c.mustGrant(t, c.signedIn(acct), bob, access.RoleTokenManager, identity.PrincipalObject(svc.ID))
+}
+
+func testMemberAddDisabledTarget(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	dave := c.personOf(t, "dave@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	viewer := c.mustGrant(t, c.bootstrap(), svc, access.RoleViewer, identity.ServerObject())
+	holders := c.groupOf(t, "holders")
+	c.mustGrantToGroup(t, c.bootstrap(), holders, access.RoleTokenManager, identity.PrincipalObject(svc.ID))
+	disableForGrant(t, c, svc)
+
+	_, racing := c.racing(t, c.upgradeRace(t, svc, viewer))
+	_, err := racing.AddMember(
+		t.Context(), ServerChange(now(), "group:"+holders.ID), c.signedIn(acct), holders.ID, dave.ID,
+	)
+	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, dave.ID) {
+		t.Fatalf("member add with a disabled target: err = %v, want ErrEscalation and no membership", err)
+	}
+}
+
+// testMemberWriteDisabledTarget runs the check of the write alone, without the
+// check of the service before it.
+func testMemberWriteDisabledTarget(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	dave := c.personOf(t, "dave@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	c.mustGrant(t, c.bootstrap(), svc, access.RoleInstallationOperator, identity.ServerObject())
+	holders := c.groupOf(t, "holders")
+	c.mustGrantToGroup(t, c.bootstrap(), holders, access.RoleTokenManager, identity.PrincipalObject(svc.ID))
+	disableForGrant(t, c, svc)
+
+	m := principal.Membership{
+		AddedAt: now(), SuspendedAt: time.Time{}, GroupID: holders.ID, PrincipalID: dave.ID,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	}
+	check := c.access.GroupReachCheck(t.Context(), c.signedIn(dave), holders.ID)
+	err := c.st.AddMember(t.Context(), m, ServerChange(now(), "group:"+holders.ID), check, nil)
+	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, dave.ID) {
+		t.Fatalf("add with a disabled target: err = %v, want ErrEscalation and no membership", err)
+	}
 }
 
 func testDisabledGranter(t *testing.T, c *coverConcurrent) {

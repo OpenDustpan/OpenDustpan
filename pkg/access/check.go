@@ -332,7 +332,8 @@ func (g *grantTarget) SubjectsOf(ctx context.Context, subject string) ([]Subject
 	}
 
 	// Defense in depth: a missing or different principal cannot prove
-	// empty reach, even when the target is disabled.
+	// empty reach, even when the target is disabled. This check does not rely
+	// on the query of the store or on the checks of the root row.
 	if !slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: g.root.ID}) {
 		return nil, fmt.Errorf("%w: the grant target has no matching principal subject", ErrInvalid)
 	}
@@ -358,6 +359,8 @@ func grantTargetReach(ctx context.Context, cfg ReachConfig, id string) (Reach, e
 		return Reach{}, fmt.Errorf("%w: the grant target must be an installation service principal", ErrInvalid)
 	}
 
+	// Defense in depth: the scope of a write refuses each read when it has no
+	// reach reads. This check does not rely on it.
 	reads, ok := cfg.Callers.(ReachReads)
 	if !ok {
 		return Reach{}, errNoReachReadInWrite

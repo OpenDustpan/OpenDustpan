@@ -1187,7 +1187,10 @@ func checkOneGroupGrant(ctx context.Context, w *Service, caller identity.Princip
 		return fmt.Errorf("%w: read the role %q: %w", identity.ErrDenied, grant.Role, err)
 	}
 
-	if err := w.checkPrincipalReach(ctx, caller, grant.Object, role); err != nil {
+	// Defense in depth: the target counts as if it were enabled, as in
+	// CheckGroupReach before the write. This check does not rely on that one: a
+	// grant of the target that commits between the two counts only here.
+	if _, err := w.checkedPrincipalReach(ctx, caller, grant.Object, role, grantTargetReach); err != nil {
 		return fmt.Errorf("%w: %w", identity.ErrDenied, err)
 	}
 
