@@ -126,7 +126,8 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 
 // plannerUnitSettings stores the pool and the code location in the settings of
 // the unit. A planner may not name them in a request: that needs other actions.
-func plannerUnitSettings(t *testing.T, env *e2e.Env, poolID string) {
+// It returns the ID of the unit.
+func plannerUnitSettings(t *testing.T, env *e2e.Env, poolID string) string {
 	t.Helper()
 
 	base := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/units"
@@ -147,6 +148,8 @@ func plannerUnitSettings(t *testing.T, env *e2e.Env, poolID string) {
 		Body: `{"pool":"` + poolID + `","codeLocation":{"repository":"acme/infra","ref":"main","directory":"net"}}`,
 		Want: http.StatusOK, Scheme: "token", Check: nil,
 	}, map[string]string{"If-Match": `"0"`})
+
+	return list.Units[0].UnitID
 }
 
 // plannerStart is the step that starts a job of operation. It names no pool and

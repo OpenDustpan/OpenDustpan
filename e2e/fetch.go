@@ -91,6 +91,14 @@ type Install struct {
 	binary string
 }
 
+// WithBinary returns i with another program in place of its CLI, for example a
+// script that starts the real one.
+func (i Install) WithBinary(path string) Install {
+	i.binary = path
+
+	return i
+}
+
 // NoCLI returns the Install of a test that drives the API without a CLI.
 func NoCLI() Install {
 	return Install{Tool: "", Label: "", Version: "", ChecksumSource: "", Dir: "", binary: ""}
