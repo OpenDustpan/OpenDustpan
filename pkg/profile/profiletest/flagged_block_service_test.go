@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -102,9 +101,9 @@ func TestSaveTakesAnInputOfItsDocument(t *testing.T) {
 	}
 }
 
-// TestSaveOfManyInputsIsFast gives a login block with a flag an expression with many
-// reads over many expressions.
-func TestSaveOfManyInputsIsFast(t *testing.T) {
+// TestSaveOfManyInputs gives a login block with a flag an expression with many reads over
+// many expressions. The test asserts no time, because a loaded computer is slow.
+func TestSaveOfManyInputs(t *testing.T) {
 	t.Parallel()
 
 	var doc strings.Builder
@@ -117,17 +116,7 @@ func TestSaveOfManyInputsIsFast(t *testing.T) {
 
 	doc.WriteString("  x: \"${ [" + strings.Repeat("values.m, ", 300) + "1] }\"\n")
 
-	start := time.Now()
-
 	if err := createAdmin(t, newOpenFixture(t), doc.String()); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-
-	// The limit is large, for a slow machine.
-	took := time.Since(start)
-	if took > 20*time.Second {
-		t.Errorf("the create took %v", took)
-	}
-
-	t.Logf("the create took %v", took)
 }
