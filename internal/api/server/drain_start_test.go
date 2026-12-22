@@ -44,7 +44,7 @@ func TestDurableStartsRefusedWhileDraining(t *testing.T) {
 
 		stores := openBackupDeps(t)
 		fix := newRestoreFixtureWorkers(
-			t, stores, stores.target, nil, restoreFixtureOptions{workers: workers(), authz: nil},
+			t, stores, stores.target, nil, restoreFixtureOptions{workers: workers(), authz: nil, maint: nil},
 		)
 
 		rec := serveRecorded(

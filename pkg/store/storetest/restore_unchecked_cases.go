@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -34,6 +35,15 @@ func restoreUncheckedCases() []restoreCase {
 		},
 		{name: "the hold of the server refuses the leave of an unchecked restore", test: testLeaveUncheckedHeld},
 		{name: "a refused leave of an unchecked restore changes nothing", test: testLeaveUncheckedRefused},
+		{name: "a leave that names no restore does not end the mode of an unchecked restore", test: testLeaveUnnamed},
+		{
+			name: "a leave that names a restore needs one that keeps the mode",
+			test: testLeaveWithNoUnchecked,
+		},
+		{
+			name: "a leave does not accept the restore that kept the mode before another restore ended",
+			test: testLeaveAfterAnotherEnd,
+		},
 	}
 }
 
@@ -71,8 +81,8 @@ func (r *workerRig) mustUnchecked(t *testing.T, id backup.RestoreID) {
 	t.Helper()
 
 	got, found, err := r.st.UncheckedRestore(t.Context())
-	if err != nil || got.ID != id || found != (id != "") {
-		t.Fatalf("unchecked restore = %+v, %t, %v, want %q", got, found, err, id)
+	if err != nil || got != id || found != (id != "") {
+		t.Fatalf("unchecked restore = %q, %t, %v, want %q", got, found, err, id)
 	}
 }
 
@@ -91,12 +101,15 @@ func testRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 func testFailedRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, b := uncheckedRig(t, newStore, false)
+	r, id, _ := uncheckedRig(t, newStore, false)
 
+	// The later restore takes the maintenance mode over and then fails, so its
+	// end must decide about the mode.
+	b := r.service(t, workerService{
+		owner: "instance-c", ops: nil, live: refusingSwap{RestoreLive: r.st}, maint: nil, blobs: nil, lockWait: 0,
+		afterApply: nil,
+	})
 	next := r.start(t, b, false, false)
-	if err := b.Cancel(t.Context(), next); err != nil {
-		t.Fatalf("cancel restore %s: %v", next, err)
-	}
 
 	if row := r.driveToEnd(t, b, next); row.State != backup.RestoreFailed || row.DataUnchecked {
 		t.Fatalf("restore %s = %+v, want failed with no mark of its own", next, row)
@@ -104,6 +117,19 @@ func testFailedRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 
 	r.mustUnchecked(t, id)
 	mustState(t, r.st, maintenance.StateMaintenance)
+}
+
+// refusingSwap is a live store whose swap finds a damaged staging area, so the
+// restore fails after it entered maintenance mode and before it changed data.
+type refusingSwap struct {
+	backup.RestoreLive
+}
+
+// ApplyRestoreArea implements backup.RestoreStaging.
+func (refusingSwap) ApplyRestoreArea(
+	context.Context, durable.StepFence, backup.StagingArea, backup.SwapDecision,
+) (backup.KeepAccessResult, error) {
+	return backup.KeepAccessResult{ExpiredUpdateLeases: 0}, backup.ErrCorrupt
 }
 
 func testRestoreAfterUncheckedOperator(t *testing.T, newStore RestoreFactory) {
@@ -146,7 +172,7 @@ func testLeaveUnchecked(t *testing.T, newStore RestoreFactory) {
 	mustState(t, r.st, maintenance.StateNormal)
 	r.mustUnchecked(t, "")
 
-	want := "leave maintenance mode; restore " + id.String() + " failed: " + backup.ErrCorrupt.Error()
+	want := "leave maintenance mode; restore " + id.String() + ": " + string(backup.CodeDataUnchecked)
 	if n := r.restoreEntries(t, want); n != 1 {
 		t.Fatalf("audit entries that start with %q = %d, want 1", want, n)
 	}
@@ -161,7 +187,7 @@ func testLeaveUncheckedHeld(t *testing.T, newStore RestoreFactory) {
 		lockWait: 0, afterApply: nil,
 	})
 
-	err := held.LeaveUnchecked(t.Context(), backup.UncheckedRestore{ID: id, Error: "x"}, leaveEntry())
+	err := held.LeaveUnchecked(t.Context(), id, leaveEntry())
 	if !errors.Is(err, maintenance.ErrHeld) {
 		t.Fatalf("leave with the hold = %v, want ErrHeld", err)
 	}
@@ -177,9 +203,7 @@ func testLeaveUncheckedRefused(t *testing.T, newStore RestoreFactory) {
 	entry := leaveEntry()
 
 	err := r.st.LeaveUncheckedRestore(t.Context(), backup.MintRestoreID(), entry)
-	if !errors.Is(err, backup.ErrRestoreNotFound) {
-		t.Fatalf("leave of another restore = %v, want ErrRestoreNotFound", err)
-	}
+	mustKeptBy(t, err, id)
 
 	invalid := entry
 	invalid.Namespace = "acme"
@@ -190,17 +214,87 @@ func testLeaveUncheckedRefused(t *testing.T, newStore RestoreFactory) {
 
 	mustState(t, r.st, maintenance.StateMaintenance)
 
-	if err := r.st.SetState(t.Context(), maintenance.StateNormal); err != nil {
-		t.Fatalf("set the state: %v", err)
-	}
-
-	if err := r.st.LeaveUncheckedRestore(t.Context(), id, entry); !errors.Is(err, maintenance.ErrStateChanged) {
-		t.Fatalf("leave in normal operation = %v, want ErrStateChanged", err)
-	}
-
 	r.mustUnchecked(t, id)
 
 	if n := r.restoreEntries(t, entry.Object); n != 0 {
 		t.Fatalf("audit entries of the refused leaves = %d, want 0", n)
 	}
+}
+
+// mustKeptBy fails the test unless err refuses a leave and names id as the
+// restore that keeps maintenance mode.
+func mustKeptBy(t *testing.T, err error, id backup.RestoreID) {
+	t.Helper()
+
+	unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err)
+	if !ok || unchecked.Restore != id.String() || !errors.Is(err, maintenance.ErrRestoreUnchecked) {
+		t.Fatalf("leave = %v, want ErrRestoreUnchecked with restore %s", err, id)
+	}
+}
+
+func testLeaveUnnamed(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r, id, _ := uncheckedRig(t, newStore, false)
+
+	mustKeptBy(t, r.st.SetStateIf(t.Context(), maintenance.StateMaintenance, maintenance.StateNormal), id)
+	mustState(t, r.st, maintenance.StateMaintenance)
+	r.mustUnchecked(t, id)
+}
+
+func testLeaveWithNoUnchecked(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRig(t, newStore)
+	b := r.service(t, workerService{
+		owner: "instance-b", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0, afterApply: nil,
+	})
+	id, entry := backup.MintRestoreID(), leaveEntry()
+
+	// In normal operation there is nothing to leave, as for a leave that names
+	// no restore.
+	if err := r.st.LeaveUncheckedRestore(t.Context(), id, entry); !errors.Is(err, maintenance.ErrStateChanged) {
+		t.Fatalf("leave in normal operation = %v, want ErrStateChanged", err)
+	}
+
+	if err := b.LeaveUnchecked(t.Context(), id, entry); err != nil {
+		t.Fatalf("leave of the service in normal operation = %v, want no error", err)
+	}
+
+	enterByOperator(t, r.st)
+
+	if err := b.LeaveUnchecked(t.Context(), id, entry); !errors.Is(err, maintenance.ErrNoUncheckedRestore) {
+		t.Fatalf("leave with no unchecked restore = %v, want ErrNoUncheckedRestore", err)
+	}
+
+	mustState(t, r.st, maintenance.StateMaintenance)
+
+	if n := r.restoreEntries(t, "leave maintenance mode"); n != 0 {
+		t.Fatalf("audit entries of leaves = %d, want 0", n)
+	}
+}
+
+// testLeaveAfterAnotherEnd reads the restore that keeps the mode, ends another
+// restore with unchecked data, and then leaves with the restore of the read.
+func testLeaveAfterAnotherEnd(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r, _, _ := uncheckedRig(t, newStore, false)
+	failing := r.service(t, workerService{
+		owner: "instance-c", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0,
+		afterApply: func(context.Context) error { return errHookCorrupt },
+	})
+
+	read, found, err := failing.Unchecked(t.Context())
+	if err != nil || !found {
+		t.Fatalf("unchecked restore = %t, %v, want one", found, err)
+	}
+
+	next := r.start(t, failing, false, false)
+	r.driveToEnd(t, failing, next)
+	r.mustFailedAfterSwap(t, next, backup.ErrCorrupt.Error(), backup.RestoreDataUnchecked)
+
+	mustKeptBy(t, failing.LeaveUnchecked(t.Context(), read, leaveEntry()), next)
+	mustState(t, r.st, maintenance.StateMaintenance)
+	r.mustUnchecked(t, next)
 }

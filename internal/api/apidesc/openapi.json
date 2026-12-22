@@ -3325,6 +3325,7 @@
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
             "lock.locked": "#/components/schemas/LockLockedError",
             "maintenance.active-work": "#/components/schemas/MaintenanceActiveWorkError",
+            "maintenance.restore-unchecked": "#/components/schemas/MaintenanceRestoreUncheckedError",
             "mfa.passkey-limit": "#/components/schemas/MfaPasskeyLimitError",
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
@@ -3382,6 +3383,9 @@
           },
           {
             "$ref": "#/components/schemas/MaintenanceActiveWorkError"
+          },
+          {
+            "$ref": "#/components/schemas/MaintenanceRestoreUncheckedError"
           },
           {
             "$ref": "#/components/schemas/MfaPasskeyLimitError"
@@ -3628,6 +3632,8 @@
           "maintenance.held",
           "maintenance.in-maintenance",
           "maintenance.invalid-state",
+          "maintenance.no-unchecked-restore",
+          "maintenance.restore-unchecked",
           "maintenance.unavailable",
           "mfa.break-glass-reason-required",
           "mfa.ceremony-failed",
@@ -5499,6 +5505,15 @@
         ],
         "type": "object"
       },
+      "LeaveMaintenanceRequest": {
+        "properties": {
+          "uncheckedRestore": {
+            "description": "The ID of the restore that keeps maintenance mode, as the maintenance answer names it. It is necessary while a restore keeps the mode, and refused when no restore keeps it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ListAccessLimitsResponse": {
         "properties": {
           "accessLimits": {
@@ -6445,6 +6460,47 @@
         "required": [
           "canceledCount",
           "workCount"
+        ],
+        "type": "object"
+      },
+      "MaintenanceRestoreUncheckedError": {
+        "description": "The error answer with the code maintenance.restore-unchecked.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/MaintenanceRestoreUncheckedErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "maintenance.restore-unchecked"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "MaintenanceRestoreUncheckedErrorArgs": {
+        "description": "The arguments of the text of the error with the code maintenance.restore-unchecked.",
+        "properties": {
+          "restore": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "restore"
         ],
         "type": "object"
       },
@@ -11863,12 +11919,15 @@
       "UncheckedRestoreJSON": {
         "properties": {
           "code": {
+            "description": "The error code of the restore. It starts with a lowercase letter, has at most 64 characters, and holds lowercase letters, digits, . and - only.",
             "type": "string"
           },
           "id": {
+            "description": "The ID of the restore. It has 1 to 128 characters: letters, digits, _ . : and -.",
             "type": "string"
           },
           "message": {
+            "description": "A fixed text of the server for a person. It has 1 to 1000 characters. It holds no part of the stored error.",
             "type": "string"
           }
         },
@@ -15513,6 +15572,16 @@
     "/api/dustpan/v1/maintenance/leave": {
       "post": {
         "operationId": "leaveMaintenance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaveMaintenanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

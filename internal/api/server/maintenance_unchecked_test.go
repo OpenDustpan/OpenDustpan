@@ -2,15 +2,19 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -156,7 +160,9 @@ func TestMaintenanceRefusesAHostileUncheckedID(t *testing.T) {
 	t.Parallel()
 
 	stores := openBackupDeps(t)
-	fix := newRestoreFixtureOver(t, stores, stores.target)
+	fix := newRestoreFixtureWorkers(t, stores, stores.target, nil, restoreFixtureOptions{
+		workers: nil, authz: nil, maint: storeMaintenance{store: stores.registry},
+	})
 
 	const hostile = "rst-<b>../../hostile"
 
@@ -186,7 +192,7 @@ func TestMaintenanceHidesTheUncheckedRestore(t *testing.T) {
 
 	deny := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionServerMaintenance: true}}
 	denied := newRestoreFixtureWorkers(
-		t, stores, stores.target, nil, restoreFixtureOptions{workers: nil, authz: deny},
+		t, stores, stores.target, nil, restoreFixtureOptions{workers: nil, authz: deny, maint: nil},
 	)
 
 	status, body := serveRestoreNoAuth(t, fix.handler, http.MethodGet, maintenanceURL, "")
@@ -208,39 +214,204 @@ func TestMaintenanceHidesTheUncheckedRestore(t *testing.T) {
 	}
 }
 
-// TestLeaveMaintenanceNamesTheUncheckedRestore proves that a leave of the mode
-// that an unchecked restore keeps writes one audit entry that names the
-// restore, also when the stored error is not a text that a restore writes.
-func TestLeaveMaintenanceNamesTheUncheckedRestore(t *testing.T) {
+// storeMaintenance is a maintenance port over the store of a fixture, so a
+// leave runs the check of the store.
+type storeMaintenance struct {
+	store maintenance.Store
+}
+
+// Get implements server.Maintenance.
+func (m storeMaintenance) Get(ctx context.Context) (maintenance.State, error) {
+	return m.store.GetState(ctx)
+}
+
+// Enter implements server.Maintenance.
+func (m storeMaintenance) Enter(ctx context.Context, _ bool) (maintenance.EnterResult, error) {
+	return maintenance.EnterResult{Canceled: nil}, m.store.SetState(ctx, maintenance.StateMaintenance)
+}
+
+// Leave implements server.Maintenance.
+func (m storeMaintenance) Leave(ctx context.Context) error {
+	err := m.store.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+	if errors.Is(err, maintenance.ErrStateChanged) {
+		return nil
+	}
+
+	return err
+}
+
+// leaveCase is one leave request, in an installation that is in maintenance
+// mode unless normal is set. planted is the restore that keeps the mode, or
+// empty for none.
+type leaveCase struct {
+	name, planted, body string
+	normal              bool
+	status              int
+	// code is the error code of a refusal, and restore its argument.
+	code, restore string
+	// denied and left are the counts of the audit entries.
+	denied, left int
+}
+
+// leaveCases returns each answer of a leave, with the hostile bodies.
+func leaveCases() []leaveCase {
+	const (
+		keeper = "rst-aaaaaaaaaaaaaaaaaaaa"
+		other  = "rst-bbbbbbbbbbbbbbbbbbbb"
+	)
+
+	naming := func(id string) string { return `{"uncheckedRestore":"` + id + `"}` }
+	bad, conflict := http.StatusBadRequest, http.StatusConflict
+	unchecked, none := errcode.MaintenanceRestoreUnchecked, errcode.MaintenanceNoUncheckedRestore
+	invalid := errcode.RequestBodyInvalid
+
+	return []leaveCase{
+		{"the restore that keeps the mode", keeper, naming(keeper), false, http.StatusOK, "", "", 0, 1},
+		{"an empty body", keeper, "", false, conflict, unchecked, keeper, 1, 0},
+		{"an empty object", keeper, "{}", false, conflict, unchecked, keeper, 1, 0},
+		{"another restore", keeper, naming(other), false, conflict, unchecked, keeper, 1, 0},
+		{"an empty body and no restore", "", "", false, http.StatusOK, "", "", 0, 0},
+		{"an empty object and no restore", "", "{}", false, http.StatusOK, "", "", 0, 0},
+		{"a restore that does not keep the mode", "", naming(other), false, conflict, none, "", 1, 0},
+		{"a restore in normal operation", "", naming(other), true, http.StatusOK, "", "", 0, 0},
+		{"an empty body in normal operation", "", "", true, http.StatusOK, "", "", 0, 0},
+		{"an empty ID", keeper, naming(""), false, bad, invalid, "", 0, 0},
+		{"an uppercase ID", keeper, naming("rst-AAAAAAAAAAAAAAAAAAAA"), false, bad, invalid, "", 0, 0},
+		{"a longer ID", keeper, naming(keeper + "a"), false, bad, invalid, "", 0, 0},
+		{"a line break", keeper, naming(keeper + "\\r\\n"), false, bad, invalid, "", 0, 0},
+		{"a path", keeper, naming("rst-../../../../etc/pass"), false, bad, invalid, "", 0, 0},
+		{"a number", keeper, `{"uncheckedRestore":1}`, false, bad, invalid, "", 0, 0},
+		{"an unknown field", keeper, `{"restore":"` + keeper + `"}`, false, bad, invalid, "", 0, 0},
+		{
+			"a repeated field", keeper, `{"uncheckedRestore":"` + other + `","uncheckedRestore":"` + keeper + `"}`,
+			false, bad, invalid, "", 0, 0,
+		},
+		{"null", keeper, "null", false, bad, invalid, "", 0, 0},
+		{
+			"a body over the limit", keeper, naming(keeper) + strings.Repeat(" ", 5<<10), false, bad, invalid, "", 0, 0,
+		},
+	}
+}
+
+// TestLeaveMaintenanceNeedsTheUncheckedRestore proves each answer of a leave,
+// the audit entry that it writes, and that a refusal changes nothing.
+func TestLeaveMaintenanceNeedsTheUncheckedRestore(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ text, want string }{
-		"a failed check":      {text: "backup data is corrupt", want: "failed: backup data is corrupt"},
-		"an escape character": {text: "a\x1b[31mb\r\nc", want: "failed: "},
-	} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range leaveCases() {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			stores := openBackupDeps(t)
-			fix := newRestoreFixtureOver(t, stores, stores.target)
-			id := plantUnchecked(t, stores.path, tc.text)
-			enterForUnchecked(t, stores, fix.handler)
+			fix := newRestoreFixtureWorkers(t, stores, stores.target, nil, restoreFixtureOptions{
+				workers: nil, authz: nil, maint: storeMaintenance{store: stores.registry},
+			})
 
-			status, body := serveRestore(t, fix.handler, http.MethodPost, maintenanceURL+"/leave", "")
-			if status != http.StatusOK {
-				t.Fatalf("POST leave answers %d, want %d (%s)", status, http.StatusOK, body)
+			if tc.planted != "" {
+				plantUncheckedID(t, stores.path, tc.planted, uncheckedError)
 			}
 
-			object := leaveObject(t, stores.path)
-			if !strings.Contains(object, "restore "+id+" "+tc.want) || strings.Contains(object, "\x1b") {
-				t.Fatalf("the leave entry names %q, want the restore %s and %q", object, id, tc.want)
+			if !tc.normal {
+				enterForUnchecked(t, stores, fix.handler)
+			}
+
+			status, body := serveRestore(t, fix.handler, http.MethodPost, maintenanceURL+"/leave", tc.body)
+			if status != tc.status {
+				t.Fatalf("POST leave answers %d, want %d (%s)", status, tc.status, body)
+			}
+
+			mustNotLeak(t, body)
+			mustLeaveAnswer(t, body, tc)
+
+			want := maintenance.StateNormal
+			if tc.status != http.StatusOK {
+				want = maintenance.StateMaintenance
+			}
+
+			if state, err := stores.registry.GetState(t.Context()); err != nil || state != want {
+				t.Fatalf("state after the leave = %q, %v, want %q", state, err, want)
+			}
+
+			if got := deniedLeaves(t, fix.audit, tc); got != tc.denied {
+				t.Fatalf("the audit log holds %d denied leaves, want %d", got, tc.denied)
+			}
+
+			object := leaveObject(t, stores.path, tc.left)
+			if tc.left == 1 && object != "leave maintenance mode; restore "+tc.planted+": restore.data-unchecked" {
+				t.Fatalf("the leave entry names %q, want the restore %s and its code", object, tc.planted)
 			}
 		})
 	}
 }
 
-// leaveObject returns the object of the one stored audit entry of a leave.
-func leaveObject(t *testing.T, path string) string {
+// mustLeaveAnswer fails the test unless body holds the code and the argument of
+// tc.
+func mustLeaveAnswer(t *testing.T, body string, tc leaveCase) {
+	t.Helper()
+
+	var doc struct {
+		ErrorCode string            `json:"errorCode"`
+		ErrorArgs map[string]string `json:"errorArgs"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode leave %q: %v", body, err)
+	}
+
+	if doc.ErrorCode != tc.code || doc.ErrorArgs["restore"] != tc.restore {
+		t.Fatalf("POST leave answers %s, want the code %q and the restore %q", body, tc.code, tc.restore)
+	}
+}
+
+// deniedLeaves counts the denied entries of a leave, and checks that each names
+// the restore and the code of tc.
+func deniedLeaves(t *testing.T, log *testAudit, tc leaveCase) int {
+	t.Helper()
+
+	log.mu.Lock()
+	defer log.mu.Unlock()
+
+	count := 0
+
+	for i := range log.entries {
+		entry := &log.entries[i]
+		if entry.Outcome != audit.OutcomeDenied {
+			continue
+		}
+
+		count++
+
+		if entry.Action != string(identity.ActionServerMaintenance) || entry.Reason != tc.code ||
+			!strings.Contains(entry.Object, tc.restore) {
+			t.Fatalf("denied entry = %+v, want a leave with the code %q", *entry, tc.code)
+		}
+	}
+
+	return count
+}
+
+// TestLeaveMaintenanceNeedsTheBackupTarget proves that a server with no restore
+// service does not end the mode for a named restore.
+func TestLeaveMaintenanceNeedsTheBackupTarget(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeMaintenance(maintenance.StateMaintenance)
+	handler := newMaintenanceHandler(t, fake)
+
+	status, body := serveRestore(t, handler, http.MethodPost, maintenanceURL+"/leave",
+		`{"uncheckedRestore":"rst-aaaaaaaaaaaaaaaaaaaa"}`)
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, "--backup-target") {
+		t.Fatalf("POST leave answers %d %s, want 503 that names the setting", status, body)
+	}
+
+	if state, err := fake.Get(t.Context()); err != nil || state != maintenance.StateMaintenance {
+		t.Fatalf("state after the leave = %q, %v, want maintenance", state, err)
+	}
+}
+
+// leaveObject checks the count of the stored audit entries of a leave and
+// returns the object of the last one.
+func leaveObject(t *testing.T, path string, want int) string {
 	t.Helper()
 
 	conn, err := sql.Open("sqlite3", path)
@@ -266,9 +437,25 @@ func leaveObject(t *testing.T, path string) string {
 		t.Fatalf("read the leave entry: %v", err)
 	}
 
-	if count != 1 {
-		t.Fatalf("the audit log holds %d leave entries, want 1", count)
+	if count != want {
+		t.Fatalf("the audit log holds %d leave entries, want %d", count, want)
 	}
 
 	return object
+}
+
+// TestUncheckedRestoreIsInsideTheLimits proves that the ID, the code and the
+// text of the server keep the limits that the API description promises.
+func TestUncheckedRestoreIsInsideTheLimits(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ value, limit string }{
+		"id":      {value: backup.MintRestoreID().String(), limit: `^[A-Za-z0-9_.:-]{1,128}$`},
+		"code":    {value: errcode.RestoreDataUnchecked, limit: `^[a-z][a-z0-9.-]{0,63}$`},
+		"message": {value: backup.UncheckedRestoreMessage, limit: `^.{1,1000}$`},
+	} {
+		if !regexp.MustCompile(tc.limit).MatchString(tc.value) {
+			t.Errorf("%s %q is outside the limit %s", name, tc.value, tc.limit)
+		}
+	}
 }

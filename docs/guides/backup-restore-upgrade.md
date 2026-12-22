@@ -293,14 +293,27 @@ The answer holds no detail of the failed check. Read the error text in
 - Restore another backup, for example the backup that the server took before
   the restore. When the data of that restore passes its checks, the server
   leaves maintenance mode.
-- Check the data, then leave maintenance mode:
+- Check the data, then leave maintenance mode. Name the restore whose data you
+  checked:
 
   ```sh
   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"uncheckedRestore":"rst-kxhi2mzykvpfartzahi4"}' \
     https://dustpan.example/api/dustpan/v1/maintenance/leave
   ```
 
-  The server writes an audit entry that names the restore and its error.
+  The server writes an audit entry that names the restore and its code.
+
+A leave that names no restore, or another one, answers 409 with the code
+`maintenance.restore-unchecked` and the ID of the restore that keeps the mode.
+A leave that names a restore when none keeps the mode answers 409 with the
+code `maintenance.no-unchecked-restore`. Each of these refusals changes nothing
+and writes a denied audit entry. When the installation is already in normal
+operation, a leave answers 200 and changes nothing. A leave that names a restore
+needs a server with a backup target (`--backup-target`).
+
+A change of the audit chain does not end this maintenance mode either.
 
 The restore can replace the access tables, so your own access token can stop
 working. The bootstrap administrator token is a setting of the server and still

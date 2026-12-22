@@ -338,8 +338,8 @@ func (s *Store) ConfirmRestoreMaintenance(
 // reports whether there is one. The restore id then leaves that mode when its
 // own data passes the checks. The maintenance mode of an operator stays.
 func inheritMaintenance(ctx context.Context, q *db.Queries, id backup.RestoreID) (bool, error) {
-	kept, found, err := uncheckedRestore(ctx, q)
-	if err != nil || !found || kept.MaintenanceEntered == 0 {
+	_, kept, found, err := uncheckedRow(ctx, q)
+	if err != nil || !found || !kept {
 		return false, err
 	}
 
@@ -937,23 +937,31 @@ func keepsMaintenance(ctx context.Context, q *db.Queries, data backup.RestoreDat
 // uncheckedRestore reads the newest restore whose live data did not pass its
 // checks, and reports false when there is none.
 func uncheckedRestore(ctx context.Context, q *db.Queries) (backup.RestoreID, bool, error) {
+	id, _, found, err := uncheckedRow(ctx, q)
+
+	return id, found, err
+}
+
+// uncheckedRow is uncheckedRestore, and reports also whether that restore
+// entered the maintenance mode that it keeps.
+func uncheckedRow(ctx context.Context, q *db.Queries) (id backup.RestoreID, entered, found bool, err error) {
 	stored, err := q.GetUncheckedRestore(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 
 	if err != nil {
-		return "", false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
+		return "", false, false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
 	}
 
 	// The ID is data of the database, and it reaches answers and the audit log.
 	// A row with another shape is not one that this server wrote.
-	id, err := backup.ParseRestoreID(stored.ID)
+	id, err = backup.ParseRestoreID(stored.ID)
 	if err != nil {
-		return "", false, fmt.Errorf("select the restore with unchecked data: %w", backup.ErrCorrupt)
+		return "", false, false, fmt.Errorf("select the restore with unchecked data: %w", backup.ErrCorrupt)
 	}
 
-	return id, true, nil
+	return id, stored.MaintenanceEntered != 0, true, nil
 }
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal

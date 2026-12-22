@@ -37,5 +37,7 @@
 
 - [x] 6.1 Record a failure after the swap before the end of the restore, and end the restore failed after a takeover. Check: the takeover cases of `pkg/store/storetest/restore_worker_end_cases.go` in `TestRestoreConformance`, on SQLite and PostgreSQL.
 - [x] 6.2 Keep maintenance mode while the live data is unchecked, and write the audit entry of the leave. Check: the cases of `pkg/store/storetest/restore_unchecked_cases.go` in `TestRestoreConformance`, on SQLite and PostgreSQL.
-- [x] 6.3 SECURITY. Name the unchecked restore in the maintenance answer with no part of the stored error. Check: `TestMaintenanceNamesTheUncheckedRestore`, `TestMaintenanceHidesTheUncheckedRestore` and `TestLeaveMaintenanceNamesTheUncheckedRestore`.
+- [x] 6.3 SECURITY. Name the unchecked restore in the maintenance answer with no part of the stored error. Check: `TestMaintenanceNamesTheUncheckedRestore`, `TestMaintenanceHidesTheUncheckedRestore` and `TestLeaveMaintenanceNeedsTheUncheckedRestore`.
 - [x] 6.4 The e2e suite reads the unchecked restore and leaves the mode. Check: `TestMaintenance` in `e2e/e2e_test.go`.
+- [x] 6.5 SECURITY. Refuse a leave that does not name the unchecked restore. Compare the ID in the transaction of the leave. Check: the leave cases of `pkg/store/storetest/restore_unchecked_cases.go` on SQLite and PostgreSQL, and `TestLeaveMaintenanceNeedsTheUncheckedRestore` in `internal/api/server`.
+- [x] 6.6 Keep the mode when a change of the audit chain ends. Check: `TestAuditChainKeepsTheModeOfAnUncheckedRestore` in `pkg/dustpan`.

@@ -19,6 +19,9 @@ import (
 const (
 	// uncheckedRestoreID is the restore that the step plants.
 	uncheckedRestoreID = "rst-uncheckedaaaaaaaaaaa"
+	// laterUncheckedID is the restore that the step plants before a restore of
+	// another backup.
+	laterUncheckedID = "rst-uncheckedbbbbbbbbbbb"
 	// uncheckedRestoreCode is the error code of its maintenance answer.
 	uncheckedRestoreCode = "restore.data-unchecked"
 )
@@ -26,12 +29,18 @@ const (
 // checkUncheckedRestore proves the way out of a restore whose live data did
 // not pass its checks, in an installation that is in maintenance mode: the
 // maintenance answer names the restore and the code, the health probes and a
-// caller with no credential do not learn it, and the leave writes an audit
-// entry that names the restore.
+// caller with no credential do not learn it, a leave that does not name the
+// restore is refused, and the leave that names it writes an audit entry. A
+// server binary also proves the other way out: a restore of another backup.
 func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	plantUncheckedRestore(ctx, t, env)
+	backupID := ""
+	if e2e.UseBinaryServer() {
+		backupID = runBackupCommand(ctx, t, env)
+	}
+
+	plantUncheckedRestore(ctx, t, env, uncheckedRestoreID)
 
 	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/maintenance", "")
 	if err != nil || status != http.StatusOK {
@@ -67,22 +76,77 @@ func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 		}
 	}
 
-	leaveMaintenance(ctx, t, env)
+	checkLeaveNeedsTheRestore(ctx, t, env)
 
 	status, body, err = env.ServerAPIStatus(ctx, http.MethodGet, "/api/audit/entries?organization=@server", "")
-	if err != nil || status != http.StatusOK || !strings.Contains(body, "restore "+uncheckedRestoreID+" failed") {
+	if err != nil || status != http.StatusOK || !strings.Contains(body, "restore "+uncheckedRestoreID+": "+uncheckedRestoreCode) {
 		t.Fatalf("GET audit answers %d, error %v, want the leave entry of %s: %s", status, err, uncheckedRestoreID, body)
 	}
+
+	if backupID != "" {
+		checkRestoreEndsUnchecked(ctx, t, env, backupID)
+	}
+}
+
+// checkLeaveNeedsTheRestore proves that a leave that names no restore or
+// another one is refused, and that the leave that names the restore ends the
+// mode.
+func checkLeaveNeedsTheRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	const leavePath = "/api/dustpan/v1/maintenance/leave"
+
+	for _, body := range []string{"", `{"uncheckedRestore":"rst-bbbbbbbbbbbbbbbbbbbb"}`} {
+		status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost, leavePath, body)
+		if err != nil || status != http.StatusConflict ||
+			!strings.Contains(answer, "maintenance.restore-unchecked") || !strings.Contains(answer, uncheckedRestoreID) {
+			t.Fatalf("POST leave %q answers %d %s, error %v, want 409 with the restore", body, status, answer, err)
+		}
+	}
+
+	status, answer, err := env.ServerAPIStatus(
+		ctx, http.MethodPost, leavePath, `{"uncheckedRestore":"`+uncheckedRestoreID+`"}`,
+	)
+	if err != nil || status != http.StatusOK || !strings.Contains(answer, `"normal"`) {
+		t.Fatalf("POST leave with the restore answers %d %s, error %v, want 200", status, answer, err)
+	}
+}
+
+// checkRestoreEndsUnchecked proves that `opendustpan restore` of another
+// backup works while a restore keeps the mode, and that the mode then has no
+// unchecked restore. The operator entered the mode, so it stays.
+func checkRestoreEndsUnchecked(ctx context.Context, t *testing.T, env *e2e.Env, backupID string) {
+	t.Helper()
+
+	if status, _, body := enterMaintenance(ctx, t, env, ""); status != http.StatusOK {
+		t.Fatalf("POST enter answers %d, want 200 (%s)", status, body)
+	}
+
+	waitForMaintenanceRefusal(ctx, t, env)
+	plantUncheckedRestore(ctx, t, env, laterUncheckedID)
+
+	res := env.RunBinary(ctx, t, "restore", "--server", env.URL, "--ca-file", env.CABundle(), "--backup", backupID)
+	if res.ExitCode != 0 {
+		t.Fatalf("restore with an unchecked restore exits with %d:\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+
+	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/maintenance", "")
+	if err != nil || status != http.StatusOK || !strings.Contains(body, `"maintenance"`) ||
+		strings.Contains(body, "uncheckedRestore") {
+		t.Fatalf("GET maintenance answers %d %s, error %v, want the mode with no restore", status, body, err)
+	}
+
+	leaveMaintenance(ctx, t, env)
 }
 
 // plantUncheckedRestore writes a failed restore with unchecked live data to the
 // database of the server. No API route makes the check of the restored data
 // fail.
-func plantUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
+func plantUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
-	const columns = `INSERT INTO restores (id, state, backup_id, started_at_ms, ended_at_ms, error, data_unchecked)
-VALUES ('` + uncheckedRestoreID + `', 'failed', 'bkp-unchecked00000001', 1, 2, 'planted check', `
+	columns := `INSERT INTO restores (id, state, backup_id, started_at_ms, ended_at_ms, error, data_unchecked)
+VALUES ('` + id + `', 'failed', 'bkp-unchecked00000001', 1, 2, 'planted check', `
 
 	dsn := env.DatabaseURL(t)
 

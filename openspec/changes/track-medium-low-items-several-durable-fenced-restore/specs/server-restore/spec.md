@@ -64,7 +64,9 @@ When a step fails after the swap, the server SHALL record the failure under the 
 
 When a restore fails after its swap and the restored data did not pass its checks, the installation SHALL stay in maintenance mode. It SHALL stay so until a later restore ends with data that passed its checks, or an operator leaves the mode. A failure or a cancel before the swap SHALL leave the mode that the restore entered, unless the data of an earlier restore is unchecked. A maintenance mode that an operator entered SHALL stay.
 
-While the mode is on, `GET /api/dustpan/v1/maintenance` SHALL name the restore with its ID, the code `restore.data-unchecked` and a fixed text. The answer SHALL hold no part of the stored error. The server SHALL give this part only to a principal with `server:maintenance`. The leave SHALL write an audit entry that names the restore and its error, in the transaction of the leave.
+While the mode is on, `GET /api/dustpan/v1/maintenance` SHALL name the restore with its ID, the code `restore.data-unchecked` and a fixed text. The answer SHALL hold no part of the stored error. The server SHALL give this part only to a principal with `server:maintenance`.
+
+While an unchecked restore keeps the mode, a leave SHALL name this restore. A leave that names no restore or another one SHALL be refused with the code `maintenance.restore-unchecked` and the ID of the restore. A leave that names a restore while none keeps the mode SHALL be refused with the code `maintenance.no-unchecked-restore`. The server SHALL refuse an ID that has not the format of a restore ID before it uses the ID. It SHALL compare the ID in the transaction that ends the mode. A refused leave SHALL change nothing and SHALL write a denied audit entry. An accepted leave SHALL write an audit entry that names the restore and its code, in the same transaction. In normal operation a leave SHALL answer 200 and change nothing. An automatic leave of the server SHALL NOT end the mode that an unchecked restore keeps.
 
 #### Scenario: Check of the restored data fails
 - **WHEN** a check of the restored data fails after the swap
@@ -75,8 +77,20 @@ While the mode is on, `GET /api/dustpan/v1/maintenance` SHALL name the restore w
 - **THEN** the restore ends failed and the server leaves the maintenance mode that the restore entered
 
 #### Scenario: Operator leaves
-- **WHEN** an operator leaves the mode that an unchecked restore keeps
-- **THEN** the installation is open and one audit entry names the restore and its error
+- **WHEN** an operator leaves the mode and names the unchecked restore that keeps it
+- **THEN** the installation is open and one audit entry names the restore and its code
+
+#### Scenario: Operator names no restore or another one
+- **WHEN** an operator leaves the mode and does not name the unchecked restore that keeps it
+- **THEN** the server answers 409 with the ID of this restore, stays in maintenance mode, and writes a denied audit entry
+
+#### Scenario: Another restore ends between the read and the leave
+- **WHEN** an operator reads the unchecked restore, another restore then ends with unchecked data, and the operator leaves with the first ID
+- **THEN** the server answers 409 with the ID of the later restore
+
+#### Scenario: Change of the audit chain ends
+- **WHEN** a change of the audit chain ends while an unchecked restore keeps the mode
+- **THEN** the installation stays in maintenance mode
 
 #### Scenario: Later restore passes its checks
 - **WHEN** a later restore ends with data that passed its checks

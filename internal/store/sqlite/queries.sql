@@ -1654,7 +1654,7 @@ WHERE data_unchecked = 1;
 
 -- name: GetUncheckedRestore :one
 -- Reads the newest ended restore whose live data did not pass its checks.
-SELECT id, error, maintenance_entered
+SELECT id, maintenance_entered
 FROM restores
 WHERE data_unchecked = 1
 ORDER BY ended_at_ms DESC, id ASC

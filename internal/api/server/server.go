@@ -946,6 +946,13 @@ func classifyMaintenance(err error) (failure, bool) {
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.MaintenanceInvalidState), true
 	case errors.Is(err, maintenance.ErrActiveWork):
 		return failCoded(http.StatusConflict, err.Error(), errcode.MaintenanceActiveWork, activeWorkArgs(err)...), true
+	case errors.Is(err, maintenance.ErrRestoreUnchecked):
+		return failCoded(http.StatusConflict, maintenance.ErrRestoreUnchecked.Error()+
+			": check the data, then name the restore to leave maintenance mode",
+			errcode.MaintenanceRestoreUnchecked, uncheckedArgs(err)...), true
+	case errors.Is(err, maintenance.ErrNoUncheckedRestore):
+		return failCoded(http.StatusConflict, maintenance.ErrNoUncheckedRestore.Error()+
+			": leave maintenance mode with no restore", errcode.MaintenanceNoUncheckedRestore), true
 	case errors.Is(err, maintenance.ErrHeld):
 		return failCoded(http.StatusConflict, maintenance.ErrHeld.Error(), errcode.MaintenanceHeld), true
 	case errors.Is(err, audit.ErrNoChainChange), errors.Is(err, audit.ErrChainMigrating),
@@ -984,6 +991,17 @@ func belowMinimumText(err error) (string, []errcode.Value) {
 		errcode.Identifier("binaryVersion", below.BinaryVersion),
 		errcode.Identifier("minimumVersion", below.SchemaMinimum),
 	}
+}
+
+// uncheckedArgs returns the argument of maintenance.restore-unchecked: the
+// restore that keeps maintenance mode.
+func uncheckedArgs(err error) []errcode.Value {
+	unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err)
+	if !ok {
+		return nil
+	}
+
+	return []errcode.Value{errcode.Identifier("restore", unchecked.Restore)}
 }
 
 // activeWorkArgs returns the arguments of maintenance.active-work: the number

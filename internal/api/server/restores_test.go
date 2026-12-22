@@ -91,7 +91,7 @@ func newRestoreFixtureHooked(
 ) restoreFixture {
 	t.Helper()
 
-	return newRestoreFixtureWorkers(t, stores, target, afterApply, restoreFixtureOptions{workers: nil, authz: nil})
+	return newRestoreFixtureWorkers(t, stores, target, afterApply, restoreFixtureOptions{workers: nil, authz: nil, maint: nil})
 }
 
 // restoreFixtureOptions holds the optional parts of a restore fixture: the
@@ -99,6 +99,9 @@ func newRestoreFixtureHooked(
 type restoreFixtureOptions struct {
 	workers apiserver.WorkerSource
 	authz   identity.Authorizer
+	// maint is the maintenance port of the handler, or nil for a fake in normal
+	// operation.
+	maint apiserver.Maintenance
 }
 
 // newRestoreFixtureWorkers builds the fixture of newRestoreFixtureHooked with
@@ -120,7 +123,11 @@ func newRestoreFixtureWorkers(
 		t.Fatalf("put the live pointer of %s: %v", unreadableBackupID, putErr)
 	}
 
-	workers, authz := opts.workers, opts.authz
+	workers, authz, maint := opts.workers, opts.authz, opts.maint
+	if maint == nil {
+		maint = newFakeMaintenance(maintenance.StateNormal)
+	}
+
 	if authz == nil {
 		authz = selectiveAuthorizer{deny: map[identity.Action]bool{}}
 	}
@@ -206,7 +213,7 @@ func newRestoreFixtureWorkers(
 		Namespaces:         namespaces,
 		Backups:            backups,
 		Restores:           restores,
-		Maintenance:        newFakeMaintenance(maintenance.StateNormal),
+		Maintenance:        maint,
 		Metrics:            stubMetrics{},
 		Version:            "test",
 		Schema:             stubSchema{migrations: nil},
@@ -739,7 +746,7 @@ func TestStartRestoreWithoutGrantAnswers403(t *testing.T) {
 	allowed := newRestoreFixtureOver(t, stores, stores.target)
 
 	denyRestore := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionServerRestore: true}}
-	opts := restoreFixtureOptions{workers: nil, authz: denyRestore}
+	opts := restoreFixtureOptions{workers: nil, authz: denyRestore, maint: nil}
 	denied := newRestoreFixtureWorkers(t, stores, stores.target, nil, opts)
 
 	status, body := serveRestore(

@@ -278,6 +278,8 @@ const (
 	ErrorCodeMaintenanceHeld                       ErrorCode = "maintenance.held"
 	ErrorCodeMaintenanceInMaintenance              ErrorCode = "maintenance.in-maintenance"
 	ErrorCodeMaintenanceInvalidState               ErrorCode = "maintenance.invalid-state"
+	ErrorCodeMaintenanceNoUncheckedRestore         ErrorCode = "maintenance.no-unchecked-restore"
+	ErrorCodeMaintenanceRestoreUnchecked           ErrorCode = "maintenance.restore-unchecked"
 	ErrorCodeMaintenanceUnavailable                ErrorCode = "maintenance.unavailable"
 	ErrorCodeMfaBreakGlassReasonRequired           ErrorCode = "mfa.break-glass-reason-required"
 	ErrorCodeMfaCeremonyFailed                     ErrorCode = "mfa.ceremony-failed"

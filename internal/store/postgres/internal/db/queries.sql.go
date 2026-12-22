@@ -13681,7 +13681,7 @@ func (q *Queries) GetTrustRulePrincipal(ctx context.Context, id string) (GetTrus
 }
 
 const getUncheckedRestore = `-- name: GetUncheckedRestore :one
-SELECT id, error, maintenance_entered
+SELECT id, maintenance_entered
 FROM restores
 WHERE data_unchecked = true
 ORDER BY ended_at_ms DESC, id ASC
@@ -13690,7 +13690,6 @@ LIMIT 1
 
 type GetUncheckedRestoreRow struct {
 	ID                 string
-	Error              string
 	MaintenanceEntered bool
 }
 
@@ -13698,7 +13697,7 @@ type GetUncheckedRestoreRow struct {
 func (q *Queries) GetUncheckedRestore(ctx context.Context) (GetUncheckedRestoreRow, error) {
 	row := q.db.QueryRow(ctx, getUncheckedRestore)
 	var i GetUncheckedRestoreRow
-	err := row.Scan(&i.ID, &i.Error, &i.MaintenanceEntered)
+	err := row.Scan(&i.ID, &i.MaintenanceEntered)
 	return i, err
 }
 
