@@ -54,11 +54,31 @@ type Rules struct {
 	Guard      *refusal.Recorder
 }
 
+// UndecidedError reports that the store did not answer the check of an override
+// action. The caller holds no override then, and the write does not go on. It
+// wraps the error of the Authorizer, which wraps namespace.ErrUnavailable, so
+// the answer is 503 and not a refusal. RecordOverrideRefusal writes its entry.
+type UndecidedError struct {
+	// Action is the override action that the Authorizer could not decide.
+	Action identity.Action
+	// Err is the error of the Authorizer.
+	Err error
+}
+
+// Error implements error.
+func (e *UndecidedError) Error() string {
+	return "authorize " + string(e.Action) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the error of the Authorizer.
+func (e *UndecidedError) Unwrap() error { return e.Err }
+
 // Allowance returns the overrides that p may use on the workspace w, whose
 // object is obj: the switch of the namespace narrowed by the switch of the
 // unit, and the action of each override. It refuses nothing: the domain
 // refuses an override that the result does not allow, and the store checks
-// the switches again in the transaction of the write.
+// the switches again in the transaction of the write. When the store does not
+// answer the check of an action, it returns an UndecidedError and no override.
 func (u Rules) Allowance(
 	ctx context.Context, p identity.Principal, w workspace.Workspace, obj identity.Object,
 ) (namespace.Overrides, error) {
@@ -67,18 +87,21 @@ func (u Rules) Allowance(
 		return namespace.Overrides{}, err
 	}
 
-	switches := ns.Overrides.And(w.Overrides)
+	allow := ns.Overrides.And(w.Overrides)
 
-	return namespace.Overrides{
-		Forced:   switches.Forced && u.Permits(ctx, p, identity.ActionUnitWriteForced, obj),
-		Unlocked: switches.Unlocked && u.Permits(ctx, p, identity.ActionUnitWriteUnlocked, obj),
-	}, nil
-}
+	if allow.Forced {
+		if allow.Forced, err = u.permits(ctx, p, identity.ActionUnitWriteForced, obj); err != nil {
+			return namespace.Overrides{}, err
+		}
+	}
 
-// Permits reports whether p may do action on obj. An Authorizer error of any
-// kind denies.
-func (u Rules) Permits(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) bool {
-	return u.Authz.Authorize(ctx, p, action, obj) == nil
+	if allow.Unlocked {
+		if allow.Unlocked, err = u.permits(ctx, p, identity.ActionUnitWriteUnlocked, obj); err != nil {
+			return namespace.Overrides{}, err
+		}
+	}
+
+	return allow, nil
 }
 
 // OverrideAction returns the action of override. Any value but
@@ -95,10 +118,19 @@ func OverrideAction(override workspace.Override) identity.Action {
 // RecordOverrideRefusal writes the refusal record of a write that the
 // workspace refused because an override is off or not granted. The switch
 // check in the domain and the permits check of Allowance write none, and the
-// 403 alone leaves no trace. It does nothing for any other error.
+// 403 alone leaves no trace. For an UndecidedError of Allowance, it writes a
+// record that names the outage. It does nothing for any other error.
 func (u Rules) RecordOverrideRefusal(
 	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
 ) {
+	if undecided, ok := errors.AsType[*UndecidedError](err); ok {
+		u.Guard.Record(ctx, r, p, refusal.Denial{
+			Action: undecided.Action, Object: obj, Reason: refusal.ReasonStoreLost, ReasonWithin: nil, Window: 0,
+		})
+
+		return
+	}
+
 	if !errors.Is(err, workspace.ErrOverrideRefused) {
 		return
 	}
@@ -198,4 +230,22 @@ func (u Rules) Append(ctx context.Context, entry audit.Entry) error {
 	_, err = u.Audit.Append(ctx, ns.Fence(), entry)
 
 	return err
+}
+
+// permits reports whether p may do action on obj. An outage is an
+// UndecidedError. Any other Authorizer error denies, also one that this package
+// does not know.
+func (u Rules) permits(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) (bool, error) {
+	err := u.Authz.Authorize(ctx, p, action, obj)
+	if err == nil {
+		return true, nil
+	}
+
+	if !errors.Is(err, identity.ErrDenied) && errors.Is(err, namespace.ErrUnavailable) {
+		return false, &UndecidedError{Action: action, Err: err}
+	}
+
+	return false, nil
 }

@@ -55,8 +55,9 @@ entry for each state download, and a `terraform_remote_state` read of
 another workspace writes one more, so one plan can write more than one. To
 keep CI reads as `tool-operation`, run CI with a service token or a workload
 identity.
-A failed append on a route that answers a secret value answers 500 with no
-secret value, so a value without its entry never reaches the client.
+A failed append on a route that answers a secret value answers no secret
+value, so a value without its entry never reaches the client. The status is
+503 with `Retry-After` when the database did not answer, else 500.
 The two `log-decryption` routes answer no secret value, so they keep
 answering 204 when the append fails.
 
@@ -380,7 +381,7 @@ These refusals write an entry:
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
 - A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
-- A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`.
+- A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`. When the database does not answer the check of the action, the client gets 503 and the `reason` is `the store did not answer`.
 
 The `reason` says which refusal it was.
 A manual lock that is already held answers 409. A manual lock that does not exist answers 404. Neither writes an entry, because they report the state of the object.
@@ -971,7 +972,8 @@ A failed append writes a log line with no secret and no value and counts
 `dustpan_audit_append_failures_total`.
 On the two `log-decryption` routes the call still answers, so the counter is
 the only record of the lost entry besides the log line.
-On a route that answers a secret value the call answers 500 with no value.
+On a route that answers a secret value the call answers 500 with no value, or
+503 when the database did not answer.
 Alert when the counter is above zero.
 We designed this alert against NIST SP 800-53 AU-5 and PCI DSS v4.0.1
 requirement 10.7, which ask for an alert when audit logging fails. This is not

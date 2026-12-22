@@ -468,6 +468,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	allow, err := h.rules().Allowance(ctx, p, ws, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return

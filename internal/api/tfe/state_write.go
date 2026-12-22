@@ -209,6 +209,7 @@ func (h *Handler) createStateVersion(
 
 	allow, ws, err := h.allowance(ctx, p, id, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
