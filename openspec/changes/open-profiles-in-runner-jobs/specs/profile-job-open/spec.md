@@ -46,15 +46,20 @@ The server SHALL merge the values and the exports of the attached profiles in me
 - **THEN** the start fails with `profile.reference` and names the import
 
 ### Requirement: Another repository opens no profile
-The server SHALL refuse the start of a job whose unit has an attachment and whose connection or repository is not that of the settings of the unit, with `job.secrets-withheld`.
+The server SHALL refuse the start of a job whose unit has an attachment and whose connection or repository is not that of the settings of the unit, with `job.secrets-withheld`. The server SHALL compare the stable ID of the connection and the exact path of the repository. It SHALL do the same check again at each open of a profile for the job. Each refusal MUST name the setting that differs and write an audit entry with the outcome denied.
 
 #### Scenario: Location in another repository
 - **WHEN** a caller starts a plan with a `location` in another repository, on a branch with the name of a protected branch
-- **THEN** the server answers 409 `job.secrets-withheld` and names the repository
+- **THEN** the server answers 409 `job.secrets-withheld` and names the setting `repository`
 - **AND** no job exists
 
+#### Scenario: Settings that change after the start
+- **WHEN** the settings of the unit name another repository after the start of a job, and a tool step of the job asks for its profile
+- **THEN** the step gets no value and no job token, and the job log names the setting `repository`
+- **AND** an audit entry holds the refusal
+
 ### Requirement: An unprotected ref opens no profile
-The server SHALL refuse the start of a job whose unit has an attachment and whose ref is not a protected branch, with `job.secrets-withheld`. A start by commit hash is not a protected branch.
+The server SHALL refuse the start of a job whose unit has an attachment and whose ref is not a protected branch, with `job.secrets-withheld`. A start by commit hash is not a protected branch. The rule holds for each source kind, and also for another branch of the repository of the unit.
 
 #### Scenario: Plan of a feature branch
 - **WHEN** a person starts a plan of a unit with an attachment from a branch that is not protected

@@ -102,6 +102,16 @@ Not in this change:
   not exist on main, so its default `none` applies to each job. The error of ADR
   405 names this setting. The error of this change does not, until the setting
   exists.
+- Another branch or commit of the repository of the unit: ADR 409 decision 1
+  decides this case. "The ref decides for every source kind. An unprotected ref, or a
+  start by hash or file set, opens no profile under `none`." The code of a protected
+  branch counts as reviewed, so it can read the secrets. This holds for each directory
+  of that branch.
+- Another connection or repository (lead, 2026-12-22): no ADR has this rule. The start
+  and each open refuse the job. Without the rule, the ref rule of ADR 409 decision 1
+  has no effect: a caller names their own repository, and its branch `main` has the
+  name of a protected branch. The rule is in the catalog of code rules
+  (`docs/reference/code-rules.md`).
 - ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
   change passes the access of the phase to the open. #4788 adds the field and the
   refusal. Until then a document cannot say that a secret is write-only.

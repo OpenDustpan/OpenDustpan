@@ -23,7 +23,7 @@
 
 ## 4. Open and delivery
 
-- [ ] 4.1 `Service.OpenForJob` reads the pins, checks the authority, the retraction and the refusal table again, and writes the audit entry with the job, the phase and the unit before it answers. Removal and denial entry test: `TestOpenForJob`, with a failing audit store, a secret below a computed map, and 193 mask forms. Check: `go test -run TestOpenForJob ./pkg/profile/profiletest/`.
+- [ ] 4.1 `Service.OpenForJob` reads the pins, checks the location against the settings of the unit, the authority, the retraction and the refusal table again, and writes the audit entry with the job, the phase and the unit before it answers. Removal and denial entry test: `TestOpenForJob`, with a failing audit store, a secret below a computed map, and 193 mask forms. Check: `go test -run TestOpenForJob ./pkg/profile/profiletest/`.
 - [ ] 4.2 `profile.CheckRunVariable`, with one hostile row for each name and prefix of the rule. Check: `go test -run TestCheckRunVariable ./pkg/profile/`.
 - [ ] 4.3 The credentials route opens before it issues the token, and answers a step of the role `tool` only. Removal and denial entry test: `TestCredentialsProfileHostile`. Check: `go test -run TestCredentials ./internal/api/runnerapi/`.
 - [ ] 4.4 The launcher masks, writes and passes them, checks each variable again, and `refuseStep` no longer refuses a profile. `AssignmentVersion` rises, with its rows in `TestAssignmentVersionFields`. Removal test: `TestProfileDelivery`. Check: `go test ./pkg/launcher/... ./pkg/runner/...`.
@@ -31,5 +31,5 @@
 ## 5. The exit step
 
 - [ ] 5.1 The e2e step with the real runner and OpenTofu, on SQLite and PostgreSQL: a plan reads a variable, a file and a secret of its profile; the job log holds no secret; a new revision changes the next job and not the job that ran. Check: `go test -tags e2e -run TestProfileInRunnerJob ./e2e/`.
-- [ ] 5.2 `docs/guides/profiles-in-jobs.md`, with three warnings: the code of the unit and a holder of `unit:define-steps` can read each value; an attachment on a namespace refuses each plan of an unprotected branch in it; a drift check follows the same rules. The page also says that an attachment on a namespace gives its values to each unit of it, also to a unit that is made later. Check: `make docs-lint`, and the usability walk from the page alone.
+- [ ] 5.2 `docs/guides/profiles-in-jobs.md`, with three warnings: the code of a protected branch and a holder of `unit:define-steps` can read each value; an attachment on a namespace refuses each plan of an unprotected branch in it; a drift check follows the same rules. The page also says that an attachment on a namespace gives its values to each unit of it, also to a unit that is made later. It also names the rule about another connection or repository. Check: `make docs-lint`, and the usability walk from the page alone.
 - [ ] 5.3 `GLOSSARY.md`: "Profile attachment" and "Attachment authority", each with its _Avoid_ line. Check: `make docs-lint`.

@@ -127,9 +127,10 @@ type profileFixer interface {
 	FixProfiles(ctx context.Context, unit identity.Object) ([]ProfilePin, error)
 	// HasProfiles tells if an attachment covers the unit. It checks no authority.
 	HasProfiles(ctx context.Context, unit identity.Object) (bool, error)
-	// OwnLocation tells if the connection and the repository of l are those of the
-	// settings of the unit, or of the default of its namespace.
-	OwnLocation(ctx context.Context, unit identity.Object, l Location) (bool, error)
+	// CheckLocation answers ErrSecretsWithheld when the connection or the repository of
+	// l is not that of the settings of the unit, or of the default of its namespace. The
+	// error names the setting that differs.
+	CheckLocation(ctx context.Context, unit identity.Object, l Location) error
 }
 
 func NewProfilePin(p ProfilePinParams) (ProfilePin, error) // ErrInvalid
@@ -244,7 +245,22 @@ that the caller may read, and gives the count of all.
 and its branch `main` would count as protected. So the start also compares the
 connection and the repository of the effective location with the settings of the
 unit. A webhook start names a location with the same repository and another ref, so
-it passes this check, and the ref rule decides.
+it passes this check, and the ref rule decides (ADR 409 decision 1).
+
+The rule is a decision of the lead (2026-12-22). No ADR has it.
+
+- **What it compares.** The connection by its stable ID. The settings of a unit hold no
+  ID of a repository, only its path, so the check compares the exact path. A git host
+  may give a free path to another repository after a rename. That repository must then
+  also be one that the connection can read.
+- **When.** At the job start, and at each open for the job, because the settings of the
+  unit can change in between. The open compares the location in the stored job with the
+  settings of that time. A difference fails the step. The ref rule needs no second
+  check: the stored job holds the ref.
+- **The refusal.** It names the setting that differs, `connection` or `repository`, and
+  writes an audit entry.
+- **What it does not compare.** The directory. Another directory of a protected branch
+  holds reviewed code too.
 
 A holder of `unit:define-steps` can write a step that reads each value of the
 profile. The guide says this. The rule does not try to stop it (ADR 203 decision 4:
@@ -424,7 +440,7 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
 | Job start | job service | protected ref, own location, no pins from the planner | `TestStartProfiles` |
 | Job start | profile service | authority, retracted revision, references by ID, the refusal table | `TestFixForUnit` |
 | Credentials request | runner API | a step of the role `tool` of the live phase only | `TestCredentialsProfileHostile` |
-| Job open | service | pins only, authority again, retraction again, the refusal table again, limits | `TestOpenForJob` |
+| Job open | service | pins only, location again, authority again, retraction again, the refusal table again, limits | `TestOpenForJob` |
 | Files and variables | launcher | `CheckRunVariable` again, clash with the step, size, mask before write | `TestProfileDelivery` |
 
 Each refusal after the session check writes one audit entry with the outcome
