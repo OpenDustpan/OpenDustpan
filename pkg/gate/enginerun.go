@@ -98,15 +98,16 @@ func (r *gateRun) askUnits(ctx context.Context, schema Schema, from, to int, gat
 	answers, err := r.svc.askEngine(ctx, r.change, schema, r.units[from:to], checked)
 	r.engine.note(err)
 
-	for i := from; i < to; i++ {
-		if err != nil {
+	if err != nil {
+		for i := from; i < to; i++ {
 			r.engine.unitErrs[i] = err
-
-			continue
 		}
 
-		r.engine.answers[i] = answers[i-from]
+		return
 	}
+
+	// askEngine gives one answer for each unit.
+	copy(r.engine.answers[from:to], answers)
 }
 
 // skips reports whether an error of the gate g counts as no match. err is the
