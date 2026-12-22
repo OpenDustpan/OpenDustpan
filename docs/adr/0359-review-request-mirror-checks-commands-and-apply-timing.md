@@ -8,6 +8,11 @@ Changes:
 - Extends ADR 299 decision 15: the apply timing decides if an apply can run before the merge.
 - Extends ADR 299 decision 25: the checks and the table in the plan comment.
 
+Changed by:
+
+- ADR 436 extends decision 3: the name of the summary check, and which plan states make it pass, fail or stay pending.
+- ADR 436 extends decision 9: the values of the apply timing, and the order of resolution between the levels.
+
 ## Context
 
 [RFC 27](../rfc/0027-pull-request-automation.md) asks how a review request shows plans, takes approvals and starts work. ADR 299 records the review modes and the plan comment that the server edits in place (decision 25). ADR 271 decision 7 and ADR 300 decision 9 record the comment commands. On 18 October 2026 the owner answered four more questions of the RFC. No ADR records these answers. This ADR records them and nothing else.
