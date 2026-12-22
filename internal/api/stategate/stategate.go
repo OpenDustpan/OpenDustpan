@@ -214,9 +214,10 @@ type Recorder func(ctx context.Context, reason string)
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
-//   - Unavailable is the error of a store that cannot take the decision
-//     record. It is not a decision of a gate: the adapter answers the 503 of
-//     every other write path for it, and the client may retry.
+//   - Unavailable is the error of a store that is lost or that cannot take the
+//     decision record. It is not a decision of a gate: the adapter answers the
+//     503 of every other write path for it, and the client may retry. A lost
+//     store writes no audit entry, because nobody was denied.
 //   - Refusal is the refusal that the client must keep. Code is its code of
 //     the catalog, and Detail is its text on one line.
 //
@@ -364,6 +365,12 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	// write is refused and no gate sees an empty fact. The refusal and the
 	// audit entry name the cause.
 	if w.StateErr != nil {
+		// A lost store is an outage and not a refusal: the client sends the
+		// write again. The write still does not go on.
+		if errors.Is(w.StateErr, namespace.ErrUnavailable) {
+			return storeLost(ctx, log, w, w.StateErr), true
+		}
+
 		faultlog.LogFault(
 			ctx,
 			log,
@@ -376,6 +383,16 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	}
 
 	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
+}
+
+// storeLost returns the Outcome of a write while the store is lost. The write
+// does not go on. The log has the outage, and the audit log has no entry: no
+// gate and no rule denied the principal.
+func storeLost(ctx context.Context, log *slog.Logger, w Write, err error) Outcome {
+	log.WarnContext(ctx, "state write not decided: the store is not available",
+		slog.String("object", w.Unit.String()), slog.Any("error", err))
+
+	return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could
@@ -420,7 +437,11 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// another instance or run later. The check reads the chain of the error,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
-	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return storeLost(ctx, log, w, err)
+	}
+
+	if errors.Is(err, schema.ErrBinaryBelowMinimum) {
 		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
 		record(ctx, "the store cannot take the decision record")

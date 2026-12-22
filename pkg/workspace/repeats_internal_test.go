@@ -19,6 +19,10 @@ func TestStateVersionRepeats(t *testing.T) {
 
 	first := version("lock-1", "alice", receipt)
 
+	newer, foreign := first, first
+	newer.Serial = 1
+	foreign.Lineage = "other"
+
 	cases := []struct {
 		name          string
 		sent, current StateVersion
@@ -29,6 +33,8 @@ func TestStateVersionRepeats(t *testing.T) {
 			name: "no lock", sent: version("", "alice", receipt), current: version("", "alice", receipt), want: false,
 		},
 		{name: "another lock", sent: version("lock-2", "alice", receipt), current: first, want: false},
+		{name: "another serial", sent: newer, current: first, want: false},
+		{name: "another lineage", sent: foreign, current: first, want: false},
 		{name: "another holder", sent: version("lock-1", "bob", receipt), current: first, want: false},
 		{
 			name: "other bytes of the same size",
