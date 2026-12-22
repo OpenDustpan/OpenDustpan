@@ -353,7 +353,8 @@ func TestRepeatedStateWriteAddsNoRow(t *testing.T) {
 	lab.want(write, http.StatusOK)
 
 	if got := lab.writeRows(); got != after {
-		t.Fatalf("the repeat: %+v, then %+v, want no new row", after, got)
+		t.Fatalf("the repeat: %+v, then %+v, want no new row; the newest audit entries: %v",
+			after, got, lab.newestAudits())
 	}
 }
 
@@ -381,6 +382,30 @@ func (l *lostLab) writeRows() writeRows {
 	}
 
 	return rows
+}
+
+// newestAudits returns the scope, the subject, the action and the object of the
+// newest audit entries.
+func (l *lostLab) newestAudits() []string {
+	l.t.Helper()
+
+	conn, err := pgx.Connect(l.t.Context(), l.cluster.SchemaURL())
+	if err != nil {
+		l.t.Fatalf("connect: %v", err)
+	}
+
+	rows, err := conn.Query(l.t.Context(), `SELECT concat_ws(' ', namespace, sequence, subject, action, object)
+		FROM audit_entries ORDER BY at_ms DESC, sequence DESC LIMIT 4`)
+	if err != nil {
+		l.t.Fatalf("read the newest audit entries: %v", errors.Join(err, conn.Close(l.t.Context())))
+	}
+
+	entries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err = errors.Join(err, conn.Close(l.t.Context())); err != nil {
+		l.t.Fatalf("read the newest audit entries: %v", err)
+	}
+
+	return entries
 }
 
 // updatePathOf returns the update path of the stack of the lab.
