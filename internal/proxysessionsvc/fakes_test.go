@@ -287,6 +287,13 @@ func newFixture(t *testing.T) fixture {
 func newFixtureWith(t *testing.T, claimJob string, operation job.Operation) fixture {
 	t.Helper()
 
+	return newFixtureOf(t, claimJob, operation, job.StateRunning)
+}
+
+// newFixtureOf is newFixtureWith with the state of the job given.
+func newFixtureOf(t *testing.T, claimJob string, operation job.Operation, state job.State) fixture {
+	t.Helper()
+
 	namespaces, secrets := openSecrets(t)
 
 	webUnit, err := identity.UnitObject("pulumi", nsAcme, "web-prod")
@@ -297,6 +304,7 @@ func newFixtureWith(t *testing.T, claimJob string, operation job.Operation) fixt
 	var j job.Job
 
 	j.ID = jobWeb
+	j.State = state
 	j.Spec.Unit = webUnit.WithUnitID(unitWeb)
 	j.Spec.Operation = operation
 	j.Phases = make([]job.Phase, 1)

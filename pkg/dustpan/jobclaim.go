@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -25,12 +27,13 @@ type jobClaimReader interface {
 type jobClaimSubjects struct {
 	inner gate.SubjectSource
 	jobs  jobClaimReader
+	now   func() time.Time
 }
 
 // newJobClaimSubjects returns the subject source that adds the job claim of a
 // job token to the subjects of inner. It is the only way to build one.
 func newJobClaimSubjects(jobs jobClaimReader, inner gate.SubjectSource) jobClaimSubjects {
-	return jobClaimSubjects{inner: inner, jobs: jobs}
+	return jobClaimSubjects{inner: inner, jobs: jobs, now: time.Now}
 }
 
 // Subject implements gate.SubjectSource.
@@ -61,9 +64,29 @@ func (s jobClaimSubjects) Subject(ctx context.Context, p identity.Principal) (ga
 	return subject, nil
 }
 
+// withClock returns s with the clock of the server. A nil now keeps the system clock.
+func (s jobClaimSubjects) withClock(now func() time.Time) jobClaimSubjects {
+	if now != nil {
+		s.now = now
+	}
+
+	return s
+}
+
 // claim reads the job with the ID id and returns its claim. A job that does
 // not resolve, an empty ID and a terminal job are denied.
 func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim, error) {
+	j, err := s.read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return jobClaimOf(j)
+}
+
+// read returns the job with the ID id when it holds its unit. A job that does not
+// resolve, an empty ID and a job that does not hold its unit are denied.
+func (s jobClaimSubjects) read(ctx context.Context, id string) (*job.Job, error) {
 	// A server with no job store issues no job claim: it fails closed.
 	if s.jobs == nil {
 		return nil, fmt.Errorf("%w: the server has no job store to read the job token", identity.ErrDenied)
@@ -92,8 +115,20 @@ func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim,
 		return nil, fmt.Errorf("%w: job %q is %s and takes no state write", identity.ErrDenied, id, j.State)
 	}
 
+	// Defense in depth: the job token ends at the same time. This check does not rely on
+	// it: a write can begin before that time and ask again after it.
+	cancel := runner.SessionCancel{Requested: j.State == job.StateCanceling, At: j.StateChangedAt}
+	if err = runner.CheckSessionRenew(cancel, s.now()); err != nil {
+		return nil, fmt.Errorf("%w: the time after the cancel of job %q ended: %w", identity.ErrDenied, id, err)
+	}
+
+	return &j, nil
+}
+
+// jobClaimOf returns the claim of the job j. A job with no current phase is denied.
+func jobClaimOf(j *job.Job) (*gate.JobClaim, error) {
 	if j.Current < 0 || j.Current >= len(j.Phases) {
-		return nil, fmt.Errorf("%w: job %q has no phase at index %d", identity.ErrDenied, id, j.Current)
+		return nil, fmt.Errorf("%w: job %q has no phase at index %d", identity.ErrDenied, j.ID, j.Current)
 	}
 
 	return &gate.JobClaim{
@@ -139,11 +174,8 @@ func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unit
 		return err
 	}
 
-	holds := unitID != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
-		return u.Tool() == tool && u.UnitID() == unitID
-	})
-	if !holds {
-		return fmt.Errorf("%w: job %s does not hold the %s unit %s", identity.ErrDenied, claim.Job, tool, unitID)
+	if holdErr := holdsUnit(claim, tool, unitID); holdErr != nil {
+		return holdErr
 	}
 
 	if !claim.PassedApply {
@@ -153,6 +185,43 @@ func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unit
 			claim.Phase,
 			claim.Job,
 		)
+	}
+
+	return nil
+}
+
+// CheckLock answers whether the job may take the lock. A canceling job takes no lock: it only
+// writes the state under the lock that it has, and releases it.
+func (w jobStateWrites) CheckLock(ctx context.Context, jobID string, id workspace.ID) error {
+	j, err := w.claims.read(ctx, jobID)
+	if err != nil {
+		return err
+	}
+
+	claim, err := jobClaimOf(j)
+	if err != nil {
+		return err
+	}
+
+	if holdErr := holdsUnit(claim, workspace.InventoryTool, id.String()); holdErr != nil {
+		return holdErr
+	}
+
+	if j.State == job.StateCanceling {
+		return fmt.Errorf("%w: job %s is canceling and takes no lock", identity.ErrDenied, claim.Job)
+	}
+
+	return nil
+}
+
+// holdsUnit returns an error that wraps identity.ErrDenied unless a unit of claim is
+// the unit of tool with the stable ID unitID. It never compares the name.
+func holdsUnit(claim *gate.JobClaim, tool, unitID string) error {
+	holds := unitID != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
+		return u.Tool() == tool && u.UnitID() == unitID
+	})
+	if !holds {
+		return fmt.Errorf("%w: job %s does not hold the %s unit %s", identity.ErrDenied, claim.Job, tool, unitID)
 	}
 
 	return nil

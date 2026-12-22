@@ -281,7 +281,7 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 		c.id,
 		c.p.Subject,
 		c.reason,
-		c.p.JobTokenID(),
+		c.p.JobMark(),
 	)
 
 	switch {

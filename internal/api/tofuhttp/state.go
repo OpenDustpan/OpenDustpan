@@ -16,10 +16,11 @@ import (
 func (h *Handler) stateRoutes() []Route {
 	return []Route{
 		{
-			Method:  http.MethodGet,
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitRead, identity.ActionUnitReadSecrets},
-			Serve:   h.getState,
+			Method:    http.MethodGet,
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitRead, identity.ActionUnitReadSecrets},
+			LastWrite: false,
+			Serve:     h.getState,
 		},
 	}
 }

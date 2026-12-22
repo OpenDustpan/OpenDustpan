@@ -166,7 +166,11 @@ type Route struct {
 	Method  string
 	Path    string
 	Actions []identity.Action
-	Serve   func(w http.ResponseWriter, r *http.Request, c call)
+	// LastWrite marks a route that writes state under the lock of the caller, or
+	// that releases this lock. The job token of a canceling job may use these
+	// routes and no other, so that a tool that a cancel stops can save its state.
+	LastWrite bool
+	Serve     func(w http.ResponseWriter, r *http.Request, c call)
 }
 
 // NewHandler returns a Handler. Every Config field is required.
@@ -297,6 +301,11 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 			h.writeError(ctx, w, err)
 
 			return
+		}
+
+		if route.LastWrite {
+			ctx = identity.WithLastWrite(ctx)
+			r = r.WithContext(ctx)
 		}
 
 		for _, action := range route.Actions {
