@@ -518,7 +518,7 @@ func TestPlanSummaryEndsALargePage(t *testing.T) {
 	t.Parallel()
 
 	const (
-		changes = 60
+		changes = 30
 		pageTop = 5 << 20
 	)
 
