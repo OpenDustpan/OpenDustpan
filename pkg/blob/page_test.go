@@ -163,7 +163,7 @@ func TestWalkAfter(t *testing.T) {
 
 	store := putKeys(t, n)
 
-	var all []blob.Key
+	all := make([]blob.Key, 0, n)
 
 	err := blob.Walk(t.Context(), store, "a/", func(o blob.Object) error {
 		all = append(all, o.Key)
