@@ -17,6 +17,14 @@ import (
 func queuedApply(t *testing.T, env *artifactEnv) job.Job {
 	t.Helper()
 
+	return queuedApplyWith(t, env, func(*job.Job) {})
+}
+
+// queuedApplyWith is queuedApply with a job that change edits before the store
+// gets it.
+func queuedApplyWith(t *testing.T, env *artifactEnv, change func(*job.Job)) job.Job {
+	t.Helper()
+
 	env.cfg.authorizer = allowAllAuthorizer{}
 	env.cfg.durableStore = env.store.DurableOperations()
 
@@ -37,6 +45,7 @@ func queuedApply(t *testing.T, env *artifactEnv) job.Job {
 	j := artifactRouteJobValue(t, env.ns.Name, logRef)
 	j.Spec.Operation, j.Spec.Unit, j.Current = job.OperationApply, live, 1
 	j.Phases = append(j.Phases, phase)
+	change(&j)
 
 	created, _, err := env.cfg.jobStore.Create(t.Context(), j, nil, env.ns.Fence(), nil)
 	if err != nil {

@@ -250,6 +250,10 @@ type ServiceConfig struct {
 	// closed), so a missing field fails closed. The server builds it from the
 	// same policy that it gives to the HTTP handler and to the job store.
 	FreshGuard freshstep.Guard
+	// DispatchQueued dispatches a job at the approval that opens its last gate.
+	// The server gives it Reconciler.DispatchQueued. Nil leaves the job to the
+	// next run of the reconcile.
+	DispatchQueued func(ctx context.Context, id ID) error
 }
 
 // NewFreshGuard returns the Guard of a destroy approval over the policy p.
@@ -273,29 +277,30 @@ func NewFreshGuard(p freshstep.Policy) (freshstep.Guard, error) {
 // service is the Service of this package. It starts, reads, cancels,
 // approves and confirms a job, and redacts its logs.
 type service struct {
-	store        Store
-	units        UnitResolver
-	planner      Planner
-	refProtected RefProtected
-	executors    map[ExecutorKind]Executor
-	decider      Decider
-	authorizer   identity.Authorizer
-	gates        GateGuard
-	fences       FenceSource
-	denials      DenialAuditor
-	freezes      FreezeStore
-	switches     func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
-	now          func() time.Time
-	newID        func() ID
-	log          *slog.Logger
-	approvers    gate.ApproverPolicy
-	groups       GroupReader
-	principals   PrincipalIDs
-	owners       UnitOwnerReader
-	groupNames   GroupNames
-	maxPlanAge   time.Duration
-	artifacts    ArtifactStore
-	fresh        freshstep.Guard
+	store          Store
+	units          UnitResolver
+	planner        Planner
+	refProtected   RefProtected
+	executors      map[ExecutorKind]Executor
+	decider        Decider
+	authorizer     identity.Authorizer
+	gates          GateGuard
+	fences         FenceSource
+	denials        DenialAuditor
+	freezes        FreezeStore
+	switches       func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
+	now            func() time.Time
+	newID          func() ID
+	log            *slog.Logger
+	approvers      gate.ApproverPolicy
+	groups         GroupReader
+	principals     PrincipalIDs
+	owners         UnitOwnerReader
+	groupNames     GroupNames
+	maxPlanAge     time.Duration
+	artifacts      ArtifactStore
+	fresh          freshstep.Guard
+	dispatchQueued func(ctx context.Context, id ID) error
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -339,14 +344,15 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		newID:        cfg.NewID,
 		log:          cfg.Log,
 		// A nil policy is the closed one: it counts no signature (fail closed).
-		approvers:  gate.ApproverPolicy{Production: true, IsDev: nil},
-		groups:     cfg.Groups,
-		principals: cfg.Principals,
-		owners:     cfg.Owners,
-		groupNames: cfg.GroupNames,
-		maxPlanAge: DefaultMaxPlanAge,
-		artifacts:  cfg.Artifacts,
-		fresh:      cfg.FreshGuard,
+		approvers:      gate.ApproverPolicy{Production: true, IsDev: nil},
+		groups:         cfg.Groups,
+		principals:     cfg.Principals,
+		owners:         cfg.Owners,
+		groupNames:     cfg.GroupNames,
+		maxPlanAge:     DefaultMaxPlanAge,
+		artifacts:      cfg.Artifacts,
+		fresh:          cfg.FreshGuard,
+		dispatchQueued: cfg.DispatchQueued,
 	}
 
 	if cfg.Approvers != nil {

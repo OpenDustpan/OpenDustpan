@@ -96,11 +96,11 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
+		// The reconcile: setJobParts sets it.
+		DispatchQueued: nil,
 	}
 
-	setJobRefProtected(&svcCfg, cfg)
-
-	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+	if err := setJobParts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
 	}
 
@@ -110,6 +110,23 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobParts sets the ports of c that the server can lack: the source filters,
+// the dispatch at an approval and the store of the job logs.
+func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	setJobRefProtected(c, cfg)
+
+	reconciler, err := newJobReconciler(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if reconciler != nil {
+		c.DispatchQueued = reconciler.DispatchQueued
+	}
+
+	return setJobArtifacts(c, svc, cfg)
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,

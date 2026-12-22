@@ -587,7 +587,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	}
 
 	for _, o := range opts {
@@ -1223,7 +1223,7 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	}
 
 	change(&cfg)
@@ -1948,7 +1948,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Principals:   nil,
 			Owners:       nil, GroupNames: nil,
 			Artifacts:  nil,
-			FreshGuard: freshstep.Guard{},
+			FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 		}
 	}
 

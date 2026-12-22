@@ -324,7 +324,8 @@ The rules:
   the code `access.denied` and it names `job:cancel`.
 
 When the last approval arrives, the job goes to `queued`, and the server dispatches
-the apply phase when no freeze, lock or other change holds the unit. If the state of
+the apply phase at once when no freeze, lock or other change holds the unit. If one of
+them holds the unit, the server tries again each minute. If the state of
 the unit changed after the plan, the dispatch refuses the approvals, and the job plans
 again.
 

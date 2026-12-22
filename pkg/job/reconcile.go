@@ -201,7 +201,21 @@ type ReconcileResult struct {
 // read of the orphans is logged and counted, and the run goes on. A job that it cannot change is
 // in the result and in the log, not in the error.
 func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
-	run := reconcileRun{
+	run := r.newRun()
+
+	steps := []func(context.Context) error{run.endOrphans, run.expire, run.dispatchQueued}
+	for _, step := range steps {
+		if err := step(ctx); err != nil {
+			return run.res, err
+		}
+	}
+
+	return run.res, nil
+}
+
+// newRun returns the state of a run that starts now.
+func (r *Reconciler) newRun() *reconcileRun {
+	return &reconcileRun{
 		r:       r,
 		now:     r.cfg.Now().UTC(),
 		fences:  make(map[namespace.Name]namespace.Fence),
@@ -217,15 +231,6 @@ func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 			Failed:     0,
 		},
 	}
-
-	steps := []func(context.Context) error{run.endOrphans, run.expire, run.dispatchQueued}
-	for _, step := range steps {
-		if err := step(ctx); err != nil {
-			return run.res, err
-		}
-	}
-
-	return run.res, nil
 }
 
 // reconcileRun is the state of one run: its time, the fences that it read and
