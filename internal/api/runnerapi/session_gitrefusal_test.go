@@ -462,11 +462,8 @@ func TestStepEndGitRefusalKeys(t *testing.T) {
 func TestStepEndGitRefusalFlushesTheLimiter(t *testing.T) {
 	t.Parallel()
 
-	var ahead atomic.Int64
-
-	limiter := denylimit.New(limiterConfig(0, func() time.Time {
-		return time.Now().Add(time.Duration(ahead.Load()))
-	}))
+	clock := newFakeClock()
+	limiter := denylimit.New(limiterConfig(0, clock.Now))
 	other := denylimit.Key{Principal: "other", Action: "other:action", Kind: "k", Scope: "s"}
 
 	for range 3 {
@@ -476,7 +473,7 @@ func TestStepEndGitRefusalFlushesTheLimiter(t *testing.T) {
 	s, log := newAuditedSessionEnv(t, wiringBackends()[0], limiter)
 	l := s.launch()
 
-	ahead.Store(int64(2 * denylimit.DefaultWindow))
+	clock.Advance(2 * denylimit.DefaultWindow)
 
 	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
 	l.expect(t, "end", gitRefusalEnd(l, manyGitRefusals(1)), http.StatusNoContent, "")
@@ -531,11 +528,8 @@ func TestStepEndGitRefusalAbortedRequest(t *testing.T) {
 
 	const repeats = 4
 
-	var ahead atomic.Int64
-
-	limiter := denylimit.New(limiterConfig(0, func() time.Time {
-		return time.Now().Add(time.Duration(ahead.Load()))
-	}))
+	clock := newFakeClock()
+	limiter := denylimit.New(limiterConfig(0, clock.Now))
 
 	for range 3 {
 		limiter.Allow(denylimit.Key{Principal: "other", Action: "other:action", Kind: "k", Scope: "s"})
@@ -555,7 +549,7 @@ func TestStepEndGitRefusalAbortedRequest(t *testing.T) {
 
 	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
 
-	ahead.Add(int64(2 * denylimit.DefaultWindow))
+	clock.Advance(2 * denylimit.DefaultWindow)
 
 	for range 1 + repeats {
 		l.expect(t, "aborted end", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
@@ -575,7 +569,7 @@ func TestStepEndGitRefusalAbortedRequest(t *testing.T) {
 		t.Fatal("the count of the other key has no entry")
 	}
 
-	ahead.Add(int64(2 * denylimit.DefaultWindow))
+	clock.Advance(2 * denylimit.DefaultWindow)
 	l.expect(t, "end in the next window", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
 
 	got = log.gitRefusalEntries()
