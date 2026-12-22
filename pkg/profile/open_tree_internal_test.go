@@ -5,15 +5,21 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // endingContext ends after a number of checks, as a request that the caller
 // cancels during the work.
-type endingContext struct {
-	context.Context
+type endingContext struct{ checks int }
 
-	checks int
-}
+// Deadline implements context.Context.
+func (*endingContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+// Done implements context.Context.
+func (*endingContext) Done() <-chan struct{} { return nil }
+
+// Value implements context.Context.
+func (*endingContext) Value(any) any { return nil }
 
 // Err implements context.Context.
 func (c *endingContext) Err() error {
@@ -53,7 +59,7 @@ func TestMergeStopsWhenTheContextEnds(t *testing.T) {
 
 	var root Profile
 
-	err := dst.merge(&endingContext{Context: t.Context(), checks: checks}, src, root)
+	err := dst.merge(&endingContext{checks: checks}, src, root)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("merge error = %v, want context.Canceled", err)
 	}
