@@ -64,12 +64,14 @@ type Tx interface {
 	// Insert stores r, and reports false when a live row of the namespace has
 	// the key. It reads the namespace ID from the name.
 	Insert(ctx context.Context, r *Row) (bool, error)
-	// Link links the snapshot to the job. A second call changes nothing.
-	Link(ctx context.Context, id, job string) error
+	// Link links the snapshot to the job at the time atMs. A second call
+	// changes the time only.
+	Link(ctx context.Context, id, job string, atMs int64) error
 	// End writes the state, the pack, the reason and the end time of r.
 	End(ctx context.Context, r *Row) error
-	// InUse reports whether an open job names the snapshot.
-	InUse(ctx context.Context, id string) (bool, error)
+	// InUse reports whether an open job names the snapshot, or whether the
+	// link of a job or the end of a job is at beforeMs or later.
+	InUse(ctx context.Context, id string, beforeMs int64) (bool, error)
 	// Delete removes the row and its links.
 	Delete(ctx context.Context, id string) error
 }
@@ -94,7 +96,12 @@ func Begin(
 		return none, false, err
 	}
 
-	err = tx.Link(ctx, row.ID, job)
+	now, err := tx.NowMs(ctx)
+	if err != nil {
+		return none, false, err
+	}
+
+	err = tx.Link(ctx, row.ID, job, now)
 	if err != nil {
 		return none, false, err
 	}
@@ -124,48 +131,49 @@ func checkBegin(r *source.Request, job string, fence namespace.Fence) error {
 	return nil
 }
 
+// beginTries is the number of times that Begin looks for a live row and inserts
+// one. A try fails only when another transaction inserts a live row and a third
+// one ends or deletes it before this one reads it.
+const beginTries = 5
+
 // liveRow returns the live row of r, or inserts one. When another transaction
-// inserts the row first, the insert reports false and the second read gives
-// that row.
+// inserts the row first, the insert reports false and the next try reads that
+// row.
 func liveRow(ctx context.Context, tx Tx, r *source.Request) (Row, bool, error) {
 	key := source.SnapshotKey(r)
+	made := false
 
-	row, found, err := tx.Live(ctx, r.Namespace, key)
-	if err != nil || found {
-		return row, false, err
+	for range beginTries {
+		row, found, err := tx.Live(ctx, r.Namespace, key)
+		if err != nil || found {
+			return row, made, err
+		}
+
+		if made, err = insert(ctx, tx, r, key); err != nil {
+			return Row{}, false, err
+		}
 	}
 
+	return Row{}, false, fmt.Errorf("%w: the live snapshot of the commit changed; start again", source.ErrConflict)
+}
+
+// insert stores a new row for r, and reports false when a live row exists.
+func insert(ctx context.Context, tx Tx, r *source.Request, key string) (bool, error) {
 	request, err := encodeRequest(r)
 	if err != nil {
-		return Row{}, false, err
+		return false, err
 	}
 
 	now, err := tx.NowMs(ctx)
 	if err != nil {
-		return Row{}, false, err
+		return false, err
 	}
 
-	made, err := tx.Insert(ctx, &Row{
+	return tx.Insert(ctx, &Row{
 		ID: ident.NewID(source.SnapshotIDPrefix), NamespaceID: "", Namespace: r.Namespace.String(), SnapshotKey: key,
 		Request: request, State: stateFetching, PackBlob: "", PackSha256: "", PackSize: 0, Reason: "",
 		CreatedAtMs: now, EndedAtMs: 0,
 	})
-	if err != nil {
-		return Row{}, false, err
-	}
-
-	row, found, err = tx.Live(ctx, r.Namespace, key)
-
-	switch {
-	case err != nil:
-		return Row{}, false, err
-	case !found:
-		// The other transaction ended its snapshot between the two statements.
-		return Row{}, false, fmt.Errorf("%w: the live snapshot of the commit changed; start again",
-			source.ErrConflict)
-	default:
-		return row, made, nil
-	}
 }
 
 // Complete implements source.Store.Complete over tx.
@@ -222,25 +230,39 @@ func Fail(ctx context.Context, tx Tx, id, reason string, fence namespace.Fence) 
 
 // Delete implements source.Store.Delete over tx. The lock of the row makes a
 // concurrent Begin wait, so no job links to a snapshot that Delete removes.
-func Delete(ctx context.Context, tx Tx, id string, fence namespace.Fence) error {
+func Delete(ctx context.Context, tx Tx, id string, before time.Time, fence namespace.Fence) error {
 	if _, err := lockedRow(ctx, tx, id, fence); err != nil {
 		return err
 	}
 
-	used, err := tx.InUse(ctx, id)
+	// Each snapshot has a link from its creation, so the links also cover the
+	// time of the creation.
+	used, err := tx.InUse(ctx, id, before.UnixMilli())
 	if err != nil {
 		return err
 	}
 
 	if used {
-		return fmt.Errorf("%w: an open job uses snapshot %s", source.ErrConflict, id)
+		return fmt.Errorf("%w: snapshot %s is in use, or was in use a short time ago", source.ErrConflict, id)
 	}
 
 	return tx.Delete(ctx, id)
 }
 
+// ValidLookup reports whether a snapshot with this ID can exist in a namespace
+// with this name. A database refuses some other texts with an error of its own.
+func ValidLookup(ns namespace.Name, id string) bool {
+	_, err := namespace.ParseName(ns.String())
+
+	return err == nil && source.ValidID(id)
+}
+
 // lockedRow returns the row id of the namespace of the fence.
 func lockedRow(ctx context.Context, tx Tx, id string, fence namespace.Fence) (Row, error) {
+	if !source.ValidID(id) {
+		return Row{}, source.ErrNotFound
+	}
+
 	row, found, err := tx.Row(ctx, fence.Namespace, id)
 	if err != nil {
 		return Row{}, err
@@ -336,6 +358,12 @@ func Decode(row *Row) (source.Snapshot, error) {
 	r, err := decodeRequest(row.Namespace, row.Request)
 	if err != nil {
 		return none, fmt.Errorf("snapshot %s: %w", row.ID, err)
+	}
+
+	// Two jobs share a snapshot by its key, so a row whose request does not
+	// give its key would run the code of another commit.
+	if !source.ValidID(row.ID) || row.SnapshotKey != source.SnapshotKey(&r) {
+		return none, fmt.Errorf("snapshot %s: %w: key", row.ID, ErrCorrupt)
 	}
 
 	s := source.Snapshot{

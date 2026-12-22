@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/source"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	portsource "opendustpan.org/opendustpan/pkg/source"
 )
@@ -65,11 +66,18 @@ func allCases() []suiteCase {
 		{testCompleteInvalid, "complete refuses an invalid pack"},
 		{testFail, "fail keeps the first reason and the next begin starts again"},
 		{testFailInvalid, "fail refuses an invalid reason"},
+		{testStates, "expired and delete know each state of a job"},
 		{testExpired, "expired lists a snapshot after the end of its last job"},
+		{testExpiredLink, "expired and delete keep a snapshot of a job that starts"},
 		{testExpiredPage, "expired lists the oldest IDs of every namespace up to the limit"},
-		{testDelete, "delete refuses a snapshot of an open job and then removes it"},
+		{testDelete, "delete removes a snapshot and its links"},
 	}
 }
+
+// never is a time after every time of a case.
+//
+//nolint:gochecknoglobals // A constant of a type that Go has no constant for.
+var never = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 const (
 	nsAcme   namespace.Name = "acme"
@@ -79,8 +87,6 @@ const (
 	commitB = "89abcdef0123456789abcdef0123456789abcdef"
 
 	missingID = "src-missing"
-	running   = "running"
-	succeeded = "succeeded"
 
 	// page is a limit above the number of snapshots of each case.
 	page = 10
@@ -103,10 +109,10 @@ func Pack() source.Pack {
 	return source.Pack{Blob: source.NewPackBlob(), SHA256: strings.Repeat("ab", sha256.Size), Size: packBytes}
 }
 
-func begin(t *testing.T, h Harness, r source.Request, job string) source.Snapshot {
+func begin(t *testing.T, h Harness, r source.Request, jobID string) source.Snapshot {
 	t.Helper()
 
-	s, _, err := h.Store.Begin(t.Context(), r, job, h.Namespace(t, r.Namespace))
+	s, _, err := h.Store.Begin(t.Context(), r, jobID, h.Namespace(t, r.Namespace))
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
@@ -179,10 +185,10 @@ func testBeginAgain(t *testing.T, h Harness) {
 	fence := h.Namespace(t, nsAcme)
 	first := begin(t, h, Request(nsAcme), "job-1")
 
-	for _, job := range []string{"job-1", "job-2"} {
-		s, created, err := h.Store.Begin(t.Context(), Request(nsAcme), job, fence)
+	for _, id := range []string{"job-1", "job-2"} {
+		s, created, err := h.Store.Begin(t.Context(), Request(nsAcme), id, fence)
 		if err != nil || created || s.ID != first.ID {
-			t.Errorf("Begin for %s = %s, created %v, %v, want %s again", job, s.ID, created, err, first.ID)
+			t.Errorf("Begin for %s = %s, created %v, %v, want %s again", id, s.ID, created, err, first.ID)
 		}
 	}
 
@@ -270,9 +276,17 @@ func testBeginInvalid(t *testing.T, h Harness) {
 	_, _, err := h.Store.Begin(t.Context(), branch, "job-1", fence)
 	wantErr(t, "Begin with a branch", err, portsource.ErrInvalid)
 
-	for _, job := range []string{"", "1", "job-", "job-../x", "job-A", "job-1\n"} {
-		_, _, err = h.Store.Begin(t.Context(), Request(nsAcme), job, fence)
-		wantErr(t, fmt.Sprintf("Begin for the job %q", job), err, portsource.ErrInvalid)
+	for _, repository := range []string{"", "a\x00b", "\xff", strings.Repeat("a", page<<page)} {
+		r := Request(nsAcme)
+		r.Repository = repository
+
+		_, _, err = h.Store.Begin(t.Context(), r, "job-1", fence)
+		wantErr(t, fmt.Sprintf("Begin for the repository %.10q", repository), err, portsource.ErrInvalid)
+	}
+
+	for _, id := range []string{"", "1", "job-", "job-../x", "job-A", "job-1\n"} {
+		_, _, err = h.Store.Begin(t.Context(), Request(nsAcme), id, fence)
+		wantErr(t, fmt.Sprintf("Begin for the job %q", id), err, portsource.ErrInvalid)
 	}
 }
 
@@ -284,8 +298,10 @@ func testUnknownNamespace(t *testing.T, h Harness) {
 	_, _, err := h.Store.Begin(t.Context(), Request("nowhere"), "job-1", fence)
 	wantErr(t, "Begin", err, namespace.ErrNotFound)
 
-	_, err = h.Store.Get(t.Context(), "nowhere", missingID)
-	wantErr(t, "Get", err, source.ErrNotFound)
+	for _, name := range []namespace.Name{"nowhere", "", "a\x00", "\xff"} {
+		_, err = h.Store.Get(t.Context(), name, missingID)
+		wantErr(t, fmt.Sprintf("Get in %q", name), err, source.ErrNotFound)
+	}
 }
 
 func testFence(t *testing.T, h Harness) {
@@ -306,7 +322,7 @@ func testFence(t *testing.T, h Harness) {
 
 	wantErr(t, "Complete", h.Store.Complete(t.Context(), s.ID, Pack(), stale), namespace.ErrFenced)
 	wantErr(t, "Fail", h.Store.Fail(t.Context(), s.ID, "no access", stale), namespace.ErrFenced)
-	wantErr(t, "Delete", h.Store.Delete(t.Context(), s.ID, stale), namespace.ErrFenced)
+	wantErr(t, "Delete", h.Store.Delete(t.Context(), s.ID, never, stale), namespace.ErrFenced)
 
 	if got := getAcme(t, h, s.ID); got.Ready || got.Failed != "" {
 		t.Errorf("a refused write changed the snapshot: %+v", got)
@@ -321,12 +337,12 @@ func testForeignNamespace(t *testing.T, h Harness) {
 	globex := h.Namespace(t, nsGlobex)
 	id := begin(t, h, Request(nsAcme), "job-1").ID
 
-	for _, each := range []string{id, missingID, "", "'"} {
+	for _, each := range []string{id, missingID, "", "'", "src-1\x00", "src-\xff"} {
 		_, err := h.Store.Get(t.Context(), nsGlobex, each)
 		wantErr(t, "Get", err, source.ErrNotFound)
 		wantErr(t, "Complete", h.Store.Complete(t.Context(), each, Pack(), globex), source.ErrNotFound)
 		wantErr(t, "Fail", h.Store.Fail(t.Context(), each, "no access", globex), source.ErrNotFound)
-		wantErr(t, "Delete", h.Store.Delete(t.Context(), each, globex), source.ErrNotFound)
+		wantErr(t, "Delete", h.Store.Delete(t.Context(), each, never, globex), source.ErrNotFound)
 	}
 
 	if got := getAcme(t, h, id); got.Ready || got.Failed != "" {
@@ -437,31 +453,113 @@ func expired(t *testing.T, h Harness, at time.Time, limit int) []string {
 	return ids
 }
 
+// testStates checks each state of a job, so that a new state cannot keep the
+// code of a customer forever or delete the code of an open job.
+func testStates(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+
+	for _, state := range job.States() {
+		s := begin(t, h, Request(nsAcme), "job-1")
+		later := s.CreatedAt.Add(time.Hour)
+
+		h.SetJob(t, nsAcme, "job-1", string(state), s.CreatedAt)
+
+		if ids := expired(t, h, later, page); (len(ids) == 1) != state.Terminal() {
+			t.Errorf("Expired = %v for a job in the state %s, want the snapshot: %v", ids, state, state.Terminal())
+		}
+
+		err := h.Store.Delete(t.Context(), s.ID, later, fence)
+		if state.Terminal() && err != nil {
+			t.Errorf("Delete for a job in the state %s: %v", state, err)
+		}
+
+		if !state.Terminal() {
+			wantErr(t, "Delete for a job in the state "+string(state), err, source.ErrConflict)
+		}
+	}
+}
+
 func testExpired(t *testing.T, h Harness) {
 	t.Helper()
 
-	h.Namespace(t, nsAcme)
+	fence := h.Namespace(t, nsAcme)
+	s := begin(t, h, Request(nsAcme), "job-1")
+	hour := s.CreatedAt.Add(time.Hour)
+	end := hour.Add(time.Minute)
+
+	begin(t, h, Request(nsAcme), "job-2")
+	h.SetJob(t, nsAcme, "job-1", string(job.StateSucceeded), hour)
+
+	unused := func(what string, before time.Time) {
+		t.Helper()
+
+		if ids := expired(t, h, before, page); len(ids) != 0 {
+			t.Errorf("Expired = %v %s, want none", ids, what)
+		}
+
+		wantErr(t, "Delete "+what, h.Store.Delete(t.Context(), s.ID, before, fence), source.ErrConflict)
+	}
+
+	h.SetJob(t, nsAcme, "job-2", string(job.StateRunning), s.CreatedAt)
+	unused("while a job is open", end.Add(time.Hour))
+
+	h.SetJob(t, nsAcme, "job-2", string(job.StateCanceled), end)
+	unused("at the end of the last job", end)
+
+	list, err := h.Store.Expired(t.Context(), end.Add(time.Millisecond), page)
+	want := source.Expired{ID: s.ID, NamespaceID: s.NamespaceID, Namespace: nsAcme}
+
+	if err != nil || len(list) != 1 || list[0] != want {
+		t.Errorf("Expired after the end of the last job = %+v, %v, want %+v", list, err, want)
+	}
+}
+
+// laterTime returns a time of the store that is after every write before the
+// call. It starts snapshots of globex until the clock of the store moves.
+func laterTime(t *testing.T, h Harness) time.Time {
+	t.Helper()
+
+	var first time.Time
+
+	for i := 0; ; i++ {
+		r := Request(nsGlobex)
+		r.Repository = fmt.Sprintf("globex/clock-%d", i)
+
+		now := begin(t, h, r, "job-1").CreatedAt
+		if first.IsZero() {
+			first = now
+		}
+
+		if now.After(first) {
+			return now
+		}
+	}
+}
+
+// testExpiredLink proves that the time of a link counts alone. A job starts
+// between the read of Expired and Delete, and the row of the job does not exist
+// yet.
+func testExpiredLink(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+	h.Namespace(t, nsGlobex)
 
 	s := begin(t, h, Request(nsAcme), "job-1")
-	begin(t, h, Request(nsAcme), "job-2")
+	before := laterTime(t, h)
 
-	hour := s.CreatedAt.Add(time.Hour)
-	h.SetJob(t, nsAcme, "job-1", succeeded, hour)
-	h.SetJob(t, nsAcme, "job-2", running, s.CreatedAt)
-
-	if ids := expired(t, h, hour.Add(time.Hour), page); len(ids) != 0 {
-		t.Errorf("Expired = %v while a job is open, want none", ids)
+	if again := begin(t, h, Request(nsAcme), "job-1"); again.ID != s.ID {
+		t.Fatalf("Begin = %s, want %s again", again.ID, s.ID)
 	}
 
-	h.SetJob(t, nsAcme, "job-2", "canceled", hour.Add(time.Minute))
-
-	if ids := expired(t, h, hour.Add(time.Minute), page); len(ids) != 0 {
-		t.Errorf("Expired = %v at the end of the last job, want none", ids)
+	if ids := expired(t, h, before, source.MaxExpired); slices.Contains(ids, s.ID) {
+		t.Errorf("Expired = %v just after a job linked to it, want no %s", ids, s.ID)
 	}
 
-	if ids := expired(t, h, hour.Add(time.Hour), page); !slices.Equal(ids, []string{s.ID}) {
-		t.Errorf("Expired = %v after the end of the last job, want %s", ids, s.ID)
-	}
+	wantErr(t, "Delete just after a job linked to it", h.Store.Delete(t.Context(), s.ID, before, fence),
+		source.ErrConflict)
 }
 
 func testExpiredPage(t *testing.T, h Harness) {
@@ -470,31 +568,25 @@ func testExpiredPage(t *testing.T, h Harness) {
 	h.Namespace(t, nsAcme)
 	h.Namespace(t, nsGlobex)
 
-	// No row exists for these jobs, so only the creation time counts.
+	// No row exists for these jobs, so only the times of the links count.
 	a, b := begin(t, h, Request(nsAcme), "job-1"), begin(t, h, Request(nsGlobex), "job-2")
 	want := []string{a.ID, b.ID}
 	slices.Sort(want)
 
-	first := a.CreatedAt
-	if b.CreatedAt.Before(first) {
-		first = b.CreatedAt
-	}
-
-	if ids := expired(t, h, first, page); len(ids) != 0 {
+	if ids := expired(t, h, a.CreatedAt, page); len(ids) != 0 {
 		t.Errorf("Expired = %v at the creation, want none", ids)
 	}
 
-	later := first.Add(time.Hour)
-	if ids := expired(t, h, later, page); !slices.Equal(ids, want) {
+	if ids := expired(t, h, never, page); !slices.Equal(ids, want) {
 		t.Errorf("Expired = %v, want %v", ids, want)
 	}
 
-	if ids := expired(t, h, later, 1); !slices.Equal(ids, want[:1]) {
+	if ids := expired(t, h, never, 1); !slices.Equal(ids, want[:1]) {
 		t.Errorf("Expired with the limit 1 = %v, want %v", ids, want[:1])
 	}
 
 	for _, limit := range []int{-1, 0, source.MaxExpired + 1} {
-		_, err := h.Store.Expired(t.Context(), later, limit)
+		_, err := h.Store.Expired(t.Context(), never, limit)
 		wantErr(t, fmt.Sprintf("Expired with the limit %d", limit), err, portsource.ErrInvalid)
 	}
 }
@@ -504,20 +596,15 @@ func testDelete(t *testing.T, h Harness) {
 
 	fence := h.Namespace(t, nsAcme)
 	s := begin(t, h, Request(nsAcme), "job-1")
+	h.SetJob(t, nsAcme, "job-1", string(job.StateExpired), s.CreatedAt)
 
-	h.SetJob(t, nsAcme, "job-1", "awaiting-approval", s.CreatedAt)
-	wantErr(t, "Delete while a job is open", h.Store.Delete(t.Context(), s.ID, fence), source.ErrConflict)
-	getAcme(t, h, s.ID)
-
-	h.SetJob(t, nsAcme, "job-1", "expired", s.CreatedAt)
-
-	if err := h.Store.Delete(t.Context(), s.ID, fence); err != nil {
+	if err := h.Store.Delete(t.Context(), s.ID, never, fence); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
 	_, err := h.Store.Get(t.Context(), nsAcme, s.ID)
 	wantErr(t, "Get after Delete", err, source.ErrNotFound)
-	wantErr(t, "a second Delete", h.Store.Delete(t.Context(), s.ID, fence), source.ErrNotFound)
+	wantErr(t, "a second Delete", h.Store.Delete(t.Context(), s.ID, never, fence), source.ErrNotFound)
 
 	if again := begin(t, h, Request(nsAcme), "job-2"); again.ID == s.ID {
 		t.Error("Begin after Delete gave the deleted snapshot")

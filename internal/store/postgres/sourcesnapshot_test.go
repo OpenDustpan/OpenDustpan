@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestSourceSnapshotConformance(t *testing.T) {
 
 // TestSourceSnapshotRowOfAnotherVersion proves the check of a stored row
 // alone: a request that passes the CHECK of the column and that no fetch may
-// use is not served by Get or by Expired.
+// use is not served by Get, and the retention still finds it.
 func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 	t.Parallel()
 
@@ -101,9 +102,10 @@ func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 			t.Errorf("Get with the request %s = %v, want ErrCorrupt", request, err)
 		}
 
-		_, err = s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), 1)
-		if !errors.Is(err, snapshotstore.ErrCorrupt) {
-			t.Errorf("Expired with the request %s = %v, want ErrCorrupt", request, err)
+		// The retention still finds the row.
+		list, listErr := s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), 1)
+		if listErr != nil || len(list) != 1 {
+			t.Errorf("Expired with the request %s = %v, %v, want the snapshot", request, list, listErr)
 		}
 	}
 
@@ -121,5 +123,64 @@ func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "check") {
 			t.Errorf("%s = %v, want the refusal of a CHECK", name, err)
 		}
+	}
+}
+
+// TestSourceSnapshotRowLock proves the lock of the row alone. Another
+// transaction holds the row with FOR NO KEY UPDATE, as the end of a fetch does.
+// Each write must wait for it before it reads the state of the snapshot. The
+// foreign key of the links takes a weaker lock, which does not wait.
+func TestSourceSnapshotRowLock(t *testing.T) {
+	t.Parallel()
+
+	schemaURL := isolatedURL(t, sourceFilterBase(t))
+	s := openURL(t, schemaURL)
+	conn := rawSettingConn(t, schemaURL)
+
+	t.Cleanup(func() { closeSettingConn(t, conn) })
+
+	fence := ensureNamespace(t, s, "acme")
+	store := s.SourceSnapshots()
+
+	snapshot, _, err := store.Begin(t.Context(), sourcetest.Request("acme"), "job-1", fence)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	if _, err = tx.Exec(t.Context(), `SELECT id FROM source_snapshots FOR NO KEY UPDATE`); err != nil {
+		t.Fatalf("lock the row: %v", err)
+	}
+
+	for name, write := range map[string]func(ctx context.Context) error{
+		"Begin": func(ctx context.Context) error {
+			_, _, beginErr := store.Begin(ctx, sourcetest.Request("acme"), "job-2", fence)
+
+			return beginErr
+		},
+		// The snapshot is in use, so Delete gives ErrConflict when it does not
+		// wait.
+		"Delete": func(ctx context.Context) error {
+			return store.Delete(ctx, snapshot.ID, snapshot.CreatedAt, fence)
+		},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		if writeErr := write(ctx); !errors.Is(writeErr, context.DeadlineExceeded) {
+			t.Errorf("%s = %v while another transaction holds the row, want it to wait", name, writeErr)
+		}
+
+		cancel()
+	}
+
+	if err = tx.Rollback(t.Context()); err != nil {
+		t.Fatalf("roll back: %v", err)
+	}
+
+	if _, _, err = store.Begin(t.Context(), sourcetest.Request("acme"), "job-2", fence); err != nil {
+		t.Errorf("Begin after the lock: %v", err)
 	}
 }

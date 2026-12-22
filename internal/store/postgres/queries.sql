@@ -254,30 +254,37 @@ INSERT INTO source_snapshots (
 ON CONFLICT (namespace_id, snapshot_key) WHERE state <> 'failed' DO NOTHING;
 
 -- name: IsSourceSnapshotInUse :one
--- Reports whether an open job names the snapshot. A link to a job that is gone
--- does not count.
+-- Reports whether an open job names the snapshot, or whether the link of a job
+-- or the end of a job is at or after the given time. A job start links its job
+-- before the row of the job exists, so the time of the link counts too.
 SELECT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
-    JOIN jobs AS j ON j.id = l.job_id
-    WHERE l.snapshot_id = sqlc.arg(snapshot_id) AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+    LEFT JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = sqlc.arg(snapshot_id)
+      AND (l.linked_at_ms >= sqlc.arg(before_ms)
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= sqlc.arg(before_ms))
 );
 
 -- name: LinkSourceSnapshotJob :exec
-INSERT INTO source_snapshot_jobs (snapshot_id, job_id) VALUES (sqlc.arg(snapshot_id), sqlc.arg(job_id))
-ON CONFLICT (snapshot_id, job_id) DO NOTHING;
+INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
+VALUES (sqlc.arg(snapshot_id), sqlc.arg(job_id), sqlc.arg(linked_at_ms))
+ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms;
 
 -- name: ListExpiredSourceSnapshots :many
--- The snapshots of every namespace that no open job names, whose creation and
--- the end of each job that names them are before the given time.
-SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+-- The snapshots of every namespace that are older than the given time and that
+-- IsSourceSnapshotInUse does not report. It reads no request, so a row that is
+-- not valid never stops the retention.
+SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
-    JOIN jobs AS j ON j.id = l.job_id
+    LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
-      AND (j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired') OR j.state_changed_at_ms >= sqlc.arg(before_ms))
+      AND (l.linked_at_ms >= sqlc.arg(before_ms)
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= sqlc.arg(before_ms))
 )
 ORDER BY s.id COLLATE "C"
 LIMIT sqlc.arg(page_limit);

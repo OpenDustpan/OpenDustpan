@@ -71,7 +71,7 @@ func TestSourceSnapshotConformance(t *testing.T) {
 
 // TestSourceSnapshotRowOfAnotherVersion proves the check of a stored row
 // alone: a request that passes the CHECK of the column and that no fetch may
-// use is not served by Get or by Expired.
+// use is not served by Get, and the retention still finds it.
 func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 	t.Parallel()
 
@@ -95,9 +95,10 @@ func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 			t.Errorf("Get with the request %s = %v, want ErrCorrupt", request, err)
 		}
 
-		_, err = s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), 1)
-		if !errors.Is(err, snapshotstore.ErrCorrupt) {
-			t.Errorf("Expired with the request %s = %v, want ErrCorrupt", request, err)
+		// The retention still finds the row.
+		list, listErr := s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), 1)
+		if listErr != nil || len(list) != 1 {
+			t.Errorf("Expired with the request %s = %v, %v, want the snapshot", request, list, listErr)
 		}
 	}
 
