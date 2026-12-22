@@ -57,6 +57,41 @@ func TestProfileUsers(t *testing.T) {
 	}
 }
 
+// TestProfileUsersStops reads pages that never end. The read must stop, and the
+// rows that it did not read count as one job.
+func TestProfileUsersStops(t *testing.T) {
+	t.Parallel()
+
+	other := fullJob(t)
+	other.Spec.Profiles = nil
+	body, rows := encode(t, &other), 0
+
+	jobs, count, err := jobstore.ProfileUsers("prf-1", func(after int64, limit int32) ([]jobstore.Row, error) {
+		page := make([]jobstore.Row, 0, limit)
+		for i := range int64(limit) {
+			page = append(page, jobstore.Row{
+				ID: job.ID("job-1"), Namespace: other.Spec.Unit.Namespace(), NamespaceID: "",
+				UnitID: other.Spec.Unit.UnitID(), Seq: after + i + 1, State: job.StateQueued, Wait: "", Phase: 0,
+				Changes: false, Operation: "", Key: "", Version: 1, Body: body, CreatedMs: 1, UpdatedMs: 1,
+				StateChangedMs: 1,
+			})
+		}
+
+		rows += len(page)
+
+		return page, nil
+	})
+	if err != nil || count != 1 || len(jobs) != 0 || rows != 100 {
+		t.Errorf(
+			"ProfileUsers = %d %v, %v after %d rows, want 1 job with no name after 100 rows",
+			count,
+			jobs,
+			err,
+			rows,
+		)
+	}
+}
+
 func TestProfileUsersFailsOnAFailedPage(t *testing.T) {
 	t.Parallel()
 

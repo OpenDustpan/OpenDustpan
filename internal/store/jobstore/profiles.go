@@ -11,7 +11,11 @@ import (
 )
 
 // profileUsersPage is the number of job rows that ProfileUsers holds in memory.
-const profileUsersPage = 50
+const profileUsersPage = 10
+
+// maxProfileUserRows is the number of job rows that ProfileUsers decodes. The
+// read runs in the transaction of a delete, which stops each other write.
+const maxProfileUserRows = 100
 
 // checkProfilesLive refuses a job with a profile that is not live in the
 // namespace of the fence. The pins are older than this transaction, so a delete
@@ -49,13 +53,15 @@ func checkProfilesLive(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name
 }
 
 // ProfileUsers returns the first profile.MaxNamedJobs jobs that read the profile
-// id, and the number of all such jobs. page returns at most limit rows after the
-// sequence number after, oldest first: the jobs that are not terminal and whose
-// body holds the text of the ID.
+// id, and their number. It stops after one job more than it names, so a number
+// above profile.MaxNamedJobs means that there can be more. page returns at most
+// limit rows after the sequence number after, oldest first: the jobs that are not
+// terminal and whose body holds the text of the ID or can hold it as an escape.
 //
 // A row that does not decode counts as a job that reads the profile, with no
 // unit: another version of the server may read it. A cancel of the damaged job
-// makes the row terminal, and then it counts no more.
+// makes the row terminal, and then it counts no more. After maxProfileUserRows
+// rows, the rows that are left count as one such job.
 func ProfileUsers(
 	id profile.ID, page func(after int64, limit int32) ([]Row, error),
 ) (map[job.ID]identity.Object, int, error) {
@@ -65,7 +71,7 @@ func ProfileUsers(
 		after int64
 	)
 
-	for {
+	for range maxProfileUserRows / profileUsersPage {
 		rows, err := page(after, profileUsersPage)
 		if err != nil {
 			return nil, 0, err
@@ -81,15 +87,19 @@ func ProfileUsers(
 
 			count++
 
-			if len(out) < profile.MaxNamedJobs {
-				out[rows[i].ID] = unit
+			if count > profile.MaxNamedJobs {
+				return out, count, nil
 			}
+
+			out[rows[i].ID] = unit
 		}
 
 		if len(rows) < profileUsersPage {
 			return out, count, nil
 		}
 	}
+
+	return out, count + 1, nil
 }
 
 // profileUse returns the unit of the job of the row r, and false when it does not read the

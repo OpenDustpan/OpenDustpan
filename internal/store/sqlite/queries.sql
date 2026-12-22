@@ -5534,7 +5534,9 @@ WHERE n.name = sqlc.arg(namespace)
 -- name: ListOpenJobsWithText :many
 -- One page of the jobs of a namespace that are not terminal and whose body
 -- holds the text, oldest first. The caller decodes each body: the text can
--- stand in any field.
+-- stand in any field. JSON can also write a letter, a digit or a hyphen as an
+-- escape. This server never does, so a body with such an escape is on the page
+-- too, and the decode decides.
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
        j.state_changed_at_ms
@@ -5542,7 +5544,8 @@ FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE j.namespace_id = sqlc.arg(namespace_id)
   AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-  AND instr(j.body, CAST(sqlc.arg(text) AS TEXT)) > 0 AND j.seq > sqlc.arg(after_seq)
+  AND (instr(j.body, CAST(sqlc.arg(text) AS TEXT)) > 0
+    OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*') AND j.seq > sqlc.arg(after_seq)
 ORDER BY j.seq
 LIMIT sqlc.arg(page_limit);
 

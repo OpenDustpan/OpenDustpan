@@ -504,8 +504,13 @@ func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id strin
 
 		inUse.JobsCount++
 
-		if len(inUse.Jobs) < profile.MaxNamedJobs {
-			inUse.Jobs[j.ID] = j.Spec.Unit
+		if inUse.JobsCount > profile.MaxNamedJobs {
+			break
+		}
+
+		inUse.Jobs[j.ID] = j.Spec.Unit
+		if m.damaged[jobID] != "" {
+			inUse.Jobs[j.ID] = identity.Object{}
 		}
 	}
 
@@ -546,6 +551,13 @@ func (m *memDB) DamageJobBody(_ context.Context, id job.ID) error {
 
 	return nil
 }
+
+// CutJobBody implements jobtest.Domain. It marks the job as DamageJobBody does.
+func (m *memDB) CutJobBody(ctx context.Context, id job.ID) error { return m.DamageJobBody(ctx, id) }
+
+// EscapeJobBody implements jobtest.Domain. The store in memory holds no text, and
+// the new body has the same meaning.
+func (*memDB) EscapeJobBody(context.Context, job.ID, string) error { return nil }
 
 // SetJobUnitID implements jobtest.Domain. It replaces the unit ID of the
 // stored job with no check. The store in memory has no inventory, so no case

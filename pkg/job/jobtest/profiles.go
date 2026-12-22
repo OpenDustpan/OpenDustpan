@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -17,6 +18,8 @@ func profileCases() []suiteCase {
 	return []suiteCase{
 		{"a job that did not end blocks the delete of each profile that it reads", testProfileInUse},
 		{"the jobs of another namespace do not block the delete of a profile", testProfileOfOtherJobs},
+		{"a damaged job blocks the delete of a profile until its cancel", testProfileOfDamagedJob},
+		{"an escape in the stored job does not hide a profile", testProfileEscaped},
 		{"a delete of a profile names at most the limit of jobs", testProfileManyJobs},
 		{"a create refuses a deleted profile and stores nothing", testCreateDeletedProfile},
 		{"a create refuses a profile of another namespace", testCreateForeignProfile},
@@ -79,11 +82,55 @@ func testProfileOfOtherJobs(t *testing.T, h Harness) {
 	}
 }
 
+func testProfileOfDamagedJob(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+
+	if err := h.Domain.CutJobBody(t.Context(), j.ID); err != nil {
+		t.Fatalf("CutJobBody = %v", err)
+	}
+
+	err := deleteProfile(t, h, f, baseProfile)
+
+	inUse, ok := errors.AsType[*profile.InUseError](err)
+	if !ok || !maps.Equal(inUse.Jobs, map[job.ID]identity.Object{j.ID: {}}) {
+		t.Fatalf("delete = %v, want an InUseError with the job %s and no unit", err, j.ID)
+	}
+
+	entries := []audit.Entry{entry(f.unit, "job:cancel")}
+	if _, err = h.Jobs.CancelDamaged(t.Context(), j.ID, f.fence, entries); err != nil {
+		t.Fatalf("CancelDamaged = %v", err)
+	}
+
+	if err = deleteProfile(t, h, f, baseProfile); err != nil {
+		t.Fatalf("delete after the cancel of the damaged job = %v", err)
+	}
+}
+
+func testProfileEscaped(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+
+	for _, id := range []string{baseProfile, importedProfile, unitProfile} {
+		if err := h.Domain.EscapeJobBody(t.Context(), j.ID, id); err != nil {
+			t.Fatalf("EscapeJobBody = %v", err)
+		}
+
+		if err := deleteProfile(t, h, f, id); !errors.Is(err, profile.ErrInUse) {
+			t.Errorf("delete of %s = %v, want ErrInUse", id, err)
+		}
+	}
+}
+
 func testProfileManyJobs(t *testing.T, h Harness) {
 	t.Helper()
 
-	// More than one page of rows of the store.
-	const jobs = 55
+	// More than the names, and more than one page of rows of the store.
+	const jobs = 25
 
 	f := setUp(t, h)
 	unit := f.unit
@@ -104,8 +151,8 @@ func testProfileManyJobs(t *testing.T, h Harness) {
 	err := deleteProfile(t, h, f, baseProfile)
 
 	inUse, ok := errors.AsType[*profile.InUseError](err)
-	if !ok || inUse.JobsCount != jobs || len(inUse.Jobs) != profile.MaxNamedJobs {
-		t.Fatalf("delete = %v, want %d jobs and %d names", err, jobs, profile.MaxNamedJobs)
+	if !ok || inUse.JobsCount != profile.MaxNamedJobs+1 || len(inUse.Jobs) != profile.MaxNamedJobs {
+		t.Fatalf("delete = %v, want more than %d jobs and %d names", err, profile.MaxNamedJobs, profile.MaxNamedJobs)
 	}
 }
 

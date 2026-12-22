@@ -28,8 +28,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -403,6 +403,24 @@ func (d *jobDomain) DeleteProfile(ctx context.Context, fence namespace.Fence, id
 // reads, as a restore or another version of the server leaves one.
 func (d *jobDomain) DamageJobBody(ctx context.Context, id job.ID) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = '{' WHERE id = ?`, string(id))
+}
+
+// CutJobBody implements jobtest.Domain.
+func (d *jobDomain) CutJobBody(ctx context.Context, id job.ID) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = substr(body, 1, length(body) - 1) WHERE id = ?`, string(id))
+}
+
+// EscapeJobBody implements jobtest.Domain.
+func (d *jobDomain) EscapeJobBody(ctx context.Context, id job.ID, text string) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = replace(body, ?, ?) WHERE id = ?`,
+		text, jsonEscaped(text), string(id))
+}
+
+// jsonEscaped returns text with its last byte as a JSON escape.
+func jsonEscaped(text string) string {
+	last := len(text) - 1
+
+	return fmt.Sprintf(`%s\u%04x`, text[:last], text[last])
 }
 
 // SetJobUnitID implements jobtest.Domain. It writes the unit ID with no

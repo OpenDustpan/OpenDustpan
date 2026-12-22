@@ -339,7 +339,7 @@ func TestDeleteNamesReadableJobsOnly(t *testing.T) {
 	jobs := map[job.ID]identity.Object{"job-1": unit, "job-damaged": {}}
 
 	const start, end = "profile aws-prod is in use: jobs that did not end read it: 2",
-		": wait for each one or cancel it, then delete the profile"
+		" (you cannot read a job that is not named here, or the job is damaged): wait for each one or cancel it, then delete the profile"
 
 	for caller, want := range map[string]string{
 		"operator": start + end, "auditor": start + ", for example job-1" + end,

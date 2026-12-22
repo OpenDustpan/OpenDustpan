@@ -22658,7 +22658,8 @@ FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE j.namespace_id = ?1
   AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-  AND instr(j.body, CAST(?2 AS TEXT)) > 0 AND j.seq > ?3
+  AND (instr(j.body, CAST(?2 AS TEXT)) > 0
+    OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*') AND j.seq > ?3
 ORDER BY j.seq
 LIMIT ?4
 `
@@ -22691,7 +22692,9 @@ type ListOpenJobsWithTextRow struct {
 
 // One page of the jobs of a namespace that are not terminal and whose body
 // holds the text, oldest first. The caller decodes each body: the text can
-// stand in any field.
+// stand in any field. JSON can also write a letter, a digit or a hyphen as an
+// escape. This server never does, so a body with such an escape is on the page
+// too, and the decode decides.
 func (q *Queries) ListOpenJobsWithText(ctx context.Context, arg ListOpenJobsWithTextParams) ([]ListOpenJobsWithTextRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOpenJobsWithText,
 		arg.NamespaceID,

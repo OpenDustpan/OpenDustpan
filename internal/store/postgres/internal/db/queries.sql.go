@@ -23242,23 +23242,30 @@ func (q *Queries) ListObjectContextBatch(ctx context.Context, objects []byte) ([
 }
 
 const listOpenJobsWithText = `-- name: ListOpenJobsWithText :many
+WITH open_jobs AS MATERIALIZED (
+    SELECT o.id
+    FROM jobs AS o
+    WHERE o.namespace_id = $3
+      AND o.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND o.seq > $4
+)
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
        j.state_changed_at_ms
-FROM jobs AS j
+FROM open_jobs
+JOIN jobs AS j ON j.id = open_jobs.id
 JOIN namespaces AS n ON n.id = j.namespace_id
-WHERE j.namespace_id = $1
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-  AND strpos(j.body, $2::text) > 0 AND j.seq > $3
+WHERE strpos(j.body, $1::text) > 0
+    OR j.body ~ '\\u00(2[dD]|3[0-9]|[67][0-9a-fA-F])'
 ORDER BY j.seq
-LIMIT $4
+LIMIT $2
 `
 
 type ListOpenJobsWithTextParams struct {
-	NamespaceID string
 	Text        string
-	AfterSeq    int64
 	PageLimit   int32
+	NamespaceID string
+	AfterSeq    int64
 }
 
 type ListOpenJobsWithTextRow struct {
@@ -23282,13 +23289,17 @@ type ListOpenJobsWithTextRow struct {
 
 // One page of the jobs of a namespace that are not terminal and whose body
 // holds the text, oldest first. The caller decodes each body: the text can
-// stand in any field.
+// stand in any field. JSON can also write a letter, a digit or a hyphen as an
+// escape. This server never does, so a body with such an escape is on the page
+// too, and the decode decides.
+// The list of the open jobs comes first, so that the search never reads the
+// body of a job that ended.
 func (q *Queries) ListOpenJobsWithText(ctx context.Context, arg ListOpenJobsWithTextParams) ([]ListOpenJobsWithTextRow, error) {
 	rows, err := q.db.Query(ctx, listOpenJobsWithText,
-		arg.NamespaceID,
 		arg.Text,
-		arg.AfterSeq,
 		arg.PageLimit,
+		arg.NamespaceID,
+		arg.AfterSeq,
 	)
 	if err != nil {
 		return nil, err

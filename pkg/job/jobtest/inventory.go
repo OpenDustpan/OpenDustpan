@@ -551,7 +551,7 @@ func testInventoryDelete(t *testing.T, h Harness, s inventory.Reader) {
 func testStackApprovalDelete(t *testing.T, h Harness, s inventory.Reader) {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}

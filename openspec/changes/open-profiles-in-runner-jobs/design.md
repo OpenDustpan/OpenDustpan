@@ -353,12 +353,17 @@ different from the job after a restore.
   profile and each import is live. A profile that was deleted after `FixForUnit`
   fails the start with `profile.ErrNotFound`, and no job exists.
 - **Delete.** The transaction of the delete reads the jobs of the namespace that are
-  not terminal and whose body holds the ID of the profile, and decodes each one. A
-  namespace holds at most 1,000 such jobs. `InUseError.Jobs` names at most 10 jobs,
-  and the service leaves out each job that the caller may not read. The two writes
+  not terminal and whose body holds the ID of the profile, as text or with a JSON
+  escape, and decodes them. The read stops after 11 readers or 100 rows, so a delete
+  holds the lock of the namespace for a bounded time. `InUseError.Jobs` names at most
+  10 jobs, and the service leaves out each job that the caller may not read. The
+  message gives the number up to 10, also to a caller who may read none of them, as it
+  does for attachments. The two writes
   hold the fence of the namespace, so they cannot run at the same time.
 - **Damaged job.** A job that does not decode, and whose body holds the ID, blocks the
-  delete: another version of the server may read it. `CancelDamaged` ends it.
+  delete: another version of the server may read it. `CancelDamaged` ends it. A
+  damaged job whose body does not hold the ID does not block the delete. No version of
+  the server wrote such a pin, and an open for a deleted profile fails closed.
 
 **A retry of a start.** The job store compares the specs of two starts with one
 idempotency key (`sameSpec`). It leaves the pins out: a retry after a new revision

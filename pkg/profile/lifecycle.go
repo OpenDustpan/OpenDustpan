@@ -41,7 +41,8 @@ type InUseError struct {
 	// Jobs holds the unit of jobs that are not terminal and that read the
 	// profile, at most MaxNamedJobs. The unit is empty when the server cannot
 	// read the job. The service leaves out each job that the caller may not
-	// read. JobsCount is the number of all such jobs.
+	// read. JobsCount is their number. A
+	// number above MaxNamedJobs means that there can be more.
 	Jobs      map[job.ID]identity.Object
 	JobsCount int
 }
@@ -66,7 +67,7 @@ func (e *InUseError) Error() string {
 	}
 
 	if e.JobsCount > 0 {
-		reasons = append(reasons, "jobs that did not end read it: "+itoa(e.JobsCount)+e.jobNames()+
+		reasons = append(reasons, "jobs that did not end read it: "+e.jobNumber()+e.jobNames()+
 			": wait for each one or cancel it, then delete the profile")
 	}
 
@@ -76,10 +77,22 @@ func (e *InUseError) Error() string {
 // Unwrap returns ErrInUse.
 func (e *InUseError) Unwrap() error { return ErrInUse }
 
-// jobNames returns the IDs of the jobs in Jobs.
+// jobNumber returns the number of jobs as text.
+func (e *InUseError) jobNumber() string {
+	if e.JobsCount > MaxNamedJobs {
+		return "more than " + itoa(MaxNamedJobs)
+	}
+
+	return itoa(e.JobsCount)
+}
+
+// jobNames returns the IDs of the jobs in Jobs. It says why the text does not
+// name a job.
 func (e *InUseError) jobNames() string {
+	const hidden = " (you cannot read a job that is not named here, or the job is damaged)"
+
 	if len(e.Jobs) == 0 {
-		return ""
+		return hidden
 	}
 
 	names := make([]string, 0, len(e.Jobs))
@@ -89,7 +102,12 @@ func (e *InUseError) jobNames() string {
 
 	slices.Sort(names)
 
-	return ", for example " + strings.Join(names, ", ")
+	text := ", for example " + strings.Join(names, ", ")
+	if len(names) < min(e.JobsCount, MaxNamedJobs) {
+		text += hidden
+	}
+
+	return text
 }
 
 // attachedNames returns the names of the objects in Attached.

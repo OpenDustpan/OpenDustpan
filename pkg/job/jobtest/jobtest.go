@@ -150,6 +150,12 @@ type Domain interface {
 	// wrote it. The SQL adapters run a direct update of the body column; the
 	// suite uses it to put a damaged row in the store.
 	DamageJobBody(ctx context.Context, id job.ID) error
+	// CutJobBody removes the last byte of the body of the job id. The body
+	// does not decode, and it still holds the IDs of the profiles.
+	CutJobBody(ctx context.Context, id job.ID) error
+	// EscapeJobBody writes the last byte of each text in the body of the job id
+	// as a JSON escape. The new body has the same meaning.
+	EscapeJobBody(ctx context.Context, id job.ID, text string) error
 	// SetJobUnitID replaces the unit ID of the stored row of the job id with
 	// unitID and checks nothing, as a restore or another version of the
 	// server can leave a row: a job row names its unit by the unit ID only.
