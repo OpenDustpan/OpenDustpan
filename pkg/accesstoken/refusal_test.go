@@ -253,6 +253,56 @@ func TestRefusalIsIdenticalForEveryEndedCase(t *testing.T) {
 	}
 }
 
+// TestInactiveRefusalIsPlain proves that a token that the policy counts as
+// inactive before the sweep gets the text of an unknown token, and that the
+// refusal holds the reason and the token ID.
+func TestInactiveRefusalIsPlain(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		reason accesstoken.Reason
+		// disableTokens is the token disable of the policy. With it off, only
+		// the account disable applies.
+		disableTokens bool
+	}{
+		{reason: accesstoken.ReasonTokenInactive, disableTokens: true},
+		{reason: accesstoken.ReasonAccountInactive, disableTokens: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixtureAt(t, nil, sweepStart())
+			ctx := t.Context()
+
+			_, err := f.svc.SetPolicy(ctx, caller(), accesstoken.PolicyChange{
+				MaxLifetime: nil, Inactivity: nil, DisableTokens: new(tc.disableTokens), DisableAccounts: new(true),
+				DisableBreakGlass: nil, ExchangeLifetime: nil,
+			})
+			if err != nil {
+				t.Fatalf("set policy: %v", err)
+			}
+
+			tok, secret := f.createLong(t, f.person, "idle")
+
+			f.clock.Advance(accesstoken.DefaultInactivity + time.Hour)
+
+			_, err = f.svc.AuthenticateToken(ctx, secret.Reveal())
+
+			refusal, ok := accesstoken.AsRefusal(err)
+			if !ok || refusal.Reason != tc.reason || refusal.TokenID != tok.ID {
+				t.Fatalf("err = %v, refusal = %+v; want the reason %q and the token ID", err, refusal, tc.reason)
+			}
+
+			_, unknown := f.svc.AuthenticateToken(ctx, accesstoken.SecretPrefix+strings.Repeat("A", 43))
+			if unknown == nil || err.Error() != unknown.Error() {
+				t.Errorf("text %q differs from the text of an unknown token %q", err, unknown)
+			}
+		})
+	}
+}
+
 // TestRefusalCarriesReasonAndTokenID proves the reason and the token ID of
 // each refusal.
 func TestRefusalCarriesReasonAndTokenID(t *testing.T) {
