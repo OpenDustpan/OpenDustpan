@@ -252,6 +252,10 @@ func (s *Store) swapLockedTx(
 		if err := plan.before(tx); err != nil {
 			return err
 		}
+	} else if _, err := s.queries.WithTx(tx).LockInstallationState(ctx); err != nil {
+		// The swap raises the highest failover version on this row. plan.before
+		// of a durable restore locks the row at the same place.
+		return fmt.Errorf("lock the installation row: %w", err)
 	}
 
 	// The checks cover the minimum binary version of the live schema, so
@@ -435,7 +439,7 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	used, err := highestFailoverVersion(ctx, tx, previous)
+	version, err := nextFailoverVersion(ctx, tx, live, previous)
 	if err != nil {
 		return err
 	}
@@ -458,7 +462,7 @@ func (s *Store) finishSwap(
 		return fmt.Errorf("drop staging control schema: %w", err)
 	}
 
-	if err := fenceRestored(ctx, tx, live, used, kept); err != nil {
+	if err := fenceRestored(ctx, tx, live, version, kept); err != nil {
 		return err
 	}
 
@@ -519,37 +523,52 @@ func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.L
 	})
 }
 
-// highestFailoverVersion returns the highest failover version of all the
+// nextFailoverVersion returns the failover version that a swap gives to every
+// restored namespace. It is above each version that this installation used and
+// above each version in the backup, so a write that read a version before the
+// restore stays fenced. The highest version that is used is in two places: the
 // namespaces of the schema previous, the data that was live before the swap,
-// or 0 when it holds no namespace. A swap calls it before it drops previous.
+// and the installation row, which also covers the namespaces that an earlier
+// restore removed. The installation row is in the control schema of live, which
+// a swap never renames. A swap calls it before it drops previous.
 //
 // It locks the table against each write until tx ends, because a write that
 // raises a version after the read would let that version come back in the
 // restored data. The lock waits for the writes in progress. The fence check of
 // a write only shares the row of its namespace, so it does not wait.
-func highestFailoverVersion(ctx context.Context, tx pgx.Tx, previous string) (int64, error) {
+func nextFailoverVersion(ctx context.Context, tx pgx.Tx, live, previous string) (int64, error) {
 	table := pgIdent(previous) + ".namespaces"
 
 	if _, err := statementOf("LOCK TABLE "+table+" IN SHARE MODE").exec(ctx, tx); err != nil {
 		return 0, fmt.Errorf("lock the namespaces of the live schema: %w", err)
 	}
 
-	var highest int64
+	query := "SELECT GREATEST((SELECT COALESCE(MAX(failover_version), 0) FROM " + table + "), " +
+		"(SELECT COALESCE(MAX(failover_version), 0) FROM " + pgIdent(live) + ".namespaces), " +
+		"(SELECT failover_version_floor FROM " + pgIdent(live+controlSuffix) + ".installation WHERE id = 1))"
 
-	query := "SELECT COALESCE(MAX(failover_version), 0) FROM " + table
-	if err := statementOf(query).queryRow(ctx, tx).Scan(&highest); err != nil {
-		return 0, fmt.Errorf("read the highest live failover version: %w", err)
+	var used int64
+
+	if err := statementOf(query).queryRow(ctx, tx).Scan(&used); err != nil {
+		return 0, fmt.Errorf("read the highest failover version: %w", err)
 	}
 
-	return highest, nil
+	version, err := codec.NextFailoverVersion(used)
+	if err != nil {
+		return 0, fmt.Errorf("fence namespaces after restore: %w", err)
+	}
+
+	return version, nil
 }
 
-// fenceRestored gives every namespace of the restored schema live a failover
-// version above its version in the backup and above used, the highest version
-// of the data that was live before the swap. So a write that read a version
-// before the restore stays fenced. A maximum for each name is not sufficient: a
-// namespace can be in the backup and not in the live data, and its earlier
-// numbers are then known only through the other namespaces.
+// errNoInstallationRow reports a control schema without its installation row.
+var errNoInstallationRow = errors.New("the installation row is missing")
+
+// fenceRestored gives every namespace of the restored schema live the failover
+// version version (see nextFailoverVersion), and stores it as the highest one
+// that the installation used. So a later restore gives a version above it, and
+// a later namespace does not start below it. One statement writes both, so
+// neither can miss.
 //
 // It also releases the workspace locks, expires the lease of
 // every running update and resets the audit sink cursors and leases, in tx. It
@@ -557,11 +576,17 @@ func highestFailoverVersion(ctx context.Context, tx pgx.Tx, previous string) (in
 // control tables stay across the swap, so the running restore row of this
 // installation stays readable during the swap and no restored running row
 // needs failing.
-func fenceRestored(ctx context.Context, tx pgx.Tx, live string, used int64, kept *backup.KeepAccessResult) error {
-	fenceNamespaces := "UPDATE " + pgIdent(live) + ".namespaces SET failover_version = GREATEST(failover_version, $1) + 1"
+func fenceRestored(ctx context.Context, tx pgx.Tx, live string, version int64, kept *backup.KeepAccessResult) error {
+	fenceNamespaces := "WITH fenced AS (UPDATE " + pgIdent(live) + ".namespaces SET failover_version = $1) " +
+		"UPDATE " + pgIdent(live+controlSuffix) + ".installation SET failover_version_floor = $1 WHERE id = 1"
 
-	if _, err := statementOf(fenceNamespaces).exec(ctx, tx, used); err != nil {
+	stored, err := statementOf(fenceNamespaces).exec(ctx, tx, version)
+	if err != nil {
 		return fmt.Errorf("fence namespaces after restore: %w", err)
+	}
+
+	if stored.RowsAffected() != 1 {
+		return fmt.Errorf("fence namespaces after restore: %w", errNoInstallationRow)
 	}
 
 	// The client picks the lock ID of a workspace, so the ID alone cannot tell

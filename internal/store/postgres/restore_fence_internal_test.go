@@ -2,8 +2,11 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 )
@@ -33,8 +36,10 @@ func TestSwapWaitsForAChangeOfAFailoverVersion(t *testing.T) {
 			}
 
 			defer func() {
-				//nolint:errcheck // A rollback after the commit has no effect.
-				_ = tx.Rollback(context.WithoutCancel(ctx))
+				rbErr := tx.Rollback(context.WithoutCancel(ctx))
+				if rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+					t.Errorf("roll back: %v", rbErr)
+				}
 			}()
 
 			if _, err = tx.Exec(ctx, "UPDATE namespaces SET failover_version = failover_version + 10"); err != nil {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -112,7 +113,11 @@ func (r *restoreAfterRead) GetNamespace(ctx context.Context, name namespace.Name
 
 	r.once.Do(r.restore)
 
-	return ns, err //nolint:wrapcheck // The wrapper gives the answer of the store unchanged.
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("read the namespace: %w", err)
+	}
+
+	return ns, nil
 }
 
 // TestPublishAcrossARestoreIsFenced proves that a publish that read its

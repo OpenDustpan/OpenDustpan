@@ -556,18 +556,9 @@ func applyStagedFence(
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	// The new version is above the version in the backup and above the highest
-	// version of all the live namespaces, so a write that read a version before
-	// the restore stays fenced. A maximum for each name is not sufficient: a
-	// namespace can be in the backup and not in the live data, and its earlier
-	// numbers are then known only through the other namespaces. No live version
-	// changes between the read and the swap: the transaction holds the write
-	// lock of the live database, and the swap holds the store lock.
-	const fence = `UPDATE main.namespaces SET failover_version = MAX(failover_version,
-		(SELECT COALESCE(MAX(l.failover_version), 0) FROM live.namespaces AS l)) + 1`
-
-	if _, execErr := statementOf(fence).exec(ctx, tx); execErr != nil {
-		return 0, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
+	version, err := fenceStagedNamespaces(ctx, tx)
+	if err != nil {
+		return 0, errors.Join(err, tx.Rollback())
 	}
 
 	expired, err := releaseStagedLeases(ctx, tx)
@@ -584,6 +575,11 @@ func applyStagedFence(
 	}
 
 	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return 0, errors.Join(err, tx.Rollback())
+	}
+
+	// After the copy: the copy brings the installation row of before the swap.
+	if err := storeStagedVersionFloor(ctx, tx, version); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -611,6 +607,66 @@ func applyStagedFence(
 
 	return expired, nil
 }
+
+// fenceStagedNamespaces gives every staged namespace one new failover version,
+// in tx, and returns it. The version is above each version that this
+// installation used and above each version in the backup, so a write that read
+// a version before the restore stays fenced. The highest version that is used
+// is in two places: the live namespaces, and the installation row, which also
+// covers the namespaces that an earlier restore removed. The installation row
+// of the staged file does not count: it is not a row of this installation.
+//
+// No live version changes between the read and the swap: the transaction holds
+// the write lock of the live database, and the swap holds the store lock.
+func fenceStagedNamespaces(ctx context.Context, tx *sql.Tx) (int64, error) {
+	const highest = `SELECT MAX(
+		(SELECT COALESCE(MAX(s.failover_version), 0) FROM main.namespaces AS s),
+		(SELECT COALESCE(MAX(l.failover_version), 0) FROM live.namespaces AS l),
+		(SELECT i.failover_version_floor FROM live.installation AS i WHERE i.id = 1))`
+
+	var used int64
+
+	if err := statementOf(highest).queryRow(ctx, tx).Scan(&used); err != nil {
+		return 0, fmt.Errorf("read the highest failover version: %w", err)
+	}
+
+	version, err := codec.NextFailoverVersion(used)
+	if err != nil {
+		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	if _, err := statementOf(`UPDATE main.namespaces SET failover_version = ?`).exec(ctx, tx, version); err != nil {
+		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	return version, nil
+}
+
+// storeStagedVersionFloor stores version as the highest failover version that
+// the installation used, in tx. A later restore gives a version above it, and
+// a later namespace does not start below it.
+func storeStagedVersionFloor(ctx context.Context, tx *sql.Tx, version int64) error {
+	const raise = `UPDATE main.installation SET failover_version_floor = ? WHERE id = 1`
+
+	res, err := statementOf(raise).exec(ctx, tx, version)
+	if err != nil {
+		return fmt.Errorf("store the highest failover version: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store the highest failover version: %w", err)
+	}
+
+	if n != 1 {
+		return fmt.Errorf("store the highest failover version: %w", errNoInstallationRow)
+	}
+
+	return nil
+}
+
+// errNoInstallationRow reports a staged file without its installation row.
+var errNoInstallationRow = errors.New("the installation row is missing")
 
 // releaseStagedLeases releases the locks of the workspaces and expires the
 // leases of the running updates that the staged file holds from before the
@@ -937,7 +993,8 @@ var keepControlStatements = []string{
 		`SELECT ` + backupColumns + ` FROM live.backups`,
 	`INSERT INTO main.restores (` + restoreColumns + `) ` +
 		`SELECT ` + restoreColumns + ` FROM live.restores`,
-	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms) SELECT id, state, kind, housekeeping_installed_at_ms FROM live.installation`,
+	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms, failover_version_floor) ` +
+		`SELECT id, state, kind, housekeeping_installed_at_ms, failover_version_floor FROM live.installation`,
 	`INSERT INTO main.runner_claims (` + runnerClaimColumns + `) ` +
 		`SELECT ` + runnerClaimColumns + ` FROM live.runner_claims`,
 	// A handoff token and a job session name the runner of the claim of a

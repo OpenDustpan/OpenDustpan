@@ -173,29 +173,33 @@ func (h *Handler) storeNamespace(
 	if !locked && h.access == nil {
 		return h.namespaces.Create(ctx, name)
 	}
-	ns := h.namespaces.New(name)
 	opts := access.CreateOptions{DefaultPlacement: defaultPlacement}
+	var ns namespace.Namespace
 	if err == nil {
-		switch {
-		case h.access != nil:
-			e := callerEntry(r, p, identity.ActionServerCreateNamespace)
-			if locked {
-				_, err = h.access.CreateNamespaceRecording(
-					ctx,
-					e,
-					p,
-					ns,
-					access.RecordingOptions{Options: opts, Record: rec},
-				)
-			} else {
-				_, err = h.access.CreateNamespace(ctx, e, p, ns, opts)
+		ns, err = h.namespaces.CreateWith(ctx, name, func(ctx context.Context, ns namespace.Namespace) error {
+			var writeErr error
+			switch {
+			case h.access != nil:
+				e := callerEntry(r, p, identity.ActionServerCreateNamespace)
+				if locked {
+					_, writeErr = h.access.CreateNamespaceRecording(
+						ctx,
+						e,
+						p,
+						ns,
+						access.RecordingOptions{Options: opts, Record: rec},
+					)
+				} else {
+					_, writeErr = h.access.CreateNamespace(ctx, e, p, ns, opts)
+				}
+			case h.namespaceRecorder == nil:
+				// Defense in depth: a handler built without the production store must not skip the record.
+				writeErr = access.ErrRecordingUnsupported
+			default:
+				writeErr = h.namespaceRecorder.CreateNamespaceRecording(ctx, ns, rec)
 			}
-		case h.namespaceRecorder == nil:
-			// Defense in depth: a handler built without the production store must not skip the record.
-			err = access.ErrRecordingUnsupported
-		default:
-			err = h.namespaceRecorder.CreateNamespaceRecording(ctx, ns, rec)
-		}
+			return writeErr
+		})
 	}
 	if err != nil {
 		if locked && !errors.Is(err, namespace.ErrAlreadyExists) && !access.IsHousekeepingRefusal(err) {

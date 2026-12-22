@@ -828,7 +828,9 @@ func namespaceGrantEntries(ns namespace.Namespace, grants []access.Grant, e audi
 // insertNamespaceRow inserts the namespace row. The namespace did not exist
 // before, so no fence check runs. A row without a valid ID is
 // namespace.ErrInvalidID, and a taken name or ID is
-// namespace.ErrAlreadyExists.
+// namespace.ErrAlreadyExists. A failover version below the highest one that
+// the installation used is a namespace.VersionTooLowError. The insert reads
+// that version in its own statement, so no restore can change it in between.
 func insertNamespaceRow(ctx context.Context, q *db.Queries, row codec.NamespaceRow) error {
 	if _, err := namespace.ParseID(row.ID); err != nil {
 		return err
@@ -845,11 +847,20 @@ func insertNamespaceRow(ctx context.Context, q *db.Queries, row codec.NamespaceR
 		return fmt.Errorf("insert namespace: %w", err)
 	}
 
-	if n == 0 {
-		return namespace.ErrAlreadyExists
+	if n > 0 {
+		return nil
 	}
 
-	return nil
+	floor, err := q.GetFailoverVersionFloor(ctx)
+	if err != nil {
+		return fmt.Errorf("read the lowest failover version: %w", err)
+	}
+
+	if row.FailoverVersion < floor {
+		return &namespace.VersionTooLowError{Version: row.FailoverVersion, Least: floor}
+	}
+
+	return namespace.ErrAlreadyExists
 }
 
 // appendNamespaceGrantEntries stores the entries of CreateNamespaceWithGrants

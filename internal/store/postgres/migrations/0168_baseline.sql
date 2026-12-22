@@ -3290,6 +3290,8 @@ CREATE TABLE installation (
     state text DEFAULT 'normal'::text NOT NULL,
     kind text,
     housekeeping_installed_at_ms bigint,
+    failover_version_floor bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT installation_failover_version_floor_check CHECK ((failover_version_floor >= 0)),
     CONSTRAINT installation_id_check CHECK ((id = 1)),
     CONSTRAINT installation_kind_check CHECK (((kind IS NULL) OR (kind = ANY (ARRAY['dev'::text, 'production'::text])))),
     CONSTRAINT installation_state_check CHECK ((state = ANY (ARRAY['normal'::text, 'maintenance'::text])))

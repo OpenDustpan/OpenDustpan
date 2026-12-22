@@ -655,6 +655,7 @@ func sqliteControlTables() []sqliteBackupTable {
 				backupColState,
 				"kind",
 				"housekeeping_installed_at_ms",
+				"failover_version_floor",
 			},
 		},
 	}

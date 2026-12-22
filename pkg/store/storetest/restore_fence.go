@@ -1,8 +1,12 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -37,9 +41,29 @@ func restoreFenceCases() []restoreFenceCase {
 			test: testRestoreBringsBackRemovedNamespace,
 		},
 		{
-			name: "a restore with no live namespace adds one to each version of the backup",
-			test: testRestoreWithNoLiveNamespace,
+			name: "a restore into an empty store knows only the versions of the backup",
+			test: testRestoreIntoEmptyStore,
 		},
+		{
+			name: "a restore into an empty store fences the first version of a lost installation",
+			test: testRestoreFencesFirstVersionOfLostStore,
+		},
+		{
+			name: "a restore with no namespace does not let an earlier version come back",
+			test: testRestoreAfterEmptyRestore,
+		},
+		{
+			name: "a new namespace with a name that a restore removed gets no earlier version",
+			test: testRestoreThenReuseName,
+		},
+		{name: "a create that a restore overtakes gets no earlier version", test: testCreateAcrossRestore},
+		{
+			name: "the stored highest version of another installation does not count",
+			test: testRestoreIgnoresForeignFloor,
+		},
+		{name: "a stage refuses a failover version out of range", test: testStageRefusesFailoverVersion},
+		{name: "a store restores its own backup at the limit", test: testRestoreOwnBackupAtLimit},
+		{name: "a swap with no version left changes nothing", test: testSwapWithNoVersionLeft},
 	}
 }
 
@@ -335,20 +359,275 @@ func testRestoreBringsBackRemovedNamespace(t *testing.T, newStore RestoreFactory
 	r.wantVersion(t, "extra", 5)
 }
 
-// testRestoreWithNoLiveNamespace restores into a store with no namespace. No
-// live version can raise the result, so the versions of the backup decide.
-func testRestoreWithNoLiveNamespace(t *testing.T, newStore RestoreFactory) {
+// testRestoreIntoEmptyStore restores into a new store, as after the loss of the
+// installation. The stored highest version is lost too, so only the versions of
+// the backup count. A version that the lost installation used after the backup
+// can come back: nothing in the new store holds it.
+func testRestoreIntoEmptyStore(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	lost := newFenceRig(t, newStore)
+	newNamespace(t, lost.s, "acme")
+	lost.bump(t, 2)
+	newNamespace(t, lost.s, "extra")
+
+	b := lost.backup(t)
+
+	r := newFenceRig(t, newStore)
+	r.seen = lost.seen
+	r.restore(t, b)
+	r.wantVersion(t, "acme", 4)
+	r.wantVersion(t, "extra", 4)
+
+	lost.bump(t, 1)
+
+	after, err := lost.s.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get the namespace of the lost installation: %v", err)
+	}
+
+	if err := r.write(t, after.Fence()); err != nil {
+		t.Errorf("write with a version from after the backup: %v. The limit of the decision has changed: correct its text", err)
+	}
+}
+
+// testRestoreFencesFirstVersionOfLostStore restores a backup at version 1 into
+// a new store. Most installations never restored, so nearly every old process
+// holds version 1. Only the version in the backup keeps that number out.
+func testRestoreFencesFirstVersionOfLostStore(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	lost := newFenceRig(t, newStore)
+	newNamespace(t, lost.s, "acme")
+
+	b := lost.backup(t)
+
+	lost.see(t)
+
+	r := newFenceRig(t, newStore)
+	r.seen = lost.seen
+	r.restore(t, b)
+	r.wantVersion(t, "acme", 2)
+}
+
+// create makes a namespace as the service does, and records nothing.
+func (r *fenceRig) create(t *testing.T, name namespace.Name) namespace.Namespace {
+	t.Helper()
+
+	ns, err := r.service(t).Create(t.Context(), name)
+	if err != nil {
+		t.Fatalf("create namespace %q: %v", name, err)
+	}
+
+	r.wantVersion(t, name.String(), ns.FailoverVersion)
+
+	return ns
+}
+
+func (r *fenceRig) service(t *testing.T) *namespace.Service {
+	t.Helper()
+
+	svc, err := namespace.NewService(namespace.Config{Store: r.s, Now: nil, Installation: "eu-west"})
+	if err != nil {
+		t.Fatalf("make the namespace service: %v", err)
+	}
+
+	return svc
+}
+
+// testRestoreAfterEmptyRestore restores a backup with no namespace, makes a
+// namespace with another name and then restores the namespace. No live row
+// holds an earlier version of the restored namespace.
+func testRestoreAfterEmptyRestore(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newFenceRig(t, newStore)
+	empty := r.backup(t)
+
+	newNamespace(t, r.s, "acme")
+
+	b := r.backup(t)
+
+	r.bump(t, 1)
+	r.restore(t, empty)
+	r.create(t, "unrelated")
+	r.restore(t, b)
+	r.wantVersion(t, "acme", 4)
+}
+
+// testRestoreThenReuseName removes a namespace with a restore and makes a new
+// one with the same name.
+func testRestoreThenReuseName(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newFenceRig(t, newStore)
+	empty := r.backup(t)
+
+	newNamespace(t, r.s, "acme")
+	r.bump(t, 1)
+	r.wantVersion(t, "acme", 2)
+	r.restore(t, empty)
+
+	low := namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: now(), Name: "acme", PrimaryInstallation: "eu-west", FailoverVersion: 2,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+
+	refused, ok := errors.AsType[*namespace.VersionTooLowError](r.s.CreateNamespace(t.Context(), low))
+	if !ok || refused.Version != 2 || refused.Least != 3 {
+		t.Fatalf("create with a version in use = %+v, want a refusal that names 3", refused)
+	}
+
+	if got := mustListNamespaces(t, r.s); len(got) != 0 {
+		t.Fatalf("namespaces after the refusal = %+v, want none", got)
+	}
+
+	if ns := r.create(t, "acme"); ns.FailoverVersion != 3 {
+		t.Errorf("version of the new namespace = %d, want 3", ns.FailoverVersion)
+	}
+
+	r.check(t)
+}
+
+// testCreateAcrossRestore runs a whole restore after the service chose the
+// version of a new namespace and before the store gets it.
+func testCreateAcrossRestore(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newFenceRig(t, newStore)
+	empty := r.backup(t)
+
+	newNamespace(t, r.s, "acme")
+	r.bump(t, 2)
+
+	tries := 0
+
+	ns, err := r.service(t).CreateWith(t.Context(), "acme",
+		func(ctx context.Context, ns namespace.Namespace) error {
+			if tries++; tries == 1 {
+				r.restore(t, empty)
+			}
+
+			return r.s.CreateNamespace(ctx, ns)
+		})
+	if err != nil {
+		t.Fatalf("create across the restore: %v", err)
+	}
+
+	if tries != 2 || ns.FailoverVersion != 4 {
+		t.Errorf("create = version %d after %d tries, want 4 after 2", ns.FailoverVersion, tries)
+	}
+
+	r.wantVersion(t, "acme", ns.FailoverVersion)
+	r.check(t)
+}
+
+// testRestoreIgnoresForeignFloor restores the backup of a store whose stored
+// highest version is above, and then below, the one of the target.
+func testRestoreIgnoresForeignFloor(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name            string
+		foreign, target int
+	}{{"higher", 5, 2}, {"lower", 1, 4}} {
+		other := newFenceRig(t, newStore)
+		for range tc.foreign {
+			other.restore(t, other.backup(t))
+		}
+
+		r := newFenceRig(t, newStore)
+		for range tc.target {
+			r.restore(t, r.backup(t))
+		}
+
+		r.restore(t, other.backup(t))
+
+		if got, want := r.create(t, "acme").FailoverVersion, int64(tc.target)+1; got != want {
+			t.Errorf("%s: first version after the restore = %d, want %d", tc.name, got, want)
+		}
+	}
+}
+
+// rowSetter is a store of this repository that runs a statement for a test. No
+// port can store the versions of these cases.
+type rowSetter interface {
+	ExecForTest(ctx context.Context, query string, args ...any) error
+}
+
+// setVersion sets the failover version of each live namespace.
+func (r *fenceRig) setVersion(t *testing.T, version int64) {
+	t.Helper()
+
+	s, ok := r.s.(rowSetter)
+	if !ok {
+		t.Skip("the store runs no statement for a test")
+	}
+
+	query := fmt.Sprintf("UPDATE namespaces SET failover_version = %d", version)
+	if err := s.ExecForTest(t.Context(), query); err != nil {
+		t.Fatalf("set the failover version: %v", err)
+	}
+}
+
+// maxBackupVersion is the highest version that a stage accepts from another
+// installation.
+const maxBackupVersion = int64(1) << 40
+
+func testStageRefusesFailoverVersion(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newFenceRig(t, newStore)
+	newNamespace(t, r.s, "acme")
+
+	good := r.backup(t)
+
+	for _, version := range []int64{math.MaxInt64, math.MaxInt64 - 1, maxBackupVersion + 1, 0, -1} {
+		other := newFenceRig(t, newStore)
+		newNamespace(t, other.s, "acme")
+		other.setVersion(t, version)
+
+		b := other.backup(t)
+
+		_, err := r.s.StagePortable(t.Context(), b.sink.read, b.sum, b.files, StageAs(t, r.s))
+		if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), strconv.FormatInt(version, 10)) {
+			t.Errorf("stage a backup with the version %d = %v, want ErrCorrupt that names it", version, err)
+		}
+	}
+
+	r.wantVersion(t, "acme", 1)
+	r.restore(t, good)
+	r.wantVersion(t, "acme", 2)
+}
+
+func testRestoreOwnBackupAtLimit(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
 	other := newFenceRig(t, newStore)
 	newNamespace(t, other.s, "acme")
-	other.bump(t, 2)
-	newNamespace(t, other.s, "extra")
-
-	b := other.backup(t)
+	other.setVersion(t, maxBackupVersion)
 
 	r := newFenceRig(t, newStore)
-	r.restore(t, b)
-	r.wantVersion(t, "acme", 4)
-	r.wantVersion(t, "extra", 2)
+	r.restore(t, other.backup(t))
+	r.wantVersion(t, "acme", maxBackupVersion+1)
+	r.restore(t, r.backup(t))
+	r.wantVersion(t, "acme", maxBackupVersion+2)
+}
+
+func testSwapWithNoVersionLeft(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newFenceRig(t, newStore)
+	newNamespace(t, r.s, "acme")
+
+	b := r.backup(t)
+
+	r.setVersion(t, math.MaxInt64)
+	r.stage(t, b)
+
+	if err := r.s.ApplyStaging(t.Context()); err == nil {
+		t.Fatal("the swap succeeded, want an error")
+	}
+
+	r.wantVersion(t, "acme", math.MaxInt64)
 }

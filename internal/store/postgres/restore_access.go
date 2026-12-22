@@ -101,7 +101,7 @@ func (s *Store) swapSchemas(
 		return err
 	}
 
-	used, err := highestFailoverVersion(ctx, tx, previous)
+	version, err := nextFailoverVersion(ctx, tx, live, previous)
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func (s *Store) swapSchemas(
 		return fmt.Errorf("drop staging control schema: %w", err)
 	}
 
-	return fenceRestored(ctx, tx, live, used, kept)
+	return fenceRestored(ctx, tx, live, version, kept)
 }
 
 // lockLiveAccessTables locks every live access table in share mode, so no

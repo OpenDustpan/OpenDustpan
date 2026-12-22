@@ -626,6 +626,7 @@ type Installation struct {
 	State                     string
 	Kind                      pgtype.Text
 	HousekeepingInstalledAtMs pgtype.Int8
+	FailoverVersionFloor      int64
 }
 
 type InstallationSecretKey struct {
