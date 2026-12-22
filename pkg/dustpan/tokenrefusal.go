@@ -83,17 +83,17 @@ func (a tokenRefusalAudit) AuthenticateToken(ctx context.Context, raw string) (i
 	}
 
 	a.queue.add(lane, func() {
-		ctx, end := a.queue.hold(ctx)
+		jobCtx, end := a.queue.hold(ctx)
 		defer end()
 
-		if !a.guarded(ctx, func() { a.write(ctx, addr, refusal, entry) }) {
+		if !a.guarded(jobCtx, func() { a.write(jobCtx, addr, refusal, entry) }) {
 			a.queue.countLost(lane)
 		}
 	}, func(lane refusalLane, count int) bool {
-		ctx, end := a.queue.hold(ctx)
+		jobCtx, end := a.queue.hold(ctx)
 		defer end()
 
-		return a.writeLost(ctx, lane, count)
+		return a.writeLost(jobCtx, lane, count)
 	})
 
 	return p, err

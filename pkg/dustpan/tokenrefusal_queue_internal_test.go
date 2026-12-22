@@ -153,8 +153,8 @@ func TestLostCountSurvivesAFailedWrite(t *testing.T) {
 	}
 }
 
-// endingStore ends the context of a flush at its write number after.
-type endingStore struct {
+// endedCtxStore ends the context of a flush at its write number after.
+type endedCtxStore struct {
 	*recordingServerStore
 
 	writes atomic.Int64
@@ -163,7 +163,7 @@ type endingStore struct {
 }
 
 // AppendServer implements audit.ServerStore.
-func (s *endingStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+func (s *endedCtxStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
 	if s.writes.Add(1) == s.after {
 		s.end()
 	}
@@ -197,7 +197,7 @@ func TestFlushEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	r.decorator.store = &endingStore{
+	r.decorator.store = &endedCtxStore{
 		recordingServerStore: r.store, writes: atomic.Int64{}, after: writes, end: cancel,
 	}
 	r.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
