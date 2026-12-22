@@ -672,7 +672,8 @@ func checkBegin(t *testing.T, f sessionsFixture, method session.MethodKind, p pr
 
 	state, in := beginWith(t, method, p)
 	err := f.svc.BeginRequest(t.Context(), in)
-	refusedProof := errors.Is(err, session.ErrInvalid) && strings.Contains(err.Error(), "do not fit the method")
+	refusedProof := err != nil && errors.Is(err, session.ErrInvalid) &&
+		strings.Contains(err.Error(), "do not fit the method")
 
 	if ok != (err == nil) || ok == refusedProof {
 		t.Errorf("begin with the method %q and %+v = %v, want ok %t", method, p, err, ok)
