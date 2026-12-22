@@ -382,23 +382,24 @@ func (c *HACluster) SetBinary(bin string) {
 // single instance answers, also when the proxy would send the request to
 // another one. It sends the "token" scheme of the Pulumi CLI.
 func (e *Env) InstanceRequest(ctx context.Context, i int, method, path, body string) (int, string, error) {
-	return e.instanceRequest(ctx, i, "token", method, path, body)
+	return e.instanceRequest(ctx, i, instanceCall{scheme: "token", method: method, path: path, body: body})
 }
 
 // InstanceServerAPIGet sends one GET of the installation API to instance i
 // itself, as InstanceRequest does. It sends the token as a Bearer credential,
 // the only scheme that the installation API reads.
 func (e *Env) InstanceServerAPIGet(ctx context.Context, i int, path string) (int, string, error) {
-	return e.instanceRequest(ctx, i, "Bearer", http.MethodGet, path, "")
+	return e.instanceRequest(ctx, i, instanceCall{scheme: "Bearer", method: http.MethodGet, path: path, body: ""})
 }
 
-// instanceRequest sends one request to instance i with the bootstrap token in
-// the authorization scheme.
-//
-//nolint:revive // The request names the scheme beside the instance, the method, the path and the body.
-func (e *Env) instanceRequest(
-	ctx context.Context, i int, scheme, method, path, body string,
-) (int, string, error) {
+// instanceCall is one request to a single instance. scheme is the
+// authorization scheme of the bootstrap token.
+type instanceCall struct {
+	scheme, method, path, body string
+}
+
+// instanceRequest sends call to instance i with the bootstrap token.
+func (e *Env) instanceRequest(ctx context.Context, i int, call instanceCall) (int, string, error) {
 	cluster := e.ha
 	if cluster == nil || i < 0 || i >= len(cluster.instances) {
 		return 0, "", fmt.Errorf("%w: instance %d", errInstanceDown, i)
@@ -406,27 +407,27 @@ func (e *Env) instanceRequest(
 
 	inst := cluster.instances[i]
 
-	req, err := http.NewRequestWithContext(ctx, method, inst.url+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, call.method, inst.url+call.path, strings.NewReader(call.body))
 	if err != nil {
-		return 0, "", fmt.Errorf("build %s %s: %w", method, path, err)
+		return 0, "", fmt.Errorf("build %s %s: %w", call.method, call.path, err)
 	}
 
-	req.Header.Set("Authorization", scheme+" "+e.token)
+	req.Header.Set("Authorization", call.scheme+" "+e.token)
 
-	if body != "" {
+	if call.body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
 	resp, err := inst.transport.RoundTrip(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("%s %s on instance %d: %w", method, path, i, err)
+		return 0, "", fmt.Errorf("%s %s on instance %d: %w", call.method, call.path, i, err)
 	}
 
 	raw, readErr := io.ReadAll(resp.Body)
 	closeErr := resp.Body.Close()
 
 	if err := errors.Join(readErr, closeErr); err != nil {
-		return 0, "", fmt.Errorf("read %s %s on instance %d: %w", method, path, i, err)
+		return 0, "", fmt.Errorf("read %s %s on instance %d: %w", call.method, call.path, i, err)
 	}
 
 	return resp.StatusCode, string(raw), nil
