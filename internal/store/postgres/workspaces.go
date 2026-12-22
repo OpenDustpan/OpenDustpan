@@ -1083,7 +1083,7 @@ func checkFinalizeGuards(
 	}
 
 	q := tx.q
-	if pendingErr := checkFinalizePending(ctx, q, row.ID); pendingErr != nil {
+	if pendingErr := checkFinalizePending(ctx, q, wrow.ID, row.ID); pendingErr != nil {
 		return db.Workspace{}, pendingErr
 	}
 
@@ -1172,6 +1172,8 @@ func stampAfterLatest(
 // finalizeVersionRow writes the finalized columns of the version. It reports
 // ErrUploadDenied when no pending row matches the attempt key.
 func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow, parent string) error {
+	// Defense in depth: the update checks ownership even when the caller
+	// skips the pending status lookup, as a forced release does.
 	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
 		WorkspaceID:     row.WorkspaceID,
 		Serial:          row.Serial,
@@ -1273,10 +1275,12 @@ func lockWorkspace(ctx context.Context, q *db.Queries, workspaceID string) (db.W
 	return wrow, nil
 }
 
-// checkFinalizePending returns ErrUploadDenied unless the stored version is
-// still pending, and ErrStateVersionNotFound when it does not exist.
-func checkFinalizePending(ctx context.Context, q *db.Queries, id string) error {
-	stored, err := q.GetStateVersion(ctx, id)
+// A version outside the locked workspace must look absent before we check its status.
+func checkFinalizePending(ctx context.Context, q *db.Queries, workspaceID, id string) error {
+	status, err := q.GetStateVersionStatus(ctx, db.GetStateVersionStatusParams{
+		WorkspaceID: workspaceID,
+		ID:          id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return workspace.ErrStateVersionNotFound
 	}
@@ -1285,7 +1289,7 @@ func checkFinalizePending(ctx context.Context, q *db.Queries, id string) error {
 		return fmt.Errorf("read state version: %w", err)
 	}
 
-	if stored.Status != string(workspace.StatusPending) {
+	if status != string(workspace.StatusPending) {
 		return workspace.ErrUploadDenied
 	}
 

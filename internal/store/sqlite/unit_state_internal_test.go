@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // UnitStateVersionForTest returns the current state version of the unit, as
@@ -49,4 +51,14 @@ func (s *Store) AssertPublicationForTest(t *testing.T, id, version string, gener
 func (s *Store) DamagePublicationForTest(t *testing.T, query string, args ...any) {
 	t.Helper()
 	coExec(t, s, query, args...)
+}
+
+// FinalizeRowForTest runs the update without the pending status lookup.
+func (s *Store) FinalizeRowForTest(ctx context.Context, sv workspace.StateVersion) error {
+	row, err := codec.FinalizeStateVersionRow(sv)
+	if err != nil {
+		return err
+	}
+
+	return finalizeVersionRow(ctx, s.queries, row, sv.RestoredFrom.String())
 }

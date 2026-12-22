@@ -13357,6 +13357,23 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 	return i, err
 }
 
+const getStateVersionStatus = `-- name: GetStateVersionStatus :one
+SELECT status FROM state_versions
+WHERE workspace_id = $1 AND id = $2
+`
+
+type GetStateVersionStatusParams struct {
+	WorkspaceID string
+	ID          string
+}
+
+func (q *Queries) GetStateVersionStatus(ctx context.Context, arg GetStateVersionStatusParams) (string, error) {
+	row := q.db.QueryRow(ctx, getStateVersionStatus, arg.WorkspaceID, arg.ID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const getStateVersions = `-- name: GetStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,

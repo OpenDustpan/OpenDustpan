@@ -1165,6 +1165,10 @@ SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, output
 FROM state_versions
 WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
 
+-- name: GetStateVersionStatus :one
+SELECT status FROM state_versions
+WHERE workspace_id = @workspace_id AND id = @id;
+
 -- name: GetUploadVersion :one
 -- Check the capability before returning the namespace to the caller.
 SELECT sqlc.embed(v), w.namespace

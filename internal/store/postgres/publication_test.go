@@ -78,6 +78,46 @@ func TestPublicationSameContent(t *testing.T) {
 	s.AssertPublicationForTest(t, unit.UnitID(), version, 2)
 }
 
+func TestPublicationStatusLookup(t *testing.T) {
+	t.Parallel()
+	s := openUnitStateStore(t)
+	ctx := t.Context()
+	fence, unit := unitStateTofuUnit(t, s)
+	w := unitStateTofuLock(t, s, fence, unit)
+	sv := publicationAttempt(t, s, unitStateTofuPending(t, s, fence, w), fence)
+
+	s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN status TO unavailable")
+
+	err := s.FinalizeStateVersion(ctx, sv, fence)
+	if err == nil || !strings.Contains(err.Error(), "read state version:") {
+		t.Fatalf("expected status read failure, got %v", err)
+	}
+
+	s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN unavailable TO status")
+	s.DamagePublicationForTest(t, "UPDATE state_versions SET status = 'finalized' WHERE id = $1", sv.ID.String())
+	// A status check must work without access to the outputs.
+	s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN outputs TO unavailable")
+
+	if err := s.FinalizeStateVersion(ctx, sv, fence); !errors.Is(err, workspace.ErrUploadDenied) {
+		t.Fatalf("local finalized = %v, want upload denied", err)
+	}
+
+	missing := sv
+	missing.ID = "absent"
+
+	if err := s.FinalizeStateVersion(ctx, missing, fence); !errors.Is(err, workspace.ErrStateVersionNotFound) {
+		t.Fatalf("absent = %v, want version not found", err)
+	}
+
+	changePublicationOwner(t, s, fence, sv, "owner")
+
+	if err := s.FinalizeStateVersion(ctx, sv, fence); !errors.Is(err, workspace.ErrStateVersionNotFound) {
+		t.Fatalf("foreign finalized = %v, want version not found", err)
+	}
+
+	s.AssertPublicationForTest(t, unit.UnitID(), "", 0)
+}
+
 func TestPublicationRefusal(t *testing.T) {
 	t.Parallel()
 
@@ -133,7 +173,15 @@ func refusePublication(
 
 		fence = other
 		want = workspace.ErrNotFound
-	case "owner", "foreign":
+	case "owner":
+		changePublicationOwner(t, s, fence, sv, reason)
+
+		if err := s.FinalizeRowForTest(ctx, sv); !errors.Is(err, workspace.ErrUploadDenied) {
+			t.Fatalf("foreign update = %v, want upload denied", err)
+		}
+
+		want = workspace.ErrStateVersionNotFound
+	case "foreign":
 		changePublicationOwner(t, s, fence, sv, reason)
 	case "overflow":
 		generation = math.MaxInt64
