@@ -213,7 +213,7 @@ the outcome denied. The error names the attachment and the profile, never a valu
 | One variable from two exports: two files, or a file and a variable | `profile.ErrInvalid` | 400 `profile.invalid` |
 | An export that has not the shape of "Shapes" | `profile.ErrInvalid` | 400 `profile.invalid` |
 | An import with `merge: false`, or an expression that reads `profiles[...]` or `imports[...]` | `profile.ErrReference` | 422 `profile.reference` |
-| An enforced gate at `profile.open` on the unit, its collection, its namespace, or a fixed profile | `job.GateError` | 403 `job.gate-enforced` |
+| An enforced gate at `profile.open` on the unit, its collection, its namespace or the installation | `job.GateError` | 403 `job.gate-enforced` |
 | A provider block | `profile.ErrProvider` | 422 `profile.provider` |
 | A profile with `checks` | `profile.ErrInvalid` | 400 `profile.invalid` |
 | A reference that does not resolve, or a cycle | `profile.ErrReference`, `profile.ErrImportCycle` | 422, with the code on main |

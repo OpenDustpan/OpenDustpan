@@ -19,7 +19,7 @@
 - [ ] 3.2 `StartOnce` calls the profile port after `fixServerFacts` and `authorize`. It refuses an unprotected ref, a commit, another connection, another repository and pins of the planner. The rule is in `docs/reference/code-rules.md`. Removal and denial entry test: `TestStartProfiles`. Check: `go test -run TestStartProfiles ./pkg/job/`.
 - [ ] 3.3 The jobs API shows `profiles` with the name, the ID and the revision. `Spec.Profile`, `DefaultedProfile` and the field `profile` go. Check: `go test ./internal/api/jobs/ ./pkg/job/...`.
 - [ ] 3.4 A profile that a job which is not terminal reads cannot be deleted, and `InUseError.Jobs` names the job. A delete between the pins and the create fails the start. A canceled job, a damaged one too, no longer blocks the delete. Check: `jobtest` cases on both stores.
-- [ ] 3.6 An enforced gate at `profile.open` refuses the start: on the namespace, the collection, the unit, a fixed profile and an import. An unreadable gate refuses too, and evaluate mode passes. Removal and denial entry test: `TestJobProfilesGates`. Check: `go test -run TestJobProfilesGates ./pkg/dustpan/`.
+- [ ] 3.6 An enforced gate at `profile.open` refuses the start: on the scope chain of the unit. An unreadable gate refuses too, and evaluate mode passes. Removal and denial entry test: `TestJobProfilesGates`. Check: `go test -run TestJobProfilesGates ./pkg/dustpan/`.
 - [ ] 3.5 The wiring in `pkg/dustpan`: the adapters of the profile port and of the authority reader. A nil port refuses the start of each job (fail closed). `internal/api/jobs` answers each new error with the code of the refusal table. Check: `go test ./pkg/dustpan/ ./internal/api/jobs/`.
 
 ## 4. Open and delivery

@@ -123,6 +123,9 @@ Not in this change:
   refusal. Until then a document cannot say that a secret is write-only.
 - ADR 201 decisions 3, 4 and 12: the merge, the own tree and the marks. `design.md`
   applies them to the attachments of a job.
+- ADR 300 decision 2 and ADR 225 decision 10: a job of a unit with an open rule
+  waits. The server cannot evaluate the rule yet (#1035), so this change refuses the
+  job. No profile opens without its gate.
 - ADR 300 decision 8: "A job with no profile may run." A unit with no attachment
   behaves as today.
 - ADR 201 decision 9: a secret in `exports.variables` is refused. ADR 209
@@ -135,7 +138,10 @@ No conflict.
 
 ## Open questions
 
-none
+1. A person with `unit:manage` can change the connection or the repository in the
+   settings of a covered unit. The location rule then compares the job with the new
+   settings and passes. Which action does this change need? To be decided by the lead,
+   before the layer of the job start.
 
 Considered:
 

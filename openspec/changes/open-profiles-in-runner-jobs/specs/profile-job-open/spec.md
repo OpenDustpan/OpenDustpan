@@ -71,10 +71,10 @@ The server SHALL refuse the start of a job whose unit has an attachment and whos
 - **THEN** the step gets no value and no job token, and an audit entry holds the refusal
 
 ### Requirement: An enforced gate stops a job open
-The server cannot evaluate a gate at `profile.open` yet. Until it can, the server SHALL refuse the start of a job and each open for the job with `job.gate-enforced`, when a gate at `profile.open` that is not in evaluate mode covers the unit or a fixed profile. The refusal MUST name the gate and write an audit entry with the outcome denied. A gate that the server cannot read MUST count as enforced.
+The server cannot evaluate a gate at `profile.open` yet. Until it can, the server SHALL refuse the start of a job and each open for the job with `job.gate-enforced`, when a gate at `profile.open` that is not in evaluate mode covers the unit: on the installation, its namespace, its collection or the unit. A profile holds no gate of its own yet. The refusal MUST name the gate and write an audit entry with the outcome denied. A gate that the server cannot read MUST count as enforced.
 
-#### Scenario: Gate on an imported profile
-- **WHEN** an attached profile imports a profile with an enforced gate at `profile.open`, and a person starts a plan
+#### Scenario: Gate on the namespace
+- **WHEN** the namespace of a unit with an attachment has an enforced gate at `profile.open`, and a person starts a plan
 - **THEN** the server answers 403 `job.gate-enforced` and names the gate
 - **AND** no job exists
 
