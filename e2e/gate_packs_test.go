@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,6 +68,7 @@ func checkGatePackAccess(t *testing.T, env *e2e.Env) {
 	if !strings.Contains(list("packtest", http.StatusOK), "designed against SOC 2 CC8.1") {
 		t.Fatal("missing pack")
 	}
+	checkPackInstall(t, env, pat.Secret)
 	principalCall(
 		ctx,
 		t,
@@ -82,6 +84,40 @@ func checkGatePackAccess(t *testing.T, env *e2e.Env) {
 	if !e2e.UseBinaryServer() {
 		checkPackDenial(t, env)
 	}
+}
+
+// checkPackInstall installs a pack with a personal token. The viewer with the
+// token reader may not install it. A namespace administrator may.
+func checkPackInstall(t *testing.T, env *e2e.Env, reader string) {
+	t.Helper()
+	ctx := t.Context()
+	call := func(token, method, path string, want int) string {
+		t.Helper()
+		status, body, err := env.ServerAPIStatusAs(ctx, token, method, "/api/dustpan/v1/namespaces/packtest"+path, "")
+		if err != nil || status != want {
+			t.Fatalf("%s %s: status %d, want %d, error %v", method, path, status, want, err)
+		}
+		return body
+	}
+	const install = "/gate-packs/change-plan/install"
+	call(reader, http.MethodPost, install, http.StatusForbidden)
+
+	var admin e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals",
+		`{"subject":"` + e2e.SignInSubject("packadmin@example.com") + `","kind":"person"}`, http.StatusCreated,
+	}, &admin)
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/packtest/grants",
+		`{"subject":"principal:` + admin.ID + `","role":"admin"}`, http.StatusCreated,
+	}, nil)
+	pat := env.PersonalToken(ctx, t, admin.ID, "packs")
+	call(pat.Secret, http.MethodPost, install, http.StatusCreated)
+	got := call(reader, http.MethodGet, "/gates/require-plan", http.StatusOK)
+	if !strings.Contains(got, `"mode":"evaluate"`) {
+		t.Fatalf("gate = %s, want evaluate mode", got)
+	}
+	call(pat.Secret, http.MethodPost, install, http.StatusConflict)
 }
 
 func checkPackDenial(t *testing.T, env *e2e.Env) {
@@ -112,15 +148,17 @@ func checkPackDenial(t *testing.T, env *e2e.Env) {
 func TestGatePackCoverage(t *testing.T) {
 	t.Parallel()
 	const path = "/api/dustpan/v1/namespaces/{namespace}/gate-packs"
-	route := e2e.RouteRef{Method: http.MethodGet, Path: path}
 	allowed := e2e.CoverageAllowlist()
-	if missing := e2e.UncoveredRoutes([]e2e.RouteRef{route}, allowed, nil); len(missing) != 0 {
-		t.Fatalf("uncovered route: %s", route)
-	}
-	for _, entry := range allowed {
-		if entry.Method == route.Method && entry.Path == path && entry.CoveringTest == "TestGatePackCatalog" {
-			return
+	for _, route := range []e2e.RouteRef{
+		{Method: http.MethodGet, Path: path}, {Method: http.MethodPost, Path: path + "/{id}/install"},
+	} {
+		if missing := e2e.UncoveredRoutes([]e2e.RouteRef{route}, allowed, nil); len(missing) != 0 {
+			t.Fatalf("uncovered route: %s", route)
+		}
+		if !slices.ContainsFunc(allowed, func(a e2e.AllowEntry) bool {
+			return a.Method == route.Method && a.Path == route.Path && a.CoveringTest == "TestGatePackCatalog"
+		}) {
+			t.Fatalf("%s needs TestGatePackCatalog", route)
 		}
 	}
-	t.Fatal("the starter pack list needs TestGatePackCatalog")
 }

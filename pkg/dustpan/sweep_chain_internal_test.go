@@ -38,6 +38,7 @@ func sweepChainServer(
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", named: false, registered: nil},
 		ready:                nil,
+		polls:                nil,
 		drainPeriod:          0,
 		tempAdmins:           nil,
 		manualLocks:          nil,

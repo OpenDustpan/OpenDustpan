@@ -44,10 +44,10 @@ Write-back is the executor that commits API config edits to the git host. It run
 
 `forge.Reviews`, with conformance cases in `pkg/forge/forgetest`:
 
-- `FindReview(ctx context.Context, repo, branch string) (Review, error)` returns the open review request of the branch, or else the newest one. A review request from a fork does not count, and one with a changed target does. `forge.ErrInvalid` for a name that is not a write-back branch, with no call. `forge.ErrNotFound` when there is none.
+- `FindReview(ctx context.Context, repo, branch, target string) (got Review, own bool, err error)` returns the review request of the branch. When there is more than one, one into `target` comes first, then one that merged, then the open one, then the newest one. So a second one that a person opens from the branch does not hide the one of the job. A review request from a fork does not count, and one with a changed target does: the caller compares the target. `own` tells whether the account of the connection opened it. One of a person can come first and hide the one of the job, so a cleanup changes nothing when `own` is false. `CloseReview` also refuses the review request of a different account. `forge.ErrInvalid` for a name that is not a write-back branch or a target that is not a ref name, with no call. `forge.ErrNotFound` when there is none. `forge.ErrUnavailable` when the host has more than one page of them.
 - `FindReviewCommit(ctx context.Context, repo, id string, d Delivery, since time.Time) (Commit, error)` finds the commit of the delivery from the head commit of the review request, because the branch can be gone. It makes the checks of `FindCommit` and returns its errors. `forge.ErrRefused` for a review request of another branch or of a fork.
 
-- `DeleteBranch(ctx context.Context, repo, branch, head string) error` gets the new argument `head`, the commit that the branch must have. `forge.ErrConflict` when the branch has another head, also when it moved after a read, and the branch stays. The GitHub adapter uses the mutation `updateRefs` with `beforeOid`. The other checks and errors stay: the prefix, the default branch, a protected branch and an open review request.
+- `DeleteBranch(ctx context.Context, repo, branch, head string) error` gets the new argument `head`, the commit that the branch must have. `forge.ErrConflict` when the branch has another head, also when it moved after a read, and the branch stays. The GitHub adapter uses the mutation `updateRefs` with `beforeOid`. After a delete that failed, only a read of the branch gives `forge.ErrNotFound`, because the host can answer "not found" to a credential for a branch that exists. The other checks and errors stay: the prefix, the default branch, a protected branch and an open review request.
 
 The job model in `pkg/job`, with conformance cases in `pkg/job/jobtest` that run on SQLite and PostgreSQL:
 
@@ -57,7 +57,7 @@ The job model in `pkg/job`, with conformance cases in `pkg/job/jobtest` that run
 
 The answer of a job gets the field `cleanup`: `{"state": "kept", "branch": "dustpan/<job ID>", "reason": "<text>", "at": "<time>"}`. It is absent when the job has no cleanup. `reason` is absent when the state is not `kept`.
 
-`forge.Prover` has the methods `Ready() bool`, `Seal(ctx context.Context, binding []byte) ([]byte, error)` and `Open(ctx context.Context, binding, proof []byte) (bool, error)`, as in `pkg/forge/github` on main.
+`github.Prover` stays in the package of the adapter, because no other package of the port names it. Its conformance suite is `forgetest.RunProver`. It has the methods `Ready() bool`, `Seal(ctx context.Context, binding []byte) ([]byte, error)` and `Open(ctx context.Context, binding, proof []byte) (bool, error)`.
 
 `POST /api/dustpan/v1/namespaces/{namespace}/jobs` gets the field `edits`: `[{"path": "prod.tfvars.json", "keys": {"size": 3, "old": null}}]`. A path is relative to the directory of the code location. `null` deletes the key. The start action is `unit:write-back`. The answers are the ones of the route on main, and 409 `runner.pool-required`.
 

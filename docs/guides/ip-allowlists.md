@@ -246,6 +246,17 @@ The namespace check runs when a route checks access to a namespace, a
 stack or a workspace. The OpenTofu upload and Pulumi update lease routes
 check the address after they check the capability token.
 
+The check of a route with a namespace in its path runs before the server looks
+up the object. Some routes take the namespace from the
+query: the routes that restore or purge a deleted unit, and the routes with the
+query value `unit`, for example the lock of one unit. They give the same protection. A caller from a refused address gets the same answer for an
+object that exists and for one that does not, also when the caller has a role
+on one collection only. The audit entry of the refusal has the action
+`namespace:read` and names the route in its reason.
+
+The TFE-compatible route that creates an agent token has only the ID of a runner
+pool in its path. From a refused address it returns the `404` of an unknown pool.
+
 The response format depends on the route. For example, the OpenTofu HTTP
 state endpoint returns `403` with the text `permission denied`.
 

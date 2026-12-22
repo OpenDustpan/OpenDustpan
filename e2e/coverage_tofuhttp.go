@@ -22,6 +22,7 @@ func coverageTofuHTTPRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	tb.Helper()
 
 	handler, err := tofuhttpapi.NewHandler(tofuhttpapi.Config{
+		AddressGate:    nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Logger:         slog.New(slog.DiscardHandler),

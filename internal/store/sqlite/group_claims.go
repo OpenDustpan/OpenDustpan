@@ -244,26 +244,6 @@ type claimTx struct {
 	claimReads
 }
 
-// Group implements groupclaims.Tx.
-func (t claimTx) Group(ctx context.Context, groupID string) (groupclaims.GroupInfo, bool, error) {
-	row, err := t.q.GetGroup(ctx, groupID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
-	}
-
-	if err != nil {
-		return groupclaims.GroupInfo{
-			Source:                   "",
-			ClosedToIdentityProvider: false,
-		}, false, fmt.Errorf(
-			"select group: %w",
-			err,
-		)
-	}
-
-	return groupclaims.GroupInfo{Source: row.Source, ClosedToIdentityProvider: row.ClosedToIdentityProvider}, true, nil
-}
-
 // Memberships implements groupclaims.Tx.
 func (t claimTx) Memberships(ctx context.Context, principalID string) ([]groupclaims.Membership, error) {
 	rows, err := t.q.ListCurrentMembershipsOfPrincipal(ctx, principalID)

@@ -1,0 +1,180 @@
+package principal_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+var (
+	errTrustFresh = errors.New("principal test: fresh step refused")
+	errTrustReach = errors.New("principal test: reach refused")
+)
+
+// trustReach is a principal.GroupReach whose check of a trust change returns
+// err.
+type trustReach struct {
+	fakeReach
+
+	err error
+}
+
+func (r trustReach) GroupTrustCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return r.err }
+}
+
+// trustFresh returns a guard that asks for a step when required is true and
+// refuses each step.
+func trustFresh(t *testing.T, required bool) freshstep.Guard {
+	t.Helper()
+
+	g, err := freshstep.NewGuard(freshstep.PolicyFunc(func(context.Context) bool { return required }),
+		func(context.Context, string) error { return errTrustFresh })
+	if err != nil {
+		t.Fatalf("fresh step guard: %v", err)
+	}
+
+	return g
+}
+
+func TestNewGroupTrust(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
+
+	if _, err := principal.NewGroupTrust("", at); !errors.Is(err, principal.ErrInvalid) {
+		t.Fatalf("no setter: err = %v, want ErrInvalid", err)
+	}
+
+	for _, by := range []string{"ann\r\nroot", "ann\n", "ann\x00", "ann\u202e"} {
+		if got, err := principal.NewGroupTrust(by, at); !errors.Is(err, principal.ErrInvalid) || got.Trusted() {
+			t.Fatalf("setter %q = %+v, %v, want ErrInvalid", by, got, err)
+		}
+	}
+
+	if _, err := principal.NewGroupTrust("ann", time.Time{}); !errors.Is(err, principal.ErrInvalid) {
+		t.Fatalf("no time: err = %v, want ErrInvalid", err)
+	}
+
+	got, err := principal.NewGroupTrust("ann", at)
+	if err != nil || !got.Trusted() || got.SetBy() != "ann" || !got.SetAt().Equal(at) {
+		t.Fatalf("trust = %+v, %v, want ann at %v", got, err, at)
+	}
+
+	if (principal.GroupTrust{}).Trusted() {
+		t.Fatal("the zero value is trusted")
+	}
+}
+
+// TestGroupTrustGuards tests each guard of the service alone: a missing port,
+// the fresh step and the check of the reach. Each refusal changes nothing, in
+// the set and in the clear.
+func TestGroupTrustGuards(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		with func(t *testing.T, s *principal.Service) *principal.Service
+		want error
+	}{
+		{
+			name: "no trust ports",
+			want: principal.ErrNoGroupTrust,
+			with: func(t *testing.T, s *principal.Service) *principal.Service {
+				t.Helper()
+
+				return s
+			},
+		},
+		{
+			name: "no reach port",
+			want: principal.ErrNoGroupTrust,
+			with: func(t *testing.T, s *principal.Service) *principal.Service {
+				t.Helper()
+
+				return s.WithGroupTrust(nil, trustFresh(t, false))
+			},
+		},
+		{
+			name: "a zero fresh guard",
+			want: principal.ErrNoGroupTrust,
+			with: func(t *testing.T, s *principal.Service) *principal.Service {
+				t.Helper()
+
+				return s.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, freshstep.Guard{})
+			},
+		},
+		{name: "a stale step", want: errTrustFresh, with: func(t *testing.T, s *principal.Service) *principal.Service {
+			t.Helper()
+
+			return s.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, true))
+		}},
+		{
+			name: "an uncovered reach",
+			want: errTrustReach,
+			with: func(t *testing.T, s *principal.Service) *principal.Service {
+				t.Helper()
+
+				return s.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: errTrustReach}, trustFresh(t, false))
+			},
+		},
+	}
+
+	for i := range tests {
+		tc := &tests[i]
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := newServiceOverStore(t)
+			checkTrustGuard(t, base, tc.with(t, base), tc.want)
+		})
+	}
+}
+
+// checkTrustGuard proves that svc refuses the set and the clear with want, and
+// that each one changes nothing. base reads the store of svc.
+func checkTrustGuard(t *testing.T, base, svc *principal.Service, want error) {
+	t.Helper()
+
+	g, err := base.CreateGroup(t.Context(), testEntry(), principal.GroupInput{Name: "ops", Description: ""})
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+
+	if err := svc.TrustGroup(t.Context(), testEntry(), adminCaller(), g.ID); !errors.Is(err, want) {
+		t.Fatalf("trust: err = %v, want %v", err, want)
+	}
+
+	if isTrusted(t, base, g.ID) {
+		t.Fatal("a refused change set the trust")
+	}
+
+	allowed := base.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, false))
+	if err := allowed.TrustGroup(t.Context(), testEntry(), adminCaller(), g.ID); err != nil {
+		t.Fatalf("trust with each guard passed: %v", err)
+	}
+
+	if err := svc.ClearGroupTrust(t.Context(), testEntry(), adminCaller(), g.ID); !errors.Is(err, want) {
+		t.Fatalf("clear: err = %v, want %v", err, want)
+	}
+
+	if !isTrusted(t, base, g.ID) {
+		t.Fatal("a refused change cleared the trust")
+	}
+}
+
+func isTrusted(t *testing.T, s *principal.Service, id string) bool {
+	t.Helper()
+
+	got, err := s.GroupTrusts(t.Context(), []string{id})
+	if err != nil {
+		t.Fatalf("read the trust: %v", err)
+	}
+
+	return got[id].Trusted()
+}

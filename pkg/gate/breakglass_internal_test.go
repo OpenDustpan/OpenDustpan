@@ -97,9 +97,12 @@ func TestDecideOnlyErrors(t *testing.T) {
 			rec Record
 		)
 
-		run.engineErr = errEngineDown
+		var stop error
+		if tc.engineDown {
+			stop = errEngineDown
+		}
 
-		run.decide(&rec, &total, tc.engineDown)
+		run.decide(&rec, &total, stop)
 
 		if run.onlyErrors != tc.want {
 			t.Errorf("%s: onlyErrors = %v, want %v", name, run.onlyErrors, tc.want)

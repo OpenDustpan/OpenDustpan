@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -37,12 +38,12 @@ type AuditAppender interface {
 
 // DispatcherConfig holds the ports of a Dispatcher.
 type DispatcherConfig struct {
-	// Follows resolves the service for audit only. Automatic starts remain closed.
+	// Follows resolves the service. Without an identity.Authorizer on this port, the grant check fails closed.
 	Follows runAsRecords
 	Store   Store
 	Starter Starter
 	Savers  SaverCheck
-	// Units gives the reference of a unit for the audit entry of a refusal.
+	// Units resolves the units for grant checks and refusal entries.
 	Units  Units
 	Audit  AuditAppender
 	Fences Fences
@@ -279,7 +280,7 @@ func noLocation() job.Location {
 	return job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
 }
 
-// start checks the trigger and its last saver, and starts the plan.
+// start checks the trigger and the authority for this start.
 func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID, error) {
 	// Defense in depth: load and the store validated t. A caller of start with
 	// a trigger that it built itself gets no start for a value that the rules
@@ -297,15 +298,19 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		return "", d.refuse(ctx, t, &refusal, &p, err)
 	}
 
-	err = d.savers.CheckStart(ctx, *t)
+	if p.actor == nil {
+		err = d.checkService(ctx, t, actor.Principal)
+	} else {
+		err = d.savers.CheckStart(ctx, *t)
+	}
 	if err != nil {
-		if !errors.Is(err, ErrSaverDenied) {
+		if p.actor != nil && !errors.Is(err, ErrSaverDenied) {
 			return "", fmt.Errorf("trigger %s: %w", t.ID, err)
 		}
 		return "", d.refuse(ctx, t, &actor, &p, err)
 	}
 
-	// Lookup and saver checks can span a newer commit. Check immediately
+	// Lookup and grant checks can span a newer commit. Check immediately
 	// before each follower start, even when the first follower already ran.
 	if p.version != "" {
 		err = d.checkFinal(ctx, t.Source, p.version)
@@ -316,10 +321,8 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 
 	// Defense in depth: actorOf refuses every automatic start that has no
 	// run-as principal, and the job starter refuses an automatic start too.
-	// This check does not rely on them: a configured resolver can identify the
-	// actor for audit, but neither jobs nor source reads enforce this binding
-	// yet. So no start that no person makes reaches the starter. A manual fire
-	// carries its own caller.
+	// This check stays independent of both. Even after the grant checks,
+	// jobs and source reads do not yet enforce the binding.
 	if p.actor == nil {
 		return "", d.refuse(ctx, t, &actor, &p, ErrRunAs)
 	}
@@ -361,7 +364,14 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 
 	// Only a follows trigger can hold a run-as ID: Validate refuses it for
 	// every other kind. So a schedule start always gets ErrRunAs here.
-	if t.Kind == KindFollows && t.Enabled && d.follows != nil {
+	if t.Kind == KindFollows && t.Enabled && d.follows != nil && t.RunAsID != "" {
+		// Defense in depth: Followers can return a stale selection. Check the
+		// complete row again before we look up the service.
+		current, err := d.load(ctx, t.Unit.Namespace, t.ID)
+		if err != nil || current != *t {
+			return job.Actor{}, ErrRunAs
+		}
+
 		p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
 		if err == nil {
 			var actor job.Actor
@@ -371,6 +381,41 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 	}
 
 	return job.Actor{}, ErrRunAs
+}
+
+// checkService checks the grants of the run-as principal on the target and on
+// the source of t. The authorizer looks the service up by its subject, so
+// checkService reads the record by its stable ID again after the grants. A
+// service that was disabled or removed during the checks gets no start, also
+// when another principal took its subject.
+func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service identity.Principal) error {
+	auth, ok := d.follows.(identity.Authorizer)
+	if !ok {
+		return ErrRunAs
+	}
+
+	ctx = access.WithoutRequestCache(ctx)
+	if !d.allows(ctx, auth, service, StartAction, t.Unit) ||
+		!d.allows(ctx, auth, service, identity.ActionUnitRead, t.Source) {
+		return ErrRunAs
+	}
+
+	// Defense in depth: actorOf made the same check before the grants. This
+	// one does not rely on it.
+	if _, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID); err != nil {
+		return ErrRunAs
+	}
+	return nil
+}
+
+func (d *dispatcher) allows(ctx context.Context, auth identity.Authorizer, service identity.Principal,
+	action identity.Action, unit graph.Unit,
+) bool {
+	obj, err := d.units.Object(ctx, unit)
+	// Defense in depth: do not rely on the inventory adapter to reject
+	// another unit with the same name or a reference without a stable ID.
+	return err == nil && obj.IsUnit() && obj.Namespace() == unit.Namespace && obj.Tool() == unit.Tool &&
+		obj.UnitID() == unit.ID && auth.Authorize(ctx, service, action, obj) == nil
 }
 
 // refuse writes the audit entry of a refused start and returns the error of

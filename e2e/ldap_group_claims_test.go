@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -99,6 +100,69 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 
 	env.PrepareFreshAdmin(ctx, t)
 	checkClaimAudit(ctx, t, env, ids)
+	checkGroupTrust(ctx, t, env, dirGroups{ids: ids, client: c})
+}
+
+// dirGroups holds the stored groups of the claims and the browser of alice.
+type dirGroups struct {
+	ids    map[string]string
+	client ldapClient
+}
+
+// groupTrust is the trust of a group in the API.
+type groupTrust struct {
+	SetBy string `json:"setBy"`
+	SetAt string `json:"setAt"`
+}
+
+// trustedGroup is a group with its trust in the API.
+type trustedGroup struct {
+	Trust *groupTrust `json:"identityProviderTrust"`
+}
+
+// checkGroupTrust marks the protected group and the closed group as trusted
+// from the identity provider with the access token of a site administrator. The
+// next sign-in adds the membership of the protected group. The closed group
+// stays closed.
+func checkGroupTrust(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups) {
+	t.Helper()
+
+	trust := "/api/server/groups/" + g.ids[claimProtected] + "/trust"
+	closed := "/api/server/groups/" + g.ids[claimClosed] + "/trust"
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPut, trust, `{}`, http.StatusBadRequest}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{
+		http.MethodPut, "/api/server/groups/grp-unknown/trust", "", http.StatusNotFound,
+	}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPut, trust, "", http.StatusNoContent}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPut, closed, "", http.StatusNoContent}, nil)
+
+	var group trustedGroup
+
+	read := principalStep{http.MethodGet, "/api/server/groups/" + g.ids[claimProtected], "", http.StatusOK}
+	principalCallWithToken(ctx, t, env, read, &group)
+
+	if group.Trust == nil || group.Trust.SetBy != "admin" || group.Trust.SetAt == "" {
+		t.Fatalf("trust of the group = %+v, want the setter admin and the time", group.Trust)
+	}
+
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+
+	got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
+	slices.Sort(got)
+
+	if !slices.Equal(got, []string{claimOpen, claimProtected}) {
+		t.Fatalf("groups of alice = %v, want %q and %q", got, claimOpen, claimProtected)
+	}
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodDelete, trust, "", http.StatusNoContent}, nil)
+
+	group.Trust = nil
+	principalCallWithToken(ctx, t, env, read, &group)
+
+	if group.Trust != nil {
+		t.Fatalf("trust after the clear = %+v, want null", group.Trust)
+	}
 }
 
 // checkClaimAudit fails unless the log of the installation holds one add entry

@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
+	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -19,18 +22,11 @@ import (
 // directory is prepared and before the session exchange. It returns an exit
 // code other than launcher.ExitOK for a refusal.
 func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
-	// The capability rule needs the sets of a launcher with a step user only.
-	var caps runner.CapabilitySets
+	caps, readErr := r.cfg.Capabilities()
+	if readErr != nil {
+		r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", readErr))
 
-	if r.cfg.StepUser != nil {
-		read, readErr := r.cfg.Capabilities()
-		if readErr != nil {
-			r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", readErr))
-
-			return launcher.ExitSandbox
-		}
-
-		caps = read
+		return launcher.ExitSandbox
 	}
 
 	self, err := processOwner()
@@ -55,7 +51,7 @@ func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
 
 	id, err := newStepIdentity(r.cfg.StepUser, self, caps, work, volume)
 	if err != nil {
-		r.log.WarnContext(ctx, "check the step user", slog.Any("error", err))
+		r.log.WarnContext(ctx, "check the user and the capabilities of the launcher", slog.Any("error", err))
 
 		return exitFor(err)
 	}
@@ -88,16 +84,16 @@ func (r *phaseRun) openStepRoot(ctx context.Context) launcher.ExitCode {
 		random = rand.Reader
 	}
 
-	path, err := r.identity.makeStepRoot(r.cfg.SecretsDir, random)
+	stepRoot, err := r.identity.makeStepRoot(r.cfg.SecretsDir, random)
 	if err != nil {
 		r.log.WarnContext(ctx, "make the step root", slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
 
-	r.stepRoot = path
+	r.stepRoot = stepRoot
 
-	root, err := os.OpenRoot(path)
+	root, err := os.OpenRoot(stepRoot)
 	if err != nil {
 		r.log.WarnContext(ctx, "open the step root", slog.Any("error", err))
 
@@ -176,24 +172,61 @@ func processOwner() (launcher.Owner, error) {
 	return launcher.Owner{UID: uint32(uid), GID: uint32(gid)}, nil
 }
 
-// ReadCapabilities reads the capability sets of the launcher from its status
-// file.
+// threadsDir lists the threads of the launcher.
+const threadsDir = "/proc/self/task"
+
+// ReadCapabilities reads the capability sets of every thread of the launcher.
+// The sets belong to a thread, and a step forks from the thread that runs its
+// goroutine, so the sets of one thread do not show what a step gets.
 func ReadCapabilities() (runner.CapabilitySets, error) {
-	status, err := os.ReadFile("/proc/self/status")
+	return readThreadCapabilities(os.DirFS(threadsDir))
+}
+
+// readThreadCapabilities returns the sets that all threads in tasks have. It
+// returns ErrThreadCapabilities when two threads have different sets or when
+// tasks has no thread. A thread that ends during the read counts as no thread.
+func readThreadCapabilities(tasks fs.FS) (runner.CapabilitySets, error) {
+	threads, err := fs.ReadDir(tasks, ".")
 	if err != nil {
-		return runner.CapabilitySets{}, fmt.Errorf("read /proc/self/status: %w", err)
+		return runner.CapabilitySets{}, fmt.Errorf("list the threads of the launcher: %w", err)
 	}
 
-	sets, err := runner.ReadCapabilitySets(string(status))
-	if err != nil {
-		return runner.CapabilitySets{}, fmt.Errorf("read the capability sets: %w", err)
+	var (
+		all  runner.CapabilitySets
+		read bool
+	)
+
+	for _, thread := range threads {
+		status, err := fs.ReadFile(tasks, path.Join(thread.Name(), "status"))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+
+		if err != nil {
+			return runner.CapabilitySets{}, fmt.Errorf("read the status of a thread: %w", err)
+		}
+
+		sets, err := runner.ReadCapabilitySets(string(status))
+		if err != nil {
+			return runner.CapabilitySets{}, fmt.Errorf("read the capability sets: %w", err)
+		}
+
+		if read && sets != all {
+			return runner.CapabilitySets{}, fmt.Errorf("%w: thread %s differs", ErrThreadCapabilities, thread.Name())
+		}
+
+		all, read = sets, true
 	}
 
-	return sets, nil
+	if !read {
+		return runner.CapabilitySets{}, fmt.Errorf("%w: no thread to read", ErrThreadCapabilities)
+	}
+
+	return all, nil
 }
 
 // recheckCapabilities is the check of the capability rule before the first
-// child. It returns ExitOK when the launcher has no step user or the sets pass.
+// child or step. It returns ExitOK when the sets pass.
 //
 // Defense in depth: newStepIdentity checks the capability rule at the start of
 // the launcher. This check reads the sets again, so that a change of the start
@@ -201,10 +234,6 @@ func ReadCapabilities() (runner.CapabilitySets, error) {
 // that keeps a capability. It does not rely on the start check. It keeps the
 // reason text of the rule.
 func (r *phaseRun) recheckCapabilities(ctx context.Context, id *stepIdentity) launcher.ExitCode {
-	if !id.hasStepUser() {
-		return launcher.ExitOK
-	}
-
 	again, readErr := r.cfg.Capabilities()
 	if readErr != nil {
 		r.log.WarnContext(ctx, "read the capabilities of the launcher again", slog.Any("error", readErr))
@@ -212,7 +241,11 @@ func (r *phaseRun) recheckCapabilities(ctx context.Context, id *stepIdentity) la
 		return launcher.ExitSandbox
 	}
 
-	step := &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
+	var step *runner.StepUser
+	if id.hasStepUser() {
+		step = &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
+	}
+
 	if capErr := runner.CheckLauncherCapabilities(again, step); capErr != nil {
 		r.log.WarnContext(ctx, "check the capabilities of the launcher", slog.Any("error", capErr))
 

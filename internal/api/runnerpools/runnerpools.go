@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -47,6 +48,10 @@ type Config struct {
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -79,6 +84,8 @@ type Handler struct {
 	authn      identity.Authenticator
 	authz      identity.Authorizer
 	guard      *refusal.Recorder
+	// addresses checks the client address before the lookup.
+	addresses  route.AddressChecker
 	audit      audit.Store
 	onAuditErr func()
 	sessions   *sessionauth.Checker
@@ -145,6 +152,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions:   cfg.Sessions,
 		logger:     cfg.Logger,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("runnerpools"),
+		addresses:  cfg.AddressGate,
 		audit:      cfg.Audit,
 		onAuditErr: cfg.OnAuditFailure,
 		serverURL:  cfg.ServerURL,

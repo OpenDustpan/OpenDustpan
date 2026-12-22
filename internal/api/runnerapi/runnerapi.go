@@ -117,6 +117,11 @@ type Config struct {
 	// PollInterval is the time between two tries of a claim in a long poll.
 	// Zero takes five seconds.
 	PollInterval time.Duration
+	// Stopping is closed when the HTTP server of this instance shuts down.
+	// Then each waiting poll answers 204 at once: a shutdown waits for the
+	// open requests and does not cancel them. A poll that comes later takes no
+	// claim. Nil never ends a poll.
+	Stopping <-chan struct{}
 	// Plans stores the plan of a plan phase. Without it, the upload and the
 	// commit of a plan answer not-found. Plans needs Jobs: NewHandler refuses
 	// the one without the other.
@@ -188,12 +193,14 @@ type Handler struct {
 	onHandoffSuppressed func()
 	// refusals writes the audit entries of the refused log chunks, through
 	// limiter.
-	refusals      *refusal.Recorder
-	logger        *slog.Logger
-	release       runner.Release
-	serverURL     string
-	now           func() time.Time
-	interval      time.Duration
+	refusals  *refusal.Recorder
+	logger    *slog.Logger
+	release   runner.Release
+	serverURL string
+	now       func() time.Time
+	interval  time.Duration
+	// stopping is closed when the HTTP server shuts down, or is nil.
+	stopping      <-chan struct{}
 	pollRate      *limiter
 	sessionRate   *limiter
 	polls         sync.Map
@@ -370,6 +377,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		serverURL:           cfg.ServerURL,
 		now:                 now,
 		interval:            interval,
+		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
 		polls:               sync.Map{},

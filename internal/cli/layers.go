@@ -233,14 +233,10 @@ func fingerprint(value string) *fingerprintValue {
 	return &out
 }
 
-// TakesEffectNextStart is when a changed setting applies. No setting is
-// live yet (RFC 68 keeps that open), so each change applies at the next
-// start.
-const TakesEffectNextStart = "next start"
-
 // Changes answers the settings whose effective value differs between old and
 // current, sorted by key, as audit changes with the old and the new value,
-// the new layer and TakesEffectNextStart (ADR 63 decision 9). A sensitive setting shows only set
+// the new layer and when the new value applies: TakesEffectNextStart, or
+// empty for a value that applies at once. A sensitive setting shows only set
 // or not set, also when its value changed from one secret to another. A
 // setting that only one of the two lists holds is not a change.
 func Changes(old, current []Resolved) []audit.Change {
@@ -251,16 +247,24 @@ func Changes(old, current []Resolved) []audit.Change {
 
 	var out []audit.Change
 
+	effect := takesEffect()
+
 	for _, r := range current {
 		prev, ok := before[r.Setting.Name()]
 		if !ok || sameFingerprint(prev.fingerprint, r.fingerprint) {
 			continue
 		}
 
+		// A setting that serve does not declare is read only at a start.
+		when, known := effect[r.Setting.Name()]
+		if !known {
+			when = TakesEffectNextStart
+		}
+
 		oldValue := prev.Value
 		out = append(out, audit.Change{
 			Key: r.Setting.Name(), Old: &oldValue, New: r.Value, Layer: string(r.Source),
-			TakesEffect: TakesEffectNextStart,
+			TakesEffect: when,
 		})
 	}
 
@@ -274,6 +278,11 @@ func Changes(old, current []Resolved) []audit.Change {
 // values of a sensitive setting are only set or not set.
 func LogChanges(ctx context.Context, logger *slog.Logger, changes []audit.Change) {
 	for _, change := range changes {
+		when := change.TakesEffect
+		if when == "" {
+			when = "at once"
+		}
+
 		old := ""
 		if change.Old != nil {
 			old = *change.Old
@@ -284,7 +293,7 @@ func LogChanges(ctx context.Context, logger *slog.Logger, changes []audit.Change
 			slog.String("old", old),
 			slog.String("value", change.New),
 			slog.String("layer", change.Layer),
-			slog.String("takes_effect", change.TakesEffect),
+			slog.String("takes_effect", when),
 		)
 	}
 }

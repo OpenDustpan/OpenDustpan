@@ -184,6 +184,8 @@ func writeCases() []suiteCase {
 		{"update of a key that is not declared changes nothing", testUnknownKey},
 		{"update of a static-only key answers static only", testStaticOnly},
 		{"a change that reduces security needs a fresh authentication", testFresh},
+		{"freshAuthEnabled turns off only with a fresh step that passed", testFreshAuthOff},
+		{"a delete under a lock to on needs the step of freshAuthEnabled", testFreshAuthOffUnderLock},
 		{"update with an entry of another scope changes nothing", testEntryScope},
 		{"two updates with one revision: one wins", testConcurrent},
 	}
@@ -192,7 +194,11 @@ func writeCases() []suiteCase {
 func testUpdateStores(t *testing.T, h Harness) {
 	t.Helper()
 
-	res := mustUpdate(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42"), set(KeyLabel, "blue")))
+	res := mustUpdate(
+		t,
+		h,
+		input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42"), set(KeyLabel, "blue")),
+	)
 
 	if res.Resource.Revision != 1 || !slices.Equal(res.Changed, []string{KeyLabel, KeyLimit}) {
 		t.Fatalf("result = revision %d, changed %v", res.Resource.Revision, res.Changed)
@@ -233,9 +239,9 @@ func checkStoredEntry(t *testing.T, e audit.Entry) {
 func testStaleRevision(t *testing.T, h Harness) {
 	t.Helper()
 
-	mustUpdate(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42")))
+	mustUpdate(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42")))
 
-	_, err := update(t, h, input(nil, installation(), 0, false, set(KeyLimit, "43")))
+	_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "43")))
 	if !errors.Is(err, setting.ErrPreconditionFailed) {
 		t.Fatalf("update = %v, want ErrPreconditionFailed", err)
 	}
@@ -246,9 +252,9 @@ func testStaleRevision(t *testing.T, h Harness) {
 func testNoOp(t *testing.T, h Harness) {
 	t.Helper()
 
-	mustUpdate(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42")))
+	mustUpdate(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42")))
 
-	res := mustUpdate(t, h, input(nil, installation(), 1, false, set(KeyLimit, "42")))
+	res := mustUpdate(t, h, input(nil, installation(), 1, setting.FreshStepMissing, set(KeyLimit, "42")))
 	if res.Resource.Revision != 1 || len(res.Changed) != 0 {
 		t.Fatalf("result = revision %d, changed %v; want revision 1, nothing", res.Resource.Revision, res.Changed)
 	}
@@ -259,9 +265,9 @@ func testNoOp(t *testing.T, h Harness) {
 func testDelete(t *testing.T, h Harness) {
 	t.Helper()
 
-	mustUpdate(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42")))
+	mustUpdate(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42")))
 
-	res := mustUpdate(t, h, input(nil, installation(), 1, false, del(KeyLimit)))
+	res := mustUpdate(t, h, input(nil, installation(), 1, setting.FreshStepMissing, del(KeyLimit)))
 
 	limit := item(t, res.Resource, KeyLimit)
 	if limit.Value != "10" || limit.Source != setting.SourceDefault || limit.HasDatabaseValue {
@@ -274,7 +280,7 @@ func testDelete(t *testing.T, h Harness) {
 func testDeleteAbsent(t *testing.T, h Harness) {
 	t.Helper()
 
-	res := mustUpdate(t, h, input(nil, installation(), 0, false, del(KeyLimit)))
+	res := mustUpdate(t, h, input(nil, installation(), 0, setting.FreshStepMissing, del(KeyLimit)))
 	if len(res.Changed) != 0 {
 		t.Fatalf("changed = %v", res.Changed)
 	}
@@ -285,7 +291,11 @@ func testDeleteAbsent(t *testing.T, h Harness) {
 func testAllOrNone(t *testing.T, h Harness) {
 	t.Helper()
 
-	_, err := update(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42"), set(KeyFixed, "y")))
+	_, err := update(
+		t,
+		h,
+		input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42"), set(KeyFixed, "y")),
+	)
 	if !errors.Is(err, setting.ErrStaticOnly) {
 		t.Fatalf("update = %v, want ErrStaticOnly", err)
 	}
@@ -297,20 +307,20 @@ func testInvalidValue(t *testing.T, h Harness) {
 	t.Helper()
 
 	for _, bad := range []string{"x", "1.5", "-1", "99999", "01", " 1"} {
-		_, err := update(t, h, input(nil, installation(), 0, false, set(KeyLimit, bad)))
+		_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, bad)))
 		if !errors.Is(err, setting.ErrInvalidValue) {
 			t.Fatalf("update limit %q = %v, want ErrInvalidValue", bad, err)
 		}
 	}
 
 	for _, bad := range []string{"yes", "TRUE", ""} {
-		_, err := update(t, h, input(nil, installation(), 0, false, set(KeyEnabled, bad)))
+		_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyEnabled, bad)))
 		if !errors.Is(err, setting.ErrInvalidValue) {
 			t.Fatalf("update enabled %q = %v, want ErrInvalidValue", bad, err)
 		}
 	}
 
-	_, err := update(t, h, input(nil, installation(), 0, false, set(KeyLabel, "a\nb")))
+	_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLabel, "a\nb")))
 	if !errors.Is(err, setting.ErrInvalidValue) {
 		t.Fatalf("update with a line break = %v, want ErrInvalidValue", err)
 	}
@@ -322,7 +332,7 @@ func testUnknownKey(t *testing.T, h Harness) {
 	t.Helper()
 
 	for _, key := range []string{"nope", KeyNSFlag} {
-		_, err := update(t, h, input(nil, installation(), 0, false, set(key, "true")))
+		_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(key, "true")))
 		if !errors.Is(err, setting.ErrUnknownKey) {
 			t.Fatalf("update %s = %v, want ErrUnknownKey", key, err)
 		}
@@ -335,7 +345,7 @@ func testStaticOnly(t *testing.T, h Harness) {
 	t.Helper()
 
 	for _, edit := range []setting.Edit{set(KeySecret, "hunter2"), del(KeySecret), set(KeyFixed, "y"), del(KeyFixed)} {
-		_, err := update(t, h, input(nil, installation(), 0, false, edit))
+		_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, edit))
 		if !errors.Is(err, setting.ErrStaticOnly) {
 			t.Fatalf("update %s = %v, want ErrStaticOnly", edit.Key, err)
 		}
@@ -347,9 +357,9 @@ func testStaticOnly(t *testing.T, h Harness) {
 func testFresh(t *testing.T, h Harness) {
 	t.Helper()
 
-	mustUpdate(t, h, input(nil, installation(), 0, false, set(KeyEnabled, "true")))
+	mustUpdate(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyEnabled, "true")))
 
-	_, err := update(t, h, input(nil, installation(), 1, false, set(KeyEnabled, "false")))
+	_, err := update(t, h, input(nil, installation(), 1, setting.FreshStepMissing, set(KeyEnabled, "false")))
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
 		t.Fatalf("update = %v, want ErrFreshStepRequired", err)
 	}
@@ -357,9 +367,9 @@ func testFresh(t *testing.T, h Harness) {
 	unchanged(t, h, 1, map[string]string{KeyEnabled: switchOn}, 1)
 
 	// A change that does not reduce security needs no fresh step.
-	mustUpdate(t, h, input(nil, installation(), 1, false, set(KeyLimit, "7")))
+	mustUpdate(t, h, input(nil, installation(), 1, setting.FreshStepMissing, set(KeyLimit, "7")))
 
-	res := mustUpdate(t, h, input(nil, installation(), revision2, true, set(KeyEnabled, "false")))
+	res := mustUpdate(t, h, input(nil, installation(), revision2, setting.FreshStepPassed, set(KeyEnabled, "false")))
 	if item(t, res.Resource, KeyEnabled).Value != switchOff || res.Resource.Revision != 3 {
 		t.Fatalf("resource = %+v", res.Resource)
 	}
@@ -368,7 +378,7 @@ func testFresh(t *testing.T, h Harness) {
 func testEntryScope(t *testing.T, h Harness) {
 	t.Helper()
 
-	in := input(nil, installation(), 0, false, set(KeyLimit, "42"))
+	in := input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42"))
 	in.Entry.Namespace = "acme"
 
 	_, err := update(t, h, in)
@@ -392,7 +402,7 @@ func testConcurrent(t *testing.T, h Harness) {
 		wg.Go(func() {
 			value := strconv.Itoa(i)
 
-			_, err := update(t, h, input(nil, installation(), 0, false, set(KeyLabel, value)))
+			_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLabel, value)))
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -431,7 +441,11 @@ func testLocked(t *testing.T, h Harness) {
 
 	static := StaticMap{KeyLimit: File("3")}
 
-	_, err := update(t, h, input(static, installation(), 0, false, set(KeyLabel, "blue"), set(KeyLimit, "42")))
+	_, err := update(
+		t,
+		h,
+		input(static, installation(), 0, setting.FreshStepMissing, set(KeyLabel, "blue"), set(KeyLimit, "42")),
+	)
 	if !errors.Is(err, setting.ErrLocked) {
 		t.Fatalf("update = %v, want ErrLocked", err)
 	}
@@ -442,7 +456,7 @@ func testLocked(t *testing.T, h Harness) {
 func testShadowed(t *testing.T, h Harness) {
 	t.Helper()
 
-	res := mustUpdate(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42")))
+	res := mustUpdate(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42")))
 	if item(t, res.Resource, KeyLimit).Shadowed {
 		t.Fatal("an unlocked value is shadowed")
 	}
@@ -460,7 +474,7 @@ func testShadowed(t *testing.T, h Harness) {
 		t.Fatalf("item = %+v, want the file value over the shadowed database value 42", limit)
 	}
 
-	res = mustUpdate(t, h, input(static, installation(), 1, false, del(KeyLimit)))
+	res = mustUpdate(t, h, input(static, installation(), 1, setting.FreshStepMissing, del(KeyLimit)))
 	if limit := item(t, res.Resource, KeyLimit); limit.Shadowed || limit.HasDatabaseValue || limit.Value != "3" {
 		t.Fatalf("item = %+v", limit)
 	}
@@ -491,7 +505,7 @@ func testSecret(t *testing.T, h Harness) {
 	const secret = "hunter2-canary"
 
 	static := StaticMap{KeySecret: {Source: setting.SourceEnv, Value: secret, By: "variable"}}
-	res := mustUpdate(t, h, input(static, installation(), 0, false, set(KeyLabel, "blue")))
+	res := mustUpdate(t, h, input(static, installation(), 0, setting.FreshStepMissing, set(KeyLabel, "blue")))
 
 	it := item(t, res.Resource, KeySecret)
 	if !it.Secret || !it.Set || it.Value != "" || it.Default != "" || it.DatabaseValue != "" || !it.Locked {
@@ -552,7 +566,7 @@ func testNamespaceOwn(t *testing.T, h Harness) {
 	acme, other := h.Namespace(t, "acme"), h.Namespace(t, "other")
 	scope := setting.NamespaceScope("acme")
 
-	res, err := nsUpdate(t, h, "acme", acme, input(nil, scope, 0, false, set(KeyNSLimit, "9")))
+	res, err := nsUpdate(t, h, "acme", acme, input(nil, scope, 0, setting.FreshStepMissing, set(KeyNSLimit, "9")))
 	if err != nil || res.Resource.Revision != 1 {
 		t.Fatalf("update = %+v, %v", res, err)
 	}
@@ -565,7 +579,7 @@ func testNamespaceOwn(t *testing.T, h Harness) {
 		t.Fatalf("installation = %+v", got)
 	}
 
-	otherIn := input(nil, setting.NamespaceScope("other"), 0, false, set(KeyNSLimit, "8"))
+	otherIn := input(nil, setting.NamespaceScope("other"), 0, setting.FreshStepMissing, set(KeyNSLimit, "8"))
 	if _, err := nsUpdate(t, h, "other", other, otherIn); err != nil {
 		t.Fatalf("update of the other namespace: %v", err)
 	}
@@ -587,13 +601,19 @@ func testStaleFence(t *testing.T, h Harness) {
 	fence := h.Namespace(t, "acme")
 	scope := setting.NamespaceScope("acme")
 
-	_, err := nsUpdate(t, h, "acme", staleFence(fence), input(nil, scope, 0, false, set(KeyNSLimit, "9")))
+	_, err := nsUpdate(
+		t,
+		h,
+		"acme",
+		staleFence(fence),
+		input(nil, scope, 0, setting.FreshStepMissing, set(KeyNSLimit, "9")),
+	)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("update = %v, want ErrFenced", err)
 	}
 
 	_, err = nsUpdate(t, h, "acme", namespace.Fence{Namespace: "other", FailoverVersion: fence.FailoverVersion},
-		input(nil, scope, 0, false, set(KeyNSLimit, "9")))
+		input(nil, scope, 0, setting.FreshStepMissing, set(KeyNSLimit, "9")))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("update with the fence of another namespace = %v, want ErrFenced", err)
 	}
@@ -609,7 +629,7 @@ func testMissingNamespace(t *testing.T, h Harness) {
 	scope := setting.NamespaceScope("missing")
 
 	_, err := nsUpdate(t, h, "missing", namespace.Fence{Namespace: "missing", FailoverVersion: 1},
-		input(nil, scope, 0, false, set(KeyNSLimit, "9")))
+		input(nil, scope, 0, setting.FreshStepMissing, set(KeyNSLimit, "9")))
 	if !errors.Is(err, namespace.ErrNotFound) {
 		t.Fatalf("update = %v, want ErrNotFound", err)
 	}
@@ -621,7 +641,7 @@ func testNamespaceEntryScope(t *testing.T, h Harness) {
 	fence := h.Namespace(t, "acme")
 	scope := setting.NamespaceScope("acme")
 
-	in := input(nil, scope, 0, false, set(KeyNSLimit, "9"))
+	in := input(nil, scope, 0, setting.FreshStepMissing, set(KeyNSLimit, "9"))
 	in.Entry.Namespace = audit.ServerScope
 
 	_, err := nsUpdate(t, h, "acme", fence, in)
@@ -634,22 +654,112 @@ func testNamespaceEntryScope(t *testing.T, h Harness) {
 	}
 }
 
+// freshAuthInput returns a change of freshAuthEnabled with the step fresh, over
+// a registry that declares this setting beside the settings of the suite.
+func freshAuthInput(
+	t *testing.T, static setting.Static, ifMatch int64, fresh setting.FreshStep, edits ...setting.Edit,
+) setting.ChangeInput {
+	t.Helper()
+
+	reg, err := setting.NewRegistry(append(Declarations(), setting.FreshAuthEnabledDeclaration()))
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	in := input(static, installation(), ifMatch, fresh, edits...)
+	in.Registry = reg
+
+	return in
+}
+
+// testFreshAuthOff checks the service rule alone: an installation that could
+// not ask for the step (FreshStepNotAsked) makes another setting weaker, and it
+// cannot turn freshAuthEnabled off. An unknown step value is refused too.
+func testFreshAuthOff(t *testing.T, h Harness) {
+	t.Helper()
+
+	const key = setting.SettingFreshAuthEnabled
+
+	mustUpdate(t, h, freshAuthInput(t, nil, 0, setting.FreshStepMissing, set(key, "true"), set(KeyEnabled, "true")))
+
+	for name, edits := range map[string][]setting.Edit{
+		"set to false":         {set(key, "false")},
+		"delete":               {del(key)},
+		"beside a weaker edit": {set(KeyEnabled, "false"), set(key, "false")},
+	} {
+		for _, step := range []setting.FreshStep{setting.FreshStepMissing, setting.FreshStepNotAsked, 255} {
+			_, err := update(t, h, freshAuthInput(t, nil, 1, step, edits...))
+			if !errors.Is(err, setting.ErrFreshStepRequired) {
+				t.Fatalf("%s with step %d = %v, want ErrFreshStepRequired", name, step, err)
+			}
+		}
+	}
+
+	// The rule belongs to the key: a declaration with no ReducesSecurity does
+	// not turn it off.
+	weak := setting.FreshAuthEnabledDeclaration()
+	weak.ReducesSecurity = nil
+
+	reg, err := setting.NewRegistry(append(Declarations(), weak))
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	in := freshAuthInput(t, nil, 1, setting.FreshStepNotAsked, set(key, "false"))
+	in.Registry = reg
+
+	if _, err = update(t, h, in); !errors.Is(err, setting.ErrFreshStepRequired) {
+		t.Fatalf("a declaration with no security rule = %v, want ErrFreshStepRequired", err)
+	}
+
+	unchanged(t, h, 1, map[string]string{key: switchOn, KeyEnabled: switchOn}, 1)
+
+	mustUpdate(t, h, freshAuthInput(t, nil, 1, setting.FreshStepNotAsked, set(KeyEnabled, "false")))
+	mustUpdate(t, h, freshAuthInput(t, nil, revision2, setting.FreshStepPassed, set(key, "false")))
+}
+
+// testFreshAuthOffUnderLock checks that a delete of the database value that a
+// lock to on hides needs the step: the setting would be off at the next start
+// without the lock. Under a lock to off, the setting is off already, so the
+// delete needs no step.
+func testFreshAuthOffUnderLock(t *testing.T, h Harness) {
+	t.Helper()
+
+	const key = setting.SettingFreshAuthEnabled
+
+	mustUpdate(t, h, freshAuthInput(t, nil, 0, setting.FreshStepMissing, set(key, "true")))
+
+	on := StaticMap{key: File("true")}
+
+	_, err := update(t, h, freshAuthInput(t, on, 1, setting.FreshStepNotAsked, del(key)))
+	if !errors.Is(err, setting.ErrFreshStepRequired) {
+		t.Fatalf("delete under a lock to on = %v, want ErrFreshStepRequired", err)
+	}
+
+	unchanged(t, h, 1, map[string]string{key: switchOn}, 1)
+	mustUpdate(t, h, freshAuthInput(t, StaticMap{key: File("false")}, 1, setting.FreshStepMissing, del(key)))
+}
+
 func testNamespaceFresh(t *testing.T, h Harness) {
 	t.Helper()
 
 	fence := h.Namespace(t, "acme")
 	scope := setting.NamespaceScope("acme")
+	flag := func(rev int64, step setting.FreshStep, value string) error {
+		_, err := nsUpdate(t, h, "acme", fence, input(nil, scope, rev, step, set(KeyNSFlag, value)))
 
-	if _, err := nsUpdate(t, h, "acme", fence, input(nil, scope, 0, false, set(KeyNSFlag, "true"))); err != nil {
+		return err
+	}
+
+	if err := flag(0, setting.FreshStepMissing, "true"); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
-	_, err := nsUpdate(t, h, "acme", fence, input(nil, scope, 1, false, set(KeyNSFlag, "false")))
-	if !errors.Is(err, setting.ErrFreshStepRequired) {
+	if err := flag(1, setting.FreshStepMissing, "false"); !errors.Is(err, setting.ErrFreshStepRequired) {
 		t.Fatalf("update = %v, want ErrFreshStepRequired", err)
 	}
 
-	if _, err := nsUpdate(t, h, "acme", fence, input(nil, scope, 1, true, set(KeyNSFlag, "false"))); err != nil {
+	if err := flag(1, setting.FreshStepPassed, "false"); err != nil {
 		t.Fatalf("update with a fresh step: %v", err)
 	}
 }
@@ -705,12 +815,12 @@ func testChangedSync(t *testing.T, h Harness) {
 		t.Fatalf("sync = %d, %v; want 1, true", rev, changed)
 	}
 
-	_, err := update(t, h, input(nil, installation(), 0, false, set(KeyLimit, "42")))
+	_, err := update(t, h, input(nil, installation(), 0, setting.FreshStepMissing, set(KeyLimit, "42")))
 	if !errors.Is(err, setting.ErrPreconditionFailed) {
 		t.Fatalf("update with the old revision = %v, want ErrPreconditionFailed", err)
 	}
 
-	mustUpdate(t, h, input(nil, installation(), 1, false, set(KeyLimit, "42")))
+	mustUpdate(t, h, input(nil, installation(), 1, setting.FreshStepMissing, set(KeyLimit, "42")))
 
 	if got := loaded(t, h, installation()); got.Digest != "d2" || got.Revision != 2 {
 		t.Fatalf("stored = %+v, want the digest kept and revision 2", got)
@@ -723,7 +833,7 @@ func testInheritedRevision(t *testing.T, h Harness) {
 	h.Namespace(t, "other")
 	scope := setting.NamespaceScope("acme")
 	checkInheritedChanges(t, h, scope)
-	stale := input(nil, scope, 0, false, set(KeyNSLimit, "8"))
+	stale := input(nil, scope, 0, setting.FreshStepMissing, set(KeyNSLimit, "8"))
 	if _, err := nsUpdate(t, h, "acme", fence, stale); !errors.Is(err, setting.ErrPreconditionFailed) {
 		t.Fatalf("stale update = %v", err)
 	}

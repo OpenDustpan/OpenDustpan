@@ -49,7 +49,9 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 ```
 
 An empty filter selects every type and object. The subscription starts
-`active`.
+`active`. To get only the notifications of jobs, send
+`"filter":{"types":["job.*"]}`. See
+[Job notifications](../reference/notification-destinations-api.md#job-notifications).
 
 The subscription keeps the stable ID of the principal that made it, and the
 server sends each message with the access of that principal. A caller with no

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -24,6 +25,7 @@ import (
 const (
 	nsAdminToken   = "ns-admin-token-0123456789abcdef0123"
 	instAdminToken = "inst-admin-token-0123456789abcdef01"
+	narrowToken    = "narrow-token-0123456789abcdef012345"
 )
 
 // tokenMapAuthenticator signs in fixed non-admin principals by token.
@@ -97,7 +99,8 @@ func storePrincipalGrant(t *testing.T, st *sqlite.Store, id, role string, obj id
 // newIPAllowlistAccessServer opens a store with the namespaces acme and
 // beta, a principal nsadmin holding the admin role on acme only, and a
 // principal instadmin
-// holding the account-administrator role on the installation, and returns a
+// holding the account-administrator role on the installation, and a principal
+// narrow holding the viewer role on the collection acme/payments only, and returns a
 // server over it with IP allowlists on. The server uses the real access
 // authorizer over the store.
 func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
@@ -150,10 +153,40 @@ func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
 	storeGrant(t, st, "nsadmin", access.RoleAdmin, identity.NamespaceObject("acme"))
 	storeGrant(t, st, "instadmin", access.RoleAccountAdministrator, identity.ServerObject())
 
+	payments := collection.Collection{
+		CreatedAt: time.Unix(0, 0), ID: "col-payments", Ref: collection.Ref{Namespace: "acme", Name: "payments"},
+	}
+	entry := discoveryCollectionEntry(time.Unix(0, 0), "payments")
+
+	if colErr := st.CreateCollection(t.Context(), payments, acme.Fence(), entry); colErr != nil {
+		t.Fatalf("create collection: %v", colErr)
+	}
+
+	storePrincipal(t, st, "narrow")
+	storeGrant(
+		t,
+		st,
+		"narrow",
+		access.RoleViewer,
+		identity.CollectionObject("acme", "payments").WithCollectionID(payments.ID),
+	)
+
 	authn := tokenMapAuthenticator{tokens: map[string]identity.Principal{
 		nsAdminToken: {
 			Subject:                "nsadmin",
 			DisplayName:            "nsadmin",
+			Admin:                  false,
+			TokenID:                "",
+			TokenExpiresAt:         time.Time{},
+			TemporaryAdministrator: false,
+			TemporaryExpiresAt:     time.Time{},
+			Kind:                   "",
+			Credential:             "",
+			JobID:                  "",
+		},
+		narrowToken: {
+			Subject:                "narrow",
+			DisplayName:            "narrow",
 			Admin:                  false,
 			TokenID:                "",
 			TokenExpiresAt:         time.Time{},
@@ -184,7 +217,7 @@ func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
 
 	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
 
-	srv, err := dustpan.NewServer(append(signInOptions(t, st),
+	srv, err := dustpan.NewServer(append(append(signInOptions(t, st), moduleOptions(t, st)...),
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
 		dustpan.WithStackStore(st),
@@ -201,7 +234,6 @@ func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistStore(st),
-		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))),
 		dustpan.WithClock(func() time.Time { return time.Unix(0, 0).UTC() }),
 	)...)
 	if err != nil {

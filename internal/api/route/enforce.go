@@ -157,7 +157,7 @@ func authorized[T any](g Guard, write ErrorWriter, s Steps[T]) http.HandlerFunc 
 		}
 		r = r.WithContext(ctx)
 
-		if err = g.checkAddress(ctx, r, p); err != nil {
+		if err = g.CheckAddress(ctx, r, p); err != nil {
 			write(ctx, w, err)
 
 			return

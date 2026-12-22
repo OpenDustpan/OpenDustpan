@@ -7,13 +7,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -269,4 +272,49 @@ func decodeAgentRows(t *testing.T, path string, text []byte, plain string) []map
 	}
 
 	return rows
+}
+
+// TestProbeUsageRestore checks that a restore keeps the charge without
+// restoring a probe that could resume work.
+func TestProbeUsageRestore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	src, _ := openAgentBackupStore(t)
+	now := func() time.Time { return time.Unix(1700000000, 0) }
+	p := src.AgentProbes(now)
+	id, err := p.Start(ctx, agent.ProbeInput{Pending: nil, IfMatch: 0})
+	if err != nil {
+		t.Fatal("start probe")
+	}
+	rec := agent.ProbeUsage{
+		Probe: id, Check: "cache", Attempt: 2, Model: "model", ProviderRequestID: "req-42", At: now(),
+		Usage: agent.Usage{InputTokens: 1, OutputTokens: 2, CacheReadTokens: 3, CacheWriteTokens: 4},
+	}
+	if p.RecordProbeUsage(ctx, rec) != nil {
+		t.Fatal("record usage")
+	}
+	files, sum, descs := storetest.PortableFiles(t, src)
+	dst, _ := openAgentBackupStore(t)
+	_, stageErr := dst.StagePortable(
+		ctx,
+		storetest.PortableOpener(files),
+		sum,
+		descs,
+		storetest.StageAs(t, dst),
+	)
+	if stageErr != nil {
+		t.Fatalf("stage: %v", stageErr)
+	}
+	if applyErr := dst.ApplyStaging(ctx); applyErr != nil {
+		t.Fatalf("apply: %v", applyErr)
+	}
+	if _, getErr := dst.AgentProbes(now).Get(ctx, id); !errors.Is(getErr, agent.ErrProbeNotFound) {
+		t.Fatal("restored a probe")
+	}
+	after, _, _ := storetest.PortableFiles(t, dst)
+	path := backup.PortablePath("agent_probe_usage")
+	before := gunzipAgentFile(t, path, files[path])
+	if !bytes.Contains(before, []byte("req-42")) || !bytes.Equal(before, gunzipAgentFile(t, path, after[path])) {
+		t.Fatal("usage changed on restore")
+	}
 }

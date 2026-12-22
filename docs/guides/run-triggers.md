@@ -1,7 +1,7 @@
 # Run triggers
 
-This guide shows how to save a trigger on a stack or a workspace, how to fire it
-by hand, and what the server checks at each step.
+This guide shows how to save a trigger on an OpenTofu workspace, list the
+triggers and fire one by hand.
 
 A trigger is a rule of one stack or workspace that starts a plan of that stack
 or workspace. A trigger has one kind:
@@ -9,9 +9,9 @@ or workspace. A trigger has one kind:
 - [`follows`](follows-triggers.md) declares a dependency on another stack or workspace.
   An apply on the source does not yet start a plan.
   A workspace of OpenTofu can follow a stack of the Pulumi CLI, and the reverse.
-- `schedule`: a plan starts at the times of a frequency.
-- `review-request-push`: a plan starts when a push changes a review request that
-  has code of the stack or workspace.
+- `schedule`: specifies the times for a plan.
+- `review-request-push`: specifies a push to a review request that changes
+  the code of the stack or workspace.
 
 A trigger starts a plan and nothing else. It cannot start an apply, a refresh or
 a destroy. The plan is a job like any other job, so the gates, the approval
@@ -34,17 +34,20 @@ yet start a plan at its times, and a `review-request-push` trigger does not yet
 start a plan on a push. The server refuses a loop of `follows` triggers when you
 save one, so a trigger that you save now cannot make a loop later.
 
-A stack or a workspace has no code location in its settings yet. A plan needs a
-code location, so a fire names one in its body (see "Fire a trigger").
+You can save a trigger on a Pulumi stack, but the server cannot start a
+plan for that stack yet.
 
 ## Who can do what
 
-| Action | Needs on the stack or workspace |
+Each trigger request needs `namespace:read` on the namespace and `unit:read` on the
+target stack or workspace. The table gives the other actions you need.
+
+| Action | Other permissions |
 | --- | --- |
-| Read or list triggers | `unit:read` |
-| Save, replace or delete a trigger | `unit:manage` and `unit:run-plan`. A delete needs `unit:manage` only. |
-| Save a `follows` trigger | `unit:read` on the source, too. Without it, a person could learn when a stack applies without the right to read the stack. |
-| Fire a trigger | `unit:run-plan`. A fire with a code location needs `unit:define-steps`, as a plan job that you start with the jobs API. |
+| Read or list triggers | None |
+| Save or replace a trigger | `unit:manage` and `unit:run-plan` on the target. For `follows`, you also need `unit:read` on the source. |
+| Delete a trigger | `unit:manage` on the target |
+| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target. |
 
 The built-in role `admin` of a namespace holds these actions. A caller who
 lacks `unit:read` gets 404, the same answer as for a trigger that does not
@@ -75,14 +78,25 @@ the subject. If a person leaves and a new person gets the same subject, the
 new person is not the last saver. The server refuses the start with the same
 code, and a person who holds the actions must save the trigger again.
 
+## Before you start
+
+Use an OpenTofu workspace in a namespace with one runner pool for jobs.
+The example uses the namespace `acme`. Set `api` to the HTTPS address of
+your server followed by `/api/dustpan/v1/namespaces/acme`. Set `unit_id`
+to the stable ID of the workspace from the inventory API.
+
+Work in a private directory outside the repository. Have your credential
+manager write one `Authorization` header to `access.header` with mode `0600`.
+Use the `Bearer` scheme and the access token of a person. Keep the token
+out of command arguments and shell history.
+
 ## Save a trigger
 
-Send `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers`.
-The `unit_id` is the stable ID of the stack or workspace, which the inventory
-API gives. The body is one JSON object:
+This command saves a daily schedule. Set `trigger_id` to the `id` in the
+response.
 
-```json
-{"kind": "schedule", "frequency": {"preset": "daily"}}
+```sh
+curl -q -fsS -H @access.header -d '{"kind":"schedule","frequency":{"preset":"daily"}}' "$api/units/$unit_id/triggers"
 ```
 
 | Field | Content |
@@ -108,7 +122,15 @@ and the hour of a preset.
 
 See [Trigger limits](trigger-limits.md) for the number of triggers and followers you can save.
 
-### A loop of units
+## List the triggers
+
+Check that `triggers` contains the ID you saved and that `enabled` is `true`.
+
+```sh
+curl -q -fsS -H @access.header "$api/units/$unit_id/triggers"
+```
+
+## A loop of units
 
 A `follows` trigger that closes a loop is refused with 409 and the code
 `trigger.cycle`. A loop is a chain of `follows` triggers that leads back to the
@@ -144,22 +166,37 @@ through this route. A delete needs `unit:manage` on the unit of the trigger.
 
 ## Fire a trigger
 
-Send `POST .../triggers/{trigger_id}/fire`. The body is optional:
+Use the repository, ref and directory of your workspace. This example starts
+a plan even if the workspace has no stored code location.
 
-```json
-{"reason": "test run", "location": {"repository": "acme/infra", "ref": "main", "directory": "net"}}
+```sh
+curl -q -fsS -H @access.header -d '{"reason":"test run","location":{"repository":"acme/infra","ref":"main","directory":"net"}}' "$api/units/$unit_id/triggers/$trigger_id/fire"
 ```
+
+If the workspace settings give the code location, you can omit `location`
+or the entire body. The server then uses the stored location. If neither
+the request nor the settings give a location, the fire fails with 422
+`job.unsupported`.
 
 | Field | Content |
 | --- | --- |
 | `reason` | Optional text for the audit entry. It has at most 200 characters and no control character. |
-| `location` | Where the program and the config are in git: `repository` and `ref`, and optionally `connection`, `directory` and `revision`. A fire needs it until the settings of a stack or workspace hold a code location. |
+| `location` | Where the program and the config are in git: `repository` and `ref`, and optionally `connection`, `directory` and `revision`. This location takes precedence over the stored location. |
 
 A fire starts one plan job as you. The job service checks your actions and
 applies the gates, the approval rules, the freezes and the manual locks. The
 answer is 201 with `job.id` and a `Location` header of the job. The job keeps
 the source `api`, the trigger ID and the last saver of the trigger, and the
 [jobs API](../reference/jobs-api.md) shows both in the field `trigger`.
+
+To read the job, you need `namespace:read` on the namespace and `job:read`
+on the workspace. Set `job_id` to `job.id` from the
+response. Read the job and check that
+`operation` is `plan` and that `trigger.id` matches `trigger_id`.
+
+```sh
+curl -q -fsS -H @access.header "$api/jobs/$job_id"
+```
 
 Send an `Idempotency-Key` header to make a retry safe. Two fires of one trigger
 by one person with one key give the same job, also when they come in different
@@ -207,12 +244,15 @@ The subject prefix `system:namespace-service:` is reserved. The server refuses a
 principal, a sign-in and a token with such a subject, and the check of an action
 denies such a subject every action.
 
-When a plan that a trigger starts reads the outputs of the source unit, the
+When a plan that you fire by hand reads the outputs of the source unit, the
 grants of the caller and the grants of the last saver must both allow the read,
 so a caller without access to the source gains none through a trigger. If the
 last saver lost `unit:read` on the source, or if the principal of the last saver
-is missing, deleted or disabled, the read fails. The server does not yet read
-outputs of another unit for a job, so this check has no effect in this version.
+is missing, deleted or disabled, the read fails. A plan that a trigger starts on
+its own never uses the grants of the last saver. The server refuses each read of
+another unit by such a plan. The guide
+[Output sharing](output-sharing.md) says how a job reads an output of another
+unit.
 
 ## Audit
 

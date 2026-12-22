@@ -81,7 +81,7 @@ func methods(secret []byte) []method {
 			return f.CloseReview(ctx, repo, "1")
 		}},
 		{"DeleteBranch", forge.CapReview, func(ctx context.Context, f forge.Forge, repo string) error {
-			return f.DeleteBranch(ctx, repo, "dustpan/j-1")
+			return f.DeleteBranch(ctx, repo, "dustpan/j-1", validBase)
 		}},
 		{"SetStatus", forge.CapStatus, func(ctx context.Context, f forge.Forge, repo string) error {
 			return f.SetStatus(ctx, repo, validBase, forge.Status{

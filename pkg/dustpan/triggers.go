@@ -96,6 +96,7 @@ func newTriggersHandler(svc services, cfg *settings, onFailure func()) (http.Han
 	}
 
 	handler, err := triggersapi.NewHandler(triggersapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Store:          cfg.triggerStore,
@@ -184,6 +185,11 @@ type triggerParts struct {
 	fences  trigger.Fences
 }
 
+type followsAccess struct {
+	principal.RecordStore
+	identity.Authorizer
+}
+
 // triggerDispatcherConfig returns the ports of the dispatcher of triggers. The
 // versions come from the job store when it has the final version reader. A
 // store without the port gives no versions, so Dispatcher.Upstream fails closed
@@ -202,13 +208,18 @@ func triggerDispatcherConfig(cfg *settings, ports *triggerPorts, parts triggerPa
 		cfg.logger.Warn("the job store has no final version reader: run triggers refuse every upstream check")
 	}
 
-	// Keep automatic follows starts closed until jobs and output reads both
-	// enforce the binding. A saved selection alone cannot authorize a start.
-	return trigger.DispatcherConfig{
+	// Follows lets the dispatcher check the run-as principal and its grants. It
+	// starts no automatic plan: the dispatcher and the job starter each refuse
+	// one until jobs and output reads enforce the binding.
+	out := trigger.DispatcherConfig{
 		Follows: nil,
 		Store:   cfg.triggerStore, Starter: parts.starter, Savers: parts.savers, Units: parts.units,
 		Audit: ports.entries, Fences: parts.fences, Versions: versions, Now: cfg.now,
 	}
+	if ports.records != nil && cfg.authorizer != nil {
+		out.Follows = followsAccess{RecordStore: ports.records, Authorizer: cfg.authorizer}
+	}
+	return out
 }
 
 // triggerUnits is the trigger.Units over the inventory.

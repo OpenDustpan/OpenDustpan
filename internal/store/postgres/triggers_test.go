@@ -204,6 +204,46 @@ func triggerHarness(base string) triggertest.Factory {
 	}
 }
 
+func TestClaimDueAuditRollback(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database not configured")
+	}
+	s := open(t, base)
+	fence := ensureNamespace(t, s, "acme")
+	unit := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}
+	var noSource graph.Unit
+	tr := triggerOf("s1", trigger.KindSchedule, unit, noSource)
+	tr.Frequency = trigger.Frequency{Preset: "", Cron: "0 * * * *"}
+	putTrigger(t, s.Triggers(), fence, tr)
+
+	// Claim 01:00 UTC on the first day of the epoch. Only 02:00 (7200000 ms)
+	// in the same transaction can trip the audit fault.
+	slot := time.UnixMilli(time.Hour.Milliseconds()).UTC()
+	setNextSlot(t, s, "acme", tr.ID, slot)
+	const arm = `CREATE FUNCTION refuse_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.namespace = 'acme' AND NEW.action = 'trigger:claim'
+    AND EXISTS (SELECT 1 FROM triggers WHERE id = 's1' AND next_slot_ms = 7200000
+        AND namespace_id = (SELECT id FROM namespaces WHERE name = NEW.namespace)) THEN
+        RAISE EXCEPTION 'audit refused after slot move';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER refuse_claim BEFORE INSERT ON audit_entries
+FOR EACH ROW EXECUTE FUNCTION refuse_claim()`
+	if err := s.ExecForTest(t.Context(), arm); err != nil {
+		t.Fatal(err)
+	}
+
+	storetest.CheckClaimRollback(t, s.Triggers(), fence, triggerEntry(), storetest.ClaimFixture{
+		Slot:    slot,
+		Entries: func() []audit.Entry { return allAuditEntries(t, s, "acme") },
+		Disarm:  func() error { return s.ExecForTest(t.Context(), "DROP TRIGGER refuse_claim ON audit_entries") },
+	})
+}
+
 func TestFollowerDeleteFailures(t *testing.T) {
 	t.Parallel()
 	base := os.Getenv(envURL)

@@ -150,6 +150,7 @@ func newRepeatEnv(t *testing.T) repeatEnv {
 	}
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),

@@ -39,6 +39,3 @@ secret values out of the result.
 
 1. A sandbox-only read mode, and whether stateless tests need a review unit.
    Decides: the owner.
-2. The adversarial second pass by a model of another provider
-   (`openspec/project.md`, proposal rule 6) has not run. Decides: the lead
-   runs it and records each answer here.

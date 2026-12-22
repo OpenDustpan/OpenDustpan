@@ -234,7 +234,8 @@ func normalize(reason string) string {
 	case forge.EventReasonUnknownHook, forge.EventReasonNoRegistration, forge.EventReasonSignature,
 		forge.EventReasonTooLarge, forge.EventReasonMalformed, forge.EventReasonUnsupported,
 		forge.EventReasonDuplicate, forge.EventReasonNotAssigned, forge.EventReasonNotPrimary,
-		forge.EventReasonSecretNotOpened, forge.EventReasonReceiptsFull, forge.EventReasonOther:
+		forge.EventReasonSecretNotOpened, forge.EventReasonReceiptsFull, forge.EventReasonHandled,
+		forge.EventReasonOther:
 		return reason
 	default:
 		return forge.EventReasonOther
@@ -253,7 +254,12 @@ func (h *Handler) reject(ctx context.Context, reason string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
 
-	key := denylimit.Key{Principal: auditSubject, Action: auditAction, Kind: auditKind, Scope: reason}
+	// The reason is in the kind and never in the scope. Another adapter that
+	// shares the limiter writes a held count to the audit log of the namespace
+	// that the scope names.
+	key := denylimit.Key{
+		Principal: auditSubject, Action: auditAction, Kind: auditKind + ":" + reason, Scope: audit.ServerScope.String(),
+	}
 	decision := h.limiter.Allow(key)
 
 	// The counts of earlier windows go out after the entry of this reject.

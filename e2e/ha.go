@@ -331,6 +331,21 @@ func (c *HACluster) Stop(i int) error {
 	return c.end(i, syscall.SIGTERM, instanceStopTimeout)
 }
 
+// LastExit returns the result of the last exit of instance i: nil for the
+// status 0.
+func (c *HACluster) LastExit(i int) error {
+	inst := c.instances[i]
+
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+
+	if len(inst.exits) == 0 {
+		return nil
+	}
+
+	return inst.exits[len(inst.exits)-1]
+}
+
 // StopAll ends every running instance with SIGTERM, one after the other, and
 // fails the test when one of them exits with a status other than 0. The proxy
 // has no instance to send requests to afterwards. A test that writes to the
@@ -338,7 +353,7 @@ func (c *HACluster) Stop(i int) error {
 func (c *HACluster) StopAll(tb testing.TB) {
 	tb.Helper()
 
-	for i, inst := range c.instances {
+	for i := range c.instances {
 		if !c.Alive(i) {
 			continue
 		}
@@ -347,11 +362,7 @@ func (c *HACluster) StopAll(tb testing.TB) {
 			tb.Fatalf("stop instance %d: %v", i, err)
 		}
 
-		inst.mu.Lock()
-		last := inst.exits[len(inst.exits)-1]
-		inst.mu.Unlock()
-
-		if last != nil {
+		if last := c.LastExit(i); last != nil {
 			tb.Fatalf("instance %d did not exit with status 0: %v\n%s", i, last, c.Logs(i))
 		}
 	}
@@ -380,8 +391,26 @@ func (c *HACluster) SetBinary(bin string) {
 // InstanceRequest sends one request with the bootstrap token to instance i itself,
 // not through the proxy, and returns the status and the body. It shows what a
 // single instance answers, also when the proxy would send the request to
-// another one.
+// another one. It sends the "token" scheme of the Pulumi CLI.
 func (e *Env) InstanceRequest(ctx context.Context, i int, method, path, body string) (int, string, error) {
+	return e.callInstance(ctx, i, instanceCall{scheme: "token", method: method, path: path, body: body})
+}
+
+// InstanceServerAPIGet sends one GET of the installation API to instance i
+// itself, as InstanceRequest does. It sends the token as a Bearer credential,
+// the only scheme that the installation API reads.
+func (e *Env) InstanceServerAPIGet(ctx context.Context, i int, path string) (int, string, error) {
+	return e.callInstance(ctx, i, instanceCall{scheme: "Bearer", method: http.MethodGet, path: path, body: ""})
+}
+
+// instanceCall is one request to a single instance. scheme is the
+// authorization scheme of the bootstrap token.
+type instanceCall struct {
+	scheme, method, path, body string
+}
+
+// callInstance sends call to instance i with the bootstrap token.
+func (e *Env) callInstance(ctx context.Context, i int, call instanceCall) (int, string, error) {
 	cluster := e.ha
 	if cluster == nil || i < 0 || i >= len(cluster.instances) {
 		return 0, "", fmt.Errorf("%w: instance %d", errInstanceDown, i)
@@ -389,27 +418,27 @@ func (e *Env) InstanceRequest(ctx context.Context, i int, method, path, body str
 
 	inst := cluster.instances[i]
 
-	req, err := http.NewRequestWithContext(ctx, method, inst.url+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, call.method, inst.url+call.path, strings.NewReader(call.body))
 	if err != nil {
-		return 0, "", fmt.Errorf("build %s %s: %w", method, path, err)
+		return 0, "", fmt.Errorf("build %s %s: %w", call.method, call.path, err)
 	}
 
-	req.Header.Set("Authorization", "token "+e.token)
+	req.Header.Set("Authorization", call.scheme+" "+e.token)
 
-	if body != "" {
+	if call.body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
 	resp, err := inst.transport.RoundTrip(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("%s %s on instance %d: %w", method, path, i, err)
+		return 0, "", fmt.Errorf("%s %s on instance %d: %w", call.method, call.path, i, err)
 	}
 
 	raw, readErr := io.ReadAll(resp.Body)
 	closeErr := resp.Body.Close()
 
 	if err := errors.Join(readErr, closeErr); err != nil {
-		return 0, "", fmt.Errorf("read %s %s on instance %d: %w", method, path, i, err)
+		return 0, "", fmt.Errorf("read %s %s on instance %d: %w", call.method, call.path, i, err)
 	}
 
 	return resp.StatusCode, string(raw), nil

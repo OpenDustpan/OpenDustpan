@@ -33,7 +33,19 @@ For a job or a change order whose plan is stored, the gate service SHALL evaluat
 - **THEN** the service refuses the change, because one requirement name cannot stand for two rules
 
 #### Scenario: Engine down in enforce mode refuses
-- **WHEN** the policy engine does not answer and a gate in enforce mode exists
+- **WHEN** the policy engine does not answer and a gate in enforce mode with `onError: fail` exists
+- **THEN** the service refuses the change with the code for an unavailable engine
+
+#### Scenario: Engine down with onError skip goes on
+- **WHEN** the policy engine does not answer and each gate in enforce mode has `onError: skip`
+- **THEN** the service allows the change, and the record shows each of these gates with `error` and `skipped`
+
+#### Scenario: No answer about one gate or one unit hides no other answer
+- **WHEN** the engine gives no answer about one unit or about the check of one gate, and an enforced deny gate with `onError: skip` matches for another unit or beside that gate
+- **THEN** the service refuses the change with the deny, and the record shows the error only where the engine gave no answer
+
+#### Scenario: Other engine error never skips
+- **WHEN** the engine gives an error other than no answer, for example for a schema that it cannot use, and a gate in enforce mode has `onError: skip`
 - **THEN** the service refuses the change with the code for an unavailable engine
 
 #### Scenario: Lost record refuses

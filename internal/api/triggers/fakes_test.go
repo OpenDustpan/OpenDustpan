@@ -571,6 +571,7 @@ type rigParts struct {
 // rigConfig returns the handler config of r.
 func rigConfig(r *rig, p *rigParts) triggers.Config {
 	return triggers.Config{
+		AddressGate:    nil,
 		Namespaces:     p.namespaces,
 		Units:          r.inv,
 		Store:          r.store,

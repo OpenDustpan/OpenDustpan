@@ -36,6 +36,7 @@ func TestErrorsHaveCodes(t *testing.T) {
 		{"no permission", identity.ErrDenied, http.StatusForbidden, errcode.AccessDenied},
 		{"no organization", apiaudit.ErrMissingOrganization, http.StatusBadRequest, errcode.RequestInvalidQuery},
 		{"removed paging names", apiaudit.ErrRemovedPaging, http.StatusBadRequest, errcode.RequestInvalidQuery},
+		{"unreadable query", apiaudit.ErrUnreadableQuery, http.StatusBadRequest, errcode.RequestInvalidQuery},
 		{"page size", apiaudit.ErrPageSize, http.StatusBadRequest, errcode.RequestPageSizeInvalid},
 		{"page token", apiaudit.ErrPageToken, http.StatusBadRequest, errcode.RequestPageTokenInvalid},
 		{"invalid sequence", apiaudit.ErrInvalidSequence, http.StatusBadRequest, errcode.RequestInvalidPath},
@@ -50,6 +51,11 @@ func TestErrorsHaveCodes(t *testing.T) {
 			"store with no entry reader", apiaudit.ErrNoEntryReader,
 			http.StatusNotImplemented, errcode.AuditEntryReadUnavailable,
 		},
+		{
+			"store with no object lister", apiaudit.ErrNoObjectLister,
+			http.StatusNotImplemented, errcode.AuditObjectListUnavailable,
+		},
+		{"invalid filter", audit.ErrInvalidFilter, http.StatusBadRequest, errcode.RequestInvalidQuery},
 		{"unknown error", errDiskFull, http.StatusInternalServerError, errcode.ServerInternal},
 	}
 

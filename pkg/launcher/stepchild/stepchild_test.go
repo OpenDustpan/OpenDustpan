@@ -174,6 +174,15 @@ func TestStepChildRefuses(t *testing.T) {
 		{"write outside a step directory", nil, "x", []string{"write", root, "profile", "ok"}},
 		{"write to another directory name", nil, "x", []string{"write", sdir, "home", "ok"}},
 		{"write of 65537 bytes", nil, big, []string{"write", sdir, "profile", "big"}},
+		{"write of another file in the step directory", nil, "x", []string{"write", sdir, ".", "helper.sock"}},
+		{"write of the configuration in the profile parent", nil, "x", []string{"write", root, ".", "tofu.tfrc"}},
+		{"write of a path as the configuration", nil, "x", []string{"write", sdir, ".", "../tofu.tfrc"}},
+		{"link in a directory that is not the home", nil, "", []string{"link", sdir}},
+		{"link in a relative home", nil, "", []string{"link", "home"}},
+		{"link in an unclean home", nil, "", []string{"link", sdir + "/../home"}},
+		{"link with a second argument", nil, "", []string{"link", root + "/home", "/bin/sh"}},
+		{"link with no home", nil, "", []string{"link"}},
+		{"link in a missing home", nil, "", []string{"link", root + "/home"}},
 		{"remove of a name outside the allowlist", nil, "", []string{"remove", root, "etc"}},
 	}
 
@@ -284,6 +293,66 @@ func TestStepChildWrite(t *testing.T) {
 
 	if got, rerr := os.ReadFile(filepath.Clean(target)); rerr != nil || string(got) != "keep" {
 		t.Fatalf("the file behind the link = %q, want it unchanged", got)
+	}
+}
+
+// TestStepChildWriteConfig checks the write of the OpenTofu configuration in
+// the directory of the step, and that a write never goes through a link there.
+func TestStepChildWriteConfig(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+	sdir := filepath.Join(root, "s-0")
+	path := filepath.Join(sdir, "tofu.tfrc")
+
+	if r := call(new(fake), nil, "text", "write", sdir, ".", "tofu.tfrc"); r.code != 0 {
+		t.Fatalf("write exit %d: %s", r.code, r.stderr)
+	}
+
+	if info, err := os.Lstat(path); err != nil || info.Mode() != 0o600 {
+		t.Fatalf("tofu.tfrc = %v, %v, want a regular file with mode 0600", info, err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	target := filepath.Join(outsideOf(root), "tofu.tfrc")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if code := exitCode(new(fake), "text", "write", sdir, ".", "tofu.tfrc"); code != 1 {
+		t.Fatalf("a write at a link exit %d, want 1", code)
+	}
+
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the target of the link = %v, want no file", err)
+	}
+}
+
+// TestStepChildWriteChecksTheOwner checks that a new file of another user than
+// the child is refused before it gets content.
+//
+// Removal test: remove the call of checkNewFile from doWrite.
+func TestStepChildWriteChecksTheOwner(t *testing.T) {
+	t.Parallel()
+
+	sdir := filepath.Join(tree(t), "s-0")
+	sys := new(fake).system()
+	sys.Euid = func() int { return os.Geteuid() + 1 }
+
+	var errOut bytes.Buffer
+
+	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
+		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
+	})
+	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrFile.Error()) {
+		t.Fatalf("exit %d, %q, want 1 and ErrFile", code, errOut.String())
+	}
+
+	if info, err := os.Lstat(filepath.Join(sdir, "tofu.tfrc")); err != nil || info.Size() != 0 {
+		t.Fatalf("the refused file = %v, %v, want no content", info, err)
 	}
 }
 

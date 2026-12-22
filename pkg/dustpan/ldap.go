@@ -34,7 +34,7 @@ import (
 // (see egress.ParseAllowedRanges). BindPassword is the password of the
 // service account, as a session.Password: its String and GoString never show
 // the value, so a log of the provider does not hold it. Subject is
-// "entryUUID", "objectGUID" or the name of another attribute. Groups is
+// "entryUUID" or "objectGUID"; empty is "entryUUID". Groups is
 // "off", "search" or "memberOf"; the server reads the groups of a person and
 // applies no membership. AutoCreate makes a principal at the first sign-in of
 // a person, with no grant and no group.
@@ -112,7 +112,8 @@ func passwordProviders(cfg *settings, settingsSvc *setting.Service) ([]serverapi
 			}
 		}
 
-		if subErr := checkLDAPSubject(p); subErr != nil {
+		subject, subErr := ldapSubject(p)
+		if subErr != nil {
 			return nil, subErr
 		}
 
@@ -121,7 +122,7 @@ func passwordProviders(cfg *settings, settingsSvc *setting.Service) ([]serverapi
 			return nil, limitErr
 		}
 
-		m, err := ldapauth.NewMethod(ldapConfig(cfg, p, settingsSvc))
+		m, err := ldapauth.NewMethod(ldapConfig(cfg, p, subject, settingsSvc))
 		if err != nil {
 			return nil, fmt.Errorf("%w: provider %q: %w", errLDAPSetup, p.ID, err)
 		}
@@ -140,7 +141,7 @@ func passwordProviders(cfg *settings, settingsSvc *setting.Service) ([]serverapi
 				UserNameAttribute:      p.UserNameAttribute,
 				EmailAttribute:         p.EmailAttribute,
 				NameAttribute:          p.NameAttribute,
-				Subject:                subjectOr(p.Subject),
+				Subject:                string(subject),
 				DisabledAttribute:      p.DisabledAttribute,
 				Groups:                 groupsOr(p.Groups),
 				GroupBaseDN:            p.GroupBaseDN,
@@ -163,28 +164,32 @@ func passwordProviders(cfg *settings, settingsSvc *setting.Service) ([]serverapi
 	return out, nil
 }
 
-// checkLDAPSubject refuses a subject attribute that holds a DN, a user name
-// or an email.
-func checkLDAPSubject(p *LDAPProvider) error {
+// ldapSubject returns the subject attribute of p, entryUUID when the setting is
+// empty. It refuses an attribute that is not entryUUID or objectGUID.
+func ldapSubject(p *LDAPProvider) (ldapauth.SubjectKind, error) {
 	// Defense in depth: the flag parser and ldapauth.NewMethod check the
 	// subject attribute too. This check stays so that an embedder cannot
-	// take a DN, a user name or an email as the subject. It does not rely on
+	// take an attribute that can change as the subject. It does not rely on
 	// those checks.
-	sub := subjectOr(p.Subject)
+	name := p.Subject
+	if name == "" {
+		name = string(ldapauth.SubjectEntryUUID)
+	}
 
 	// Refuse a space around the name. Do not trim it: the allowlist check
 	// runs on the exact value.
-	if sub != strings.TrimSpace(sub) {
-		return fmt.Errorf("%w: provider %q: %w: the subject has a space at its start or its end",
+	if name != strings.TrimSpace(name) {
+		return "", fmt.Errorf("%w: provider %q: %w: the subject has a space at its start or its end, "+
+			"so use entryUUID or objectGUID",
 			errLDAPSetup, p.ID, ldapauth.ErrSubjectAttribute)
 	}
 
-	taken := []string{p.UserNameAttribute, p.EmailAttribute, p.NameAttribute}
-	if err := ldapauth.CheckSubjectAttribute(sub, taken...); err != nil {
-		return fmt.Errorf("%w: provider %q: %w", errLDAPSetup, p.ID, err)
+	kind, err := ldapauth.ParseSubject(name, p.UserNameAttribute, p.EmailAttribute, p.NameAttribute)
+	if err != nil {
+		return "", fmt.Errorf("%w: provider %q: %w", errLDAPSetup, p.ID, err)
 	}
 
-	return nil
+	return kind, nil
 }
 
 // subjectFailureLimitOf returns the effective limit of the failed sign-ins of
@@ -221,19 +226,9 @@ func subjectFailureLimitOf(p *LDAPProvider) (int, setting.Source, error) {
 }
 
 // ldapConfig returns the configuration of the method of p.
-func ldapConfig(cfg *settings, p *LDAPProvider, settingsSvc *setting.Service) ldapauth.Config {
-	subject := ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: subjectOr(p.Subject)}
-
-	switch subject.Attribute {
-	case string(ldapauth.SubjectEntryUUID):
-		subject = ldapauth.Subject{Kind: ldapauth.SubjectEntryUUID, Attribute: ""}
-	case string(ldapauth.SubjectObjectGUID):
-		subject = ldapauth.Subject{Kind: ldapauth.SubjectObjectGUID, Attribute: ""}
-	default:
-		// Another name is an attribute that the administrator names. The
-		// method checks the name.
-	}
-
+func ldapConfig(
+	cfg *settings, p *LDAPProvider, subject ldapauth.SubjectKind, settingsSvc *setting.Service,
+) ldapauth.Config {
 	return ldapauth.Config{
 		TLS:     cfg.tlsPolicy,
 		Enabled: func(context.Context) (bool, error) { return true, nil },
@@ -255,15 +250,6 @@ func ldapConfig(cfg *settings, p *LDAPProvider, settingsSvc *setting.Service) ld
 		Egress:         egress.Rules{Allow: p.AllowedRanges, LoopbackForTests: cfg.ldapLoopback},
 		ConnectTimeout: 0, OperationTimeout: 0, GroupTimeout: 0, StartTLS: p.StartTLS,
 	}
-}
-
-// subjectOr returns the subject setting s, or entryUUID when it is empty.
-func subjectOr(s string) string {
-	if s == "" {
-		return string(ldapauth.SubjectEntryUUID)
-	}
-
-	return s
 }
 
 // groupsOr returns the groups setting g, or off when it is empty.

@@ -36,6 +36,7 @@ func TestMemConformance(t *testing.T) {
 
 		return jobtest.Harness{
 			Claims:     nil,
+			Outbox:     nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,

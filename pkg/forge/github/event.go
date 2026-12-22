@@ -192,6 +192,9 @@ const (
 	wireSender       = "sender"
 	wireID           = "id"
 	wireLogin        = "login"
+	wirePull         = "pull_request"
+	wireZen          = "zen"
+	wireHookID       = "hook_id"
 )
 
 // object decodes raw as a JSON object. The text null, an array and a value of
@@ -251,6 +254,27 @@ func eventOf(r forge.EventRequest) (forge.Event, error) {
 		return reviewEventOf(id, body)
 	}
 
+	return pingEventOf(id, body)
+}
+
+// wrongName is the error for a body that is not the one of the event that the
+// header names.
+func wrongName() error {
+	return fmt.Errorf("%w: the event name does not match the event body", forge.ErrInvalid)
+}
+
+// pingEventOf returns the ping of body. The signature covers the body and not
+// the header with the event name. So the body must be the one of a ping: a
+// signed body of another event, sent again as a ping, would else get a receipt,
+// and the true delivery would be a duplicate of it.
+func pingEventOf(id string, body map[string]json.RawMessage) (forge.Event, error) {
+	_, zen := text(body[wireZen])
+	_, hook := positive(body[wireHookID])
+
+	if _, acts := body[wireAction]; !zen || !hook || acts {
+		return forge.Event{}, wrongName()
+	}
+
 	// A ping carries no installation and no repository for an app. The sender
 	// is read when it is there.
 	var sender forge.Account
@@ -264,7 +288,7 @@ func eventOf(r forge.EventRequest) (forge.Event, error) {
 	}
 
 	return forge.Event{
-		DeliveryID: id, Kind: forge.EventPing, Repo: "", ReviewID: "", InstallationID: "", Sender: sender,
+		DeliveryID: id, Kind: forge.EventPing, Repo: "", RepoID: "", ReviewID: "", InstallationID: "", Sender: sender,
 	}, nil
 }
 
@@ -280,7 +304,7 @@ func senderOf(raw json.RawMessage) (forge.Account, error) {
 	id, idOK := positive(obj[wireID])
 	login, loginOK := text(obj[wireLogin])
 
-	if !idOK || !loginOK {
+	if !idOK || !loginOK || len(login) > maxLoginBytes {
 		return forge.Account{}, invalid
 	}
 
@@ -303,28 +327,42 @@ func supportedAction(raw json.RawMessage) error {
 	}
 }
 
-// repositoryOf returns the full name of the repository of the event, checked
-// with the rule of the other methods: a later step uses the name in a path.
-func repositoryOf(raw json.RawMessage) (string, error) {
+// eventRepo is the repository of an event.
+type eventRepo struct{ id, name string }
+
+// repositoryOf returns the ID and the full name of the repository of the event.
+// It checks the name with the rule of the other methods: a later step uses the
+// name in a path.
+func repositoryOf(raw json.RawMessage) (eventRepo, error) {
+	none := eventRepo{id: "", name: ""}
+
 	obj, ok := object(raw)
 	if !ok {
-		return "", fmt.Errorf("%w: the event has no repository", forge.ErrInvalid)
+		return none, fmt.Errorf("%w: the event has no repository", forge.ErrInvalid)
 	}
 
-	name, ok := text(obj[wireFullName])
-	if !ok {
-		return "", fmt.Errorf("%w: the event has no repository name", forge.ErrInvalid)
+	id, idOK := positive(obj[wireID])
+	name, nameOK := text(obj[wireFullName])
+
+	if !idOK || !nameOK {
+		return none, fmt.Errorf("%w: the event has no repository ID or no repository name", forge.ErrInvalid)
 	}
 
 	if _, err := splitRepo(name); err != nil {
-		return "", err
+		return none, err
 	}
 
-	return name, nil
+	return eventRepo{id: id, name: name}, nil
 }
 
 // reviewEventOf returns the review event of the body of a pull request event.
 func reviewEventOf(id string, body map[string]json.RawMessage) (forge.Event, error) {
+	// The signature covers the body and not the header with the event name. So
+	// the body must be the one of a pull request event.
+	if _, ok := object(body[wirePull]); !ok {
+		return forge.Event{}, wrongName()
+	}
+
 	if err := supportedAction(body[wireAction]); err != nil {
 		return forge.Event{}, err
 	}
@@ -355,7 +393,12 @@ func reviewEventOf(id string, body map[string]json.RawMessage) (forge.Event, err
 	}
 
 	return forge.Event{
-		DeliveryID: id, Kind: forge.EventReview, Repo: repo, ReviewID: number, InstallationID: installationID,
-		Sender: sender,
+		DeliveryID:     id,
+		Kind:           forge.EventReview,
+		Repo:           repo.name,
+		RepoID:         repo.id,
+		ReviewID:       number,
+		InstallationID: installationID,
+		Sender:         sender,
 	}, nil
 }
