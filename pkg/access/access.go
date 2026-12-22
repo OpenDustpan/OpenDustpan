@@ -350,26 +350,25 @@ func sensitiveFamily(family Family) bool {
 		family == FamilyDelegation
 }
 
-// givesAccess reports whether action is a data action that creates a
-// principal, issues a credential, grants a role or lets a workload act as a
-// principal. Inside one namespace such an action is confined to it. On the
-// installation it covers every namespace, so it protects a group there as a
-// sensitive action does.
-func givesAccess(action identity.Action) bool {
-	return slices.Contains([]identity.Action{
+// accessGivingActions returns the data actions that create a principal, issue
+// a credential, grant a role or let a workload act as a principal. Inside one
+// namespace such an action is confined to it. On the installation it covers
+// every namespace, so it protects a group there as a sensitive action does.
+func accessGivingActions() []identity.Action {
+	return []identity.Action{
 		identity.ActionNamespaceManageAccess,
 		identity.ActionCollectionManageAccess,
 		identity.ActionUnitManageAccess,
 		identity.ActionNamespaceManagePrincipals,
 		identity.ActionNamespaceManagePrincipalTokens,
 		identity.ActionNamespaceManageTrustRules,
-	}, action)
+	}
 }
 
 // protectsInstallWide reports whether action makes a group protected when the
 // group holds it on an object that is not confined to one namespace.
 func protectsInstallWide(action identity.Action) bool {
-	return IsSensitive(action) || givesAccess(action)
+	return IsSensitive(action) || slices.Contains(accessGivingActions(), action)
 }
 
 // readOnlyServer reports whether action is a read-only server action: it
