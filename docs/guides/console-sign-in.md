@@ -314,10 +314,12 @@ the limits and the reasons for a failure are in
 The session policy sets the idle limit and the maximum length: 15 minutes
 and 12 hours by default. A request with the cookie of a session that ended
 only because of one of these limits gets `401` with the code
-`session.ended-by-time`. The cookie does not work again. Each other `401` has
-the code `auth.unauthenticated` and one same text, for example after a sign-out,
-after the end of all sessions of the person or for an unknown cookie, also when
-the session is past its time too. After a restore, the server knows only the
+`session.ended-by-time`. The cookie does not work again. For each
+other cause, a cookie that does not sign in gets `401` with the code
+`auth.unauthenticated` and one same text, also when the session is past its time
+too. Examples are a sign-out, the end of all sessions of the person and an unknown
+cookie. Another code, for example `mfa.fresh-step-required`, does not say that the
+session ended. After a restore, the server knows only the
 sessions of the backup, with the last use that the backup holds.
 
 A request with the session cookie must send the CSRF value in the

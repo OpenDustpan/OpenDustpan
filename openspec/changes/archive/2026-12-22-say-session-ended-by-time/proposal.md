@@ -44,6 +44,6 @@ Open questions: none.
 
 Considered and answered:
 
-- Does the code tell an attacker something? Only a caller with the secret of the session gets it. It says that the session was good and that nobody revoked it. The secret still authenticates nothing.
+- Does the code tell an attacker something? Only a caller with the secret of the session gets it. It says that the session was good, that nobody revoked it, that the owner is active and that the credentials of the owner did not change. A person who holds an old secret can ask again and see when one of these changes. The secret still authenticates nothing.
 - What about a session that a restore brings back? The server knows the last use from the backup only, so an old row can read as ended by time. The restore applies each revocation again, so a revoked session keeps the plain answer. The lead accepted this on 2026-12-22.
 - Why no other status? The clients of each API read 401 as "sign in again".

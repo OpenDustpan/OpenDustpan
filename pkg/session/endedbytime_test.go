@@ -1,11 +1,13 @@
 package session_test
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -54,9 +56,21 @@ func TestTimeGivesEndedByTimeError(t *testing.T) {
 	}
 }
 
+// serviceOwner is a store whose sessions belong to a service principal.
+type serviceOwner struct{ session.Store }
+
+// GetSessionByDigest returns the session with an owner of the kind service.
+func (s serviceOwner) GetSessionByDigest(ctx context.Context, d session.Digest) (session.Match, error) {
+	m, err := s.Store.GetSessionByDigest(ctx, d)
+	m.Owner.Kind = principal.KindService
+
+	return m, err
+}
+
 // TestOtherEndsGiveNoEndedByTimeError proves that a session past its time never names
 // the time when something else ended it too: a sign-out, a disabled owner, another
-// generation or an inactive account.
+// generation, a session with no generation, an owner that is not a person or an
+// inactive account.
 func TestOtherEndsGiveNoEndedByTimeError(t *testing.T) {
 	t.Parallel()
 
@@ -89,6 +103,15 @@ func TestOtherEndsGiveNoEndedByTimeError(t *testing.T) {
 
 	if got := f.endedByTime(t, otherGeneration, nil, secret, 0); got != none {
 		t.Errorf("other generation: %+v, want no error of time", got)
+	}
+
+	noGeneration := generationStore{Store: f.store, sessionGeneration: 0, storedGeneration: 0}
+	if got := f.endedByTime(t, noGeneration, nil, secret, 0); got != none {
+		t.Errorf("no generation: %+v, want no error of time", got)
+	}
+
+	if got := f.endedByTime(t, serviceOwner{f.store}, nil, secret, 0); got != none {
+		t.Errorf("service principal: %+v, want no error of time", got)
 	}
 
 	if got := f.endedByTime(t, f.store, inactive, secret, 0); got != none {

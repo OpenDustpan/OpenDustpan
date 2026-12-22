@@ -1,8 +1,10 @@
 package sessionauth_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -11,7 +13,8 @@ import (
 )
 
 // TestEndedByTime proves that a session that ended by time authenticates nobody,
-// and that an owner that no session can act as gets the plain refusal.
+// and that an owner that no session can act as gets the plain refusal. Only the
+// refusal of a dev person calls the audit hook.
 func TestEndedByTime(t *testing.T) {
 	t.Parallel()
 
@@ -21,7 +24,11 @@ func TestEndedByTime(t *testing.T) {
 	}{
 		{subject: "corp:alice", want: true},
 		{subject: "dev:admin", want: false},
+		{subject: "housekeeping:token-sweep", want: false},
+		{subject: "system:namespace-service:acme", want: false},
 	} {
+		var refused []string
+
 		sessions := &fakeSessions{
 			err: session.EndedByTimeError{
 				Subject: tc.subject,
@@ -31,7 +38,8 @@ func TestEndedByTime(t *testing.T) {
 			calls: 0,
 		}
 
-		c, err := sessionauth.New(sessions, []string{consoleOrigin}, sessionauth.RefuseDevSubjects())
+		c, err := sessionauth.New(sessions, []string{consoleOrigin}, sessionauth.RefuseDevSubjects(),
+			sessionauth.OnDevRefused(func(_ context.Context, subject string) { refused = append(refused, subject) }))
 		if err != nil {
 			t.Fatalf("new checker: %v", err)
 		}
@@ -44,6 +52,10 @@ func TestEndedByTime(t *testing.T) {
 
 		if got := errors.Is(err, sessionauth.ErrEndedByTime); got != tc.want {
 			t.Errorf("%s: ended by time = %t, want %t", tc.subject, got, tc.want)
+		}
+
+		if dev := tc.subject == "dev:admin"; dev != slices.Equal(refused, []string{"dev:admin"}) {
+			t.Errorf("%s: calls of the audit hook = %q", tc.subject, refused)
 		}
 	}
 }
