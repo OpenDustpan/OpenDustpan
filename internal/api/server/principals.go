@@ -115,8 +115,9 @@ type principalResponse struct {
 // refuses membership changes through the API with 409. MemberCount is the
 // count of its current members. Protected reports whether the group holds a
 // sensitive action on the installation or on a principal of the
-// installation, or an action that gives access in every namespace, through its own grants, without the grants of its members. A
-// read that cannot check the group answers an error, never false.
+// installation, or an action that gives access in every namespace, through
+// its own grants, without the grants of its members. A read that cannot check
+// the group answers an error, never false.
 //
 // Contract: never remove or rename these fields.
 type groupResponse struct {
