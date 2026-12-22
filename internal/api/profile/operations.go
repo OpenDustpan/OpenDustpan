@@ -173,6 +173,15 @@ var (
 		apidesc.Named[revisionEntry]("ProfileRevision"),
 		apidesc.Named[entryValue]("ProfileEntry"),
 		apidesc.Named[loginBlock]("ProfileLoginBlock"),
+		apidesc.DescribeField[entryValue]("id", "The stable ID of the entry."),
+		apidesc.DescribeField[entryValue]("access", "Who can get the secret: read, write or read+write (default). "+
+			noJobYet),
+		apidesc.DescribeField[entryValue]("allowUntrustedPreviews", "The plan of an untrusted ref gets the secret. "+
+			noJobYet),
+		apidesc.DescribeField[entryValue]("allowReviewUnitApplies", "The applies of a review unit get the secret. "+
+			noJobYet),
+		apidesc.DescribeField[loginBlock]("allowUntrustedPreviews", "The plan of an untrusted ref uses the login. "+
+			noJobYet),
 		apidesc.Declare[jsonValue](map[string]any{"description": "Any JSON value."}),
 	}
 )
@@ -196,3 +205,7 @@ func (h *Handler) Operations() []apidesc.Operation {
 
 	return apidesc.Collect(rows, operationLabels)
 }
+
+// noJobYet says that no job opens a profile, so nothing applies the access and the
+// flags of an entry.
+const noJobYet = "No job opens a profile yet, so today this is a record only and protects nothing."
