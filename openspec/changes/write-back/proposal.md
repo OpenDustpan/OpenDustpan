@@ -151,7 +151,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 - Current rule: this ADR, with ADR 286, 299, 300, 303, 336, 374.
 - Quote: "Every adapter implements every method."
-- Effect: The port `Reviews` gets two methods, and `Prover` moves to the port package. Each has conformance cases, and the GitHub adapter implements them.
+- Effect: The port `Reviews` gets two methods, and the interface `Prover` of the adapter gets a conformance suite. Each method has conformance cases, and the GitHub adapter implements them.
 - Conflict: none.
 
 ## Open questions
