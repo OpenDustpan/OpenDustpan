@@ -327,6 +327,7 @@ func newFAFixture(t *testing.T) faFixture {
 			),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
 			DevCode:             nil,
 			DevAdmin:            noBootstrapAdmin,
 			Sessions:            sessions,
@@ -1383,7 +1384,6 @@ func faDumpQueries() map[string]string {
 		"principals":                "SELECT * FROM principals",
 		"sessions":                  "SELECT * FROM sessions",
 		"sign_in_failures":          "SELECT * FROM sign_in_failures",
-		"sign_in_requests":          "SELECT * FROM sign_in_requests",
 		"temp_admins":               "SELECT * FROM temp_admins",
 	}
 }

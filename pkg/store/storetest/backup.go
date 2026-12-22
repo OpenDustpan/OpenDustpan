@@ -1208,9 +1208,8 @@ func seedBackupTokens(t *testing.T, s BackupStore) {
 	seedBackupSweep(t, ts)
 }
 
-// seedBackupSignIn writes a provider binding, a sign-in request with a
-// max_age and a fresh-authentication window when s keeps the console sign-in,
-// so the round trip compares the new columns and the provider table row by
+// seedBackupSignIn writes a provider binding and a fresh-authentication
+// window when s keeps the console sign-in, so the round trip compares the new columns and the provider table row by
 // row.
 func seedBackupSignIn(t *testing.T, s BackupStore) {
 	t.Helper()
@@ -1220,17 +1219,6 @@ func seedBackupSignIn(t *testing.T, s BackupStore) {
 	if ps, ok := s.(session.ProviderStore); ok {
 		if _, err := ps.BindProvider(ctx, "corp", "https://idp.example", now()); err != nil {
 			t.Fatalf("bind provider: %v", err)
-		}
-	}
-
-	if ss, ok := s.(session.Store); ok {
-		r := session.Request{
-			CreatedAt: now(), ExpiresAt: now().Add(session.RequestLifetime), Provider: "corp",
-			Nonce: "n-0S6_WzA2Mj-rG7k3QpL", Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/",
-			MaxAge: 0, HasMaxAge: true,
-		}
-		if err := ss.CreateRequest(ctx, r, session.Digest{7}); err != nil {
-			t.Fatalf("create sign-in request: %v", err)
 		}
 	}
 

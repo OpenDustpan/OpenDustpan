@@ -217,7 +217,6 @@ var Tables = []string{
 	TableTempAdmins,
 	TableAccessTokens,
 	TableSessions,
-	TableSignInRequests,
 	TableOIDCProviders,
 	TableInstallationSecretKeys,
 	TableSignInProviders,

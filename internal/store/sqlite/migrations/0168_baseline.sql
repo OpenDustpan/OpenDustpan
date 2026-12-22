@@ -537,16 +537,6 @@ CREATE TABLE sessions (
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
 
-CREATE TABLE sign_in_requests (
-    digest        TEXT    NOT NULL PRIMARY KEY,
-    provider      TEXT    NOT NULL,
-    nonce         TEXT    NOT NULL,
-    verifier      TEXT    NOT NULL,
-    return_path   TEXT    NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL
-, max_age_ms INTEGER) STRICT;
-
 CREATE TABLE session_policy (
     id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     idle_ms       INTEGER NOT NULL,
@@ -2212,8 +2202,6 @@ CREATE INDEX session_keys_open ON session_keys (created_at_ms DESC, id DESC) WHE
 CREATE UNIQUE INDEX sessions_digest ON sessions (digest);
 
 CREATE INDEX sessions_principal ON sessions (principal_id, created_at_ms DESC, id DESC);
-
-CREATE INDEX sign_in_requests_expiry ON sign_in_requests (expires_at_ms);
 
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 

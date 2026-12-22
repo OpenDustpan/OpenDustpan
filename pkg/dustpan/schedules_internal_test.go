@@ -29,7 +29,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
-	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -204,8 +203,6 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              nil,
-		signInRequests:       nil,
-		signInPruneEvery:     0,
 		signInProviders:      providerBinding{store: nil, providers: nil},
 		durable:              durableStore,
 		durableOwner:         owner,
@@ -301,69 +298,6 @@ func TestJobSchedulesRunDeletedSweepOncePerTick(t *testing.T) {
 	wg.Wait()
 
 	checkTickKeysOnce(t, a, kindDeleted)
-}
-
-// TestJobSchedulesRunSignInPruneOncePerTick proves that two instances on one
-// store prune the expired sign-in requests once per tick. The intervals are
-// short for the test; the production interval stays one request lifetime.
-func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
-	t.Parallel()
-
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if closeErr := st.Close(); closeErr != nil {
-			t.Errorf("close store: %v", closeErr)
-		}
-	})
-
-	sessions, err := session.NewSessions(session.SessionsConfig{
-		Store: st, Providers: nil, Inactivity: nil, Now: time.Now,
-	})
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
-	}
-
-	for range 2 {
-		state, stateErr := session.NewSecret()
-		if stateErr != nil {
-			t.Fatalf("state: %v", stateErr)
-		}
-
-		begin := session.Begin{
-			State: state, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
-			Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/", MaxAge: 0, HasMaxAge: false,
-		}
-		if beginErr := sessions.BeginRequest(t.Context(), begin); beginErr != nil {
-			t.Fatalf("begin: %v", beginErr)
-		}
-	}
-
-	a := testServer(st.DurableOperations(), "a")
-	a.signInRequests, a.signInPruneEvery = sessions, scheduleTestEvery
-
-	b := testServer(st.DurableOperations(), "b")
-	b.signInRequests, b.signInPruneEvery = sessions, scheduleTestEvery
-
-	aPair, bPair := newPair(t, a), newPair(t, b)
-
-	ctx, cancel := context.WithTimeout(t.Context(), scheduleTestDeadline)
-	defer cancel()
-
-	var wg sync.WaitGroup
-
-	for _, r := range []func(context.Context){aPair.Sched.Run, aPair.Run.Run, bPair.Sched.Run, bPair.Run.Run} {
-		wg.Go(func() { r(ctx) })
-	}
-
-	waitForTwoRuns(t, a, kindSignInPrune)
-	cancel()
-	wg.Wait()
-
-	checkTickKeysOnce(t, a, kindSignInPrune)
 }
 
 // TestJobSchedulesRunInactivityDisableOncePerTick proves that two instances on

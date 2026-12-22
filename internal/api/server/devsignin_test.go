@@ -206,6 +206,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			Service:             newTestSignInService(t, d.st, d.sessions, d.principals),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
 			Sessions:            d.sessions,
 			Limiter:             d.limiter,
 			Stored:              nil,

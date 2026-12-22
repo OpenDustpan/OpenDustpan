@@ -693,20 +693,6 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   TableSignInRequests,
-			OrderBy: []string{portColDigest},
-			Columns: []Column{
-				{Name: portColDigest, Kind: KindText},
-				{Name: "provider", Kind: KindText},
-				{Name: "nonce", Kind: KindText},
-				{Name: "verifier", Kind: KindText},
-				{Name: "return_path", Kind: KindText},
-				{Name: portColCreatedAtMs, Kind: KindTime},
-				{Name: portColExpiresAtMs, Kind: KindTime},
-				{Name: "max_age_ms", Kind: KindInteger},
-			},
-		},
-		{
 			Table:   TableOIDCProviders,
 			OrderBy: []string{portColProviderID},
 			Columns: []Column{

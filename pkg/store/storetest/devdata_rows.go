@@ -223,14 +223,6 @@ func DevMemberRow(groupID, principalID string) map[string]any {
 	}
 }
 
-// DevSignInRequestRow returns a sign_in_requests row.
-func DevSignInRequestRow(digest, provider string) map[string]any {
-	return map[string]any{
-		"digest": digest, "provider": provider, "nonce": "n", "verifier": "v", "return_path": "/",
-		"created_at_ms": 1, "expires_at_ms": 4_000_000_000_000, "max_age_ms": nil,
-	}
-}
-
 // DevTempAdminRow returns a temp_admins row.
 func DevTempAdminRow(principalID, subject string) map[string]any {
 	return map[string]any{

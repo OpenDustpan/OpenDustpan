@@ -3943,40 +3943,6 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 	return result.RowsAffected(), nil
 }
 
-const createSignInRequest = `-- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT DO NOTHING
-`
-
-type CreateSignInRequestParams struct {
-	Digest      string
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    pgtype.Int8
-}
-
-func (q *Queries) CreateSignInRequest(ctx context.Context, arg CreateSignInRequestParams) (int64, error) {
-	result, err := q.db.Exec(ctx, createSignInRequest,
-		arg.Digest,
-		arg.Provider,
-		arg.Nonce,
-		arg.Verifier,
-		arg.ReturnPath,
-		arg.CreatedAtMs,
-		arg.ExpiresAtMs,
-		arg.MaxAgeMs,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const createStack = `-- name: CreateStack :execrows
 INSERT INTO stacks (namespace, project, name, id, version, created_at_ms, updated_at_ms)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -28086,18 +28052,6 @@ func (q *Queries) PruneSignInFailuresAt(ctx context.Context, thresholdMs int64) 
 	return result.RowsAffected(), nil
 }
 
-const pruneSignInRequests = `-- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= $1
-`
-
-func (q *Queries) PruneSignInRequests(ctx context.Context, expiresAtMs int64) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSignInRequests, expiresAtMs)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const pruneUsedTickets = `-- name: PruneUsedTickets :execrows
 DELETE FROM used_tickets WHERE until_ms <= $1
 `
@@ -31842,36 +31796,6 @@ func (q *Queries) TakePasskeyChallenge(ctx context.Context, digest string) (Pass
 		&i.SourceGroup,
 		&i.CreatedAtMs,
 		&i.ExpiresAtMs,
-	)
-	return i, err
-}
-
-const takeSignInRequest = `-- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = $1
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms
-`
-
-type TakeSignInRequestRow struct {
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    pgtype.Int8
-}
-
-func (q *Queries) TakeSignInRequest(ctx context.Context, digest string) (TakeSignInRequestRow, error) {
-	row := q.db.QueryRow(ctx, takeSignInRequest, digest)
-	var i TakeSignInRequestRow
-	err := row.Scan(
-		&i.Provider,
-		&i.Nonce,
-		&i.Verifier,
-		&i.ReturnPath,
-		&i.CreatedAtMs,
-		&i.ExpiresAtMs,
-		&i.MaxAgeMs,
 	)
 	return i, err
 }

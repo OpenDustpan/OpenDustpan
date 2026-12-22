@@ -960,6 +960,32 @@ func TestSignInPlainOAuthProviderNoAutoCreate(t *testing.T) {
 	}
 }
 
+// TestSignInPlainOAuthCallbackWorksOnce proves that a copy of the callback URL
+// and of the sign-in cookie of a plain OAuth 2.0 provider signs nobody in a
+// second time.
+func TestSignInPlainOAuthCallbackWorksOnce(t *testing.T) {
+	t.Parallel()
+
+	e := newProviderEnv(t)
+
+	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", e.hubBody())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	binding, back := e.authorizeWith(t, e.hub, "hub")
+	target := "/api/server/sign-in/hub/callback?" + back.Encode()
+
+	if first := e.get(t, target, binding); first.Code != http.StatusSeeOther {
+		t.Fatalf("first callback = %d %s, want 303", first.Code, first.Body.String())
+	}
+
+	second := e.get(t, target, binding)
+	if second.Code != http.StatusBadRequest || cookieOf(second, apiserver.SessionCookie) != nil {
+		t.Fatalf("second callback = %d %s, want 400 with no session", second.Code, second.Body.String())
+	}
+}
+
 // TestSignInRefusesAHousekeepingSubject proves that a sign-in provider with
 // the ID housekeeping cannot sign in a person: the subject that the server
 // composes starts with the reserved prefix "housekeeping:". The callback

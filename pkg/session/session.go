@@ -15,8 +15,8 @@
 //
 // A sign-in through the browser runs in two requests: the start, which
 // sends the browser to the identity provider, and the callback. A Request
-// carries the state of the flow between the two. A callback takes its
-// request once.
+// carries the state of the flow between the two, in a sealed cookie of the
+// browser. The server stores no request.
 //
 // Each change of a session writes its audit entry in the same transaction
 // as the change (fail closed): both commit, or neither.
@@ -219,9 +219,9 @@ type AccountPolicy struct {
 // callback. ReturnPath is where the browser goes after the sign-in: a path
 // of this server. MaxAge is the max_age that the start sent to the provider,
 // when HasMaxAge is true: the callback refuses an authentication older
-// than it. A request expires at ExpiresAt. A stored request works once. A
-// request in a sealed sign-in request cookie works until ExpiresAt, and the
-// identity provider gives each code once.
+// than it. The sealed sign-in request cookie holds the request, and it works
+// until ExpiresAt. The server does not count its uses: the callback deletes
+// the cookie, and the identity provider accepts each code once.
 type Request struct {
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
@@ -237,17 +237,21 @@ type Request struct {
 // callback.
 const RequestLifetime = 10 * time.Minute
 
+// MaxReturnPathLength is the longest return path of a sign-in, in bytes. The
+// sign-in request cookie holds the path, and a browser keeps at most 4096 bytes
+// of a cookie.
+const MaxReturnPathLength = 1024
+
 // Limits of the text fields, in bytes, and of the IDs.
 const (
-	maxIDLength         = 64
-	maxProviderLength   = 64
-	maxSourceIPLength   = 64
-	maxUserAgentLength  = 512
-	maxReturnPathLength = 2048
-	minVerifierLength   = 43
-	maxVerifierLength   = 128
-	minNonceLength      = 16
-	maxNonceLength      = 128
+	maxIDLength        = 64
+	maxProviderLength  = 64
+	maxSourceIPLength  = 64
+	maxUserAgentLength = 512
+	minVerifierLength  = 43
+	maxVerifierLength  = 128
+	minNonceLength     = 16
+	maxNonceLength     = 128
 )
 
 // idPrefix starts each session ID. An ID is opaque: never parse it.
@@ -369,11 +373,12 @@ func unreserved(v string, minLen, maxLen int) bool {
 }
 
 // ValidReturnPath reports whether p is a path of this server that a sign-in
-// can send the browser to: it starts with one slash, it is not a
+// can send the browser to: it has at most MaxReturnPathLength bytes, it starts
+// with one slash, it is not a
 // protocol-relative URL, and it holds no backslash and no control
 // character. So a callback can never send the browser to another host.
 func ValidReturnPath(p string) bool {
-	if len(p) > maxReturnPathLength || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+	if len(p) > MaxReturnPathLength || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return false
 	}
 

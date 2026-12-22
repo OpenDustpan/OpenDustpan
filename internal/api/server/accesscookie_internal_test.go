@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +139,12 @@ func TestNewSignInStateNeedsASealer(t *testing.T) {
 	_, err = newSignInState(cfg, installation.KindProduction)
 	if !errors.Is(err, ErrMissingDependency) {
 		t.Fatalf("newSignInState with no sealer = %v, want %v", err, ErrMissingDependency)
+	}
+
+	cfg.Sealer = &countingSealer{Sealer: nil, seals: 0}
+
+	_, err = newSignInState(cfg, installation.KindProduction)
+	if !errors.Is(err, ErrMissingDependency) || !strings.Contains(err.Error(), "request cookie") {
+		t.Fatalf("newSignInState with no state sealer = %v, want %v", err, ErrMissingDependency)
 	}
 }

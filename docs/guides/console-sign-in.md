@@ -282,12 +282,15 @@ a service principal.
 
 1. The console sends the browser to
    `GET /api/server/sign-in/<provider ID>?return=<path>`. The return path
-   must be a path of this server, for example `/console`.
-2. The server stores the sign-in request for 10 minutes. It sets the
-   `__Host-dustpan_signin` cookie and sends the browser to the provider.
-3. The provider sends the browser back to the callback. The server checks
-   the state against the cookie, uses the request once, and checks the ID
-   token.
+   must be a path of this server, for example `/console`, of at most 1024
+   bytes.
+2. The server encrypts the sign-in request into the `__Host-dustpan_signin`
+   cookie and sends the browser to the provider. The server stores no
+   request. The cookie works for 10 minutes.
+3. The provider sends the browser back to the callback. The server deletes
+   the cookie, checks the state against it, and checks the ID token. The
+   provider accepts each code once, so a copy of the callback URL and the
+   cookie does not sign in again.
 4. The server sets the `__Host-dustpan_session` cookie and sends the
    browser to the return path.
 
@@ -475,11 +478,12 @@ the limit. The audit entry of each refused sign-in records the real reason,
 the provider ID and the method kind (`oidc` or `oauth`) in its changes with
 the keys `reason`, `provider` and `method`. The reason is one of these:
 
-- `callback does not match the sign-in request`: the state, the sign-in
-  cookie or the stored sign-in request does not match, or the request was
-  used before.
+- `callback does not match the sign-in request`: the sign-in cookie is
+  missing, changed or older than 10 minutes, or the state or the provider
+  does not match it.
 - `identity provider answered an error`: the provider sent an error in the
-  callback, or its token endpoint refused the code.
+  callback, or its token endpoint refused the code. A second use of a
+  callback gives this reason too.
 - `ID token was refused`: an OpenID Connect provider sent an ID token that
   failed a check. A plain OAuth 2.0 provider has no ID token and never has
   this reason.

@@ -255,7 +255,6 @@ const pkg/backup.RemovedPrincipals pkg/backup.DevRemovalClass = "principals"
 const pkg/backup.RemovedProviders pkg/backup.DevRemovalClass = "providers"
 const pkg/backup.RemovedSessionGenerations pkg/backup.DevRemovalClass = "session-generations"
 const pkg/backup.RemovedSessions pkg/backup.DevRemovalClass = "sessions"
-const pkg/backup.RemovedSignInRequests pkg/backup.DevRemovalClass = "sign-in-requests"
 const pkg/backup.RemovedTOTPFactors pkg/backup.DevRemovalClass = "totp-factors"
 const pkg/backup.RemovedTempAdmins pkg/backup.DevRemovalClass = "temp-admins"
 const pkg/backup.RemovedTrustRules pkg/backup.DevRemovalClass = "trust-rules"
@@ -343,7 +342,6 @@ const pkg/backup.TableSessionPolicy untyped string = "session_policy"
 const pkg/backup.TableSessions untyped string = "sessions"
 const pkg/backup.TableSignInFailures untyped string = "sign_in_failures"
 const pkg/backup.TableSignInProviders untyped string = "sign_in_providers"
-const pkg/backup.TableSignInRequests untyped string = "sign_in_requests"
 const pkg/backup.TableStoreChecks untyped string = "store_checks"
 const pkg/backup.TableTOTPAttempts untyped string = "mfa_totp_attempts"
 const pkg/backup.TableTOTPFactors untyped string = "mfa_totp_factors"
@@ -2271,6 +2269,7 @@ const pkg/session.MaxLengthBound time.Duration = 604800000000000
 const pkg/session.MaxProof untyped int = 2048
 const pkg/session.MaxProviderIDLength untyped int = 256
 const pkg/session.MaxRefreshCookies untyped int = 2
+const pkg/session.MaxReturnPathLength untyped int = 1024
 const pkg/session.MaxTicketLength untyped int = 4096
 const pkg/session.MaxUserName untyped int = 256
 const pkg/session.MethodCAS pkg/session.MethodKind = "cas"
@@ -3269,14 +3268,13 @@ func (*pkg/session.ProviderAdmin).List(ctx context.Context) ([]pkg/session.Provi
 func (*pkg/session.ProviderAdmin).Static(id string) bool
 func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange) (pkg/session.ProviderConfig, error)
 func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret) (pkg/session.Match, error)
-func (*pkg/session.Sessions).BeginRequest(ctx context.Context, in pkg/session.Begin) error
 func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Duration, error)
+func (*pkg/session.Sessions).MatchRequest(c pkg/session.RequestClaims, state pkg/session.Secret, provider string) (pkg/session.Request, error)
+func (*pkg/session.Sessions).NewRequest(in pkg/session.Begin) (pkg/session.RequestClaims, error)
 func (*pkg/session.Sessions).Now() time.Time
-func (*pkg/session.Sessions).PruneRequests(ctx context.Context) (int64, error)
 func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error
 func (*pkg/session.Sessions).SignOut(ctx context.Context, e pkg/audit.Entry, principalID string, id string) error
 func (*pkg/session.Sessions).Start(ctx context.Context, e pkg/audit.Entry, in pkg/session.Start) (pkg/session.Session, pkg/session.Secret, error)
-func (*pkg/session.Sessions).TakeRequest(ctx context.Context, state pkg/session.Secret) (pkg/session.Request, error)
 func (*pkg/session.StoreTickets).Use(ctx context.Context, providerID string, ticket string, until time.Time) error
 func (*pkg/session/sessiontest.MemoryTicketStore).PruneTickets(_ context.Context, at time.Time) (int64, error)
 func (*pkg/session/sessiontest.MemoryTicketStore).UseTicket(_ context.Context, providerID string, d pkg/session.TicketDigest, at time.Time, until time.Time) error
@@ -5581,7 +5579,6 @@ func pkg/store/storetest.DevPrincipalRow(id string, subject string) map[string]a
 func pkg/store/storetest.DevProviderRow(id string) map[string]any
 func pkg/store/storetest.DevSessionGenerationRow(principalID string) map[string]any
 func pkg/store/storetest.DevSessionRow(id string, principalID string, provider string) map[string]any
-func pkg/store/storetest.DevSignInRequestRow(digest string, provider string) map[string]any
 func pkg/store/storetest.DevTOTPFactorRow(id string, personID string) map[string]any
 func pkg/store/storetest.DevTempAdminRow(principalID string, subject string) map[string]any
 func pkg/store/storetest.DevTokenRow(id string, principalID string) map[string]any
@@ -7641,7 +7638,7 @@ type pkg/session.SignOutRequest struct{Now time.Time; AccessCookie string; Refre
 type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored bool; Alert *pkg/notify.Notification}
 type pkg/session.StateSealer interface{OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error); OpenPending(ctx context.Context, raw string, now time.Time) (pkg/session.PendingClaims, error); OpenRequest(ctx context.Context, raw string, now time.Time) (pkg/session.RequestClaims, error); SealNonce(ctx context.Context, at time.Time) (string, error); SealPending(ctx context.Context, c pkg/session.PendingClaims) (string, error); SealRequest(ctx context.Context, c pkg/session.RequestClaims) (string, error)}
 type pkg/session.Status string
-type pkg/session.Store interface{CreateRequest(ctx context.Context, r pkg/session.Request, d pkg/session.Digest) error; CreateSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) error; EndSession(ctx context.Context, id string, reason pkg/session.EndReason, e pkg/audit.Entry) error; GetSession(ctx context.Context, id string) (pkg/session.Session, error); GetSessionByDigest(ctx context.Context, d pkg/session.Digest) (pkg/session.Match, error); PruneRequests(ctx context.Context, at time.Time) (int64, error); TakeRequest(ctx context.Context, d pkg/session.Digest, at time.Time) (pkg/session.Request, error); TouchSession(ctx context.Context, id string, at time.Time, every time.Duration, l pkg/session.Limits) error}
+type pkg/session.Store interface{CreateSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) error; EndSession(ctx context.Context, id string, reason pkg/session.EndReason, e pkg/audit.Entry) error; GetSession(ctx context.Context, id string) (pkg/session.Session, error); GetSessionByDigest(ctx context.Context, d pkg/session.Digest) (pkg/session.Match, error); TouchSession(ctx context.Context, id string, at time.Time, every time.Duration, l pkg/session.Limits) error}
 type pkg/session.StoreTickets struct{}
 type pkg/session.Thumbprint [32]byte
 type pkg/session.TicketDigest [32]byte

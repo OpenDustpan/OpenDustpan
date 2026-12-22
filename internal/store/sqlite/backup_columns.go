@@ -921,19 +921,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table: "sign_in_requests",
-			columns: []string{
-				backupColDigest,
-				"provider",
-				"nonce",
-				"verifier",
-				"return_path",
-				backupColCreatedAtMs,
-				backupColExpiresAtMs,
-				"max_age_ms",
-			},
-		},
-		{
 			table:   "oidc_providers",
 			columns: []string{backupColProviderID, backupColIssuer, backupColCreatedAtMs},
 		},

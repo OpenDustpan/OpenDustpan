@@ -372,6 +372,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Service:         newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:    nil,
 		Sealer:          testSealer(),
+		StateSealer:     testStateSealer(),
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
 		Sessions:        sessions,
@@ -688,8 +689,8 @@ func TestSignInFlow(t *testing.T) {
 
 	q := e.authorize(t, authURL)
 
-	// The callback ignores a return path in its own query: the request
-	// stored the return path.
+	// The callback ignores a return path in its own query: the sealed request
+	// holds the return path.
 	q.Set("return", "https://evil.example/")
 
 	rec := e.callback(t, q, binding)
@@ -1126,6 +1127,36 @@ func TestSignInCallbackRefusals(t *testing.T) {
 			},
 		},
 		{
+			name: "no state", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, _ signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				q.Del("state")
+
+				return q, []*http.Cookie{b}
+			},
+		},
+		{
+			name: "changed cookie", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, _ signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				i := len(b.Value) / 2
+
+				return q, []*http.Cookie{requestCookie(b.Value[:i] + flipped(b.Value[i]) + b.Value[i+1:])}
+			},
+		},
+		{
+			name: "cookie that holds the plain state", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, _ signInEnv, _ *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				return q, []*http.Cookie{requestCookie(q.Get("state"))}
+			},
+		},
+		{
+			name: "expired request", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, e signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				e.clock.Add(session.RequestLifetime)
+
+				return q, []*http.Cookie{b}
+			},
+		},
+		{
 			name: "error of the provider", reason: "identity provider answered an error",
 			mutate: func(_ *testing.T, _ signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
 				q.Set("error", "access_denied")
@@ -1166,6 +1197,26 @@ func TestSignInCallbackRefusals(t *testing.T) {
 	}
 }
 
+// requestCookie returns a sign-in request cookie with value.
+func requestCookie(value string) *http.Cookie {
+	return &http.Cookie{
+		Name: apiserver.SignInCookie, Value: value, Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	}
+}
+
+// flipped returns a base64url character other than c.
+func flipped(c byte) string {
+	if c == 'A' {
+		return "B"
+	}
+
+	return "A"
+}
+
+// TestSignInCallbackWorksOnce proves that a copy of the callback URL and of the
+// sign-in cookie signs nobody in a second time. The server stores no request:
+// the identity provider refuses the code that it accepted before.
 func TestSignInCallbackWorksOnce(t *testing.T) {
 	t.Parallel()
 
@@ -1178,12 +1229,41 @@ func TestSignInCallbackWorksOnce(t *testing.T) {
 	}
 
 	rec := e.callback(t, q, binding)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("second callback = %d, want 400", rec.Code)
+	if rec.Code != http.StatusBadRequest || cookieOf(rec, apiserver.SessionCookie) != nil {
+		t.Fatalf("second callback = %d, want 400 with no session", rec.Code)
 	}
 
-	if reason, _ := e.refusedReason(t); reason != "callback does not match the sign-in request" {
+	if reason, _ := e.refusedReason(t); reason != "identity provider answered an error" {
 		t.Errorf("audit reason = %q", reason)
+	}
+}
+
+// TestSignInCookieIsSealed proves that the sign-in cookie shows neither the
+// state nor the return path, and that its value fits in a cookie.
+func TestSignInCookieIsSealed(t *testing.T) {
+	t.Parallel()
+
+	e := newSignInEnv(t, true)
+	path := "/" + strings.Repeat("p", session.MaxReturnPathLength-1)
+	binding, authURL := e.start(t, path)
+
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("authorization URL: %v", err)
+	}
+
+	if state := u.Query().Get("state"); state == "" || strings.Contains(binding.Value, state) {
+		t.Error("the sign-in cookie holds the plain state")
+	}
+
+	if strings.Contains(binding.Value, "pppp") || len(binding.Value) > session.MaxCookieValue {
+		t.Errorf("the sign-in cookie has %d bytes, want a sealed value of at most %d", len(binding.Value),
+			session.MaxCookieValue)
+	}
+
+	rec := e.callback(t, e.authorize(t, authURL), binding)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path {
+		t.Fatalf("callback = %d, want 303 to the longest return path", rec.Code)
 	}
 }
 
@@ -1226,6 +1306,17 @@ func TestSignInStartRefusals(t *testing.T) {
 		{target: "/api/server/sign-in/other", want: http.StatusNotFound},
 		{target: "/api/server/sign-in/corp?return=" + url.QueryEscape("https://evil.example/"), want: http.StatusBadRequest},
 		{target: "/api/server/sign-in/corp?return=" + url.QueryEscape("//evil.example/"), want: http.StatusBadRequest},
+		{
+			target: "/api/server/sign-in/corp?return=" + strings.Repeat("/a", session.MaxReturnPathLength/2) + "b",
+			want:   http.StatusBadRequest,
+		},
+		// Each quote takes two bytes in the sealed value, so this path does not go
+		// into a cookie.
+		{
+			target: "/api/server/sign-in/corp?return=/" + strings.Repeat("%22", session.MaxReturnPathLength-1),
+			want:   http.StatusBadRequest,
+		},
+		{target: "/api/server/sign-in/corp?return=/%ff", want: http.StatusBadRequest},
 		{target: "/api/server/sign-in/other/callback?state=x&code=y", want: http.StatusNotFound},
 	} {
 		if rec := e.get(t, tc.target); rec.Code != tc.want {
@@ -1397,6 +1488,7 @@ func TestSignInProviderDown(t *testing.T) {
 			Service:      newTestSignInService(t, st, sessions, principals),
 			OnDevRefused: nil,
 			Sealer:       testSealer(),
+			StateSealer:  testStateSealer(),
 			DevCode:      nil,
 			DevAdmin:     noBootstrapAdmin,
 			Sessions:     sessions, Stored: nil, Admin: nil,

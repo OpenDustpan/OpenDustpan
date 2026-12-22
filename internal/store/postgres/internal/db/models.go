@@ -1582,17 +1582,6 @@ type SignInProvider struct {
 	EmailClaim       string
 }
 
-type SignInRequest struct {
-	Digest      string
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    pgtype.Int8
-}
-
 type Stack struct {
 	Namespace   string
 	Project     string

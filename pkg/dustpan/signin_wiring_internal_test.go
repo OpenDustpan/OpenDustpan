@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -251,7 +250,7 @@ func TestNewServerSessionsApplyInactivity(t *testing.T) {
 	// This test is about the inactivity rule. The limit of a break-glass session
 	// is 1 hour by default and would end the session first, so the limit is the
 	// longest that the setting allows.
-	limitErr := w.srv.signInRequests.SetBreakGlassLimit(func(context.Context) (time.Duration, error) {
+	limitErr := w.srv.mounted.signIn.Sessions.SetBreakGlassLimit(func(context.Context) (time.Duration, error) {
 		return session.MaxBreakGlassMaxLength, nil
 	}, func(context.Context, error) { t.Error("the break-glass limit read failed") })
 	if limitErr != nil {
@@ -266,60 +265,5 @@ func TestNewServerSessionsApplyInactivity(t *testing.T) {
 
 	if code := w.readSession(t, glass); code != http.StatusOK {
 		t.Fatalf("session of a break-glass person past the inactivity period = %d, want 200", code)
-	}
-}
-
-// TestRunPrunesSignInRequests proves that the run loop of a server from
-// NewServer deletes the expired sign-in requests.
-func TestRunPrunesSignInRequests(t *testing.T) {
-	t.Parallel()
-
-	w := newWiredSignIn(t, nil)
-	w.srv.signInPruneEvery = 20 * time.Millisecond
-
-	state, err := session.NewSecret()
-	if err != nil {
-		t.Fatalf("state: %v", err)
-	}
-
-	now := w.clock.Now()
-	r := session.Request{
-		CreatedAt: now, ExpiresAt: now.Add(session.RequestLifetime), Provider: "corp",
-		Nonce: "n-0S6_WzA2Mj-rG7k3QpL", Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/",
-		MaxAge: 0, HasMaxAge: false,
-	}
-
-	if err := w.store.CreateRequest(t.Context(), r, session.DigestOf(state)); err != nil {
-		t.Fatalf("create request: %v", err)
-	}
-
-	w.clock.advance(session.RequestLifetime)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-
-	go func() { done <- w.srv.Run(ctx) }()
-
-	wait, stopWait := context.WithTimeout(t.Context(), 20*time.Second)
-	defer stopWait()
-
-	poll := time.NewTicker(10 * time.Millisecond)
-	defer poll.Stop()
-
-	for !strings.Contains(w.log.String(), "pruned the expired sign-in requests") && wait.Err() == nil {
-		select {
-		case <-wait.Done():
-		case <-poll.C:
-		}
-	}
-
-	cancel()
-
-	if err := <-done; err != nil {
-		t.Fatalf("run: %v", err)
-	}
-
-	if !strings.Contains(w.log.String(), "requests=1") {
-		t.Fatalf("log = %q, want a prune of one expired request", w.log.String())
 	}
 }

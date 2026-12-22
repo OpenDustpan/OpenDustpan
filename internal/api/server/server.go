@@ -355,6 +355,10 @@ func NewHandler(cfg *Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
 	}
 
+	if cfg.SignIn != nil && cfg.SignIn.StateSealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
+	}
+
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}

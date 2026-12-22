@@ -346,6 +346,7 @@ func coverageSignIn(
 		Service:           service,
 		OnDevRefused:      nil,
 		Sealer:            coverageSealer(),
+		StateSealer:       coverageStateSealer(),
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
@@ -408,10 +409,17 @@ func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
 // coverageKeyBytes is the length of a key-encryption key of the coverage.
 const coverageKeyBytes = 32
 
-// coverageSealer returns the sealer of a loaded session key ring over a
-// store in memory, for the sign-in of the coverage handler. It panics on an
-// error: the coverage helpers have no test to fail.
-func coverageSealer() sessionkeysvc.RingSealer {
+// coverageSealer returns the sealer of the access cookie of the coverage
+// handler.
+func coverageSealer() sessionkeysvc.RingSealer { return coverageRing().Sealer() }
+
+// coverageStateSealer returns the sealer of the sign-in request cookie of the
+// coverage handler.
+func coverageStateSealer() sessionkeysvc.RingStateSealer { return coverageRing().StateSealer() }
+
+// coverageRing returns a loaded session key ring over a store in memory, for
+// the sign-in of the coverage handler. It panics on an error: the coverage helpers have no test to fail.
+func coverageRing() *sessionkeysvc.Ring {
 	key := make([]byte, coverageKeyBytes)
 	_, _ = rand.Read(key)
 
@@ -431,7 +439,7 @@ func coverageSealer() sessionkeysvc.RingSealer {
 		panic(err)
 	}
 
-	return ring.Sealer()
+	return ring
 }
 
 // sessionKeyAllowEntries returns the session key routes. No CLI reads or

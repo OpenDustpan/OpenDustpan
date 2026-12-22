@@ -241,6 +241,7 @@ func runSignInOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store) {
 
 	checkConsoleAPIsTakeTheCookie(t, b)
 	checkCallbackOfAnotherState(t, b)
+	checkCallbackTwice(t, b)
 	checkTokensFromSession(t, b, tofu)
 
 	// The fresh-authentication window, the idle limit and the maximum length
@@ -497,6 +498,22 @@ func checkCallbackOfAnotherState(t *testing.T, b browser) {
 
 	if a := b.do(t, b.server, http.MethodGet, callback.String(), nil); a.status != http.StatusBadRequest {
 		t.Fatalf("callback with another state = %d, want 400: %s", a.status, a.body)
+	}
+}
+
+// checkCallbackTwice proves that the callback URL of a sign-in that worked
+// signs nobody in again.
+func checkCallbackTwice(t *testing.T, b browser) {
+	t.Helper()
+
+	callback := b.startAndAuthorize(t).String()
+
+	if a := b.do(t, b.server, http.MethodGet, callback, nil); a.status != http.StatusSeeOther {
+		t.Fatalf("callback = %d, want 303: %s", a.status, a.body)
+	}
+
+	if a := b.do(t, b.server, http.MethodGet, callback, nil); a.status != http.StatusBadRequest {
+		t.Fatalf("second callback = %d, want 400: %s", a.status, a.body)
 	}
 }
 

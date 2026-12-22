@@ -228,42 +228,13 @@ func createKeepSession(t *testing.T, ports keepAccessPorts) {
 
 	entry := ServerChange(now(), "session:ses-keep")
 
-	if err := ports.sessions.CreateSession(ctx, ses, keepSessionDigest(1), entry); err != nil {
+	if err := ports.sessions.CreateSession(ctx, ses, keepSessionDigest(), entry); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-
-	req := keepSignInRequest(now())
-
-	if err := ports.sessions.CreateRequest(ctx, req, keepSessionDigest(2)); err != nil {
-		t.Fatalf("create sign-in request: %v", err)
-	}
 }
 
-// keepSessionDigest returns a distinct session digest for n: the session,
-// the backup request, or the live request.
-func keepSessionDigest(n int) session.Digest {
-	switch n {
-	case 2:
-		return sha256.Sum256([]byte("keep backup request"))
-	case 3:
-		return sha256.Sum256([]byte("keep live request"))
-	default:
-		return sha256.Sum256([]byte("keep session"))
-	}
-}
-
-// keepSignInRequest returns a sign-in request made at created.
-func keepSignInRequest(created time.Time) session.Request {
-	return session.Request{
-		MaxAge: 0, HasMaxAge: false,
-		CreatedAt:  created,
-		ExpiresAt:  created.Add(session.RequestLifetime),
-		Provider:   "corp-idp",
-		Nonce:      "n-0S6_WzA2Mj-rG7k3QpL",
-		Verifier:   "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-		ReturnPath: "/tokens?new=1",
-	}
-}
+// keepSessionDigest returns the digest of the session.
+func keepSessionDigest() session.Digest { return sha256.Sum256([]byte("keep session")) }
 
 // mutateAccessForKeepTest changes every access table after the backup, so
 // the keep restore must keep each change and the replacing restore must
@@ -280,7 +251,6 @@ func mutateAccessForKeepTest(t *testing.T, s RestoreStore, ports keepAccessPorts
 	removeKeepMember(t, ports.principals)
 	recreateKeepPrincipal(t, ports.principals)
 	endKeepSession(t, ports.sessions)
-	createLiveSignInRequest(t, ports.sessions)
 	updateKeepTokenPolicy(t, ports.tokens)
 	updateKeepSessionPolicy(t, ports.sessionPol)
 	changeKeepMappings(t, ports.mappings)
@@ -509,26 +479,6 @@ func endKeepSession(t *testing.T, sessions session.Store) {
 	}
 }
 
-// createLiveSignInRequest writes a sign-in request that only the live data
-// holds.
-func createLiveSignInRequest(t *testing.T, sessions session.Store) {
-	t.Helper()
-
-	req := session.Request{
-		MaxAge: 0, HasMaxAge: false,
-		CreatedAt:  now().Add(3 * time.Hour),
-		ExpiresAt:  now().Add(3*time.Hour + session.RequestLifetime),
-		Provider:   "corp-idp",
-		Nonce:      "n-liveOnlyRequest0001",
-		Verifier:   "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXl",
-		ReturnPath: "/tokens?new=1",
-	}
-
-	if err := sessions.CreateRequest(t.Context(), req, keepSessionDigest(3)); err != nil {
-		t.Fatalf("create live sign-in request: %v", err)
-	}
-}
-
 // updateKeepTokenPolicy changes the token policy after the backup.
 func updateKeepTokenPolicy(t *testing.T, tokens accesstoken.Store) {
 	t.Helper()
@@ -626,7 +576,6 @@ func checkKeptAccess(t *testing.T, ports keepAccessPorts, want backupAccess) {
 	checkKeptMappings(t, ports.mappings)
 	checkKeptRecreatedPrincipal(t, ports.principals)
 	checkKeptSessionEnded(t, ports.sessions)
-	checkKeptLiveRequest(t, ports.sessions)
 	checkKeptTokenPolicy(t, ports.tokens, want)
 	checkKeptSessionPolicy(t, ports.sessionPol, want)
 	checkKeptProviders(t, ports.providers)
@@ -714,18 +663,6 @@ func checkKeptSessionEnded(t *testing.T, sessions session.Store) {
 	}
 }
 
-// checkKeptLiveRequest proves the live-only sign-in request survived the
-// keep restore by taking it.
-func checkKeptLiveRequest(t *testing.T, sessions session.Store) {
-	t.Helper()
-
-	takeAt := now().Add(3*time.Hour + 5*time.Minute)
-
-	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(3), takeAt); err != nil {
-		t.Fatalf("take live sign-in request after a keep restore: %v", err)
-	}
-}
-
 // checkKeptTokenPolicy proves the token policy change survived the keep
 // restore.
 func checkKeptTokenPolicy(t *testing.T, tokens accesstoken.Store, want backupAccess) {
@@ -769,7 +706,6 @@ func checkReplacedAccess(t *testing.T, ports keepAccessPorts, want backupAccess)
 	checkReplacedMappings(t, ports.mappings)
 	checkReplacedPrincipal(t, ports.principals)
 	checkReplacedSession(t, ports.sessions)
-	checkReplacedRequest(t, ports.sessions)
 	checkReplacedTokenPolicy(t, ports.tokens, want)
 	checkReplacedSessionPolicy(t, ports.sessionPol, want)
 	checkReplacedProviders(t, ports.providers)
@@ -875,16 +811,6 @@ func checkReplacedSession(t *testing.T, sessions session.Store) {
 
 	if !got.EndedAt.IsZero() {
 		t.Fatal("session ses-keep is ended after a restore that replaces the access tables, want active")
-	}
-}
-
-// checkReplacedRequest proves the backup sign-in request is back after the
-// replacing restore by taking it.
-func checkReplacedRequest(t *testing.T, sessions session.Store) {
-	t.Helper()
-
-	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(2), now().Add(time.Minute)); err != nil {
-		t.Fatalf("take backup sign-in request after a replacing restore: %v", err)
 	}
 }
 

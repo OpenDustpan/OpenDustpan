@@ -107,17 +107,18 @@ func TestValidReturnPath(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]bool{
-		"/":                             true,
-		"/tokens":                       true,
-		"/tokens?new=1#top":             true,
-		"":                              false,
-		"tokens":                        false,
-		"//evil.example/":               false,
-		"https://evil.example/":         false,
-		"/\\evil.example":               false,
-		"/a\nb":                         false,
-		"/a\x7fb":                       false,
-		"/" + strings.Repeat("a", 2048): false,
+		"/":                     true,
+		"/tokens":               true,
+		"/tokens?new=1#top":     true,
+		"":                      false,
+		"tokens":                false,
+		"//evil.example/":       false,
+		"https://evil.example/": false,
+		"/\\evil.example":       false,
+		"/a\nb":                 false,
+		"/a\x7fb":               false,
+		"/" + strings.Repeat("a", session.MaxReturnPathLength-1): true,
+		"/" + strings.Repeat("a", session.MaxReturnPathLength):   false,
 	}
 
 	for path, want := range cases {

@@ -19,7 +19,7 @@ import (
 // transaction that ends the claim of the step so that the runner runs it
 // again (begin, minimum version, lock, clock, end, commit). The attempt
 // counts the rows of each class of the dev strip once, so a new class adds
-// one statement. The 47 statements of the first form count the eleven classes
+// one statement. The 46 statements of the first form count the ten classes
 // that were there before the Git host links; the two Git host classes add
 // forgeStripClassTrips more. Each attempt takes the advisory lock of the
 // server audit scope first, so it adds serverAuditLockTrips more. The check of
@@ -36,7 +36,7 @@ import (
 // counts its try on the restore row and runs the first pass of the copy of the
 // durable operations and steps before the lock fails, which adds
 // swapTryCountTrips and swapFirstPassTrips.
-const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
+const swapRetryTrips = 46 + forgeStripClassTrips + serverAuditLockTrips +
 	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
 	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips + swapTryCountTrips + swapFirstPassTrips
 
