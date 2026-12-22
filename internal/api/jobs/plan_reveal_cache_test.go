@@ -36,7 +36,10 @@ func newGroupAccess(t *testing.T, subject string) *groupAccess {
 
 	at := time.Unix(0, 0)
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
-	must(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	t.Cleanup(func() { must(t, st.Close()) })
 
 	var ns namespace.Namespace
@@ -76,7 +79,9 @@ func newGroupAccess(t *testing.T, subject string) *groupAccess {
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
 		Now: nil, Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
-	must(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	return &groupAccess{Authorizer: authz, store: st}
 }
