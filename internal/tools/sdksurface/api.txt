@@ -6293,7 +6293,7 @@ type pkg/forge.StatusState string
 type pkg/forge.Statuses interface{SetStatus(ctx context.Context, repo string, sha string, s pkg/forge.Status) error}
 type pkg/forge.Store interface{pkg/forge.ConnectionStore; pkg/forge.RegistrationStore; pkg/forge.AssignmentStore; pkg/forge.ReceiptStore}
 type pkg/forge.Token struct{Username string; Value []byte; ExpiresAt time.Time; Scoped bool}
-type pkg/forge.Tokens interface{GitURL(repo string) (string, error); RepoToken(ctx context.Context, repo string) (pkg/forge.Token, error)}
+type pkg/forge.Tokens interface{DropSharedToken(repo string, t pkg/forge.Token); GitURL(repo string) (string, error); RepoToken(ctx context.Context, repo string) (pkg/forge.Token, error); SharedRepoToken(ctx context.Context, repo string) (pkg/forge.Token, error)}
 type pkg/forge.TreeEntry struct{Path string; Name string; Kind pkg/forge.TreeKind; ID string; Size int64}
 type pkg/forge.TreeKind string
 type pkg/forge.UnavailableError struct{After time.Duration; Reason string}

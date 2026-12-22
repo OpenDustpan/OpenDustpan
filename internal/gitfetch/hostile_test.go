@@ -331,7 +331,7 @@ func TestFetchRefusesAWrittenAddress(t *testing.T) {
 			h.wantDenials(t, gitfetch.ReasonAddressRefused)
 
 			if names := h.forge.tokenNames(); len(names) != 0 {
-				t.Errorf("RepoToken got the names %q, want no call", names)
+				t.Errorf("SharedRepoToken got the names %q, want no call", names)
 			}
 
 			if errors.Is(res.err, gitfetch.ErrConnection) {
@@ -685,7 +685,7 @@ type tokenCase struct {
 	// forge changes the fake forge, whose git address is the first server.
 	forge      func(f *fakeForge, first *gitHost)
 	repository func(first, second *gitHost) string
-	// tokens lists the repository names that RepoToken must get.
+	// tokens lists the repository names that SharedRepoToken must get.
 	tokens []string
 	// want is the class of the error, or empty for a row that does not
 	// check it.
@@ -788,7 +788,7 @@ func runTokenCase(t *testing.T, r *repo, tt *tokenCase) {
 	}
 
 	if names := h.forge.tokenNames(); !slices.Equal(names, tt.tokens) {
-		t.Errorf("RepoToken got the names %q, want %q", names, tt.tokens)
+		t.Errorf("SharedRepoToken got the names %q, want %q", names, tt.tokens)
 	}
 
 	// Only a fetch that got a token and that the client sent carries it, on

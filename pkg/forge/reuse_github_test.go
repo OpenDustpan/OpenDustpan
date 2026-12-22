@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,9 +182,9 @@ func newAppRig(t *testing.T) (*rig, *appHost) {
 	return r, host
 }
 
-// use opens the connection id of ns once and asks for a token for the git
-// protocol, as a step of a job does.
-func (r *rig) use(t *testing.T, ns namespace.Name, id, repo string) error {
+// fetch opens the connection id of ns once and asks for the token of the server
+// for the git protocol, as the source fetch does.
+func (r *rig) fetch(t *testing.T, ns namespace.Name, id, repo string) error {
 	t.Helper()
 
 	f, err := r.svc.Open(t.Context(), callerEntry(), ns, id)
@@ -191,9 +192,24 @@ func (r *rig) use(t *testing.T, ns namespace.Name, id, repo string) error {
 		return err
 	}
 
-	_, err = f.RepoToken(t.Context(), repo)
+	_, err = f.SharedRepoToken(t.Context(), repo)
 
 	return err
+}
+
+// step opens the connection id of ns once and asks for a token of its own, as
+// the credentials of a step do.
+func (r *rig) step(t *testing.T, ns namespace.Name, id, repo string) (string, error) {
+	t.Helper()
+
+	f, err := r.svc.Open(t.Context(), callerEntry(), ns, id)
+	if err != nil {
+		return "", err
+	}
+
+	tok, err := f.RepoToken(t.Context(), repo)
+
+	return string(tok.Value), err
 }
 
 // head opens the connection id of acme once and reads the head of main.
@@ -211,16 +227,16 @@ func (r *rig) head(t *testing.T, id string) error {
 }
 
 // TestSixtyUsesInAMinuteSignTwoCalls uses one connection 60 times in a minute.
-// The app signs one read of the installation and one token request for each
-// permission, and every use passes.
+// The app signs one read of the installation and one token request, and every use
+// passes.
 func TestSixtyUsesInAMinuteSignTwoCalls(t *testing.T) {
 	t.Parallel()
 
 	for name, use := range map[string]func(t *testing.T, r *rig, id string) error{
-		"a token for a job": func(t *testing.T, r *rig, id string) error {
+		"a source fetch": func(t *testing.T, r *rig, id string) error {
 			t.Helper()
 
-			return r.use(t, "acme", id, "acme/infra")
+			return r.fetch(t, "acme", id, "acme/infra")
 		},
 		"a read": func(t *testing.T, r *rig, id string) error {
 			t.Helper()
@@ -260,32 +276,45 @@ func TestSixtyUsesInAMinuteSignTwoCalls(t *testing.T) {
 }
 
 // TestFortyWorkspacesOnOneConnection starts the jobs of 40 workspaces of one
-// repository at the same time, as a drift schedule does.
+// repository at the same time, as a drift schedule does. The server fetches and
+// reads with one token. Each job asks for the credentials of one step, and no
+// two steps get the same token.
 func TestFortyWorkspacesOnOneConnection(t *testing.T) {
 	t.Parallel()
 
 	r, host := newAppRig(t)
 	r.assign(t, "101", "acme")
 	id := r.connect(t, "acme", "101").Record.ID
+	tokens := make([]string, 40)
 
 	var wg sync.WaitGroup
 
-	for range 40 {
+	for i := range tokens {
 		wg.Go(func() {
-			if err := r.use(t, "acme", id, "acme/infra"); err != nil {
-				t.Errorf("use: %v", err)
+			if err := r.fetch(t, "acme", id, "acme/infra"); err != nil {
+				t.Errorf("fetch: %v", err)
 			}
 
 			if err := r.head(t, id); err != nil {
 				t.Errorf("head: %v", err)
+			}
+
+			var err error
+			if tokens[i], err = r.step(t, "acme", id, "acme/infra"); err != nil {
+				t.Errorf("step: %v", err)
 			}
 		})
 	}
 
 	wg.Wait()
 
-	// One token for the jobs and one for the reads of the server.
-	host.wantSigned(t, 1, 2)
+	// One token for the server, and one for each step.
+	host.wantSigned(t, 1, 1+len(tokens))
+	slices.Sort(tokens)
+
+	if n := len(slices.Compact(tokens)); n != len(tokens) || tokens[0] == "" {
+		t.Fatalf("%d steps got %d tokens, want one for each", len(tokens), n)
+	}
 }
 
 // TestAKeptTokenEndsBeforeItExpires reads through one connection until the

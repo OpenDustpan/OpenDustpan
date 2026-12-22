@@ -122,10 +122,6 @@ const (
 	// levelCommentRead is the level of a token for the call that reads a
 	// comment: the read of the issues.
 	levelCommentRead = "comment-read"
-	// levelGit is the key of a token for the git protocol, and not a level that
-	// a request asks for: such a token has levelRead. It has a key of its own,
-	// because it can leave the server and its age has another limit.
-	levelGit = "git"
 )
 
 // installation is the part of the installation answer that Check reads.

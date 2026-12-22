@@ -117,6 +117,88 @@ func caseRepoTokenOfAToken(t *testing.T, h Harness) {
 	}
 }
 
+// caseRepoTokenHasOneHolder checks that no two answers of RepoToken are the
+// same token, and that none is the token that the server uses itself: each
+// holder of a token can revoke it.
+func caseRepoTokenHasOneHolder(t *testing.T, h Harness) {
+	t.Helper()
+
+	seen := map[string]bool{}
+
+	for range 2 {
+		seen[string(sharedToken(t, h).Value)] = true
+	}
+
+	for range 3 {
+		value := string(scopedToken(t, h).Value)
+		if seen[value] {
+			t.Fatal("RepoToken answered a token that another caller has")
+		}
+
+		seen[value] = true
+	}
+
+	last := sharedToken(t, h)
+	h.Forge.DropSharedToken(h.Repo, last)
+
+	next := sharedToken(t, h)
+	if bytes.Equal(next.Value, last.Value) {
+		t.Fatal("SharedRepoToken answered a token that the Git host refused")
+	}
+}
+
+// sharedToken asks for the token of the server for the repository of the case.
+func sharedToken(t *testing.T, h Harness) forge.Token {
+	t.Helper()
+
+	tok, err := h.Forge.SharedRepoToken(t.Context(), h.Repo)
+	if err != nil {
+		t.Fatalf("SharedRepoToken = %v", err)
+	}
+
+	if tok.Scoped || tok.Username == "" || len(tok.Value) == 0 {
+		t.Fatalf("SharedRepoToken = user %q, scoped %v, %d bytes; want a token with a user name, not scoped",
+			tok.Username, tok.Scoped, len(tok.Value))
+	}
+
+	return tok
+}
+
+func caseSharedRepoToken(t *testing.T, h Harness) {
+	t.Helper()
+
+	got, err := h.Fixture.TokenAccess(t.Context(), sharedToken(t, h).Value, h.Repo)
+	if err != nil {
+		t.Fatalf("access to the repository: %v", err)
+	}
+
+	if !got.Read {
+		t.Fatal("the shared token does not read its repository")
+	}
+}
+
+func caseSharedRepoTokenIsNarrow(t *testing.T, h Harness) {
+	t.Helper()
+
+	tok := sharedToken(t, h)
+
+	other, err := h.Fixture.Clone(t.Context())
+	if err != nil {
+		t.Fatalf("clone: %v", err)
+	}
+
+	for _, repo := range []string{h.Repo, other} {
+		got, err := h.Fixture.TokenAccess(t.Context(), tok.Value, repo)
+		if err != nil {
+			t.Fatalf("access to %s: %v", repo, err)
+		}
+
+		if got.Write || got.Read != (repo == h.Repo) {
+			t.Fatalf("the shared token of %s has the access %+v to %s", h.Repo, got, repo)
+		}
+	}
+}
+
 // caseGitURL checks the git address of the repository of the case: an https
 // address with a host, with no user name, query or fragment, whose path
 // names the repository. The same call gives the same address.

@@ -111,6 +111,11 @@ func methods(secret []byte) []method {
 
 			return err
 		}},
+		{"SharedRepoToken", forge.CapGitAccess, func(ctx context.Context, f forge.Forge, repo string) error {
+			_, err := f.SharedRepoToken(ctx, repo)
+
+			return err
+		}},
 		{"ParseEvent", forge.CapEvents, func(ctx context.Context, f forge.Forge, _ string) error {
 			_, err := f.ParseEvent(ctx, forge.EventRequest{Header: nil, Body: []byte("{}")}, [][]byte{secret})
 

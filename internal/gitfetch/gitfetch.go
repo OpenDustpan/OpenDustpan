@@ -257,6 +257,8 @@ func (f *Fetcher) Fetch(ctx context.Context, r source.Request, w io.Writer) (int
 		MaxPack:    f.a.maxPack,
 	}, w)
 	if err != nil {
+		t.dropRefused(conn, err)
+
 		return 0, "", f.fail(ctx, &r, t, err)
 	}
 

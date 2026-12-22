@@ -30,48 +30,94 @@ func (f *gitHub) markStale() {
 	f.stale = true
 }
 
-// turn makes the callers that need the same signed call run one after the
-// other, so that the second caller can use the answer of the first. key names
-// what the call gets. The caller runs the returned function after it kept the
-// answer.
-//
-// A caller waits for one other caller at most. When that one failed, the
-// callers that waited go on together: a GitHub that does not answer must not
-// hold them one after the other.
-func (f *gitHub) turn(ctx context.Context, key string) (func(), error) {
-	f.mu.Lock()
+// turn is a signed call that runs now. The other callers that need its answer
+// wait for done. They read the other fields only after done is closed.
+type turn struct {
+	done  chan struct{}
+	value string
+	err   error
+	// left is true when the caller of the turn stopped before GitHub gave an
+	// answer, for example because its context ended. That error is its own.
+	left bool
+}
 
-	running, busy := f.turns[key]
-	if !busy {
-		mine := make(chan struct{})
-		f.turns[key] = mine
-		f.mu.Unlock()
+// shared returns the value that kept finds, or else the answer of ask. Of all
+// the callers with one key, one runs ask and the others wait for its answer,
+// also when it is an error: a GitHub that does not answer must not hold the
+// callers one after the other. When the caller that runs ask leaves, one of the
+// others takes over and the rest still wait. ask keeps the value that kept
+// finds.
+func (f *gitHub) shared(
+	ctx context.Context, key string, kept func() (string, bool), ask func() (string, error),
+) (string, error) {
+	for {
+		if value, found := kept(); found {
+			return value, nil
+		}
 
-		return func() {
-			f.mu.Lock()
-			delete(f.turns, key)
-			f.mu.Unlock()
-			close(mine)
-		}, nil
-	}
+		t, mine := f.join(key)
+		if mine {
+			return f.lead(ctx, key, t, kept, ask)
+		}
 
-	f.mu.Unlock()
+		select {
+		case <-t.done:
+		case <-ctx.Done():
+			return "", networkError(ctx.Err())
+		}
 
-	select {
-	case <-running:
-		return func() {}, nil
-	case <-ctx.Done():
-		return nil, networkError(ctx.Err())
+		if !t.left {
+			return t.value, t.err
+		}
 	}
 }
 
-// keptOwner returns the login of the account of the installation, or an empty
-// text when the adapter did not read it.
-func (f *gitHub) keptOwner() string {
+// join returns the turn of key, and whether the caller must run it.
+func (f *gitHub) join(key string) (*turn, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.owner
+	if t, busy := f.turns[key]; busy {
+		return t, false
+	}
+
+	t := &turn{done: make(chan struct{}), value: "", err: nil, left: true}
+	f.turns[key] = t
+
+	return t, true
+}
+
+// lead runs the turn t of key and ends it, also when ask panics.
+func (f *gitHub) lead(
+	ctx context.Context, key string, t *turn, kept func() (string, bool), ask func() (string, error),
+) (string, error) {
+	defer func() {
+		f.mu.Lock()
+		delete(f.turns, key)
+		f.mu.Unlock()
+		close(t.done)
+	}()
+
+	// Another turn may have ended after the caller looked.
+	if value, found := kept(); found {
+		t.value, t.left = value, false
+
+		return value, nil
+	}
+
+	t.value, t.err = ask()
+	t.left = t.err != nil && ctx.Err() != nil
+
+	return t.value, t.err
+}
+
+// keptOwner returns the login of the account of the installation, and whether
+// the adapter read it.
+func (f *gitHub) keptOwner() (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.owner, f.owner != ""
 }
 
 // requireAccount returns forge.ErrNotFound unless r is in the account of the

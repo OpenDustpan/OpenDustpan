@@ -79,7 +79,7 @@ func wantTokenOnEachRequest(t *testing.T, h *harness, host *gitHost) {
 	t.Helper()
 
 	if names := h.forge.tokenNames(); !slices.Equal(names, []string{testRepository}) {
-		t.Errorf("RepoToken got the names %q, want one call for %q", names, testRepository)
+		t.Errorf("SharedRepoToken got the names %q, want one call for %q", names, testRepository)
 	}
 
 	reqs := host.requests()
@@ -403,6 +403,16 @@ func runPortCase(t *testing.T, tt *portCase) {
 	h.wantClass(t, res, tt.want)
 	wantErrors(t, res.err, tt.is, tt.status)
 
+	// The next fetch gets a new token only after the Git host refused this one.
+	var drops []string
+	if tt.status == http.StatusUnauthorized || tt.status == http.StatusForbidden {
+		drops = []string{testRepository + " " + fakeToken()}
+	}
+
+	if got := h.forge.drops(); !slices.Equal(got, drops) {
+		t.Errorf("the fetch dropped %d tokens, want %d", len(got), len(drops))
+	}
+
 	if n := len(host.requests()); n != tt.requests {
 		t.Errorf("the Git host got %d requests, want %d", n, tt.requests)
 	}
@@ -606,32 +616,15 @@ func TestNoTokenForAGitAddressWithNoHost(t *testing.T) {
 func TestTokenThatIsNotValidIsRefusedByTheAdapter(t *testing.T) {
 	t.Parallel()
 
+	token := func(user, value string) forge.Token {
+		return forge.Token{Username: user, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false}
+	}
 	tests := map[string]forge.Token{
-		"a token with a line feed": {
-			Username:  testUser,
-			Value:     []byte(fakeToken() + "\n"),
-			ExpiresAt: time.Time{},
-			Scoped:    true,
-		},
-		"an empty token": {Username: testUser, Value: nil, ExpiresAt: time.Time{}, Scoped: true},
-		"an empty user name": {
-			Username:  "",
-			Value:     []byte(fakeToken()),
-			ExpiresAt: time.Time{},
-			Scoped:    true,
-		},
-		"a user name with a colon": {
-			Username:  "a:b",
-			Value:     []byte(fakeToken()),
-			ExpiresAt: time.Time{},
-			Scoped:    true,
-		},
-		"a user name with a line feed": {
-			Username:  "a\nb",
-			Value:     []byte(fakeToken()),
-			ExpiresAt: time.Time{},
-			Scoped:    true,
-		},
+		"a token with a line feed":     token(testUser, fakeToken()+"\n"),
+		"an empty token":               token(testUser, ""),
+		"an empty user name":           token("", fakeToken()),
+		"a user name with a colon":     token("a:b", fakeToken()),
+		"a user name with a line feed": token("a\nb", fakeToken()),
 	}
 
 	for name, token := range tests {
@@ -653,5 +646,22 @@ func TestTokenThatIsNotValidIsRefusedByTheAdapter(t *testing.T) {
 				t.Errorf("the Git host got %d requests, want 0", n)
 			}
 		})
+	}
+}
+
+// TestARefusalOfAnotherHostDropsNoToken fetches an address that is not of the
+// connection. That fetch sends no token, so its 401 says nothing about one.
+func TestARefusalOfAnotherHostDropsNoToken(t *testing.T) {
+	t.Parallel()
+
+	host := serve(t, "example.com", goodScript())
+	other := serve(t, "other.example.com", goodScript().withAdvert(http.StatusUnauthorized, "text/plain", "no"))
+	h := newHarness(t, local(host), host, other)
+
+	res := h.fetch(t.Context(), request(other.base+"/acme/infra.git", scriptedCommit()))
+	wantErrors(t, res.err, nil, http.StatusUnauthorized)
+
+	if got := h.forge.drops(); len(got) != 0 {
+		t.Errorf("the fetch dropped %d tokens, want none", len(got))
 	}
 }

@@ -181,7 +181,7 @@ func (o *Opener) Open( //nolint:ireturn // The port returns the Forge interface.
 		key:            nil,
 		mu:             sync.Mutex{},
 		readTokens:     map[string]readToken{},
-		turns:          map[string]chan struct{}{},
+		turns:          map[string]*turn{},
 		stale:          false,
 		owner:          "",
 		ownerAt:        time.Time{},
@@ -256,8 +256,8 @@ type gitHub struct {
 	// another caller of the same gitHub.
 	mu         sync.Mutex
 	readTokens map[string]readToken
-	// turns holds the signed calls that run now, by what they get. See turn.
-	turns map[string]chan struct{}
+	// turns holds the signed calls that run now, by what they get. See shared.
+	turns map[string]*turn
 	// stale is true when no more callers may get this gitHub. See Stale.
 	stale    bool
 	owner    string

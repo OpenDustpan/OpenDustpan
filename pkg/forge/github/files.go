@@ -47,8 +47,6 @@ const keyExpiresAt = "expires_at"
 type readToken struct {
 	value   string
 	expires time.Time
-	// minted is the time when the adapter asked for the token.
-	minted time.Time
 	// given is true when the expiry came from the answer of GitHub, and false
 	// when the adapter used readTokenFallback.
 	given bool
@@ -407,7 +405,7 @@ func (f *gitHub) reviewReadBearer(ctx context.Context, r repoName) (string, erro
 // apart from the token that reads the contents.
 func hasOwnKey(level string) bool {
 	switch level {
-	case levelWrite, levelReview, levelReviewRead, levelStatus, levelComment, levelCommentRead, levelGit:
+	case levelWrite, levelReview, levelReviewRead, levelStatus, levelComment, levelCommentRead:
 		return true
 	default:
 		return false
@@ -427,6 +425,7 @@ func tokenKey(r repoName, level string) string {
 }
 
 // bearer returns the credential for an access to the repository r at level.
+// The credential serves many callers, so it never leaves the server.
 func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, error) {
 	if f.auth != forge.AuthApp {
 		return f.token, nil
@@ -434,49 +433,36 @@ func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, 
 
 	key := tokenKey(r, level)
 
-	t, found := f.keptToken(key)
-	if found && t.expires.Sub(f.o.now()) > readTokenSkew {
+	return f.shared(ctx, key, func() (string, bool) { return f.keptToken(key) }, func() (string, error) {
+		if err := f.requireAccount(ctx, r); err != nil {
+			return "", err
+		}
+
+		t, err := f.mintToken(ctx, r.name, level)
+		if err != nil {
+			return "", err
+		}
+
+		f.mu.Lock()
+		f.keepReadToken(key, t)
+		f.mu.Unlock()
+
 		return t.value, nil
-	}
-
-	done, err := f.turn(ctx, key)
-	if err != nil {
-		return "", err
-	}
-
-	defer done()
-
-	// Another caller may have asked for the token while this one waited.
-	t, found = f.keptToken(key)
-	if found && t.expires.Sub(f.o.now()) > readTokenSkew {
-		return t.value, nil
-	}
-
-	if accountErr := f.requireAccount(ctx, r); accountErr != nil {
-		return "", accountErr
-	}
-
-	t, err = f.mintToken(ctx, r.name, level)
-	if err != nil {
-		return "", err
-	}
-
-	f.mu.Lock()
-	f.keepReadToken(key, t)
-	f.mu.Unlock()
-
-	return t.value, nil
+	})
 }
 
-// keptToken returns the token under key, and whether there is one. The caller
-// checks its age.
-func (f *gitHub) keptToken(key string) (readToken, bool) {
+// keptToken returns the token under key, and whether there is one that lives
+// longer than readTokenSkew.
+func (f *gitHub) keptToken(key string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	t, found := f.readTokens[key]
+	if !found || t.expires.Sub(f.o.now()) <= readTokenSkew {
+		return "", false
+	}
 
-	return t, found
+	return t.value, true
 }
 
 // keepReadToken stores t under key and keeps the number of tokens at
@@ -508,23 +494,12 @@ func (f *gitHub) dropReadToken() {
 // installationOwner returns the login of the account of the installation. It
 // reads the installation once, unless Check read it.
 func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
-	if owner := f.keptOwner(); owner != "" {
-		return owner, nil
-	}
+	// No token has an empty key, so the turn of the owner has it.
+	return f.shared(ctx, "", f.keptOwner, func() (string, error) { return f.readOwner(ctx) })
+}
 
-	// The key of the turn is empty: no token has an empty key.
-	done, err := f.turn(ctx, "")
-	if err != nil {
-		return "", err
-	}
-
-	defer done()
-
-	// Another caller may have read the installation while this one waited.
-	if owner := f.keptOwner(); owner != "" {
-		return owner, nil
-	}
-
+// readOwner reads the installation and keeps the login of its account.
+func (f *gitHub) readOwner(ctx context.Context) (string, error) {
 	jwt, err := signJWT(f.key, f.appID, f.o.now())
 	if err != nil {
 		return "", err
@@ -561,9 +536,7 @@ func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
 // token that GitHub makes with more permission, or for more repositories, than
 // it asked for.
 func (f *gitHub) mintToken(ctx context.Context, name, level string) (readToken, error) {
-	started := f.o.now()
-
-	jwt, err := signJWT(f.key, f.appID, started)
+	jwt, err := signJWT(f.key, f.appID, f.o.now())
 	if err != nil {
 		return readToken{}, err
 	}
@@ -608,7 +581,7 @@ func (f *gitHub) mintToken(ctx context.Context, name, level string) (readToken, 
 		given = true
 	}
 
-	return readToken{value: value, expires: expires, minted: started, given: given}, nil
+	return readToken{value: value, expires: expires, given: given}, nil
 }
 
 // tokenPermissions returns the permissions that a token of the level asks for.
@@ -691,7 +664,6 @@ func (f *gitHub) forget(r repoName, err error) error {
 		delete(f.readTokens, tokenKey(r, levelStatus))
 		delete(f.readTokens, tokenKey(r, levelComment))
 		delete(f.readTokens, tokenKey(r, levelCommentRead))
-		delete(f.readTokens, tokenKey(r, levelGit))
 		f.mu.Unlock()
 	}
 
