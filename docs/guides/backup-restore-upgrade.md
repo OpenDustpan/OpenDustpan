@@ -434,16 +434,19 @@ stops and writes nothing over it. See [Restore a backup](#restore-a-backup).
 ### Before you put a database back outside the backup feature
 
 This applies to a dump, a volume snapshot, a point-in-time restore and a copied
-database file. Before you put the database back:
+database file. Do these steps in this order:
 
-1. Stop every server and every runner that uses this installation.
-2. Make sure that no `tofu` or `pulumi` command runs against it. A command that
-   still runs may write its old state into the database that is back.
-3. Put the database back. Then start the servers and the runners on that
-   database only.
+1. Let each `tofu` and `pulumi` command that runs against this installation end,
+   or stop it. Look at your CI too. A command that still runs may write its old
+   state into the database that is back.
+2. Stop every runner. Check that no job that a runner started still runs.
+3. Stop every server.
+4. Put the database back. Then start the servers, and after them the runners, on
+   that database only.
 
-The failover versions go back too, so the database cannot tell an old process
-from a new one and can accept a write of an old server or an old runner.
+The failover versions go back too, so the database cannot tell an old server or
+an old runner from a new one, and it can accept a write of an old server or an
+old runner.
 
 When you can, use `opendustpan backup` and `opendustpan restore` instead: the
 end-to-end tests of the project cover that way.
