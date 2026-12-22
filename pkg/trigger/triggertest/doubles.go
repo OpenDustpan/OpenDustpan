@@ -54,7 +54,7 @@ func NewDoubles() *Doubles {
 
 const (
 	selectedID     = "prn-ci"
-	followsSubject = "ci-plan"
+	followsSubject = principal.NamespaceSubjectPrefix + selectedID
 )
 
 // GetPrincipal returns the service of the test namespace.
@@ -62,7 +62,7 @@ func (*Doubles) GetPrincipal(context.Context, string) (principal.Principal, erro
 	var p principal.Principal
 	p.Subject, p.DisplayName, p.Kind, p.Source = followsSubject, "CI", principal.KindService, principal.SourceLocal
 	p.ID, p.Namespace, p.CreatedAt, p.UpdatedAt = selectedID, acme, at(0), at(0)
-	return p, nil
+	return p.WithStoredName("ci-plan"), nil
 }
 
 // The dispatcher suite exercises starts independently of the save checks.

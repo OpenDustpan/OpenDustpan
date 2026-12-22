@@ -32,7 +32,8 @@ func testHousekeepingIntegrity(t *testing.T, newStore Factory) {
 		{"source", "UPDATE principals SET source = 'local' WHERE id = 'prn-housekeeping-saved-view-cleanup'", nil},
 		{
 			"namespace",
-			"UPDATE principals SET namespace_id = (SELECT id FROM namespaces WHERE name = 'beta') " +
+			"UPDATE principals SET namespace_id = (SELECT id FROM namespaces WHERE name = 'beta'), " +
+				"name = 'cleanup', subject = 'namespace-principal:' || id " +
 				"WHERE id = 'prn-housekeeping-saved-view-cleanup'",
 			nil,
 		},
