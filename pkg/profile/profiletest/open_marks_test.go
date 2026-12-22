@@ -47,6 +47,27 @@ func TestOpenKeepsTheMarkOfEachRead(t *testing.T) {
 	}
 }
 
+// TestOpenKeepsTheMarkOfANull opens an expression that looks if a key is there. The key
+// goes away when another expression, which reads a secret, computes null.
+func TestOpenKeepsTheMarkOfANull(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", docWithSecret()+
+		"  m: { z: 1, x: '${ values.db.password == \""+openSecret+"\" ? nil : 1 }' }\n"+
+		"  out: '${ \"x\" in values.m }'\n")
+
+	_, data := openRef(t, fx)
+
+	if got, ok := data.Values["out"].(bool); !ok || got {
+		t.Fatalf("values[out] = %v, want false: the row must see the secret", data.Values["out"])
+	}
+
+	if !data.Secrets["out"] {
+		t.Errorf("secrets = %v, want out marked secret", data.Secrets)
+	}
+}
+
 // TestOpenStopsAnExpressionThatGrows opens a small document whose expressions
 // double a value again and again. The open must stop at the limit of the
 // result. Without the budget of the open the last value has 2^40 parts, so the

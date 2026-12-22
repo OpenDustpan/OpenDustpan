@@ -72,6 +72,10 @@ type mergeLeaf struct {
 type profileTree struct {
 	leaves []mergeLeaf
 	byKey  map[string]int
+	// gone holds each expression that computed a null, which removes its key. An
+	// expression can see that the key is not there, so the marks still count. The key
+	// of the map keeps it small when many profiles import one.
+	gone map[string]mergeLeaf
 }
 
 // newOpenResolver checks the actor, the ref, the paths, the consumer and the

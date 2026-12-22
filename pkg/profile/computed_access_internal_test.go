@@ -29,7 +29,9 @@ func (e pathEvaluator) Eval(_ context.Context, source string, values map[string]
 			return Evaluation{}, ErrReference
 		}
 
-		current = next[seg]
+		if current, ok = next[seg]; !ok {
+			return Evaluation{}, ErrReference
+		}
 	}
 
 	return Evaluation{Value: current, Kind: EvalString}, nil
@@ -90,6 +92,91 @@ func TestOpenKeepsTheAccessOfEachRead(t *testing.T) {
 		if got := leaf.reach.access(leaf.secret); got != want || leaf.secret != (want != "") {
 			t.Errorf("%s: access %q, secret %t, want access %q", key, got, leaf.secret, want)
 		}
+	}
+}
+
+// TestOpenKeepsTheMarksOfANull computes an expression that reads a secret and gives
+// null. The key goes away, and a reader of the map keeps the marks, also through an
+// import.
+func TestOpenKeepsTheMarksOfANull(t *testing.T) {
+	t.Parallel()
+
+	var (
+		p Profile
+		s Service
+		r openResolver
+	)
+
+	s.evaluator = pathEvaluator{}
+	r.svc, r.budget = &s, MaxResultBytes
+
+	nothing := treeLeaf("w.none", "", true, reachOf(AccessWrite))
+	nothing.value = nil
+
+	imported := newProfileTree()
+	imported.set(nothing)
+	imported.set(treeLeaf("g.z", "1", false, everyJob()))
+
+	err := r.computeTemplates(t.Context(), p, imported, []templateLeaf{
+		{leaf: treeLeaf("g.x", "", false, everyJob()), source: "${ values.w.none }"},
+	})
+	if err != nil {
+		t.Fatalf("computeTemplates: %v", err)
+	}
+
+	merged := newProfileTree()
+
+	for range 2 {
+		if err = merged.merge(imported, p); err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+	}
+
+	if len(merged.gone) != 1 {
+		t.Errorf("%d nulls after two merges of one import, want 1", len(merged.gone))
+	}
+
+	for _, ref := range [][]string{{}, {"g"}, {"g", "x"}} {
+		if m := merged.marksOf(ref); !m.secret || m.reach.access(m.secret) != AccessWrite {
+			t.Errorf("%v: secret %t, access %q, want a write secret", ref, m.secret, m.reach.access(m.secret))
+		}
+	}
+
+	if _, ok := merged.byKey["g.x"]; ok {
+		t.Error("the null is still in the tree")
+	}
+
+	if m := merged.marksOf([]string{"g", "z"}); m.secret || m.reach != everyJob() {
+		t.Error("the marks reach a value beside the null")
+	}
+}
+
+// TestTwoNullsOfOneKey joins the marks of two profiles whose expressions give null for
+// one key.
+func TestTwoNullsOfOneKey(t *testing.T) {
+	t.Parallel()
+
+	tree := newProfileTree()
+	tree.keepMarks(treeLeaf("g.x", "", true, reachOf(AccessRead)))
+	tree.keepMarks(treeLeaf("g.x", "", true, reachOf(AccessWrite)))
+
+	if m := tree.marksOf([]string{"g"}); m.reach.access(m.secret) != AccessNone {
+		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessNone)
+	}
+}
+
+// TestMarksOfAKeyWithAZeroByte reads m beside the key "m, zero byte, q".
+func TestMarksOfAKeyWithAZeroByte(t *testing.T) {
+	t.Parallel()
+
+	odd := treeLeaf("odd", "x", true, reachOf(AccessWrite))
+	odd.segments = []string{"m\x00q"}
+
+	tree := newProfileTree()
+	tree.set(odd)
+
+	if m := tree.marksOf([]string{"m"}); m.secret {
+		t.Error("the marks of another key count")
 	}
 }
 

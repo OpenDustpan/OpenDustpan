@@ -11,7 +11,9 @@ import (
 )
 
 // newProfileTree returns an empty open tree.
-func newProfileTree() *profileTree { return &profileTree{leaves: nil, byKey: map[string]int{}} }
+func newProfileTree() *profileTree {
+	return &profileTree{leaves: nil, byKey: map[string]int{}, gone: map[string]mergeLeaf{}}
+}
 
 // set stores leaf, replacing the leaf at its key.
 func (t *profileTree) set(leaf mergeLeaf) {
@@ -45,6 +47,10 @@ func (t *profileTree) remove(key string) {
 // fails with ErrFinal, which names the path and both profiles. current names
 // the profile that merges, for the error.
 func (t *profileTree) merge(src *profileTree, current Profile) error {
+	for _, leaf := range src.gone {
+		t.keepMarks(leaf)
+	}
+
 	for _, leaf := range src.leaves {
 		if leaf.value == nil {
 			if err := t.removeLeaf(leaf, current); err != nil {
@@ -152,7 +158,11 @@ func (r *openResolver) computeTemplates(
 			leaf.never || got.never
 		leaf.reach = leaf.reach.and(got.reach)
 
-		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}}
+		if leaf.value == nil {
+			merged.keepMarks(leaf)
+		}
+
+		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}, gone: nil}
 		if err := merged.merge(computed, p); err != nil {
 			return err
 		}
@@ -369,17 +379,37 @@ func (m leafMarks) and(o leafMarks) leafMarks {
 func (t *profileTree) marksOf(ref []string) leafMarks {
 	marks := leafMarks{secret: false, never: false, reach: everyJob()}
 
-	prefix := strings.Join(ref, "\x00")
-
-	for _, leaf := range t.leaves {
-		joined := strings.Join(leaf.segments, "\x00")
-		if len(ref) == 0 || joined == prefix ||
-			strings.HasPrefix(joined, prefix+"\x00") || strings.HasPrefix(prefix, joined+"\x00") {
-			marks = marks.and(leafMarks{secret: leaf.secret, never: leaf.never, reach: leaf.reach})
+	add := func(leaf mergeLeaf) {
+		shared := min(len(ref), len(leaf.segments))
+		if slices.Equal(ref[:shared], leaf.segments[:shared]) {
+			marks = marks.and(leaf.marks())
 		}
 	}
 
+	for _, leaf := range t.leaves {
+		add(leaf)
+	}
+
+	for _, leaf := range t.gone {
+		add(leaf)
+	}
+
 	return marks
+}
+
+// marks returns the marks of one leaf.
+func (l *mergeLeaf) marks() leafMarks {
+	return leafMarks{secret: l.secret, never: l.never, reach: l.reach}
+}
+
+// keepMarks adds leaf to the expressions that computed a null.
+func (t *profileTree) keepMarks(leaf mergeLeaf) {
+	if old, ok := t.gone[leaf.key]; ok {
+		both := old.marks().and(leaf.marks())
+		leaf.secret, leaf.never, leaf.reach = both.secret, both.never, both.reach
+	}
+
+	t.gone[leaf.key] = leaf
 }
 
 // toMap rebuilds the nested values of the tree.

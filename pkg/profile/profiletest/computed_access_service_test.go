@@ -42,6 +42,14 @@ func TestReadShowsTheAccessOfAnExpression(t *testing.T) {
 		"a key that the expression makes": {
 			"values:\n" + w + "  k: w\n  x: '${ values[values.k] }'\n", map[string]string{"x": profile.AccessUnknown},
 		},
+		"the whole tree with both": {
+			"values:\n" + w + r + "  x: '${ len(values) }'\n", map[string]string{"x": profile.AccessNone},
+		},
+		"a map with a later expression": {
+			"values:\n" + w + "  g:\n    k: { $secret: " + openSecret + ", $access: read }\n" +
+				"    l: '${ values.w }'\n  x: '${ values.g }'\n",
+			map[string]string{"x": profile.AccessNone},
+		},
 		"a value of an import": {
 			"imports: [base]\nvalues:\n  x: '${ values.other }'\n  y: '${ values.x }'\n",
 			map[string]string{"x": profile.AccessUnknown, "y": profile.AccessUnknown},
