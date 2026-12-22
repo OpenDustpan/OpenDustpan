@@ -12,6 +12,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -176,6 +177,8 @@ func TestPathSetRoutesRefusals(t *testing.T) {
 		"absolute glob":                  {"x", globsDoc(t, "/etc/passwd"), invalid, errcode.GateInvalid},
 		"backslash":                      {"x", globsDoc(t, `..\..\etc`), invalid, errcode.GateInvalid},
 		"line break":                     {"x", globsDoc(t, "a\nb"), invalid, errcode.GateInvalid},
+		"zero-width space":               {"x", globsDoc(t, "a\u200bb"), invalid, errcode.GateInvalid},
+		"right-to-left override":         {"x", globsDoc(t, "a\u202eb"), invalid, errcode.GateInvalid},
 		"repeated glob":                  {"x", globsDoc(t, "a", "a"), invalid, errcode.GateInvalid},
 		"reason with line break":         {"x", `{"globs":["a"],"reason":"a\nb"}`, invalid, errcode.GateInvalid},
 		"reason with a zero-width space": {"x", `{"globs":["a"],"reason":"a\u200bb"}`, invalid, errcode.GateInvalid},
@@ -345,6 +348,36 @@ func TestPathSetRoutesRefuseAccessTokenWrites(t *testing.T) {
 
 	if rec.Header().Get("ETag") != `"1"` {
 		t.Errorf("ETag after the refused writes = %q, want \"1\"", rec.Header().Get("ETag"))
+	}
+}
+
+// TestPathSetRoutesSettingOff proves that an access token can change a path set
+// while the setting freshAuthEnabled is off, and cannot while it is on.
+func TestPathSetRoutesSettingOff(t *testing.T) {
+	t.Parallel()
+
+	g := newGateEnv(t, adminGates())
+	put := gateCall{http.MethodPut, gateBase + "acme/path-sets/network", networkSetDoc, ""}
+
+	wantStatus(t, serveGate(t, g.env.handler, put), http.StatusForbidden)
+
+	g.env.handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return false }))
+	wantStatus(t, serveGate(t, g.env.handler, put), http.StatusOK)
+
+	put.body = strings.Replace(networkSetDoc, "{", `{"reason":"a\tb",`, 1)
+	put.ifMatch = `"1"`
+	wantStatus(t, serveGate(t, g.env.handler, put), http.StatusOK)
+
+	sets := 0
+
+	for _, e := range listNamespaceEntries(t, g.env.store, "acme") {
+		if e.Action == gate.AuditSetPathSet && e.Outcome == audit.OutcomeSuccess {
+			sets++
+		}
+	}
+
+	if sets != 2 {
+		t.Errorf("entries of a set = %d, want 2", sets)
 	}
 }
 

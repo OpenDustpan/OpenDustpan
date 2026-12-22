@@ -416,13 +416,15 @@ func validateAccessLimit(l AccessLimit) error {
 }
 
 // validateReason checks the reason of a write that makes a final gate weaker.
-// The audit entry holds the reason, and an entry takes no hidden character.
+// The audit entry shows the reason in one line, so the reason holds no hidden
+// character except the tab. A reason with the character U+FFFD comes from text
+// that is not valid, so it is refused too.
 func validateReason(reason string) error {
 	if len(reason) > MaxReasonBytes {
 		return fmt.Errorf("%w: the reason is %d bytes, above %d", ErrInvalid, len(reason), MaxReasonBytes)
 	}
 
-	if hasControl(reason) {
+	if hasControl(strings.ReplaceAll(reason, "\t", " ")) {
 		return fmt.Errorf("%w: the reason holds a hidden character, for example a control character or a line break",
 			ErrInvalid)
 	}
