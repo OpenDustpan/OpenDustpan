@@ -4943,3 +4943,15 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0456"
+  title: "ADR 456: The input keys of a change have an available flag"
+  decision: "1. **The group `change` has the flag `available`.** The group holds `available`, `inputKeys`, `secretKeys` and `truncatedKeys`. When the server does not know the input keys, `change.available` is `false`, the three sets are empty, and the evaluation goes on. A runner job that applies a commit has `change.available == false`.\n2. **The flag of the changed paths is `paths.available`.** The field `change.paths` keeps its name (ADR 226 decision 13). `paths.available` tells whether the server knows the changed paths, as for `paths.touches` and `paths.only`. A condition that reads `change.paths` thus names `context.paths.available`.\n3. **The save refuses, it does not only warn.** ADR 226 decision 3 applies to both groups with no exception. A condition that reads a field names the flag of that field in the same clause.\n4. **A built-in gate or a starter pack that reads the keys fails closed.** It treats `change.available == false` as a match of its deny or approval outcome, as ADR 226 decision 3 says.\n5. **The schema version is 1.1.** The fact schemas of `change.propose`, `change.planned` and `change.apply` have the version 1.1. No tag shipped the version 1.0, so the server has no conversion. The server confirms a stored gate of another version again when it reads the gate, and a gate that does not pass has the state `invalid`."
+  reason: "ADR 226 decision 3 is an owner decision. A fact that a producer can fail to give belongs to a group with an `available` flag, and the save refuses a condition that reads such a fact and does not read the flag."
+  scope:
+  - "docs/adr/0456-the-input-keys-of-a-change-have-an-available-flag.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0456-the-input-keys-of-a-change-have-an-available-flag.md"
+  evidence:
+  - "docs/adr/0456-the-input-keys-of-a-change-have-an-available-flag.md"

@@ -124,12 +124,12 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 		Namespace: ns,
 		At:        at,
 		Subject:   "bo@example.com",
-		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
+		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 1},
 		PathSets:  []gate.PathSetVersion{{Scope: gate.NamespaceScope(ns), ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
 			Unit: mustUnitRef("opentofu", ns, "web"),
 			Facts: gate.Facts{
-				Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
+				Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 1},
 				Principal: gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession},
 				Source: gate.SourceFacts{
 					Kind: "test", Ref: "", Protected: false, Commit: "", UpstreamUnit: "",
@@ -137,6 +137,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 				Unit:      gate.UnitFacts{Tool: "opentofu", Collection: "", Labels: []string{"env=prod"}},
 				Operation: gate.OperationFacts{Kind: gate.OperationApply},
 				Change: gate.ChangeFacts{
+					Available:     true,
 					InputKeys:     []string{"plan"},
 					SecretKeys:    []string{"password", "token"},
 					TruncatedKeys: nil,

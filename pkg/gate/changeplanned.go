@@ -10,9 +10,15 @@ import (
 	"slices"
 )
 
-// schemaOf returns the version of the fact schema of point.
+// schemaOf returns the version of the fact schema of point. The minor version 1
+// of the points of a change has the flag change.available.
 func schemaOf(point DecisionPoint) SchemaVersion {
-	return SchemaVersion{Subject: string(point), Major: 1, Minor: 0}
+	minor := 0
+	if slices.Contains([]DecisionPoint{PointChangePropose, PointChangePlanned, PointChangeApply}, point) {
+		minor = 1
+	}
+
+	return SchemaVersion{Subject: string(point), Major: 1, Minor: minor}
 }
 
 // evaluatePlanned evaluates the gates of change.planned for each unit of c
@@ -355,7 +361,10 @@ type producedGroup struct {
 // of a producer stays. The service fills the groups that are not in the table.
 func setGroup(f *Facts, g Group, made *Facts) {
 	groups := map[Group]producedGroup{
-		GroupChange:         {known: true, keep: func() { f.Change = made.Change }},
+		GroupChange: {known: made.Change.Available, keep: func() {
+			made.Change.Paths = f.Change.Paths
+			f.Change = made.Change
+		}},
 		GroupExternalChecks: {known: true, keep: func() { f.ExternalChecks = made.ExternalChecks }},
 		GroupPlan:           {known: made.Plan.Available, keep: func() { f.Plan = made.Plan }},
 		GroupCost:           {known: made.Cost.Available, keep: func() { f.Cost = made.Cost }},
@@ -366,7 +375,10 @@ func setGroup(f *Facts, g Group, made *Facts) {
 		},
 		GroupQuota:      {known: made.Quota.Available, keep: func() { f.Quota = made.Quota }},
 		GroupDependents: {known: made.Dependents.Available, keep: func() { f.Dependents = made.Dependents }},
-		GroupPaths:      {known: made.Paths.Available, keep: func() { f.Paths = made.Paths }},
+		GroupPaths: {
+			known: made.Paths.Available,
+			keep:  func() { f.Paths, f.Change.Paths = made.Paths, made.Change.Paths },
+		},
 	}
 
 	if p, ok := groups[g]; ok && p.known {

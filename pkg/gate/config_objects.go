@@ -306,7 +306,7 @@ func (s *ConfigService) deleteObject(ctx context.Context, ref ObjectRef, e audit
 // checkGate type-checks g against the fact schema of its decision point, and
 // returns g with the engine and the schema that it passed.
 func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
-	version := SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
+	version := schemaOf(g.DecisionPoint)
 
 	if err := s.checkPolicy(ctx, Schema{Version: version, PathSets: nil}, gatePolicy(&g)); err != nil {
 		return Gate{}, err

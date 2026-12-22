@@ -37,11 +37,19 @@ func knownMinorOf(subject string) int {
 		return 1
 	}
 
-	if _, err := gate.ParseDecisionPoint(subject); err == nil {
-		return 0
+	point, err := gate.ParseDecisionPoint(subject)
+	if err != nil {
+		return -1
 	}
 
-	return -1
+	switch point {
+	case gate.PointChangePropose, gate.PointChangePlanned, gate.PointChangeApply:
+		return 1
+	case gate.PointStateWrite, gate.PointProfileSave, gate.PointProfileOpen:
+		return 0
+	default:
+		return -1
+	}
 }
 
 // maxSchemas bounds the schemas that the engine keeps. A schema is one for
@@ -57,7 +65,7 @@ var groupFields = map[gate.Group]string{ //nolint:gochecknoglobals // A constant
 		`"upstreamUnit": String}`,
 	gate.GroupUnit:      `{"tool": String, "collection": String, "labels": Set<String>}`,
 	gate.GroupOperation: `{"kind": String}`,
-	gate.GroupChange: `{"inputKeys": Set<String>, "secretKeys": Set<String>, ` +
+	gate.GroupChange: `{"available": Bool, "inputKeys": Set<String>, "secretKeys": Set<String>, ` +
 		`"truncatedKeys": Set<String>, "paths": Set<String>}`,
 	gate.GroupPlan: `{"available": Bool, "add": Long, "change": Long, "replace": Long, "destroy": Long, ` +
 		`"resourceTypes": Set<String>}`,

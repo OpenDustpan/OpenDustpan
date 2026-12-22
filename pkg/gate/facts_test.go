@@ -115,11 +115,11 @@ func TestHasAvailable(t *testing.T) {
 	t.Parallel()
 
 	with := []gate.Group{
-		gate.GroupPlan, gate.GroupCost, gate.GroupBudget, gate.GroupDrift, gate.GroupResourcePolicy,
+		gate.GroupChange, gate.GroupPlan, gate.GroupCost, gate.GroupBudget, gate.GroupDrift, gate.GroupResourcePolicy,
 		gate.GroupQuota, gate.GroupDependents, gate.GroupPaths, gate.GroupState,
 	}
 	without := []gate.Group{
-		gate.GroupPrincipal, gate.GroupSource, gate.GroupUnit, gate.GroupOperation, gate.GroupChange,
+		gate.GroupPrincipal, gate.GroupSource, gate.GroupUnit, gate.GroupOperation,
 		gate.GroupExternalChecks, gate.GroupDocument, gate.GroupProfile,
 	}
 

@@ -315,6 +315,8 @@ func checkClauseReads(body xast.Node) error {
 		)
 	}
 
+	movePathReads(whole, fields)
+
 	for g, n := range whole {
 		if !g.HasAvailable() {
 			continue
@@ -333,6 +335,28 @@ func checkClauseReads(body xast.Node) error {
 	}
 
 	return nil
+}
+
+// movePathReads counts each read of change.paths as a read of the group whose
+// flag says whether the paths are known. A read of the whole group change is
+// also a read of its paths.
+func movePathReads(whole map[gate.Group]int, fields map[gate.Group][]string) {
+	reads := fields[gate.GroupChange]
+	if whole[gate.GroupChange] > len(reads) {
+		whole[gate.GroupPaths]++
+	}
+
+	fields[gate.GroupChange] = nil
+
+	for _, field := range reads {
+		flag := gate.GroupChange.FlagGroup(field)
+		if flag != gate.GroupChange {
+			whole[gate.GroupChange]--
+			whole[flag]++
+		}
+
+		fields[flag] = append(fields[flag], field)
+	}
 }
 
 // contextGroup reports the group g when n is context.g.

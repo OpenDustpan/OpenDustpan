@@ -138,9 +138,20 @@ const (
 // of each field. A condition that reads a field of such a group must also
 // read the flag.
 func (g Group) HasAvailable() bool {
-	return g == GroupPlan || g == GroupCost || g == GroupBudget || g == GroupDrift ||
+	return g == GroupChange || g == GroupPlan || g == GroupCost || g == GroupBudget || g == GroupDrift ||
 		g == GroupResourcePolicy || g == GroupQuota || g == GroupDependents ||
 		g == GroupPaths || g == GroupState
+}
+
+// FlagGroup returns the group whose flag available says whether the server
+// knows the field of g. It is g for each field but the paths of the group
+// change, which have the flag of the group paths.
+func (g Group) FlagGroup(field string) Group {
+	if g == GroupChange && field == "paths" {
+		return GroupPaths
+	}
+
+	return g
 }
 
 // GroupsOf returns the groups of the fact document of point, in a fixed
@@ -351,8 +362,12 @@ type OperationFacts struct {
 }
 
 // ChangeFacts is the group change. It holds the keys of the inputs, never
-// a value.
+// a value. Available is false when the server does not know which inputs the
+// change edits, for example for a runner job that applies a commit. The sets are
+// then empty, and an empty set does not mean that no input changes. Paths holds
+// the changed paths. The flag of Paths is the flag available of the group paths.
 type ChangeFacts struct {
+	Available     bool     `json:"available"`
 	InputKeys     []string `json:"inputKeys"`
 	SecretKeys    []string `json:"secretKeys"`
 	TruncatedKeys []string `json:"truncatedKeys"`
@@ -434,7 +449,8 @@ type DependentFacts struct {
 	Units []string `json:"units"`
 }
 
-// PathFacts is the group paths. Touches and Only hold one entry for each
+// PathFacts is the group paths. Available is false when the server does not know
+// the changed paths. It is also the flag of change.paths. Touches and Only hold one entry for each
 // path set that holds for the unit, by path set ID. Go computes them
 // before any truncation.
 type PathFacts struct {

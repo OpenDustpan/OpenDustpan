@@ -1119,9 +1119,9 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Name:     "check-refuses-unread-available",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.acme},
-			Policies: []gate.PolicyID{pid(fx.acme, "cost-no-flag")},
+			Policies: []gate.PolicyID{pid(fx.acme, "no-flag")},
 			Want:     nil,
-			Checks:   "A condition that reads context.cost.deltaMonthly and not context.cost.available gives a diagnostic.",
+			Checks:   "A condition that reads a field of cost, change or paths and not the flag of that group gives a diagnostic.",
 		},
 		{
 			Name:     "check-refuses-type-error",

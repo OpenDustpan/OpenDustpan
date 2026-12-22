@@ -91,7 +91,7 @@ func TestRefusedPolicyIsCached(t *testing.T) {
 
 	e := newEngine(t)
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: nil,
 	}
 	p := gate.Policy{
@@ -145,7 +145,7 @@ func TestCheckGateText(t *testing.T) {
 	}
 
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: nil,
 	}
 
@@ -187,7 +187,7 @@ func TestParseErrorPointsIntoTheText(t *testing.T) {
 	}
 
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: nil,
 	}
 

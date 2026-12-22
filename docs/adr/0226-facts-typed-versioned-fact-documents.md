@@ -17,6 +17,8 @@ Changed by:
 - ADR 353 changes decision 10: a check can run as a check step.
 - ADR 353 extends decision 13: the paths come from two trees that the server read.
 - ADR 354 extends decisions 3 and 4: new facts, and approver exclusions name the subject.
+- ADR 456 extends decision 3: the flag rule holds for the input keys and the changed paths.
+- ADR 456 changes decision 4: the group `change` has a flag.
 .
 ## Context
 

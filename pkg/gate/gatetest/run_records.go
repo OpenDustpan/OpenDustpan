@@ -52,7 +52,7 @@ func recordUnit(t *testing.T) gate.UnitRef {
 func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time) gate.Record {
 	t.Helper()
 
-	schema := gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0}
+	schema := gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1}
 	scope := gate.NamespaceScope("acme")
 
 	return gate.Record{

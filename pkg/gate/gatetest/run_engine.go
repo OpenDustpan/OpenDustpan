@@ -73,8 +73,16 @@ const (
 		` when { context.principal.kind == "agent" };`
 )
 
+// schemaOf returns the fact schema of a decision point at the version that the
+// service asks for.
 func schemaOf(subject string, sets ...gate.ID) gate.Schema {
-	return gate.Schema{Version: gate.SchemaVersion{Subject: subject, Major: 1, Minor: 0}, PathSets: sets}
+	minor := 0
+	changePoints := []gate.DecisionPoint{gate.PointChangePropose, gate.PointChangePlanned, gate.PointChangeApply}
+	if slices.Contains(changePoints, gate.DecisionPoint(subject)) {
+		minor = 1
+	}
+
+	return gate.Schema{Version: gate.SchemaVersion{Subject: subject, Major: 1, Minor: minor}, PathSets: sets}
 }
 
 func gatePolicy(id gate.PolicyID, point gate.DecisionPoint, condition, unless string) gate.Policy {
@@ -97,7 +105,7 @@ func limitPolicy(id gate.PolicyID, text string) gate.Policy {
 // that destroys 2 resources and a cost delta of 15000 cents.
 func plannedFacts(mutate func(*gate.Facts)) *gate.Facts {
 	f := new(gate.Facts)
-	f.Schema = gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0}
+	f.Schema = gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1}
 	f.Principal = gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession}
 	f.Operation = gate.OperationFacts{Kind: gate.OperationApply}
 	f.Plan = gate.PlanFacts{Available: true, Add: 1, Change: 0, Replace: 0, Destroy: 2, ResourceTypes: nil}
@@ -676,12 +684,18 @@ func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 	fx := newFixtures()
 	planned := plannedSchema()
 
-	checkRefused(
-		t,
-		e,
-		planned,
-		gatePolicy(pid(fx.acme, "cost-no-flag"), pointPlanned, "context.cost.deltaMonthly > 10000", ""),
-	)
+	for _, condition := range []string{
+		"context.cost.deltaMonthly > 10000",
+		`context.change.inputKeys.contains("cidr")`,
+		`!context.change.secretKeys.contains("password")`,
+		"!context.change.truncatedKeys.isEmpty()",
+		`context.change.paths.contains("main.tf")`,
+		// The flag of another group does not count.
+		`context.paths.available && context.change.inputKeys.contains("cidr")`,
+		`context.change.available && context.change.paths.contains("main.tf")`,
+	} {
+		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "no-flag"), pointPlanned, condition, ""))
+	}
 }
 
 func runCheckRefusesTypeError(t *testing.T, e gate.Engine) {

@@ -1,0 +1,62 @@
+# 456. The input keys of a change have an available flag
+
+Status: proposed until the project owner confirms · 2026-12-22
+
+Changes:
+
+- Changes ADR 226 decision 4: the group `change` has the flag `available`.
+- Extends ADR 226 decision 3: the flag rule holds for the input keys and for the changed paths.
+
+## Context
+
+ADR 226 decision 3 is an owner decision. A fact that a producer can fail to
+give belongs to a group with an `available` flag, and the save refuses a
+condition that reads such a fact and does not read the flag.
+
+ADR 226 decision 4 put `inputKeys`, `secretKeys`, `truncatedKeys` and `paths`
+in the group `change`, which has no flag. The two decisions do not agree,
+because the server cannot always give these facts:
+
+- The input keys are the key paths of the edits of a job start (ADR 213
+  decision 4). A runner job that applies a commit has no edits, so the server
+  does not know its input keys.
+- The server does not know the changed paths of a change with no commit (ADR
+  226 decision 13).
+
+With no flag, the server had two choices, and both are wrong. An empty set says
+that no input changes. The condition
+`!context.change.inputKeys.contains("cidr")` is then true for a change that
+edits `cidr`. A refusal of the evaluation stops each runner job, also when no
+gate reads the keys.
+
+## Decision
+
+1. **The group `change` has the flag `available`.** The group holds
+   `available`, `inputKeys`, `secretKeys` and `truncatedKeys`. When the server
+   does not know the input keys, `change.available` is `false`, the three sets
+   are empty, and the evaluation goes on. A runner job that applies a commit
+   has `change.available == false`.
+2. **The flag of the changed paths is `paths.available`.** The field
+   `change.paths` keeps its name (ADR 226 decision 13). `paths.available` tells
+   whether the server knows the changed paths, as for `paths.touches` and
+   `paths.only`. A condition that reads `change.paths` thus names
+   `context.paths.available`.
+3. **The save refuses, it does not only warn.** ADR 226 decision 3 applies to
+   both groups with no exception. A condition that reads a field names
+   the flag of that field in the same clause.
+4. **A built-in gate or a starter pack that reads the keys fails closed.** It
+   treats `change.available == false` as a match of its deny or approval
+   outcome, as ADR 226 decision 3 says.
+5. **The schema version is 1.1.** The fact schemas of `change.propose`,
+   `change.planned` and `change.apply` have the version 1.1. No tag shipped the
+   version 1.0, so the server has no conversion. The server confirms a stored
+   gate of another version again when it reads the gate, and a gate that does
+   not pass has the state `invalid`.
+
+## Consequences
+
+- A runner job can pass `change.planned` when no gate stops it.
+- A gate that reads the input keys says itself what happens when the server
+  does not know them.
+- Until a job has edits or blueprint inputs, a gate that reads the input keys
+  always takes the path for unknown keys.
