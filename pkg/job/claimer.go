@@ -910,10 +910,15 @@ func logText(s string) string {
 	}, s)
 }
 
-// missingReason returns the reason of the refusal of a job that needs a part
-// that the server does not have, and an empty string when no part is missing.
-func (c *DurableClaimer) missingReason(spec *Spec) string {
-	if err := c.gates.MissingParts(spec); err != nil {
+// missingReason returns the reason of the refusal of a job that can change
+// resources while the server has a part missing, and an empty string when the
+// claim may go on.
+func (c *DurableClaimer) missingReason(j *Job) string {
+	if !j.Changes() {
+		return ""
+	}
+
+	if err := c.gates.MissingParts(); err != nil {
 		return reasonGateCovers + err.Error()
 	}
 
@@ -934,7 +939,7 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 	// stays so that a job that some other path stored, for example a restore or
 	// a server of another version, never runs without the missing part. It does
 	// not rely on the start.
-	if missing := c.missingReason(&j.Spec); missing != "" {
+	if missing := c.missingReason(j); missing != "" {
 		return missing, true, nil
 	}
 
@@ -949,7 +954,7 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 		return "", false, errGatesUnread
 	}
 
-	if gates := gatesOfJob(&j.Spec, enforced); len(gates) > 0 {
+	if gates := gatesOfJob(j.Changes(), enforced); len(gates) > 0 {
 		return reasonGateCovers + (&GateError{Gates: gates}).Error(), true, nil
 	}
 

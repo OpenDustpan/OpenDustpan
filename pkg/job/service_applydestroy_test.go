@@ -167,4 +167,12 @@ func TestStartRefusesAMissingPart(t *testing.T) {
 			})
 		}
 	}
+
+	// A plan needs none of these parts.
+	r := newRig(t, allowRunners)
+	r.gates.missing = job.ErrNoSource
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("")); err != nil || len(r.store.creates) != 1 {
+		t.Fatalf("Start of a plan = %v with %d jobs, want one job", err, len(r.store.creates))
+	}
 }

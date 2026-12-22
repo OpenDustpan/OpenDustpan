@@ -95,7 +95,7 @@ stateDiagram-v2
 
 Tests that name the touched code:
 
-- `pkg/dustpan/jobservice_internal_test.go:531` (`TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer`)
+- `pkg/dustpan/jobservice_internal_test.go` (`TestJobPlannerStartsApplyAndDestroyOfOpenTofu`)
 - `pkg/dustpan/jobservice_applysteps_internal_test.go:25` (`TestOperationSteps`)
 - `pkg/job/service_test.go:1262` (`TestStartGateOnFirstPhase`)
 - `pkg/job/jobtest/reconcile.go:272` (`testReconcileGate`)

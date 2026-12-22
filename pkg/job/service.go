@@ -110,11 +110,12 @@ type EnforcedGate struct {
 	Point string
 }
 
-// gatesOfJob returns the gates of enforced that a job with this spec meets. A
+// gatesOfJob returns the gates of enforced that a job meets. The argument
+// changes tells whether the job can change resources, state or the code in git. A
 // job that only plans never reaches change.planned or change.apply. Each other
 // gate stays, also one at a point that this code does not know.
-func gatesOfJob(spec *Spec, enforced []EnforcedGate) []EnforcedGate {
-	if spec.Changes() {
+func gatesOfJob(changes bool, enforced []EnforcedGate) []EnforcedGate {
+	if changes {
 		return enforced
 	}
 
@@ -159,11 +160,12 @@ type GateGuard interface {
 	// unit. A gate in evaluate (audit) mode and a gate at profile.save or
 	// profile.open are not in the list. Any error refuses the start.
 	Enforced(ctx context.Context, unit identity.Object) ([]EnforcedGate, error)
-	// MissingParts returns nil when the server has every part that a job with
-	// this spec needs. For a job that can change resources, it returns an error
-	// that wraps ErrNoSource, ErrNoResourceClaim or both, and names each part
-	// that is missing. Any error refuses the start and the claim.
-	MissingParts(spec *Spec) error
+	// MissingParts returns nil when the server has every part that a job needs to
+	// change resources. Otherwise it returns an error that wraps ErrNoSource,
+	// ErrNoResourceClaim or both, and names each part that is missing. The start
+	// and each claim ask it for a job that can change resources, and any error
+	// refuses them. No caller asks it for a job that only plans.
+	MissingParts() error
 }
 
 // GroupReader tells whether a person belongs to the groups of an approval

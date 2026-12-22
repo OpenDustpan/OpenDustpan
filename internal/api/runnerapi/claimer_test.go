@@ -224,7 +224,7 @@ func (g *fixedGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 }
 
 // MissingParts implements job.GateGuard.
-func (*fixedGates) MissingParts(*job.Spec) error { return nil }
+func (*fixedGates) MissingParts() error { return nil }
 
 // fail makes err the next answer of the guard. A nil err ends the failure.
 func (g *fixedGates) fail(err error) {

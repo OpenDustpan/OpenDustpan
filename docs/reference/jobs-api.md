@@ -95,7 +95,9 @@ The job service checks the request in this order.
    namespace.
 3. The pool exists, runs jobs and belongs to the namespace. The connection of
    the location belongs to the namespace.
-4. No enforced gate covers the workspace at `change.propose` or `state.write`. For an
+4. The server has each part that the operation needs. A start of an `apply` or a
+   `destroy` that passes the checks above gets 422 `job.no-source` here, before any
+   gate. Then no enforced gate covers the workspace at `change.propose` or `state.write`. For an
    apply and a destroy, this includes `change.planned` and `change.apply`.
    The server cannot evaluate these gates for a job yet, so it refuses the
    start with 403 and the code `job.gate-enforced`, and never skips a gate. The
@@ -116,7 +118,7 @@ reason. Each refusal of a start by a caller who may read the namespace writes
 an entry of the refusal: a refused action, the policy, the agent mode, a
 change freeze, the limit of open jobs, an enforced gate, a start that the
 server cannot do and a code location whose repository the server refuses. The
-entry of a refused location has the action `unit:run-plan`, the stack or
+entry of a refused location has the action of the requested operation, the stack or
 workspace and the reason "the repository of the code location is not valid".
 It does not hold the repository. Another request that is not valid writes no
 entry of a refusal.

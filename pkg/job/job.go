@@ -31,6 +31,7 @@ package job
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -411,6 +412,14 @@ func (s *Spec) Changes() bool {
 	}
 
 	return s.Executor == ExecutorWriteBack || s.Operation != OperationPlan
+}
+
+// Changes reports whether j can change resources, state or the code in git: its
+// spec says so, or one of its phases changes. The phases count on their own,
+// because a restore or a server of another version can store phases that do not
+// match the spec, and a runner gets a phase and not a spec.
+func (j *Job) Changes() bool {
+	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind.Changes() })
 }
 
 // AgentRef names the agent that acts for the principal of a request: the

@@ -442,7 +442,7 @@ type svcGates struct {
 	asked   []string
 }
 
-func (g *svcGates) MissingParts(*job.Spec) error { return g.missing }
+func (g *svcGates) MissingParts() error { return g.missing }
 
 func (g *svcGates) Enforced(_ context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
 	g.mu.Lock()

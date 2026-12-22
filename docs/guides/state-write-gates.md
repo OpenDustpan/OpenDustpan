@@ -219,9 +219,11 @@ pass.
 
 The server cannot evaluate a gate for a job yet. So an enforced gate at
 `state.write` or `change.propose` refuses the start of a job on its unit. An enforced
-gate at `change.planned` or `change.apply` refuses the start of an apply and a destroy.
-Each of these gates also refuses each
-claim of a phase of a job that started before someone saved the gate. The refused
+gate at `change.planned` or `change.apply` refuses only a job that changes resources.
+The server starts no apply and no destroy yet, so a start of one gets 422
+`job.no-source` before the server reads the gates. The gates that refuse the start of
+a job also refuse each claim of a phase of that job, when someone saved the gate after
+the start. The refused
 claim fails the job, with a reason that names the gate, and writes a denied
 `runner:claim` audit entry. The job does not wait for the gate to go. To run
 the change, a person deletes the gate and starts a new run. A gate in evaluate
