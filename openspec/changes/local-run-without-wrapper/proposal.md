@@ -16,13 +16,13 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Runner job starts while a plain run holds the lock | The job ends as blocked. The reason names the holder, the start of the lock and the command that starts the job again. The server does not start it again. | The command in the reason of the job |
+| Runner job starts while a plain run holds the lock | The job ends as blocked. The reason names the holder, the start of the lock and the request that starts a new job. The server does not start it again. | `POST /api/dustpan/v1/namespaces/{namespace}/jobs` |
 | Second plain run tries to lock the same workspace | Server refuses with the TFE lock-held error naming the holder identity and lock ID and the wrapper as the claim path, and changes nothing. Wait with lock-timeout or retry after release. | `tofu apply -lock-timeout=10m` |
 | Plain run tries to lock while a runner claim is active | Server refuses with the claim-conflict error naming the active claim and changes nothing. | `tofu plan -lock-timeout=10m` |
 
 Evidence for the claims above:
 
-- Exit test requires a plain tofu apply to take the whole-unit lock, with the holder in history. Proof: Roadmap step: A person runs plain `tofu apply` on the same workspace. Pass: it takes the whole-unit lock, and a runner job that starts meanwhile waits for it. The history shows the lock holder. The lead decided on 2026-12-22 that the job does not wait: it ends as blocked, and a person starts it again.
+- Exit test requires a plain tofu apply to take the whole-unit lock, with the holder in history. Proof: Roadmap step: A person runs plain `tofu apply` on the same workspace. Pass: it takes the whole-unit lock, and a runner job that starts meanwhile waits for it. The history shows the lock holder. The lead decided on 2026-12-22 that the job does not wait: it ends as blocked, and a person starts a new job. The roadmap still has the old text (`docs/roadmap.md`, exit test of milestone 8, step 6). The project owner decides whether it changes.
 - Repository has claim gate e2e coverage. Proof: e2e/claim_gate_test.go
 - Repository has runner protocol code. Proof: internal/api/runnerapi
 - Repository has lock holder e2e coverage. Proof: e2e/fence_test.go
@@ -31,7 +31,8 @@ Evidence for the claims above:
 ## What Changes
 
 - Plain TFE-compatible lock with no associated claim takes the whole-unit lock with reason local-without-wrapper.
-- Runner job that starts during a plain holder ends as blocked. The reason names the holder, the start of the lock and the command that starts the job again.
+- Runner job that starts during a plain holder ends as blocked. The reason names the holder, the start of the lock and the request that starts a new job.
+- The refusal of an apply claim on a locked workspace keeps its answer: 422 with the code `claim-locked`, and no stored claim. New: the server also ends the runner job as blocked. This changes an accepted requirement of `concurrent-claims`.
 - Workspace row, job reason, history, and audit name the plain lock holder with interval, end cause, and reason.
 
 Out of scope:
@@ -51,7 +52,7 @@ Depends on:
 
 Where the path still costs the person time or surprises them:
 
-- Developer may be surprised that a plain laptop apply blocks a team runner job; the job reason must name the holder and the command that starts the job again.
+- Developer may be surprised that a plain laptop apply blocks a team runner job; the job reason must name the holder and the request that starts a new job.
 - Developer must learn the wrapper path from the lock message when repeated plain runs block others.
 
 ## What main already does
@@ -118,7 +119,7 @@ Questions considered and answered:
 - When is the whole-unit lock acquired for a plain run? ADR 26 decisions 3 and 6 require the caller lock and a server-minted lock ID with holder check, so the plain lock is acquired at the OpenTofu lock call before plan or apply and released at unlock.
 - What happens when a plain lock expires while the apply still runs? The plain lock reuses the existing workspace lock lifetime and expiry with no new TTL and no new renewal rule; an expired or fenced holder fails later uploads per ADR 26 decision 3 and ADR 44 decision 2.
 - What releases the lock when a plain run crashes or never uploads? ADR 26 decision 6 needs unit:manage for force-unlock; ADR 239 decision 4 needs the forced-write switch only for a lock on a client-encrypted state. A crashed plain run releases only by existing expiry or by that force-unlock with fence version and audit entry.
-- Who retries when a plain run and a runner job overlap? A person. The runner job ends as blocked, and the reason names the command that starts it again. The local side keeps the `-lock-timeout` option of OpenTofu. Decided by the lead on 2026-12-22.
+- Who retries when a plain run and a runner job overlap? A person. The runner job ends as blocked, and the reason names the request that starts a new job, `POST /api/dustpan/v1/namespaces/{namespace}/jobs`. The local side keeps the `-lock-timeout` option of OpenTofu. Decided by the lead on 2026-12-22.
 - Does a queue hold the runner job behind the plain holder? No. Nobody builds a queue for now. The accepted requirement "Blocked status is final" of `concurrent-claims` leaves no job to queue. Decided by the lead on 2026-12-22.
 - What holder facts does history show and where are they stored? Live holder and reason sit on the workspace lock record while held; holder principal, lock interval, end cause, and reason are written to history and audit when the lock ends for any cause; the reason of the blocked runner job names the holder.
 

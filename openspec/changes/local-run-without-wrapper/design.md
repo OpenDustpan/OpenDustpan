@@ -1,6 +1,6 @@
 ## Context
 
-A plain OpenTofu run has no associated claim record. The server serializes it against runner jobs with the existing whole-unit lock, ends a runner job that meets it as blocked, and shows the holder. A person starts the job again.
+A plain OpenTofu run has no associated claim record. The server serializes it against runner jobs with the existing whole-unit lock, ends a runner job that meets it as blocked, and shows the holder. A person starts a new job.
 
 ## Decisions
 

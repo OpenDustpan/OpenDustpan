@@ -74,11 +74,11 @@ When a plain whole-unit lock ends for any cause, the server SHALL record the hol
 
 ### Requirement: blocked-job-names-plain-holder
 
-When a plain holder blocks a runner job, the server SHALL name the plain holder, the start of the lock, and the command that starts the job again in the reason of the job.
+When a plain holder blocks a runner job, the server SHALL name the plain holder, the start of the lock, and the request that starts a new job in the reason of the job.
 
 #### Scenario: Read blocked job
 - **WHEN** a person reads a runner job that a plain holder blocked
-- **THEN** the reason names the plain holder identity, the start of the lock, and the command that starts the job again
+- **THEN** the reason names the plain holder identity, the start of the lock, and the request that starts a new job
 
 ### Requirement: lock-held-error-names-wrapper
 
