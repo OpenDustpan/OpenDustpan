@@ -42,7 +42,9 @@ func (e *Env) SeedServiceToken(
 	tb.Helper()
 
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	tok := accesstoken.Token{ //nolint:exhaustruct // The zero times and the empty lists are an active token.
+	never := time.Time{}
+	tok := accesstoken.Token{
+		LastUsedAt: never, RevokedAt: never, DisabledAt: never, ReplacedBy: "",
 		CreatedAt: at.AddDate(0, 0, -60), ExpiresAt: at.Add(left), ID: id, PrincipalID: principalID, Name: name,
 		Kind: accesstoken.KindService, CreatedBy: "e2e-token-seed", MakerID: MemberPrincipalID,
 	}
