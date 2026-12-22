@@ -1029,9 +1029,6 @@ const pkg/job.AgentModeReviewRequest pkg/job.AgentMode = "review-request"
 const pkg/job.ApplyDenialCheckFailed untyped string = "claim-check-failed"
 const pkg/job.ApplyDenialOverlap untyped string = "claim-overlap"
 const pkg/job.ApplyDenialRequired untyped string = "claim-required"
-const pkg/job.ApproverMachine pkg/job.ApproverClass = 2
-const pkg/job.ApproverPerson pkg/job.ApproverClass = 1
-const pkg/job.ApproverRefused pkg/job.ApproverClass = 0
 const pkg/job.ArtifactSweepAuditAction untyped string = "job:artifact-sweep"
 const pkg/job.ArtifactSweepInterval time.Duration = 3600000000000
 const pkg/job.ArtifactSweepName untyped string = "job.artifact-sweep"
@@ -4818,7 +4815,8 @@ func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
 func pkg/job.AfterLostClaim(steps []pkg/job.Step, records []pkg/job.StepRecord, ev pkg/job.Event) (pkg/job.Event, string)
 func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, error)
 func pkg/job.AllowsEnd(ev pkg/job.Event) bool
-func pkg/job.ApproverClassOf(p pkg/identity.Principal) pkg/job.ApproverClass
+func pkg/job.ApprovesAsMachine(p pkg/identity.Principal) bool
+func pkg/job.ApprovesAsPerson(p pkg/identity.Principal) bool
 func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
 func pkg/job.BlockReason(blockerClaimID string, address string) string
@@ -6615,7 +6613,6 @@ type pkg/job.ApplyClaimGate interface{ApplyClaimHeld(ctx context.Context, c pkg/
 type pkg/job.ApplyClaimerConfig struct{Jobs pkg/job.Store; Operations pkg/durable.Store; Namespaces pkg/job.NamespaceReader; Gates pkg/job.GateGuard; Gate pkg/job.ApplyClaimGate; Denials pkg/job.DenialAuditor}
 type pkg/job.ApplyDenialError struct{Code string; ClaimState string; Blocker string; Err error}
 type pkg/job.Approval struct{Gate pkg/job.GateType; For []string; Subject string; Credential pkg/identity.Credential; MachineID string; Agent string; Verdict pkg/job.Verdict; Comment string; Plan *pkg/job.PlanBinding; At time.Time; Auth pkg/job.ConfirmAuth; AuthAt time.Time}
-type pkg/job.ApproverClass int
 type pkg/job.ArtifactBlob struct{Rel string; ModifiedAt time.Time}
 type pkg/job.ArtifactBlobs struct{}
 type pkg/job.ArtifactKey struct{Plan string; Kind pkg/job.OutputKind; Version string; Seq int}

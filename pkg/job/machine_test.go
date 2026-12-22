@@ -10,8 +10,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// TestApproverClassOf is the allowlist of the approvers.
-func TestApproverClassOf(t *testing.T) {
+// TestWhoCanApprove is the allowlist of the approvers.
+func TestWhoCanApprove(t *testing.T) {
 	t.Parallel()
 
 	kinds := []identity.Kind{
@@ -27,19 +27,15 @@ func TestApproverClassOf(t *testing.T) {
 			var p identity.Principal
 			p.Kind, p.Credential = kind, credential
 
-			want := job.ApproverRefused
-
-			switch {
-			case kind == identity.KindPerson && credential == identity.CredentialSession:
-				want = job.ApproverPerson
-			case (kind == identity.KindPerson || kind == identity.KindService) &&
-				(credential == "" || credential == identity.CredentialAccessToken):
-				want = job.ApproverMachine
-			default:
+			person := kind == identity.KindPerson && credential == identity.CredentialSession
+			if got := job.ApprovesAsPerson(p); got != person {
+				t.Errorf("ApprovesAsPerson(%q, %q) = %t, want %t", kind, credential, got, person)
 			}
 
-			if got := job.ApproverClassOf(p); got != want {
-				t.Errorf("ApproverClassOf(%q, %q) = %d, want %d", kind, credential, got, want)
+			machine := (kind == identity.KindPerson || kind == identity.KindService) &&
+				(credential == "" || credential == identity.CredentialAccessToken)
+			if got := job.ApprovesAsMachine(p); got != machine {
+				t.Errorf("ApprovesAsMachine(%q, %q) = %t, want %t", kind, credential, got, machine)
 			}
 		}
 	}
@@ -47,8 +43,8 @@ func TestApproverClassOf(t *testing.T) {
 	var p identity.Principal
 	p.Kind, p.Credential, p.TokenID = identity.KindPerson, identity.CredentialSession, "tok-1"
 
-	if got := job.ApproverClassOf(p); got != job.ApproverRefused {
-		t.Errorf("a session with a token ID = %d, want refused", got)
+	if job.ApprovesAsPerson(p) || job.ApprovesAsMachine(p) {
+		t.Error("a session with a token ID approves, want a refusal")
 	}
 }
 

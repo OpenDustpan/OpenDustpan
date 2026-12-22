@@ -145,7 +145,7 @@ func checkDestroyAuth(a Actor, ap *Approval, w waiting) error {
 		// caller that cannot approve. This check stays so that a workload, a job
 		// token or an agent never gets the authentication none. checkMachine
 		// refuses a machine that no requirement names.
-		if a.Agent != "" || ApproverClassOf(a.Principal) == ApproverRefused {
+		if a.Agent != "" || (!ApprovesAsPerson(a.Principal) && !ApprovesAsMachine(a.Principal)) {
 			return fmt.Errorf("%w: only a person or a named machine can approve a destroy when the setting is off",
 				ErrAuthStale)
 		}
@@ -330,12 +330,11 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 		}
 	}
 
-	class := ApproverClassOf(a.Principal)
-	if class == ApproverPerson {
+	if ApprovesAsPerson(a.Principal) {
 		return s.checkPerson(ctx, j, a, gates, ap)
 	}
 
-	if class == ApproverMachine {
+	if ApprovesAsMachine(a.Principal) {
 		return s.checkMachine(ctx, j, a, gates, ap)
 	}
 

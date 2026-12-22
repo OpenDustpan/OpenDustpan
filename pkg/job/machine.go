@@ -25,37 +25,21 @@ var (
 	ErrApproverCredential = errors.New("this credential cannot approve a job")
 )
 
-// ApproverClass says how a principal can approve a job.
-type ApproverClass int
+// ApprovesAsPerson reports whether p can approve a job as a person: a person in a
+// console session. With ApprovesAsMachine it is an allowlist of the kind and the
+// credential. A caller that passes neither never approves.
+func ApprovesAsPerson(p identity.Principal) bool {
+	return credentialOf(p) == identity.CredentialSession && p.Kind == identity.KindPerson && p.TokenID == ""
+}
 
-// The classes of an approver. The zero value approves nothing.
-const (
-	// ApproverRefused is a caller that never approves.
-	ApproverRefused ApproverClass = iota
-	// ApproverPerson is a person in a console session.
-	ApproverPerson
-	// ApproverMachine is a service principal, or a person, with an access
-	// token. It approves only when the requirement names its stable ID.
-	ApproverMachine
-)
-
-// ApproverClassOf returns the class of p. It is an allowlist of the kind and
-// the credential: each other pair is ApproverRefused. An empty credential
-// counts as an access token, as in the identity package. An unknown kind has
-// no stored record that a requirement can name, so it is refused.
-func ApproverClassOf(p identity.Principal) ApproverClass {
-	credential := credentialOf(p)
-
-	if credential == identity.CredentialSession && p.Kind == identity.KindPerson && p.TokenID == "" {
-		return ApproverPerson
-	}
-
-	if credential == identity.CredentialAccessToken &&
-		(p.Kind == identity.KindPerson || p.Kind == identity.KindService) {
-		return ApproverMachine
-	}
-
-	return ApproverRefused
+// ApprovesAsMachine reports whether p can approve a job as a machine: a service
+// principal, or a person, with an access token. It approves only when the
+// requirement names its stable ID. An empty credential counts as an access
+// token, as in the identity package. An unknown kind has no stored record that a
+// requirement can name, so it is refused.
+func ApprovesAsMachine(p identity.Principal) bool {
+	return credentialOf(p) == identity.CredentialAccessToken &&
+		(p.Kind == identity.KindPerson || p.Kind == identity.KindService)
 }
 
 // credentialOf returns the credential of p, with empty as an access token.

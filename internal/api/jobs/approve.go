@@ -245,7 +245,7 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 		// Defense in depth: checkMachine, the service and the job store refuse
 		// such a caller too. This check stays so that a workload, a job token or
 		// an agent never gets the approval of a destroy without a step.
-		if job.ApproverClassOf(a.Principal) == job.ApproverRefused {
+		if !job.ApprovesAsPerson(a.Principal) && !job.ApprovesAsMachine(a.Principal) {
 			return job.ErrAuthStale
 		}
 
@@ -274,9 +274,8 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 // never reaches a service that skips it. It relies on none of them.
 func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v job.Verdict) error {
 	j := &t.job
-	class := job.ApproverClassOf(a.Principal)
 
-	if class == job.ApproverPerson || !waitsForApproval(j, v) {
+	if job.ApprovesAsPerson(a.Principal) || !waitsForApproval(j, v) {
 		return nil
 	}
 
@@ -286,7 +285,7 @@ func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v jo
 		}
 	}
 
-	if class != job.ApproverMachine {
+	if !job.ApprovesAsMachine(a.Principal) {
 		return denied(job.ErrApproverCredential)
 	}
 

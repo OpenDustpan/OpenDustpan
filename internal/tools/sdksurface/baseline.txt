@@ -483,7 +483,6 @@ pkg/job: Actor is not reachable
 pkg/job: AgentRef is not reachable
 pkg/job: ApplyClaimGate is not reachable
 pkg/job: ApplyClaimerConfig is not reachable
-pkg/job: ApproverClass is not reachable
 pkg/job: ArtifactBlob is not reachable
 pkg/job: ArtifactBlobFamily names internal/scopeaudit.Family
 pkg/job: ArtifactBlobs is not reachable
