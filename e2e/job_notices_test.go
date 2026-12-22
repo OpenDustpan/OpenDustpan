@@ -3,12 +3,14 @@
 package e2e_test
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +26,10 @@ import (
 // body may hold it.
 const jobNoticeSecret = "e2e-job-notice-secret"
 
+// maxNotices is more than the number of requests that one test gets, so the
+// receiver never waits for the test.
+const maxNotices = 100
+
 // signedReceiver is a webhook receiver of a user: it checks the signature of
 // each request with its key, and keeps the bodies that pass.
 type signedReceiver struct {
@@ -32,6 +38,9 @@ type signedReceiver struct {
 	bodies []jobNoticeDoc
 	raw    []string
 	bad    []string
+	// arrived gets one value for each request, so that a test waits for the
+	// next one.
+	arrived chan struct{}
 }
 
 // jobNoticeDoc is the part of a webhook body that the test reads.
@@ -52,6 +61,8 @@ func (r *signedReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	defer func() { r.arrived <- struct{}{} }()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -63,7 +74,14 @@ func (r *signedReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	var doc jobNoticeDoc
 
-	if err = notify.Verify([][]byte{r.key}, h, body, time.Now()); err == nil {
+	// The receiver checks the signature at the time that the server signed. The
+	// tests of the package notify check the age of a request.
+	signedAt, err := strconv.ParseInt(h.Timestamp, 10, 64)
+	if err == nil {
+		err = notify.Verify([][]byte{r.key}, h, body, time.Unix(signedAt, 0))
+	}
+
+	if err == nil {
 		err = json.Unmarshal(body, &doc)
 	}
 
@@ -82,7 +100,10 @@ func (r *signedReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 	t.Helper()
 
-	for limit := time.Now().Add(chatDeliveryWait); time.Now().Before(limit); time.Sleep(200 * time.Millisecond) {
+	ctx, cancel := context.WithTimeout(t.Context(), chatDeliveryWait)
+	defer cancel()
+
+	for {
 		r.mu.Lock()
 		bad, bodies := strings.Join(r.bad, "\n"), append([]jobNoticeDoc(nil), r.bodies...)
 		r.mu.Unlock()
@@ -96,11 +117,13 @@ func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 				return bodies[i]
 			}
 		}
+
+		select {
+		case <-r.arrived:
+		case <-ctx.Done():
+			t.Fatalf("no signed %s of job %s arrived", kind, id)
+		}
 	}
-
-	t.Fatalf("no signed %s of job %s arrived", kind, id)
-
-	return jobNoticeDoc{}
 }
 
 // TestJobNotices follows the jobs of a workspace through the API and a runner,
@@ -122,7 +145,7 @@ func TestJobNotices(t *testing.T) {
 		t.Run(string(store), func(t *testing.T) {
 			t.Parallel()
 
-			recv := &signedReceiver{mu: sync.Mutex{}, key: nil, bodies: nil, raw: nil, bad: nil}
+			recv := &signedReceiver{mu: sync.Mutex{}, key: nil, bodies: nil, raw: nil, bad: nil, arrived: make(chan struct{}, maxNotices)}
 			srv := httptest.NewTLSServer(recv)
 			t.Cleanup(srv.Close)
 
