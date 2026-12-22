@@ -163,8 +163,8 @@ A block with a flag reads only values of its own document. The save answers 400
 when an input reads an import, another block, `$env`, a value that the document
 does not hold or a secret with `$access: write`, directly or through other
 expressions. It also answers 400 when an expression reads a later one: move the
-other one up. The save reads the names `providers`, `imports` and `context` in a
-quoted text of the block as reads too.
+other one up. The save reads the names `providers`, `rotators`, `imports`,
+`profiles` and `context` in a quoted text of the block as reads too.
 
 ### IDs of entries and login blocks
 
