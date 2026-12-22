@@ -53,7 +53,7 @@ func checkRenewalDuringSwap(t *testing.T, keepAccess bool) {
 	s := openAt(t, membershipURL(t), "")
 	staged := storetest.StageRestoreArea(t, s)
 	ops := s.DurableOperationsPort()
-	op := mustGetOperation(t, ops, staged.Swap.Operation)
+	op := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -88,7 +88,7 @@ func checkRenewalDuringSwap(t *testing.T, keepAccess bool) {
 		t.Fatalf("renewal while the swap runs = %v, want nil within %v", renewErr, renewWait)
 	}
 
-	got := mustGetOperation(t, ops, staged.Swap.Operation)
+	got := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation)
 
 	if !got.Claim.ExpiresAt.Equal(renewed.ExpiresAt) {
 		t.Fatalf("claim expiry after the swap = %v, want the renewal %v", got.Claim.ExpiresAt, renewed.ExpiresAt)
@@ -136,7 +136,7 @@ func checkSlowSwapKeepsClaim(t *testing.T, set func(s *Store, hold func(context.
 	ops := s.DurableOperationsPort()
 
 	// The runner takes the operation with its own claim.
-	if err := ops.Release(t.Context(), mustGetOperation(t, ops, staged.Swap.Operation).Claim); err != nil {
+	if err := ops.Release(t.Context(), mustGetOperation(t.Context(), t, ops, staged.Swap.Operation).Claim); err != nil {
 		t.Fatalf("release the claim of the stage: %v", err)
 	}
 
@@ -190,7 +190,7 @@ func checkSlowSwapKeepsClaim(t *testing.T, set func(s *Store, hold func(context.
 		t.Fatalf("run the restore operation = %v, want nil", runErr)
 	}
 
-	got := mustGetOperation(t, ops, staged.Swap.Operation)
+	got := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation)
 
 	if got.State != durable.StateSucceeded || got.Attempt != 2 || got.Expiries != 0 {
 		t.Fatalf("restore operation = %s, attempt %d, expiries %d; want succeeded in the attempt of the runner "+
@@ -203,10 +203,10 @@ func checkSlowSwapKeepsClaim(t *testing.T, set func(s *Store, hold func(context.
 }
 
 // mustGetOperation returns the operation id of ops.
-func mustGetOperation(t *testing.T, ops durable.Store, id durable.ID) durable.Operation {
+func mustGetOperation(ctx context.Context, t *testing.T, ops durable.Store, id durable.ID) durable.Operation {
 	t.Helper()
 
-	op, err := ops.Get(t.Context(), id)
+	op, err := ops.Get(ctx, id)
 	if err != nil {
 		t.Fatalf("get operation %s: %v", id, err)
 	}
@@ -269,7 +269,7 @@ func checkChangeDuringSwap(
 	s := openAt(t, membershipURL(t), "")
 	staged := storetest.StageRestoreArea(t, s)
 	ops := s.DurableOperations()
-	held := mustGetOperation(t, ops, staged.Swap.Operation)
+	held := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -299,7 +299,7 @@ func checkChangeDuringSwap(
 		t.Fatalf("restore areas = %v, %v; want %s kept", areas, err, staged.Area)
 	}
 
-	if _, ok := mustGetOperation(t, ops, staged.Swap.Operation).Step(backup.RestoreStepSwap); ok {
+	if _, ok := mustGetOperation(t.Context(), t, ops, staged.Swap.Operation).Step(backup.RestoreStepSwap); ok {
 		t.Fatal("swap step is recorded after a refused swap")
 	}
 }
