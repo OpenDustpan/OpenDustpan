@@ -75,6 +75,20 @@ type AgentProbe struct {
 	State        string
 }
 
+type AgentProbeUsage struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Origin            string
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
 type AgentRecord struct {
 	PrincipalID     string
 	FallbackGroupID string
@@ -1155,6 +1169,8 @@ type PrincipalGroup struct {
 	UpdatedAtMs              int64
 	DeletedAtMs              pgtype.Int8
 	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              pgtype.Int8
 }
 
 type PrincipalSessionGeneration struct {

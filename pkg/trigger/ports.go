@@ -213,17 +213,19 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// A manual fire uses the caller. A schedule uses the namespace service.
+// A manual fire uses the caller. A schedule has no principal and starts
+// nothing. A follows trigger uses its run-as principal.
 // A resolver can identify the selected service for a refusal audit. Even
 // with a resolver, automatic follows plans stay closed until the job and
 // output paths can enforce the binding.
 //
-// Before each start, the dispatcher checks that the last saver of the trigger
+// Before each manual start, the dispatcher checks that the last saver of the trigger
 // still holds the settings action and the start action on the unit (SaverCheck).
 // A saver that lost access, or whose principal is missing, deleted or
 // disabled, gets no start: the dispatcher writes an audit entry of the refusal
-// and returns an error that wraps ErrSaverDenied. The check applies to a manual
-// fire as well, so a trigger that nobody maintains starts nothing.
+// and returns an error that wraps ErrSaverDenied. An automatic
+// start does not use the last saver: it checks the current grants of the
+// run-as principal.
 //
 // The kind review-request-push has no method yet. It joins when the Forge
 // port exists.

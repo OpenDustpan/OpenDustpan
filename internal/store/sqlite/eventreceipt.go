@@ -30,12 +30,12 @@ func (g gitHost) RecordEventReceipt(ctx context.Context, r forge.EventReceipt) (
 	g.s.mu.RLock()
 	defer g.s.mu.RUnlock()
 
-	stored := false
+	var result receiptWrite
 
 	write := func(q *db.Queries) error {
 		var err error
 
-		stored, err = insertEventReceipt(ctx, q, &r)
+		result, err = insertEventReceipt(ctx, q, &r)
 
 		return err
 	}
@@ -45,7 +45,9 @@ func (g gitHost) RecordEventReceipt(ctx context.Context, r forge.EventReceipt) (
 			return false, err
 		}
 
-		return stored, nil
+		g.publishEventStart(&r, result)
+
+		return result.stored, nil
 	}
 
 	e := *r.Audit
@@ -55,7 +57,7 @@ func (g gitHost) RecordEventReceipt(ctx context.Context, r forge.EventReceipt) (
 			return err
 		}
 
-		if !stored {
+		if !result.stored {
 			return errReceiptDuplicate
 		}
 
@@ -69,11 +71,29 @@ func (g gitHost) RecordEventReceipt(ctx context.Context, r forge.EventReceipt) (
 		return false, err
 	}
 
-	return stored, nil
+	g.publishEventStart(&r, result)
+
+	return result.stored, nil
+}
+
+// receiptWrite is what a write of a receipt did. stored is false when the
+// receipt hit a key, and then nothing starts. started is true for a new
+// operation.
+type receiptWrite struct {
+	stored  bool
+	started bool
+}
+
+// publishEventStart signals the committed start of the operation of r, so that
+// a worker of this process claims it before its next poll.
+func (g gitHost) publishEventStart(r *forge.EventReceipt, result receiptWrite) {
+	if result.started {
+		g.s.starts.Publish(r.Start.Kind)
+	}
 }
 
 // insertEventReceipt runs the purge, the insert and the bound of r in the
-// transaction of q. It returns false when r hit a key.
+// transaction of q, and starts the operation of r.
 //
 // The bound is the counter row of git_host_event_receipt_count, which each
 // write of the table changes by the number of rows that it added less the
@@ -81,12 +101,13 @@ func (g gitHost) RecordEventReceipt(ctx context.Context, r forge.EventReceipt) (
 // for another writer only from that statement to the commit, and a write does
 // not scan the table. The statement adds nothing, and the transaction rolls
 // back the insert, when the new count would pass MaxEventReceipts.
-func insertEventReceipt(ctx context.Context, q *db.Queries, r *forge.EventReceipt) (bool, error) {
+func insertEventReceipt(ctx context.Context, q *db.Queries, r *forge.EventReceipt) (receiptWrite, error) {
+	result := receiptWrite{stored: false, started: false}
 	at := codec.Millis(r.ReceivedAt)
 
 	purged, err := q.PurgeGitHostEventReceipts(ctx, at-githoststore.EventReceiptMemory.Milliseconds())
 	if err != nil {
-		return false, fmt.Errorf("purge event receipts: %w", err)
+		return receiptWrite{}, fmt.Errorf("purge event receipts: %w", err)
 	}
 
 	rows, err := q.InsertGitHostEventReceipt(ctx, db.InsertGitHostEventReceiptParams{
@@ -94,29 +115,43 @@ func insertEventReceipt(ctx context.Context, q *db.Queries, r *forge.EventReceip
 		EventKind: string(r.EventKind), Repo: r.Repo, ReviewID: r.ReviewID, ReceivedAtMs: at,
 	})
 	if err != nil {
-		return false, fmt.Errorf("insert event receipt: %w", err)
+		return receiptWrite{}, fmt.Errorf("insert event receipt: %w", err)
+	}
+
+	result.stored = rows > 0
+
+	if result.stored && r.Start != nil {
+		if _, result.started, err = startDurable(ctx, q, *r.Start); err != nil {
+			return receiptWrite{}, fmt.Errorf("start the operation of the event: %w", err)
+		}
+
+		// The receipt expired, or a restore removed it, and the operation stays. A stored receipt would
+		// tell the sender that the event has an effect, and it has none.
+		if !result.started {
+			return receiptWrite{}, forge.ErrEventHandled
+		}
 	}
 
 	// A receipt that hit a key adds no row, so the count changes by the purge only.
 	delta := rows - purged
 	if delta == 0 {
-		return rows > 0, nil
+		return result, nil
 	}
 
 	if err = q.EnsureGitHostEventReceiptCount(ctx, githoststore.MaxEventReceipts); err != nil {
-		return false, fmt.Errorf("make event receipt count: %w", err)
+		return receiptWrite{}, fmt.Errorf("make event receipt count: %w", err)
 	}
 
 	_, err = q.AddGitHostEventReceiptCount(ctx, db.AddGitHostEventReceiptCountParams{
 		Delta: delta, MaxReceipts: githoststore.MaxEventReceipts,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, forge.ErrReceiptsFull
+		return receiptWrite{}, forge.ErrReceiptsFull
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("count event receipts: %w", err)
+		return receiptWrite{}, fmt.Errorf("count event receipts: %w", err)
 	}
 
-	return rows > 0, nil
+	return result, nil
 }

@@ -98,26 +98,27 @@ func TestFreshPolicyGatesTheWriteStep(t *testing.T) {
 	}
 }
 
+var errPolicyDown = errors.New("the policy cannot be read")
+
 // TestSignInCheckDecidesTheFreshStep gives the check of the server each answer.
 // The sign-in of the caller is new, so the age alone would let each write pass.
 func TestSignInCheckDecidesTheFreshStep(t *testing.T) {
 	t.Parallel()
 
-	errDown := errors.New("the policy cannot be read")
 	noFactor := &sessionauth.FactorStepError{Path: sessionauth.LocalSignInPath}
 
 	for name, tc := range map[string]struct{ answer, want error }{
 		"passed":              {answer: nil, want: nil},
 		"no factor counts":    {answer: noFactor, want: noFactor},
 		"too old":             {answer: sessionauth.ErrSignInStale, want: trustrulesvc.ErrStaleToken},
-		"check cannot answer": {answer: errDown, want: errDown},
+		"check cannot answer": {answer: errPolicyDown, want: errPolicyDown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			bundles := &guardBundleStore{saved: 0, rotated: 0, deleted: nil, entries: nil}
-			svc := policyService(t, bundles, trustrulesvc.WithSignInCheck(
-				func(context.Context, sessionauth.SignIn, time.Duration) error { return tc.answer }))
+			check := func(context.Context, sessionauth.SignIn, time.Duration) error { return tc.answer }
+			svc := policyService(t, bundles, trustrulesvc.WithSignInCheck(check))
 			ctx := freshSessionContext(t)
 
 			if _, err := svc.Create(ctx, person(), emptyEntry(), "acme", input()); !errors.Is(err, tc.want) {
