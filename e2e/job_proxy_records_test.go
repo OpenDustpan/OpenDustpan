@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,21 +23,24 @@ const jobProxyRecordsDocsPage = "docs/guides/job-proxy-records.md"
 
 // proxyRecordsPage is the answer of the read route.
 type proxyRecordsPage struct {
-	Proxied     bool   `json:"proxied"`
-	RulesDigest string `json:"rulesDigest"`
-	Allowed     int    `json:"allowed"`
-	Refused     int    `json:"refused"`
-	Last        int    `json:"last"`
-	More        bool   `json:"more"`
-	Records     []struct {
-		Seq     int    `json:"seq"`
-		Host    string `json:"host"`
-		Path    string `json:"path"`
-		Allowed bool   `json:"allowed"`
-		Reason  string `json:"reason"`
-		Status  int    `json:"status"`
-		End     string `json:"end"`
-	} `json:"records"`
+	Proxied     bool               `json:"proxied"`
+	RulesDigest string             `json:"rulesDigest"`
+	Allowed     int                `json:"allowed"`
+	Refused     int                `json:"refused"`
+	Last        int                `json:"last"`
+	More        bool               `json:"more"`
+	Records     []proxyRecordsItem `json:"records"`
+}
+
+// proxyRecordsItem is one request of the answer.
+type proxyRecordsItem struct {
+	Seq     int    `json:"seq"`
+	Host    string `json:"host"`
+	Path    string `json:"path"`
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason"`
+	Status  int    `json:"status"`
+	End     string `json:"end"`
 }
 
 // TestJobProxyRecords sends the records of a job proxy with the sender of the
@@ -135,32 +139,46 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 	path := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs/" + job + "/proxy-records?phase=plan"
 
 	first := jobProxyRecordsPage(t, env, path+"&limit=2")
-	if !first.Proxied || !strings.HasPrefix(first.RulesDigest, "sha256:") || first.Allowed != 2 || first.Refused != 1 ||
-		!first.More || first.Last != 2 || len(first.Records) != 2 {
-		t.Fatalf("first page = %+v, want two of the three requests", first)
+	if !strings.HasPrefix(first.RulesDigest, "sha256:") {
+		t.Errorf("digest of the rules = %q, want a SHA-256 digest", first.RulesDigest)
 	}
 
-	if r := first.Records[0]; r.Host != "api.example.com" || !r.Allowed || r.End != "recorded" || r.Status != http.StatusOK {
-		t.Errorf("the allowed request = %+v", r)
-	}
+	wantProxyRecords(t, first, proxyRecordsPage{
+		Proxied: true, RulesDigest: first.RulesDigest, Allowed: 2, Refused: 1, Last: 2, More: true,
+		Records: []proxyRecordsItem{
+			{
+				Seq: 1, Host: "api.example.com", Path: "/v1/items", Allowed: true, Reason: "",
+				Status: http.StatusOK, End: "recorded",
+			},
+			{
+				Seq: 2, Host: "other.example.com", Path: "/v1/items", Allowed: false,
+				Reason: string(proxy.ReasonNoRuleHost), Status: http.StatusForbidden, End: "",
+			},
+		},
+	})
 
-	if r := first.Records[1]; r.Host != "other.example.com" || r.Allowed || r.Reason != string(proxy.ReasonNoRuleHost) {
-		t.Errorf("the refused request = %+v", r)
-	}
-
-	second := jobProxyRecordsPage(t, env, path+"&after=2")
-	if second.More || len(second.Records) != 1 {
-		t.Fatalf("second page = %+v, want the last request", second)
-	}
-
-	if r := second.Records[0]; r.Host != "last.example.com" || !r.Allowed || r.End != "not-recorded" {
-		t.Errorf("the request just before the end = %+v, want it with no end", r)
-	}
+	// The request began just before the end of the phase, so it has no end.
+	wantProxyRecords(t, jobProxyRecordsPage(t, env, path+"&after=2"), proxyRecordsPage{
+		Proxied: true, RulesDigest: first.RulesDigest, Allowed: 2, Refused: 1, Last: 3, More: false,
+		Records: []proxyRecordsItem{{
+			Seq: 3, Host: "last.example.com", Path: "/v1/items", Allowed: true, Reason: "",
+			Status: 0, End: "not-recorded",
+		}},
+	})
 
 	status, body, err := env.APIStatus(t.Context(), http.MethodGet, "/api/audit/entries?organization="+e2e.Namespace, "")
 	if err != nil || status != http.StatusOK || strings.Count(body, "proxy-phase-ended") != 1 {
 		t.Errorf("audit entries = %d, %v with %d entries for the phase, want 1", status, err,
 			strings.Count(body, "proxy-phase-ended"))
+	}
+}
+
+// wantProxyRecords fails unless got is want.
+func wantProxyRecords(t *testing.T, got, want proxyRecordsPage) {
+	t.Helper()
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("page of records = %+v, want %+v", got, want)
 	}
 }
 

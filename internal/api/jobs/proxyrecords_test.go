@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -378,9 +379,18 @@ type slowReader struct {
 }
 
 func (s slowReader) Read(p []byte) (int, error) {
-	time.Sleep(s.wait)
+	<-time.NewTimer(s.wait).C
 
-	return s.ReadCloser.Read(p[:1])
+	n, err := s.ReadCloser.Read(p[:1])
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+
+	if err != nil {
+		return n, fmt.Errorf("read the slow log: %w", err)
+	}
+
+	return n, nil
 }
 
 // TestProxyRecordsReadStops checks that a read ends at the time limit of a log stream and
@@ -399,7 +409,8 @@ func TestProxyRecordsReadStops(t *testing.T) {
 
 			h := newWorkerHandler(t, newAuthorizer(logHolds()...), handlerDeps{
 				jobs: newFakeJobs(proxiedJob(t, "jlv-p1")), units: nil, starter: nil, entries: nil,
-				artifacts: slowLogs{fakeLogs: twoLogs(t), wait: time.Millisecond}, logs: logOptions(mutate), cursors: nil,
+				artifacts: slowLogs{fakeLogs: twoLogs(t), wait: time.Millisecond},
+				logs:      logOptions(mutate), cursors: nil,
 			}, nil)
 
 			status, got := readRecords(t, h, "?phase=plan")
