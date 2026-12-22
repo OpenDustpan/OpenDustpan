@@ -387,11 +387,12 @@ type otherRevealer struct{ tofuplan.SummaryRevealer }
 func (otherRevealer) Tool() string { return "pulumi" }
 
 // TestPlanRevealLimitsTheWrites holds the answers of slow clients. Each one
-// counts in the limit of the plan reads until its write ends.
+// counts in the limit of the open requests until its write ends, and holds no
+// read.
 func TestPlanRevealLimitsTheWrites(t *testing.T) {
 	t.Parallel()
 
-	const limit = 2
+	const limit = 4
 
 	r := newRevealRig(t, false, nil)
 	entered, release, done := make(chan struct{}, limit), make(chan struct{}), make(chan struct{})

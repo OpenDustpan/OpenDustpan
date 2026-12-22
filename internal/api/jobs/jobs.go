@@ -139,22 +139,24 @@ type Handler struct {
 	audit          audit.Store
 	onAuditFailure func()
 	// planReads limits the plan reads that run at one time.
-	planReads  *streamLimiter
-	authz      identity.Authorizer
-	logs       LogOptions
-	streams    *streamLimiter
-	cursors    secret.Wrapper
-	approvers  gate.ApproverPolicy
-	starter    job.Starter
-	principals job.PrincipalIDs
-	freezes    job.FreezeStore
-	workers    admit.Source
-	pools      runner.PoolReader
-	runners    runner.MemberLister
-	authn      identity.Authenticator
-	sessions   *sessionauth.Checker
-	guard      *refusal.Recorder
-	logger     *slog.Logger
+	planReads *streamLimiter
+	// planAnswers limits the plan requests that are open at one time.
+	planAnswers *streamLimiter
+	authz       identity.Authorizer
+	logs        LogOptions
+	streams     *streamLimiter
+	cursors     secret.Wrapper
+	approvers   gate.ApproverPolicy
+	starter     job.Starter
+	principals  job.PrincipalIDs
+	freezes     job.FreezeStore
+	workers     admit.Source
+	pools       runner.PoolReader
+	runners     runner.MemberLister
+	authn       identity.Authenticator
+	sessions    *sessionauth.Checker
+	guard       *refusal.Recorder
+	logger      *slog.Logger
 	// freshGuard says if the approval of a destroy needs a fresh
 	// authentication. A nil Config.FreshPolicy gives a guard that always
 	// requires the step (fail closed).
@@ -195,11 +197,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 		planReaders:   map[string]plansummary.PlanReader{},
 		planRevealers: map[string]plansummary.PlanRevealer{},
 		audit:         cfg.Audit, onAuditFailure: cfg.OnAuditFailure,
-		planReads: newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
-		authz:     cfg.Authorizer,
-		logs:      logLimits(cfg.Logs),
-		streams:   nil,
-		cursors:   cfg.Cursors,
+		planReads:   newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
+		planAnswers: newStreamLimiter(planAnswersPerPrincipal, planAnswersTotal),
+		authz:       cfg.Authorizer,
+		logs:        logLimits(cfg.Logs),
+		streams:     nil, cursors: cfg.Cursors,
 		approvers: cfg.Approvers,
 		starter:   cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,

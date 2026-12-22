@@ -112,9 +112,8 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	// The slot covers the write of the answer too, because the answer can be as
-	// large as the plan. A slow request body holds no slot.
-	release, ok := h.planReads.acquire(p.Subject)
+	// A slow request body holds no slot.
+	release, ok := h.planAnswers.acquire(p.Subject)
 	if !ok {
 		h.writeError(ctx, w, errPlanBusy)
 
@@ -123,14 +122,16 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 
 	defer release()
 
-	answer, err := h.revealAnswer(ctx, t, planID, page)
+	answer, err := h.encodePlan(p.Subject, func() (*planSummaryResponse, error) {
+		return h.revealAnswer(ctx, t, planID, page)
+	})
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if err = h.recordReveal(r, p, t, answer.PlanBinding.Plan); err != nil {
+	if err = h.recordReveal(r, p, t, planID); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
