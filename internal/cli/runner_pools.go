@@ -94,6 +94,7 @@ type runnerPoolsFlags struct {
 func parseRunnerPoolsFlags(args []string, stderr io.Writer) (runnerPoolsFlags, string, error) {
 	fs := flag.NewFlagSet(runnerPoolsCommand, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, RunnerPoolsListCommand(nil).Settings) }
 
 	var f runnerPoolsFlags
 

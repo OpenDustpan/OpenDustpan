@@ -289,6 +289,7 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.RestoreCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return restoreRun{}, fmt.Errorf("read settings: %w", err)

@@ -50,6 +50,7 @@ func runKeyGenerate(_ context.Context, args []string, stdout, stderr io.Writer) 
 
 	fs := flag.NewFlagSet("key generate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, KeyGenerateCommand().Settings) }
 	ByFlag("out").String(fs, &out)
 
 	if err := Parse(fs, args); err != nil {

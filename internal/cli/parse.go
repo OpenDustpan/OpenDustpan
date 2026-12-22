@@ -19,7 +19,9 @@ const ErrFlagSyntax = Reason("an argument starts with - and has no valid flag na
 // error, and writes the error to the output of fs. Parse gives each flag a
 // value that notes the refusal and does not return it, so the flag package
 // never sees an error with a value. Parse then answers the Refusal of the
-// first refused flag. The usage text goes to the output of fs as before.
+// first refused flag. The usage text goes to the output of fs as before. A
+// flag set with no usage function prints only the name of its command: the
+// flag package does not know the declared defaults of the flags.
 func Parse(fs *flag.FlagSet, args []string) error {
 	var refused *Refusal
 
@@ -53,9 +55,7 @@ func Parse(fs *flag.FlagSet, args []string) error {
 		fs.SetOutput(out)
 
 		if usage == nil {
-			_, _ = io.WriteString(out, "Usage of "+fs.Name()+":\n")
-
-			fs.PrintDefaults()
+			_, _ = fmt.Fprintf(out, "Usage of %s:\n", fs.Name())
 		} else {
 			usage()
 		}

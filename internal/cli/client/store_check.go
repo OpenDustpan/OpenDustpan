@@ -136,6 +136,7 @@ func runStoreCheck(
 
 	fs := flag.NewFlagSet("store check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.StoreCheckCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)

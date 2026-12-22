@@ -105,6 +105,7 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 
 	fs := flag.NewFlagSet("namespace create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.NamespaceCreateCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)

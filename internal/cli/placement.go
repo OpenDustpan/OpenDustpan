@@ -216,6 +216,7 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, PlacementAddCommand(nil).Settings) }
 
 	if err := pf.registerAll(fs, &f); err != nil {
 		return fmt.Errorf("read settings: %w", err)
@@ -351,6 +352,7 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, PlacementListCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
@@ -423,6 +425,7 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, PlacementDeleteCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)

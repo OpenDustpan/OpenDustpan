@@ -97,6 +97,7 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 
 	fs := flag.NewFlagSet("audit-chain status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.AuditChainStatusCommand(nil).Settings) }
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
 	if err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12); err != nil {

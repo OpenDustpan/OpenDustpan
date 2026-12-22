@@ -639,6 +639,7 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, CollectionCreateCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
@@ -704,6 +705,7 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, CollectionListCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)

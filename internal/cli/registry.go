@@ -50,6 +50,7 @@ type registryFlags struct {
 func (f *registryFlags) parse(command string, op *apidesc.Operation, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, RegistryCommand("", "", "").Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)

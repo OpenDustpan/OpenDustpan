@@ -73,6 +73,7 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.HealthCommand(nil).Settings) }
 	f.Register(fs)
 
 	if err := cli.Parse(fs, args); err != nil {

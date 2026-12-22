@@ -87,6 +87,7 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 	fs := flag.NewFlagSet("backup check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.BackupCheckCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)

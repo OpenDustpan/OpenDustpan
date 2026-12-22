@@ -99,6 +99,7 @@ func devReset(ctx context.Context, args []string, stderr io.Writer, proc devProc
 
 	flags := flag.NewFlagSet("dev reset", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() { cli.PrintUsage(flags, cli.DevFlags()) }
 	cli.DevByFlag("data-dir").String(flags, &dataDir)
 
 	if err := cli.Parse(flags, args); err != nil {
