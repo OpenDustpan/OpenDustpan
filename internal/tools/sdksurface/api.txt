@@ -2926,6 +2926,7 @@ func (*pkg/job.FrozenError).Error() string
 func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
+func (*pkg/job.Job).ChangeBegan() bool
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.Job).PassedApply() bool
@@ -4898,6 +4899,7 @@ func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
+func pkg/job.SetsReason(from pkg/job.State, to pkg/job.State, ev pkg/job.Event) bool
 func pkg/job.SourceKinds() []pkg/job.SourceKind
 func pkg/job.StartRequirements(spec pkg/job.Spec, bg *pkg/job.BreakGlass) ([]pkg/job.Requirement, error)
 func pkg/job.States() []pkg/job.State
