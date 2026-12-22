@@ -1,14 +1,16 @@
 ---
 rfc: 30
 title: CLI-driven remote execution for OpenTofu
-status: draft
+status: accepted
 created: 2026-10-10
+adr: 452
 ---
 
 # RFC 30. CLI-driven remote execution for OpenTofu
 
-Status: draft. A stub opened from the competitor review in the research doc
-"IaC and TACOS landscape". It records the gap and first ideas only.
+Status: accepted. ADR 254 decides the speculative plans, and ADR 452 decides
+the apply. The RFC started from the competitor review in the research doc
+"IaC and TACOS landscape".
 
 ## Problem
 
@@ -261,3 +263,10 @@ Accepted in part as [ADR 254](../adr/0254-speculative-remote-plans-for-opentofu-
 on 2026-10-20: speculative plans on runners come first. The apply, the
 saved cloud plan, the `remote` backend and the map of runner labels to
 agent pools stay open (ADR 254 decision 10).
+
+The project owner accepted the section "Proposal for Milestone 5: the remote
+apply" on 2026-12-22 as
+[ADR 452](../adr/0452-the-remote-apply-of-opentofu.md). That closes the points
+that ADR 254 decision 10 left open. One value of question 8 is not current:
+the grace period of a cancel is a setting of the runner pool, with a default
+of 5 minutes.
