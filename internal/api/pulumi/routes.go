@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -805,16 +806,21 @@ func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.
 }
 
 // callerContext returns ctx with the console session of caller, if there is one,
-// and with the channel of r. The services write the audit entries of work
+// with the right of p to see the names of principals, and with the channel of r. The services write the audit entries
+// of work
 // that a request does not ask for, such as a refused blob key, and the entry
 // names that channel.
-func callerContext(ctx context.Context, r *http.Request, caller *sessionauth.Caller) context.Context {
+func callerContext(
+	ctx context.Context, r *http.Request, p identity.Principal, caller *sessionauth.Caller,
+) context.Context {
 	if caller != nil {
 		ctx = sessionauth.WithSession(ctx)
 		ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
 			At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
 		})
 	}
+
+	ctx = holdername.WithCaller(ctx, p)
 
 	return audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
 }
@@ -832,7 +838,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
-		ctx = callerContext(ctx, r, caller)
+		ctx = callerContext(ctx, r, p, caller)
 		r = r.WithContext(ctx)
 
 		if route.Scope == ScopeStartupRead && p.ClaimsJob() {

@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
@@ -682,6 +683,9 @@ func (h *Handler) enforceDiscovery(route Route) http.HandlerFunc {
 
 			return
 		}
+
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
 
 		ns, err := namespace.ParseName(r.PathValue("organization"))
 		if err != nil {

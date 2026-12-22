@@ -69,6 +69,8 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 		}
 	}
 
+	jobTokenPlansUnderALock(t, env, tofu, dir)
+
 	result, err := env.RunTofuIn(ctx, tofu, dir, "apply", "-auto-approve", "-input=false")
 	if err != nil || result.ExitCode == 0 {
 		t.Fatalf(
@@ -80,6 +82,44 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 	}
 
 	jobTokenReadsNoOtherOrganization(t, env, issued.Token)
+}
+
+// jobTokenPlansUnderALock locks the workspace as a person and runs a plan with the
+// job token of dir. OpenTofu still shows that the workspace is locked, and its text
+// does not name the person.
+func jobTokenPlansUnderALock(t *testing.T, env *e2e.Env, tofu e2e.Install, dir string) {
+	t.Helper()
+
+	ctx := t.Context()
+	path := "/api/v2/workspaces/" + env.WorkspaceIDByName(ctx, t, jobsUnit)
+
+	status, body, err := env.TFEStatusA(ctx, http.MethodPost, path+"/actions/lock", `{"reason":"maintenance"}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("lock as the person = %d, %v: %s", status, err, body)
+	}
+
+	lock, err := decodeWorkspaceLock(body)
+	if err != nil || lock.LockHolder == "" {
+		t.Fatalf("the answer to the person names no holder: %s, %v", body, err)
+	}
+
+	login := lock.LockHolder
+
+	result, err := env.RunTofuIn(ctx, tofu, dir, "plan", "-input=false")
+
+	text := result.Stdout + result.Stderr
+	if err != nil || result.ExitCode == 0 || !strings.Contains(text, "locked") {
+		t.Errorf("tofu plan under the lock = %d, %v, want the lock error:\n%s", result.ExitCode, err, text)
+	}
+
+	if strings.Contains(text, login) {
+		t.Errorf("tofu plan with the job token names the person %q:\n%s", login, text)
+	}
+
+	status, body, err = env.TFEStatusA(ctx, http.MethodPost, path+"/actions/unlock", `{}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("unlock as the person = %d, %v: %s", status, err, body)
+	}
 }
 
 // jobTokenReadsNoOtherOrganization makes a second namespace as the person who started

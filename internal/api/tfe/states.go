@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -336,10 +337,10 @@ func (h *Handler) stateVersionDocument(
 			Size:               sv.Size,
 			ResourcesProcessed: true,
 			TerraformVersion:   "",
-			Holder:             sv.Holder,
+			Holder:             holdername.Name(r.Context(), sv.Holder, sv.Origin.Job),
 			Force:              sv.Force,
 			RestoredFrom:       sv.RestoredFrom.String(),
-			FenceBy:            sv.FenceBy,
+			FenceBy:            holdername.Name(r.Context(), sv.FenceBy, ""),
 			UnlockedWrite:      sv.UnlockedWrite,
 			ClientEncrypted:    encrypted,
 		},
@@ -509,17 +510,17 @@ func (h *Handler) restoreStateVersion(
 		h.recordLockBindingRefusal(r, p, obj, err)
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
-			holder := h.refusingHolder(ctx, src.Workspace, err)
-			if holder == "" {
+			name := h.refusingHolder(ctx, src.Workspace, err)
+			if name == "" {
 				h.writeClassError(ctx, w, errorClass{
-					status: http.StatusConflict, title: titleConflict, detail: err.Error(),
+					status: http.StatusConflict, title: titleConflict, detail: workspace.ErrLockedByOther.Error(),
 					code: errcode.WorkspaceLocked, args: nil,
 				})
 
 				return
 			}
 
-			h.writeClassError(ctx, w, lockConflict(src.Workspace, holder))
+			h.writeClassError(ctx, w, lockConflict(src.Workspace, name))
 
 			return
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -656,8 +657,10 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
 				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
 			})
-			r = r.WithContext(ctx)
 		}
+
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
 
 		obj, err := route.Resolve(w, r)
 		if err != nil {

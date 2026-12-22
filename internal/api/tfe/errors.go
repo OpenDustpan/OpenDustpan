@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
@@ -138,12 +139,17 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	}
 
 	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
-		h.writeManualLock(ctx, w, manual, refusal.LockedText(manual))
+		h.writeManualLock(ctx, w, manual)
 
 		return
 	}
 
 	class := classify(err)
+	if errors.Is(err, workspace.ErrLockedByOther) && !holdername.Shown(ctx) {
+		// The error text of the domain names the holder of the lock.
+		class.detail = workspace.ErrLockedByOther.Error()
+	}
+
 	if class.status == http.StatusInternalServerError {
 		// The log names the status, a cause from the closed list and the
 		// request ID, never the error text: the text may hold driver detail,
@@ -166,10 +172,12 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 }
 
 // writeManualLock answers 409 for a request that a manual lock refuses, with
-// the code lock.locked and its arguments. detail is the text of the refusal.
-func (h *Handler) writeManualLock(
-	ctx context.Context, w http.ResponseWriter, manual *manuallock.LockedError, detail string,
-) {
+// the code lock.locked and its arguments. The text and the arguments name the
+// holder only to a caller that may see it.
+func (h *Handler) writeManualLock(ctx context.Context, w http.ResponseWriter, manual *manuallock.LockedError) {
+	manual = holdername.Manual(ctx, manual)
+	detail := refusal.LockedText(manual)
+
 	answer, err := refusal.Locked(manual)
 	if err != nil {
 		faultlog.LogInternal(ctx, h.logger, "error code failed", faultlog.Cause(err), errcode.LockLocked)

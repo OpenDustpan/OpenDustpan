@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -21,11 +22,20 @@ var (
 
 // WriteError answers err with the error writer of a handler that holds only a
 // logger that discards, so that a black-box test checks the answer of each
-// error without a store.
+// error to a person without a store.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	h := new(Handler)
 	h.logger = slog.New(slog.DiscardHandler)
-	h.writeError(r.Context(), w, err)
+	h.writeError(holdername.WithCaller(r.Context(), testPerson()), w, err)
+}
+
+// testPerson returns a caller with no mark of a job token.
+func testPerson() identity.Principal {
+	var p identity.Principal
+
+	p.Subject = "user-1"
+
+	return p
 }
 
 // CheckGitHead exposes the commit allowlist of the create handler to the
