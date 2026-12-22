@@ -200,7 +200,7 @@ func TestOpenAClosedGroupNeedsEachGuard(t *testing.T) {
 	closed, open, text := true, false, "Runs the platform"
 
 	toClose := principal.GroupUpdate{Name: nil, Description: nil, ClosedToIdentityProvider: &closed}
-	if _, err := base.UpdateGroup(t.Context(), e, caller, g.ID, toClose); err != nil {
+	if _, err = base.UpdateGroup(t.Context(), e, caller, g.ID, toClose); err != nil {
 		t.Fatalf("close the group: %v", err)
 	}
 
@@ -218,17 +218,17 @@ func TestOpenAClosedGroupNeedsEachGuard(t *testing.T) {
 			svc:  base.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: errTrustReach}, trustFresh(t, false)), want: errTrustReach,
 		},
 	} {
-		if _, err := tc.svc.UpdateGroup(t.Context(), e, caller, g.ID, toOpen); !errors.Is(err, tc.want) {
+		if _, err = tc.svc.UpdateGroup(t.Context(), e, caller, g.ID, toOpen); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
 
-		if got, err := base.GetGroup(t.Context(), g.ID); err != nil || !got.ClosedToIdentityProvider {
-			t.Errorf("%s: group = %+v, %v; want it closed", tc.name, got, err)
+		if got, getErr := base.GetGroup(t.Context(), g.ID); getErr != nil || !got.ClosedToIdentityProvider {
+			t.Errorf("%s: group = %+v, %v; want it closed", tc.name, got, getErr)
 		}
 	}
 
 	describe := principal.GroupUpdate{Name: nil, Description: &text, ClosedToIdentityProvider: nil}
-	if _, err := base.UpdateGroup(t.Context(), e, caller, g.ID, describe); err != nil {
+	if _, err = base.UpdateGroup(t.Context(), e, caller, g.ID, describe); err != nil {
 		t.Fatalf("change the description: %v", err)
 	}
 

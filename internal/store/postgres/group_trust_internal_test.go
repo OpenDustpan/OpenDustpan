@@ -95,17 +95,18 @@ func TestFullSyncReadsOnlyTheExactText(t *testing.T) {
 	t.Parallel()
 
 	s := openUnmanagedScansInternalStore(t)
-	tx := claimTx{claimReads: claimReads{q: s.queries}, srv: serverAuditTx{q: s.queries}}
+	tx := claimTx{q: s.queries, srv: serverAuditTx{q: s.queries}}
 
-	for value, want := range map[string]bool{
-		"true": true, "false": false, "": false, "TRUE": false, "1": false, "true ": false, "on": false,
-	} {
+	for _, value := range []string{"true", "false", "", "TRUE", "1", "true ", "on"} {
+		want := value == "true"
+
 		if _, err := s.pool.Exec(t.Context(), `DELETE FROM settings`); err != nil {
 			t.Fatalf("clear the row: %v", err)
 		}
 
-		if _, err := s.pool.Exec(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
-			VALUES ($1, 'principal.fullSync', $2, 1)`, serverScopeID, value); err != nil {
+		_, err := s.pool.Exec(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
+			VALUES ($1, 'principal.fullSync', $2, 1)`, serverScopeID, value)
+		if err != nil {
 			t.Fatalf("store the row %q: %v", value, err)
 		}
 

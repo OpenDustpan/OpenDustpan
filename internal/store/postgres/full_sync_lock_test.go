@@ -26,11 +26,9 @@ func TestAClaimReadsFullSyncAfterItsLock(t *testing.T) {
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-alice", Subject: "alice", DisplayName: "",
 		Kind: principal.KindPerson, Source: principal.SourceOIDC, Namespace: "", GroupCount: 0, BreakGlass: false,
 	}
-	if err := s.CreatePrincipal(
-		t.Context(),
-		person,
-		groupClaimsEntry("server:manage-principals", "principal:prn-alice"),
-	); err != nil {
+
+	err := s.CreatePrincipal(t.Context(), person, groupClaimsEntry("server:manage-principals", "principal:prn-alice"))
+	if err != nil {
 		t.Fatalf("create the person: %v", err)
 	}
 
@@ -46,25 +44,7 @@ func TestAClaimReadsFullSyncAfterItsLock(t *testing.T) {
 	execRawSQL(t, schemaURL, `INSERT INTO settings (scope_id, key, value, updated_at_ms)
 VALUES ('@server', 'principal.fullSync', 'true', 1)`)
 
-	conn, err := pgx.Connect(t.Context(), schemaURL)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if closeErr := conn.Close(context.WithoutCancel(t.Context())); closeErr != nil {
-			t.Errorf("close: %v", closeErr)
-		}
-	})
-
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-
-	if _, lockErr := tx.Exec(t.Context(), "SELECT pg_advisory_xact_lock($1)", serverAuditScopeLockKey); lockErr != nil {
-		t.Fatalf("take the lock: %v", lockErr)
-	}
+	tx := holdClaimLock(t, schemaURL)
 
 	protectAll := func(_ context.Context, ids []string) (map[string]bool, error) {
 		out := make(map[string]bool, len(ids))
@@ -93,10 +73,8 @@ VALUES ('@server', 'principal.fullSync', 'true', 1)`)
 
 	waitForClaimWaiter(t, tx)
 
-	if _, execErr := tx.Exec(
-		t.Context(),
-		`UPDATE settings SET value = 'false' WHERE key = 'principal.fullSync'`,
-	); execErr != nil {
+	const turnOff = `UPDATE settings SET value = 'false' WHERE key = 'principal.fullSync'`
+	if _, execErr := tx.Exec(t.Context(), turnOff); execErr != nil {
 		t.Fatalf("turn full sync off: %v", execErr)
 	}
 
@@ -110,11 +88,42 @@ VALUES ('@server', 'principal.fullSync', 'true', 1)`)
 	}
 }
 
+// holdClaimLock starts a transaction on a new connection that holds the lock of
+// the scope @server.
+func holdClaimLock(t *testing.T, schemaURL string) pgx.Tx {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.WithoutCancel(t.Context())); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	})
+
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	if _, lockErr := tx.Exec(t.Context(), "SELECT pg_advisory_xact_lock($1)", serverAuditScopeLockKey); lockErr != nil {
+		t.Fatalf("take the lock: %v", lockErr)
+	}
+
+	return tx
+}
+
 // waitForClaimWaiter returns when another connection waits for the lock that tx
 // holds. Each round trip is the pause between two asks, so it reads no clock;
 // the test timeout ends a wait that never comes.
 func waitForClaimWaiter(t *testing.T, tx pgx.Tx) {
 	t.Helper()
+
+	const blocked = `SELECT EXISTS (
+SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))`
 
 	for waits := false; !waits; {
 		// The activity view is cached for the life of a transaction: drop the
@@ -123,8 +132,7 @@ func waitForClaimWaiter(t *testing.T, tx pgx.Tx) {
 			t.Fatalf("clear the activity snapshot: %v", err)
 		}
 
-		if err := tx.QueryRow(t.Context(), `SELECT EXISTS (
-SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))`).Scan(&waits); err != nil {
+		if err := tx.QueryRow(t.Context(), blocked).Scan(&waits); err != nil {
 			t.Fatalf("ask for the lock waiters: %v", err)
 		}
 	}

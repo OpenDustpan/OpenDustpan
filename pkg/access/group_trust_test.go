@@ -396,7 +396,9 @@ func TestOpenAClosedGroupNeedsTheReachOfTheCaller(t *testing.T) {
 			_, err := trustService(t, f, f.svc, f.store).UpdateGroup(t.Context(), testEntry(), caller, group.ID,
 				principal.GroupUpdate{Name: nil, Description: nil, ClosedToIdentityProvider: &open})
 
-			checkOpen(t, err, tc.allow)
+			if refused := isRefusal(err); refused == tc.allow || (err == nil) != tc.allow {
+				t.Fatalf("open the group: err = %v, want allowed = %v", err, tc.allow)
+			}
 
 			got, err := f.store.GetGroup(t.Context(), group.ID)
 			if err != nil || got.ClosedToIdentityProvider == tc.allow {
@@ -420,16 +422,5 @@ func (f *fixture) closeGroup(t *testing.T, id string) {
 	err = f.store.UpdateGroup(t.Context(), g, storetest.ServerChange(time.Unix(1, 0), "group:"+id), nil)
 	if err != nil {
 		t.Fatalf("close the group: %v", err)
-	}
-}
-
-// checkOpen fails the test unless err is nil for an allowed change and a
-// refusal for another one.
-func checkOpen(t *testing.T, err error, allow bool) {
-	t.Helper()
-
-	refused := errors.Is(err, identity.ErrDenied) || errors.Is(err, access.ErrEscalation)
-	if refused == allow || (err == nil) != allow {
-		t.Fatalf("open the group: err = %v, want allowed = %v", err, allow)
 	}
 }
