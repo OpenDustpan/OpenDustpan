@@ -15,7 +15,10 @@ log does not change the memory that an export uses.
 | `to` | no | Send only entries with a time at or before this value, in Unix milliseconds. |
 
 A value that is not valid answers 400 with the code `request.invalid-query`
-and writes no entry. The server never changes a value to make it valid.
+and writes no entry. The server never changes a value to make it valid. A
+query that the server cannot read, for example with a bad percent escape or a
+semicolon, gets the same answer. So does a parameter of this table that is
+empty or that the query holds more than once.
 
 The route needs the action `namespace:read-audit` on the namespace, or
 `server:read-audit` on `@server`.

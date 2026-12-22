@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -87,6 +88,10 @@ func parseExport(r *http.Request) (exportRequest, error) {
 
 	var out exportRequest
 
+	if err := checkExportQuery(query); err != nil {
+		return out, err
+	}
+
 	switch format := query.Get("format"); format {
 	case "", exportFormatJSON:
 		out.format = exportFormatJSON
@@ -122,6 +127,29 @@ func parseExport(r *http.Request) (exportRequest, error) {
 	}
 
 	return out, nil
+}
+
+// checkExportQuery refuses a query that does not give one readable value for
+// each parameter that it names. The parser leaves out a pair that it cannot
+// read, and a read of a repeated or an empty parameter loses a bound that the
+// caller sent. The export would then send more entries than the caller asked
+// for, so each such query is refused.
+func checkExportQuery(query apidesc.Query) error {
+	if query.Err() != nil {
+		return errUnreadableQuery
+	}
+
+	for _, name := range []string{"organization", "format", "from", "to", "fromSequence"} {
+		if !query.Has(name) {
+			continue
+		}
+
+		if len(query.All(name)) != 1 || query.Get(name) == "" {
+			return problem.BadRequest(errcode.RequestInvalidQuery, "send one value for "+name+", or leave it out")
+		}
+	}
+
+	return nil
 }
 
 // parseMs reads an optional number of Unix milliseconds. The second result
