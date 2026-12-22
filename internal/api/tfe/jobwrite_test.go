@@ -164,7 +164,8 @@ func (s jobSeen) Unlock(ctx context.Context, _ workspace.ID, _ string) (workspac
 // TestServiceSeesEachJobMark declares state, unlocks and force-unlocks as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
-// for a person. A restore takes its context from the same function as a declare.
+// for a person. The declare runs in a free workspace, because the handler refuses a
+// job under the lock of a person.
 func TestServiceSeesEachJobMark(t *testing.T) {
 	t.Parallel()
 
@@ -194,6 +195,10 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 				var job string
 
 				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: ""}
+				if name == "declare" {
+					held.holder = ""
+				}
+
 				refuseForceUnlock(held, &job)
 
 				port := jobSeen{lockedByWorkspaces: held, job: &job}

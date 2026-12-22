@@ -158,6 +158,18 @@ also never changes a grant, even when the person who started the job is an
 administrator. The server answers `403` with the code `access.denied`, and the
 audit entry of the refusal has the ID of the job.
 
+A job acts only on what it started itself, in each phase:
+
+- It starts and cancels only a Pulumi update that it created itself. The update of
+  the person who started the job is not its own. The update of another job of that
+  person is not its own.
+- It writes state only under a lock that it took itself. Under a lock of that
+  person, the write gets the answer of a locked workspace.
+- It never restores an older state version. A person does this.
+
+For an update or a restore, the server answers `403` with the code `access.denied`
+and writes a denied `unit:write` entry to the audit log.
+
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
 lock that this job took. An `UNLOCK` of the lock of that person, or of another

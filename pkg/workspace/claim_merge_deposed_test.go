@@ -142,7 +142,7 @@ func TestMergeStateUpload_DeposedObjects(t *testing.T) {
 
 			in.job, in.content = "job-a", strings.Replace(deposedState(tc.a, tc.b), `"serial":1`, `"serial":2`, 1)
 
-			sv, err := mergeUpload(t.Context(), t, f, in)
+			sv, err := mergeUpload(t, f, in)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("merge = %v, want %v", err, tc.err)
 			}
@@ -179,7 +179,7 @@ func TestMergeStateUpload_DeposedObjectConflict(t *testing.T) {
 
 		in.job, in.content = "job-a", strings.Replace(deposedState(a, b), `"serial":1`, `"serial":2`, 1)
 
-		return mergeUpload(t.Context(), t, f, in)
+		return mergeUpload(t, f, in)
 	}
 
 	first, err := upload(instanceObject("a1", "") + "," + old)

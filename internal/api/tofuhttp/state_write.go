@@ -265,8 +265,14 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 // to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// A lock with no stored token and no job is a lock of the person. A job of
+	// this person did not take it.
+	if l.TokenID == "" && l.JobID == "" {
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {

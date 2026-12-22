@@ -342,13 +342,14 @@ func TestARefusedForceUnlockIsAudited(t *testing.T) {
 // TestServiceSeesEachJobMark writes state, unlocks and force-unlocks as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
-// for a person.
+// for a person. The write runs in a free workspace, because the handler refuses a
+// job under the lock of a person.
 func TestServiceSeesEachJobMark(t *testing.T) {
 	t.Parallel()
 
 	for _, caller := range []string{"bind-only-job-id", "bind-only-job-credential"} {
 		for _, tc := range []struct{ name, method, target, holder, body string }{
-			{"write", http.MethodPost, unitPath + "?ID=" + lockOne, "alice", jobWriteState},
+			{"write", http.MethodPost, unitPath, "", jobWriteState},
 			{"unlock", "UNLOCK", unitPath, "alice", lockBody(lockOne, "alice")},
 			{"force-unlock", "UNLOCK", unitPath, "bob", lockBody(lockOne, "bob")},
 		} {

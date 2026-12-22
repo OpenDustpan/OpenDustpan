@@ -481,6 +481,10 @@ func (h *Handler) restoreStateVersion(
 	ctx := r.Context()
 	from := workspace.StateVersionID(r.PathValue("state_version_id"))
 
+	if h.refuseJobRestore(w, r, p, obj) {
+		return
+	}
+
 	src, err := h.workspaces.ReadState(ctx, from)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -508,23 +512,7 @@ func (h *Handler) restoreStateVersion(
 		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
 
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			holder := h.refusingHolder(ctx, src.Workspace, err)
-			if holder == "" {
-				h.writeClassError(ctx, w, errorClass{
-					status: http.StatusConflict, title: titleConflict, detail: err.Error(),
-					code: errcode.WorkspaceLocked, args: nil,
-				})
-
-				return
-			}
-
-			h.writeClassError(ctx, w, lockConflict(src.Workspace, holder))
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.writeRestoreError(ctx, w, src.Workspace, err)
 
 		return
 	}
@@ -549,6 +537,48 @@ func (h *Handler) restoreStateVersion(
 		Data: doc,
 		Meta: restoreMeta{Message: restoreMessage},
 	})
+}
+
+// writeRestoreError answers the error of a restore of the workspace id. A lock of
+// another caller answers 409 with the holder, when the server can read it.
+func (h *Handler) writeRestoreError(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if !errors.Is(err, workspace.ErrLockedByOther) {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	holder := h.refusingHolder(ctx, id, err)
+	if holder == "" {
+		h.writeClassError(ctx, w, errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
+			code: errcode.WorkspaceLocked, args: nil,
+		})
+
+		return
+	}
+
+	h.writeClassError(ctx, w, lockConflict(id, holder))
+}
+
+// refuseJobRestore answers 403 and writes the denied entry when p has any mark of a
+// job token. It reports whether it answered. A job writes the state that its own run
+// made, so no job makes an older version current, in any phase.
+//
+// Defense in depth: the workspace service refuses a job too. This check does not
+// rely on it, or on the rule of job tokens.
+func (h *Handler) refuseJobRestore(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if !p.ClaimsJob() {
+		return false
+	}
+
+	err := fmt.Errorf("%w: a job restores no older state version", workspace.ErrJobWrite)
+	h.recordLockBindingRefusal(r, p, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // refuseRestoreLockOfOtherToken reads the workspace id and answers as

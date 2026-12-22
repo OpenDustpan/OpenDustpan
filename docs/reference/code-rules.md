@@ -382,6 +382,13 @@ records `unit:write` with outcome `denied` in the audit log.
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+<!-- code-rule: stack.ErrJobNotOwn -->
+- A job starts and cancels only a Pulumi update that it created itself, and it
+  restores no older state. The update of the person who started the job, or of
+  another job of that person, is not its own. The reason: a job token has the
+  subject of that person, so the subject alone cannot tell them apart. The
+  server answers 403 with the code `access.denied` and writes an audit entry with
+  the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

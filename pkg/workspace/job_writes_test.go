@@ -40,7 +40,9 @@ const jobWriter = "job-a"
 
 // jobStateWrite is one method of the service that writes state.
 type jobStateWrite struct {
-	name  string
+	name string
+	// never says that no job makes the write, also with the yes of the port.
+	never bool
 	write func(ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID) error
 }
 
@@ -49,14 +51,14 @@ func jobStateWrites() []jobStateWrite {
 	record := func(workspace.Override) error { return nil }
 
 	return []jobStateWrite{
-		{name: "declare", write: func(
+		{name: "declare", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			_, err := svc.BeginState(ctx, f.ws.ID, "alice", newState("l1", 9, "{}"), authority(allow, record))
 
 			return err
 		}},
-		{name: "declare in a collection", write: func(
+		{name: "declare in a collection", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			_, err := svc.BeginStateInCollection(
@@ -69,7 +71,7 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "streamed write", write: func(
+		{name: "streamed write", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -84,14 +86,14 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "restore", write: func(
+		{name: "restore", never: true, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID,
 		) error {
 			_, err := svc.Restore(ctx, f.ws.ID, from, "alice", restoreTemplate(f.ws))
 
 			return err
 		}},
-		{name: "force-unlock", write: func(
+		{name: "force-unlock", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -194,7 +196,12 @@ func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
 			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				checkJobStateWrite(t, method, tc.jobs, tc.want)
+				want := tc.want
+				if method.never {
+					want = workspace.ErrJobWrite
+				}
+
+				checkJobStateWrite(t, method, tc.jobs, want)
 			})
 		}
 	}
