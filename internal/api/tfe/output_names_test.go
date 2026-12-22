@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 func selectOutputs(t *testing.T, plain, secret []string) *outputshare.Selection {
@@ -152,5 +155,127 @@ func TestSharedSecretNeedsNoChecker(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "s3cr3t") {
 		t.Fatalf("status = %d, want 403 with no value", rec.Code)
+	}
+}
+
+// movedWorkspaces answers an older state version to the first read of the
+// current one, so a new state comes in during the load.
+type movedWorkspaces struct {
+	olderStateWorkspaces
+
+	reads *atomic.Int32
+}
+
+func (m movedWorkspaces) Current(ctx context.Context, id workspace.ID) (workspace.StateVersion, error) {
+	sv, err := m.olderStateWorkspaces.Current(ctx, id)
+	if m.reads.Add(1) == 1 {
+		sv.ID = "sv-second123"
+	}
+
+	return sv, err
+}
+
+// brokenWorkspaces holds a state whose outputs do not decode.
+type brokenWorkspaces struct{ sensitiveOutputsWorkspaces }
+
+func (b brokenWorkspaces) Current(ctx context.Context, id workspace.ID) (workspace.StateVersion, error) {
+	sv, err := b.sensitiveOutputsWorkspaces.Current(ctx, id)
+	sv.Outputs = []byte(`{"greeting":`)
+
+	return sv, err
+}
+
+// readOver reads target as a job of another unit, with an authorizer that allows
+// each action. So only the checker and the handler can refuse.
+func readOver(
+	t *testing.T, ws tfe.WorkspaceService, rules outputRules, target string,
+) (*httptest.ResponseRecorder, *memAuditStore) {
+	t.Helper()
+
+	auth := selectiveAuthorizer{deny: nil}
+	checker, entries := sharedJobCheckerOver(t, auth, "acme", rules, nil)
+	handler := outputHandlerOver(t, outputPorts{
+		authz: auth, checker: checker, auth: jobTokenAuthenticator{}, ws: ws, entries: newTestAudit(),
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, stateRequest(t, target))
+
+	return rec, entries
+}
+
+// wantNoOutput requires a 403 with no value and one denied entry.
+func wantNoOutput(t *testing.T, rec *httptest.ResponseRecorder, entries *memAuditStore) {
+	t.Helper()
+
+	body := rec.Body.String()
+	if rec.Code != http.StatusForbidden || strings.Contains(body, "hello") || strings.Contains(body, "s3cr3t") {
+		t.Errorf("status = %d: %s, want 403 with no value", rec.Code, body)
+	}
+
+	if len(entries.entries) != 1 || entries.entries[0].Outcome != audit.OutcomeDenied {
+		t.Errorf("entries = %+v, want one denial", entries.entries)
+	}
+}
+
+// TestJobReadsNoOlderVersion proves that a job of another unit gets no output of
+// an older state version when the authorizer allows each action.
+func TestJobReadsNoOlderVersion(t *testing.T) {
+	t.Parallel()
+
+	older := olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
+
+	for _, missing := range []bool{false, true} {
+		for _, name := range []string{"greeting", "secret", "nosuch"} {
+			rec, entries := readOver(
+				t, older, outputRules{Store: nil, shares: nil, missing: missing}, outputsOlder+name,
+			)
+			wantNoOutput(t, rec, entries)
+		}
+	}
+}
+
+// TestJobReadStateMoved proves that a job gets no value when a new state comes in
+// during the load.
+func TestJobReadStateMoved(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []string{outputsList, outputsOlder + "greeting", outputsOlder + "secret"} {
+		ws := movedWorkspaces{
+			olderStateWorkspaces: olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}},
+			reads:                new(atomic.Int32),
+		}
+		rec, entries := readOver(t, ws, outputRules{Store: nil, shares: nil, missing: false}, target)
+		wantNoOutput(t, rec, entries)
+	}
+}
+
+// TestJobReadBrokenOutputs proves that a list of outputs that do not decode is an
+// error and not an empty list, and that a job with no rule does not learn it.
+func TestJobReadBrokenOutputs(t *testing.T) {
+	t.Parallel()
+
+	ws := brokenWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
+
+	rec, entries := readOver(t, ws, outputRules{Store: nil, shares: nil, missing: true}, outputsList)
+	wantNoOutput(t, rec, entries)
+
+	rec, _ = readOver(t, ws, outputRules{Store: nil, shares: nil, missing: false}, outputsList)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d: %s, want 500", rec.Code, rec.Body)
+	}
+}
+
+// TestNamedSecretHasNoType proves that the list gives a job only the name and the
+// mark of a secret output.
+func TestNamedSecretHasNoType(t *testing.T) {
+	t.Parallel()
+
+	ws := sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}
+	rules := outputRules{Store: nil, shares: selectOutputs(t, nil, []string{"secret"}), missing: false}
+
+	rec, _ := readOver(t, ws, rules, outputsList)
+	if body := rec.Body.String(); !strings.Contains(body, `"name":"secret"`) || strings.Contains(body, `"string"`) {
+		t.Errorf("body = %s, want the secret output with no type", body)
 	}
 }

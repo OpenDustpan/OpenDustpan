@@ -50,7 +50,7 @@ type outputRead struct {
 //     and the state that the client encrypted.
 //   - A read of an older state version needs unit:read, and unit:read-secrets
 //     for a secret output. Old outputs can hold rotated values, so unit:read-outputs
-//     does not reach them.
+//     does not reach them. A job of another unit never gets one.
 //   - A job reading another unit in its own namespace needs the naming rule
 //     and starter grants. The job cannot read a shared secret value. The
 //     decision says which of the loaded outputs the answer may hold.
@@ -73,7 +73,12 @@ func (h *Handler) authorizeOutputRead(
 	if err != nil {
 		return none, err
 	}
-	if !isCurrent || (p.JobTokenID() != "" && !shared) {
+	// A job of another unit always goes to the checker, also for a state version
+	// that is not the latest one. The checker denies that version.
+	// Defense in depth: the authorizer refuses unit:read to a job of another
+	// unit too. This order stays so that a grant of unit:read alone cannot give
+	// such a job the outputs with no sharing rule.
+	if !shared && (!isCurrent || p.JobTokenID() != "") {
 		if wholeErr := h.authorizeWholeStateRead(ctx, r, p, read); wholeErr != nil {
 			return none, wholeErr
 		}

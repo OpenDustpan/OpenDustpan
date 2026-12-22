@@ -86,6 +86,9 @@ func (d Decision) Shares(name string) bool {
 	return d.unfiltered || len(d.shared[name]) > 0
 }
 
+// Limited reports whether rules limit the read. It is true for the zero value.
+func (d Decision) Limited() bool { return !d.unfiltered }
+
 // Shared gives the name of each output that the rules share with a job, ordered,
 // with the rules that share it. It is empty for a read that no rule limits.
 func (d Decision) Shared() iter.Seq2[string, []ID] {

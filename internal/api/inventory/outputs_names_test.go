@@ -73,3 +73,26 @@ func TestJobReadsNamedOutputs(t *testing.T) {
 		}
 	}
 }
+
+// TestJobReadStateMoved proves that a job gets no value when a new state comes in
+// during the load, and that no entry says that it read a state.
+func TestJobReadStateMoved(t *testing.T) {
+	t.Parallel()
+
+	f := newRuleOutputsFixture(t, "acme", namedRule{Store: nil, shares: outputshare.AllPlain()})
+	f.source.after = func() { f.states.stateID = "state-2" }
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, outputsTofu, http.NoBody)
+	req.Header.Set("Authorization", "token job-token")
+
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "hello") {
+		t.Fatalf("status = %d: %s, want 409 with no value", rec.Code, rec.Body)
+	}
+
+	if len(f.audit.entries) != 0 {
+		t.Errorf("entries = %+v, want none", f.audit.entries)
+	}
+}

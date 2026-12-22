@@ -114,24 +114,22 @@ type probe struct {
 // over the limit returns ErrJobReadLimited. A failed job audit returns
 // ErrJobReadAudit. Other denials return a *outputshare.DeniedError.
 // An invalid request returns an error that wraps outputshare.ErrInvalid.
-func (c *Checker) CheckRead(ctx context.Context, asked *outputshare.ReadRequest) (outputshare.Decision, error) {
-	if asked == nil {
+func (c *Checker) CheckRead(ctx context.Context, req *outputshare.ReadRequest) (outputshare.Decision, error) {
+	if req == nil {
 		return outputshare.Decision{}, fmt.Errorf("%w: no read request", outputshare.ErrInvalid)
 	}
 
-	// The checks fill in the latest state, so they work on a copy.
-	req := *asked
-	if err := validateRead(&req); err != nil {
+	if err := validateRead(req); err != nil {
 		return outputshare.Decision{}, err
 	}
 
 	if c.jobs != nil && (req.Caller.Credential == identity.CredentialJobToken || req.Caller.JobID != "") {
-		return c.checkJob(ctx, &req, nil, finalRead)
+		return c.checkJob(ctx, req, nil, finalRead)
 	}
 
 	p := c.probe(ctx, req.Caller, req.Producer.Unit)
 
-	if denied := c.decide(&req, &p); denied != nil {
+	if denied := c.decide(req, &p); denied != nil {
 		c.recordDenial(ctx, req.Caller, denied)
 
 		return outputshare.Decision{}, denied

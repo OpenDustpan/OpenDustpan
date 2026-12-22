@@ -3,6 +3,9 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -332,5 +335,95 @@ func TestJobReadNamedSecretEntry(t *testing.T) {
 				t.Errorf("entries = %+v, want one denial by the check secrets", f.audit.entries)
 			}
 		})
+	}
+}
+
+// TestJobReadHugeList reads more names than an entry can hold. The entry stays
+// valid and says how many names it leaves out.
+func TestJobReadHugeList(t *testing.T) {
+	t.Parallel()
+
+	const count = 24_000
+
+	outputs := make([]outputshare.Output, 0, count)
+	for i := range count {
+		name := strings.Repeat("n", 240) + strconv.Itoa(i)
+		outputs = append(outputs, outputshare.Output{Name: name, Secret: false, Value: []byte("1")})
+	}
+
+	f := newJobReadFixture(t)
+	f.share(outputshare.AllPlain())
+
+	if _, err := f.read(t, jobSources(outputs, func() {})["current state"]); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	e := &f.audit.entries[0]
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the entry is not valid: %v", err)
+	}
+
+	listed := 0
+	for _, key := range []string{"outputs", "outputs-2", "outputs-3", "outputs-4"} {
+		listed += strings.Count(changeText(e, key), "\n") + 1
+	}
+
+	more := changeText(e, "outputs-more")
+	if !strings.HasPrefix(more, strconv.Itoa(count-listed)+" more outputs, sha256:") {
+		t.Errorf("the entry lists %d outputs and says %q, want %d in all", listed, more, count)
+	}
+
+	if len(e.Changes) != 6 {
+		t.Errorf("%d changes, want the rules, 4 lists and the rest", len(e.Changes))
+	}
+}
+
+// TestJobReadDamagedRule proves that a stored rule that is not valid gives no
+// access.
+func TestJobReadDamagedRule(t *testing.T) {
+	t.Parallel()
+
+	f := newJobReadFixture(t)
+	f.share(outputshare.AllPlain())
+	f.rules.all[0].ID = "BAD ID"
+
+	_, err := f.checker.CheckRead(t.Context(), &f.request)
+	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
+}
+
+// TestCheckReadKeepsTheRequest proves that a check does not change the request of
+// its caller.
+func TestCheckReadKeepsTheRequest(t *testing.T) {
+	t.Parallel()
+
+	f := newJobReadFixture(t)
+	f.share(outputshare.AllPlain())
+	f.request.Loaded = []outputshare.OutputName{{Name: "vpc", Secret: false}}
+
+	before := f.request
+	before.Loaded = slices.Clone(before.Loaded)
+
+	if _, err := f.checker.CheckRead(t.Context(), &f.request); err != nil {
+		t.Fatalf("CheckRead: %v", err)
+	}
+
+	if !reflect.DeepEqual(f.request, before) {
+		t.Errorf("request = %+v, want %+v", f.request, before)
+	}
+}
+
+// TestJobReadsItsOwnSecretName proves that no rule limits the read of one output
+// of the own unit.
+func TestJobReadsItsOwnSecretName(t *testing.T) {
+	t.Parallel()
+
+	f := newJobReadFixture(t)
+	f.request.Producer.Unit = f.jobs.current.Spec.Unit
+	f.request.Single = true
+	f.request.Loaded = []outputshare.OutputName{{Name: "token", Secret: true}}
+
+	decision, err := f.checker.CheckRead(t.Context(), &f.request)
+	if err != nil || decision.Limited() {
+		t.Fatalf("CheckRead = %+v, %v, want a read that no rule limits", decision, err)
 	}
 }

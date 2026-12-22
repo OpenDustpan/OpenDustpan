@@ -620,6 +620,14 @@ func (h *Handler) readCurrentOutputs(
 		return !decision.Shares(o.Attributes.Name)
 	})
 
+	// A rule shares the name and the mark of a secret output. The type of an
+	// object names its keys, so the job does not get the type.
+	for i := range outputs {
+		if decision.Limited() && outputs[i].Attributes.Sensitive {
+			outputs[i].Attributes.Type, outputs[i].Attributes.DetailedType = "", nil
+		}
+	}
+
 	h.writeStateOutputs(ctx, w, outputs)
 }
 
