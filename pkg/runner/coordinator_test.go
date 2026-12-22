@@ -22,11 +22,24 @@ func step(name string, timeout time.Duration, changes bool) job.Step {
 func TestLimitsFor(t *testing.T) {
 	t.Parallel()
 
+	// The launcher runs one program at most, so two of them count once.
+	short, long := step("fmt", time.Minute, false), step("plan", 2*time.Hour, false)
+	program := []job.Output{{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show"}}}
+	short.Outputs, long.Outputs = program, program
+
 	cases := []struct {
 		name  string
 		steps []job.Step
 		want  runner.Limits
 	}{
+		{
+			"the program of an output",
+			[]job.Step{short, long},
+			runner.Limits{
+				Deadline: runner.StartAllowance + time.Minute + 2*(2*time.Hour) + 3*runner.GraceOther + runner.ReportTime,
+				Grace:    runner.GraceOther + runner.ReportTime,
+			},
+		},
 		{
 			"no step", nil,
 			runner.Limits{

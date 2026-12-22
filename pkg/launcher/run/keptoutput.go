@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -26,6 +28,20 @@ type keptOutput struct {
 	ended bool
 	// large is true for an output above the limit.
 	large bool
+	// full is true after a write to the file failed, for example on a full disk.
+	full bool
+}
+
+// Write writes a part of the output to the file, and records a failure.
+func (k *keptOutput) Write(p []byte) (int, error) {
+	n, err := k.file.Write(p)
+	if err != nil {
+		k.full = true
+
+		return n, fmt.Errorf("%w: %w", ErrPlanFile, err)
+	}
+
+	return n, nil
 }
 
 // keptOutputs holds the kept outputs of a phase by their kind.
@@ -52,23 +68,25 @@ func newKeptOutput(dir string) (*keptOutput, error) {
 		return nil, fmt.Errorf("%w: remove the name: %w", ErrPlanFile, err)
 	}
 
-	return &keptOutput{file: f, limit: job.MaxPlanPart, size: 0, ended: false, large: false}, nil
+	return &keptOutput{file: f, limit: job.MaxPlanPart, size: 0, ended: false, large: false, full: false}, nil
 }
 
 // readFrom writes the output from src to the file until its end. Above the
-// limit it reads on and drops the output, so that the program never waits on a
-// full pipe. The caller reads the fields after the call returned.
+// limit, and after a write that failed, it reads on and drops the output, so that
+// the program never waits on a full pipe. The caller reads the fields after the
+// call returned.
 func (k *keptOutput) readFrom(src io.Reader) error {
-	n, err := io.Copy(k.file, io.LimitReader(src, k.limit))
+	n, err := io.Copy(k, io.LimitReader(src, k.limit))
 	k.size = n
 
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrPlanFile, err)
-	}
+	rest, restErr := io.Copy(io.Discard, src)
 
-	rest, err := io.Copy(io.Discard, src)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrPlanFile, err)
+	switch {
+	case err != nil:
+		return fmt.Errorf("keep the output of a program: %w", err)
+	case restErr != nil:
+		return fmt.Errorf("%w: %w", ErrPlanFile, restErr)
+	default:
 	}
 
 	k.large = rest > 0
@@ -102,28 +120,70 @@ func (r *phaseRun) keepOutputs(ctx context.Context, last *protocol.Step, log lau
 				continue
 			}
 
-			k, err := newKeptOutput(r.cfg.WorkDir)
-			if err != nil {
-				return kept, err
-			}
-
-			kept[o.Kind] = k
-
-			// The program runs as a part of the last step: the local state and
-			// the variables name that step. It changes no resource, and it has the
-			// directory, the variables and the timeout of the step that declares
-			// the output.
-			program := *s
-			program.Name, program.Args = last.Name, o.Args
-			program.Outputs, program.ChangesResources = nil, false
-
-			if err := r.keepOutput(ctx, &program, o.Kind, k, log); err != nil {
+			program := outputProgram(s, last.Name, o)
+			if err := r.keepProgram(ctx, &program, o, kept, log); err != nil {
 				return kept, err
 			}
 		}
 	}
 
 	return kept, nil
+}
+
+// keepProgram checks the output o, and runs program for it. It adds the output to kept before the program starts.
+//
+// Defense in depth: checkOutputs refuses a hostile output before its step starts;
+// the check here stays because a step that a launcher before this one ran never
+// came to checkOutputs of this launcher.
+func (r *phaseRun) keepProgram(
+	ctx context.Context, program *protocol.Step, o protocol.Output, kept keptOutputs, log launcher.Masker,
+) error {
+	if !validOutputProgram(o) || r.countOutputs(o.Kind) != 1 {
+		return refusePlanf("the program of output %q is not valid", o.Kind)
+	}
+
+	if err := r.dropCredentials(); err != nil {
+		return err
+	}
+
+	k, err := newKeptOutput(r.cfg.WorkDir)
+	if err != nil {
+		return err
+	}
+
+	kept[o.Kind] = k
+
+	return r.keepOutput(ctx, program, o.Kind, k, log)
+}
+
+// outputProgram returns the step that runs the program of the output o of step.
+// The program runs as a part of the last step: the local state and the variables
+// name that step. It changes no resource and has no output, and it has the
+// directory, the variables and the timeout of the step that declares the output.
+func outputProgram(step *protocol.Step, last string, o protocol.Output) protocol.Step {
+	program := *step
+	program.Name, program.Args = last, o.Args
+	program.Outputs, program.ChangesResources = nil, false
+
+	return program
+}
+
+// dropCredentials removes the directory of the step that just ended, with its
+// credential files, before a program of an output starts. The program gets no
+// credentials. endStepDir removes the directory again, and a missing one is no
+// error.
+func (r *phaseRun) dropCredentials() error {
+	if r.stepDirPath == "" {
+		return nil
+	}
+
+	if err := r.identity.remove(r.stepRootDir, filepath.Base(r.stepDirPath)); err != nil {
+		r.setSandboxErr(err)
+
+		return refusePlanf("%s", sandboxReason(err))
+	}
+
+	return nil
 }
 
 // keepOutput runs program and keeps its standard output in k. The program gets
@@ -140,11 +200,7 @@ func (r *phaseRun) keepOutput(
 		return refusePlanf("the program of output %q did not start: %s", kind, err.Error())
 	}
 
-	res, refused := r.refuseCredential(ctx, program.Name, cmd, log)
-	if !refused {
-		res = r.execStarted(ctx, program, cmd, log, k)
-	}
-
+	res := r.runOutput(ctx, program, cmd, k, log)
 	ended := r.endReason()
 
 	switch {
@@ -159,9 +215,22 @@ func (r *phaseRun) keepOutput(
 	}
 }
 
+// runOutput checks the user of cmd and runs it as program.
+func (r *phaseRun) runOutput(
+	ctx context.Context, program *protocol.Step, cmd *exec.Cmd, k *keptOutput, log launcher.Masker,
+) stepResult {
+	if res, refused := r.refuseCredential(ctx, program.Name, cmd, log); refused {
+		return res
+	}
+
+	return r.execStarted(ctx, program, cmd, log, k)
+}
+
 // check refuses an output that is not complete, too large or empty.
 func (k *keptOutput) check(kind string) error {
 	switch {
+	case k.full:
+		return refusePlanf("the launcher could not write output %q to its work directory", kind)
 	case !k.ended:
 		return refusePlanf("the launcher did not read the complete output %q", kind)
 	case k.large:

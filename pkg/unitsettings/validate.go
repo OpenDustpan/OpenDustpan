@@ -2,6 +2,7 @@ package unitsettings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -166,6 +167,12 @@ func validateSteps(steps []job.Step) error {
 	for i := range steps {
 		if steps[i].ChangesResources {
 			return fmt.Errorf("%w: step %d sets changesResources: the server sets it", ErrInvalid, i)
+		}
+
+		// The stored form holds a kind and a path only, so it would drop the
+		// program without a message.
+		if slices.ContainsFunc(steps[i].Outputs, func(o job.Output) bool { return len(o.Args) != 0 }) {
+			return fmt.Errorf("%w: step %d has an output with a program: only a default step can", ErrInvalid, i)
 		}
 	}
 

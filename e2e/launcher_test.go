@@ -526,7 +526,8 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 	}
 
 	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +
-		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n"
+		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n" +
+		"parent=" + parent + "\narg=[show]\narg=[-json]\narg=[tfplan]\n"
 	if string(got) != want {
 		t.Fatalf("the shim saw:\n%s\nwant:\n%s", got, want)
 	}

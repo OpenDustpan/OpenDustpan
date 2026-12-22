@@ -6,7 +6,9 @@ argument list in place of a path. After the last step that declares an output
 ended with success, the launcher SHALL run that program as the user of the steps,
 with no credentials, and store its standard output as the part. It SHALL NOT write
 the standard output or the error output of the program to a log. The log of the
-step SHALL name the program, the size and the SHA-256.
+step SHALL name the program, the size and the SHA-256. The launcher SHALL remove
+the credential files of the step before the program starts. The time limit of the
+launcher SHALL include the timeout and the grace period of the program.
 
 #### Scenario: Readable plan of an OpenTofu job
 - **WHEN** the plan step of an OpenTofu job ends with success
@@ -16,6 +18,14 @@ step SHALL name the program, the size and the SHA-256.
 - **WHEN** the program fails, writes nothing, writes more than 268435456 bytes, or the launcher does not read the end of its output
 - **THEN** the server stores no plan, the phase fails with a reason that names the output, and no later step starts
 
+#### Scenario: Full disk
+- **WHEN** the launcher cannot write the output of the program to its work directory
+- **THEN** it reads the output to its end, stores no plan, and fails the phase with the reason `the launcher could not write output "plan-display" to its work directory`
+
+#### Scenario: Credential files that stay
+- **WHEN** the launcher cannot remove the credential files of the step
+- **THEN** no program starts and the phase fails
+
 #### Scenario: Cancel during the program
 - **WHEN** the job is canceled while the program runs
 - **THEN** the launcher ends the program and stores no plan
@@ -24,7 +34,9 @@ step SHALL name the program, the size and the SHA-256.
 The server SHALL refuse a step, and the launcher SHALL refuse it again before its
 program starts, when an output that is not `plan-display` names a program, when an
 output has a path and a program, and when the program is not a bare name or a clean
-absolute path.
+absolute path. The launcher SHALL make the same check at the start of the program,
+so that it also holds for a step that an earlier launcher ran. A unit setting SHALL
+NOT hold a program for an output.
 
 #### Scenario: Program for the plan to apply
 - **WHEN** an assignment declares `plan-apply` with a program

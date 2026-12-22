@@ -4,9 +4,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -91,7 +96,7 @@ func TestKeptOutputHasNoName(t *testing.T) {
 func TestKeepOutputRefusesAnIncompleteOutput(t *testing.T) {
 	t.Parallel()
 
-	k := &keptOutput{file: nil, limit: 4, size: 2, ended: false, large: false}
+	k := &keptOutput{file: nil, limit: 4, size: 2, ended: false, large: false, full: false}
 	if err := k.check("plan-display"); err == nil || !strings.Contains(err.Error(), "did not read the complete") {
 		t.Fatalf("check = %v, want the refusal of an incomplete output", err)
 	}
@@ -119,5 +124,198 @@ func TestValidOutputProgram(t *testing.T) {
 		if validOutputProgram(o) {
 			t.Errorf("the check accepts %s", name)
 		}
+	}
+}
+
+// readLimit is the limit of the reader in TestAFullDiskDoesNotBlockTheProgram.
+const readLimit = 1 << 20
+
+// TestAFullDiskDoesNotBlockTheProgram checks that the launcher reads the output
+// to its end after a write that failed, and that the reason names the storage.
+func TestAFullDiskDoesNotBlockTheProgram(t *testing.T) {
+	t.Parallel()
+
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skipf("needs /dev/full: %v", err)
+	}
+
+	defer closeQuietly(full)
+
+	k := &keptOutput{file: full, limit: readLimit, size: 0, ended: false, large: false, full: false}
+	src := strings.NewReader(strings.Repeat("x", readLimit/2))
+
+	if err := k.readFrom(src); !errors.Is(err, ErrPlanFile) {
+		t.Fatalf("readFrom = %v, want ErrPlanFile", err)
+	}
+
+	if src.Len() != 0 {
+		t.Fatalf("%d bytes are not read, want 0", src.Len())
+	}
+
+	if err := k.check("plan-display"); err == nil || !strings.Contains(err.Error(), "could not write output") {
+		t.Fatalf("check = %v, want the failed write", err)
+	}
+}
+
+// keepIn runs keepOutputs after the step last, and returns the error, the number
+// of the outputs and the log.
+func keepIn(t *testing.T, r *phaseRun, last *protocol.Step) (int, string, error) {
+	t.Helper()
+
+	var text strings.Builder
+
+	log := launcher.NewMasker(func(b []byte) error {
+		text.Write(b)
+
+		return nil
+	})
+
+	kept, err := r.keepOutputs(t.Context(), last, log)
+	defer kept.close()
+
+	closeErr := log.Close()
+	if closeErr != nil {
+		t.Fatalf("close the log: %v", closeErr)
+	}
+
+	return len(kept), text.String(), err
+}
+
+// planRun returns a run of a plan phase with steps.
+func planRun(t *testing.T, steps ...protocol.Step) *phaseRun {
+	t.Helper()
+
+	a := assignmentOf("", "")
+	a.Steps = steps
+
+	return guardRun(t, newGuardTransport(), a)
+}
+
+// displayFrom returns a step whose readable plan comes from the program args.
+func displayFrom(name string, args ...string) protocol.Step {
+	s := stepOf()
+	s.Name = name
+	s.Outputs = []protocol.Output{{Kind: "plan-display", Path: "", Args: args, Needed: false}}
+
+	return s
+}
+
+// TestKeepOutputsRefusesHostilePrograms sends hostile outputs of a step that an
+// earlier launcher ran. That step never came to the check before a start.
+func TestKeepOutputsRefusesHostilePrograms(t *testing.T) {
+	t.Parallel()
+
+	forged := displayFrom("one", "echo", "forged")
+	forged.Outputs[0].Kind = "plan-apply"
+
+	for name, steps := range map[string][]protocol.Step{
+		"the plan to apply":     {forged, displayFrom("two", "true")},
+		"a relative path":       {displayFrom("one", "bin/tofu"), stepOf()},
+		"a kind that is double": {displayFrom("one", "echo", "a"), displayFrom("two", "echo", "b")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			kept, text, err := keepIn(t, planRun(t, steps...), &steps[1])
+			if err == nil || !strings.Contains(err.Error(), "is not valid") || kept != 0 || text != "" {
+				t.Fatalf("error = %v, outputs = %d, log = %q, want a refusal and no start", err, kept, text)
+			}
+		})
+	}
+}
+
+// credentialRun returns a run whose step plan ended and left credential files,
+// and the path of their directory.
+func credentialRun(t *testing.T) (*phaseRun, *protocol.Step, string) {
+	t.Helper()
+
+	step := displayFrom("plan", "true")
+	r := planRun(t, step)
+
+	if err := r.beginStepDir(0); err != nil {
+		t.Fatalf("beginStepDir: %v", err)
+	}
+
+	name := filepath.Base(r.stepDirPath)
+	if err := r.stepRootDir.WriteFile(name+"/credentials", []byte("secret"), 0o600); err != nil {
+		t.Fatalf("write the credentials: %v", err)
+	}
+
+	return r, &step, filepath.Join(r.stepRootDir.Name(), name)
+}
+
+// TestKeepOutputsRemovesTheCredentials checks that the directory with the
+// credential files of the step is gone when the program starts.
+func TestKeepOutputsRemovesTheCredentials(t *testing.T) {
+	t.Parallel()
+
+	r, step, dir := credentialRun(t)
+
+	// The step is not in the local state, so the start of the program fails: the
+	// test reads what the launcher did before it.
+	if _, text, err := keepIn(t, r, step); err == nil || !strings.Contains(text, `runs ["true"]`) {
+		t.Fatalf("error = %v, log = %q, want the program that does not start", err, text)
+	}
+
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat of the directory = %v, want no directory", err)
+	}
+}
+
+// TestNoProgramStartsBesideCredentials checks that no program starts when the
+// launcher cannot remove the credential files.
+func TestNoProgramStartsBesideCredentials(t *testing.T) {
+	t.Parallel()
+
+	r, step, _ := credentialRun(t)
+	if err := r.stepRootDir.Close(); err != nil {
+		t.Fatalf("close the step root: %v", err)
+	}
+
+	if _, text, err := keepIn(t, r, step); err == nil || text != "" || !r.sandboxFailed() {
+		t.Fatalf("error = %v, log = %q, sandbox failed = %v; want a failed sandbox and no start", err, text,
+			r.sandboxFailed())
+	}
+}
+
+// TestOutputProgramIsAPartOfTheLastStep checks the step that runs a program.
+func TestOutputProgramIsAPartOfTheLastStep(t *testing.T) {
+	t.Parallel()
+
+	step := displayFrom("plan", "tofu", "show")
+	step.Dir, step.ChangesResources = "net", true
+
+	got := outputProgram(&step, "last", step.Outputs[0])
+	if got.Name != "last" || !slices.Equal(got.Args, []string{"tofu", "show"}) || got.Dir != "net" ||
+		got.Outputs != nil || got.ChangesResources {
+		t.Fatalf("program = %+v, want a part of the last step with no output and no change", got)
+	}
+
+	if step.Name != "plan" || len(step.Outputs) != 1 {
+		t.Fatalf("step = %+v, want no change", step)
+	}
+}
+
+// TestRunOutputRefusesAnotherUser gives a command with another credential to
+// the start of a program.
+func TestRunOutputRefusesAnotherUser(t *testing.T) {
+	t.Parallel()
+
+	step := displayFrom("plan", "true")
+	r := planRun(t, step)
+	log := launcher.NewMasker(func([]byte) error { return nil })
+
+	cmd := exec.CommandContext(t.Context(), "true")
+	cmd.SysProcAttr = new(syscall.SysProcAttr)
+	cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1, Gid: 1, Groups: nil, NoSetGroups: false}
+
+	res := r.runOutput(t.Context(), &step, cmd, nil, log)
+	if cmd.Process != nil || res.reason != "the step command does not run as the user of the launcher." {
+		t.Fatalf("result = %+v, started = %v, want a refusal", res, cmd.Process != nil)
+	}
+
+	if n := guardRefusals(t, r); n != 1 {
+		t.Fatalf("refusals = %d, want 1", n)
 	}
 }

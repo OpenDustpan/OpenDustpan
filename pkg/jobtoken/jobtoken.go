@@ -33,10 +33,12 @@ import (
 
 // MaxLifetime is the deadline that runner.LimitsFor gives for the longest
 // phase that job.ValidateSteps accepts: job.MaxSteps steps, each with
-// job.MaxStepTimeout and the grace period of a step that changes resources.
+// job.MaxStepTimeout and the grace period of a step that changes resources, and
+// one program that writes an output.
 // Token.Validate uses it as the backstop at read time. The live checks of the
 // claim and the lease end a token earlier.
-const MaxLifetime = runner.StartAllowance + job.MaxSteps*(job.MaxStepTimeout+runner.GraceChanges) + runner.ReportTime
+const MaxLifetime = runner.StartAllowance + job.MaxSteps*(job.MaxStepTimeout+runner.GraceChanges) +
+	job.MaxStepTimeout + runner.GraceOther + runner.ReportTime
 
 // Sentinel errors returned by this package and by Store implementations.
 var (

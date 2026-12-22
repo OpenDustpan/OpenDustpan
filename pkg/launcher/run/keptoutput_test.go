@@ -55,6 +55,44 @@ func TestAProgramWritesTheReadablePlan(t *testing.T) {
 	if err != nil || len(left) != 0 {
 		t.Fatalf("files = %v, %v, want no file of the output", left, err)
 	}
+
+	wantNoOpenFile(t, cfg.WorkDir)
+}
+
+// wantNoOpenFile checks that this process has no open file of an output in dir.
+func wantNoOpenFile(t *testing.T, dir string) {
+	t.Helper()
+
+	const fds = "/proc/self/fd"
+
+	entries, err := os.ReadDir(fds)
+	if err != nil {
+		t.Logf("cannot list the open files: %v", err)
+
+		return
+	}
+
+	for _, e := range entries {
+		// A descriptor of another test can close at any time.
+		if name, err := os.Readlink(filepath.Join(fds, e.Name())); err == nil &&
+			strings.HasPrefix(name, filepath.Join(dir, "output-")) {
+			t.Errorf("the file %q is open after the run", name)
+		}
+	}
+}
+
+// TestAProgramAboveItsTimeoutStoresNoPlan checks a program that ends with
+// success after the launcher stopped it at its timeout.
+func TestAProgramAboveItsTimeoutStoresNoPlan(t *testing.T) {
+	t.Parallel()
+
+	step := planStep("plan", "true", programOutput("trap 'echo late; exit 0' INT; while :; do sleep 0.05; done"))
+	step.Timeout = protocol.FromStd(time.Second)
+
+	f := newFake(step)
+	wantExit(t, config(t, f), launcher.ExitOK)
+	wantFailed(t, f, `the program of output "plan-display" failed: `)
+	wantNoPlan(t, f, "failed: ")
 }
 
 // TestAProgramGetsNoCredentials checks that the program of an output gets no
