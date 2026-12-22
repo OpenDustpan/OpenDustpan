@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -22,6 +23,8 @@ func profileCases() []suiteCase {
 		{"the jobs of another namespace do not block the delete of a profile", testProfileOfOtherJobs},
 		{"a damaged job blocks the delete of a profile until its cancel", testProfileOfDamagedJob},
 		{"an escape in the stored job does not hide a profile", testProfileEscaped},
+		{"a job in an end state does not block the delete of its profile", testProfileJobStates},
+		{"too many large jobs to check refuse the delete", testProfileUnchecked},
 		{"a job that only names a profile does not block its delete", testProfileOnlyNamed},
 		{"a delete of a profile names at most the limit of jobs", testProfileManyJobs},
 		{"a create refuses a deleted profile and stores nothing", testCreateDeletedProfile},
@@ -130,6 +133,60 @@ func testProfileEscaped(t *testing.T, h Harness) {
 		if err := deleteProfile(t, h, f, baseProfile); !errors.Is(err, profile.ErrInUse) {
 			t.Errorf("delete of a profile that a job names as %s = %v, want ErrInUse", escaped, err)
 		}
+	}
+}
+
+// testProfileJobStates puts a job in each state of job.States, so that a store
+// cannot miss a new state.
+func testProfileJobStates(t *testing.T, h Harness) {
+	t.Helper()
+
+	setUp(t, h)
+
+	for i, state := range job.States() {
+		f := freshNamespace(t, h, "state-"+strconv.Itoa(i))
+		create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+
+		if err := h.Domain.SetJobStates(t.Context(), f.fence.Namespace, state); err != nil {
+			t.Fatalf("SetJobStates(%s) = %v", state, err)
+		}
+
+		var want error
+		if !state.Terminal() {
+			want = profile.ErrInUse
+		}
+
+		if err := deleteProfile(t, h, f, baseProfile); !errors.Is(err, want) {
+			t.Errorf("delete of a profile of a job in the state %s = %v, want %v", state, err, want)
+		}
+	}
+}
+
+// testProfileUnchecked makes the bodies of the jobs that name a profile larger
+// than a delete reads. No job reads the profile, but the store cannot know it.
+func testProfileUnchecked(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.WriteState == nil {
+		t.Skip("the store in memory holds no text of a job")
+	}
+
+	f := setUp(t, h)
+
+	for range 5 {
+		j := newJob(f.unit, job.OperationPlan, "")
+		j.Spec.Profiles, j.Reason = nil, "see "+baseProfile
+		stored := create(t, h, f, j, nil)
+
+		large := baseProfile + strings.Repeat("x", 14<<20)
+		if err := h.Domain.ReplaceInJobBody(t.Context(), stored.ID, baseProfile, large); err != nil {
+			t.Fatalf("ReplaceInJobBody = %v", err)
+		}
+	}
+
+	var inUse *profile.InUseError
+	if err := deleteProfile(t, h, f, baseProfile); !errors.As(err, &inUse) || !inUse.JobsUnchecked {
+		t.Fatalf("delete = %v, want an InUseError for jobs that nobody checked", err)
 	}
 }
 

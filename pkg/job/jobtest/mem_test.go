@@ -576,6 +576,21 @@ func (m *memDB) SetJobUnitID(_ context.Context, id job.ID, unitID string) error 
 	return nil
 }
 
+// SetJobStates implements jobtest.Domain. It replaces the state of each stored
+// job of ns with no check.
+func (m *memDB) SetJobStates(_ context.Context, ns namespace.Name, state job.State) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, j := range m.jobs {
+		if j.Spec.Unit.Namespace() == ns {
+			j.State = state
+		}
+	}
+
+	return nil
+}
+
 // SetJobOperation implements jobtest.Domain. The store in memory keeps no
 // operation column and no inventory, so no case that calls it runs on it.
 func (m *memDB) SetJobOperation(_ context.Context, id job.ID, _ durable.ID) error {
