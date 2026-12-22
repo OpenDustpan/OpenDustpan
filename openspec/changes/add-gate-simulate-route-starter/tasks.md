@@ -6,13 +6,17 @@
 
 - [ ] 1.1 Add failing API tests in NEW file internal/api/gate_simulate_test.go for simulate per-record old and new outcomes with draft gates and approval rules. Check: TestSimulateDraftAgainstStoredRecords fails on main.
 - [ ] 1.2 Add failing tests in NEW file internal/api/gate_simulate_skip_test.go for skipped records with no trace and no side effects, including a write side-effect draft and a schema-unknown record. Check: TestSimulateSkipsUnreadableChanges fails on main.
-- [ ] 1.3 Add failing tests in NEW file pkg/gate/packs_test.go for pack list, pack install in evaluate mode, all-or-nothing enforce refusal, name conflict, same-version reinstall, and designed-against wording. Check: TestStarterPackInstallsEvaluateOnly fails on main.
+- [ ] 1.3 Add failing tests in NEW file pkg/gate/packs_test.go for pack list, pack install in evaluate mode, the refusal of enforce mode, an ID conflict, an install after a delete, and designed-against wording. Check: TestStarterPackInstallsEvaluateOnly fails on main.
 - [ ] 1.4 Add failing tests in NEW file pkg/gate/simulate_test.go for one-snapshot replay with timeout and cancel, for 1,000-record refusal without truncation, and for two concurrent installs of one pack. Check: TestSimulateSnapshotTimeout and TestPackInstallRace fail on main.
 
 ## 2. Build
 
-- [ ] 2.1 Build the simulate route in NEW file internal/api/gate_simulate.go with its authorization action and record filter of decision point, time range and 1,000 limit. Check: POST /api/dustpan/v1/namespaces/{namespace}/gates/simulate with namespace:read-gates returns stored and new results with no writes.
-- [ ] 2.2 Ship starter packs in NEW file pkg/gate/packs.go as versioned data with list, atomic install and pack tests. Check: GET packs with namespace:read-gates and POST packs install with namespace:manage-gates; pack install makes only evaluate mode gates with test files run by gate.RunTestFile.
+- [ ] 2.0a Add the action `namespace:simulate-gates` and give it to the built-in namespace administrator only. Check: a test of the built-in roles fails when another role holds it.
+- [ ] 2.0b Store the stable IDs of the principal, its groups and the unit in the decision record. Check: a conformance test of the record store reads them back, and a record with none is skipped by a simulation.
+- [ ] 2.0c Put a draft in the place of the live gate with its scope and ID, and list each replaced gate in the answer. Check: a test with a live deny and a draft allow gives allow and names the live gate.
+
+- [ ] 2.1 Build the simulate route in NEW file internal/api/gate_simulate.go with its authorization action and record filter of decision point, time range and 1,000 limit. Check: POST /api/dustpan/v1/namespaces/{namespace}/gates/simulate with namespace:simulate-gates returns stored and new results with no writes.
+- [ ] 2.2 Ship starter packs in NEW file pkg/gate/packs.go as versioned data with list, atomic install and pack tests. Check: GET packs with namespace:read-gates and `POST /api/dustpan/v1/namespaces/{namespace}/gate-packs/{id}/install` with namespace:manage-gates; pack install makes only evaluate mode gates with test files run by gate.RunTestFile.
 - [ ] 2.3 Write the docs page in NEW file docs/gates-simulate.md in the same pull request. Check: Docs page for simulate and starter packs passes make docs-lint.
 
 ## 3. Side effects (computed from main)
@@ -34,4 +38,4 @@
 - [x] Record the list as an API route that neither CLI calls in `e2e/coverage_gate.go`. Check: `TestGatePackCoverage` fails if the route has no entry for `TestGatePackCatalog`. The real server test still runs on both stores.
 - [x] Check `internal/api/server/gate_packs.go`, `gate_config.go` and `operations.go`. Check: remove the read action and run `TestListGatePacks` in `internal/api/server/gate_packs_test.go`. It must fail. That test and `TestGatePackFailedAuthorization` check the denial entries.
 - [x] Check the list example in `docs/reference/gate-config-api.md` with `make docs-lint`.
-- [ ] The full change still needs the install transaction, version history and replay. Resolve the simulate action difference with ADR 230 before that work. The gate configuration and decision record read changes are archived.
+- [ ] The full change still needs the simulate action, the stable IDs in the record and the replay. The simulate action is namespace:simulate-gates (ADR 230). The gate configuration and decision record read changes are archived.

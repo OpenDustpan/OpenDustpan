@@ -58,15 +58,27 @@ When a trigger save makes a follows cycle, the server SHALL refuse the save with
 
 ### Requirement: Deep chain stops
 
-While a trigger chain is deeper than 10, the server SHALL refuse each further trigger start.
+Before the dispatcher starts the followers of a source, it SHALL walk the chain of enabled follows triggers above the source in the stored rows. The depth of a follower is the number of follows triggers on the longest path that ends at it. The walk SHALL go level by level and visit each unit at most once in a level, so many triggers on each unit do not multiply its cost. A unit in level 11 means a cycle or a depth above 10. The server SHALL refuse the start of a follower when the path to it has a cycle or its depth is above 10. A save cannot store such a cycle, but a row of another version or of a restored backup can.
 
 #### Scenario: Depth above 10
-- **WHEN** a trigger chain goes deeper than 10
-- **THEN** the dispatcher refuses the start, writes one audit entry and one log line, and names the loop
+- **WHEN** the depth of a follower is 11
+- **THEN** the dispatcher refuses the start, writes one audit entry and one log line, and names the depth and the limit
 
-#### Scenario: Manual fire resets depth
-- **WHEN** a person fires a trigger by hand inside a deep chain
-- **THEN** the fired start runs at depth zero
+#### Scenario: Stored cycle
+- **WHEN** a path above the follower holds a cycle, with or without the source in it
+- **THEN** the dispatcher refuses the start, writes one audit entry and one log line, and names the units of the cycle in order
+
+#### Scenario: Two sources of one unit
+- **WHEN** a unit on the path follows two sources, one at depth 2 and one at depth 9
+- **THEN** the depth of the unit is 10
+
+#### Scenario: Chain that cannot be read
+- **WHEN** the read of the chain fails
+- **THEN** the dispatcher starts nothing
+
+#### Scenario: Manual fire
+- **WHEN** a person fires a trigger by hand inside such a chain
+- **THEN** the start goes on, because one person starts one plan
 
 ### Requirement: Depth refusal fail-closed
 
