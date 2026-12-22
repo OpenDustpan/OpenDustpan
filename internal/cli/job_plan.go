@@ -155,8 +155,9 @@ func parseJobPlan(args []string, stderr io.Writer) (jobPlanTarget, error) {
 	fs := flag.NewFlagSet(jobPlanCommand, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		if _, err := fmt.Fprintf(stderr, "Usage: opendustpan %s %s\n"+
-			"Set DUSTPAN_ADMIN_TOKEN to an access token with job:read-plans.\n", jobPlanCommand, jobPlanUsage); err != nil {
+		_, err := fmt.Fprintf(stderr, "Usage: opendustpan %s %s\n"+
+			"Set DUSTPAN_ADMIN_TOKEN to an access token with job:read-plans.\n", jobPlanCommand, jobPlanUsage)
+		if err != nil {
 			return
 		}
 
