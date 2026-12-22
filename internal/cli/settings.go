@@ -602,7 +602,7 @@ var Settings = []*Setting{
 			"for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and "+
 			"unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. "+
 			"The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, "+
-			"also inside a range. It checks this when a person sets the server URL and at each connection.",
+			"also inside a range. It checks this when a person sets the server address and at each connection.",
 	).WithFile("cas.allowedRanges"),
 	stringSetting(
 		"oidc-issuer", "DUSTPAN_OIDC_ISSUER", "",

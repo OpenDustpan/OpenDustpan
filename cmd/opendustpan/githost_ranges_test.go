@@ -12,22 +12,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 )
 
-// TestServeRefusesHostileGitHostRanges sends a range that opens the loopback
+// TestServeRefusesHostileRanges sends a range that opens the loopback
 // interface, the link-local interface, the metadata address or the whole
 // network to the check of the flags, as the flag, as the environment variable
-// and as the key of the configuration file. Each source must fail the start
+// and as the key of the configuration file, for the ranges of a Git host and of a
+// CAS server. Each source must fail the start
 // with the check of this layer, whatever the layers behind it do.
 //
 //nolint:paralleltest // The command reads process environment, so this test sets it and runs in order.
-func TestServeRefusesHostileGitHostRanges(t *testing.T) {
+func TestServeRefusesHostileRanges(t *testing.T) {
 	refuseHostileRanges(t, "git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES",
 		func(list string) string { return "git-host-allowed-ranges: \"" + list + "\"\n" })
-}
-
-// TestServeRefusesHostileCASRanges does the same for the ranges of a CAS server.
-//
-//nolint:paralleltest // The command reads process environment, so this test sets it and runs in order.
-func TestServeRefusesHostileCASRanges(t *testing.T) {
 	refuseHostileRanges(t, "cas-allowed-ranges", "DUSTPAN_CAS_ALLOWED_RANGES",
 		func(list string) string { return "cas.allowedRanges: \"" + list + "\"\n" })
 }
@@ -72,7 +67,7 @@ func refuseHostileRanges(t *testing.T, name, variable string, file func(list str
 
 	for _, src := range sources {
 		for _, list := range ranges {
-			t.Run(src.name+" "+list, func(t *testing.T) {
+			t.Run(name+" "+src.name+" "+list, func(t *testing.T) {
 				setServeEnv(t, testKeyBase64())
 
 				ctx, cancel := context.WithTimeout(t.Context(), deadline)
