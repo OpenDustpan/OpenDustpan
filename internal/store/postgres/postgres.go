@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/startsignal"
@@ -229,12 +230,20 @@ func liveSchemaName(searchPath string) string {
 // readFailoverSettings). It also sets the search path of each new connection.
 // The other pgxpool settings of the URL stay as the URL gives them.
 func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
+	// Defense in depth: each command checks the form of the URL before it opens
+	// the store, and ParseConfig checks it again. This check stays because the
+	// store does not rely on its caller, and because the error of a failover
+	// setting shows a value of the query.
+	if err := pgtransport.CheckURL(url); err != nil {
+		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
+	}
+
 	plan, err := readFailoverSettings(url)
 	if err != nil {
 		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
 	}
 
-	cfg, err := pgxpool.ParseConfig(url)
+	cfg, err := pgtransport.ParseConfig(url)
 	if err != nil {
 		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
 	}
