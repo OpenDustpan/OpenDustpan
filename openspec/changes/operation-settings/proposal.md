@@ -83,7 +83,8 @@ for a refusal. Keep secret values out of the result.
   repository rules. ADR 438 records this change
   and the change to ADR 417 decision 3.
 - ADR 101 decision 8 and ADR 103 decision 8: a change of the custom steps of a
-  unit needs `unit:define-steps`. This change asks for the same action for each
+  unit needs `unit:define-steps`. ADR 438 changes ADR 101 decision 8: the
+  commands can also come from the settings file or from a selected profile. This change asks for the same action for each
   choice that decides which commands run.
 - ADR 418 (owner), current rule "this ADR". Decision 1: "Trusted (default)
   uses the trusted settings." Decision 6: "Automatic mode never applies to a
