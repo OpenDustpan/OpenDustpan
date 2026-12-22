@@ -2,6 +2,8 @@ package agent_test
 
 import (
 	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,5 +108,41 @@ func TestProbeUsageCalls(t *testing.T) {
 				t.Errorf("%s attempt %d", name, attempt)
 			}
 		}
+	}
+}
+
+// TestProbeUsageHostileFields sends each bad field directly to the check of the
+// record, without the store and its column checks.
+func TestProbeUsageHostileFields(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*agent.ProbeUsage){
+		"zero time":     func(r *agent.ProbeUsage) { r.At = time.Time{} },
+		"epoch":         func(r *agent.ProbeUsage) { r.At = time.UnixMilli(0) },
+		"wrapped time":  func(r *agent.ProbeUsage) { r.At = time.Unix(22<<54, 0) },
+		"probe":         func(r *agent.ProbeUsage) { r.Probe = "../canary" },
+		"empty model":   func(r *agent.ProbeUsage) { r.Model = "" },
+		"blank model":   func(r *agent.ProbeUsage) { r.Model = "  " },
+		"hidden model":  func(r *agent.ProbeUsage) { r.Model = "a\u200bb" },
+		"invalid UTF-8": func(r *agent.ProbeUsage) { r.Model = "a\xff" },
+		"long model":    func(r *agent.ProbeUsage) { r.Model = strings.Repeat("x", 1025) },
+		"negative":      func(r *agent.ProbeUsage) { r.Usage.OutputTokens = -1 },
+		"above limit":   func(r *agent.ProbeUsage) { r.Usage.InputTokens = math.MaxInt64/28 + 1 },
+		"request ID":    func(r *agent.ProbeUsage) { r.ProviderRequestID = "a\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := agent.ProbeUsage{
+				Probe: "probe-A", Check: "auth", Attempt: 1, Model: "model", ProviderRequestID: "",
+				Usage: agent.Usage{InputTokens: 0, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0},
+				At:    time.Unix(1, 0),
+			}
+			if err := r.Validate(); err != nil {
+				t.Fatalf("a valid record = %v, want nil", err)
+			}
+			change(&r)
+			if err := r.Validate(); !errors.Is(err, agent.ErrInvalid) {
+				t.Fatalf("Validate = %v, want ErrInvalid", err)
+			}
+		})
 	}
 }

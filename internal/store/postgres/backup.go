@@ -2590,8 +2590,8 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	return checkStagedForgeLinks(ctx, pool, staging)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
-// and of the agent records and their sponsors.
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the agent records and their sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(
 	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
 ) error {
@@ -2599,7 +2599,11 @@ func checkStagedTrustAndAgentRecords(
 		return err
 	}
 
-	return checkStagedAgentRecords(ctx, pool, staging)
+	if err := checkStagedAgentRecords(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	return checkStagedProbeUsage(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass
