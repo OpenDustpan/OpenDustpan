@@ -43,7 +43,7 @@ func TestApplyBreakGlassOnlyPassesRuleFailed(t *testing.T) {
 		spy := &spyBreakGlassStore{uses: 0}
 		var (
 			svc Service
-			run stateWriteRun
+			run gateRun
 			rec Record
 		)
 
@@ -93,7 +93,7 @@ func TestDecideOnlyErrors(t *testing.T) {
 		}
 
 		var (
-			run stateWriteRun
+			run gateRun
 			rec Record
 		)
 
@@ -116,7 +116,7 @@ func TestApplyBreakGlassNoRefusalUsesNoPass(t *testing.T) {
 	spy := &spyBreakGlassStore{uses: 0}
 	var (
 		svc Service
-		run stateWriteRun
+		run gateRun
 		rec Record
 	)
 
