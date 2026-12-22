@@ -126,7 +126,7 @@ func (p jobProfiles) CheckLocation(ctx context.Context, unit identity.Object, l 
 		// does not rely on that API.
 		return fmt.Errorf("%w: nobody approved this code location of the unit: a person with the actions "+
 			"profile:attach and profile:open on the profiles of the unit must save the settings of the unit again "+
-			"with no other change", job.ErrSecretsWithheld)
+			"and name the connection in them", job.ErrSecretsWithheld)
 	default:
 		return nil
 	}

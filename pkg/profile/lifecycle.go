@@ -45,6 +45,9 @@ type InUseError struct {
 	// number above MaxNamedJobs means that there can be more.
 	Jobs      map[job.ID]identity.Object
 	JobsCount int
+	// JobsUnchecked reports that the server did not check all jobs that did not
+	// end, because they are too large together.
+	JobsUnchecked bool
 }
 
 // Error implements error.
@@ -69,6 +72,11 @@ func (e *InUseError) Error() string {
 	if e.JobsCount > 0 {
 		reasons = append(reasons, "jobs that did not end read it: "+e.jobNumber()+e.jobNames()+
 			": wait for each one or cancel it, then delete the profile")
+	}
+
+	if e.JobsUnchecked {
+		reasons = append(reasons, "the server cannot check all jobs that did not end, because they are too large: "+
+			"wait until some of them end or cancel them, then delete the profile")
 	}
 
 	return "profile " + string(e.Profile) + " is in use: " + strings.Join(reasons, "; ")

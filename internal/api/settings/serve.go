@@ -161,8 +161,7 @@ func (h *Handler) replace(
 		return unitsettingssvc.View{}, authErr
 	}
 
-	in.Approval, err = h.approve(r, p, &cur, &in)
-	if err != nil {
+	if err = h.approve(r, p, &cur, &in); err != nil {
 		return unitsettingssvc.View{}, err
 	}
 
@@ -272,7 +271,7 @@ func (h *Handler) resetSettings(
 
 	// A reset removes the code location, so it needs what a change of it needs.
 	// It also removes the approval.
-	if _, err := h.approve(r, p, &cur, nil); err != nil {
+	if err := h.approve(r, p, &cur, nil); err != nil {
 		h.writeError(ctx, w, err)
 
 		return

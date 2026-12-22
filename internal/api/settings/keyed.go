@@ -144,7 +144,7 @@ func (h *Handler) preflight(
 
 	// A replay changes no location, so a location that is the one of the unit now
 	// passes here. Another one needs the actions on the profiles again.
-	if _, err = h.approve(r, p, &cur, &in); err != nil {
+	if err = h.approve(r, p, &cur, &in); err != nil {
 		return unitsettingssvc.View{}, err
 	}
 

@@ -13,26 +13,24 @@ import (
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
-// approve checks the write of next over cur, and returns the approval of the code
-// location after the write for the store. A nil next is a reset. A job of the unit gives the
-// profiles of the unit to the code of this location. So a change of the location
-// needs the actions of an attach on each profile that covers the unit, and
-// unit:manage is not enough.
+// approve checks the write of next over cur, and sets next.Approval, the approval
+// of the code location after the write, for the store. A nil next is a reset. A
+// job of the unit gives the profiles of the unit to the code of this location. So
+// a change of the location needs the actions of an attach on each profile that
+// covers the unit, and unit:manage is not enough.
 //
 // A write that keeps the location passes with no action on the profiles. For a unit
-// that a profile covers, it approves the location only when the caller holds the
-// actions and the write changes no other setting. A new default connection of the
-// namespace changes the location with no write, and a save of another field must
-// not approve it unseen.
+// that a profile covers, a write approves the location only when the caller holds
+// the actions and has seen the connection (seenConnection).
 //
 // Defense in depth: the start of a job and each open of a profile compare the
 // location with the approved one. This check stays so that a refused write
 // changes nothing, and it does not rely on them.
 func (h *Handler) approve(
 	r *http.Request, p identity.Principal, cur *unitsettingssvc.View, next *unitsettings.Settings,
-) (*unitsettings.Approval, error) {
+) error {
 	if h.coverage == nil {
-		return nil, nil //nolint:nilnil // no profiles
+		return nil
 	}
 
 	ctx := r.Context()
@@ -60,28 +58,30 @@ func (h *Handler) approve(
 
 	ids, err := h.coverage.CheckLocation(ctx, profileattachsvc.LocationChecks{Must: must, May: may}, unit, first)
 	if kept && (errors.Is(err, identity.ErrDenied) || errors.Is(err, profile.ErrInvalid)) {
-		return nil, nil //nolint:nilnil // the write keeps the stored approval
+		return nil // The write keeps the stored approval.
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("check the profiles of the unit: %w", err)
+		return fmt.Errorf("check the profiles of the unit: %w", err)
 	}
 
-	if kept && len(ids) > 0 && !sameSettings(&cur.Settings, next) {
-		return nil, nil //nolint:nilnil // the write keeps the stored approval
+	if next != nil && (len(ids) == 0 || seenConnection(cur, next, after)) {
+		next.Approval = &unitsettings.Approval{Location: after, Attachments: ids}
 	}
 
-	return &unitsettings.Approval{Location: after, Attachments: ids}, nil
+	return nil
 }
 
-// sameSettings reports whether the write of next changes no setting of cur.
-func sameSettings(cur, next *unitsettings.Settings) bool {
-	if next == nil {
-		return cur.Version == 0
-	}
+// seenConnection reports whether the caller of the write of next knows the
+// connection of the location after. A new default connection of the namespace
+// changes the location with no write, and it changes no version. A client that
+// sends the same settings again, or changes another field, must not approve it.
+// So a connection that is not the approved one must be in the write by its ID,
+// unless the write sets the first repository of the unit.
+func seenConnection(cur *unitsettingssvc.View, next *unitsettings.Settings, after unitsettings.ApprovedLocation) bool {
+	approved := cur.Settings.Approved
 
-	written := next.Canonical()
-	written.Approved = cur.Approved
-
-	return unitsettings.Equal(cur, &written)
+	return next.CodeLocation.Connection != "" ||
+		(approved.Repository != "" && approved.Connection == after.Connection) ||
+		cur.LocationNow().Repository == ""
 }

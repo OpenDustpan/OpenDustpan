@@ -286,7 +286,7 @@ other.
   a new writer that skips the check gets a location that no job can use. The service
   approves a location in three cases: no profile covers the unit, the caller has the
   profile actions, or the write is an accepted first location. The transaction of the
-  write reads the attachments again, and it answers 409 when they are not the ones of
+  write reads the attachments again, and it answers 412 when they are not the ones of
   the check.
 - **No approval.** An empty approved location on a covered unit refuses the job. No read and
   no restore fills it. Both columns are in both baselines, in the backup and in the
@@ -296,17 +296,18 @@ other.
   no other field changed. The guide says to read the locations of the units before an
   attach, and again after it: a person with `unit:manage` can change the location of a
   unit until the attach.
-- **A save of another field.** A new default connection of the namespace changes the
-  location with no write. A save that changes another field keeps the stored location,
-  also for a caller with the profile actions. Only a save of the same settings approves
-  the new location, so nobody approves it unseen.
+- **A new default connection.** It changes the location with no write and with no new
+  version of the settings. So a person approves it only when the write names the
+  connection by its ID. A save with an empty connection keeps the stored location, also
+  for a caller with the profile actions. A client that sends the same settings again
+  approves nothing unseen. The first repository of a unit is the one exception.
 - **A move into an attached collection.** The move keeps the approved location. ADR 203
   decision 4 accepts the profile for each unit in the collection. The guide says to read
   the location of a unit before a move.
 - **The start and each open.** `CheckLocation` compares the job with the settings and
   with the stored location. A change of the default connection of the namespace changes
   no row, so the comparison finds it. The error says that a person with `profile:attach`
-  and `profile:open` on the profiles saves the settings of the unit again.
+  and `profile:open` on the profiles saves the settings again and names the connection.
 - **The protected branches.** The source filter needs `namespace:manage-runners` today and no
   profile action. A holder of that action can make a branch protected. The same person
   can make a runner pool, and a runner reads what it gets for a job. The guide names the
@@ -402,8 +403,11 @@ different from the job after a restore.
   fails the start with `profile.ErrNotFound`, and no job exists.
 - **Delete.** The transaction of the delete reads the jobs of the namespace that are
   not terminal and whose body holds the ID of the profile, as text or with a JSON
-  escape, and decodes them. The read stops after 11 readers or 100 rows, so a delete
-  holds the lock of the namespace for a bounded time. `InUseError.Jobs` names at most
+  escape, and decodes them. A job that names the ID in another field does not block the
+  delete. The read stops after 11 readers. It also stops before the bodies are larger
+  than 64 MiB together: then the delete is refused, and the error says that the server
+  cannot check all jobs. A namespace has at most 1000 open jobs, so a delete holds the
+  lock of the namespace for a bounded time. `InUseError.Jobs` names at most
   10 jobs, and the service leaves out each job that the caller may not read. The
   message gives the number up to 10, also to a caller who may read none of them, as it
   does for attachments. The two writes

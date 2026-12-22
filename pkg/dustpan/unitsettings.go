@@ -122,8 +122,11 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 // newProfileCoverage returns the check of the profiles that cover a unit, or nil
 // for a server with no profile store.
 func newProfileCoverage(svc services, cfg *settings, entries audit.Store) (settingsapi.Coverage, error) {
+	// The nil interface tells the API that the server has no profiles.
+	var none settingsapi.Coverage
+
 	if cfg.profiles.store == nil {
-		return nil, nil //nolint:nilnil // no profiles
+		return none, nil
 	}
 
 	profiles, err := sharedProfileService(svc, cfg)

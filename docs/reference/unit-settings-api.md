@@ -62,10 +62,13 @@ the first profile that the caller lacks, when the caller may read this profile.
 The field `approvedLocation` shows the location that the jobs of the unit can
 use. A write by a caller with these actions sets it, and so does a write when no
 profile covers the unit. A job of a unit with a profile starts only when the
-approved location is the effective one. They differ when someone changes the
-default connection of the namespace. Then a person with these actions sends a
-`PUT` with the same settings and no other change. A `PUT` that changes another
-field keeps the approved location as it is.
+approved location is the effective one.
+
+They differ when someone changes the default connection of the namespace. Then a
+person with these actions sends a `PUT` that names the new connection in
+`codeLocation.connection`. A `PUT` with an empty `codeLocation.connection` does
+not approve a new default connection, so a client that sends the same settings
+again cannot approve it by accident.
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.

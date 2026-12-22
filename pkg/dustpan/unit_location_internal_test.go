@@ -51,13 +51,15 @@ type locationAuthorizer struct {
 
 	open  string
 	reads bool
+	// only, when set, is the one action that each caller holds on a profile.
+	only identity.Action
 }
 
 func (a *locationAuthorizer) Authorize(
 	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
 	switch {
-	case p.Subject == locationOwner, a.open != "" && obj.String() == a.open, action == identity.ActionProfileRead && a.reads:
+	case a.only != "" && action == a.only, p.Subject == locationOwner, a.open != "" && obj.String() == a.open, action == identity.ActionProfileRead && a.reads:
 		return nil
 	case strings.HasPrefix(string(action), "profile:"),
 		action == identity.ActionCollectionCreateUnit && p.Subject != locationMaker:
@@ -107,7 +109,7 @@ func newLocationRig(t *testing.T) *locationRig {
 	t.Helper()
 
 	env := artifactWiring(t)
-	authz := &locationAuthorizer{Authorizer: identity.AdminOnly{}, open: "", reads: false}
+	authz := &locationAuthorizer{Authorizer: identity.AdminOnly{}, open: "", reads: false, only: ""}
 	conns := &movingForge{Store: nil, byDefault: firstConnection}
 
 	env.cfg.authenticator, env.cfg.authorizer = tokenSubject{}, authz
@@ -512,9 +514,18 @@ func TestLocationKeepsOtherWrites(t *testing.T) {
 	r.mustPut(t, locationOwner, "", "acme/infra", "db")
 	withheld("after a save of the owner that changes another field")
 	r.mustPut(t, locationOwner, "", "acme/infra", "db")
+	withheld("after the owner sent the same settings again")
+	r.mustPut(t, locationOwner, "", "acme/other", "db")
+
+	if err := r.starts(t, secondConnection, "acme/other"); !errors.Is(err, job.ErrSecretsWithheld) {
+		t.Errorf("a start after the owner changed only the repository = %v, want ErrSecretsWithheld", err)
+	}
+
+	r.mustPut(t, locationMember, "", "acme/other", "db")
+	r.mustPut(t, locationOwner, secondConnection, "acme/infra", "db")
 
 	if err := r.starts(t, secondConnection, "acme/infra"); err != nil {
-		t.Errorf("a start after the owner saved the same settings again = %v, want nil", err)
+		t.Errorf("a start after the owner named the connection = %v, want nil", err)
 	}
 }
 
@@ -648,4 +659,24 @@ func TestLocationClearedByAnotherWriter(t *testing.T) {
 	before, denials := r.stored(t), r.denials(t)
 	code, body := r.put(t, locationMaker, firstConnection, "evil/infra", "")
 	r.refused(t, code, body, before, denials)
+}
+
+// TestLocationNeedsBothActions proves that one action of an attach is not enough.
+func TestLocationNeedsBothActions(t *testing.T) {
+	t.Parallel()
+
+	for _, only := range []identity.Action{identity.ActionProfileAttach, identity.ActionProfileOpen} {
+		t.Run(string(only), func(t *testing.T) {
+			t.Parallel()
+
+			r := newLocationRig(t)
+			r.mustPut(t, locationOwner, firstConnection, "acme/infra", "")
+			r.attach(t, "app", r.unit)
+			r.authz.only = only
+
+			before, denials := r.stored(t), r.denials(t)
+			code, body := r.put(t, locationMember, firstConnection, "evil/infra", "")
+			r.refused(t, code, body, before, denials)
+		})
+	}
 }
