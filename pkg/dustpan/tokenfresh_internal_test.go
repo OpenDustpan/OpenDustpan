@@ -85,7 +85,9 @@ func TestTokenFreshCheck(t *testing.T) {
 type silentSessions struct{}
 
 // Now returns the fixed time of the cases.
-func (silentSessions) Now() time.Time { return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC) }
+func (silentSessions) Now() time.Time {
+	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+}
 
 func (silentSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
