@@ -100,9 +100,9 @@ type Store struct {
 	// snapshotBegin is the statement that starts a snapshot read: BEGIN, then
 	// the lock that makes the read wait for a restore swap (see inSnapshotTx).
 	snapshotBegin string
-	// swapShareLock is the statement that takes the swap lock in shared form
-	// (see inSwapSharedTx).
-	swapShareLock string
+	// swapSharedBegin is the statement that starts a write that holds the swap
+	// lock in shared form: BEGIN, then the lock (see inSwapSharedTx).
+	swapSharedBegin string
 	// beforeLockDelete, when set, runs in the removal of a manual lock between
 	// the read of the lock and the delete, inside the transaction. Tests change
 	// the lock there to reach the changed-lock check. Nil in production.
@@ -287,7 +287,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		swapBeforeLockHook:  nil,
 		betweenProfileReads: atomic.Pointer[func()]{},
 		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
-		swapShareLock:       swapShareLockQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
+		swapSharedBegin:     swapSharedBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
 		beforeLockDelete:    nil,
 		afterSequenceCheck:  nil,
 		stateLockWait:       0,
@@ -1357,14 +1357,24 @@ func (s *Store) inMinimumTx(ctx context.Context, fn func(q *db.Queries) error) e
 // of a row that the swap of a restore copies uses it: the swap and the write
 // never overlap. A lock on the row or on its table is not enough, because a
 // write that waited for it can still name the table that the swap replaced.
+//
+// The lock goes in the message of BEGIN, so it costs no round trip.
 func (s *Store) inSwapSharedTx(ctx context.Context, fn func(q *db.Queries) error) error {
-	return s.runTx(ctx, fn, func(tx pgx.Tx) error {
-		if _, err := statementOf(s.swapShareLock).exec(ctx, tx); err != nil {
-			return fmt.Errorf("wait for a restore swap: %w", err)
+	opts := writeTxOptions()
+	opts.BeginQuery = s.swapSharedBegin
+
+	err := pgx.BeginTxFunc(ctx, s.txs, opts, func(tx pgx.Tx) error {
+		if err := s.checkTxMinimum(ctx, tx); err != nil {
+			return err
 		}
 
-		return s.checkTxMinimum(ctx, tx)
+		return fn(s.queries.WithTx(tx))
 	})
+	if err != nil {
+		return fmt.Errorf("transaction: %w", err)
+	}
+
+	return nil
 }
 
 // writeTxOptions returns the options of a write transaction: READ COMMITTED,
@@ -1570,6 +1580,14 @@ func (s *Store) snapshotOptions() pgx.TxOptions {
 // pgx closes the connection and does not roll it back. The read fails closed.
 func snapshotBeginQuery(live string) string {
 	return "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; " + swapShareLockQuery(live)
+}
+
+// swapSharedBeginQuery returns the statement that starts a write transaction
+// of the level of writeTxOptions on the live schema live: BEGIN, then the swap
+// lock in ACCESS SHARE mode, in one message as in snapshotBeginQuery. A failed
+// lock ends the connection, and the write fails.
+func swapSharedBeginQuery(live string) string {
+	return "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE NOT DEFERRABLE; " + swapShareLockQuery(live)
 }
 
 // swapShareLockQuery returns the statement that takes the swap lock of the live

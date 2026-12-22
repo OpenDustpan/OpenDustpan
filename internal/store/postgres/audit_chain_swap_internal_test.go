@@ -47,7 +47,7 @@ func TestRestoreSwapLosesNoChainRecordWrite(t *testing.T) {
 		early = endsWithoutLockWait(t, other, ended)
 	}
 
-	if _, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
+	if _, err = s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
 		t.Fatalf("swap: %v", err)
 	}
 
