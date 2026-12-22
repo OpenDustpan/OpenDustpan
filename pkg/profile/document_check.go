@@ -223,7 +223,16 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 // walkChildren walks the values of the map n.
 func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(Entry, *yaml.Node)) error {
 	for i := 0; i < len(n.Content); i += pairSize {
+		// The check comes before the text of the path: each leaf holds its whole
+		// path, so one long key would be copied once for each leaf under it.
+		if len(path)+len(n.Content[i].Value) > MaxPathBytes {
+			return pathTooLong(path)
+		}
+
 		child := joinPath(path, n.Content[i].Value)
+		if len(child) > MaxPathBytes {
+			return pathTooLong(path)
+		}
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
 		if err != nil {
@@ -232,6 +241,12 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 	}
 
 	return nil
+}
+
+// pathTooLong refuses a path under parent. The message holds no part of the long
+// path, only its parent, which is within the limit.
+func pathTooLong(parent string) error {
+	return fmt.Errorf("%w: a path under %q has more than %d bytes", ErrLimit, joinPath(topValues, parent), MaxPathBytes)
 }
 
 func leaf(e Entry, n *yaml.Node, count *int, visit func(Entry, *yaml.Node)) error {
