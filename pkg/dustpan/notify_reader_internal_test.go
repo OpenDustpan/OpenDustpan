@@ -814,11 +814,23 @@ func TestReaderNamesTheAllowlist(t *testing.T) {
 	alice := testPrincipal()
 	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
 
+	// The real gate: its error also matches identity.ErrDenied, so the reader must
+	// look for the allowlist first.
+	gate, err := ipallow.NewGate(
+		allowAllAuthorizer{},
+		listedRules{Rules: nil},
+		func(context.Context) (bool, error) { return true, nil },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ipallow.NewGate: %v", err)
+	}
+
 	shop := notify.NewNamespaceScope("ns-shop-2", "shop")
 	denials := &stubDenials{entries: nil, err: nil}
 	r := &notifyReader{
 		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
-		authz: stubAuthz{allow: nil, err: ipallow.ErrAddressNotAllowed}, denials: denials,
+		authz: gate, denials: denials,
 	}
 
 	ok, err := r.CanRead(t.Context(), alice.ID, readerNotification(shop, "opentofu:shop/network"))
@@ -835,4 +847,16 @@ func TestReaderNamesTheAllowlist(t *testing.T) {
 		denials.entries[1].Reason != reasonAddress {
 		t.Fatalf("denial entries = %+v, want two with the reason %q", denials.entries, reasonAddress)
 	}
+}
+
+// listedRules is a store whose every namespace has a list with one address.
+type listedRules struct{ ipallow.Rules }
+
+func (listedRules) NamespaceList(context.Context, namespace.Name) (ipallow.List, error) {
+	list, err := ipallow.ParseList([]string{"192.0.2.1"})
+	if err != nil {
+		return list, fmt.Errorf("parse the list: %w", err)
+	}
+
+	return list, nil
 }

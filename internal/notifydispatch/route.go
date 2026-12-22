@@ -140,8 +140,9 @@ func (d *Dispatcher) managedSubscriptions(
 		// Only lost access suspends here. An IP allowlist refuses each creator of
 		// the namespace, also one who holds each grant, so a suspend would stay
 		// after the list is gone. After an error nobody knows the answer. In both
-		// cases notify.Route decides: it asks the reader again for each
-		// notification that matches, and it sends nothing without access.
+		// cases the subscription stays: notify.Route asks the reader again for
+		// each notification that matches, and creatorLost checks the creator again
+		// before each attempt.
 		refusal, err := d.cfg.Reader.ScopeRefusal(ctx, all[i].CreatedBy, scope)
 		if err == nil && refusal == notify.ReasonCreatorAccess {
 			d.suspendCreator(ctx, fence, all[i], refusal, now)

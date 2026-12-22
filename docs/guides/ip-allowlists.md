@@ -267,14 +267,30 @@ notification of that namespace. The server checks the access of the creator of
 each subscription before it sends. That check has no client address, so the list
 refuses it.
 
-A subscription stays active, and its deliveries show nothing new. The audit log
-has a denied entry that says that an IP allowlist refuses the server. When a
-delivery is pending at the time that you set the list, the server suspends its
-subscription, and the `reason` of the subscription names the IP allowlist.
+If you need the notifications of a namespace, do not set a list on it. The
+audit log has a denied entry that says that an IP allowlist refuses the server.
 
-If you need the notifications of a namespace, do not set a list on it. After
-you delete the list, the active subscriptions send new notifications again.
-Resume each suspended one: see
+After you delete the list or turn the feature off, read `state` of each
+subscription of the namespace:
+
+- `active`: do nothing. The subscription starts again by itself with the next
+  notification. The server does not send the notifications that arrived while
+  the list was on.
+- `suspended`, with a `reason` that names the IP allowlist: resume it. This
+  occurs when a delivery was pending while the list was on.
+
+To resume a subscription, read it and send it back with `state` set to `active`.
+Send the same `version`, `sink` and `filter`. Without `filter`, the subscription
+selects each notification.
+
+```sh
+curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"version":3,"sink":"snk-...","state":"active","filter":{"types":["job.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions/sub-...
+```
+
+The change makes you the creator of the subscription, so the server checks your
+access from then on. See
 [Notification destinations](../reference/notification-destinations-api.md).
 
 ## Which credentials the lists apply to
