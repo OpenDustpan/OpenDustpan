@@ -430,16 +430,17 @@ func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.
 	}
 
 	err = t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
-		ID:            p.ID,
-		NamespaceID:   nsID,
-		Holder:        p.Holder,
-		UnitID:        p.UnitID,
-		OperationKind: p.Kind,
-		RecordID:      p.Record,
-		Reason:        p.Reason,
-		IssuedAtMs:    p.IssuedAtMs,
-		ExpiresAtMs:   p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(),
-		FinalGates:    sqliteBool(p.FinalGates).column(),
+		ID:              p.ID,
+		NamespaceID:     nsID,
+		Holder:          p.Holder,
+		UnitID:          p.UnitID,
+		OperationKind:   p.Kind,
+		RecordID:        p.Record,
+		Reason:          p.Reason,
+		IssuedAtMs:      p.IssuedAtMs,
+		ExpiresAtMs:     p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(),
+		FinalGates:      sqliteBool(p.FinalGates).column(),
+		UnansweredGates: sqliteBool(p.Unanswered).column(),
 	})
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
@@ -475,6 +476,7 @@ func (t *gateTx) UsePass(ctx context.Context, ns namespace.Name, u gatestore.Pas
 	return gatestore.PassRow{
 		ID: row.ID, Holder: row.Holder, UnitID: row.UnitID, Kind: row.OperationKind, Record: row.RecordID,
 		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs, FinalGates: row.FinalGates != 0,
+		Unanswered: row.UnansweredGates != 0,
 	}, true, nil
 }
 
@@ -911,8 +913,9 @@ func (t *gateTx) namespaceID(ctx context.Context, ns namespace.Name) (string, bo
 	return id, true, nil
 }
 
-// checkGateJoin returns gate.ErrFinal when the unit of the move m holds a gate
-// with the ID of a final gate of the collection that it joins.
+// checkGateJoin returns collection.ErrGateConflict when a gate, an approval
+// rule or a path set of the unit of the move m conflicts with one of the
+// collection that the unit joins.
 func checkGateJoin(ctx context.Context, q *db.Queries, m collection.Move) error {
 	unit, err := gate.UnitScope(m.Unit.Namespace, m.Unit.Tool, m.Unit.Name)
 	if err != nil {
@@ -921,7 +924,7 @@ func checkGateJoin(ctx context.Context, q *db.Queries, m collection.Move) error 
 
 	err = gatestore.CheckJoin(ctx, newGateTx(q), unit, gate.CollectionScope(m.To.Namespace, m.To.Name))
 	if err != nil {
-		return fmt.Errorf("check the final gates of the collection: %w", err)
+		return fmt.Errorf("check the gates of the collection: %w", err)
 	}
 
 	return nil

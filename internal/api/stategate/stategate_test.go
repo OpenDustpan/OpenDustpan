@@ -666,6 +666,36 @@ func TestPassOfNeverChoosesAValue(t *testing.T) {
 	}
 }
 
+// TestPassThatALostStoreCannotCheck proves that the audit entry names the pass
+// when the store is lost at the check of the pass. The answer stays the one of
+// a lost store.
+func TestPassThatALostStoreCannotCheck(t *testing.T) {
+	t.Parallel()
+
+	guard := &fakeGuard{
+		mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+		err: &gate.RefusalError{
+			Err:    fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
+			Record: "", Messages: nil, Job: nil,
+		},
+	}
+
+	var reason, cause string
+
+	out := newAdmitter(t, guard).Admit(t.Context(),
+		write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")),
+		func(_ context.Context, r, c string) { reason, cause = r, c })
+
+	if out.Allowed || !errors.Is(out.Unavailable, namespace.ErrUnavailable) {
+		t.Errorf("Admit = %+v, want a refusal of a lost store", out)
+	}
+
+	if reason != "the store is unavailable, so the write is refused; it is not known whether the break-glass pass is used" ||
+		cause != "store-unavailable"+stategate.CausePassRefused {
+		t.Errorf("entry = %q with the cause %q, want the pass in both", reason, cause)
+	}
+}
+
 // TestRefusedPassIsInTheAuditEntry proves that a write with a pass that was
 // not valid differs from a plain refusal of a gate in error. The refusal keeps
 // its code.
@@ -713,8 +743,11 @@ func TestEachRefusalCauseIsItsOwn(t *testing.T) {
 		"a gate in error":       refusal(gate.ErrRuleFailed),
 		"an engine that failed": refusal(gate.ErrUnavailable),
 		"a store that is lost":  fmt.Errorf("write the record: %w", namespace.ErrUnavailable),
-		"a refused pass":        refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
-		"a pass that is no ID":  refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
+		"a store lost at a pass": refusal(
+			fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
+		),
+		"a refused pass":       refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
+		"a pass that is no ID": refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
 	} {
 		guard := &fakeGuard{mu: sync.Mutex{}, decision: decision("", ""), got: nil, err: err}
 

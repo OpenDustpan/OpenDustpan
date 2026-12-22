@@ -148,7 +148,7 @@ func fullRecord(t *testing.T) gate.Record {
 			Gates: []gate.PolicyResult{{
 				Final: false, Policy: gate.PolicyID{Scope: unit, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEnforce,
 				Outcome: gate.ApprovalOutcome("finance"), Matched: true, Error: false, Diagnostic: "",
-				Skipped: false, BrokenBy: "", Message: "cost rises by 15000 cents",
+				Unanswered: false, Skipped: false, BrokenBy: "", Message: "cost rises by 15000 cents",
 			}},
 			Result: gate.ResultAwaitingApproval,
 		}},

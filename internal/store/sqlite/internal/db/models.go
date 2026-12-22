@@ -75,6 +75,20 @@ type AgentProbe struct {
 	State        string
 }
 
+type AgentProbeUsage struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Origin            string
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
 type AgentRecord struct {
 	PrincipalID     string
 	FallbackGroupID string
@@ -391,18 +405,19 @@ type ForgeLinkRequest struct {
 }
 
 type GateBreakGlassPass struct {
-	ID            string
-	NamespaceID   string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	ExpiresAtMs   int64
-	UsedAtMs      int64
-	UsedRecordID  string
-	FinalGates    int64
+	ID              string
+	NamespaceID     string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	ExpiresAtMs     int64
+	UsedAtMs        int64
+	UsedRecordID    string
+	FinalGates      int64
+	UnansweredGates int64
 }
 
 type GateObject struct {
@@ -1146,6 +1161,8 @@ type PrincipalGroup struct {
 	UpdatedAtMs              int64
 	DeletedAtMs              sql.NullInt64
 	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              sql.NullInt64
 }
 
 type PrincipalSessionGeneration struct {

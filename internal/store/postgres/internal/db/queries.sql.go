@@ -9365,6 +9365,30 @@ func (q *Queries) GetGroup(ctx context.Context, id string) (GetGroupRow, error) 
 	return i, err
 }
 
+const getGroupClaimState = `-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = $1 AND deleted_at_ms IS NULL
+`
+
+type GetGroupClaimStateRow struct {
+	Source                   string
+	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              pgtype.Int8
+}
+
+func (q *Queries) GetGroupClaimState(ctx context.Context, id string) (GetGroupClaimStateRow, error) {
+	row := q.db.QueryRow(ctx, getGroupClaimState, id)
+	var i GetGroupClaimStateRow
+	err := row.Scan(
+		&i.Source,
+		&i.ClosedToIdentityProvider,
+		&i.TrustedBy,
+		&i.TrustedAtMs,
+	)
+	return i, err
+}
+
 const getIdempotencyRecord = `-- name: GetIdempotencyRecord :one
 SELECT fingerprint, token, status, headers, body, created_at_ms
 FROM idempotency_records
@@ -14569,6 +14593,17 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	return source, err
 }
 
+const hasAgentProbeUsage = `-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = $1)
+`
+
+func (q *Queries) HasAgentProbeUsage(ctx context.Context, probeID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasAgentProbeUsage, probeID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT COALESCE(MAX(version), 0)::BIGINT
 FROM updates
@@ -14638,6 +14673,43 @@ func (q *Queries) InsertAgentProbe(ctx context.Context, arg InsertAgentProbePara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertAgentProbeUsage = `-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES ($1, $2, $3, 'probe', $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING
+`
+
+type InsertAgentProbeUsageParams struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
+func (q *Queries) InsertAgentProbeUsage(ctx context.Context, arg InsertAgentProbeUsageParams) error {
+	_, err := q.db.Exec(ctx, insertAgentProbeUsage,
+		arg.ProbeID,
+		arg.CheckName,
+		arg.Attempt,
+		arg.Model,
+		arg.ProviderRequestID,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.CacheReadTokens,
+		arg.CacheWriteTokens,
+		arg.RecordedAtMs,
+	)
+	return err
 }
 
 const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
@@ -15142,23 +15214,24 @@ func (q *Queries) InsertForgeLinkRequest(ctx context.Context, arg InsertForgeLin
 
 const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :exec
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
-                                     issued_at_ms, expires_at_ms, final_gates)
+                                     issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
-        $10)
+        $10, $11)
 `
 
 type InsertGateBreakGlassPassParams struct {
-	ID            string
-	NamespaceID   string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	ExpiresAtMs   int64
-	FinalGates    bool
+	ID              string
+	NamespaceID     string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	ExpiresAtMs     int64
+	FinalGates      bool
+	UnansweredGates bool
 }
 
 // The issue of a break-glass pass. A pass ends 15 minutes after its issue.
@@ -15174,6 +15247,7 @@ func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBr
 		arg.IssuedAtMs,
 		arg.ExpiresAtMs,
 		arg.FinalGates,
+		arg.UnansweredGates,
 	)
 	return err
 }
@@ -18628,6 +18702,84 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 	return items, nil
 }
 
+const listAuditEntriesOfObjectBefore = `-- name: ListAuditEntriesOfObjectBefore :many
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND object_id = $2 AND sequence < $3
+ORDER BY sequence DESC
+LIMIT $4
+`
+
+type ListAuditEntriesOfObjectBeforeParams struct {
+	Namespace string
+	ObjectID  string
+	Sequence  int64
+	Limit     int32
+}
+
+// One page of the entries of one object of a namespace below a sequence,
+// newest first. It reads the index audit_entries_ns_object, so a page reads no
+// entry of another object.
+func (q *Queries) ListAuditEntriesOfObjectBefore(ctx context.Context, arg ListAuditEntriesOfObjectBeforeParams) ([]AuditEntry, error) {
+	rows, err := q.db.Query(ctx, listAuditEntriesOfObjectBefore,
+		arg.Namespace,
+		arg.ObjectID,
+		arg.Sequence,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEntry
+	for rows.Next() {
+		var i AuditEntry
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Sequence,
+			&i.Subject,
+			&i.IdpSubject,
+			&i.TokenID,
+			&i.Action,
+			&i.Object,
+			&i.Version,
+			&i.ValuePath,
+			&i.AtMs,
+			&i.SourceIp,
+			&i.UserAgent,
+			&i.Channel,
+			&i.AgentRun,
+			&i.AgentSession,
+			&i.ArgsDigest,
+			&i.BreakGlass,
+			&i.DelegationID,
+			&i.SecretStage,
+			&i.Tool,
+			&i.Kind,
+			&i.Outcome,
+			&i.RequestID,
+			&i.PrevHash,
+			&i.Hash,
+			&i.ValueCount,
+			&i.Changes,
+			&i.ObjectID,
+			&i.FenceVersion,
+			&i.Reason,
+			&i.PrincipalKind,
+			&i.JobID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditSinkPending = `-- name: ListAuditSinkPending :many
 SELECT pending.at_ms, pending.agent_run, pending.agent_session, pending.tool,
        pending.args_digest, pending.break_glass, pending.delegation_id, pending.secret_stage
@@ -20633,6 +20785,37 @@ func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersPara
 			&i.MemberSuspendedAtMs,
 			&i.MemberPinned,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupTrusts = `-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id = ANY($1::text[]) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL
+`
+
+type ListGroupTrustsRow struct {
+	ID          string
+	TrustedBy   string
+	TrustedAtMs pgtype.Int8
+}
+
+func (q *Queries) ListGroupTrusts(ctx context.Context, ids []string) ([]ListGroupTrustsRow, error) {
+	rows, err := q.db.Query(ctx, listGroupTrusts, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGroupTrustsRow
+	for rows.Next() {
+		var i ListGroupTrustsRow
+		if err := rows.Scan(&i.ID, &i.TrustedBy, &i.TrustedAtMs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -30484,6 +30667,31 @@ func (q *Queries) SetGitHostDefault(ctx context.Context, arg SetGitHostDefaultPa
 	return result.RowsAffected(), nil
 }
 
+const setGroupTrust = `-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = $1, trusted_at_ms = $2, updated_at_ms = $3
+WHERE id = $4 AND deleted_at_ms IS NULL
+`
+
+type SetGroupTrustParams struct {
+	TrustedBy   string
+	TrustedAtMs pgtype.Int8
+	UpdatedAtMs int64
+	ID          string
+}
+
+func (q *Queries) SetGroupTrust(ctx context.Context, arg SetGroupTrustParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setGroupTrust,
+		arg.TrustedBy,
+		arg.TrustedAtMs,
+		arg.UpdatedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setImportPlan = `-- name: SetImportPlan :exec
 UPDATE imports
 SET plan = $1
@@ -33461,7 +33669,7 @@ WHERE id = $3
   AND used_at_ms = 0
   AND issued_at_ms <= $8
   AND expires_at_ms > $9
-RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates, unanswered_gates
 `
 
 type UseGateBreakGlassPassParams struct {
@@ -33477,14 +33685,15 @@ type UseGateBreakGlassPassParams struct {
 }
 
 type UseGateBreakGlassPassRow struct {
-	ID            string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	FinalGates    bool
+	ID              string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	FinalGates      bool
+	UnansweredGates bool
 }
 
 // The use of a break-glass pass, in one conditional statement: it marks the
@@ -33513,6 +33722,7 @@ func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGla
 		&i.Reason,
 		&i.IssuedAtMs,
 		&i.FinalGates,
+		&i.UnansweredGates,
 	)
 	return i, err
 }

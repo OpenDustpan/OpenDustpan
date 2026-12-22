@@ -49,7 +49,7 @@ func (s *Store) IssueBreakGlassPass(
 	row := PassRow{
 		ID: pass.ID(), Holder: key.Holder, UnitID: key.UnitID, Kind: string(key.Kind),
 		Record: string(pass.Record()), Reason: pass.Reason(), IssuedAtMs: pass.IssuedAt().UnixMilli(),
-		FinalGates: pass.FinalGates(),
+		FinalGates: pass.FinalGates(), Unanswered: pass.UnansweredGates(),
 	}
 
 	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) error {
@@ -144,6 +144,10 @@ func loadPass(ns namespace.Name, row *PassRow) (gate.BreakGlassPass, error) {
 
 	if row.FinalGates {
 		pass = pass.WithFinalGates()
+	}
+
+	if row.Unanswered {
+		pass = pass.WithUnansweredGates()
 	}
 
 	return pass, nil
