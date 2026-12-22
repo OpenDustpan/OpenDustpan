@@ -96,6 +96,14 @@ While a regression issue for a measurement stays open, the nightly job SHALL add
 - **WHEN** the repository has more pages of open issues of the job than the job reads
 - **THEN** the job fails and opens no issue for that measurement
 
+#### Scenario: incomplete issue list
+- **WHEN** an entry of the issue list has no positive number, title, author or open state
+- **THEN** the job fails and opens no issue for that measurement
+
+#### Scenario: token in an answer
+- **WHEN** an answer of GitHub that the job refuses holds the token in its status line, a header or its body
+- **THEN** the log shows the error without the token
+
 ### Requirement: nightly-schedule
 
 Where the nightly workflow runs, the nightly job SHALL run the load, soak and Toxiproxy fault suites on a nightly schedule and on manual dispatch, and never on a pull request.
