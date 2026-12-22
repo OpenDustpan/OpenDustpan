@@ -18,8 +18,8 @@ The paths of the API start with `/api/dustpan/v1`.
 
 Each route needs the action `principal:issue-enrollment-code` on the
 installation. The roles `site-administrator` and `account-administrator` hold
-it. The issue needs a console session with a fresh step. An access token gets
-403 with `mfa.fresh-step-required`. The setting `freshAuthEnabled` does not
+it. The issue needs a console session with a fresh step, so an access token gets
+403 with `mfa.fresh-step-required`. An access token can show and revoke a code. The setting `freshAuthEnabled` does not
 change this rule.
 
 The routes are present only when the server has a console sign-in, settings and
