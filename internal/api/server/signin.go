@@ -380,8 +380,12 @@ func (h *Handler) failSignIn(ctx context.Context) {
 // error of a provider that does not exist or that this server keeps off.
 func (h *Handler) startableProvider(ctx context.Context, id string) (SignInProvider, error) {
 	provider, ok, err := h.signIn.provider(ctx, id)
-	if err != nil || !ok {
-		return provider, cmp.Or(err, errUnknownProvider)
+	if err != nil {
+		return provider, err
+	}
+
+	if !ok {
+		return provider, errUnknownProvider
 	}
 
 	// Defense in depth: the method reads the same switch at the start and at

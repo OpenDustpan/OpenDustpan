@@ -91,11 +91,7 @@ func (s *MemKeyStore) RetireKeys(_ context.Context, ids []string, at time.Time, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.failRetire {
-		return ErrStoreDown
-	}
-
-	if err := s.writable(); err != nil {
+	if err := s.retirable(); err != nil {
 		return err
 	}
 
@@ -244,6 +240,16 @@ func (s *MemKeyStore) openSorted() []int {
 	})
 
 	return out
+}
+
+// retirable returns the refusal of a retire: ErrStoreDown after SetFailRetire,
+// or the one of maintenance mode. The caller holds s.mu.
+func (s *MemKeyStore) retirable() error {
+	if s.failRetire {
+		return ErrStoreDown
+	}
+
+	return s.writable()
 }
 
 // writable returns the refusal of a write in maintenance mode. The caller holds

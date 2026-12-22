@@ -357,6 +357,27 @@ func TestEachStayLogsTheWaitOfARotation(t *testing.T) {
 	wantLogs(t, h, logRotationWaits, 2)
 }
 
+// TestEachStayLogsTheWaitOfARetirement proves that a second stay in maintenance
+// mode logs the wait of a retirement again, also when another replica stored
+// the retirement after the first stay.
+func TestEachStayLogsTheWaitOfARetirement(t *testing.T) {
+	t.Parallel()
+
+	h := sessionkeytest.NewRingHarness(t)
+
+	for stay := 1; stay <= 2; stay++ {
+		h.Clock.Advance(31 * 24 * time.Hour)
+		ok(t, h.Ring.Reload(t.Context()))
+		h.Clock.Advance(session.KeySealDelay + sessionkeysvc.KeyRetireAfter)
+
+		stayInMode(t, h, h.Ring)
+		wantLogs(t, h, logRetireWaits, stay)
+
+		h.NewReplica(t, h.Clock, 0)
+		ok(t, h.Ring.Reload(t.Context()))
+	}
+}
+
 // unavailableStore is a key store that cannot read the installation state.
 type unavailableStore struct {
 	*sessionkeytest.MemKeyStore
