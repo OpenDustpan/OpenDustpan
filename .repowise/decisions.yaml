@@ -4943,6 +4943,18 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0440"
+  title: "ADR 440: The sandbox `process` uses the network of the host, and the operator names it"
+  decision: "1. **The network of the host.** A sandbox of the isolation `process` uses the network of the host. It gets no network namespace. Its other namespaces and its seccomp filter stay as ADR 137 decision 2 says.\n2. **The operator names it.** The operator gives `--network host` at the join. There is no default. A join with the isolation `process` and no `--network host` fails before the runner reads the join token. The error says what a step can reach, and gives the full command to copy.\n3. **A warning at each start.** The runner logs a warning at each start. It says that a step can reach the services on localhost and the metadata address 169.254.169.254 of a cloud machine.\n4. **The other isolations.** The isolations `gvisor` and `firecracker` keep their own network, as ADR 137 decision 6 and ADR 430 say. The runner refuses `--network host` for them.\n5. **Proxy rules.** A claim with proxy rules never runs on `process`. This rule does not change."
+  reason: "ADR 137 decision 6 gives each sandbox its own network namespace, with a NAT of the coordinator to the network of the host. A NAT needs an administrator capability on the network of the host. The sandbox `process` runs as an ordinary user, and the runner refuses to start it as root. So the runner cannot make the NAT for it."
+  scope:
+  - "docs/adr/0440-the-process-sandbox-uses-the-network-of-the-host.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0440-the-process-sandbox-uses-the-network-of-the-host.md"
+  evidence:
+  - "docs/adr/0440-the-process-sandbox-uses-the-network-of-the-host.md"
 - id: "adr-0448"
   title: "ADR 448: A `pulumi import` has the operation kind `apply` at `state.write`"
   decision: "1. **The kind is `apply` (owner, 2026-12-22).** A `pulumi import` from a person's own CLI has the operation kind `apply` at `state.write`, always. The server does not read the kind from a header or from a field that the client sends. No fact tells the command to a gate.\n2. **A gate that tests `import` there is refused (owner, 2026-12-22).** A gate at `state.write` that compares the operation kind with `import` can never do what its text says. The server refuses to save it, and the message names `apply`. At `change.planned` the kind `import` stays."
