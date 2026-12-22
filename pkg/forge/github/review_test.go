@@ -914,8 +914,12 @@ func TestReviewMethodsNeedThePullRequestPermission(t *testing.T) {
 	}
 
 	for name, err := range map[string]error{
-		"OpenReview":   second(f.OpenReview(t.Context(), conformanceRepo, reviewRequest())),
-		"ReadReview":   second(f.ReadReview(t.Context(), conformanceRepo, "1")),
+		"OpenReview": second(f.OpenReview(t.Context(), conformanceRepo, reviewRequest())),
+		"ReadReview": second(f.ReadReview(t.Context(), conformanceRepo, "1")),
+		"FindReview": second(f.FindReview(t.Context(), conformanceRepo, "dustpan/j-1")),
+		"FindReviewCommit": second(
+			f.FindReviewCommit(t.Context(), conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)),
+		),
 		"CloseReview":  f.CloseReview(t.Context(), conformanceRepo, "1"),
 		"DeleteBranch": f.DeleteBranch(t.Context(), conformanceRepo, "dustpan/j-1"),
 	} {
@@ -950,6 +954,12 @@ func TestTokenPermissionsOfEachMethod(t *testing.T) {
 		}, contents},
 		{"ReadReview", func(ctx context.Context, f forge.Forge) error {
 			return second(f.ReadReview(ctx, conformanceRepo, "1"))
+		}, readOnly},
+		{"FindReview", func(ctx context.Context, f forge.Forge) error {
+			return second(f.FindReview(ctx, conformanceRepo, "dustpan/j-1"))
+		}, readOnly},
+		{"FindReviewCommit", func(ctx context.Context, f forge.Forge) error {
+			return second(f.FindReviewCommit(ctx, conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)))
 		}, readOnly},
 		{"OpenReview", func(ctx context.Context, f forge.Forge) error {
 			return second(f.OpenReview(ctx, conformanceRepo, reviewRequest()))

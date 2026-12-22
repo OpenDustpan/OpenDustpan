@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/forge/forgetest"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -73,6 +75,20 @@ func proofSecretsWith(t *testing.T, wrapper secret.Wrapper) *secret.Installation
 	}
 
 	return s
+}
+
+// TestCommitProver runs the conformance suite of the port on the Prover of the
+// server.
+func TestCommitProver(t *testing.T) {
+	t.Parallel()
+
+	shared := commitProver{secrets: newProofSecrets(t), keyed: true}
+
+	forgetest.RunProver(t,
+		func(*testing.T) forge.Prover { return shared },
+		func(t *testing.T) forge.Prover { return commitProver{secrets: newProofSecrets(t), keyed: true} },
+		func(t *testing.T) forge.Prover { return commitProver{secrets: proofSecretsWith(t, nil), keyed: false} },
+	)
 }
 
 // TestCommitProverOpensOnlyItsOwnProof checks the Prover of the server: a proof

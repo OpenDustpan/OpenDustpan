@@ -1,12 +1,14 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +34,11 @@ const (
 	// requests. A branch and a target have one open review request at most, so
 	// a few more than one show a list that the adapter does not trust.
 	reviewsPerPage = 5
+	// findPerPage is the size of the page of the list of the review requests of
+	// one branch in every state. A write-back opens one for its branch.
+	findPerPage = 20
+	// stateOpen is the state that GitHub gives to an open pull request.
+	stateOpen = "open"
 )
 
 // reviewAllowed returns forge.ErrUnsupported for a connection that
@@ -189,51 +196,61 @@ func (f *gitHub) findOpen(
 	query := "?state=open&per_page=" + strconv.Itoa(reviewsPerPage) +
 		"&head=" + url.QueryEscape(r.owner+":"+req.Branch) + "&base=" + url.QueryEscape(req.Target)
 
-	resp, err := f.send(ctx, call{
-		method: http.MethodGet, path: r.path() + "/pulls" + query, bearer: bearer, body: nil, status: f.reviewStatus,
-		oversize: nil, target: "",
-	})
+	list, err := f.listPulls(ctx, r, bearer, query, reviewsPerPage)
 	if err != nil {
 		return "", false, err
 	}
 
-	if len(resp.body) > maxReviewBytes {
-		return "", false, forge.Unavailable(0, "GitHub gave an answer above the size limit")
-	}
-
-	var list []json.RawMessage
-	if decodeErr := decode(resp.body, &list); decodeErr != nil {
-		return "", false, decodeErr
-	}
-
-	if len(list) > reviewsPerPage {
-		return "", false, forge.Unavailable(0, "GitHub gave a list of pull requests that cannot be read")
-	}
-
 	for _, item := range list {
-		var head pullListed
-		if decodeErr := decode(item, &head); decodeErr != nil {
-			return "", false, decodeErr
-		}
-
-		number, ok := positiveNumber(head.Number)
-		if !ok {
-			return "", false, forge.Unavailable(0, "GitHub gave a pull request with no number")
-		}
-
 		// Only a pull request of the same branch and target, from the base
 		// repository, can be the one. Another one in the list is ignored.
-		if head.Head.Ref == req.Branch && head.Base.Ref == req.Target && head.sameRepo() {
-			return number, true, nil
+		if item.Head.Ref == req.Branch && item.Base.Ref == req.Target && item.sameRepo() {
+			return string(item.Number), true, nil
 		}
 	}
 
 	return "", false, nil
 }
 
-// pullListed is the part of an item of the list that findOpen reads.
+// listPulls reads one page of the pull requests that query selects, with limit
+// items at most. Each item of the answer has a positive number.
+func (f *gitHub) listPulls(
+	ctx context.Context, r repoName, bearer, query string, limit int,
+) ([]pullListed, error) {
+	resp, err := f.send(ctx, call{
+		method: http.MethodGet, path: r.path() + "/pulls" + query, bearer: bearer, body: nil, status: f.reviewStatus,
+		oversize: nil, target: "",
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(resp.body) > maxReviewBytes {
+		return nil, forge.Unavailable(0, "GitHub gave an answer above the size limit")
+	}
+
+	var list []pullListed
+	if decodeErr := decode(resp.body, &list); decodeErr != nil {
+		return nil, decodeErr
+	}
+
+	if len(list) > limit {
+		return nil, forge.Unavailable(0, "GitHub gave a list of pull requests that cannot be read")
+	}
+
+	for _, item := range list {
+		if _, ok := positiveNumber(item.Number); !ok {
+			return nil, forge.Unavailable(0, "GitHub gave a pull request with no number")
+		}
+	}
+
+	return list, nil
+}
+
+// pullListed is the part of an item of a list that the adapter reads.
 type pullListed struct {
 	Number wholeNumber `json:"number"`
+	State  string      `json:"state"`
 	Head   pullEnd     `json:"head"`
 	Base   pullEnd     `json:"base"`
 }
@@ -282,6 +299,131 @@ func (f *gitHub) ReadReview(ctx context.Context, repo, id string) (forge.Review,
 	}
 
 	return got, nil
+}
+
+// FindReview returns the pull request whose head is branch in the repository
+// itself: the open one, or else the one with the highest number. It ignores a
+// pull request from a fork. It returns forge.ErrUnavailable when the first page
+// of the list is full and has none, because another page can have one.
+func (f *gitHub) FindReview(ctx context.Context, repo, branch string) (forge.Review, error) {
+	if err := f.reviewAllowed("FindReview"); err != nil {
+		return forge.Review{}, err
+	}
+
+	r, err := splitRepo(repo)
+	if err != nil {
+		return forge.Review{}, err
+	}
+
+	if !forge.IsWriteBackBranch(branch) {
+		return forge.Review{}, fmt.Errorf("%w: the branch is not one of a write-back", forge.ErrInvalid)
+	}
+
+	bearer, err := f.reviewReadBearer(ctx, r)
+	if err != nil {
+		return forge.Review{}, f.forget(r, err)
+	}
+
+	id, err := f.newestOf(ctx, r, bearer, branch)
+	if err != nil {
+		return forge.Review{}, f.forget(r, err)
+	}
+
+	got, err := f.fetchReview(ctx, r, bearer, id)
+	if err != nil {
+		return forge.Review{}, f.forget(r, err)
+	}
+
+	// Defense in depth: the list names the branch and the repository of the
+	// head, and newestOf checks both. This check stays so that a different
+	// answer for the one pull request never counts.
+	if got.Branch != branch || got.FromFork() {
+		return forge.Review{}, forge.Unavailable(0, "GitHub gave a pull request that is not the one that was asked for")
+	}
+
+	return got, nil
+}
+
+// newestOf returns the number of the pull request that FindReview reads.
+func (f *gitHub) newestOf(ctx context.Context, r repoName, bearer, branch string) (string, error) {
+	query := "?state=all&sort=created&direction=desc&per_page=" + strconv.Itoa(findPerPage) +
+		"&head=" + url.QueryEscape(r.owner+":"+branch)
+
+	list, err := f.listPulls(ctx, r, bearer, query, findPerPage)
+	if err != nil {
+		return "", err
+	}
+
+	var own []pullListed
+
+	for _, item := range list {
+		if item.Head.Ref == branch && item.sameRepo() {
+			own = append(own, item)
+		}
+	}
+
+	switch {
+	case len(own) > 0:
+		return string(slices.MaxFunc(own, comparePulls).Number), nil
+	case len(list) == findPerPage:
+		return "", forge.Unavailable(0, "GitHub has more pull requests of the branch than the adapter reads")
+	default:
+		return "", fmt.Errorf("%w: the branch has no pull request", forge.ErrNotFound)
+	}
+}
+
+// comparePulls orders an open pull request after each other one, and then a
+// higher number after a lower one. Both numbers passed positiveNumber, so they
+// have no zero at the start and the longer one is the higher one.
+func comparePulls(a, b pullListed) int {
+	if aOpen, bOpen := a.State == stateOpen, b.State == stateOpen; aOpen != bOpen {
+		if aOpen {
+			return 1
+		}
+
+		return -1
+	}
+
+	return cmp.Or(cmp.Compare(len(a.Number), len(b.Number)), cmp.Compare(a.Number, b.Number))
+}
+
+// FindReviewCommit returns the commit of the delivery d in the pull request id.
+// It searches from the head commit that GitHub answers for the pull request.
+func (f *gitHub) FindReviewCommit(
+	ctx context.Context, repo, id string, d forge.Delivery, since time.Time,
+) (forge.Commit, error) {
+	for _, allowed := range []error{f.reviewAllowed("FindReviewCommit"), f.commitAllowed("FindReviewCommit")} {
+		if allowed != nil {
+			return forge.Commit{}, allowed
+		}
+	}
+
+	r, err := checkFind(repo, d.Branch, d)
+	if err != nil {
+		return forge.Commit{}, err
+	}
+
+	if idErr := validReviewID(id); idErr != nil {
+		return forge.Commit{}, idErr
+	}
+
+	bearer, err := f.reviewReadBearer(ctx, r)
+	if err != nil {
+		return forge.Commit{}, f.forget(r, err)
+	}
+
+	got, err := f.fetchReview(ctx, r, bearer, id)
+	if err != nil {
+		return forge.Commit{}, f.forget(r, err)
+	}
+
+	// The proof binds the branch. Only the answer of GitHub says that this
+	// branch held the head commit.
+	if got.Branch != d.Branch || got.FromFork() {
+		return forge.Commit{}, fmt.Errorf("%w: the pull request is not of the branch of the delivery", forge.ErrRefused)
+	}
+
+	return f.searchDelivery(ctx, search{repo: r, bearer: bearer, ref: got.Head, since: since}, d)
 }
 
 // fetchReview reads one pull request and checks the answer.
@@ -937,7 +1079,7 @@ func reviewState(a pullAnswer) (forge.ReviewState, time.Time, error) {
 	}
 
 	switch {
-	case a.State == "open" && !a.Merged && mergedAt.IsZero():
+	case a.State == stateOpen && !a.Merged && mergedAt.IsZero():
 		return forge.ReviewOpen, time.Time{}, nil
 	case a.State == "closed" && a.Merged && !mergedAt.IsZero():
 		return forge.ReviewMerged, mergedAt, nil

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/forge"
-	"opendustpan.org/opendustpan/pkg/forge/github"
 )
 
 // proofTrailer is the trailer of the commits of the tests of the proof.
@@ -225,7 +224,7 @@ func TestCommitNeedsAProverThatIsReady(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		prover github.Prover
+		prover forge.Prover
 		want   bool
 	}{
 		{"no Prover", nil, false},

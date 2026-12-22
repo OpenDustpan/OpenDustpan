@@ -7,15 +7,36 @@ import (
 	"encoding/base64"
 	"strconv"
 	"strings"
+	"testing"
 
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/forge/forgetest"
 )
 
 // proofTestKey is the key of testProver. The key is public: it stands for the
 // key of the server, in tests only.
 const proofTestKey = "key of the proofs of the tests"
 
-// testProver is a github.Prover for the tests. It keeps no state. The proof is
+// TestTestProver runs the conformance suite of the port on testProver, so that
+// the tests of the adapter use a Prover that keeps the rules.
+func TestTestProver(t *testing.T) {
+	t.Parallel()
+
+	forgetest.RunProver(t,
+		func(*testing.T) forge.Prover { return testProver{} },
+		func(*testing.T) forge.Prover { return otherKeyProver{testProver: testProver{}} },
+		func(*testing.T) forge.Prover { return unreadyProver{} },
+	)
+}
+
+// otherKeyProver is testProver with another key.
+type otherKeyProver struct{ testProver }
+
+func (otherKeyProver) Seal(ctx context.Context, binding []byte) ([]byte, error) {
+	return testProver{}.Seal(ctx, append([]byte("another key"), binding...))
+}
+
+// testProver is a forge.Prover for the tests. It keeps no state. The proof is
 // an HMAC-SHA256 of the binding, so that two calls with one binding give one
 // proof, and a proof opens for its binding only.
 type testProver struct{}

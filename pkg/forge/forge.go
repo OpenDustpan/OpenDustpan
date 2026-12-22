@@ -344,6 +344,24 @@ type Reviews interface {
 	// Mergeable MergeUnknown. ReadReview does not wait and does not retry:
 	// the caller reads the review request again later.
 	ReadReview(ctx context.Context, repo, id string) (Review, error)
+	// FindReview returns the review request whose head is the branch of a
+	// write-back in the repository itself, in every state: the open one, or
+	// else the newest one. A review request from a fork never counts. It
+	// returns ErrInvalid for a name that fails IsWriteBackBranch, before any
+	// call, and ErrNotFound when there is none. A person with push access can
+	// open a review request from the branch too, so the caller finds its
+	// commit with FindReviewCommit before it relies on the answer. A takeover
+	// of a write-back calls it, because a person can merge or close the review
+	// request, and the forge can delete the branch, before the takeover.
+	FindReview(ctx context.Context, repo, branch string) (Review, error)
+	// FindReviewCommit returns the commit of the delivery d in the review
+	// request id. It searches as FindCommit does and with the same checks and
+	// errors, but from the head commit of the review request and not from the
+	// branch, which the forge can have deleted. The head branch of the review
+	// request must be d.Branch in the repository itself, as the forge answers
+	// it, so the branch in the proof is the branch that held the commit. For
+	// another branch or a fork it returns ErrRefused.
+	FindReviewCommit(ctx context.Context, repo, id string, d Delivery, since time.Time) (Commit, error)
 	// CloseReview closes the review request id with no merge. A review
 	// request that is closed already returns nil. It returns ErrNotFound
 	// for a review request that does not exist, ErrConflict for a

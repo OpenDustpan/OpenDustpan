@@ -50,7 +50,7 @@ type Config struct {
 	// that FindCommit reads. Nil, or a Prover that is not Ready, means that the
 	// adapter cannot prove a commit: Capabilities then does not list
 	// forge.CapCommit, and Commit and FindCommit return forge.ErrUnsupported.
-	Prover Prover
+	Prover forge.Prover
 	// AppBudget bounds the calls that the key of an app signs. All Forges of
 	// the Opener share it. Nil means a budget of forge.DefaultCheckPerApp
 	// calls in forge.DefaultCheckWindow: the adapter never signs with no
@@ -64,7 +64,7 @@ type Opener struct {
 	rules  egress.Rules
 	client *http.Client
 	now    func() time.Time
-	prover Prover
+	prover forge.Prover
 	budget *forge.AppBudget
 }
 
@@ -137,7 +137,7 @@ func keepRedirectStatus(client *http.Client) {
 }
 
 // canProve reports whether p is a Prover that has its key.
-func canProve(p Prover) bool {
+func canProve(p forge.Prover) bool {
 	return p != nil && p.Ready()
 }
 

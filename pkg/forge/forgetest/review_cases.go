@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/forge"
 )
@@ -327,6 +328,11 @@ func caseReviewIDInvalid(t *testing.T, h Harness) {
 
 		if err := h.Forge.CloseReview(ctx, h.Repo, id); !errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("CloseReview(%q) = %v, want ErrInvalid", id, err)
+		}
+
+		_, err := h.Forge.FindReviewCommit(ctx, h.Repo, id, anyWriteBack("j-1"), time.Unix(0, 0))
+		if !errors.Is(err, forge.ErrInvalid) {
+			t.Errorf("FindReviewCommit(%q) = %v, want ErrInvalid", id, err)
 		}
 	}
 
@@ -683,6 +689,16 @@ func reviewCalls(h Harness, id string) map[string]func(context.Context) error {
 
 			return err
 		},
+		"FindReview": func(ctx context.Context) error {
+			_, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-18")
+
+			return err
+		},
+		"FindReviewCommit": func(ctx context.Context) error {
+			_, err := h.Forge.FindReviewCommit(ctx, h.Repo, id, anyWriteBack("j-18"), time.Unix(0, 0))
+
+			return err
+		},
 		"CloseReview": func(ctx context.Context) error { return h.Forge.CloseReview(ctx, h.Repo, id) },
 		"DeleteBranch": func(ctx context.Context) error {
 			return h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-18")
@@ -723,7 +739,7 @@ func caseReviewGarbled(t *testing.T, h Harness) {
 
 	defer restore()
 
-	for _, name := range []string{"OpenReview", "ReadReview", "CloseReview"} {
+	for _, name := range []string{"OpenReview", "ReadReview", "FindReview", "FindReviewCommit", "CloseReview"} {
 		if err := reviewCalls(h, opened.ID)[name](ctx); !errors.Is(err, forge.ErrUnavailable) {
 			t.Errorf("%s with an answer that does not parse = %v, want ErrUnavailable", name, err)
 		}
@@ -743,7 +759,7 @@ func caseReviewOversize(t *testing.T, h Harness) {
 
 	defer restore()
 
-	for _, name := range []string{"OpenReview", "ReadReview", "CloseReview"} {
+	for _, name := range []string{"OpenReview", "ReadReview", "FindReview", "FindReviewCommit", "CloseReview"} {
 		if err := reviewCalls(h, opened.ID)[name](ctx); !errors.Is(err, forge.ErrUnavailable) {
 			t.Errorf("%s with an answer above the size limit = %v, want ErrUnavailable", name, err)
 		}

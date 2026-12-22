@@ -65,7 +65,7 @@ type rawOptions struct {
 	// ID that a proof binds.
 	repoStatus int
 	repoBody   string
-	prover     github.Prover
+	prover     forge.Prover
 }
 
 // rawForgeWith is rawForgeAs with more options.
