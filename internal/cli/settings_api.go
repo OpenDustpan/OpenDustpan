@@ -56,7 +56,7 @@ func SettingDeclarations() []setting.Declaration {
 	held = append(held, principal.BreakGlassTestSettingDeclarations()...)
 	held = append(held, tempadmin.SessionLimitSettingDeclarations()...)
 	held = append(held, backup.RestoreAccessSettingDeclarations()...)
-	held = append(held, brandingPresetDeclaration())
+	held = append(held, brandingPresetDeclaration(), setting.FreshAuthEnabledDeclaration())
 
 	declared := make(map[string]bool, len(held))
 	for i := range held {
@@ -234,4 +234,34 @@ func byOf(r *Resolved) string {
 	default:
 		return "the static layer"
 	}
+}
+
+// TakesEffectNextStart is when a changed setting applies that the server reads
+// only at its start.
+const TakesEffectNextStart = "next start"
+
+// takesEffect answers when a change of each setting in the configuration file
+// applies, by the name of the setting. A setting that the settings API
+// declares as live applies at once, because the server reads the static layer
+// at each use: its text is empty, as in the entry of a change through the API.
+func takesEffect() map[string]string {
+	declared := SettingDeclarations()
+	live := make(map[string]bool, len(declared))
+
+	for i := range declared {
+		if declared[i].Level == setting.LevelInstallation && declared[i].Apply == setting.ApplyLive {
+			live[declared[i].Key] = true
+		}
+	}
+
+	out := make(map[string]string, len(declared))
+
+	for _, s := range ServeSettings() {
+		out[s.Name()] = TakesEffectNextStart
+		if s.File != "" && live[s.File] {
+			out[s.Name()] = ""
+		}
+	}
+
+	return out
 }

@@ -6,9 +6,11 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -26,6 +28,7 @@ const (
 	EventReasonNotPrimary      = "not-primary"
 	EventReasonSecretNotOpened = "secret-not-opened"
 	EventReasonReceiptsFull    = "receipts-full"
+	EventReasonHandled         = "already-handled"
 	EventReasonOther           = "other"
 )
 
@@ -62,7 +65,9 @@ func verifyReason(err error) string {
 // the value of the hook ID, the size of the body (at most MaxEventBodyBytes), the registration, the address digest, the
 // signature (the current secret, then the old secret in its window), the kind
 // of the event, the installation map and the primary installation of its
-// namespace, and the receipt with the rule of duplicates. The signature is the
+// namespace, the plan of the operation that acts on the event, and the receipt
+// with the rule of duplicates. The store starts the operation in the
+// transaction of the receipt. The signature is the
 // credential: the service writes nothing for a delivery that it did not verify.
 func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventRequest) (EventReceipt, error) {
 	// One clock reading decides the window and stamps the receipt.
@@ -101,6 +106,12 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	sum := sha256.Sum256(r.Body)
 	receipt.Kind, receipt.BodyDigest, receipt.ReceivedAt = reg.Kind, hex.EncodeToString(sum[:]), now
 
+	if err = s.planEvent(&receipt, ev, reg.BaseURL); err != nil {
+		s.warnEvent(ctx, "plan", ev.Kind)
+
+		return EventReceipt{}, refuse(EventReasonOther)
+	}
+
 	if usedOld {
 		receipt.Audit = oldSecretEntry(&reg, now)
 	}
@@ -110,13 +121,36 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	switch {
 	case errors.Is(err, ErrReceiptsFull):
 		return EventReceipt{}, refuse(EventReasonReceiptsFull)
+	case errors.Is(err, ErrEventHandled):
+		return EventReceipt{}, refuse(EventReasonHandled)
 	case err != nil:
+		s.warnEvent(ctx, recordStep(err), ev.Kind)
+
 		return EventReceipt{}, refuse(EventReasonOther)
 	case !stored:
 		return EventReceipt{}, refuse(EventReasonDuplicate)
 	}
 
 	return receipt, nil
+}
+
+// recordStep names the step of a failed record. A start key that names an
+// operation of another kind is a fault of the configuration, and not of the
+// store.
+func recordStep(err error) string {
+	if errors.Is(err, durable.ErrKeyConflict) {
+		return "start-key-conflict"
+	}
+
+	return "record"
+}
+
+// warnEvent logs a refusal with the reason other, so that a planner that always
+// fails does not look like a store that does not answer. The line holds the
+// step and the kind of the event only: an error can hold text of the event.
+func (s *Service) warnEvent(ctx context.Context, step string, kind EventKind) {
+	s.logger.WarnContext(ctx, "the server refused a Git host event because a step failed",
+		slog.String("step", step), slog.String("event_kind", string(kind)))
 }
 
 // loadRegistration reads the registration and checks that it is the one that
@@ -213,7 +247,7 @@ func (s *Service) verifyEvent(
 // the port names is refused.
 func (s *Service) mapEvent(ctx context.Context, ev Event) (EventReceipt, error) {
 	receipt := EventReceipt{
-		ReceivedAt: time.Time{}, Audit: nil, Kind: "", DeliveryID: ev.DeliveryID, BodyDigest: "",
+		ReceivedAt: time.Time{}, Audit: nil, Start: nil, Kind: "", DeliveryID: ev.DeliveryID, BodyDigest: "",
 		InstallationID: "", EventKind: ev.Kind, Repo: "", ReviewID: "",
 	}
 
