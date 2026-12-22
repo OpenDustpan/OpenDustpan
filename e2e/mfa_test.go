@@ -136,7 +136,7 @@ func refuseMFALockout(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
 	resp := patchSettings(t, env, `{"signIn.localPassword.enabled":"true"}`)
-	if resp.Status != http.StatusBadRequest || !strings.Contains(string(resp.Body), "mfa.enabled") {
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "mfa.enabled") {
 		t.Fatalf("password sign-in on next to MFA = %d: %s, want 400 with the reason", resp.Status, resp.Body)
 	}
 }
