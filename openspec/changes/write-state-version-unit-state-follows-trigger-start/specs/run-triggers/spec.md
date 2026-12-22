@@ -82,7 +82,7 @@ When a newer final version is published, the server SHALL end each older pending
 
 ### Requirement: One outcome with one record
 
-The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID. A superseded delivery has no audit entry: its row names the newer version.
+The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except when the trigger is gone or corrupt and in the entry of a restore. A superseded delivery has no audit entry: its row names the newer version.
 
 #### Scenario: Two workers
 - **WHEN** two workers try the same delivery, or a worker continues after another one took its claim
@@ -193,8 +193,20 @@ When an authorized caller fires one trigger with a version, the server SHALL sta
 - **THEN** the server starts one plan for that trigger, and the delivery names the job.
 
 #### Scenario: Version already processed
-- **WHEN** a caller fires a version whose delivery is started
+- **WHEN** a caller fires a version whose delivery is started, and the fire is not a retry
 - **THEN** the server answers 409 `trigger.version-processed` with the job and starts nothing.
+
+#### Scenario: Two people fire at once
+- **WHEN** two people fire the same version of one trigger at the same time
+- **THEN** one plan starts, and the other person gets 409 `trigger.version-processed` with the job.
+
+#### Scenario: Newer version before the commit of a fire
+- **WHEN** a newer version is published after the checks of a fire and before its commit
+- **THEN** the server answers 409 `trigger.version-mismatch` and starts nothing.
+
+#### Scenario: Retry of a fire
+- **WHEN** a caller repeats a fire with the same `Idempotency-Key`, or one person fires the same version two times in one minute
+- **THEN** the server answers with the first job and starts nothing.
 
 #### Scenario: Another version in the same minute
 - **WHEN** one person fires the trigger without a version, or with the version that was then the last one, and in the same minute with a newer final version
@@ -222,7 +234,7 @@ When an authorized caller fires one trigger with a version, the server SHALL sta
 
 ### Requirement: Old deliveries go
 
-The server SHALL keep a started delivery as long as its job, the newest delivery of each trigger that exists, and each other ended delivery for at least 30 days. Each publication SHALL delete at most 100 older rows of its namespace.
+The server SHALL keep a started delivery as long as its job, the newest delivery of each trigger that exists, and each other ended delivery for at least 30 days. Each publication SHALL delete older rows of its namespace: at most 100, or the number of rows that it writes when that is more.
 
 #### Scenario: Row past its time
 - **WHEN** a source gets a final version and a deleted trigger of the namespace has a refused delivery that ended 31 days ago
@@ -282,14 +294,14 @@ After the restore of a backup the server SHALL start no follower for a version t
 
 ### Requirement: Read check of a trigger plan
 
-While a plan that a person started through a trigger reads a source output, the server SHALL allow the read only when the current grants of the caller and of the last saver hold unit:read-outputs on the source. While a plan that a follows trigger started on its own reads a source output, the server SHALL use only the current grants of the run-as principal of the trigger. The server SHALL refuse the read of another unit by an automatic plan unless a started delivery of that trigger names the job. While no delivery exists, it SHALL refuse each such read.
+While a plan that a person started through a trigger reads a source output, the server SHALL allow the read only when the current grants of the caller and of the last saver hold unit:read-outputs on the source. While a plan that a follows trigger started on its own reads a source output, the server SHALL use only the current grants of the run-as principal of the trigger. The server SHALL refuse the read of another unit by an automatic plan unless a delivery proves that the worker started this job for this trigger, producer, unit and run-as principal, and the job has a live claim. A delivery that a person fired, and a restored delivery, SHALL prove nothing.
 
 #### Scenario: Automatic plan
-- **WHEN** the token of an automatic plan asks for a shared output of another unit, a started delivery of its trigger names the job, and the trigger, the run-as principal, its grants and the sharing rule all match
+- **WHEN** the token of an automatic plan asks for a shared output of another unit, a delivery proves the start, the claim of the job is live, and the trigger, the run-as principal, its grants and the sharing rule all match
 - **THEN** the server returns the output.
 
 #### Scenario: Automatic plan without a proof of the start
-- **WHEN** all of these match, but no started delivery of that trigger names the job
+- **WHEN** all of these match, but the delivery is missing, was fired by a person, came from a restore, or names another source, unit, principal or job
 - **THEN** the server answers as for an unknown unit (404), returns no output and writes one denied audit entry.
 
 #### Scenario: Missing saver
@@ -310,11 +322,11 @@ While a plan that a person started through a trigger reads a source output, the 
 
 ### Requirement: Version ID charset
 
-When an upstream event carries a version ID, the server SHALL accept only the bytes a-z, A-Z, 0-9, dash, underscore and dot.
+When an upstream event, a delivery or a fire by hand carries a version ID, the server SHALL accept only the bytes a-z, A-Z, 0-9, dash, underscore and dot.
 
 #### Scenario: Hostile version ID
-- **WHEN** an event carries another byte
-- **THEN** the server rejects the event and starts no plan.
+- **WHEN** an event, a delivery or a fire carries another byte
+- **THEN** the server rejects it and starts no plan.
 
 ### Requirement: Declared follower edge
 

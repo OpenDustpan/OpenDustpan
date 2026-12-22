@@ -38,7 +38,7 @@ Evidence for the claims above:
 - The trigger read route shows the newest delivery. A save that cancels a delivery says so.
 - One notification for each trigger and outage, through the present subscriptions.
 - A restore cancels pending deliveries and starts no follower for a restored version.
-- The job carries the trigger ID. Each read of a source output checks the current grants of the caller and the last saver for a plan that a person fired, and only those of the run-as principal for an automatic plan. It denies when a principal is missing, deleted or disabled. The server refuses the read of another unit by an automatic plan unless a started delivery names the job.
+- The job carries the trigger ID. Each read of a source output checks the current grants of the caller and the last saver for a plan that a person fired, and only those of the run-as principal for an automatic plan. It denies when a principal is missing, deleted or disabled. The server refuses the read of another unit by an automatic plan unless a delivery proves that the worker started the job.
 - Follows triggers publish a declared dependency edge for the graph and safe delete.
 - The trigger fire route takes an optional version, and starts the plan of that trigger for a version that it missed.
 - A docs page names which runs count as an apply.

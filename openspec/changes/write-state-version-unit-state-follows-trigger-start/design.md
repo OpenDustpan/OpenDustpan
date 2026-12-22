@@ -14,17 +14,17 @@ This design adds the durable link from a final OpenTofu version to one plan for 
 6. **Only a change that matters cancels.** A save that changes the source, the run-as principal or `enabled` cancels the pending delivery of the trigger. Any other save keeps it. The answer of the save gives the count. Each canceled delivery has an audit entry with the reason.
 7. **A person can fire a version by hand.** The fire route takes an optional `version`. The server never replays a version on its own.
 8. **A restored version starts nothing on its own.** See "Backup and restore".
-9. **Grant check at each read.** The job carries the trigger ID. For a plan that a person started, the read handler resolves the last saver by stable ID and checks the current grants of the saver and of the caller. For an automatic plan it checks only the run-as principal of the trigger, never the saver (ADR 369 decision 7), and only when the start is proved. Before the activation nothing proves a start, so the server refuses each such read. After it, the proof is the delivery row: its outcome is `started`, and it names this job and the trigger of this job. Deny on a missing, deleted or disabled principal. The check fails closed: a job that the namespace service started without a trigger reference (a schedule or forge job) gets no grants for a shared output of another unit and the hidden 404 answer. The audit entry of a refusal names the cause class, so an operator can tell a saver that is gone from a lost grant and from a store error.
+9. **Grant check at each read.** The job carries the trigger ID. For a plan that a person started, the read handler resolves the last saver by stable ID and checks the current grants of the saver and of the caller. For an automatic plan it checks only the run-as principal of the trigger, never the saver (ADR 369 decision 7), and only when the start is proved. Before the activation nothing proves a start, so the server refuses each such read. After it, the proof is the delivery row together with the live claim of the job. See "Proof of an automatic start". Deny on a missing, deleted or disabled principal. The check fails closed: a job that the namespace service started without a trigger reference (a schedule or forge job) gets no grants for a shared output of another unit and the hidden 404 answer. The audit entry of a refusal names the cause class, so an operator can tell a saver that is gone from a lost grant and from a store error.
 
 These points are answers of the lead for task 2.4, given on 22 December 2026: 4, 5, 6, 7, 8, the retention, the notification and the handling of a corrupt row. The other points are proposals of the agent. None of them is an owner decision.
 
 ## Structure
 
 - **No event without its deliveries.** One `INSERT ... SELECT` in `publishUnitState` writes the rows. `publishUnitState` is the only writer of `unit_state` in each store, and a test proves it (`internal/store/sqlite/unit_state_queries_test.go`). So no path can publish a final version and skip its followers.
-- **No outcome without its record.** The unexported type `claimedDelivery` in `pkg/trigger` comes only from `DeliveryStore.Claim`. Each method that ends a delivery from a try takes it, together with the audit entry. The other exits of a pending row are statements in the transaction of a newer publication, a save, a delete or a restore. Each writes its audit entry there, with one exception: a `superseded` row has no entry, because the state write that ends it holds the namespace row in share mode and cannot append in order. The row is the record, and it names the newer version.
+- **No outcome without its record.** The type `ClaimedDelivery` in `pkg/trigger` has unexported fields. The SQL adapters make a value with a constructor that checks it, and each caller refuses the zero value. The guard is the check of the claim ID in the store, not the type. Each method that ends a delivery from a try takes it, together with the audit entry. The other exits of a pending row are statements in the transaction of a newer publication, a save, a delete or a restore. Each writes its audit entry there, with one exception: a `superseded` row has no entry, because the state write that ends it holds the namespace row in share mode and cannot append in order. The row is the record, and it names the newer version.
 - **One place for the class of an error.** The function `classify` returns the unexported type `tryResult`, whose only constructors are `refused(code)`, `canceled(reason)` and `retry(reason)`. An error that `classify` does not know gives `retry` with the code `internal`. It ends at 24 hours, so an unknown error cannot retry forever.
 - **An outage is never a refusal.** Four places on main hide a failed read inside a sentinel of a refusal: `checkGates` (`job.ErrGateEnforced`), `actorOf`, `allows` and `checkService` in the dispatcher (`trigger.ErrRunAs`), `Binding.Check` (`trigger.ErrRunAs`), and `UnitNamespace` of the PostgreSQL store (`job.ErrInvalid` with `job.ErrUnitOutsideFence`). `StartForDelivery` and the check at the commit return the NEW sentinel `job.ErrCheckUnavailable` for each failed read. `classify` looks for it first, then for the cancels, then for the refusals. A changed trigger has its own result and is never `trigger.ErrRunAs`.
-- **One way to start.** The activation removes `Dispatcher.Upstream` from the port. The job starter accepts a follows start only from a `claimedDelivery`. It continues to refuse each automatic start of a schedule and of a forge event.
+- **One way to start.** The activation removes `Dispatcher.Upstream` from the port. The job starter accepts a follows start only from a `ClaimedDelivery` that is not the zero value. It continues to refuse each automatic start of a schedule and of a forge event.
 - `followsKey` takes the trigger ID and the checked version ID and gives the idempotency key (`trigger.UpstreamKey`). The key names a job for 24 hours only (`pkg/job/store.go`, `Create`). So the delivery row, and not the key, is the proof that a version was used. The key stays as a second layer.
 
 ## Publication
@@ -43,7 +43,7 @@ These points are answers of the lead for task 2.4, given on 22 December 2026: 4,
 
 **A bad row cannot stop a state write.** The statement copies the stored IDs of the trigger rows as they are. It decodes nothing, and the copied columns have no `CHECK`. It uses the version ID and the unit ID that the state write already checked. A second row for the same key changes nothing (`ON CONFLICT DO NOTHING`). A trigger row that is corrupt gives a delivery that the first try refuses. Only a failure of the database itself fails the statement, and then the state write fails too, as it does for the inventory.
 
-**The cost.** The write adds one update and one insert. The insert writes at most the number of followers that the installation allows for one source (default 50). One more statement deletes at most 100 old rows, see "Retention". The present index `triggers_source` finds the triggers.
+**The cost.** The write adds one update and one insert. The insert writes at most the number of followers that the installation allows for one source (default 50). One more statement deletes old rows, see "Retention". The present index `triggers_source` finds the triggers.
 
 ## One try
 
@@ -61,15 +61,39 @@ The worker runs in each server process and asks for work every 5 seconds, as the
 4. Its current grants and reach for the start on the target, and for `unit:read` on the source. Both units are checked by their stable IDs.
 5. The runner pool with the purpose `jobs`, and the gates of the job service.
 
-**The commit.** `job.Store.CreateForDelivery` stores the job, the dispatch, the audit entry and the outcome in one transaction. In that transaction it checks again: the claim is the one of the row and the row is pending, the trigger still has the three values of the row, the final version of the source is still the version of the row, and the run-as principal still holds the start action on the target and `unit:read` on the source, under the grant lock as `PutBound` does. This closes the interval of task 2.5. A plan that is committed first stands. A grant that is revoked later still blocks the reads of that plan.
+**The commit.** `job.Store.CreateForDelivery` stores the job, the dispatch, the audit entry and the outcome in one transaction. In that transaction it checks again:
+
+| Check in the transaction | A try of the worker | A fire by hand with a version |
+| --- | --- | --- |
+| The row | pending, with the claim ID of this try | missing, `refused`, `canceled` or `expired` |
+| The trigger | exists, is enabled, and has the source, the target and the run-as principal of the row | exists, is enabled, and has the source and the target that the fire read |
+| The version | the last final version of the source | the last final version, or the restored version with no lock and no newer version |
+| The grants | the run-as principal holds the start action on the target and `unit:read` on the source, under the grant lock as `PutBound` does | checked before the transaction only, as each start by hand on main |
+| `started_by` | writes `worker` | writes `person` |
+
+A fire by hand does not take the grant lock. A failed check of a fire gives `trigger.ErrVersionProcessed` (the row is `started`), `trigger.ErrDeliveryPending` (the row is pending) or `trigger.ErrVersionMismatch` (another final version). A changed trigger gives `trigger.ErrNotFound` or `trigger.ErrDisabled`, or `trigger.ErrVersionMismatch` for another source. So the second one of two people who fire at once gets 409 `trigger.version-processed`. `job.ErrDeliveryLost` goes only to the worker.
+
+ For the worker, this closes the interval of task 2.5. A plan that is committed first stands. A grant that is revoked later still blocks the reads of that plan.
 
 **Lock order**, the same in each transaction: the grant lock, the fence (the namespace row), `unit_state` of the source, the trigger rows, the delivery rows in the order of the trigger ID, the job rows. A transaction can skip a step, but it never goes back. This is the order of `inLockedFencedAuditedTxOf` on main, which no transaction may reverse. The job transaction of main takes the namespace row and no grant lock. So `CreateForDelivery` needs its own job transaction, which takes the grant lock first.
 
-**The cost of the grant lock.** The lock is the advisory lock of the scope `@server`, one for the whole installation. Each automatic start waits for each grant write and each audit write of `@server`, and they wait for it. The transaction makes no call outside the database, and a process runs at most 4 tries, so the time is short. A start by hand does not take the lock.
+**The cost of the grant lock.** The lock is the advisory lock of the scope `@server`, one for the whole installation. Each automatic start waits for each grant write and each audit write of `@server`, and they wait for it. The transaction makes no call outside the database, and a process runs at most 4 tries, so the time is short. A fire by hand does not take the lock.
 
  In a chain A, B, C, the publication of B takes `unit_state` of B and the rows with the source B. The start of the plan of B takes `unit_state` of A and the row with the source A. They share no row that the other one waits for. SQLite has one writer, so the order matters only on PostgreSQL.
 
 A save can commit while a publication runs, and the new delivery then holds the old values of the trigger. Check 2 and the commit find the difference and cancel the delivery with the reason `trigger-changed`.
+
+## Proof of an automatic start
+
+A job row alone proves nothing: a restore can bring it back, and its source kind is only a stored value. An automatic plan reads an output of another unit only when all of these are true at the read:
+
+1. The delivery row of the trigger of the job has the outcome `started`, `started_by` is `worker`, and `job_id` is this job.
+2. The source, the target and the run-as principal of the row are the producer of the read, the unit of the job and the starter of the job. All are stable IDs.
+3. The trigger exists, is enabled and has the same three values.
+4. The job has a live claim, and the token of the read belongs to that claim.
+5. The run-as principal holds the grants, and the sharing rule matches, as for each read.
+
+A fire by hand writes `person`, so its row never proves an automatic start. A restore clears `started_by` of each row, so a restored job reads nothing, also when it was running at the time of the backup. A person starts a new plan.
 
 ## Results of one try
 
@@ -100,7 +124,7 @@ A manual lock or a busy unit is not in the table. The job service stores the job
 
 The unit limit is 16 open jobs and the namespace limit is 1000 (`pkg/job/gate.go`). A full limit ends when open jobs end, and the backlog of other units can fill the namespace limit. So the delivery waits, with the same waits and the same end after 24 hours as in an outage. The row stores which limit is full and its value, and the trigger shows both.
 
-**The actor of the entry.** `started`, `refused` and `expired` name the run-as principal as the actor and the trigger as the cause. When the server cannot resolve that principal, the entry names the same actor as the refusal of the dispatcher does today, and no value from the row. A cancel names the person who saved, deleted or restored. An entry holds the trigger ID, the version ID, the target unit, the reason code and, as the configurer, the stable ID of the last saver of the trigger (ADR 369 decision 7). It never holds a name, an error text or a value of the state.
+**The actor of the entry.** `started`, `refused` and `expired` name the run-as principal as the actor and the trigger as the cause. When the server cannot resolve that principal, the entry names the same actor as the refusal of the dispatcher does today, and no value from the row. A cancel names the person who saved, deleted or restored. An entry holds the trigger ID, the version ID, the target unit, the reason code and, as the configurer, the stable ID of the last saver of the trigger (ADR 369 decision 7). An entry has no configurer when the trigger is gone or corrupt, and the one entry of a restore for a namespace has none. It never holds a name, an error text or a value of the state.
 
 **A corrupt row.** The worker ends it as `refused`, writes one entry in the namespace of the fence, and continues with the next row. There is no route that resumes it.
 
@@ -121,7 +145,7 @@ A version that was canceled does not come back when the trigger is switched on a
 
 ## Fire a version by hand
 
-`POST .../triggers/{trigger_id}/fire` takes an optional `version`. Without it, the fire works as today and does not change a delivery. The version is part of the default idempotency key (`ManualKey`) and of the request hash. So a fire of another version in the same minute is another job, and the same `Idempotency-Key` with another version gives `job.ErrKeyConflict`. With it, the plan still runs as the caller, with the checks of the caller and of the last saver. The transaction that creates the job also sets the delivery of this trigger and version to `started`, with the job ID. A replay of a key changes no delivery. When the trigger has no delivery for the version, for example because it was saved later, the transaction writes the row.
+`POST .../triggers/{trigger_id}/fire` takes an optional `version`. Without it, the fire works as today and does not change a delivery. The version is part of the default idempotency key (`ManualKey`) and of the request hash. So a fire of another version in the same minute is another job, and the same `Idempotency-Key` with another version gives `job.ErrKeyConflict`. With it, the plan still runs as the caller, with the checks of the caller and of the last saver. The transaction that creates the job also sets the delivery of this trigger and version to `started`, with the job ID. The server looks for the key before it checks the version and the delivery. So a retry with the same `Idempotency-Key`, and a double click of one person in one minute, both get the first job and not 409. A later fire of the same version, or a fire of another person, gets 409 `trigger.version-processed`. A replay changes no delivery. When the trigger has no delivery for the version, for example because it was saved later, the transaction writes the row.
 
 The server accepts the version only when all of these are true:
 
@@ -134,13 +158,14 @@ The fire starts one plan, for the trigger in the path. It never starts the other
 ## Backup and restore
 
 - The portable backup holds the deliveries. The staged check of the restore applies the rules of a row, as it does for the triggers.
+- The restore clears `started_by` of each row.
 - The restore ends each `pending` row as `canceled` with the reason `restored`. It writes one audit entry for each namespace, with the count. The actor is the person who asked for the restore.
 - The restore clears the final version of each unit, so a later release makes the same version final again. To stop a second start, the restore writes the version into the new column `unit_state.restored_version_id`. The publication writes no delivery for a version that equals it. The rule uses the version ID, never the serial number.
 - So a version that came from a backup starts no follower on its own, also when its delivery row is no longer there. A person fires it by hand. The next new version starts the followers as usual.
 
 ## Retention
 
-A `started` row stays as long as its job. No code deletes a job today. A change that deletes jobs must delete the row in the same transaction. A row with another outcome stays for 30 days, which is more than the 24 hours of a delivery. The newest row of a trigger that exists always stays, because the trigger shows it. Each publication deletes the oldest ended rows of its namespace that are past the 30 days, at most 100, also of deleted triggers and of other sources. On PostgreSQL the statement skips a row that another publication locks (`FOR UPDATE SKIP LOCKED`), so two publications cannot wait for each other. In a namespace with no publication, old rows can stay longer, but their number does not grow. The audit entry stays when the row goes.
+A `started` row stays as long as its job. No code deletes a job today. A change that deletes jobs must delete the row in the same transaction. A row with another outcome stays for 30 days, which is more than the 24 hours of a delivery. The newest row of a trigger that exists always stays, because the trigger shows it. Each publication deletes the oldest rows of its namespace with another outcome than `started` that are past the 30 days, also of deleted triggers and of other sources. It deletes at most 100 rows, or the number of rows that it writes when that is more. On PostgreSQL the statement skips a row that another publication locks (`FOR UPDATE SKIP LOCKED`), so two publications cannot wait for each other. The index holds only the rows that can go, so the `started` rows, which stay, cost the statement nothing. In a namespace with no publication, old rows can stay longer, but their number does not grow. The audit entry stays when the row goes.
 
 ## Notification of an outage
 
@@ -198,7 +223,30 @@ CreateForDelivery(ctx context.Context, j Job, dispatch *durable.StartRequest, fe
 	e []audit.Entry, d DeliveryRef) (stored Job, created bool, err error)
 ```
 
-`DeliveryRef` names the trigger ID, the version ID and the claim ID, and says whether a person fires. It returns the new sentinels `job.ErrDeliveryLost`, `job.ErrDeliveryChanged` (the trigger changed) and `job.ErrDeliverySuperseded` (a newer final version). On each error it stores nothing. The type `*job.LimitError` wraps `job.ErrLimit` and names the limit that is full (`unit` or `namespace`) and its value.
+`DeliveryRef` names the trigger ID, the version ID and the claim ID, and says whether a person fires. A fire has no claim ID. It returns the new sentinels `job.ErrDeliveryLost`, `job.ErrDeliveryChanged` (the trigger changed) and `job.ErrDeliverySuperseded` (a newer final version). `job.ErrCheckUnavailable` reports a check that could not read, here and in `StartForDelivery`. On each error it stores nothing. The type `*job.LimitError` wraps `job.ErrLimit` and names the limit that is full (`unit` or `namespace`) and its value.
+
+**The other types.**
+
+```go
+// In pkg/trigger.
+type DueNamespace struct {
+	ID   namespace.ID
+	Name namespace.Name
+}
+
+// WaitReason is why a try waits: a code, and the full limit for job.limit.
+// Its constructors are WaitUnavailable, WaitInternal and WaitLimit(*job.LimitError).
+type WaitReason struct{ /* unexported: code, limit, max */ }
+
+// DeliveryEnd is refused, canceled, superseded or expired. Its constructors
+// are Refused(code), Canceled(reason), Superseded(version) and Expired(code).
+type DeliveryEnd struct{ /* unexported: outcome, reason, version */ }
+
+// In pkg/job, on the service and not on Starter.
+StartForDelivery(ctx context.Context, d DeliveryRef, runAs Actor, req StartRequest) (ID, error)
+```
+
+`trigger.ManualRequest` and `job.StartRequest` get the field `Version string`, empty for a fire without a version. The request hash holds it only when it is set, so the hash of each present request stays the same.
 
 **Tables.** IDs, outcomes and codes are `TEXT`. Times and counts are `INTEGER` on SQLite and `BIGINT` on PostgreSQL.
 
@@ -212,12 +260,13 @@ CreateForDelivery(ctx context.Context, j Job, dispatch *durable.StartRequest, fe
 | `reason` | a code of the table above, or empty |
 | `limit_name`, `limit_value` | for `job.limit`: `unit` or `namespace`, and the most open jobs. Else empty and 0 |
 | `job_id` | only for `started` |
+| `started_by` | `worker` or `person` for `started`, and empty for each other outcome and after a restore |
 | `newer_version_id` | only for `superseded` |
 | `published_at_ms`, `ended_at_ms` | `ended_at_ms` is 0 while pending |
 | `attempt_count`, `next_attempt_ms`, `claim_id` | the tries |
 | `outage_since_ms`, `notified_at_ms` | 0 when there is no outage, or no notification |
 
-Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, (`namespace_id`, `source_unit_id`) for the pending rows, and (`namespace_id`, `ended_at_ms`) for the ended rows. A `CHECK` holds the list of outcomes and the two rules on `job_id` and `newer_version_id`. The server writes these columns itself, so the `CHECK` cannot meet a value of a trigger row.
+Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, (`namespace_id`, `source_unit_id`) for the pending rows, and (`namespace_id`, `ended_at_ms`) for the rows that are `refused`, `canceled`, `superseded` or `expired`. The three are partial indexes. A `CHECK` holds the list of outcomes and the two rules on `job_id` and `newer_version_id`. The server writes these columns itself, so the `CHECK` cannot meet a value of a trigger row.
 
 `unit_state` gets `restored_version_id TEXT NOT NULL DEFAULT ''`. The present index `triggers_source` finds the followers.
 
@@ -342,7 +391,10 @@ Each row names the guard of one layer. The hostile test sends its input straight
 | Notification | I | The text shows the source although the check of the reader fails. | contain at point of use | The summary and the JSON leave the source out. | Look for a canary ID in the summary and in the JSON of each sink. |
 | Restore | T | A backup starts old versions again. | limit | `restored_version_id` in the publication. | Restore, delete the delivery row, then release the lock. |
 | Restore | T | A backup holds a pending row. | fail closed | The restore cancels it. | Restore a pending row that is due. No try runs. |
-| Source output read | E | A job claims a trigger start that the server did not make. | fail closed | The delivery row is `started` and names the job. | Store a job with a trigger and no delivery, and one that a row of another trigger names. |
+| Source output read | E | A job claims a trigger start that the worker did not make. | fail closed | The delivery row, with `started_by` and the three stable IDs. | Read with a job with no row, a row of another trigger, a row with another source, target or principal, and a job of the source kind trigger whose row a person fired. |
+| Source output read | E | A restored job reads with its restored row. | fail closed | The restore clears `started_by`. | Restore a running automatic job with its row, then read. |
+| Source output read | E | A job reads after its claim ended. | fail closed | The live claim of the job. | Take the claim over, then read with the old token. |
+| Commit of a fire | T | Two people fire one version, or a newer version arrives before the commit. | limit | The checks of the row and the version in the transaction. | Pause before the commit, then fire again or publish. One job, and 409 with the code of the table. |
 | Source output read | E | An automatic plan reads with the grants of the saver. | authorize at point of use | Only the current grants of the run-as principal count. | Remove the grant of the run-as principal and keep the one of the saver. |
 | Source output read | E | A saver lost its access and a person fires the plan. | fail closed | Deny on a missing, deleted or disabled saver. | Read after the saver is disabled. |
 
