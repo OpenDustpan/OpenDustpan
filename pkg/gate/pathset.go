@@ -89,7 +89,7 @@ func globProblem(g string) string {
 	case !utf8.ValidString(g):
 		return "is not valid UTF-8"
 	case hasControl(g):
-		return "holds a hidden character, for example a control character"
+		return "holds a hidden character, for example a control character, or the character U+FFFD"
 	case strings.ContainsAny(g, globRefused):
 		return `holds one of the characters \ [ ] { } !. Use ? to match one of [ ] { } !`
 	}

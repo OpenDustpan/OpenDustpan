@@ -56,6 +56,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 	webhookRoutes := coverageGitHostWebhookRoutes(tb)
 	sinkRoutes := coverageSinkRoutes(tb)
 	jobRoutes := coverageJobRoutes(tb, namespaces)
+	runnerRoutes := coverageRunnerRoutes(tb, namespaces)
 	driftRoutes := coverageDriftRoutes(tb, namespaces)
 	changeOrderRoutes := coverageChangeOrderRoutes(tb, namespaces)
 	triggerRoutes := coverageTriggerRoutes(tb, namespaces)
@@ -78,6 +79,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 		webhookRoutes,
 		sinkRoutes,
 		jobRoutes,
+		runnerRoutes,
 		driftRoutes,
 		changeOrderRoutes,
 		triggerRoutes,
@@ -254,6 +256,7 @@ func CoverageAllowlist() []AllowEntry {
 		manualLockAllowEntries(),
 		manualLockBulkAllowEntries(),
 		jobAllowEntries(),
+		runnerAllowEntries(),
 		driftAllowEntries(),
 		changeOrderAllowEntries(),
 		triggerAllowEntries(),
