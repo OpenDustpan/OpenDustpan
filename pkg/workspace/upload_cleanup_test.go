@@ -66,6 +66,7 @@ func TestUploadCleanupSurvivesTheRequest(t *testing.T) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              ctxBlobs{Store: f.blobs},
