@@ -306,9 +306,9 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
 
 	if finErr := s.finalizeStream(ctx, sw, sv); finErr != nil {
-		current, repeated := s.repeatedWrite(ctx, sv, finErr)
-		if !repeated {
-			return StateVersion{}, finErr
+		current, repErr := s.repeatedWrite(ctx, sv, finErr)
+		if repErr != nil {
+			return StateVersion{}, repErr
 		}
 
 		sv = current
@@ -348,24 +348,49 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 // repeatedWrite answers a write that the client sends again after it lost the
 // answer of the first one. The store refused sv with ErrStaleSerial and wrote
 // nothing. When the current version is the one that the same write made, the
-// client has what it asked for, so repeatedWrite returns that version and true.
-// Any other refusal stays: it returns false also when it cannot read the
-// current version, and the version that it then returns has no meaning.
-func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused error) (StateVersion, bool) {
+// client has what it asked for, so repeatedWrite returns that version. Any
+// other refusal stays: it returns refused.
+//
+// A failed read of the current version gives the error of the read, not
+// refused: the server does not know then whether the write is a repeat, and a
+// refusal would tell the client that its state is not stored.
+func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused error) (StateVersion, error) {
 	if !errors.Is(refused, ErrStaleSerial) {
-		return sv, false
+		return StateVersion{}, refused
 	}
 
 	current, err := s.states.CurrentStateVersion(ctx, sv.Workspace)
 	if err != nil {
-		s.logger.WarnContext(ctx, "read the current state to compare a repeated write",
-			slog.String("workspace", sv.Workspace.String()), slog.String("error", err.Error()))
+		s.logger.WarnContext(ctx, "state write not compared with the current state",
+			slog.String("workspace", sv.Workspace.String()), slog.Any("refused", refused), slog.Any("error", err))
 
-		return sv, false
+		return StateVersion{}, fmt.Errorf("read the current state to compare the write %s: %w", sv.ID, err)
 	}
 
-	return current, sv.repeats(current)
+	if !sv.repeats(current) {
+		return StateVersion{}, refused
+	}
+
+	// The client gets success, so this line is the only trace of a cleanup of
+	// the second copy that failed.
+	if failed, ok := errors.AsType[*cleanupError](refused); ok {
+		s.logger.WarnContext(ctx, "cleanup of a repeated state write failed",
+			slog.String("workspace", sv.Workspace.String()), slog.Any("error", failed.err))
+	}
+
+	return current, nil
 }
+
+// cleanupError is a failed cleanup of a refused write. Its cause is why the
+// store refused the write, and errors.Is finds both.
+type cleanupError struct {
+	cause error
+	err   error
+}
+
+func (e *cleanupError) Error() string { return errors.Join(e.cause, e.err).Error() }
+
+func (e *cleanupError) Unwrap() []error { return []error{e.cause, e.err} }
 
 // refuseStream ends a streamed write whose outcome is known to be a refusal: no
 // version became current. It deletes the blob first. It discards the placeholder
@@ -377,11 +402,13 @@ func (s *Service) refuseStream(ctx context.Context, sw *streamWrite, cause error
 	defer cancel()
 
 	if delErr := s.blobs.deleteRetried(cleanCtx, sw.workspace.NamespaceID, sw.workspace.ID, sw.key); delErr != nil {
-		return errors.Join(cause, fmt.Errorf("delete refused blob of %s: %w", sw.version.ID, delErr))
+		return &cleanupError{cause: cause, err: fmt.Errorf("delete refused blob of %s: %w", sw.version.ID, delErr)}
 	}
 
 	if discardErr := s.states.DiscardStateVersion(cleanCtx, sw.version.ID, sw.fence); discardErr != nil {
-		return errors.Join(cause, fmt.Errorf("discard refused state version %s: %w", sw.version.ID, discardErr))
+		return &cleanupError{
+			cause: cause, err: fmt.Errorf("discard refused state version %s: %w", sw.version.ID, discardErr),
+		}
 	}
 
 	return cause
