@@ -7893,7 +7893,7 @@ type pkg/store/storetest.RawRevocation struct{Kind string; Target string; Actor 
 type pkg/store/storetest.RemovalBackupFactory func(t *testing.T) pkg/store/storetest.RemovalBackupStore
 type pkg/store/storetest.RemovalBackupStore interface{pkg/store/storetest.PortableRestoreStore; pkg/principal.RemovalLog}
 type pkg/store/storetest.Reopener interface{Close() error; Reopen() pkg/store/storetest.BackupStore; pkg/store/storetest.BackupStore}
-type pkg/store/storetest.RestartWorld struct{Durable pkg/durable.Store; Restart func(ctx context.Context, id pkg/durable.ID) error}
+type pkg/store/storetest.RestartWorld struct{Durable pkg/durable.Store; Restart func(ctx context.Context, id pkg/durable.ID) error; Subscribe func(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
 type pkg/store/storetest.RestoreAreaDropper interface{DropRestoreArea(ctx context.Context, a pkg/backup.StagingArea) error}
 type pkg/store/storetest.RestoreFactory func(t *testing.T) pkg/store/storetest.RestoreStore
 type pkg/store/storetest.RestoreReopener interface{Close() error; Reopen() pkg/store/storetest.BackupStore; pkg/store/storetest.RestoreStore}
