@@ -74,7 +74,7 @@ When the base of a strict claim is not the current state version, the server SHA
 
 ### Requirement: Strict upload commits the whole document
 
-When a job uploads state under a live strict claim, the server SHALL store the data resources, the outputs and the claimed managed instances of the upload, with the serial of the current state version plus 1. A managed instance that the claim does not name keeps its stored form. The server SHALL refuse an upload that changes a managed resource instance outside the claim.
+When a job uploads state under a live strict claim, the server SHALL store the data resources, the outputs and the claimed managed instances of the upload, with the serial of the current state version plus 1. A managed instance that the claim does not name keeps its stored form, except the members that OpenTofu copies from the configuration, which come from the upload. The server SHALL refuse an upload that changes a managed resource instance outside the claim.
 
 #### Scenario: Data resource in the upload
 - **WHEN** the upload changes a data resource and a managed instance of the claim
