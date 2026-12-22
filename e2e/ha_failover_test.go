@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -87,9 +88,20 @@ func TestHighAvailabilityFailover(t *testing.T) {
 		installBackupCLIs(installCtx, t, fetcher, e2e.OpenTofu(), tofuVersions[len(tofuVersions)-1:]),
 	)[0]
 
+	t.Run(pair.name, func(t *testing.T) {
+		t.Parallel()
+		runFailover(t, pair, bin)
+	})
+}
+
+// runFailover runs the parts of step 9 in order on one cluster and one
+// database pair.
+func runFailover(t *testing.T, pair backupPair, bin string) {
+	t.Helper()
+
 	env, database := e2e.NewEnvWithPGPair(t.Context(), t, pair.tofu, bin)
 
-	t.Logf("pulumi %s with tofu %s on %d instances", pair.pulumi.Version, pair.tofu.Version, instances)
+	t.Logf("pulumi %s with tofu %s on %d instances", pair.pulumi.Version, pair.tofu.Version, env.HA(t).Size())
 
 	t.Run("9a promotion", func(t *testing.T) { haPromotion(t, env, database, pair) })
 	t.Run("9b stale read-only primary", func(t *testing.T) { haStalePrimary(t, env, database) })
@@ -177,8 +189,8 @@ func haStartHeldCheck(ctx context.Context, t *testing.T, env *e2e.Env, id string
 		t.Fatalf("begin the transaction that holds the check: %v", err)
 	}
 
-	if _, err := tx.Exec(ctx, "LOCK TABLE pg_catalog.pg_namespace IN SHARE MODE"); err != nil {
-		t.Fatalf("hold the staging of the check: %v", err)
+	if _, lockErr := tx.Exec(ctx, "LOCK TABLE pg_catalog.pg_namespace IN SHARE MODE"); lockErr != nil {
+		t.Fatalf("hold the staging of the check: %v", lockErr)
 	}
 
 	status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/dustpan/v1/restores",
@@ -225,35 +237,43 @@ func haFirstWrites(ctx context.Context, t *testing.T, env *e2e.Env, stopped, pro
 
 	for i := range env.HA(t).Size() {
 		wg.Go(func() {
-			for n := 0; ; n++ {
-				status, err := haCreateWorkspace(ctx, env.HA(t), env.TokenA(), i, fmt.Sprintf("first-%d-%d", i, n))
-				if status == http.StatusCreated {
-					now := time.Now()
-					t.Logf("instance %d: first write %s after the promotion, %s after the stop", i,
-						now.Sub(promoted).Round(10*time.Millisecond), now.Sub(stopped).Round(100*time.Millisecond))
+			if err := haFirstWriteOf(ctx, env.HA(t), env.TokenA(), i); err != nil {
+				t.Errorf("instance %d after the promotion: %v", i, err)
 
-					return
-				}
-
-				if err == nil && status != http.StatusServiceUnavailable {
-					t.Errorf("instance %d: a write answers %d after the promotion, want 503 or 201", i, status)
-
-					return
-				}
-
-				select {
-				case <-ctx.Done():
-					t.Errorf("instance %d: no write succeeded within %s of the promotion (last: %d, %v)",
-						i, haFirstWrite, status, err)
-
-					return
-				case <-time.After(haPollEvery):
-				}
+				return
 			}
+
+			now := time.Now()
+			t.Logf("instance %d: first write %s after the promotion, %s after the stop", i,
+				now.Sub(promoted).Round(10*time.Millisecond), now.Sub(stopped).Round(100*time.Millisecond))
 		})
 	}
 
 	wg.Wait()
+}
+
+// errHAWrite is an answer that a write must not get during a failover.
+var errHAWrite = errors.New("a write answers neither 503 nor 201")
+
+// haFirstWriteOf sends writes to instance i until one succeeds or ctx ends. It
+// returns an error for an answer that is neither 503 nor a success.
+func haFirstWriteOf(ctx context.Context, cluster *e2e.HACluster, token string, i int) error {
+	for n := 0; ; n++ {
+		status, err := haCreateWorkspace(ctx, cluster, token, i, fmt.Sprintf("first-%d-%d", i, n))
+
+		switch {
+		case status == http.StatusCreated:
+			return nil
+		case err == nil && status != http.StatusServiceUnavailable:
+			return fmt.Errorf("%w: %d", errHAWrite, status)
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("no write succeeded, the last answer is %d (%w): %w", status, err, ctx.Err())
+		case <-time.After(haPollEvery):
+		}
+	}
 }
 
 // haCreateWorkspace creates the workspace name through instance i and returns
@@ -327,7 +347,11 @@ func haStalePrimary(t *testing.T, env *e2e.Env, database *e2e.PGPair) {
 	haWaitReadiness(ctx, t, cluster, http.StatusOK)
 
 	took := time.Since(back)
-	t.Logf("instance %d ready %s after its database name pointed at the primary", stale, took.Round(100*time.Millisecond))
+	t.Logf(
+		"instance %d ready %s after its database name pointed at the primary",
+		stale,
+		took.Round(100*time.Millisecond),
+	)
 
 	if took > haStaleReady {
 		t.Errorf("instance %d needed %s to turn ready, want at most %s", stale, took, haStaleReady)
@@ -376,8 +400,8 @@ func haWaitUnready(ctx context.Context, t *testing.T, cluster *e2e.HACluster, i 
 				Failed []string `json:"failed"`
 			}
 
-			if err := json.Unmarshal([]byte(resp.Body), &doc); err != nil {
-				t.Fatalf("instance %d: /health/ready answers %q: %v", i, resp.Body, err)
+			if decodeErr := json.Unmarshal([]byte(resp.Body), &doc); decodeErr != nil {
+				t.Fatalf("instance %d: /health/ready answers %q: %v", i, resp.Body, decodeErr)
 			}
 
 			if slices.Contains(doc.Failed, name) {

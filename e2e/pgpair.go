@@ -145,7 +145,7 @@ func startPGPair(ctx context.Context, tb testing.TB, bin string) *PGPair {
 		shared:  nil,
 	}
 
-	tb.Cleanup(func() { p.stopAll(tb) })
+	tb.Cleanup(func() { p.stopAll(context.WithoutCancel(ctx), tb) })
 
 	p.run(ctx, tb, "initdb", "--pgdata", p.primary.data, "--username", pgUser, "--auth", "trust",
 		"--encoding", "UTF8", "--no-locale")
@@ -160,51 +160,6 @@ func startPGPair(ctx context.Context, tb testing.TB, bin string) *PGPair {
 	p.setSynchronous(ctx, tb)
 
 	return p
-}
-
-// setSynchronous makes the primary wait for the standby at each commit, in
-// the running primary only, and waits until the standby counts as
-// synchronous.
-func (p *PGPair) setSynchronous(ctx context.Context, tb testing.TB) {
-	tb.Helper()
-
-	conn, err := pgx.Connect(ctx, p.urlOf(p.primary))
-	if err != nil {
-		tb.Fatalf("connect to the primary: %v", err)
-	}
-
-	defer func() {
-		if err := conn.Close(ctx); err != nil {
-			tb.Errorf("close the connection to the primary: %v", err)
-		}
-	}()
-
-	for _, statement := range []string{
-		"ALTER SYSTEM SET synchronous_standby_names = '" + pgStandbyName + "'",
-		"SELECT pg_reload_conf()",
-	} {
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			tb.Fatalf("make the standby synchronous: %v", err)
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, pgSyncWait)
-	defer cancel()
-
-	for {
-		var state string
-
-		err := conn.QueryRow(ctx, "SELECT COALESCE(max(sync_state), '') FROM pg_stat_replication").Scan(&state)
-		if err == nil && state == "sync" {
-			return
-		}
-
-		select {
-		case <-ctx.Done():
-			tb.Fatalf("the standby reads %q (%v), want sync", state, err)
-		case <-time.After(pgPollEvery):
-		}
-	}
 }
 
 // StopPrimary stops the primary with no shutdown checkpoint, as a crash of
@@ -287,6 +242,51 @@ func (p *PGPair) Release() {
 	}
 }
 
+// setSynchronous makes the primary wait for the standby at each commit, in
+// the running primary only, and waits until the standby counts as
+// synchronous.
+func (p *PGPair) setSynchronous(ctx context.Context, tb testing.TB) {
+	tb.Helper()
+
+	conn, err := pgx.Connect(ctx, p.urlOf(p.primary))
+	if err != nil {
+		tb.Fatalf("connect to the primary: %v", err)
+	}
+
+	defer func() {
+		if err := conn.Close(ctx); err != nil {
+			tb.Errorf("close the connection to the primary: %v", err)
+		}
+	}()
+
+	for _, statement := range []string{
+		"ALTER SYSTEM SET synchronous_standby_names = '" + pgStandbyName + "'",
+		"SELECT pg_reload_conf()",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			tb.Fatalf("make the standby synchronous: %v", err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, pgSyncWait)
+	defer cancel()
+
+	for {
+		var state string
+
+		err := conn.QueryRow(ctx, "SELECT COALESCE(max(sync_state), '') FROM pg_stat_replication").Scan(&state)
+		if err == nil && state == "sync" {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			tb.Fatalf("the standby reads %q (%v), want sync", state, err)
+		case <-time.After(pgPollEvery):
+		}
+	}
+}
+
 // newSchema creates the schema of the environment on the primary and returns
 // its URL. No cleanup drops it: the data directories go away with the test.
 func (p *PGPair) newSchema(ctx context.Context, tb testing.TB) string {
@@ -296,6 +296,16 @@ func (p *PGPair) newSchema(ctx context.Context, tb testing.TB) string {
 	createSchema(ctx, tb, p.urlOf(p.primary), p.schema)
 
 	return schemaURL(tb, p.urlOf(p.primary), p.schema)
+}
+
+// proxyEachInstance gives each instance of cluster a database proxy of its own
+// when the environment of tb runs on a pair.
+func proxyEachInstance(ctx context.Context, tb testing.TB, cluster *HACluster) {
+	tb.Helper()
+
+	if pair := pairOf(tb); pair != nil {
+		pair.proxyEach(ctx, tb, cluster)
+	}
 }
 
 // proxyEach starts one database proxy for each instance of cluster and makes
@@ -330,18 +340,20 @@ func (p *PGPair) urlOf(s *pgServer) string {
 func (p *PGPair) start(ctx context.Context, tb testing.TB, s *pgServer) {
 	tb.Helper()
 
-	options := fmt.Sprintf("-c port=%d -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c max_connections=200",
-		s.port)
+	options := fmt.Sprintf(
+		"-c port=%d -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c max_connections=200",
+		s.port,
+	)
 
 	p.run(ctx, tb, "pg_ctl", "start", "--pgdata", s.data, "--log", filepath.Join(p.dir, s.name+".log"),
 		"--options", options, "--wait")
 }
 
 // stopAll stops both servers. A server that is down already is no failure.
-func (p *PGPair) stopAll(tb testing.TB) {
+func (p *PGPair) stopAll(ctx context.Context, tb testing.TB) {
 	tb.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), pgCommandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, pgCommandTimeout)
 	defer cancel()
 
 	for _, s := range []*pgServer{p.primary, p.standby} {
@@ -349,8 +361,8 @@ func (p *PGPair) stopAll(tb testing.TB) {
 			continue
 		}
 
-		if out, err := p.command(ctx, "pg_ctl", "stop", "--pgdata", s.data, "--mode", "immediate").
-			CombinedOutput(); err != nil {
+		out, err := p.command(ctx, "pg_ctl", "stop", "--pgdata", s.data, "--mode", "immediate").CombinedOutput()
+		if err != nil {
 			tb.Errorf("stop the server %s: %v\n%s", s.name, err, out)
 		}
 

@@ -1296,7 +1296,7 @@ func binaryDatabase(ctx context.Context, tb testing.TB, store Store, dir string)
 	case StoreSQLite:
 		return "sqlite:" + filepath.Join(dir, "dustpan.db"), nil
 	case StorePostgres:
-		direct := ""
+		var direct string
 		if pair := pairOf(tb); pair != nil {
 			direct = pair.newSchema(ctx, tb)
 		} else {
@@ -1498,10 +1498,7 @@ func newHABinaryEnv(ctx context.Context, in envInput, n int) *Env {
 	}
 
 	cluster.cfg = cfg
-
-	if pair := pairOf(tb); pair != nil {
-		pair.proxyEach(ctx, tb, cluster)
-	}
+	proxyEachInstance(ctx, tb, cluster)
 
 	if err := cluster.bootAll(ctx); err != nil {
 		tb.Fatalf("start the HA cluster: %v", err)

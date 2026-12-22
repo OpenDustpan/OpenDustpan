@@ -287,6 +287,11 @@ func (h heldWriter) Write(b []byte) (int, error) {
 	return n, nil
 }
 
+// copy forwards bytes until one side ends.
+func (p *DBProxy) copy(to io.Writer, from io.Reader) {
+	_, _ = io.Copy(heldWriter{proxy: p, w: to}, from) //nolint:errcheck // A copy error only ends forwarding.
+}
+
 // dropConnsLocked closes every forwarded connection. The caller holds p.mu.
 func (p *DBProxy) dropConnsLocked() {
 	for conn := range p.conns {
@@ -363,14 +368,14 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 	var wg sync.WaitGroup
 
 	wg.Go(func() {
-		_, _ = io.Copy(heldWriter{proxy: p, w: upstream}, client) //nolint:errcheck // A copy error only ends forwarding.
-		_ = upstream.Close()                                      //nolint:errcheck // The copy ended; the result is not checked.
-		_ = client.Close()                                        //nolint:errcheck // The copy ended; the result is not checked.
+		p.copy(upstream, client)
+		_ = upstream.Close() //nolint:errcheck // The copy ended; the result is not checked.
+		_ = client.Close()   //nolint:errcheck // The copy ended; the result is not checked.
 	})
 
-	_, _ = io.Copy(heldWriter{proxy: p, w: client}, upstream) //nolint:errcheck // A copy error only ends forwarding.
-	_ = upstream.Close()                                      //nolint:errcheck // The copy ended; the result is not checked.
-	_ = client.Close()                                        //nolint:errcheck // The copy ended; the result is not checked.
+	p.copy(client, upstream)
+	_ = upstream.Close() //nolint:errcheck // The copy ended; the result is not checked.
+	_ = client.Close()   //nolint:errcheck // The copy ended; the result is not checked.
 
 	wg.Wait()
 }
