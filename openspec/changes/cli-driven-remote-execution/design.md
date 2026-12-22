@@ -46,11 +46,12 @@ Modules that the change touches, and their imports on main:
 
 ```mermaid
 flowchart LR
-P1[internal/api/runnerapi]
-P2[pkg/runner]
-P3[pkg/runner/runnertest]
-P1 --> P2
-P3 --> P2
+T[internal/api/tfe] --> W[pkg/workspace]
+T --> J[pkg/job]
+R[internal/api/runnerapi] --> J
+R --> F[pkg/source/fileset]
+T --> F
+L[pkg/launcher/run] --> F
 ```
 
 States on main in the touched packages:
@@ -119,6 +120,81 @@ C --> L
 | Configuration version upload | Upload or archive check fails | The CLI stops with the JSON:API error; no job starts | no run, no job |
 | Gate and authorization check | Gate refusal or missing grant after the run exists | No retry | run errored, job not claimed |
 | Signed log read | Log URL expired or key rotated | The CLI asks the runs API for a fresh log-read-url and resumes | job keeps running, log read resumes |
+
+## The parts that main does not have
+
+### The file set of an upload
+
+`pkg/source/fileset` holds the format of ADR 199 decision 3 with the exact form of RFC 74 section 3. It uses the standard library only, and the launcher imports it.
+
+- `Convert` reads the tar.gz of the CLI one time and writes the canonical tar file. It accepts regular files, directories and symbolic links. It drops the directory entries, because a file set has none. Every other entry refuses the archive. It never repairs a path, a target or a duplicate name.
+- The mode of a file becomes `executable` when the owner may execute it, else `file`. A file set has no other mode.
+- `Read` checks a manifest against its digest. `Unpack` checks each header, the order, the size and the hash of each entry against the manifest, and writes through an `os.Root` into an empty directory.
+- An empty directory of the configuration is not in the checkout. The docs page says so.
+- The limits are those of RFC 74 section 6: 10,000 entries, 64 MiB of content, 16 MiB for one file and 4 MiB for the manifest. The gzip stream has a limit of its own, so a small archive cannot become a large one.
+
+### The run and its configuration version
+
+Two tables in the baseline of both dialects, in the domain package `workspace`, because no other tool has them. Each row names the workspace by its stable ID.
+
+- `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, the digest, the sealed manifest, the blob key and the item key of the tar file.
+- `remote_runs`: the ID `run-` and the ID of the job without its prefix, the workspace, the configuration version, the principal, the message, and the reason of a run that has no job.
+
+The server makes the ID of the job before the start and stores the run first. `StartRequest` gets the field `ID`, which no API sets. So a crash between the two writes leaves a run with no job. A read of such a run answers `errored` after 1 minute, and never `pending` with no end.
+
+### The upload
+
+The `upload-url` has the capability token of `ScopeUpload`, as the state upload has. The token is random, works one time and ends after 15 minutes. The server stores only its hash. The handler takes a slot of the body gate, converts the body to a spool file, seals the tar file with its own item key, and sets the version to `uploaded` in one fenced transaction. A failure sets `errored`, with a reason that names the entry by its number and not by its text.
+
+### The source and the variables of a job
+
+- `job.Spec` gets `FileSet`, the digest, and `Variables`, the names of the run variables. A spec has a `Location` or a `FileSet`, never both. The unexported constructor of the pair checks this.
+- The values are in one sealed blob with its own item key. The spec, the job document, the audit entries and the start hash hold the names only.
+- The session gets `GET /runner/v1/session/files/manifest`, `GET /runner/v1/session/files/tar` and `GET /runner/v1/session/variables`. No request names a file set or a job: the server reads both from the claim. The `Assignment` gets `fileSet` (the digest, the sizes) and `variables` (true or false), with a new assignment version. A runner with an older launcher does not get the claim.
+- The launcher checks and unpacks the file set as the step user. It writes the variables to a file in the directory of the step, on the memory volume, with mode 0600, and adds `-var-file=` with its path to the plan step. The file goes away after the step.
+
+### Masking
+
+The CLI sends each value as an HCL expression, so the text `"s3cr3t"` arrives with its quotes. The launcher adds the expression, and each string in it, to the masker of each step. The masker does not hide a value shorter than 4 bytes (`launcher.MinMaskLen`), because it would hide common text. So the requirement "Variables stay secret" holds for a string of 4 bytes or more. The docs page gives this limit, and names the environment and the profile of the runner as the place for a short secret. Numbers and booleans are not masked.
+
+## Contract
+
+```go
+package fileset
+
+type Limits struct {
+	Manifest, Content, File int64
+	Entries                 int
+}
+
+func DefaultLimits() Limits
+
+// Convert writes the canonical tar file of the gzip tar archive r to w.
+func Convert(r io.Reader, w io.Writer, p Producer, l Limits) (*Set, error)
+
+// Read returns the file set whose manifest has the digest digest.
+func Read(manifest []byte, digest string, l Limits) (*Set, error)
+
+// Unpack writes the entries of s, read from the canonical tar file r, to root.
+func (s *Set) Unpack(r io.Reader, root *os.Root) error
+```
+
+`Convert` returns `ErrArchive` for an archive that it refuses and `ErrLimit` for a limit. `Read` and `Unpack` return `ErrCorrupt` for a file set that does not match its digest or its manifest. An error of `r`, `w` or `root` keeps its own cause and matches none of the three.
+
+| Route | Action or credential | Success |
+| --- | --- | --- |
+| `POST /api/v2/workspaces/{workspace_id}/configuration-versions` | `unit:run-plan` | 201 |
+| `PUT /api/v2/configuration-versions/{cv_id}/upload/{token}` | the token | 200 |
+| `GET /api/v2/configuration-versions/{cv_id}` | `unit:run-plan` | 200 |
+| `POST /api/v2/runs` | `unit:run-plan` | 201 |
+| `GET /api/v2/runs/{run_id}` | `job:read` | 200 |
+| `GET /api/v2/runs/{run_id}/run-events` | `job:read` | 200, an empty list |
+| `POST /api/v2/runs/{run_id}/actions/cancel` | `job:cancel` | 202 |
+| `POST /api/v2/runs/{run_id}/actions/apply` and `/discard` | `job:read` | none, the refusal of ADR 254 decision 7 |
+| `GET /api/v2/plans/{plan_id}` | `job:read`, and `job:read-logs` for `log-read-url` | 200 |
+| `GET /api/v2/logs/{job_id}/{phase}/{expiry}/{mac}` | the signature, then `job:read-logs` of its principal | 200 |
+| `GET /api/v2/organizations/{organization}/runs/queue` and `/capacity` | `namespace:read`, jobs filtered by `job:read` | 200 |
+| `PATCH /api/v2/workspaces/{workspace_id}` with `execution-mode` | the action that manages the workspace | 200 |
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 

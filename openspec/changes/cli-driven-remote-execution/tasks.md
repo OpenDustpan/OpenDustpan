@@ -1,24 +1,51 @@
+## Pull requests
+
+Each part is one pull request with its own security review. They land in this order: 1, 2, 3, 4, 5, 6. Parts 1 and 2 have no caller until part 5. Part 6 needs #5659 and the namespace read of the job token.
+
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Read each fact of "What main already does" on main. The section "What main does not have" of the proposal lists what the first version of this change missed.
 
-## 1. Failing tests first
+## 1. The file set (`pkg/source/fileset`)
 
-- [ ] 1.1 Add failing adapter tests in NEW file internal/api/tfe/remoteplan_test.go for upload, plan start, argument allowlist, secret variables, signed log read, poll answers, gate refusal, missing pool, local mode, missing grant, cancel and apply refusal. Check: `go test ./internal/api/tfe/ -run TestRemotePlan -count=1` fails on main.
-- [ ] 1.2 Add failing service tests in NEW file pkg/job/remoteplan_test.go for the run grant check and the change.propose gates. Check: `go test ./pkg/job/ -run TestRemotePlanGates -count=1` fails on main.
-- [ ] 1.3 Add the failing test `TestRemotePlanMissingPoolCode` in internal/api/tfe/remoteplan_test.go for the requirement "Pool required": the 409 answer with the code `runner.pool-required`, its meta args, and no job. One row: a caller without the action, in a namespace with no runner pool, gets the existing denial (403 or 404), never 409. A mutant that moves the pool check before the authorization check fails that row. Check: `go test ./internal/api/tfe/ -run TestRemotePlanMissingPoolCode` fails on main.
+- [ ] 1.1 Add the package with the Contract of `design.md`, and its `leak_test.go`. Check: `TestGolden` compares the manifest, the digest and each byte of the tar file with a file in `testdata`, and `TestSameBytes` converts one tree from two archives with another order, other owners and other times, and gets one digest.
+- [ ] 1.2 SECURITY. The reader of the archive. Test: `TestConvertHostile`, one row for each refusal: a path that is absolute, has `..`, a backslash, a control character or text that is not UTF-8, a duplicate, a file below a file, a hard link, a device, a FIFO, a sparse file, a link that leaves the tree, a link to a link, and data after the archive. Removal test: remove a rule, and its row fails. Denial entry: none in the package, the handler of part 5 writes it.
+- [ ] 1.3 SECURITY. The limits, each at the limit and one above it. Test: `TestConvertLimits`, with a gzip stream that expands. Removal test: remove a limit, and its row fails. Denial entry: none, as 1.2.
+- [ ] 1.4 SECURITY. `Read` does not trust the manifest. Test: `TestReadHostile`: another digest, a form that is not canonical, an unknown field, and each rule of 1.2 in a manifest with a correct digest. Removal test: as 1.2. Denial entry: none, the launcher ends with exit code 68.
+- [ ] 1.5 SECURITY. `Unpack` does not trust the tar file and writes only below its root. Test: `TestUnpackHostile` and `TestUnpackWriteLayer`. Removal test: as 1.2. Denial entry: none, as 1.4.
+- [ ] 1.6 SECURITY. The fuzz targets `FuzzConvert` and `FuzzRead`. Check: an archive that `Convert` accepts passes `Read` and `Unpack`.
 
-## 2. Build
+## 2. The configuration version and the run
 
-- [ ] 2.1 Add the e2e step with the real OpenTofu CLI in NEW file e2e/remote_plan_test.go. It uses the existing route /api/v2/workspaces/{} (declared in the route table of its adapter package (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` then writes internal/api/apidesc/openapi.json; never edit it by hand), adapter in internal/api/tfe/remoteplan.go) to set execution-mode agent and the run routes of the TFE-compatible API, with the access token of a Developer, and a test runner on /runner/v1. Check: `make e2e` passes on SQLite and PostgreSQL over TLS: tofu plan streams the runner log and tofu apply fails with the speculative-only error.
-- [ ] 2.2 Wire the plan job, the authorization actions and the signed log read in NEW file internal/api/tfe/remoteplan.go, and declare the route in the route table of the adapter package (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` then writes internal/api/apidesc/openapi.json; never edit it by hand) with its adapter in internal/api/tfe/remoteplan.go. Check: A GET of the signed log-read-url of the run, minted with the access token of a Developer, returns masked chunks and refuses expired and replayed URLs.
-- [ ] 2.3 Write the docs page for remote speculative plans in NEW file docs/remote-execution.md. Check: The command blocks of the page run as written in CI. Confirmed by: CI (an e2e step in the NEW file e2e/cli_driven_remote_execution_docs_test.go runs each command of the docs page against the e2e test server).
+- [ ] 2.1 Conformance first: the suite of the two ports in `pkg/workspace`, one case for each method and error.
+- [ ] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables.
+- [ ] 2.3 SECURITY. The upload token works one time and ends. Test: `TestUploadTokenOnce` and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. Denial entry test: part 5 reads the entry of a refused upload.
+- [ ] 2.4 SECURITY. The tar file is sealed and bound to its configuration version. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
 
-## 3. Side effects (computed from main)
+## 3. The inputs of a job
 
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [ ] 3.1 The source kind `cli`, `Spec.FileSet`, `Spec.Variables` and `StartRequest.ID`. Check: a start with a location and a file set answers `ErrInvalid`.
+- [ ] 3.2 SECURITY. The values of the variables are in the sealed blob only. Test: `TestVariablesNowhereElse` starts a job with a marker value and searches the job document, the audit entries, the decision record, the server log and the plain bytes of the database and the blob store. Removal test: write the values to the spec, and it fails. Denial entry: none.
+- [ ] 3.3 SECURITY. The three session routes read the job from the claim. Test: `TestInputsOfAnotherJob`, with a lost claim and with the session of another job. Removal test: remove the check of the claim, and it fails. Denial entry test: the lost claim writes the entry that the other session routes write.
 
-## 4. Definition of done
+## 4. The launcher
 
-- [ ] 4.1 Run make check with zero findings. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only).
-- [ ] 4.2 Agent pre-run (human run-through in person-steps (cli-driven-remote-execution 4.2)): Confirm wiring, route actions, e2e step, docs page and usability check. The path uses the existing route /api/v2/workspaces/{} (declared in the route table of its adapter package (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` then writes internal/api/apidesc/openapi.json; never edit it by hand), adapter in internal/api/tfe/remoteplan.go) and the access token of a Developer. Check: The persona follows the docs page alone from setup to tofu plan with an access token, and each error names the one command that helps. Record the transcript in the pull request body.
+- [ ] 4.1 The download, the check and the unpack as the step user, with exit code 68 and its reason. Check: `TestFileSetPhase`, with and without a step user.
+- [ ] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.
+- [ ] 4.3 SECURITY. The masking. Test: `TestVariablesMasked` with a value split across two chunks, a string in a list, and an escaped string. Removal test: add the expression only, and a row fails. Denial entry: none.
+
+## 5. The TFE routes
+
+- [ ] 5.1 `execution-mode` of a workspace, stored by the ID of the workspace. Check: `local` by default, and 409 `runner.pool-required` for `agent` with no pool.
+- [ ] 5.2 The routes of the Contract, in NEW file `internal/api/tfe/remoteplan.go`. Check: `go test ./internal/api/tfe/ -run TestRemotePlan` with one test for each scenario of the spec. `TestRemotePlanMissingPoolCode` has a row for a caller without the action, who gets the existing denial and never 409.
+- [ ] 5.3 SECURITY. The allowlist of the arguments of a run. Test: `TestRemotePlanArgumentsHostile`. Removal test: remove a rule, and its row fails. Denial entry: none, a value that is not valid is a 422.
+- [ ] 5.4 SECURITY. The signed log URL (`internal/logurl`) of ADR 452 decision 8, with a purpose key of its own in the session key ring. Test: `TestLogURLHostile`: another job, phase, principal, expiry or MAC, a phase that ended more than 15 minutes ago, a URL past its limit, and a principal that lost `job:read-logs` or that is disabled. Removal test: remove each check, and its row fails. Denial entry test: each refusal writes a denied entry with no part of the URL.
+- [ ] 5.5 SECURITY. A job token starts no remote run. Test: `TestJobTokenStartsNoRun`. Removal test: remove the check of the adapter, and then the one of the service, and a row fails each time. Denial entry test: the same test reads the entry.
+- [ ] 5.6 The gates of `change.propose`: a refusal ends the run `errored` with no job, and the log of the run names the gate or the decision record.
+
+## 6. The end-to-end step and the docs
+
+- [ ] 6.1 The e2e step with the real OpenTofu CLI in NEW file `e2e/remote_plan_test.go`, for each version of the matrix, on SQLite and PostgreSQL: `tofu plan` shows the log of the runner with a secret `-var` masked, `tofu apply` shows the refusal of ADR 254 decision 7, a cancel ends the job, and a `local` workspace starts no job.
+- [ ] 6.2 The docs page `docs/guides/remote-execution.md`. Check: an e2e test runs each command of the page as written.
+- [ ] 6.3 `make check` and `make e2e` pass. The API description and the clients come from their generators.
+- [ ] 6.4 The usability check: a person follows the page from the setup to a plan. The transcript is in the pull request body.

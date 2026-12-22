@@ -49,8 +49,10 @@ Out of scope:
 
 Depends on:
 
-- add-job-service-routes-start-1
-- add-job-session-paths-runner-2
+- add-job-service-routes-start-1 (on main)
+- add-job-session-paths-runner-2 (on main)
+- launcher-opentofu-credentials (#5659): the tool step gets the address and the credentials of the server.
+- The read of the namespace by a job token. Today the job token cannot read the `entitlement-set` of its namespace, so a step with the `cloud` block fails in `tofu init`. The session of the job token work builds this.
 
 ## Usability
 
@@ -69,7 +71,37 @@ Each fact names its file, line and function on main. The change specifies only t
 - Runner not-found refusal exists. (`internal/errcode/catalog_runner.go:16`)
 - Context of a workspace survives a rename in tests. (`pkg/dustpan/context_test.go:504`)
 
+## What main does not have
+
+A read of main at `8375a57` on 22 December 2026 found these gaps. The first version of this change did not name them. `design.md` gives the design of each one, and `tasks.md` gives one pull request for each one.
+
+- **No file set.** `git grep -il 'fileset' -- pkg internal` finds no package. ADR 199 decides the format, and no code writes or reads it.
+- **No code for a job with no git commit.** `job.Location` needs a repository and a ref (`pkg/job/location.go`), and `jobPlanner.checkLocation` refuses a start with no location.
+- **No source for the launcher.** The session answers `Source: nil` (`internal/api/runnerapi/session.go`), and the launcher refuses an assignment with a source (`unsupported` in `pkg/launcher/run/run.go`). `give-runner-jobs-their-code` (#5574) brings git packs. It brings no file set.
+- **No secret input of a job.** `job.Spec` has no field for run variables, and `job.Step.Env` is not secret.
+- **No source kind `cli`** in `job.SourceKinds`.
+- **No run record.** A run that a gate refuses has no job, so the adapter needs a stored run.
+- **No `execution-mode` of a workspace.** `workspaces.go` writes `local` for each workspace.
+
 ## ADR check
+
+**ADR 452: The remote apply of OpenTofu runs as one job and waits at the terminal** (owner-tagged (all decisions)).
+
+- Decisions that apply: 5 (the form of the run ID), 7 and 8 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "The path is `/api/v2/logs/<job ID>/<phase>/<expiry>/<MAC>`."
+- Effect: The log URL of the plan has this form. This change keeps the refusal of each apply route until `opentofu-remote-apply` lands.
+- Conflict: none.
+
+**ADR 199: File sets: snapshots of sources with no git commit** (owner-tagged: the owner accepted option A of RFC 74).
+
+- Decisions that apply: 1 to 5, 7, 8 and 9 (current).
+- Changed by: ADR 286 changes; ADR 310 extends decision 1. Chain to the end: ADR 286, ADR 310.
+- Current rule: this ADR, with ADR 286, 310.
+- Quote: "The launcher checks the manifest against the digest, and the tar file against the manifest, before it writes to the work directory."
+- Effect: The upload becomes a file set. This change has no mounts.
+- Conflict: none.
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
@@ -120,6 +152,9 @@ Each question below has a provisional answer by the PM decision rule (a benchmar
    - Persona impact: The Developer sees the same tofu apply flow with a wait for approval when a rule needs one. Escape hatch: Set the workspace back to execution-mode local.
 
 Questions considered and answered:
+
+- What does the CLI do on an `agent` workspace of a namespace with no runner pool? ADR 254 decision 2 says that `operations` is `true` only when the namespace has a runner pool. With `operations` `false`, the CLI runs the plan on the workstation and says nothing about the pool. So the server refuses `execution-mode` `agent` with 409 `runner.pool-required` while the namespace has no pool for jobs. It answers the same error to a start. One case stays: a person deletes the last pool after the workspace is `agent`. The docs page names it.
+- Can a runner start a remote run inside its own plan? The checkout has the `cloud` block, and the workspace says `agent`. OpenTofu then would start a second remote run. The plan step sets `TF_FORCE_LOCAL_BACKEND`, which makes the `cloud` block use the server for the state only. The e2e step proves it, and the server refuses a run that a job token starts.
 
 - Does remote execution change workspaces that never opted in? ADR 254 decision 2: each workspace keeps execution-mode local until a person sets it to agent through the API.
 - How are run variables and logs kept secret? ADR 254 decision 5 and ADR 300 decision 6: seal variables in the job spec, mask them in the log, read the log through a signed URL checked at mint and at read.
