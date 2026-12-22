@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Check the files that a branch adds or changes against the merge base with main.
 # Usage: scripts/check-files.sh [base-ref]   (default origin/main)
+#        scripts/check-files.sh --selftest
 #
 # The script fails on:
 #   - a file over 1 MiB (1048576 bytes) that .large-files-allowlist does not list;
@@ -16,8 +17,60 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: check-files.sh [base-ref]" >&2
+  echo "usage: check-files.sh [base-ref] | --selftest" >&2
   exit 2
+fi
+
+# selftest runs this script in a temporary repository, on a branch where a
+# symbolic link becomes a binary file, and fails unless the script refuses it.
+selftest() {
+  local self repo
+  # Git sets GIT_DIR and more for a hook. With them, the commands below would
+  # write to the repository of the caller and not to the temporary one.
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-files.sh"
+  repo="$(mktemp -d)"
+  # The path is expanded now, because the variable is local.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$repo'" EXIT
+
+  test_git() {
+    git -C "$repo" -c user.name=selftest -c user.email=selftest@example.com \
+      -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+  }
+
+  git init --quiet --initial-branch=main "$repo"
+  ln -s target "$repo/tool"
+  printf 'text\n' > "$repo/text"
+  test_git add tool text
+  test_git commit --quiet -m base
+  test_git switch --quiet -c change
+  printf 'more text\n' > "$repo/text"
+  test_git add text
+  test_git commit --quiet -m text
+
+  if ! (cd "$repo" && "$self" main) > /dev/null; then
+    echo "check-files selftest: a change of a text file must pass" >&2
+    exit 1
+  fi
+
+  rm "$repo/tool"
+  printf 'a\0b' > "$repo/tool"
+  test_git add tool
+  test_git commit --quiet -m binary
+
+  if (cd "$repo" && "$self" main) > /dev/null 2>&1; then
+    echo "check-files selftest: a link that becomes a binary file must fail" >&2
+    exit 1
+  fi
+
+  echo "check-files selftest: ok"
+}
+
+if [[ "${1:-}" == "--selftest" ]]; then
+  selftest
+  exit 0
 fi
 
 base="${1:-origin/main}"
@@ -93,9 +146,10 @@ changes="$(mktemp)"
 trap 'rm -f "$changes"' EXIT
 
 # --name-only -z prints each path with a NUL after it. The filter keeps added,
-# copied, modified and renamed files, and --no-renames reports each one with
+# copied, modified and renamed files, and files whose type changes (for
+# example from a symbolic link to a file), and --no-renames reports each one with
 # its new path.
-git diff --name-only -z --no-renames --diff-filter=ACMR "$base...HEAD" > "$changes"
+git diff --name-only -z --no-renames --diff-filter=ACMRT "$base...HEAD" > "$changes"
 
 while IFS= read -r -d '' path; do
   if allowed "$path"; then
