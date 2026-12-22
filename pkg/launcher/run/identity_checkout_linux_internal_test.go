@@ -110,6 +110,22 @@ func TestCheckoutChildAnswer(t *testing.T) {
 	}
 }
 
+// TestCheckoutAnswerSize proves that the launcher keeps no more than the limit of what a
+// child writes, and that the child then gets an error.
+func TestCheckoutAnswerSize(t *testing.T) {
+	t.Parallel()
+
+	var a answer
+
+	if n, err := a.Write(make([]byte, stepchild.MaxCheckoutAnswer)); err != nil || n != stepchild.MaxCheckoutAnswer {
+		t.Fatalf("a write at the limit = %d, %v", n, err)
+	}
+
+	if _, err := a.Write([]byte("x")); !errors.Is(err, errAnswerSize) || a.buf.Len() != stepchild.MaxCheckoutAnswer {
+		t.Errorf("a write above the limit = %v and keeps %d bytes, want errAnswerSize", err, a.buf.Len())
+	}
+}
+
 // childPID returns the process ID that the script wrote in dir.
 func childPID(t *testing.T, dir string) int {
 	t.Helper()

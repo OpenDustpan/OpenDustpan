@@ -398,9 +398,6 @@ func untilEnd(ctx context.Context) error {
 func TestSourceStops(t *testing.T) {
 	t.Parallel()
 
-	stop := make(chan struct{})
-	close(stop)
-
 	for _, tc := range []struct {
 		name   string
 		change func(c *codeServer, rc runConfig)
@@ -416,7 +413,16 @@ func TestSourceStops(t *testing.T) {
 			c.renew = func(int) *session.Response { return refusal(409, protocol.ErrorClaimLost) }
 		}, launcher.ExitClaimLost, ""},
 		{
-			"stop", func(_ *codeServer, rc runConfig) { rc.Stop = stop }, launcher.ExitSource,
+			"stop", func(c *codeServer, rc runConfig) {
+				stop := make(chan struct{})
+				rc.Stop = stop
+				// The stop comes while the pack is on its way.
+				c.during = func(ctx context.Context) error {
+					close(stop)
+
+					return untilEnd(ctx)
+				}
+			}, launcher.ExitSource,
 			"the launcher got a stop signal",
 		},
 		{
@@ -430,6 +436,7 @@ func TestSourceStops(t *testing.T) {
 			c := newCodeServer(t)
 			c.during = untilEnd
 			rc := sourceRun(t, c, asLauncher)
+			run.SetSourceLimit(rc.Config, 20*time.Second)
 			tc.change(c, rc)
 
 			wantExit(t, rc, tc.code)
