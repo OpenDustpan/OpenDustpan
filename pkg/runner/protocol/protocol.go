@@ -208,6 +208,10 @@ var supportedRange = regexp.MustCompile(
 	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x to (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$`,
 )
 
+// rangeParts is the length of a match of supportedRange: the whole text and
+// its four numbers.
+const rangeParts = 5
+
 // SupportedRange returns the range of releases that the server accepts, in a
 // form that a client can put into a log or an error. It returns "" for a code
 // other than ErrorVersionUnsupported, and for a value of Supported that does
@@ -222,7 +226,7 @@ func (e *Error) SupportedRange() string {
 	}
 
 	m := supportedRange.FindStringSubmatch(e.Supported)
-	if m == nil || m[1] != m[3] || numberAfter(m[2], m[4]) {
+	if len(m) != rangeParts || m[1] != m[3] || numberAfter(m[2], m[4]) {
 		return ""
 	}
 
