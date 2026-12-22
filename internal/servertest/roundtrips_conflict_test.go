@@ -35,10 +35,12 @@ import (
 // runs before the swap fails, which adds mfaFactorStepTrips. Each attempt
 // counts its try on the restore row and runs the first pass of the copy of the
 // durable operations and steps before the lock fails, which adds
-// swapTryCountTrips and swapFirstPassTrips.
+// swapTryCountTrips and swapFirstPassTrips. The dev strip counts the external
+// accounts, which adds externalStripClassTrips.
 const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
 	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
-	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips + swapTryCountTrips + swapFirstPassTrips
+	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips + swapTryCountTrips + swapFirstPassTrips +
+	externalStripClassTrips
 
 // swapAccessSettingReadTrips is the number of round trips of the reads of the
 // restore access setting in the swap decision of one attempt: readAccessSetting
@@ -61,6 +63,11 @@ const swapAccessSettingReadTrips = 2 * settingReadTrips
 // (agent_record and agent_sponsor). The attempt of the swap counts the rows of
 // each class once.
 const agentStripClassTrips = 2
+
+// externalStripClassTrips is the number of dev strip classes of the table
+// external_principals. The attempt of the swap counts the rows of the class
+// once.
+const externalStripClassTrips = 1
 
 // breakGlassFloorRetryTrips is the number of round trips of the check of the
 // working break-glass accounts in a failed attempt of the swap step: the read
