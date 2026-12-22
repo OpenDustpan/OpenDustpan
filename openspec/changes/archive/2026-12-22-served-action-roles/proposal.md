@@ -33,6 +33,8 @@ Three more actions of served routes are in no role on purpose: `runner:join`, `r
 - Add a route test. For each action that a served route declares, one of these must be true: a built-in role of a person holds it, each signed-in principal has it, or one table gives a written reason. A stale entry of the table fails too.
 - Update the guides and the reference.
 
+A stored custom role does not get `blueprint:read`. If such a role was made to give and take away `viewer`, its holder gets `403` for both after the upgrade. The remedy is to add `blueprint:read` to the custom role. The guide says so.
+
 Out of scope: an action that no served route declares. It stays on the unclassified table of `pkg/access/access_test.go` until its routes land.
 
 ## Usability

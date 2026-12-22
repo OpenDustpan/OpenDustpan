@@ -12,23 +12,38 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
+// noRoleAction says why no role of a person holds an action, and under which
+// path the routes with that action are. A route with the action under another
+// path is a problem: its caller can be a person.
+type noRoleAction struct {
+	path   string
+	reason string
+}
+
 // actionsOfNoRole lists the actions of served routes that no role of a person
 // holds, each with the reason. A route with any other action that no role of a
 // person holds fails TestEveryRouteActionHasAHolder. Without that test, such a
 // route works for the bootstrap token only, and each person gets a refusal.
 //
 //nolint:gochecknoglobals // A fixed table; Go has no constant maps.
-var actionsOfNoRole = map[identity.Action]string{
-	identity.ActionRunnerJoin:  "the credential is a join token, never a person",
-	identity.ActionRunnerClaim: "the credential is a runner key or the key of a job session, never a person",
-	identity.ActionServerOfferFirstAdministrator: "only the bootstrap token offers the first administrator, " +
-		"before a person has a role",
+var actionsOfNoRole = map[identity.Action]noRoleAction{
+	identity.ActionRunnerJoin: {
+		path: "/runner/v1/", reason: "the credential is a join token, never a person",
+	},
+	identity.ActionRunnerClaim: {
+		path: "/runner/v1/", reason: "the credential is a runner key or the key of a job session, never a person",
+	},
+	identity.ActionServerOfferFirstAdministrator: {
+		path: "/api/server/first-administrator",
+		reason: "only the bootstrap token offers the first administrator, " +
+			"before a person has a role",
+	},
 }
 
 // checkRouteHolders returns one text for each action of a route that no person
 // can hold and that is not in reasons, and for each entry of reasons that is
 // not needed.
-func checkRouteHolders(reasons map[identity.Action]string, facts ...routeFacts) []string {
+func checkRouteHolders(reasons map[identity.Action]noRoleAction, facts ...routeFacts) []string {
 	var problems []string
 
 	declared := map[identity.Action]bool{}
@@ -38,7 +53,7 @@ func checkRouteHolders(reasons map[identity.Action]string, facts ...routeFacts) 
 			for _, action := range actions {
 				declared[action] = true
 
-				if _, listed := reasons[action]; !listed && !personHolds(action) {
+				if !exempt(reasons, pattern, action) && !personHolds(action) {
 					problems = append(problems, fmt.Sprintf(
 						"%s: no role of a person holds the action %s: classify it in the family table of pkg/access, "+
 							"or give the reason in actionsOfNoRole", pattern, action,
@@ -48,9 +63,9 @@ func checkRouteHolders(reasons map[identity.Action]string, facts ...routeFacts) 
 		}
 	}
 
-	for action, reason := range reasons {
+	for action, entry := range reasons {
 		switch {
-		case strings.TrimSpace(reason) == "":
+		case strings.TrimSpace(entry.reason) == "":
 			problems = append(problems, fmt.Sprintf("actionsOfNoRole: %s has no reason", action))
 		case !declared[action]:
 			problems = append(problems, fmt.Sprintf("actionsOfNoRole: no route declares %s", action))
@@ -63,6 +78,15 @@ func checkRouteHolders(reasons map[identity.Action]string, facts ...routeFacts) 
 	slices.Sort(problems)
 
 	return slices.Compact(problems)
+}
+
+// exempt reports whether reasons gives a reason for action on the route of
+// pattern, which has the form "GET /path".
+func exempt(reasons map[identity.Action]noRoleAction, pattern string, action identity.Action) bool {
+	entry, listed := reasons[action]
+	_, path, _ := strings.Cut(pattern, " ")
+
+	return listed && strings.HasPrefix(path, entry.path)
 }
 
 // routeActions returns the actions of each route of a server: the actions of
@@ -84,17 +108,62 @@ func routeActions(f routeFacts) map[string][]identity.Action {
 	return out
 }
 
-// personHolds reports whether a person can hold action: a built-in role that is
-// not a housekeeping role holds it, or every signed-in principal has it with no
-// grant. The server gives the housekeeping roles to its own principals.
+// personHolds reports whether a person can use action: a built-in role of a
+// person gives it, or every signed-in principal has it with no grant.
 func personHolds(action identity.Action) bool {
 	if family, ok := access.FamilyOf(action); ok && family == access.FamilySelf {
 		return true
 	}
 
-	return slices.ContainsFunc(access.BuiltInRoles(), func(role access.Role) bool {
-		return !strings.HasPrefix(role.ID, "housekeeping-") && role.Has(action)
+	return rolesGive(access.BuiltInRoles(), action)
+}
+
+// rolesGive reports whether one of roles gives action to a person. The
+// authorizer denies an action of no family before it reads a role, so a role
+// that lists such an action does not give it. The server gives the housekeeping
+// roles to its own principals, and the agent roles to the agent.
+func rolesGive(roles []access.Role, action identity.Action) bool {
+	if _, classified := access.FamilyOf(action); !classified {
+		return false
+	}
+
+	return slices.ContainsFunc(roles, func(role access.Role) bool {
+		return !strings.HasPrefix(role.ID, "housekeeping-") && !strings.HasPrefix(role.ID, "agent-tools") &&
+			role.Has(action)
 	})
+}
+
+// TestRolesGive proves that a role that lists an action does not count when a
+// person gets no use of it.
+func TestRolesGive(t *testing.T) {
+	t.Parallel()
+
+	const unknown identity.Action = "unit:zz-new"
+
+	for name, tc := range map[string]struct {
+		role   string
+		action identity.Action
+		want   bool
+	}{
+		"a role of a person":                  {role: access.RoleViewer, action: identity.ActionUnitRead, want: true},
+		"a role that lists an unknown action": {role: access.RoleViewer, action: unknown, want: false},
+		"a role of the agent":                 {role: access.RoleAgentTools, action: identity.ActionUnitRead, want: false},
+		"a role of a housekeeping principal":  {role: access.RoleHousekeepingBlobSweep, action: identity.ActionUnitRead, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			role, ok := access.BuiltInRole(tc.role)
+			if !ok {
+				t.Fatalf("no built-in role %q", tc.role)
+			}
+
+			role.Actions = []identity.Action{tc.action}
+			if got := rolesGive([]access.Role{role}, tc.action); got != tc.want {
+				t.Errorf("rolesGive = %t, want %t", got, tc.want)
+			}
+		})
+	}
 }
 
 // TestEveryRouteActionHasAHolder proves that a person with a role can use each
@@ -128,7 +197,7 @@ func TestRouteHolderCheckFailsOnAMutation(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		reasons map[identity.Action]string
+		reasons map[identity.Action]noRoleAction
 		facts   routeFacts
 		want    string
 	}{
@@ -151,6 +220,11 @@ func TestRouteHolderCheckFailsOnAMutation(t *testing.T) {
 			name: "an action that only a housekeeping role holds", reasons: actionsOfNoRole,
 			facts: addRow(identity.ActionServerSweepBlobs),
 			want:  "no role of a person holds the action " + string(identity.ActionServerSweepBlobs),
+		},
+		{
+			name: "a runner action on a route of a person", reasons: actionsOfNoRole,
+			facts: addRow(identity.ActionRunnerClaim),
+			want:  "GET /api/v2/zz: no role of a person holds the action runner:claim",
 		},
 		{
 			name: "a runner action with no written reason", reasons: withoutReason(identity.ActionRunnerClaim),
@@ -187,15 +261,15 @@ func TestRouteHolderCheckFailsOnAMutation(t *testing.T) {
 }
 
 // withReason returns a copy of actionsOfNoRole with the reason of action.
-func withReason(action identity.Action, reason string) map[identity.Action]string {
+func withReason(action identity.Action, reason string) map[identity.Action]noRoleAction {
 	out := maps.Clone(actionsOfNoRole)
-	out[action] = reason
+	out[action] = noRoleAction{path: "/", reason: reason}
 
 	return out
 }
 
 // withoutReason returns a copy of actionsOfNoRole without action.
-func withoutReason(action identity.Action) map[identity.Action]string {
+func withoutReason(action identity.Action) map[identity.Action]noRoleAction {
 	out := maps.Clone(actionsOfNoRole)
 	delete(out, action)
 

@@ -128,3 +128,23 @@ func TestBlueprintAndModelConnectionScope(t *testing.T) {
 		{server, connect, false}, {acme, read, false}, {acme, publish, false}, {acme, retire, false},
 	})
 }
+
+// TestCustomRoleHoldsTheServedActions proves that a custom role takes each
+// action of the blueprint routes and of the model connection.
+func TestCustomRoleHoldsTheServedActions(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	want := []identity.Action{
+		identity.ActionBlueprintRead, identity.ActionBlueprintPublish, identity.ActionBlueprintRetire,
+		identity.ActionServerManageAgent,
+	}
+
+	role := f.customRole(t, want...)
+	for _, action := range want {
+		if !role.Has(action) {
+			t.Errorf("the custom role holds %v, want %s in it", role.Actions, action)
+		}
+	}
+}

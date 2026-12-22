@@ -97,6 +97,13 @@ with a fresh sign-in.
   only the data actions. Otherwise the answer is `409` with the message
   `role in use`.
 
+A built-in role can get a new action in a new version of the server. A custom
+role does not change. The holder of a custom role gives and takes away a
+built-in role only while the custom role holds each action of it. So after an
+upgrade, a grant or a revoke of `viewer` can answer `403`. The audit entry names
+the missing action. Add that action to the custom role, for example
+`blueprint:read`.
+
 ## Delete a custom role
 
 `DELETE /api/server/roles/{id}` answers `204`. The row stays for the history
