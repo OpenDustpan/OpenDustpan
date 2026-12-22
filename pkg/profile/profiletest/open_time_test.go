@@ -174,38 +174,39 @@ func TestOpenThatTheCallerEndsIsNoLimit(t *testing.T) {
 	})
 }
 
-// TestOpenOfLargeImportsIsFast merges 32,000 leaves of eight imports. A merge
-// that compares each leaf with each other leaf takes minutes, and the time
-// limit then stops it.
+// TestOpenOfLargeImportsIsFast merges imports of the largest number of leaves,
+// each with values of its own. A merge that compares each leaf with each other leaf
+// takes minutes, and the time limit then stops it.
 func TestOpenOfLargeImportsIsFast(t *testing.T) {
 	t.Parallel()
 
-	const (
-		imports = 8
-		leaves  = 4000
-	)
+	for _, imports := range []int{8, profile.MaxImports} {
+		t.Run(strconv.Itoa(imports)+" imports", func(t *testing.T) {
+			t.Parallel()
 
-	fx := newOpenFixture(t)
-	names := make([]string, 0, imports)
+			fx := newOpenFixture(t)
+			names := make([]string, 0, imports)
 
-	for i := range imports {
-		var doc strings.Builder
+			for i := range imports {
+				var doc strings.Builder
 
-		doc.WriteString("schemaVersion: 1\nvalues:\n  g" + strconv.Itoa(i) + ":\n")
+				doc.WriteString("schemaVersion: 1\nvalues:\n")
 
-		for n := range leaves {
-			fmt.Fprintf(&doc, "    k%d: %d\n", n, n)
-		}
+				for n := range profile.MaxLeaves {
+					fmt.Fprintf(&doc, "  g%d-k%d: %d\n", i, n, n)
+				}
 
-		name := fmt.Sprintf("imp%d", i)
-		createOpenProfile(t, fx, name, doc.String())
-		names = append(names, name)
-	}
+				name := fmt.Sprintf("imp%d", i)
+				createOpenProfile(t, fx, name, doc.String())
+				names = append(names, name)
+			}
 
-	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: ["+strings.Join(names, ", ")+"]\n")
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: ["+strings.Join(names, ", ")+"]\n")
 
-	if err := openRootAsAdmin(t.Context(), fx.svc, fx.ns); err != nil {
-		t.Fatalf("open: %v", err)
+			if err := openRootAsAdmin(t.Context(), fx.svc, fx.ns); err != nil {
+				t.Fatalf("open: %v", err)
+			}
+		})
 	}
 }
 
