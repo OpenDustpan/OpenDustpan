@@ -105,7 +105,7 @@ func withUpdateStore(
 		SupersededGrace: nil, CheckpointSweep: stacktest.CheckpointSweep(t), Membership: stacktest.PlacedAll(),
 		Sealer: secrettest.NewMemorySealer(), BlobGuard: blobguardtest.None{}, ManualLocks: locks,
 		JobWrites: jobwritestest.AnyJob[stack.ID]{},
-		Updates: updates, Tokens: nil, Checkpoints: f.store, Events: f.store, Namespaces: f.namespaces,
+		Updates:   updates, Tokens: nil, Checkpoints: f.store, Events: f.store, Namespaces: f.namespaces,
 		Stacks: f.store, Blobs: f.blobs, Refusals: stacktest.NewRefusals(), Now: f.clock.Now, Logger: nil,
 		MaxCheckpointBytes: 1024, Journal: nil, Replayer: nil, OnDeleteWait: nil,
 	})

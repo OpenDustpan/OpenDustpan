@@ -31,11 +31,14 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 	t.Parallel()
 
 	for mark, authn := range jobMarks() {
-		for _, tc := range []struct{ name, path, body string }{
-			{"start", "", "{}"},
-			{"cancel", "/cancel", ""},
-			{"import", "/import", `{"version":3,"deployment":{"resources":[]}}`},
-			{"restore", "/restore/1", ""},
+		for _, tc := range []struct {
+			name, path, body string
+			ofUpdate         bool
+		}{
+			{"start", "", "{}", true},
+			{"cancel", "/cancel", "", true},
+			{"import", "/import", `{"version":3,"deployment":{"resources":[]}}`, false},
+			{"restore", "/restore/1", "", false},
 		} {
 			t.Run(tc.name+" with "+mark, func(t *testing.T) {
 				t.Parallel()
@@ -44,14 +47,8 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 				seedRestoreVersion(t, f)
 
 				path := tc.path
-				if path == "" || path == "/cancel" {
-					u, err := f.updates.Create(t.Context(), f.ref,
-						stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
-					if err != nil {
-						t.Fatalf("create: %v", err)
-					}
-
-					path = "/update/" + u.ID.String() + tc.path
+				if tc.ofUpdate {
+					path = newUpdatePath(t, f) + tc.path
 				}
 
 				status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod"+path, tc.body))
@@ -61,6 +58,20 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 			})
 		}
 	}
+}
+
+// newUpdatePath creates an update of the stack of f and returns its path below the
+// stack.
+func newUpdatePath(t *testing.T, f updateFixture) string {
+	t.Helper()
+
+	u, err := f.updates.Create(t.Context(), f.ref,
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	return "/update/" + u.ID.String()
 }
 
 // markedAuthenticator resolves each token to a principal with the marks of a job
@@ -143,7 +154,7 @@ func TestStackServiceRefusalOfTagsIsAudited(t *testing.T) {
 	req.SetPathValue("stack", "prod")
 
 	rec := httptest.NewRecorder()
-	f.handler.UpdateStackTags(rec, req, p, obj)
+	f.handler.ServeStackTags(rec, req, p, obj)
 
 	if rec.Code != http.StatusForbidden || deniedCount(f) != 1 {
 		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", rec.Code, deniedCount(f), rec.Body)
