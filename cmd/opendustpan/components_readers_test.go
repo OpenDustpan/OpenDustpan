@@ -123,7 +123,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// fetch of the code of a job, which the worker component runs.
 	"gitHost": {
 		"newGitHostService": "api", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "newSourceFetch": "all",
+		"newUnitSettingsHandler": "api", "newSourceFetch": "all", "gitHostRules": "api",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",

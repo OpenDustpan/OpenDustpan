@@ -53,7 +53,7 @@
 //	GET    /repos/{owner}/{repo}/pulls/{number}        one pull request, with its mergeable state
 //	PATCH  /repos/{owner}/{repo}/pulls/{number}        close a pull request
 //	DELETE /repos/{owner}/{repo}/git/refs/heads/{name} delete a branch
-//	POST   /graphql                                    the mutation createCommitOnBranch
+//	POST   /graphql                                    the mutations createCommitOnBranch and updateRefs (delete)
 //	GET    /{owner}/{repo}.git/info/refs               the git protocol, for a repository of ServeGit
 //	POST   /{owner}/{repo}.git/git-upload-pack
 //
