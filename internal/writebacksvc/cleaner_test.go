@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -941,6 +942,73 @@ func TestCleanupKeepsTheRecordOfADelete(t *testing.T) {
 	}
 }
 
+// TestCleanupWaitsForTheEndOfMaintenance checks the last try in maintenance
+// mode: the cleanup records no end and writes no entry, at the start of the look
+// and at its record.
+func TestCleanupWaitsForTheEndOfMaintenance(t *testing.T) {
+	t.Parallel()
+
+	inMaintenance := fmt.Errorf("state: %w", maintenance.ErrInMaintenance)
+
+	w := newWorld(t)
+	if err := w.step(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	w.readyErr = inMaintenance
+
+	for range 3 {
+		if err := w.step(1, writebacksvc.CleanupAttempts-1); !errors.Is(err, maintenance.ErrInMaintenance) {
+			t.Fatalf("a look in maintenance mode = %v, want ErrInMaintenance", err)
+		}
+	}
+
+	w.readyErr = nil
+	w.fail["FindReview"] = []error{inMaintenance}
+
+	if err := w.step(1, writebacksvc.CleanupAttempts-1); !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("a look that maintenance mode stops = %v, want ErrInMaintenance", err)
+	}
+
+	w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, true, 2})
+}
+
+// TestCleanupLeavesALaterEnd checks that the operation of an earlier end of the
+// job does nothing.
+func TestCleanupLeavesALaterEnd(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	w.job.StateChangedAt = ended().Add(time.Second)
+
+	if err := w.step(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(w.calls) != 0 {
+		t.Fatalf("the operation of an earlier end called %v", w.calls)
+	}
+
+	w.check(result{"", "", forge.ReviewOpen, false, 0})
+}
+
+// TestCleanupTriesForLongerThanAnHour checks the shortest sum of the waits: a
+// Git host can ask for a wait of one hour.
+func TestCleanupTriesForLongerThanAnHour(t *testing.T) {
+	t.Parallel()
+
+	backoff := durable.Backoff{Base: writebacksvc.CleanupBackoff, Max: writebacksvc.CleanupMaxBackoff}
+
+	var sum time.Duration
+	for try := 1; try < writebacksvc.CleanupAttempts; try++ {
+		sum += backoff.Delay(try, func() float64 { return 0 })
+	}
+
+	if sum <= time.Hour {
+		t.Fatalf("the tries end after %s, want more than one hour", sum)
+	}
+}
+
 // entryTexts returns the kind, the outcome and the reason of each entry, with
 // the commit or the review request that it names.
 func (w *world) entryTexts() []string {
@@ -992,7 +1060,7 @@ func TestCleanupEntries(t *testing.T) {
 		},
 		"a connection that is gone": {
 			func(w *world) { w.openErr = forge.ErrConnectionNotFound },
-			[]string{"change failure, the cleanup cannot see the branch: the Git host connection cannot do the " +
+			[]string{"change failure, the cleanup stopped: the Git host connection cannot do the " +
 				"cleanup, so the branch can still exist"},
 		},
 		"a push during the delete": {

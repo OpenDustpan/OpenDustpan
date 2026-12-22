@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -77,7 +78,8 @@ type CleanerConfig struct {
 	Jobs       CleanupJobs
 	Namespaces job.NamespaceReader
 	OpenHost   OpenCleanupHost
-	// Ready returns an error when the installation takes no writes. The cleanup
+	// Ready returns an error when the installation takes no writes:
+	// maintenance.ErrInMaintenance in maintenance mode. The cleanup
 	// asks before each look, so that it changes nothing on the Git host that it
 	// cannot record.
 	Ready func(ctx context.Context) error
@@ -195,8 +197,10 @@ func (c *Cleaner) target(ctx context.Context, op *durable.Operation) (job.Job, b
 	// Store.SetCleanup refuses a different one. This check stays so that an
 	// operation with a wrong job, or of a direct push, never calls the Git host.
 	// With no intent, the job has no record of a branch, and the cleanup never
-	// guesses one.
-	return j, j.NeedsAbandon() && j.Intent != nil, nil
+	// guesses one. The key of the operation names the end of the job, so an
+	// operation of an earlier end, from before a restore, leaves the work to the
+	// operation of the last end.
+	return j, j.NeedsAbandon() && j.Intent != nil && op.Key == job.AbandonKey(j.ID, j.StateChangedAt), nil
 }
 
 func (c *Cleaner) look(ctx context.Context, op *durable.Operation, j *job.Job) error {
@@ -211,7 +215,9 @@ func (c *Cleaner) look(ctx context.Context, op *durable.Operation, j *job.Job) e
 
 	cancel()
 
-	if err == nil || ctx.Err() != nil {
+	// Maintenance mode only delays the cleanup: the runner counts no try, so
+	// the cleanup records no end.
+	if err == nil || ctx.Err() != nil || errors.Is(err, maintenance.ErrInMaintenance) {
 		return err
 	}
 

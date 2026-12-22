@@ -474,16 +474,21 @@ func TestAbandonWaitsInMaintenance(t *testing.T) {
 		t.Fatal("the store keeps no installation state")
 	}
 
+	ended, err := w.cfg.jobStore.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	look := func() (int, error) {
 		var sc durable.StepContext
 
-		sc.Operation.Key = job.AbandonKey(id, time.UnixMilli(1))
+		sc.Operation.Key = job.AbandonKey(id, ended.StateChangedAt)
 
 		w.fake.ResetRequests()
 
-		_, err := w.srv.writeBackCleaner.Kind().Steps[0].Run(t.Context(), sc)
+		_, lookErr := w.srv.writeBackCleaner.Kind().Steps[0].Run(t.Context(), sc)
 
-		return w.fake.Calls(), err
+		return w.fake.Calls(), lookErr
 	}
 
 	if err := state.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
