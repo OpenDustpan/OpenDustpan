@@ -94,6 +94,9 @@ gate in the decision record before you ask for a pass. In the record,
 - When you got the pass for a gate with a broken text, and the engine stops
   before you write, the server refuses the write. Ask for a new pass with the
   decision record of that refusal.
+- A pass with `unansweredGates` covers each gate that nobody evaluates at the
+  time of the write. This can be more gates than the refused write had. The
+  decision record of the write names all of them.
 - No pass helps when the engine gives an answer that the server cannot trust, for
   example one with a bad signature.
 

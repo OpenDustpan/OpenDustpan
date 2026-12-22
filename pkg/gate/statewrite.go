@@ -455,7 +455,8 @@ func (r *gateRun) record() Record {
 // decide sets the result of the record and the refusal of the run. stop is the
 // error of the engine that stops the change, or nil. An engine that did not
 // answer leaves each unanswered gate in error, as a gate with a broken text. A
-// fault of the engine is another case: its answer is not trusted.
+// fault of the engine is another case: its answer is not trusted, so no pass
+// covers the write, also when the fault stops no gate in enforce mode.
 func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	rec.Result = total.result()
 
@@ -465,7 +466,7 @@ func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	}
 
 	stop = r.stopKind(stop)
-	r.onlyErrors = total.onlyErrs() && (stop == nil || errors.Is(stop, ErrNoAnswer))
+	r.onlyErrors = total.onlyErrs() && r.engine.fault == nil && (stop == nil || errors.Is(stop, ErrNoAnswer))
 	rec.OnlyGateErrors = r.onlyErrors
 
 	switch {

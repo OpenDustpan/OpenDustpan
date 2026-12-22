@@ -115,3 +115,17 @@ func TestPassedRecordNamesEnforcedGatesOnly(t *testing.T) {
 			got[0].BrokenBy, got[1].BrokenBy, got[2].BrokenBy)
 	}
 }
+
+// TestPassableKind checks the kinds of refusal that a pass can lift, alone.
+func TestPassableKind(t *testing.T) {
+	t.Parallel()
+
+	for kind, want := range map[error]bool{
+		ErrRuleFailed: true, ErrNoAnswer: true,
+		ErrUnavailable: false, ErrDenied: false, ErrLimited: false, ErrFinal: false, ErrInvalid: false,
+	} {
+		if got := passableKind(kind); got != want {
+			t.Errorf("passableKind(%v) = %v, want %v", kind, got, want)
+		}
+	}
+}

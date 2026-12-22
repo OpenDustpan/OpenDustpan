@@ -42,6 +42,11 @@ func TestBreakGlassPassesUnansweredGates(t *testing.T) {
 
 	deny := newSWGate(atNamespace, "deny", "", gate.OutcomeDeny, "no")
 	late := newSWGate(atNamespace, "late", "", gate.OutcomeDeny, "no")
+	final := newSWGate(atInstall, "final", "", gate.OutcomeDeny, "no")
+	final.final = true
+	broken := newSWGate(atNamespace, "broken", bgBroken, gate.OutcomeDeny, "no")
+	watch := newSWGate(atNamespace, "watch", "", gate.OutcomeDeny, "no")
+	watch.mode = gate.ModeEvaluate
 	noAnswerLate := lateCheckError{gate: "late", err: gate.ErrNoAnswer}
 	plain := func(p gate.BreakGlassPass) gate.BreakGlassPass { return p }
 	unanswered := gate.BreakGlassPass.WithUnansweredGates
@@ -52,18 +57,45 @@ func TestBreakGlassPassesUnansweredGates(t *testing.T) {
 		evaluate, check error
 		pass            func(gate.BreakGlassPass) gate.BreakGlassPass
 		want            error
+		message         string
 	}{
-		{"a pass for unanswered gates", []swGate{deny}, gate.ErrNoAnswer, nil, unanswered, nil},
-		{"a pass for a gate in error", []swGate{deny}, gate.ErrNoAnswer, nil, plain, gate.ErrPassRefused},
-		{"an answer that is not trusted", []swGate{deny}, gate.ErrUnavailable, nil, unanswered, gate.ErrUnavailable},
+		{"a pass for unanswered gates", []swGate{deny}, gate.ErrNoAnswer, nil, unanswered, nil, ""},
 		{
-			"a final gate of the installation",
-			[]swGate{finalGate(atInstall, true)},
-			gate.ErrNoAnswer, nil, unanswered,
+			"a pass for a gate in error",
+			[]swGate{deny},
+			gate.ErrNoAnswer,
+			nil,
+			plain,
 			gate.ErrPassRefused,
+			"Ask for a new pass",
 		},
-		{"another gate denies", []swGate{late, deny}, nil, noAnswerLate, unanswered, gate.ErrDenied},
-		{"one gate has no answer", []swGate{late}, nil, noAnswerLate, unanswered, nil},
+		{
+			"an answer that is not trusted",
+			[]swGate{deny},
+			gate.ErrUnavailable,
+			nil,
+			unanswered,
+			gate.ErrUnavailable,
+			"",
+		},
+		{
+			"a valid gate that is final in the installation",
+			[]swGate{final},
+			gate.ErrNoAnswer, nil, unanswered, gate.ErrPassRefused, "a final gate of the installation",
+		},
+		{
+			"the same gate and a pass for it",
+			[]swGate{final},
+			gate.ErrNoAnswer, nil,
+			func(p gate.BreakGlassPass) gate.BreakGlassPass { return unanswered(p.WithFinalGates()) }, nil, "",
+		},
+		{
+			"a broken gate, and an answer that is not trusted for a gate in evaluate mode",
+			[]swGate{broken, watch},
+			gate.ErrUnavailable, nil, unanswered, gate.ErrRuleFailed, "",
+		},
+		{"another gate denies", []swGate{late, deny}, nil, noAnswerLate, unanswered, gate.ErrDenied, ""},
+		{"one gate has no answer", []swGate{late}, nil, noAnswerLate, unanswered, nil, ""},
 	}
 
 	for _, tc := range cases {
@@ -89,6 +121,7 @@ func TestBreakGlassPassesUnansweredGates(t *testing.T) {
 
 			if tc.want != nil {
 				checkUnused(t, e.store, 1)
+				checkRefusalOf(t, e, err, tc.message, tc.evaluate)
 
 				return
 			}
@@ -100,6 +133,27 @@ func TestBreakGlassPassesUnansweredGates(t *testing.T) {
 				"pass.id": p.ID(), "gates.unanswered": rec.UnansweredGates()[0].Policy.String(),
 			})
 		})
+	}
+}
+
+// checkRefusalOf checks that err holds message, and that the record of the
+// refusal names a gate as unanswered only when the engine did not answer. A gate
+// with an answer that is not trusted is not such a gate.
+func checkRefusalOf(t *testing.T, e bgEnv, err error, message string, evaluate error) {
+	t.Helper()
+
+	refused, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok || !strings.Contains(strings.Join(refused.Messages, "\n"), message) {
+		t.Errorf("refusal = %v, want a message with %q", err, message)
+	}
+
+	if errors.Is(err, gate.ErrDenied) {
+		return
+	}
+
+	rec, noAnswer := e.newestRecord(t), errors.Is(evaluate, gate.ErrNoAnswer)
+	if n := len(rec.UnansweredGates()); (n > 0) != noAnswer {
+		t.Errorf("the record names %d unanswered gates, want some: %v", n, noAnswer)
 	}
 }
 

@@ -17,5 +17,9 @@ When the engine does not answer and the write has a pass for unanswered gates, t
 - **THEN** the decision refuses the write and uses no pass
 
 #### Scenario: Answer that is not trusted
-- **WHEN** the engine gives an answer that does not authenticate or does not match the request
+- **WHEN** the engine gives an answer that does not authenticate or does not match the request, and an enforced gate is valid
 - **THEN** the decision refuses the write with gate.unavailable and uses no pass
+
+#### Scenario: Answer that is not trusted with a broken gate only
+- **WHEN** the engine gives such an answer, and the only enforced gate has a broken text
+- **THEN** the decision refuses the write with gate.rule-failed and uses no pass
