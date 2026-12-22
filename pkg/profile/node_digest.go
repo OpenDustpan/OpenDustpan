@@ -16,7 +16,9 @@ type digest [sha256.Size]byte
 type nodeDigests map[*yaml.Node]digest
 
 // of returns the digest of n. Two nodes share one only when they hold the same keys
-// and values in the same order. Comments, quotes and spacing are no part of it.
+// and values in the same order. Comments, spacing and the quotes around a text are no
+// part of it. Each form of a null value is the same value. Each form of a null key is
+// another key, because an open uses the text of a key.
 func (d nodeDigests) of(n *yaml.Node) digest {
 	if n == nil {
 		return digest{}
@@ -26,27 +28,40 @@ func (d nodeDigests) of(n *yaml.Node) digest {
 		return got
 	}
 
-	tag, value := n.ShortTag(), n.Value
+	value := n.Value
 	// Only the forms of a null are the same. A tag can mark other text as a null,
 	// and a reader of the text sees the difference.
-	if tag == tagNull && slices.Contains([]string{"~", "null", "Null", "NULL"}, value) {
+	if n.ShortTag() == tagNull && slices.Contains([]string{"~", "null", "Null", "NULL"}, value) {
 		value = ""
 	}
+
+	out := d.sum(n, value)
+	d[n] = out
+
+	return out
+}
+
+// sum returns the digest of n with value as its text.
+func (d nodeDigests) sum(n *yaml.Node, value string) digest {
+	tag := n.ShortTag()
 
 	// The length before each text and the number of the children keep two different
 	// nodes from one input, whatever characters a document writes in a tag.
 	sum := sha256.New()
 	sum.Write(fmt.Appendf(nil, "%d %d:%s %d:%s %d\n", n.Kind, len(tag), tag, len(value), value, len(n.Content)))
 
-	for _, c := range n.Content {
-		child := d.of(c)
+	for i, c := range n.Content {
+		child := digest{}
+		if n.Kind == yaml.MappingNode && i%pairSize == 0 {
+			child = d.sum(c, c.Value)
+		} else {
+			child = d.of(c)
+		}
+
 		sum.Write(child[:])
 	}
 
-	out := digest(sum.Sum(nil))
-	d[n] = out
-
-	return out
+	return digest(sum.Sum(nil))
 }
 
 // minIndexed is the number of keys from which a map gets an index.

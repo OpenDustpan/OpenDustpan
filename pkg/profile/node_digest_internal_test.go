@@ -30,6 +30,9 @@ func TestDigestTellsNodesApart(t *testing.T) {
 		{"a: '1'\n", "a: 1\n"},
 		{"a: [x, y]\n", "a: [[x, y]]\n"},
 		{"a: 1\nb: 2\n", "b: 2\na: 1\n"},
+		{"null: x\n", "NULL: x\n"},
+		{"a: { ~: x }\n", "a: { null: x }\n"},
+		{"null: x\nNULL: y\n", "NULL: x\nnull: y\n"},
 	} {
 		if sum(pair[0]) == sum(pair[1]) {
 			t.Errorf("%q and %q have one digest", pair[0], pair[1])
