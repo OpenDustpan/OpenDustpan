@@ -165,7 +165,7 @@ func (w *fetchWorld) connect(t *testing.T) {
 		t.Fatalf("git host service: %v", err)
 	}
 
-	entry := storetest.ServerChange(time.Now(), "")
+	entry := storetest.ServerChange(time.Unix(1, 0), "")
 	entry.Subject = "operator"
 
 	_, err = svc.PutRegistration(t.Context(), entry, forge.KindGitHub, forge.RegistrationInput{
@@ -369,13 +369,16 @@ func (w *fetchWorld) fetch(t *testing.T, commit string) source.Snapshot {
 	return w.wait(t, s.ID, w.start(t, &s))
 }
 
-// sleep waits for d, or until the test ends.
-func sleep(t *testing.T, d time.Duration) {
-	t.Helper()
+// pause waits for d, or until ctx ends.
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 
 	select {
-	case <-time.After(d):
-	case <-t.Context().Done():
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -400,7 +403,9 @@ func (w *fetchWorld) wait(t *testing.T, snapshot string, id durable.ID) source.S
 			break
 		}
 
-		sleep(t, 20*time.Millisecond)
+		if err = pause(ctx, 20*time.Millisecond); err != nil {
+			t.Fatalf("the fetch did not end: %v, the operation is %+v", err, last)
+		}
 	}
 
 	got, err := w.st.SourceSnapshots().Get(t.Context(), "acme", snapshot)
@@ -550,12 +555,7 @@ func TestFetchLost(t *testing.T) {
 		},
 		"holders that stopped": {
 			durable.DefaultExpiryLimit, time.Millisecond, func(ctx context.Context, _ durable.Store, _ durable.Claim) error {
-				select {
-				case <-time.After(5 * time.Millisecond):
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
-				}
+				return pause(ctx, 5*time.Millisecond)
 			},
 		},
 		"holders that did not renew the claim in time": {

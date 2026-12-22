@@ -33,7 +33,7 @@ func GitHostService(opts ...Option) (*forge.Service, error) {
 		return nil, err
 	}
 
-	svc, err := newGitHostService(cfg, ns, metrics.NewServerMetrics("test", time.Now()))
+	svc, err := newGitHostService(cfg, ns, metrics.NewServerMetrics("test", time.Unix(1, 0)))
 	if err == nil && svc == nil {
 		return nil, errNoGitHostService
 	}
