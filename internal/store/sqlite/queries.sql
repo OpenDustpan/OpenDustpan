@@ -5673,6 +5673,21 @@ ON CONFLICT (namespace_id, kind, installation_id) DO NOTHING;
 SELECT COUNT(*) FROM git_host_connections
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
+-- name: CountGitHostConnectionUses :one
+-- Counts the settings of units and the jobs of the namespace that name the
+-- connection. A terminal job does not count. The first condition on the state is
+-- the one of the index jobs_open, which holds the blocked jobs too.
+SELECT
+    (SELECT COUNT(*) FROM unit_settings AS s
+        WHERE s.namespace_id = n.id AND json_extract(s.body, '$.codeLocation.connection') = CAST(sqlc.arg(id) AS TEXT))
+    + (SELECT COUNT(*) FROM jobs AS j
+        WHERE j.namespace_id = n.id
+          AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+          AND j.state <> 'blocked'
+          AND json_extract(j.body, '$.spec.location.connection') = CAST(sqlc.arg(id) AS TEXT)) AS uses
+FROM namespaces AS n
+WHERE n.name = sqlc.arg(namespace);
+
 -- name: GetGitHostConnection :one
 SELECT n.name AS namespace, c.id, c.kind, c.auth, c.app_scope, c.installation_id, c.push, c.is_default, c.version,
     c.created_at_ms, c.updated_at_ms

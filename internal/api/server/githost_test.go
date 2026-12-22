@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 func hostAllowAll() hostAuthorizer { return hostAuthorizer{deny: nil, anyNamespace: false} }
@@ -368,6 +369,50 @@ func TestGitHostConnectionDefaults(t *testing.T) {
 
 	wantHost(t, e.send(t, http.MethodDelete, hostConnectionsPath+"/"+first, ""), http.StatusNoContent)
 	wantHost(t, e.send(t, http.MethodDelete, hostConnectionsPath+"/"+second, ""), http.StatusNoContent)
+}
+
+// TestGitHostConnectionInUse proves that a delete of a connection that the
+// settings of a workspace name is a conflict with the repair in its text.
+func TestGitHostConnectionInUse(t *testing.T) {
+	t.Parallel()
+
+	e := newHostEnv(t, hostAllowAll())
+	e.register(t)
+
+	id := e.connect(t, "101")
+	createGateWorkspace(t, e.store, "ws-1", "web")
+
+	unit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatalf("unit reference: %v", err)
+	}
+
+	unit = unit.WithUnitID("ws-1")
+
+	n, err := e.store.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("namespace: %v", err)
+	}
+
+	var (
+		s  unitsettings.Settings
+		en audit.Entry
+	)
+
+	s.Unit, s.CodeLocation.Connection = unit, id
+	en.At, en.Namespace, en.Subject, en.Action, en.Object = hostNow(), "acme", "al", "unit:manage", unit.String()
+	en.Channel, en.Kind, en.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
+
+	if _, err = e.store.UnitSettings().Put(t.Context(), &s, 0, n.Fence(), en); err != nil {
+		t.Fatalf("put the settings: %v", err)
+	}
+
+	r := e.send(t, http.MethodDelete, hostConnectionsPath+"/"+id, "")
+	wantHost(t, r, http.StatusConflict)
+
+	if !strings.Contains(r.body, forge.ErrConnectionInUse.Error()) {
+		t.Fatalf("answer = %s, want the repair", r.body)
+	}
 }
 
 func TestGitHostConnectionConflicts(t *testing.T) {

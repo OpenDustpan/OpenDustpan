@@ -325,7 +325,8 @@ func (s *Service) ListConnections(ctx context.Context, ns namespace.Name) ([]Con
 
 // DeleteConnection removes the connection id of ns. A version above 0 is the
 // version that the caller read. It returns ErrConnectionNotFound,
-// ErrDefaultConnection, ErrVersionConflict and namespace.ErrFenced.
+// ErrDefaultConnection, ErrConnectionInUse, ErrVersionConflict and
+// namespace.ErrFenced.
 func (s *Service) DeleteConnection(
 	ctx context.Context, e audit.Entry, ns namespace.Name, id string, ifVersion int64,
 ) error {

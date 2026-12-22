@@ -13,7 +13,10 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // Harness is one fresh, empty store for one subtest. Namespace makes the
@@ -25,13 +28,19 @@ import (
 // bound cases need it, because n is the bound of the table. BreakAuditAppends
 // makes every later insert of an audit entry fail inside its transaction, as
 // only SQL can; the cases that prove a change and its entry commit together
-// need it, and skip without it.
+// need it, and skip without it. Settings and Jobs are the stores of the same
+// database. Unit makes a workspace called name. SetJobState writes the state of a
+// job with no check of the transitions.
 type Harness struct {
 	Store             forge.Store
 	Namespace         func(t *testing.T, name string) namespace.Fence
 	Audit             func(t *testing.T, scope namespace.Name) []audit.Entry
 	SeedReceipts      func(t *testing.T, n int, receivedAt time.Time)
 	BreakAuditAppends func(t *testing.T)
+	Settings          unitsettings.Store
+	Jobs              job.Store
+	Unit              func(t *testing.T, ns, name string) identity.Object
+	SetJobState       func(t *testing.T, id job.ID, state job.State)
 }
 
 // Factory returns a fresh harness for one subtest.
@@ -74,6 +83,8 @@ func cases() []suiteCase {
 		connectionCases(),
 		// The default flag, and the rules for its delete.
 		defaultCases(),
+		// A connection that a unit or an open job names stays.
+		useCases(),
 		// The registration of the installation-level app.
 		registrationCases(),
 		// The installation-to-namespace map.
