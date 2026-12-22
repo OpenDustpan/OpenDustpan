@@ -53,7 +53,7 @@ func TestSummaryMasksCopies(t *testing.T) {
 		return `{"address":"r.a","type":"` + kind + `","change":{` + change + `}}`
 	}
 	changes := func(items ...string) string {
-		return `{"format_version":"1.2","resource_changes":[` + strings.Join(items, ",") + `]`
+		return `{"format_version":"1.2","planned_values":{},"resource_changes":[` + strings.Join(items, ",") + `]`
 	}
 	plain := func(value string) string {
 		return resource(
@@ -177,8 +177,11 @@ func TestSummaryNeverHidesAChange(t *testing.T) {
 		t.Errorf("outputs = %d, want the one that differs", *summary.Outputs)
 	}
 
-	summary, _ = readPlan(t, `{"format_version":"1.2","resource_changes":[{"address":"r.a","deposed":"abcd1234",`+
-		`"change":{"actions":["delete"]}}]}`)
+	summary, _ = readPlan(
+		t,
+		`{"format_version":"1.2","planned_values":{},"resource_changes":[{"address":"r.a","deposed":"abcd1234",`+
+			`"change":{"actions":["delete"]}}]}`,
+	)
 	if summary.Changes[0].Deposed != "abcd1234" {
 		t.Errorf("deposed = %q, want the key", summary.Changes[0].Deposed)
 	}

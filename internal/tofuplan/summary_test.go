@@ -85,9 +85,9 @@ func fixtures() plansummarytest.PlanFixtures {
 			"a plan with a state":  []byte(`{"format_version":"1.2","planned_values":{},"values":{"root_module":{}}}`),
 			"a plan with an error": []byte(`{"format_version":"1.2","planned_values":{},"errored":true}`),
 			"deferred changes":     []byte(`{"format_version":"1.2","planned_values":{},"deferred_changes":[{}]}`),
-			"a change of a text":   []byte(`{"format_version":"1.2","resource_changes":["x"]}`),
+			"a change of a text":   []byte(`{"format_version":"1.2","planned_values":{},"resource_changes":["x"]}`),
 			"a change with no name": []byte(
-				`{"format_version":"1.2","resource_changes":[{"change":{"actions":["create"]}}]}`,
+				`{"format_version":"1.2","planned_values":{},"resource_changes":[{"change":{"actions":["create"]}}]}`,
 			),
 			"no action":             planWith(`{"actions":[]}`),
 			"no list of actions":    planWith(`{"actions":"create"}`),
@@ -262,8 +262,10 @@ func TestSummaryKinds(t *testing.T) {
 			{"importing", "", `"importing":{"id":"x"},`, tc.imported},
 		} {
 			body := fmt.Sprintf(
-				`{"format_version":"1.2","resource_changes":[{"address":"r.a",%s"change":{%s"actions":%s}}]}`,
-				variant.resource, variant.change, tc.actions,
+				`{"format_version":"1.2","planned_values":{},"resource_changes":[{"address":"r.a",%s"change":{%s"actions":%s}}]}`,
+				variant.resource,
+				variant.change,
+				tc.actions,
 			)
 
 			summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body))
@@ -318,7 +320,7 @@ func TestSummaryTooLarge(t *testing.T) {
 	t.Parallel()
 
 	change := `{"address":"a","change":{"actions":["no-op"]}}`
-	body := `{"format_version":"1.2","resource_changes":[` + change +
+	body := `{"format_version":"1.2","planned_values":{},"resource_changes":[` + change +
 		strings.Repeat(","+change, plansummary.MaxSummaryChanges) + `]}`
 
 	_, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body))
