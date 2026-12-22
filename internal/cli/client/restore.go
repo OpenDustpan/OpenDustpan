@@ -68,6 +68,12 @@ const restoreActiveWorkText = "cannot enter maintenance mode while work is activ
 // run the same restore with --force, which cancels it.
 const restoreForceHelp = "end that work, or run opendustpan restore --server %s --backup %s --force to cancel it"
 
+// restoreAfterSwapHelp names the one command that helps after a restore that
+// refused the backup after its swap: a restore of the backup of the data from
+// before it.
+const restoreAfterSwapHelp = "run opendustpan restore --server %s --backup %s to restore the data from before " +
+	"this restore"
+
 // restoreCorruptHelp names the one command that helps after a restore of a
 // backup with corrupt data: the check of the backup, which names each missing
 // or bad object. A second run of the same restore fails in the same way.
@@ -618,7 +624,8 @@ func restoreFailureText(doc RestoreStatusResponse) string {
 // restore. A restore without --force that active work stopped gets the
 // --force command. A restore that damaged or missing live blobs stopped gets
 // the repair or the check of the blob store first. A restore of a backup with
-// corrupt data gets the backup check command. A restore that would leave too
+// corrupt data gets the backup check command. A restore that refused the backup
+// after its swap gets the restore of the backup before it. A restore that would leave too
 // few working break-glass accounts, or with a break-glass account that has a
 // local password, gets the request to restore another backup. Every other failure gets the same restore command again.
 func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
@@ -641,6 +648,10 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return restoreBreakGlassHelp
 	case backup.CodeBreakGlassPassword:
 		return restoreBreakGlassPasswordHelp
+	}
+
+	if strings.Contains(doc.Error, backup.AfterSwapText) && strings.TrimSpace(doc.PreBackupID) != "" {
+		return fmt.Sprintf(restoreAfterSwapHelp, server, doc.PreBackupID)
 	}
 
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {

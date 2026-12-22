@@ -605,7 +605,7 @@ func (s *RestoreService) stageInput(
 		return StagingArea{Restore: "", Token: 0}, none, verifyErr
 	}
 
-	wantBlobs, err := restoreWantBlobs(manifest, in.BackupID)
+	wantBlobs, err := restoreWantBlobs(manifest.Manifest, in.BackupID)
 	if err != nil {
 		return StagingArea{Restore: "", Token: 0}, none, err
 	}
@@ -613,7 +613,7 @@ func (s *RestoreService) stageInput(
 	// A backup before an earlier restore holds no copy of the blobs that it
 	// found missing or damaged. The restore leaves those keys as they are,
 	// and its answer names them.
-	if notHeld := findingsOf(manifest); !notHeld.Empty() {
+	if notHeld := findingsOf(manifest.Manifest); !notHeld.Empty() {
 		dev.notHeld = &notHeld
 	}
 
@@ -627,7 +627,8 @@ func (s *RestoreService) stageInput(
 	// check-only restore, and a production installation without the dev
 	// setting, only detect.
 	stage := RestoreStageInput{
-		Open: portableOpener(ctx, s.target, in.BackupID, manifest.Attempt), Want: restoreWant(manifest, wantBlobs),
+		Open:  portableOpener(ctx, s.target, in.BackupID, manifest.Attempt),
+		Want:  restoreWant(manifest.Manifest, wantBlobs),
 		Files: manifest.SQLFiles, Options: StageOptions{
 			BackupKind: pinned.kind, AllowDev: s.allowDev, RestoreAt: s.now().UTC(),
 		},
@@ -685,7 +686,7 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
-	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
+	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest.Manifest, key: s.key}
 	if err := check.run(ctx); err != nil {
 		return nil, err
 	}
@@ -994,7 +995,7 @@ func (s *RestoreService) stepCopyBlobs(ctx context.Context, sc durable.StepConte
 // each stop a swapped manifest too. This check stays so that the copy does not
 // depend on them.
 func (s *RestoreService) copyManifestBlobs(
-	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
+	ctx context.Context, fence durable.StepFence, in restoreInput, manifest checkedManifest,
 ) error {
 	if keyErr := s.refuseKeys(ctx, fence, in, manifest.Blobs); keyErr != nil {
 		return keyErr
@@ -1235,7 +1236,9 @@ func (s *RestoreService) waitForBlobDeletes(ctx context.Context, in restoreInput
 }
 
 // afterApplyChecks runs the after-apply hook and checks that each blob that
-// the restored data names exists.
+// the restored data names exists. It copies a missing one only from the
+// manifest that the stage pinned: a manifest that changed after the swap
+// fails the restore, and this step writes nothing.
 func (s *RestoreService) afterApplyChecks(ctx context.Context, sc durable.StepContext, in restoreInput) error {
 	if s.afterApply != nil {
 		if err := s.afterApply(ctx); err != nil {
@@ -1243,12 +1246,17 @@ func (s *RestoreService) afterApplyChecks(ctx context.Context, sc durable.StepCo
 		}
 	}
 
-	manifest, err := readManifest(ctx, s.target, in.BackupID)
+	st, _, err := stageResultOf(sc.Operation)
 	if err != nil {
 		return err
 	}
 
-	return s.checkNamedBlobs(ctx, in, sc.Fence, manifest.Blobs)
+	manifest, err := s.readPinnedManifest(ctx, in.BackupID, st.pinned())
+	if err != nil {
+		return afterSwap(in, err)
+	}
+
+	return afterSwap(in, s.checkNamedBlobs(ctx, in, sc.Fence, manifest))
 }
 
 // afterApplyEntries returns the audit entries of the restore of op: its own
@@ -2007,9 +2015,9 @@ func (s *RestoreService) putChecked(ctx context.Context, from copyFrom, dst blob
 // restored data names, and copies a missing one again from the backup. A
 // deleter that stalled across the restore can have deleted one.
 func (s *RestoreService) checkNamedBlobs(
-	ctx context.Context, in restoreInput, fence durable.StepFence, refs []ManifestBlob,
+	ctx context.Context, in restoreInput, fence durable.StepFence, manifest checkedManifest,
 ) error {
-	if err := s.copyBlobs(ctx, in, fence, refs); err != nil {
+	if err := s.copyBlobs(ctx, in, fence, manifest.Blobs); err != nil {
 		return fmt.Errorf("check the blobs of restore %s: %w", in.ID, err)
 	}
 

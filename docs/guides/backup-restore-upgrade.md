@@ -372,6 +372,37 @@ after the swap writes an entry with the outcome `failure` and the text
 `failed after the swap`. The server increments the failover version of every namespace after
 a restore that stopped with no end, also after a cancel.
 
+### A backup that changes during a restore
+
+A restore records the SHA-256 of the manifest when it stages the backup. Each
+later step compares the manifest in the target with this value. The restore
+also compares the size and the MD5 of each blob with the manifest before it
+writes the blob into the blob store of the server.
+
+When the manifest or a blob changes before the swap, the restore ends `failed`
+and the live data stays as it was. After the swap, the server copies each blob
+that the restored data names and that is missing in its blob store. When the
+manifest or such a blob changed, the server writes no blob from it, and the
+restore ends `failed` with this text:
+
+```text
+backup data is corrupt: the database is restored, and blobs that it names can be missing: run opendustpan restore --backup bkp-<id> to restore the data from before this restore
+```
+
+The restored database is then live, and the server leaves the maintenance mode
+that it entered. Do these steps:
+
+1. Keep users out of the installation, because a stack or a workspace whose
+   blob is missing cannot be read.
+2. Run the command in the text. It restores the backup that the server made
+   before the restore. You can also restore another backup.
+   The backups in one target share the objects under `blobs/`. If such an object
+   changed, this restore ends `failed` before its swap and names the problem.
+   Then put the object back, for example from an earlier object version of the
+   store, and run the command again.
+3. Find out who can write to the backup target, before you use its backups
+   again.
+
 ### Staging areas and temporary blobs
 
 A restore loads the backup into a staging area. On PostgreSQL the staging area

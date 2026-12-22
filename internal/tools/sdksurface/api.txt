@@ -191,6 +191,7 @@ const pkg/backup.ActionDroppedRunnerCredentials untyped string = "restore:drop-r
 const pkg/backup.ActionDroppedTOTPAttempts untyped string = "restore:drop-totp-attempts"
 const pkg/backup.ActionEndedTOTPDisable untyped string = "restore:end-totp-disable"
 const pkg/backup.ActionEndedTOTPLocks untyped string = "restore:end-totp-locks"
+const pkg/backup.AfterSwapText untyped string = "the database is restored, and blobs that it names can be missing"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"

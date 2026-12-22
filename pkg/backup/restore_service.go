@@ -920,6 +920,10 @@ type pinnedManifest struct {
 // in the backup, as the backup check shows it, so that the operator knows
 // which object to look for. The server log keeps the full error.
 func sanitizeRestoreError(err error) string {
+	if after, ok := errors.AsType[*afterSwapError](err); ok && after != nil {
+		return after.text()
+	}
+
 	if text, ok := secretRestoreMessage(err); ok {
 		return text
 	}
@@ -1269,25 +1273,35 @@ func (s *RestoreService) pinManifest(ctx context.Context, id ID) (pinnedManifest
 	}, nil
 }
 
+// checkedManifest is a manifest that readPinnedManifest compared with the
+// pinned one. Each function that writes the blobs or the registry files of a
+// backup into the live store takes this type, so a call with the result of
+// readManifest does not compile.
+type checkedManifest struct {
+	Manifest
+}
+
 // readPinnedManifest reads the manifest of id once and refuses it when it is
 // not the manifest that the stage pinned: fail closed on a change of the
 // target. A step uses the manifest that this call returns and reads no
 // second copy, so no swap can fall between the check and the use.
-func (s *RestoreService) readPinnedManifest(ctx context.Context, id ID, pinned pinnedManifest) (Manifest, error) {
+func (s *RestoreService) readPinnedManifest(
+	ctx context.Context, id ID, pinned pinnedManifest,
+) (checkedManifest, error) {
 	manifest, err := readManifest(ctx, s.target, id)
 	if err != nil {
-		return Manifest{}, err
+		return checkedManifest{}, err
 	}
 
 	if err := checkPinnedManifest(manifest, id, pinned); err != nil {
-		return Manifest{}, err
+		return checkedManifest{}, err
 	}
 
 	if err := checkDamagedOrigin(ctx, s.backups, manifest); err != nil {
-		return Manifest{}, err
+		return checkedManifest{}, err
 	}
 
-	return manifest, nil
+	return checkedManifest{Manifest: manifest}, nil
 }
 
 // checkPinnedManifest refuses a manifest that differs from the pinned one in

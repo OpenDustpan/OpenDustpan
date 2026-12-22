@@ -14,7 +14,7 @@ func TestRestoreRegistryFilesRefusesNilMap(t *testing.T) {
 
 	var manifest Manifest
 
-	err := keyService(nil).restoreRegistryFiles(t.Context(), noFence(), keyInput(), manifest)
+	err := keyService(nil).restoreRegistryFiles(t.Context(), noFence(), keyInput(), checkedManifest{Manifest: manifest})
 	if !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("restoreRegistryFiles(nil RegistryFiles) = %v, want ErrCorrupt", err)
 	}
