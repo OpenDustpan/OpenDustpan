@@ -4,13 +4,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 )
 
-// TestPluginIssuersOf proves that the registry service gets both readers from
+// TestBindPluginIssuers proves that the registry service gets both readers from
 // the built-in store: without the second one, the URL of a temporary
 // administrator would not end with it.
-func TestPluginIssuersOf(t *testing.T) {
+func TestBindPluginIssuers(t *testing.T) {
 	t.Parallel()
 
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -27,8 +28,11 @@ func TestPluginIssuersOf(t *testing.T) {
 	cfg := defaultSettings()
 	cfg.namespaceStore = st
 
-	principals, tempAdmins := pluginIssuersOf(cfg)
-	if principals == nil || tempAdmins == nil {
-		t.Fatalf("readers = %v and %v, want both", principals, tempAdmins)
+	var config service.Config
+
+	bindPluginIssuers(cfg, &config)
+
+	if config.Principals == nil || config.TempAdmins == nil {
+		t.Fatalf("readers = %v and %v, want both", config.Principals, config.TempAdmins)
 	}
 }

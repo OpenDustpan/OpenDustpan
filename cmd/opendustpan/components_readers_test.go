@@ -122,7 +122,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// The ranges apply to the connections that the routes of a namespace make.
 	"gitHost": {
 		"newGitHostService": "api", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api",
+		"newUnitSettingsHandler": "api", "gitHostRules": "api",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",

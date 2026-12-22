@@ -95,6 +95,11 @@ type Config struct {
 	// download and the registry publish action of each plugin publish at the
 	// point of use.
 	Authorizer Authorizer
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil means that no
+	// caller is known to hold one: each such entry goes to the installation
+	// scope.
+	Grants GrantHolders
 	// Audit is required: it records the refused publishes.
 	Audit Auditor
 	// ServerAudit is required: it records the refusals that name no namespace
@@ -128,10 +133,10 @@ type Config struct {
 	// CLI with a purpose key of the session key ring. Nil means no signer:
 	// the lookup and the signed download answer ErrNoSigner.
 	PluginURLs *pluginurl.Signer
-	// Grants names the stored grants that give a principal the read action, for
+	// GrantNames names the stored grants that give a principal the read action, for
 	// the audit entries of the signed plugin URLs. Nil means that the server
 	// keeps no grants: the entries then say so.
-	Grants GrantNamer
+	GrantNames GrantNamer
 	// Principals reads the principal record of the issuer of a signed URL. New
 	// refuses a config with PluginURLs and no Principals: a URL is bound to the
 	// ID of the record.
@@ -198,6 +203,12 @@ type Authorizer interface {
 	Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
 }
 
+// GrantHolders tells whether a principal holds a grant that applies to a
+// namespace. The Authorizer of package access implements it.
+type GrantHolders interface {
+	HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error)
+}
+
 // Service implements the use cases of the registry.
 type Service struct {
 	store      registry.Store
@@ -207,6 +218,7 @@ type Service struct {
 	blobs      blob.Store
 	namespaces Namespaces
 	authorizer Authorizer
+	grants     GrantHolders
 	auditor    Auditor
 	// server writes the entries of the installation scope.
 	server audit.ServerStore
@@ -232,8 +244,8 @@ type Service struct {
 	spoolDir string
 	// pluginURLs signs the plugin download URLs, or is nil.
 	pluginURLs *pluginurl.Signer
-	// grants names the grants in the entries of the signed URLs, or is nil.
-	grants GrantNamer
+	// grantNames names the grants in the entries of the signed URLs, or is nil.
+	grantNames GrantNamer
 	// principals reads the record of the issuer of a signed URL. It is set
 	// whenever pluginURLs is.
 	principals PrincipalReader
@@ -296,6 +308,7 @@ func New(cfg Config) (*Service, error) {
 		blobs:      cfg.Blobs,
 		namespaces: cfg.Namespaces,
 		authorizer: cfg.Authorizer,
+		grants:     cfg.Grants,
 		auditor:    cfg.Audit,
 		server:     cfg.ServerAudit,
 		limiter:    cfg.DenialLimiter,
@@ -308,9 +321,9 @@ func New(cfg Config) (*Service, error) {
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
 		pluginURLs: cfg.PluginURLs,
-		grants:     cfg.Grants,
 		principals: cfg.Principals,
 		tempAdmins: cfg.TempAdmins,
+		grantNames: cfg.GrantNames,
 		spoolDir:   "",
 	}
 

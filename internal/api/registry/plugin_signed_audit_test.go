@@ -249,7 +249,8 @@ func TestSignedPluginDownload_NoSecretInLogs(t *testing.T) {
 	t.Parallel()
 
 	cases := append(signedCases(), signedCase{
-		name: "a changed MAC", prepare: nil, status: http.StatusForbidden, outcome: audit.OutcomeDenied, grants: "",
+		name: "a changed MAC", prepare: nil, status: http.StatusForbidden, outcome: audit.OutcomeDenied, reason: "",
+		grants: "",
 	})
 
 	for _, tc := range cases {

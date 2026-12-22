@@ -25,6 +25,7 @@ func controlOpen(t *testing.T, url, binary string) storetest.ControlStore {
 		Durable:     s.DurableOperations(),
 		Audit:       s,
 		Failures:    s,
+		StoreChecks: storetest.StoreCheckStore{Records: s, Ops: s.DurableOperations(), Witness: nil},
 		Handle:      &controlHandle{store: s, url: url},
 	}
 }

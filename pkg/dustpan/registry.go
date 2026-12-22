@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
@@ -65,10 +68,10 @@ func checkPluginSpools(cfg *settings) error {
 
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
-// could not be written. grants names the grants in the entries of the signed
-// plugin URLs; nil means a store that keeps no grants.
+// could not be written. grants selects the log of a refusal and names the grants
+// in the entries of the signed plugin URLs.
 func newRegistryService(
-	cfg *settings, grants *access.Service, ring *sessionkeysvc.Ring, onFailure func(),
+	cfg *settings, grants grantHolders, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*service.Service, error) {
 	if err := checkPluginSpools(cfg); err != nil {
 		return nil, err
@@ -106,13 +109,11 @@ func newRegistryService(
 
 	// A nil *access.Authorizer must not become a non-nil interface.
 	var namer service.GrantNamer
-	if grants != nil {
-		namer = grants.Authorizer()
+	if grants.access != nil {
+		namer = grants.access.Authorizer()
 	}
 
-	principals, tempAdmins := pluginIssuersOf(cfg)
-
-	svc, err := service.New(service.Config{
+	config := service.Config{
 		Store:                       cfg.registry.releases,
 		Keys:                        cfg.registry.keys,
 		Verifier:                    verifier,
@@ -120,6 +121,8 @@ func newRegistryService(
 		Blobs:                       cfg.blobStore,
 		Namespaces:                  cfg.namespaceStore,
 		Authorizer:                  cfg.authorizer,
+		Grants:                      grants,
+		GrantNames:                  namer,
 		Audit:                       entries,
 		ServerAudit:                 serverEntries,
 		DenialLimiter:               cfg.denialLimiter,
@@ -132,10 +135,13 @@ func newRegistryService(
 		MaxPluginSpools:             cfg.maxPluginSpools,
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 		PluginURLs:                  signer,
-		Grants:                      namer,
-		Principals:                  principals,
-		TempAdmins:                  tempAdmins,
-	})
+		// bindPluginIssuers sets these two.
+		Principals: nil,
+		TempAdmins: nil,
+	}
+	bindPluginIssuers(cfg, &config)
+
+	svc, err := service.New(config)
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
 	}
@@ -143,12 +149,32 @@ func newRegistryService(
 	return svc, nil
 }
 
+// grantHolders tells whether a caller holds a grant that applies to a
+// namespace. A server that keeps no grants gives no holder for any caller.
+type grantHolders struct{ access *access.Service }
+
+// HoldsGrantIn implements refusal.GrantHolders.
+func (g grantHolders) HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error) {
+	if g.access == nil {
+		return false, nil
+	}
+
+	held, err := g.access.Authorizer().HoldsGrantIn(ctx, p, ns)
+	if err != nil {
+		return false, fmt.Errorf("read the grants of the caller: %w", err)
+	}
+
+	return held, nil
+}
+
 // newRegistryHandler builds the registry API, or returns nil when no registry
 // store is set.
 func newRegistryHandler(
 	svc services, cfg *settings, ring *sessionkeysvc.Ring, onFailure func(),
 ) (http.Handler, error) {
-	regSvc, err := newRegistryService(cfg, svc.access, ring, onFailure)
+	grants := grantHolders{access: svc.access}
+
+	regSvc, err := newRegistryService(cfg, grants, ring, onFailure)
 	if err != nil || regSvc == nil {
 		return nil, err
 	}
@@ -166,7 +192,8 @@ func newRegistryHandler(
 	handler, err := registryapi.NewHandler(registryapi.Config{
 		AddressGate: routeAddressGate(cfg),
 		Service:     regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
-		Audit: entries, Namespaces: svc.namespaces,
+		Grants: grants,
+		Audit:  entries, Namespaces: svc.namespaces,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,
 	})
@@ -191,9 +218,9 @@ var errRegistryNoSessionKeys = errors.New("the registry protocol needs the sessi
 // without one every request would fail. The file URLs are signed with a
 // purpose key of ring, so each instance of the installation verifies them.
 func newRegistryProtocol(
-	cfg *settings, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
+	cfg *settings, grants grantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*tfe.RegistryConfig, error) {
-	regSvc, err := newRegistryService(cfg, nil, nil, onFailure)
+	regSvc, err := newRegistryService(cfg, grants, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
 		return nil, err
 	}
@@ -215,26 +242,30 @@ func newRegistryProtocol(
 	}
 
 	return &tfe.RegistryConfig{
-		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKeys: ring.PurposeKeys(), Now: cfg.now,
+		Service:     regSvc,
+		Grants:      grants,
+		Host:        strings.ToLower(u.Host),
+		DefaultPort: port,
+		URLKeys:     ring.PurposeKeys(),
+		Now:         cfg.now,
 	}, nil
 }
 
-// pluginIssuersOf returns the readers of the records of the principals that a
+// bindPluginIssuers sets the readers of the records of the principals that a
 // plugin download URL is bound to. pluginSignerOf returns no signer when the
 // store keeps no principals. A store that keeps no temporary administrators
-// gives a nil reader: there is no end to check.
-func pluginIssuersOf(cfg *settings) (service.PrincipalReader, service.TempAdminReader) {
+// gives no reader of them: there is no end to check.
+func bindPluginIssuers(cfg *settings, config *service.Config) {
 	principals, ok := cfg.namespaceStore.(principal.Store)
 	if !ok {
-		return nil, nil
+		return
 	}
 
-	tempAdmins, ok := cfg.namespaceStore.(service.TempAdminReader)
-	if !ok {
-		return principals, nil
-	}
+	config.Principals = principals
 
-	return principals, tempAdmins
+	if tempAdmins, ok := cfg.namespaceStore.(service.TempAdminReader); ok {
+		config.TempAdmins = tempAdmins
+	}
 }
 
 // pluginSignerOf returns the signer of the plugin download URLs over the

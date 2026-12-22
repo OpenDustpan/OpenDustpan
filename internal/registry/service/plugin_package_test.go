@@ -54,7 +54,7 @@ func newPackageEnvWith(
 ) packageEnv {
 	t.Helper()
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: authz, grants: nil, temp: nil}, states)
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: authz, grants: nil, temp: nil, holders: nil}, states)
 }
 
 // packageParts are the ports that a test of the plugin packages replaces.
@@ -63,6 +63,8 @@ type packageParts struct {
 	authz  service.Authorizer
 	grants service.GrantNamer
 	temp   service.TempAdminReader
+	// holders tells who holds a grant in a namespace.
+	holders service.GrantHolders
 }
 
 // newPackageEnvTemp returns a service over the temporary administrators temp.
@@ -74,7 +76,7 @@ func newPackageEnvTemp(t *testing.T, temp service.TempAdminReader) packageEnv {
 		t.Fatal(err)
 	}
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: nil, temp: temp},
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: nil, temp: temp, holders: nil},
 		map[string]registry.State{"1.0.0": registry.Published})
 }
 
@@ -105,8 +107,9 @@ func newPackageEnvOf(t *testing.T, parts packageParts, states map[string]registr
 
 	cfg.PluginURLs = parts.signer
 	cfg.Authorizer = parts.authz
-	cfg.Grants = parts.grants
+	cfg.GrantNames = parts.grants
 	cfg.TempAdmins = parts.temp
+	cfg.Grants = parts.holders
 	people := principalStub{}
 	people.put("prn-alice", time.Time{})
 	cfg.Principals = people
@@ -219,8 +222,8 @@ func requireIssueChanges(t *testing.T, changes []audit.Change, u pluginurl.URL) 
 	}
 }
 
-// fakeGrants names ids, or fails with err. It records the last question.
-type fakeGrants struct {
+// fakeGrantNames names ids, or fails with err. It records the last question.
+type fakeGrantNames struct {
 	ids []string
 	err error
 
@@ -228,11 +231,11 @@ type fakeGrants struct {
 	object identity.Object
 }
 
-func grantsNamed(ids ...string) *fakeGrants {
-	return &fakeGrants{ids: ids, err: nil, action: "", object: identity.ServerObject()}
+func grantsNamed(ids ...string) *fakeGrantNames {
+	return &fakeGrantNames{ids: ids, err: nil, action: "", object: identity.ServerObject()}
 }
 
-func (g *fakeGrants) GrantIDsFor(
+func (g *fakeGrantNames) GrantIDsFor(
 	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
 ) ([]string, error) {
 	g.action, g.object = action, obj
@@ -260,7 +263,7 @@ func TestResolvePluginPackage_GrantsAudited(t *testing.T) {
 	req := service.PluginPackageRequest{Namespace: "acme", Name: "payments", Version: "1.0.0"}
 
 	for name, tc := range map[string]struct {
-		grants *fakeGrants
+		grants *fakeGrantNames
 		admin  bool
 		want   string
 	}{
@@ -313,11 +316,9 @@ func TestResolvePluginPackage_GrantsUnreadable(t *testing.T) {
 	}
 }
 
-var errGrantsDown = errors.New("grants store down")
-
 // newPackageEnvGrants returns a service with a signer and the grant port
 // grants, which may be nil, over one published version.
-func newPackageEnvGrants(t *testing.T, grants *fakeGrants) packageEnv {
+func newPackageEnvGrants(t *testing.T, grants *fakeGrantNames) packageEnv {
 	t.Helper()
 
 	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
@@ -330,7 +331,7 @@ func newPackageEnvGrants(t *testing.T, grants *fakeGrants) packageEnv {
 		namer = grants
 	}
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: namer, temp: nil},
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: namer, temp: nil, holders: nil},
 		map[string]registry.State{"1.0.0": registry.Published})
 }
 
@@ -648,8 +649,10 @@ func TestOpenSignedPluginArchive_TemporaryAdministrator(t *testing.T) {
 		"not a temporary one":  {-time.Second, tempadmin.ErrNotFound, service.ErrArchiveMissing, audit.OutcomeFailure},
 		"an unreadable record": {time.Second, errGrantsDown, registry.ErrAuthorizeFailed, audit.OutcomeFailure},
 	} {
-		temp := &tempAdminStub{err: tempadmin.ErrNotFound}
-		e := newPackageEnvTemp(t, temp)
+		var temp tempAdminStub
+
+		temp.err = tempadmin.ErrNotFound
+		e := newPackageEnvTemp(t, &temp)
 		e.addArchive()
 
 		err := e.openAfter(t, func() {
@@ -824,6 +827,58 @@ func TestSignedPluginURL_Kinds(t *testing.T) {
 
 		if seen.last.Subject != "alice" || seen.last.Kind != kind || seen.last.Admin {
 			t.Errorf("%s: the download authorized %+v", kind, seen.last)
+		}
+	}
+}
+
+// TestOpenSignedPluginArchive_RefusalLog takes the read action from alice after
+// the issue. The denied entry of the download names the URL. It goes to the log
+// of the namespace only when alice still holds a grant there.
+func TestOpenSignedPluginArchive_RefusalLog(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		holders service.GrantHolders
+		want    namespace.Name
+	}{
+		"a holder of another grant":   {everyGrant{}, acme},
+		"a person with no grant":      {fakeGrants{err: nil}, audit.ServerScope},
+		"a failed read of the grants": {fakeGrants{err: errGrantsDown}, audit.ServerScope},
+	} {
+		signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		denied := map[string]bool{}
+		e := newPackageEnvOf(t, packageParts{
+			signer: signer, authz: testAuthz{deny: denied}, grants: nil, temp: nil, holders: tc.holders,
+		}, map[string]registry.State{"1.0.0": registry.Published})
+		e.addArchive()
+
+		issued := 0
+
+		err = e.openAfter(t, func() {
+			issued = len(e.aud.entries)
+			denied["alice"] = true
+		})
+		if !errors.Is(err, registry.ErrNotFound) {
+			t.Errorf("%s: open = %v, want ErrNotFound", name, err)
+		}
+
+		got := append(slices.Clone(e.aud.entries[issued:]), e.aud.serverEntries()...)
+		if len(got) != 1 {
+			t.Fatalf("%s: entries = %+v, want one", name, got)
+		}
+
+		if got[0].Namespace != tc.want || got[0].Outcome != audit.OutcomeDenied || got[0].Subject != "alice" {
+			t.Errorf("%s: entry = %+v, want a denied one of alice in %q", name, got[0], tc.want)
+		}
+
+		for _, key := range []string{"registry.urlIssuance", "registry.urlKeyId", "registry.urlExpiresAt"} {
+			if changeOf(&got[0], key) == "" {
+				t.Errorf("%s: the entry has no %s", name, key)
+			}
 		}
 	}
 }

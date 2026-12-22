@@ -159,14 +159,18 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
-	// The name, the version and the platform are checked before any read of a
-	// store. A request that fails names no namespace record yet, so the refusal
-	// is recorded in the installation scope with the fixed reason, and the entry
-	// holds no text of the request. A caller can repeat this refusal, so it goes
-	// through the denial limiter.
+	// The name, the version and the platform are checked before any read for the
+	// answer. The entry has the fixed reason and no text of the request. A caller
+	// can repeat this refusal, so it goes through the denial limiter, to the log
+	// that denyInNamespace selects.
 	raw := registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""}
 	if !validPluginRequest(raw, req) {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
+		s.denyInNamespace(ctx, c, req.Namespace, serverDenial{
+			action:  identity.ActionRegistryRead,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonInvalidRequest,
+			changes: nil,
+		})
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
@@ -274,9 +278,8 @@ func (s *Service) resolvePlugin(
 // answer does not tell whether the plugin exists. Every other error of the
 // authorizer refuses too, with registry.ErrAuthorizeFailed: the text of the
 // cause goes to the log only. Each refusal writes its audit entry, with the
-// fields of req that are in their allowlists. A denial writes its entry in the
-// installation scope through the shared denial limiter, and none in the
-// namespace.
+// fields of req that are in their allowlists. The entry goes
+// through the shared denial limiter to the log that denyInNamespace selects.
 func (s *Service) authorizePluginRead(
 	ctx context.Context, c *Caller, rec namespace.Namespace, req *PluginRequest,
 ) error {
@@ -290,11 +293,8 @@ func (s *Service) authorizePluginRead(
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		// A caller without the read action must not write into the audit log of
-		// the namespace, and the caller can repeat the request. So the entry is in
-		// the installation scope, through the shared denial limiter. The answer is
-		// the answer of an unknown plugin.
-		s.denyServerLimitedWith(ctx, c, serverDenial{
+		// The answer is the answer of an unknown plugin.
+		s.denyInNamespace(ctx, c, rec.Name, serverDenial{
 			action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reasonReadDenied,
 			changes: readDenialChanges(rec, req),
 		})
@@ -306,9 +306,7 @@ func (s *Service) authorizePluginRead(
 	// name of a store or a host.
 	s.logger.ErrorContext(ctx, "authorizer failed for a plugin read", slog.Any("cause", err))
 
-	// The read action of the caller is not proven, so the entry is in the
-	// installation scope, through the denial limiter, and none in the namespace.
-	s.denyServerLimitedWith(ctx, c, serverDenial{
+	s.denyInNamespace(ctx, c, rec.Name, serverDenial{
 		action: identity.ActionRegistryRead, outcome: audit.OutcomeFailure, reason: reasonAuthorizeError,
 		changes: readDenialChanges(rec, req),
 	})
@@ -461,8 +459,8 @@ func requireSpool(spool *spoolFile) error {
 // checkedSpool copies the blob of dl into a spool file and checks its size and
 // its SHA-256 against the stored values. It returns the spool at its start and
 // the verified digest. Each refusal writes its audit entry. A refusal because
-// all spools are in use writes its entry in the installation scope through the
-// shared denial limiter, because a caller can repeat it.
+// all spools are in use writes its entry through the shared denial limiter,
+// because a caller can repeat it, in the log that denyInNamespace selects.
 func (s *Service) checkedSpool(
 	ctx context.Context,
 	c *Caller,
@@ -475,7 +473,7 @@ func (s *Service) checkedSpool(
 	}
 
 	if refused.limited {
-		s.denyServerLimitedWith(ctx, c, serverDenial{
+		s.denyInNamespace(ctx, c, dl.rec.Name, serverDenial{
 			action: identity.ActionRegistryRead, outcome: refused.outcome, reason: refused.reason,
 			changes: readDenialChanges(dl.rec, &req),
 		})

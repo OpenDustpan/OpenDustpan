@@ -250,6 +250,9 @@ Notes:
    not end a URL. A rotation that retires every version, and a restore of a
    backup, end each URL within 1 minute. They end the console sessions of
    those versions too.
+6. A revoke of the access token does not end a URL that the token already got.
+   The URL can work for at most 360 seconds more. To stop it at once, revoke
+   the grant that gives `registry:read`, or disable the principal.
 
 At the download, the server checks again that the principal who asked for the
 URL holds `registry:read` in the namespace, that nobody deleted or disabled

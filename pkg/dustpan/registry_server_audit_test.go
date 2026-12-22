@@ -5,10 +5,14 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/registry"
 )
 
 // namespaceAudit is the audit port of a namespace store, under its own name so
@@ -67,5 +71,59 @@ func TestRegistryProtocol_NeedsSessionKeys(t *testing.T) {
 	)
 	if !errors.Is(err, dustpan.ErrMissingOption) || !strings.Contains(err.Error(), "session key ring") {
 		t.Fatalf("registry protocol with no session key ring = %v, want ErrMissingOption", err)
+	}
+}
+
+// noPrincipalStore is a namespace store that keeps the audit entries of both
+// scopes and no principals.
+type noPrincipalStore struct {
+	namespaceAuditStore
+	audit.ServerStore
+}
+
+// TestRegistryService_NoPrincipalsNoSigner builds the registry service with a
+// session key ring. Over a store with no principals the service starts and
+// signs no plugin URL, because it cannot bind a URL to the record of its
+// principal. Over a store with principals the same lookup passes the signer
+// check and finds no namespace.
+func TestRegistryService_NoPrincipalsNoSigner(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, _ := requireServerPorts(t)
+
+	without := noPrincipalStore{
+		namespaceAuditStore: namespaceAuditStore{Store: st, namespaceAudit: st}, ServerStore: st,
+	}
+	if _, ok := any(without).(principal.Store); ok {
+		t.Fatal("the store of the test keeps principals")
+	}
+
+	for name, tc := range map[string]struct {
+		store namespace.Store
+		want  error
+	}{
+		"no principals": {without, service.ErrNoSigner},
+		"principals":    {st, registry.ErrNotFound},
+	} {
+		svc, err := dustpan.NewRegistryServiceWithRingForTest(sessionkeytest.NewRingHarness(t).Ring,
+			dustpan.WithNamespaceStore(tc.store),
+			dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
+			dustpan.WithBlobStore(blobs),
+			dustpan.WithAuthorizer(identity.AdminOnly{}),
+		)
+		if err != nil || svc == nil {
+			t.Fatalf("%s: registry service = %v, %v; want a service", name, svc, err)
+		}
+
+		var c service.Caller
+
+		c.Principal.Subject = "alice"
+
+		_, err = svc.ResolvePluginPackage(t.Context(), &c, service.PluginPackageRequest{
+			Namespace: "acme", Name: "payments", Version: "1.0.0",
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: lookup = %v, want %v", name, err, tc.want)
+		}
 	}
 }
