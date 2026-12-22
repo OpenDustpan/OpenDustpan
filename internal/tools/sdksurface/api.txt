@@ -161,8 +161,10 @@ const pkg/audit.MaxChangeKeyLen untyped int = 256
 const pkg/audit.MaxChangeValueLen untyped int = 1048576
 const pkg/audit.MaxChanges untyped int = 256
 const pkg/audit.MaxCheckpointCopies untyped int = 16
+const pkg/audit.MaxEntryObjectIDLen untyped int = 512
 const pkg/audit.MaxJobIDLen untyped int = 128
 const pkg/audit.MaxNewCheckpoints untyped int = 256
+const pkg/audit.MaxObjectIDLen untyped int = 128
 const pkg/audit.MaxPageSize untyped int = 200
 const pkg/audit.MaxReasonLen untyped int = 500
 const pkg/audit.MaxShipBackoff time.Duration = 300000000000
@@ -4249,6 +4251,7 @@ func pkg/accesstoken/accesstokentest.AllowFixture(context.Context, pkg/access.Re
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
+func pkg/audit.CheckObjectID(id string) error
 func pkg/audit.CheckScopes(ctx context.Context, store pkg/audit.Store, scopes []pkg/namespace.Name) (int, error)
 func pkg/audit.CheckpointKey(epoch int64, scope pkg/namespace.Name, seq int64, attempt string) (pkg/blob.Key, error)
 func pkg/audit.ComputeHash(e pkg/audit.Entry, prevHash string) string
@@ -5902,6 +5905,7 @@ type pkg/audit.Listing struct{Entries []pkg/audit.Entry; More bool}
 type pkg/audit.MultiAppender interface{AppendAll(ctx context.Context, fence pkg/namespace.Fence, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); AppendServerAll(ctx context.Context, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error)}
 type pkg/audit.NamespaceLister interface{ListNamespaces(ctx context.Context) ([]pkg/namespace.Namespace, error)}
 type pkg/audit.NamespaceRecorder interface{CreateNamespaceRecording(ctx context.Context, ns pkg/namespace.Namespace, rec pkg/audit.Conditional) error}
+type pkg/audit.ObjectLister interface{ListObject(ctx context.Context, ns pkg/namespace.Name, objectID string, page pkg/audit.Page) (pkg/audit.Listing, error)}
 type pkg/audit.Origin struct{}
 type pkg/audit.OriginArgs struct{Run string; Session string; Tool string; ArgsDigest string; BreakGlass bool; SecretStage string; DelegationID string}
 type pkg/audit.Outcome string
@@ -5927,7 +5931,7 @@ type pkg/audit/audittest.Factory func(t *testing.T) pkg/audit/audittest.TestStor
 type pkg/audit/audittest.FeedFactory func(t *testing.T) pkg/audit/audittest.FeedStore
 type pkg/audit/audittest.FeedMaintenanceStore interface{pkg/audit/audittest.FeedStore; pkg/maintenance.Store}
 type pkg/audit/audittest.FeedStore interface{pkg/audit/audittest.Store; pkg/audit.ServerStore; pkg/audit.Feed; pkg/audit.SinkLeaser}
-type pkg/audit/audittest.Store interface{pkg/namespace.Store; pkg/audit.Store; pkg/audit.ServerStore}
+type pkg/audit/audittest.Store interface{pkg/namespace.Store; pkg/audit.Store; pkg/audit.ServerStore; pkg/audit.ObjectLister}
 type pkg/audit/audittest.TestStore struct{Store pkg/audit/audittest.Store; TamperEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64, field string, value string) error; DeleteEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64) error}
 type pkg/backup.AccessKeepingApplier interface{ApplyStagingKeepingAccess(ctx context.Context) (pkg/backup.KeepAccessResult, error)}
 type pkg/backup.Applier interface{ApplyStaging(ctx context.Context) error}
@@ -6157,7 +6161,7 @@ type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
-type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/audit.MultiAppender; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
+type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/dustpan.auditStorePorts; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
@@ -8155,6 +8159,7 @@ var pkg/audit.ErrInvalidChainSetting error
 var pkg/audit.ErrInvalidCheckState error
 var pkg/audit.ErrInvalidEntry error
 var pkg/audit.ErrInvalidEpoch error
+var pkg/audit.ErrInvalidFilter error
 var pkg/audit.ErrInvalidLeaseTiming error
 var pkg/audit.ErrInvalidOrigin error
 var pkg/audit.ErrInvalidPage error
