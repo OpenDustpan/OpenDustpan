@@ -1,4 +1,4 @@
-Issue: #2525.
+Issue: #4123.
 
 Short form: an RFC only. No product code, no spec delta.
 
@@ -17,6 +17,8 @@ followed as it is written.
 - (read only) `pkg/jobtoken/store.go`: the port `Store` has `Issue` and `GetByDigest`, and no revoke.
 - (read only) `internal/store/postgres/runner.go`, `Session`: the read of a job session refuses a
   retired runner, and a claim that is not live.
+- (read only) `pkg/jobtoken/service.go`, `live`: the checks of a job token at each use.
+- (read only) `internal/store/sqlite/runner.go`, `LookupClaim`: it answers the job of a live claim.
 
 ## Fix boundary
 
@@ -33,7 +35,10 @@ Add `docs/rfc/0148-the-job-id-of-a-profile-open.md` with status `discussing`, an
 - ADR 273 decision 5 (not owner-tagged; ADR 393 changes it): "for the job of the job-ID claim of the
   job token". The RFC asks to change this source and lists each check that stays.
 - ADR 203 decision 4 (not owner-tagged): "A job open is each open with a job token". The RFC
-  names it as a text to make clear.
+  asks to change it, so that an open through a job session is a job open too.
+- ADR 393 (owner): it changes ADR 273 decision 5 for a read from another namespace. The RFC covers a
+  read inside one namespace only.
+- ADR 209 decisions 4 and 5 (owner): opens with a job token. The RFC keeps them as they are.
 - ADR 133 decisions 11 (owner) and 12: the job session and the credentials of each step. The RFC
   builds on them and changes nothing.
 
@@ -41,6 +46,6 @@ Add `docs/rfc/0148-the-job-id-of-a-profile-open.md` with status `discussing`, an
 
 none
 
-This section is about this change only. Considered: (1) the source of the job ID: open, and recorded
+This section is about this change only. Considered: (1) how the server knows the job: open, and recorded
 as the open question of the RFC, which the owner decides; (2) the RFC number: 148 is free on main and
 in each branch of the repository.
