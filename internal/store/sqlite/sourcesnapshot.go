@@ -20,12 +20,15 @@ func (s *Store) SourceSnapshots() SourceSnapshotStore {
 	return SourceSnapshotStore{s: s}
 }
 
-// SourceSnapshotStore is source.Store over the database of a Store.
+// SourceSnapshotStore is source.Store and source.SweepStore over the database of a Store.
 type SourceSnapshotStore struct {
 	s *Store
 }
 
-var _ source.Store = SourceSnapshotStore{s: nil}
+var (
+	_ source.Store      = SourceSnapshotStore{s: nil}
+	_ source.SweepStore = SourceSnapshotStore{s: nil}
+)
 
 // Begin implements source.Store.
 func (x SourceSnapshotStore) Begin(
@@ -66,7 +69,7 @@ func (x SourceSnapshotStore) Fail(ctx context.Context, id, reason string, fence 
 	})
 }
 
-// Retire implements source.Store.
+// Retire implements source.SweepStore.
 func (x SourceSnapshotStore) Retire(
 	ctx context.Context, id string, before time.Time, fence namespace.Fence,
 ) error {
@@ -75,7 +78,7 @@ func (x SourceSnapshotStore) Retire(
 	})
 }
 
-// Delete implements source.Store.
+// Delete implements source.SweepStore.
 func (x SourceSnapshotStore) Delete(ctx context.Context, id string, fence namespace.Fence) error {
 	return x.write(ctx, fence, func(tx snapshotstore.Tx) error {
 		return snapshotstore.Delete(ctx, tx, id, fence)
@@ -102,12 +105,7 @@ func (x SourceSnapshotStore) Get(ctx context.Context, ns namespace.Name, id stri
 		return none, source.ErrNotFound
 	}
 
-	snapshot, err := snapshotstore.Decode(&row)
-	if err != nil {
-		return none, fmt.Errorf("read source snapshot: %w", err)
-	}
-
-	return snapshot, nil
+	return snapshotstore.Decode(&row)
 }
 
 // OfJob implements source.Store.
@@ -137,8 +135,31 @@ func (x SourceSnapshotStore) OfJob(ctx context.Context, ns namespace.Name, job s
 	return snapshotstore.Decode(&row)
 }
 
-// Expired implements source.Store.
-func (x SourceSnapshotStore) Expired(ctx context.Context, t time.Time, limit int) ([]source.Expired, error) {
+// Exists implements source.SweepStore.
+func (x SourceSnapshotStore) Exists(ctx context.Context, id string) (bool, error) {
+	if !source.ValidID(id) {
+		return false, nil
+	}
+
+	x.s.mu.RLock()
+	defer x.s.mu.RUnlock()
+
+	found, err := x.s.queries.HasSourceSnapshot(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("select the record of a source snapshot: %w", err)
+	}
+
+	return found, nil
+}
+
+// Expired implements source.SweepStore.
+func (x SourceSnapshotStore) Expired(
+	ctx context.Context, t time.Time, after string, limit int,
+) ([]source.Expired, error) {
+	if after != "" && !source.ValidID(after) {
+		return nil, fmt.Errorf("%w: a page starts after the ID of a snapshot", portsource.ErrInvalid)
+	}
+
 	if limit < 1 || limit > source.MaxExpired {
 		return nil, fmt.Errorf("%w: a page has 1 to %d snapshots", portsource.ErrInvalid, source.MaxExpired)
 	}
@@ -147,7 +168,7 @@ func (x SourceSnapshotStore) Expired(ctx context.Context, t time.Time, limit int
 	defer x.s.mu.RUnlock()
 
 	rows, err := x.s.queries.ListExpiredSourceSnapshots(ctx, db.ListExpiredSourceSnapshotsParams{
-		BeforeMs: t.UnixMilli(), PageLimit: int64(limit),
+		BeforeMs: t.UnixMilli(), AfterID: after, PageLimit: int64(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list expired source snapshots: %w", err)

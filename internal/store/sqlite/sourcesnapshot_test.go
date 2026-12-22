@@ -23,6 +23,7 @@ func snapshotHarness() sourcetest.Factory {
 
 		return sourcetest.Harness{
 			Store: s.SourceSnapshots(),
+			Sweep: s.SourceSnapshots(),
 			Namespace: func(t *testing.T, name namespace.Name) namespace.Fence {
 				t.Helper()
 
@@ -112,7 +113,7 @@ func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 		}
 
 		// The retention still finds the row.
-		list, listErr := s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), 1)
+		list, listErr := s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), "", 1)
 		if listErr != nil || len(list) != 1 {
 			t.Errorf("Expired with the request %s = %v, %v, want the snapshot", request, list, listErr)
 		}
