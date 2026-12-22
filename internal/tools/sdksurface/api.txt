@@ -3630,6 +3630,7 @@ func (pkg/changeorder.Order).Title() string
 func (pkg/changeorder.Order).UpdatedAt() time.Time
 func (pkg/changeorder.Order).Version() int64
 func (pkg/changeorder.PlanValue).JSON() encoding/json.RawMessage
+func (pkg/changeorder.PlanValue).Len() int
 func (pkg/changeorder.PlanValue).Reason() pkg/changeorder.MaskReason
 func (pkg/changeorder.PlanValue).Size() int
 func (pkg/changeorder.PlanValue).State() pkg/changeorder.ValueState
@@ -6106,11 +6107,11 @@ type pkg/changeorder.PlanRevealer interface{Reveal(ctx context.Context, display 
 type pkg/changeorder.PlanValue struct{}
 type pkg/changeorder.Record struct{pkg/changeorder.Input; ID pkg/changeorder.ID; State pkg/changeorder.State; Version int64; Revision int; Closure *pkg/changeorder.Closure; CreatedAt time.Time; UpdatedAt time.Time}
 type pkg/changeorder.ReplaceOrder string
-type pkg/changeorder.ResourceChange struct{Address string; Type string; Kind pkg/changeorder.ChangeKind; Order pkg/changeorder.ReplaceOrder; MovedFrom string; Importing bool; ToolAction string; Values []pkg/changeorder.ValueChange; UnknownValues int; ValuesOmitted int}
+type pkg/changeorder.ResourceChange struct{Address string; Deposed string; Type string; Kind pkg/changeorder.ChangeKind; Order pkg/changeorder.ReplaceOrder; MovedFrom string; Importing bool; ToolAction string; Values []pkg/changeorder.ValueChange; UnknownValues int; ValuesOmitted int}
 type pkg/changeorder.Revision struct{}
 type pkg/changeorder.State string
 type pkg/changeorder.Store interface{CloseChangeOrder(ctx context.Context, id pkg/changeorder.ID, c pkg/changeorder.Closure, version int64, w pkg/changeorder.Fenced) (pkg/changeorder.Order, error); CreateChangeOrder(ctx context.Context, o pkg/changeorder.Order, w pkg/changeorder.Fenced) (pkg/changeorder.Order, error); ExpireChangeOrder(ctx context.Context, id pkg/changeorder.ID, now time.Time, w pkg/changeorder.Fenced) (pkg/changeorder.Order, error); GetChangeOrder(ctx context.Context, id pkg/changeorder.ID) (pkg/changeorder.Order, error); ListChangeOrders(ctx context.Context, q pkg/changeorder.Filter) (pkg/changeorder.Page, error)}
-type pkg/changeorder.UnitSummary struct{Changes []pkg/changeorder.ResourceChange; Outputs int; Drift int}
+type pkg/changeorder.UnitSummary struct{Changes []pkg/changeorder.ResourceChange; Outputs *int; Drift *int}
 type pkg/changeorder.ValueChange struct{Path string; Before pkg/changeorder.PlanValue; After pkg/changeorder.PlanValue}
 type pkg/changeorder.ValueState string
 type pkg/changeorder/changeordertest.PlanFixture struct{Name string; Display []byte; Changes []string; UnknownValues int; Masked []string; Secrets []string}
