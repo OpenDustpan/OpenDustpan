@@ -996,8 +996,15 @@ func TestClosedConnectionKeepsThePasskeyRefusal(t *testing.T) {
 	defer cancel()
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, RP: rp, Audit: goneClient{Auditor: f.store, leave: cancel}, Now: f.clock.now, Log: nil,
-		Authorizer: nil, Reach: nil, FreshWindow: nil,
+		Store:       f.store,
+		Used:        f.store,
+		RP:          rp,
+		Audit:       goneClient{Auditor: f.store, leave: cancel},
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
+		FreshWindow: nil,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
