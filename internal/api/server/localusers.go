@@ -852,28 +852,26 @@ func (h *Handler) changeOwnPassword(w http.ResponseWriter, r *http.Request, p id
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// renewSession starts a new session for the caller of a password change,
-// with the session generation g that the change wrote, and sets its cookie.
-// The sign-in time of the old session stays. The store refuses the session
-// when another change bumped the generation after g. A failure leaves the
-// browser signed out, which is the safe direction: the password changed.
+// renewSession gives the session of the caller of a change of a credential a
+// new secret with the session generation g that the change wrote, and sets its
+// cookie. The ID, the start and the sign-in time stay, so a change moves no
+// deadline, and the alert of a break-glass sign-in still names the session.
+// The store refuses a session that ended in the meantime, and a generation
+// that another change bumped after g. A failure leaves the browser signed out,
+// which is the safe direction: the credential changed.
 func (h *Handler) renewSession(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, caller *sessionCaller, g uint64,
 ) {
 	// Defense in depth: the service returns the generation of its write and
-	// never 0. This check stays so that a renewal never starts a session that
-	// takes the stored generation, whatever change wrote it.
+	// never 0, and the store refuses 0. This check stays so that a renewal
+	// never takes the stored generation, whatever change wrote it.
 	if h.signIn == nil || g == 0 {
 		return
 	}
 
-	old := caller.Match.Session
-	e := signInEntry(r, caller.Match.Owner.Subject, session.ActionSignIn)
+	e := signInEntry(r, caller.Match.Owner.Subject, session.ActionRenew)
 
-	sess, secret, err := h.signIn.sessions.Start(ctx, e, session.Start{
-		AuthTime: old.AuthTime, PrincipalID: old.PrincipalID, Provider: old.Provider, SourceIP: e.SourceIP,
-		UserAgent: e.UserAgent, Generation: g, Stored: false, Alert: nil,
-	})
+	sess, secret, err := h.signIn.sessions.Renew(ctx, e, caller.Match.Session, g)
 	if err != nil {
 		return
 	}
@@ -881,7 +879,7 @@ func (h *Handler) renewSession(
 	http.SetCookie(w, sessionCookie(secret.Reveal(), h.sessionLength(ctx, sess)))
 
 	// A renewal is not a sign-in: its access cookie carries no fact, and the
-	// fact of the earlier cookie ends with the earlier session.
+	// fact of the earlier cookie names the earlier generation, so it ends.
 	h.setAccessCookie(ctx, w, &sess, sessionauth.SignInNoStep)
 }
 

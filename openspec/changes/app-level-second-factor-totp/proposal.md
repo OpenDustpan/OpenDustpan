@@ -32,11 +32,11 @@ Evidence for the claims above:
 
 ## What Changes
 
-- New route `GET /api/dustpan/v1/me/factors` lists enrolled factors for the caller with action me:read-factors
-- New route `POST /api/dustpan/v1/me/factors/totp/enroll` enrolls a TOTP factor with an enrollment code or a one-time email code with action me:manage-factors
-- New route `POST /api/dustpan/v1/me/factors/passkeys/enroll` enrolls a passkey factor with an enrollment code or a one-time email code with action me:manage-factors
-- New route `POST /api/dustpan/v1/me/factors/step-up` records a fresh second-factor step in one sign-in with action me:manage-factors
-- New route `DELETE /api/dustpan/v1/me/factors/{id}` removes a TOTP or passkey factor for the caller with action me:manage-factors and needs a fresh step
+- New route `GET /api/dustpan/v1/me/factors` lists enrolled factors for the caller with action caller:read
+- New route `POST /api/dustpan/v1/me/factors/totp/enroll` enrolls a TOTP factor with an enrollment code or a one-time email code with action caller:manage-sign-in
+- New route `POST /api/dustpan/v1/me/factors/passkeys/enroll` enrolls a passkey factor with an enrollment code or a one-time email code with action caller:manage-sign-in
+- New route `POST /api/dustpan/v1/me/factors/step-up` records a fresh second-factor step in one sign-in with action caller:manage-sign-in
+- New route `DELETE /api/dustpan/v1/me/factors/{id}` removes a TOTP or passkey factor for the caller with action caller:manage-sign-in and needs a fresh step
 - New routes `POST` and `GET /api/dustpan/v1/principals/{principal}/enrollment-codes` and `DELETE /api/dustpan/v1/principals/{principal}/enrollment-codes/{code}` issue, show and revoke a 128-bit single-use enrollment code with action principal:issue-enrollment-code. The setting `mfa.enrollmentCodeLife` sets its life
 - Installation setting `require-second-factor-for-plain-oauth` off by default through `PATCH /api/dustpan/v1/settings` with action server:manage-sign-in
 - First enrollment only with an administrator enrollment code or a one-time email code; existing /me/passkeys routes stay and share one code path

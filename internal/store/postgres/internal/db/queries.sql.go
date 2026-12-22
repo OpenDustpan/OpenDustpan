@@ -29191,6 +29191,42 @@ func (q *Queries) RenameStack(ctx context.Context, arg RenameStackParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const renewSession = `-- name: RenewSession :execrows
+UPDATE sessions SET digest = $1, generation = $2::bigint
+WHERE sessions.id = $3 AND sessions.principal_id = $4
+  AND sessions.ended_at_ms IS NULL AND sessions.generation < $2::bigint
+  AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.digest = $1)
+  AND EXISTS (
+    SELECT 1 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
+    WHERE p.id = $4 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+      AND p.kind = 'person' AND COALESCE(g.generation, 1) = $2::bigint
+  )
+`
+
+type RenewSessionParams struct {
+	Digest      string
+	Generation  int64
+	ID          string
+	PrincipalID string
+}
+
+// Gives a live session a new secret and the generation of the change of a
+// credential. The deadlines and the ID stay. An ended session, a generation
+// that is not the stored one, a generation that is not newer than the one of
+// the session, and a taken digest change nothing.
+func (q *Queries) RenewSession(ctx context.Context, arg RenewSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewSession,
+		arg.Digest,
+		arg.Generation,
+		arg.ID,
+		arg.PrincipalID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const renewWorkspaceClaim = `-- name: RenewWorkspaceClaim :one
 UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
