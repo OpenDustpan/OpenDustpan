@@ -62,6 +62,23 @@ func (s *ruleStore) Delete(
 	return s.Put(ctx, empty, fence, e)
 }
 
+func (s *ruleStore) Replace(
+	ctx context.Context, c outputshare.Change, fence namespace.Fence, e audit.Entry,
+) (outputshare.Rule, error) {
+	rule, err := s.Get(ctx, c.Producer, c.ID)
+	if err != nil {
+		return outputshare.Rule{}, err
+	}
+
+	if rule.Version != c.Version {
+		return outputshare.Rule{}, outputshare.ErrConflict
+	}
+
+	rule.Shares, rule.Version = c.Shares, rule.Version+1
+
+	return rule, s.Put(ctx, rule, fence, e)
+}
+
 func (s *ruleStore) List(_ context.Context, _ identity.Object) ([]outputshare.Rule, error) {
 	return []outputshare.Rule{s.rule}, s.readErr
 }
@@ -95,6 +112,10 @@ func ruleService(t *testing.T, store *ruleStore, auth outputsharesvc.Authorizer)
 	return rules
 }
 
+func newRule(producer identity.Object, consumer outputshare.Consumer) outputsharesvc.NewRule {
+	return outputsharesvc.NewRule{Producer: producer, Consumer: consumer, Shares: outputshare.AllPlain()}
+}
+
 func namespaceConsumer() outputshare.Consumer {
 	return outputshare.Consumer{Kind: outputshare.ConsumerNamespace, Namespace: "acme", ID: ""}
 }
@@ -109,7 +130,7 @@ func TestRuleServiceNeedsManageSharing(t *testing.T) {
 	} {
 		store := new(ruleStore)
 		svc := ruleService(t, store, grant)
-		_, err := svc.Save(t.Context(), alice(), obj, namespaceConsumer(), hostileEntry())
+		_, err := svc.Save(t.Context(), alice(), newRule(obj, namespaceConsumer()), hostileEntry())
 		if !errors.Is(err, identity.ErrDenied) {
 			t.Fatalf("save: %v", err)
 		}
@@ -157,7 +178,7 @@ func TestRuleServiceBindsRemovalToTheProducer(t *testing.T) {
 	store := new(ruleStore)
 	svc := ruleService(t, store, new(denyAuthorizer))
 	obj := producerAcme().Unit
-	rule, err := svc.Save(t.Context(), alice(), obj, namespaceConsumer(), hostileEntry())
+	rule, err := svc.Save(t.Context(), alice(), newRule(obj, namespaceConsumer()), hostileEntry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,12 +219,12 @@ func TestRuleServiceFailsClosedOnAStoreError(t *testing.T) {
 	obj := producerAcme().Unit
 	fault := namespace.ErrFenced
 	store.writeErr = fault
-	got, err := svc.Save(t.Context(), alice(), obj, namespaceConsumer(), hostileEntry())
+	got, err := svc.Save(t.Context(), alice(), newRule(obj, namespaceConsumer()), hostileEntry())
 	if !errors.Is(err, fault) || got.ID != "" {
 		t.Fatalf("save: %v %v", got, err)
 	}
 	store.writeErr = nil
-	rule, err := svc.Save(t.Context(), alice(), obj, namespaceConsumer(), hostileEntry())
+	rule, err := svc.Save(t.Context(), alice(), newRule(obj, namespaceConsumer()), hostileEntry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +258,7 @@ func TestRuleServiceRefusesInvalidConsumers(t *testing.T) {
 		{Kind: outputshare.ConsumerUnit, Namespace: "other", ID: "bad/id"},
 		{Kind: outputshare.ConsumerCollection, Namespace: "acme", ID: ""},
 	} {
-		_, err := svc.Save(t.Context(), alice(), producerAcme().Unit, consumer, hostileEntry())
+		_, err := svc.Save(t.Context(), alice(), newRule(producerAcme().Unit, consumer), hostileEntry())
 		if !errors.Is(err, outputshare.ErrInvalid) {
 			t.Fatalf("save for %s: %v", consumer, err)
 		}
