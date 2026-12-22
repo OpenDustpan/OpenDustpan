@@ -263,7 +263,8 @@ outcome `denied`.
 
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
-same limit of 4 MiB in total. The server sets no limit on the number of live
+same limit of 4 MiB in total. Each computed value also counts 24 bytes of
+overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
