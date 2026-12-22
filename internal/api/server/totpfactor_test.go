@@ -1,12 +1,14 @@
 package server_test
 
 import (
+	"context"
 	"encoding/base32"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -41,6 +44,25 @@ type totpDoc struct {
 func newTOTPFactorFixture(t *testing.T) accessFixture {
 	t.Helper()
 
+	on := new(atomic.Bool)
+	on.Store(true)
+
+	return newTOTPFactorFixtureWith(t, on)
+}
+
+// mfaSwitch is a policy source that turns built-in MFA on and off.
+type mfaSwitch struct{ on *atomic.Bool }
+
+func (s mfaSwitch) Policy(context.Context) (mfa.Policy, error) {
+	p := mfa.DefaultPolicy()
+	p.Enabled = s.on.Load()
+
+	return p, nil
+}
+
+func newTOTPFactorFixtureWith(t *testing.T, on *atomic.Bool) accessFixture {
+	t.Helper()
+
 	return newEnrollmentCodeFixtureWith(t, func(in *apiserver.SignIn, st *sqlite.Store, codes *mfasvc.EnrollmentCodes) {
 		secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
 			Keys: st, Wrapper: sessionkeytest.NewRingHarness(t).Wrapper, Now: time.Now,
@@ -55,7 +77,8 @@ func newTOTPFactorFixture(t *testing.T) accessFixture {
 		}
 
 		svc, err := mfasvc.NewTOTPEnrollment(mfasvc.TOTPEnrollmentConfig{
-			TOTP: st, Passkeys: st, Codes: sealer, Enrollment: codes, Audit: st, Locks: st, Now: nil, Log: nil,
+			TOTP: st, Passkeys: st, Persons: st, Codes: sealer, Policy: mfaSwitch{on: on}, Enrollment: codes,
+			Audit: st, Locks: st, Now: nil, Log: nil,
 		})
 		if err != nil {
 			t.Fatalf("TOTP enrollment: %v", err)
@@ -169,6 +192,9 @@ func TestTOTPFactorRefusals(t *testing.T) {
 		{"code as a number", confirm, `{"code":123456}`, http.StatusBadRequest},
 		{"no code", confirm, `{}`, http.StatusForbidden},
 		{"short code", confirm, `{"code":"123"}`, http.StatusForbidden},
+		// The service never sees this ID: the answer comes before the read of the
+		// body, which is not valid.
+		{"hostile ID and no JSON", totpTarget + "tot-a%0d%0aX/confirm", `x`, http.StatusForbidden},
 		{"another factor", totpTarget + "tot-x/confirm", `{"code":"` + appCode(t, doc) + `"}`, http.StatusForbidden},
 		{
 			"hostile ID", totpTarget + "tot-a%0d%0aX/confirm", `{"code":"` + appCode(t, doc) + `"}`,
@@ -266,5 +292,77 @@ func TestTOTPFactorRemove(t *testing.T) {
 
 	if _, err := f.store.TOTP(t.Context(), aliceID); err == nil {
 		t.Error("the factor is still active")
+	}
+}
+
+// TestTOTPFactorNeedsBuiltInMFA proves that no factor starts or becomes active
+// while built-in MFA is off, and that the answer names the setting.
+func TestTOTPFactorNeedsBuiltInMFA(t *testing.T) {
+	t.Parallel()
+
+	on := new(atomic.Bool)
+	on.Store(true)
+
+	f := newTOTPFactorFixtureWith(t, on)
+	own := f.freshPasskeyClient(t, "alice")
+	doc := enrollTOTP(t, own, `{}`)
+
+	on.Store(false)
+
+	for target, body := range map[string]string{
+		totpTarget + "enroll": `{}`, totpTarget + doc.ID + "/confirm": `{"code":"` + appCode(t, doc) + `"}`,
+	} {
+		rec := own.do(http.MethodPost, target, []byte(body))
+		if got := expectPasskeyStatus(t, rec, http.StatusConflict); got.ErrorCode != "mfa.off" {
+			t.Errorf("%s = %q, want mfa.off", target, got.ErrorCode)
+		}
+	}
+
+	if _, err := f.store.TOTP(t.Context(), aliceID); err == nil {
+		t.Error("a confirm made a factor active while built-in MFA is off")
+	}
+
+	if got := countOf(serverActions(t, f.store, audit.OutcomeDenied), mfasvc.ActionTOTPRefused); got != 2 {
+		t.Errorf("denial entries = %d, want 2", got)
+	}
+}
+
+// noTOTPEnrollment fails the test for each call.
+type noTOTPEnrollment struct {
+	apiserver.TOTPEnrollmentService
+
+	t *testing.T
+}
+
+func (n noTOTPEnrollment) Confirm(context.Context, *mfasvc.Actor, mfasvc.ConfirmTOTPInput) (uint64, error) {
+	n.t.Error("the confirm of a hostile ID reached the service")
+
+	return 0, mfa.ErrNotFound
+}
+
+func (n noTOTPEnrollment) Remove(context.Context, *mfasvc.Actor, string, uint64) (uint64, error) {
+	n.t.Error("the remove of a hostile ID reached the service")
+
+	return 0, mfa.ErrNotFound
+}
+
+// TestTOTPFactorHostileIDStopsAtTheHandler proves that the handler alone refuses
+// an ID that no factor can have, and writes the denial.
+func TestTOTPFactorHostileIDStopsAtTheHandler(t *testing.T) {
+	t.Parallel()
+
+	f := newEnrollmentCodeFixtureWith(t, func(in *apiserver.SignIn, _ *sqlite.Store, _ *mfasvc.EnrollmentCodes) {
+		in.TOTPEnrollment = noTOTPEnrollment{TOTPEnrollmentService: nil, t: t}
+	})
+	fresh := f.freshPasskeyClient(t, "alice")
+
+	const hostile = totpTarget + "tot-a%0d%0aX"
+
+	expectPasskeyStatus(t, fresh.do(http.MethodPost, hostile+"/confirm", []byte(`{"code":"123456"}`)),
+		http.StatusForbidden)
+	expectPasskeyStatus(t, fresh.do(http.MethodDelete, hostile, nil), http.StatusNotFound)
+
+	if got := countOf(serverActions(t, f.store, audit.OutcomeDenied), mfasvc.ActionTOTPRefused); got != 2 {
+		t.Errorf("denial entries = %d, want 2", got)
 	}
 }

@@ -288,6 +288,7 @@ const (
 	ErrorCodeMfaFactorInvalid                      ErrorCode = "mfa.factor-invalid"
 	ErrorCodeMfaFactorNotFound                     ErrorCode = "mfa.factor-not-found"
 	ErrorCodeMfaFreshStepRequired                  ErrorCode = "mfa.fresh-step-required"
+	ErrorCodeMfaOff                                ErrorCode = "mfa.off"
 	ErrorCodeMfaPasskeyExists                      ErrorCode = "mfa.passkey-exists"
 	ErrorCodeMfaPasskeyInvalid                     ErrorCode = "mfa.passkey-invalid"
 	ErrorCodeMfaPasskeyLimit                       ErrorCode = "mfa.passkey-limit"

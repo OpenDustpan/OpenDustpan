@@ -36,6 +36,18 @@ func TestEnrollmentCodeConformance(t *testing.T) {
 	})
 }
 
+// TestTOTPEnrollmentConformance runs the cases that join the TOTP factors with
+// the enrollment codes and the session generations.
+func TestTOTPEnrollmentConformance(t *testing.T) {
+	t.Parallel()
+
+	stepuptest.RunTOTPEnrollment(t, func(t *testing.T) stepuptest.EnrollmentStore {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
 // failAppendStore adds the audit fault that the TOTP suite asks for.
 type failAppendStore struct {
 	*sqlite.Store

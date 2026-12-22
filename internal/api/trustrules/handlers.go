@@ -200,6 +200,10 @@ func createFailureReason(err error, principalID string) (string, bool) {
 // false for any other error: a body that is not valid, an unknown object and
 // a write that is not current are not refusals of the caller.
 func writeFailureReason(err error, principalID string) (string, bool) {
+	if step, ok := errors.AsType[*sessionauth.FactorStepError](err); ok {
+		return step.Error(), true
+	}
+
 	switch {
 	case errors.Is(err, trustrulesvc.ErrSignInRequired):
 		return trustrulesvc.ErrSignInRequired.Error(), true
@@ -535,6 +539,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 // to show callers. The shared module answers the rest, among them a denial,
 // the unknown namespace, a fenced write and the maintenance mode.
 func classify(err error) (problem.Problem, bool) {
+	if p, ok := problem.FactorStep(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, trustrulesvc.ErrNoMatch):
 		return problem.New(http.StatusUnauthorized, errcode.TrustRuleNoMatch, trustrulesvc.ErrNoMatch.Error()), true

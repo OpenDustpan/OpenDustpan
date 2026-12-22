@@ -292,8 +292,9 @@ type EnrollmentCodeStore interface {
 	// IssueEnrollmentCode stores c with the digest d and appends e, in one
 	// transaction. It deletes the earlier code of the person, and appends
 	// ended(old) for it before e. It returns ErrInvalid for a value that
-	// EnrollmentCode.Validate refuses and for a principal that is not a
-	// person that exists: such a refusal appends denial instead of e and
+	// EnrollmentCode.Validate refuses, for a principal that is not a
+	// person that exists, for a disabled person and for a break-glass
+	// account: such a refusal appends denial instead of e and
 	// changes nothing else. It returns ErrAlreadyExists for an ID or a digest
 	// that is taken, and then stores no change and no entry.
 	IssueEnrollmentCode(

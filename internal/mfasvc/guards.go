@@ -76,7 +76,8 @@ func (s *guards) checkAction(ctx context.Context, a *Actor, action identity.Acti
 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
-// after now all refuse. The HTTP adapter checks the same session; this check
+// after now all refuse, and so does an actor whose fresh step did not count
+// (Actor.Fresh), for example a sign-in with a recovery code. The HTTP adapter checks the same session; this check
 // does not rely on it. The window is the fresh-authentication window of the session
 // policy, passed through Config.FreshWindow; no second window exists. With no
 // window wired, or a window of 0, no sign-in is fresh: this fails closed. The
@@ -87,7 +88,7 @@ func (s *guards) checkFreshSignIn(ctx context.Context, a *Actor, refused, object
 		window = s.freshWindow(ctx)
 	}
 
-	if sessionauth.Fresh(s.now(), a.SignedInAt, window) {
+	if a.Fresh && sessionauth.Fresh(s.now(), a.SignedInAt, window) {
 		return nil
 	}
 

@@ -1344,7 +1344,7 @@ func TestBreakGlassActorWithoutSessionIsFailClosed(t *testing.T) {
 		Origin: nil,
 	}
 
-	actor := apiserver.BreakGlassActorForTest(r, entry, caller)
+	actor := apiserver.BreakGlassActorForTest(f.handler.Handler, r, entry, caller)
 	if actor.PrincipalID != "" || actor.SessionID != "" || !actor.SignedInAt.IsZero() || actor.Fresh {
 		t.Fatalf("actor without a session = %+v, want no principal, no session, no sign-in time and no fresh step",
 			actor)

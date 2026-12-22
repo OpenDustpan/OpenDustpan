@@ -51,7 +51,11 @@ func (g *ClosedGate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor
 	e.Action, e.Object = ActionSecondFactorRefused, principal.Ref(f.PersonID)
 	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
-	if _, auditErr := g.audit.AppendServer(ctx, e); auditErr != nil {
+	// A client that closes its connection cannot stop the append.
+	appendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
+	if _, auditErr := g.audit.AppendServer(appendCtx, e); auditErr != nil {
 		g.log.ErrorContext(ctx, "the entry of a refused sign-in was not written",
 			slog.String("error", auditErr.Error()))
 	}
