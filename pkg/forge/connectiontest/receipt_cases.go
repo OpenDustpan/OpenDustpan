@@ -61,7 +61,7 @@ func digestOf(seed string) string {
 // derives from id too, so two receipts with different IDs differ in both keys.
 func newReceipt(id string, at time.Time) forge.EventReceipt {
 	return forge.EventReceipt{
-		ReceivedAt: at, Audit: nil, Kind: forge.KindGitHub, DeliveryID: id, BodyDigest: digestOf(id),
+		ReceivedAt: at, Audit: nil, Start: nil, Kind: forge.KindGitHub, DeliveryID: id, BodyDigest: digestOf(id),
 		InstallationID: "101", EventKind: forge.EventReview, Repo: "acme/widgets", ReviewID: "7",
 	}
 }
