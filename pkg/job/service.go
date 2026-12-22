@@ -159,6 +159,11 @@ type GateGuard interface {
 	// unit. A gate in evaluate (audit) mode and a gate at profile.save or
 	// profile.open are not in the list. Any error refuses the start.
 	Enforced(ctx context.Context, unit identity.Object) ([]EnforcedGate, error)
+	// MissingParts returns nil when the server has every part that a job with
+	// this spec needs. For a job that can change resources, it returns an error
+	// that wraps ErrNoSource, ErrNoResourceClaim or both, and names each part
+	// that is missing. Any error refuses the start and the claim.
+	MissingParts(spec *Spec) error
 }
 
 // GroupReader tells whether a person belongs to the groups of an approval

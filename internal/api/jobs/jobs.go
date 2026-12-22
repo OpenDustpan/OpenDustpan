@@ -335,6 +335,12 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused), true
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
+	// Both are an ErrUnsupported, so they come before classifyJobRefusal. The
+	// text names each missing part. The code names the first one.
+	case errors.Is(err, job.ErrNoSource):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoSource), true
+	case errors.Is(err, job.ErrNoResourceClaim):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim), true
 	default:
 		return classifyJobRefusal(err)
 	}

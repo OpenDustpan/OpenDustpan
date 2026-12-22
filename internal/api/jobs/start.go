@@ -242,6 +242,8 @@ const (
 	reasonLimit            = "too many open jobs"
 	reasonGate             = "an enforced gate covers the unit"
 	reasonUnsupported      = "the server cannot start this job"
+	reasonNoSource         = "the server cannot give the code of the job to a runner"
+	reasonNoResourceClaim  = "the server cannot check the claim on the resources of the job"
 	reasonUnavailable      = "the approval defaults need more than a job enforces"
 	reasonNoSourceFilter   = "the server cannot read the source filter"
 	// reasonLocation is the reason of the entry of a start whose code location
@@ -256,6 +258,10 @@ const (
 // with status 500, and the entry records that the start was refused.
 func refusalReason(err error) (string, bool) {
 	if reason, ok := enforcedGateReason(err); ok {
+		return reason, true
+	}
+
+	if reason, ok := missingPartsReason(err); ok {
 		return reason, true
 	}
 
@@ -299,6 +305,23 @@ func failClosedReason(err error) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// missingPartsReason returns the reason for the audit entry of a job that needs
+// a part that the server does not have. It names each part. It returns false for
+// any other error.
+func missingPartsReason(err error) (string, bool) {
+	var parts []string
+
+	if errors.Is(err, job.ErrNoSource) {
+		parts = append(parts, reasonNoSource)
+	}
+
+	if errors.Is(err, job.ErrNoResourceClaim) {
+		parts = append(parts, reasonNoResourceClaim)
+	}
+
+	return strings.Join(parts, "; "), len(parts) > 0
 }
 
 // enforcedGateReason returns the reason for the audit entry of an enforced

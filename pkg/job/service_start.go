@@ -461,7 +461,14 @@ func (s *service) authorizeAll(ctx context.Context, a Actor, reqs []Requirement)
 // gate service refuses the writes of state with these gates too. This check
 // stays so that a job never starts on a unit whose gate nobody evaluates at
 // the start, and it fails closed when the guard cannot answer.
+//
+// It also refuses a job that needs a part that this server does not have. The
+// claim of each phase asks the same question and does not rely on this check.
 func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Spec) error {
+	if err := s.gates.MissingParts(spec); err != nil {
+		return fmt.Errorf("start %s: %w", spec.Operation, err)
+	}
+
 	enforced, err := s.gates.Enforced(ctx, unit)
 	if err != nil {
 		// The text of the cause may hold detail of a driver. The log keeps it

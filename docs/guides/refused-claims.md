@@ -124,7 +124,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
   -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"plan","location":{"repository":"acme/infra","ref":"main"}}'
 ```
 
-The start answers 201 with the new job.
+The start answers 201 with the new job. This version starts plan jobs only.
 
 ## Claims of an OpenTofu apply
 

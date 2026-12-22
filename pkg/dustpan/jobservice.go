@@ -448,6 +448,17 @@ type jobGates struct {
 	members   gate.Membership
 }
 
+// MissingParts implements job.GateGuard. It refuses each job that can change
+// resources, for two parts that this server does not have yet. The change that
+// adds a part removes its error here.
+func (jobGates) MissingParts(spec *job.Spec) error {
+	if !spec.Changes() {
+		return nil
+	}
+
+	return fmt.Errorf("%w; %w", job.ErrNoSource, job.ErrNoResourceClaim)
+}
+
 // Enforced implements job.GateGuard. It lists the gates on the scope chain of
 // the unit that are not in evaluate mode, apart from the gates of a profile,
 // which no job meets.

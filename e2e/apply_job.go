@@ -18,8 +18,9 @@ const applyWord = "apply"
 // steps "apply-init" and "apply", which applies the file tfplan. The plan phase
 // and its steps stay.
 //
-// The server starts no apply job yet. The test of the stored plan starts a plan
-// job and changes it with this helper, before a runner claims the job.
+// The server starts no apply job yet. A test starts a plan job and changes it with
+// this helper, as a restored database or another server could, before a runner
+// claims the job.
 func (e *Env) AddApplyPhase(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
@@ -27,31 +28,6 @@ func (e *Env) AddApplyPhase(ctx context.Context, tb testing.TB, id string) {
 		unitID: "",
 		body:   func(stored string) string { return applyJobBody(tb, stored) },
 	})
-}
-
-// KeepApplyClaim makes the claim of the job id accepted again, with direct SQL
-// in the database of the server. The claim sweep can end the claim of a job
-// between the plan phase and the apply phase, and no route registers a claim for
-// the apply phase yet. A runner must hold the apply phase already.
-func (e *Env) KeepApplyClaim(ctx context.Context, tb testing.TB, id string) {
-	tb.Helper()
-
-	var err error
-
-	switch e.store {
-	case StoreSQLite:
-		_, err = e.openSQLite(tb).ExecContext(ctx,
-			`UPDATE workspace_claims SET state = 'accepted', ended_at_ms = 0 WHERE job_id = ?`, id)
-	case StorePostgres:
-		_, err = e.openPostgres(ctx, tb).Exec(ctx,
-			`UPDATE workspace_claims SET state = 'accepted', ended_at_ms = 0 WHERE job_id = $1`, id)
-	default:
-		tb.Fatalf("unknown store: %s", e.store)
-	}
-
-	if err != nil {
-		tb.Fatalf("keep the claim of job %s: %v", id, err)
-	}
 }
 
 // applyJobBody returns the stored body of a plan job with an apply phase.

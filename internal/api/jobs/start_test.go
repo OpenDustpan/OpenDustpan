@@ -752,6 +752,20 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 			http.StatusServiceUnavailable, "the approval defaults need more than a job enforces",
 		},
 		{
+			"no source", fmt.Errorf("start apply: %w", job.ErrNoSource), http.StatusUnprocessableEntity,
+			"the server cannot give the code of the job to a runner",
+		},
+		{
+			"no check of the resource claim", fmt.Errorf("start apply: %w", job.ErrNoResourceClaim),
+			http.StatusUnprocessableEntity, "the server cannot check the claim on the resources of the job",
+		},
+		{
+			"two missing parts", fmt.Errorf("start apply: %w; %w", job.ErrNoSource, job.ErrNoResourceClaim),
+			http.StatusUnprocessableEntity,
+			"the server cannot give the code of the job to a runner; " +
+				"the server cannot check the claim on the resources of the job",
+		},
+		{
 			"zero pools", fmt.Errorf("plan: %w", runner.ErrPoolRequired),
 			http.StatusConflict, "runner.pool-required",
 		},

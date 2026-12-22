@@ -160,6 +160,17 @@ func createJobsWorkspace(t *testing.T, env *e2e.Env) {
 
 func checkJobDenial(ctx context.Context, t *testing.T, env *e2e.Env, reasonPrefix string) {
 	t.Helper()
+
+	checkDenialOf(ctx, t, env, identity.ActionUnitRunPlan, reasonPrefix)
+}
+
+// checkDenialOf checks that the audit log of the namespace holds a denied entry of
+// the action whose reason starts with reasonPrefix.
+func checkDenialOf(
+	ctx context.Context, t *testing.T, env *e2e.Env, action identity.Action, reasonPrefix string,
+) {
+	t.Helper()
+
 	entries, auditErr := fetchAuditEntries(ctx, env, e2e.Namespace)
 	if auditErr != nil {
 		t.Fatalf("audit entries: %v", auditErr)
@@ -167,13 +178,13 @@ func checkJobDenial(ctx context.Context, t *testing.T, env *e2e.Env, reasonPrefi
 
 	for i := range entries {
 		e := &entries[i]
-		if e.Action == string(identity.ActionUnitRunPlan) && e.Outcome == string(audit.OutcomeDenied) &&
+		if e.Action == string(action) && e.Outcome == string(audit.OutcomeDenied) &&
 			strings.HasPrefix(e.Reason, reasonPrefix) {
 			return
 		}
 	}
 
-	t.Fatalf("no denied unit:run-plan entry with the reason %q among %d entries", reasonPrefix, len(entries))
+	t.Fatalf("no denied %s entry with the reason %q among %d entries", action, reasonPrefix, len(entries))
 }
 
 // TestJobsAPIWithoutPool needs its own denial window so that the gate
@@ -330,7 +341,7 @@ func approvalsRoute(id string) string { return jobPath(e2e.Namespace, id) + "/ap
 // plan job waits for no approval. So a verdict on the started job answers 409,
 // and a verdict that is not valid, or for a job that does not exist, or with a
 // key that the route does not take, is refused before it writes anything. The
-// two-approver path has its test in TestApplyJobWaitsForTwoApprovals.
+// two-approver path has its tests in the job service and in the store suites.
 func approvalsRefuseWhatDoesNotWait(ctx context.Context, t *testing.T, env *e2e.Env, started jobDoc) {
 	t.Helper()
 
@@ -481,22 +492,15 @@ func checkRejectorGrant(ctx context.Context, t *testing.T, env *e2e.Env, person 
 func startsAJob(ctx context.Context, t *testing.T, env *e2e.Env) jobDoc {
 	t.Helper()
 
-	return startsAJobOf(ctx, t, env, "plan")
-}
-
-// startsAJobOf is startsAJob for a job of the operation.
-func startsAJobOf(ctx context.Context, t *testing.T, env *e2e.Env, operation string) jobDoc {
-	t.Helper()
-
 	var first jobDoc
 
 	headers := map[string]string{"Idempotency-Key": "jobs-e2e-key-1"}
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobsAgent, Name: "start a job", Method: http.MethodPost, Path: jobsRoute,
-		Body: startBody(jobsPool, operation), Want: http.StatusCreated, Scheme: "token",
+		UserAgent: jobsAgent, Name: "start a plan job", Method: http.MethodPost, Path: jobsRoute,
+		Body: startBody(jobsPool, "plan"), Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error {
-			doc, err := checkStartedOf(body, operation)
+			doc, err := checkStarted(body)
 			first = doc
 
 			return err
@@ -505,7 +509,7 @@ func startsAJobOf(ctx context.Context, t *testing.T, env *e2e.Env, operation str
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "start it again with the same key", Method: http.MethodPost,
-		Path: jobsRoute, Body: startBody(jobsPool, operation), Want: http.StatusCreated, Scheme: "token",
+		Path: jobsRoute, Body: startBody(jobsPool, "plan"), Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error {
 			var doc jobDoc
 			if err := json.Unmarshal([]byte(body), &doc); err != nil {
@@ -525,19 +529,6 @@ func startsAJobOf(ctx context.Context, t *testing.T, env *e2e.Env, operation str
 
 // checkStarted checks the document of the job that the start made.
 func checkStarted(body string) (jobDoc, error) {
-	doc, err := checkStartedOf(body, "plan")
-	if err != nil {
-		return doc, err
-	}
-
-	err = checkJobRows(body, &doc)
-
-	return doc, err
-}
-
-// checkStartedOf checks the document of the started job of the operation,
-// without its phases and steps.
-func checkStartedOf(body, operation string) (jobDoc, error) {
 	var doc jobDoc
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		return jobDoc{}, fmt.Errorf("decode job: %w", err)
@@ -557,12 +548,14 @@ func checkStartedOf(body, operation string) (jobDoc, error) {
 	}
 
 	// With no runner online the phase waits dispatched: the claim comes later.
-	if doc.Operation != operation || doc.Executor != "runner" || doc.State != "dispatched" {
+	if doc.Operation != "plan" || doc.Executor != "runner" || doc.State != "dispatched" {
 		return doc, fmt.Errorf("%w: operation %s, executor %s, state %s", errJobDoc, doc.Operation, doc.Executor,
 			doc.State)
 	}
 
-	return doc, nil
+	err := checkJobRows(body, &doc)
+
+	return doc, err
 }
 
 // readsTheJob reads the job that the start made.
@@ -729,6 +722,8 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}{
 		{"a start with an invalid pool name", startBody("a b", "plan"), http.StatusBadRequest, "job.invalid"},
 		{"a start in a pool that does not exist", startBody("nowhere", "plan"), http.StatusConflict, "runner.pool-required"},
+		{"a start of an apply", startBody(jobsPool, "apply"), http.StatusUnprocessableEntity, "job.no-source"},
+		{"a start of a destroy", startBody(jobsPool, "destroy"), http.StatusUnprocessableEntity, "job.no-source"},
 		{"a start of a refresh", startBody(jobsPool, "refresh"), http.StatusUnprocessableEntity, "job.unsupported"},
 		{
 			"a start with an operation that does not exist", startBody(jobsPool, "reboot"), http.StatusBadRequest,
@@ -745,6 +740,12 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 			UserAgent: jobsAgent, Name: step.name, Method: http.MethodPost, Path: jobsRoute,
 			Body: step.body, Want: step.want, Scheme: "token", Check: withCode(step.code),
 		})
+	}
+
+	// Each refused start has a denied entry that names both missing parts.
+	for _, action := range []identity.Action{identity.ActionUnitRunApply, identity.ActionUnitRunDestroy} {
+		checkDenialOf(ctx, t, env, action, "the server cannot give the code of the job to a runner; "+
+			"the server cannot check the claim on the resources of the job")
 	}
 
 	// No runner runs the Pulumi CLI yet, so a plan of a live stack is refused

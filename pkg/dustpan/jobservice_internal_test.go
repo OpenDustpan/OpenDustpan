@@ -1047,6 +1047,41 @@ func gateCases(t *testing.T) []gateCase {
 	}
 }
 
+// TestMissingParts proves that the guard of the start and the guard of the claim
+// refuse each job that can change resources, also with the gates off, and never
+// a plan or a drift check.
+func TestMissingParts(t *testing.T) {
+	t.Parallel()
+
+	none := jobGates{snapshots: nil, members: inventoryFacts{reader: nil, ids: nil, deleted: nil}}
+
+	for name, guard := range map[string]job.GateGuard{
+		"start": none, "claim": claimGuard{gates: none, offReason: ""}, "claim with gates off": claimGuard{gates: none, offReason: "off"},
+	} {
+		for _, tc := range []struct {
+			op      job.Operation
+			purpose job.Purpose
+			refused bool
+		}{
+			{job.OperationPlan, job.PurposeNone, false},
+			{job.OperationRefresh, job.PurposeDriftCheck, false},
+			{job.OperationRefresh, job.PurposeNone, true},
+			{job.OperationApply, job.PurposeNone, true},
+			{job.OperationDestroy, job.PurposeNone, true},
+			{"other", job.PurposeNone, true},
+		} {
+			var spec job.Spec
+			spec.Operation, spec.Purpose, spec.Executor = tc.op, tc.purpose, job.ExecutorRunner
+
+			err := guard.MissingParts(&spec)
+			if errors.Is(err, job.ErrNoSource) != tc.refused || errors.Is(err, job.ErrNoResourceClaim) != tc.refused ||
+				(err != nil) != tc.refused {
+				t.Errorf("%s: MissingParts(%s %s) = %v, want refused %t", name, tc.op, tc.purpose, err, tc.refused)
+			}
+		}
+	}
+}
+
 func TestJobGates(t *testing.T) {
 	t.Parallel()
 

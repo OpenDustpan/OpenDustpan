@@ -36,7 +36,7 @@ The first version of this change said that no code wires `job.Decider`. That pre
 | A plan that went stale sends the job back to plan | DONE | `ErrPlanStale` (`pkg/job/record.go:523`), `EventReplan` (`pkg/job/state.go:122`), `docs/guides/approval-rules.md:53`. |
 | A principal without the action is refused | DONE at the service | `TestStartApplyAndDestroyNeedTheirActions` (`pkg/job/service_applydestroy_test.go:74`). The route side is owned by `planner-role-2`. |
 | A gate at change.propose or state.write stops a start and a claim | DONE as a refusal, not as an evaluation | `jobGates.Enforced` (`pkg/dustpan/jobservice.go:383`), `checkGates` (`pkg/job/service_start.go:546`), `gateRefusal` (`pkg/job/claimer.go:760`). The answer says the server "cannot evaluate it for a job yet" (`pkg/job/service.go:86`). |
-| **A start of an apply or a destroy** | DONE by this change for an OpenTofu workspace (task 2.1) | `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan, an apply and a destroy. Tests: `TestJobPlannerStartsApplyAndDestroyOfOpenTofu`, `TestApplyStartStoresTwoPhases`. `checkRunnerTool` keeps the refusal for a Pulumi stack. |
+| **A start of an apply or a destroy** | PARTLY by this change for an OpenTofu workspace (tasks 2.1 and 2.1c) | `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan, an apply and a destroy. Test: `TestJobPlannerStartsApplyAndDestroyOfOpenTofu`. `GateGuard.MissingParts` refuses the start and each claim until the server has the source and the check of the resource claim. `checkRunnerTool` keeps the refusal for a Pulumi stack. |
 | **A recheck of the defaults before the apply phase dispatches** | **MISSING** | The gates of a job are stored at the start. `pkg/job/reconcile.go:361` reads only the stored gates. A default saved after the start changes nothing. |
 | **A removed default does not release a wait** | PARTLY | It holds by construction, because no code path removes a stored gate. No test names it. |
 | **The record of the decision names the policy** | **MISSING** | `Decision.PolicyVersion` is set (`pkg/gate/jobgate/jobgate.go:146`) and no code reads it: `rg -n 'PolicyVersion' --glob '*.go' pkg internal cmd` finds no reader in `pkg/job`. |
@@ -70,8 +70,8 @@ Depends on:
 - `add-job-service-routes-start-freeze-manage`
 - `several-approval-requirements-one-change` only for the second requirement. One requirement works without it.
 - The launcher stores the plan of the plan phase and reads it in the apply phase (`launcher-stored-plan`, #5662).
-- The source of the job. The server sends no source to a runner yet, and the launcher then runs each step in an empty checkout. This change does not merge before the assignment holds the source.
-- The server registers the resource claim of the apply phase when a runner takes that phase. Without it, the session of the apply phase does not open. Another change adds it. Until then the e2e step of task 4.1 restores the claim with SQL, and this change does not merge.
+- The source of the job. The server sends no source to a runner yet, and the launcher then runs each step in an empty checkout. Until the assignment holds the source, the server refuses each job that can change resources with `job.no-source`. The change that adds the source removes this refusal.
+- The server registers the resource claim of the apply phase when a runner takes that phase. Without it, the session of the apply phase does not open. Another change adds it and removes the refusal `job.no-resource-claim`.
 - The stored gate decision of `change.planned`. When the server stores it, the dispatch of the apply phase must read it. With no decision, a decision for another plan or an unmet requirement, the phase must not start.
 
 ## Usability

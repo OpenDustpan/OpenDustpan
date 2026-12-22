@@ -840,7 +840,8 @@ const (
 	// whose gates the guard cannot read.
 	reasonGatesUnread = "the claim is refused: the gates of the unit cannot be read"
 	// reasonGateCovers starts the reason of a claim that an enforced gate
-	// covers. The text of the GateError follows it.
+	// covers, and of a job that needs a part that the server does not have. The
+	// text of the error follows it.
 	reasonGateCovers = "the claim is refused: "
 )
 
@@ -909,6 +910,16 @@ func logText(s string) string {
 	}, s)
 }
 
+// missingReason returns the reason of the refusal of a job that needs a part
+// that the server does not have, and an empty string when no part is missing.
+func (c *DurableClaimer) missingReason(spec *Spec) string {
+	if err := c.gates.MissingParts(spec); err != nil {
+		return reasonGateCovers + err.Error()
+	}
+
+	return ""
+}
+
 // gateReason asks the guard for the enforced gates of the unit of j. It
 // returns the reason of the refusal and true when the claim must not run.
 // When the guard cannot read the gates, it logs the cause at error level and
@@ -917,6 +928,14 @@ func logText(s string) string {
 func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, error) {
 	if c.gates == nil {
 		return reasonNoGateGuard, true, nil
+	}
+
+	// Defense in depth: the start of the job refuses the same job. This check
+	// stays so that a job that some other path stored, for example a restore or
+	// a server of another version, never runs without the missing part. It does
+	// not rely on the start.
+	if missing := c.missingReason(&j.Spec); missing != "" {
+		return missing, true, nil
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)

@@ -437,8 +437,12 @@ type svcGates struct {
 	mu       sync.Mutex
 	enforced []job.EnforcedGate
 	err      error
-	asked    []string
+	// missing is the answer of MissingParts.
+	missing error
+	asked   []string
 }
+
+func (g *svcGates) MissingParts(*job.Spec) error { return g.missing }
 
 func (g *svcGates) Enforced(_ context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
 	g.mu.Lock()
@@ -567,7 +571,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
-		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
+		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil},
 		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil, appendErr: nil},
 		unit:    unit,
 		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),

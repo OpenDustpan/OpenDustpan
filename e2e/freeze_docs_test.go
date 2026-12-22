@@ -18,7 +18,7 @@ const freezeGuideAgent = "opendustpan-e2e-freeze-guide"
 
 // TestFreezeGuideCommands runs each command of docs/guides/freeze.md against a
 // server of each store: create a freeze, list the freezes, start a refresh that
-// the route refuses as unsupported (only a drift check refreshes), grant the
+// the route refuses as unsupported (the route starts plan jobs only), grant the
 // freeze-breaker role, start the refresh through the freeze with a
 // breakFreezeReason, and end the freeze.
 func TestFreezeGuideCommands(t *testing.T) {
@@ -80,8 +80,8 @@ func freezeGuideScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 		Check: freezeGuideBodyHas(`"reason":"release freeze"`, `"active":true`),
 	})
 
-	// The route refuses a refresh as unsupported, because only a drift check
-	// refreshes. It accepts a plan start during the freeze.
+	// The route starts plan jobs only: it refuses a refresh as unsupported, and it
+	// accepts a plan start during the freeze.
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: freezeGuideAgent, Name: "start a refresh during the freeze", Method: http.MethodPost,
 		Path: jobs, Body: freezeGuideStart("refresh", "nightly refresh", ""),

@@ -208,6 +208,8 @@ func (readFailGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 	return nil, nil
 }
 
+func (readFailGates) MissingParts(*job.Spec) error { return nil }
+
 // readFailFences gives the fence of the case.
 type readFailFences struct{ fence namespace.Fence }
 

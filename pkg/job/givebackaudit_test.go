@@ -112,6 +112,9 @@ func (g failingGates) Enforced(context.Context, identity.Object) ([]job.Enforced
 	return nil, g.err
 }
 
+// MissingParts implements job.GateGuard.
+func (failingGates) MissingParts(*job.Spec) error { return nil }
+
 // serverAudit is an audit.ServerStore that keeps the entries it gets. It
 // fails the first failures appends.
 type serverAudit struct {

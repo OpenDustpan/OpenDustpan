@@ -28,6 +28,9 @@ func (NoGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, e
 	return []job.EnforcedGate{}, nil
 }
 
+// MissingParts implements job.GateGuard. No part is missing.
+func (NoGates) MissingParts(*job.Spec) error { return nil }
+
 // claimGateCases returns the cases of the gates at the claim: each claim meets
 // the enforced gates of its unit again, so a gate saved after the start stops
 // the phase.
@@ -36,6 +39,7 @@ func claimGateCases() []suiteCase {
 		{"claim gates: the answer of the guard decides each claim", testClaimGates},
 		{"claim gates: a guard that cannot read the gates gives the phase back", testClaimGatesUnreadable},
 		{"claim gates: a gate saved after a claim stops the takeover", testClaimGateTakeover},
+		{"claim gates: a job that needs a missing part of the server fails", testClaimMissingPart},
 	}
 }
 
@@ -44,7 +48,9 @@ type switchGates struct {
 	mu       sync.Mutex
 	enforced []job.EnforcedGate
 	err      error
-	asked    []string
+	// missing is the answer of MissingParts.
+	missing error
+	asked   []string
 }
 
 // Enforced implements job.GateGuard.
@@ -55,6 +61,14 @@ func (g *switchGates) Enforced(_ context.Context, unit identity.Object) ([]job.E
 	g.asked = append(g.asked, unit.String())
 
 	return g.enforced, g.err
+}
+
+// MissingParts implements job.GateGuard.
+func (g *switchGates) MissingParts(*job.Spec) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.missing
 }
 
 // set makes enforced and err the next answer.
@@ -134,7 +148,7 @@ func testClaimGates(t *testing.T, h Harness) {
 	f := setUp(t, h)
 
 	for i, tc := range claimGateTable() {
-		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil}
 
 		var c *job.DurableClaimer
 		if tc.nilGuard {
@@ -164,6 +178,30 @@ func testClaimGates(t *testing.T, h Harness) {
 		}
 
 		checkGateRefusal(t, h, f, &j, &tc)
+	}
+}
+
+// testClaimMissingPart proves that the claim fails a job that needs a part that
+// the server does not have, although the start stored the job and no gate covers
+// its unit. The runner gets no phase.
+func testClaimMissingPart(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, missing := range []error{job.ErrNoSource, job.ErrNoResourceClaim} {
+		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: missing, asked: nil}
+		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: changeSteps()})
+
+		a, err := c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("%v: Claim = %s, %v; want durable.ErrNoWork", missing, a.Job.ID, err)
+		}
+
+		checkGateRefusal(t, h, f, &j, &claimGateCase{
+			name: missing.Error(), enforced: nil, err: nil, nilGuard: false, refused: true, reason: missing.Error(),
+		})
 	}
 }
 
@@ -231,7 +269,7 @@ func testClaimGatesUnreadable(t *testing.T, h Harness) {
 	f := setUp(t, h)
 
 	for i, enforced := range [][]job.EnforcedGate{nil, {gateAt("no-plans", "state.write")}} {
-		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil}
 		logs := &rawLog{mu: sync.Mutex{}, values: nil}
 		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard, job.WithClaimerLogger(slog.New(logs)))
 
@@ -318,7 +356,7 @@ func testClaimGateTakeover(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+	guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil}
 	c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
 
 	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})

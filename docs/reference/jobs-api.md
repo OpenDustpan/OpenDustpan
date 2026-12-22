@@ -5,10 +5,14 @@ apply, a destroy or a refresh. The jobs API lets a person or a client start a
 job, list jobs, read a job, its phases and the records of its phases, read
 the log of a phase, and approve or reject a job that waits for approval.
 
-This version starts plan, apply and destroy jobs of OpenTofu workspaces on runners. An
-apply and a destroy have two phases. The plan phase stores the plan. The apply phase
-applies that plan. With an approval default, the job waits between the phases (see
-[Approve or reject a job](#approve-or-reject-a-job)). A start with the operation `refresh`
+This version starts plan jobs of OpenTofu workspaces on runners. It does not start an
+apply or a destroy yet, because two parts of the server are missing: the server cannot
+give the code of the job to a runner, and it cannot check the claim on the resources
+when a runner takes the apply phase. A start with the operation `apply` or `destroy`
+fails with 422 and the code `job.no-source`, and the server writes a denied audit entry.
+The message and the entry name each missing part. The server does the same check when a
+runner claims a phase, so an apply job that is in the database already fails at the
+claim. A start with the operation `refresh`
 fails with 422 and the code `job.unsupported`. This version does not start jobs of a Pulumi stack yet, because no
 runner runs the Pulumi CLI: a start for a stack fails with 422 and the code
 `job.unsupported`, and the server writes a denied audit entry. No route
@@ -63,7 +67,7 @@ steps or the profile of a job. The server sets them.
 | Field | Content |
 | --- | --- |
 | `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
-| `operation` | `plan`, `apply` or `destroy`. The server checks the action for `refresh` before it refuses it with 422 and the code `job.unsupported`. An unknown operation gives 400 `job.invalid`. |
+| `operation` | `plan`. The server checks the action for `apply`, `destroy` and `refresh` before it refuses them with 422. The code is `job.no-source` for `apply` and `destroy`, and `job.unsupported` for `refresh`. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
 | `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A caller without the permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. The server keeps no connections in this version, so a request that names one gets the same 403 as a refused workspace. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
@@ -172,6 +176,8 @@ The `errorCode` is a stable code for a program.
 | 409 | `job.frozen` | A change freeze refuses the start |
 | 409 | `namespace.fenced` | The primary installation of the namespace changed while the request ran: send the request again |
 | 422 | `request.idempotency-key-reused` | The key names a job with another request |
+| 422 | `job.no-source` | The job can change resources, and the server cannot give the code of the job to a runner yet. The message also names the check of the resource claim when that part is missing too. |
+| 422 | `job.no-resource-claim` | The job can change resources, and the server cannot check the claim on the resources when a runner takes the apply phase yet |
 | 422 | `job.unsupported` | The operation or the tool is not available in this version. The namespace has more than one pool for jobs and the start selects none. The request names no code location. |
 | 429 | `job.limit` | The workspace has 16 open jobs, or the namespace has 1,000 |
 

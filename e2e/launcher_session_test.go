@@ -108,19 +108,24 @@ type claimed struct {
 func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	t.Helper()
 
-	return claimAPhaseOf(t, env, func(string) {})
+	ctx := t.Context()
+	id, poolID := startAPlanInAPool(t, env)
+	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")
+
+	work := fake.Poll(ctx, t, pollWait)
+	if work == nil || work.Job != id {
+		t.Fatalf("poll = %+v, want the phase of the job %s", work, id)
+	}
+
+	return claimed{
+		job: id, handoff: fake.Handoff(ctx, t, work.Operation), pool: poolID, runner: fake,
+		operation: work.Operation,
+	}
 }
 
-// claimAPhaseOf is claimAPhase with a change of the stored job before the
-// runner claims it. The change gets the ID of the job.
-func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
-	t.Helper()
-
-	return claimAPhaseOfA(t, env, "plan", change)
-}
-
-// claimAPhaseOfA is claimAPhaseOf for a job of the operation.
-func claimAPhaseOfA(t *testing.T, env *e2e.Env, operation string, change func(id string)) claimed {
+// startAPlanInAPool makes the unit and the pool and starts a plan job. It returns
+// the ID of the job and the ID of the pool.
+func startAPlanInAPool(t *testing.T, env *e2e.Env) (jobID, poolID string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -137,8 +142,6 @@ func claimAPhaseOfA(t *testing.T, env *e2e.Env, operation string, change func(id
 	}
 
 	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
-
-	var poolID string
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "create the workspace", Method: http.MethodPost,
@@ -166,20 +169,7 @@ func claimAPhaseOfA(t *testing.T, env *e2e.Env, operation string, change func(id
 		},
 	})
 
-	started := startsAJobOf(ctx, t, env, operation)
-	change(started.ID)
-
-	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")
-
-	work := fake.Poll(ctx, t, pollWait)
-	if work == nil || work.Job != started.ID {
-		t.Fatalf("poll = %+v, want the phase of the job %s", work, started.ID)
-	}
-
-	return claimed{
-		job: started.ID, handoff: fake.Handoff(ctx, t, work.Operation), pool: poolID, runner: fake,
-		operation: work.Operation,
-	}
+	return startsAJob(ctx, t, env).ID, poolID
 }
 
 // pathOf returns the path of a step route with the step and the chunk number

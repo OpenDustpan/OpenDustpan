@@ -5,9 +5,9 @@
 // in the runner list of the pool. A plan job for the OpenTofu unit starts,
 // the runner claims its phase, writes the run log, and uploads and commits
 // the plan. Sam reads the run log while the phase runs and resumes it from a
-// sequence number. TestApplyJobWaitsForTwoApprovals drives the apply half of the
-// path and the gate that waits for two approvers. The steps that need a feature
-// that main does not have are skipped with the reason that names it.
+// sequence number. The apply half of the path and the gate that waits for two
+// approvers need features that main does not have, so those steps are skipped
+// with the reason that names what each waits for.
 //
 // User-visible end checks: the runner pool page of the docs, the job log that
 // the CLI and the API print, the stored plan of the job, and the run page of
@@ -70,8 +70,23 @@ func runRunnerApplyOnStore(t *testing.T, store e2e.Store) {
 		runner = runnerApplyPool(ctx, t, env)
 	})
 
+	t.Run("apply_job_starts", func(t *testing.T) {
+		runnerApplyBlocked(t, env, "apply_job_starts",
+			"blocked: the server gives no source to a runner: a start of an apply answers 422 job.no-source")
+	})
+
 	t.Run("plan_runs_on_runner", func(t *testing.T) {
 		runnerApplyPlanRun(ctx, t, env, runner, "path-runner-apply-plan")
+	})
+
+	t.Run("gate_waits_for_two", func(t *testing.T) {
+		runnerApplyBlocked(t, env, "gate_waits_for_two",
+			"blocked: no apply job starts, and a plan phase gets no approval gate")
+	})
+
+	t.Run("stored_plan_applies", func(t *testing.T) {
+		runnerApplyBlocked(t, env, "stored_plan_applies",
+			"blocked: the server gives no source to a runner, so no apply phase starts")
 	})
 
 	t.Run("run_log_read", func(t *testing.T) {

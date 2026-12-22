@@ -69,6 +69,17 @@ var (
 	// ErrUnsupported reports an operation that the executor of the job
 	// cannot do, for example a destroy through write-back.
 	ErrUnsupported = errors.New("executor does not support this operation")
+	// ErrNoSource reports a job that can change resources on a server that
+	// cannot give the code of the job to its runner. A step in an empty
+	// checkout plans to destroy everything or nothing. It is an
+	// ErrUnsupported.
+	ErrNoSource error = missingPartError("this server cannot give the code of the job to a runner yet")
+	// ErrNoResourceClaim reports a job that can change resources on a server
+	// that does not check the resource claim when a runner takes the apply
+	// phase. It is an ErrUnsupported.
+	ErrNoResourceClaim error = missingPartError(
+		"this server cannot check the claim on the resources when a runner takes the apply phase yet",
+	)
 	// ErrUnitBusy reports a dispatch of a phase that changes resources while
 	// another job holds the unit for a change.
 	ErrUnitBusy = errors.New("another job holds the unit for a change")
@@ -787,6 +798,16 @@ func (d *DeliveryResult) validateReview() error {
 		return nil
 	}
 }
+
+// missingPartError is the type of ErrNoSource and ErrNoResourceClaim: the text
+// says which part of the server is missing.
+type missingPartError string
+
+// Error implements error.
+func (e missingPartError) Error() string { return string(e) }
+
+// Unwrap makes a missing part an ErrUnsupported.
+func (missingPartError) Unwrap() error { return ErrUnsupported }
 
 // logDiffersError is the type of ErrLogDiffers.
 type logDiffersError struct{}
