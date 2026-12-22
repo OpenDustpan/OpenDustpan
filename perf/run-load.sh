@@ -17,5 +17,6 @@ fi
 
 dir="$(perf_dir load)"
 rm -f "$dir/load-report.json"
-go run ./load "${units[@]}" -out "$dir/load-report.json" || perf_fail "the load harness failed"
+# The expansion with + also works for an empty array in the bash of macOS.
+go run ./load ${units[@]+"${units[@]}"} -out "$dir/load-report.json" || perf_fail "the load harness failed"
 perf_extract load "$dir/load-report.json" "$dir"
