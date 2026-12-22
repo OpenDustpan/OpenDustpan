@@ -818,7 +818,8 @@ func namesKept(entries []audit.Entry, kept string) bool {
 
 		for _, change := range entries[i].Changes {
 			// The key is not a setting, so it names no layer.
-			if change.Key == "dev-reset-kept" && change.Layer == "" && slices.Contains(strings.Split(change.New, ", "), kept) {
+			if change.Key == "dev-reset-kept" && change.Layer == "" &&
+				slices.Contains(strings.Split(change.New, ", "), kept) {
 				return true
 			}
 		}
