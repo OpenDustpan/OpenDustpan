@@ -313,6 +313,9 @@ func producerChange(c Change, sets []PathSet) Change {
 func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f *Facts) (string, error) {
 	at := slices.IndexFunc(s.producers, func(p Producer) bool { return p != nil && p.Group() == g })
 	if at < 0 {
+		// Defense in depth: each group of the points of a change but the external
+		// checks has a flag now. This check stays, so that a new group with no flag
+		// cannot reach a gate with a value that nobody made.
 		if !g.HasAvailable() && g != GroupExternalChecks {
 			return "", fmt.Errorf("%w: this server has no producer of the facts %s", ErrUnavailable, g)
 		}

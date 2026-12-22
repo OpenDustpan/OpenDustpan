@@ -4,6 +4,8 @@
 - [x] 1.2 Add the evaluation tests to pkg/gate/changeplanned_test.go. Check: `go test ./pkg/gate/ -run TestChangePlanned -count=1`
 - [x] 1.3 Add the version rows to pkg/gate/cedargo/schema_minor_test.go. Check: `go test ./pkg/gate/cedargo/ -run TestSchemaMinorPerSubject -count=1`
 
+- [x] 1.4 SECURITY. Add the conditions that use the whole context to the same conformance case, and the test of the schema version of each point of a change. Check: `go test ./pkg/gate/... -run "TestConformance|TestChangePointsSchema" -count=1`
+
 ## 2. Implementation
 
 - [x] 2.1 Add the flag, and the flag of the changed paths, in pkg/gate/facts.go, pkg/gate/changeplanned.go and pkg/gate/cedargo/schema.go. Check: `go test ./pkg/gate/... -count=1`

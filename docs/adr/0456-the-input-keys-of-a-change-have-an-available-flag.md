@@ -41,17 +41,18 @@ gate reads the keys.
    whether the server knows the changed paths, as for `paths.touches` and
    `paths.only`. A condition that reads `change.paths` thus names
    `context.paths.available`.
-3. **The save refuses, it does not only warn.** ADR 226 decision 3 applies to
-   both groups with no exception. A condition that reads a field names
-   the flag of that field in the same clause.
+3. **The save refuses, it does not only warn.** A condition that reads a field
+   names the flag of that field in the same clause. A condition cannot use
+   `context` as a whole value, because the save then cannot see which facts it
+   reads. The save does not prove that the flag has an effect on the result.
 4. **A built-in gate or a starter pack that reads the keys fails closed.** It
    treats `change.available == false` as a match of its deny or approval
    outcome, as ADR 226 decision 3 says.
 5. **The schema version is 1.1.** The fact schemas of `change.propose`,
    `change.planned` and `change.apply` have the version 1.1. No tag shipped the
-   version 1.0, so the server has no conversion. The server confirms a stored
-   gate of another version again when it reads the gate, and a gate that does
-   not pass has the state `invalid`.
+   version 1.0, so the server has no conversion. An evaluation at one of
+   these points checks each stored gate again, and a gate that does not pass
+   counts as a gate in error.
 
 ## Consequences
 

@@ -283,13 +283,22 @@ func checkReads(p *xast.Policy) error {
 func checkClauseReads(body xast.Node) error {
 	var (
 		hasUsed bool
-		whole   = map[gate.Group]int{}
-		fields  = map[gate.Group][]string{}
+		// contexts counts each use of context, and groups counts each use that
+		// names a group.
+		contexts, groups int
+		whole            = map[gate.Group]int{}
+		fields           = map[gate.Group][]string{}
 	)
 
 	xast.Inspect(body, func(n xast.IsNode) bool {
 		if _, ok := n.(xast.NodeTypeHas); ok {
 			hasUsed = true
+
+			return true
+		}
+
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == "context" {
+			contexts++
 
 			return true
 		}
@@ -300,6 +309,7 @@ func checkClauseReads(body xast.Node) error {
 		}
 
 		if g, ok := contextGroup(acc); ok {
+			groups++
 			whole[g]++
 		} else if g, ok := contextGroup(acc.Arg); ok {
 			fields[g] = append(fields[g], string(acc.Value))
@@ -313,6 +323,12 @@ func checkClauseReads(body xast.Node) error {
 			"%w: has on an attribute of the schema is refused; read the flag available of its group",
 			errPolicy,
 		)
+	}
+
+	// A condition that puts the whole context in a record, a set, a comparison or
+	// an if can read a fact in a form that this check does not see.
+	if contexts > groups {
+		return fmt.Errorf("%w: name the group of the fact after context, for example context.plan", errPolicy)
 	}
 
 	movePathReads(whole, fields)

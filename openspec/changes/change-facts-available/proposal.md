@@ -6,13 +6,13 @@ Issue: #1033.
 
 ## Why
 
-**Persona: namespace administrator.** A namespace administrator writes a gate at `change.planned` that reads the input keys of a change. A runner job that applies a commit has no input keys that the server knows. Today the server then refuses the evaluation of each such job, also when no gate reads the keys. An empty set would be worse: the condition `!context.change.inputKeys.contains("cidr")` would be true for a change that edits `cidr`.
+**Persona: namespace administrator.** A namespace administrator writes a gate at `change.planned` that reads the input keys of a change. A runner job that applies a commit has no input keys that the server knows. No job calls the evaluation yet. The evaluation on main refuses a change with no input keys, also when no gate reads them, so each such job would fail. An empty set would be worse: the condition `!context.change.inputKeys.contains("cidr")` would be true for a change that edits `cidr`.
 
 The user path this change must make work:
 
 1. **API.** Save a gate with `context.change.available` in its condition. The save answers 200.
 2. **API.** Save a gate that reads `context.change.inputKeys` and not the flag. The save answers 422 and names the flag.
-3. **API.** Read the decision record of a change. The facts say whether the server knew the keys.
+3. **API.** After a job calls `change.planned`, read the decision record of the change. The facts say whether the server knew the keys.
 
 Errors the person may hit, and the one command that helps:
 

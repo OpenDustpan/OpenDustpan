@@ -36,6 +36,14 @@ If a clause reads a field of the group `change` or of the group `paths` and does
 - **WHEN** a caller saves a gate that reads `context.change.paths` and only `context.change.available`
 - **THEN** the save is refused with `gate.ErrInvalid`
 
+### Requirement: Refuse the whole context
+
+If a condition uses `context` in another form than `context` with the name of a group, then the server SHALL refuse the save.
+
+#### Scenario: Context in a record
+- **WHEN** a caller saves a gate whose condition is `{"a": context}.a.change.inputKeys.contains("cidr")`
+- **THEN** the save is refused with `gate.ErrInvalid`
+
 ### Requirement: Say whether the changed paths are known
 
 The server SHALL give the changed paths of a change in `change.paths`, and `paths.available` SHALL say whether the server knows them.

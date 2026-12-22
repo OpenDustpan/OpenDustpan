@@ -690,6 +690,13 @@ func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 		`!context.change.secretKeys.contains("password")`,
 		"!context.change.truncatedKeys.isEmpty()",
 		`context.change.paths.contains("main.tf")`,
+		// The whole context hides which fact the condition reads.
+		`{"a": context}.a.change.inputKeys.contains("cidr")`,
+		`(if true then context else context).change.inputKeys.contains("cidr")`,
+		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`,
+		"context == context",
+		// A read of the whole group reads each field of it.
+		"context.change.available && context.change == context.change",
 		// The flag of another group does not count.
 		`context.paths.available && context.change.inputKeys.contains("cidr")`,
 		`context.change.available && context.change.paths.contains("main.tf")`,

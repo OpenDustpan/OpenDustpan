@@ -530,7 +530,9 @@ type AccessUnitFacts struct {
 // Producer gives one group of facts. Each group has one producer, with a
 // conformance suite.
 type Producer interface {
-	// Group returns the group that the producer fills.
+	// Group returns the group that the producer fills. The producer of the group
+	// paths also fills Change.Paths, whose flag is Paths.Available, and the
+	// caller drops the paths that another producer gives.
 	Group() Group
 	// Produce fills the group of the producer in f, for the unit of c at
 	// index unit. The caller gives each producer its own fresh zero *Facts,

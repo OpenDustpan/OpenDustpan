@@ -1,6 +1,7 @@
 package gate_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1459,13 +1460,15 @@ func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
 	const count = "context.state.available && context.state.resources > 0"
 	for _, tc := range []struct {
 		name, condition, unless, reason string
+		// diagnostic is a part of the text in the record, or empty for the reason.
+		diagnostic string
 	}{
-		{"count", count, "", "state read failed"},
-		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed"},
-		{"unless", "false", count, "state read failed"},
-		{"whole record", "context.state.available && context.state == context.state", "", "state read failed"},
-		{"whole context", "context.state.available && context == context", "", "state read failed"},
-		{"claimed encryption", count, "", "state is client-encrypted"},
+		{"count", count, "", "state read failed", ""},
+		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed", ""},
+		{"unless", "false", count, "state read failed", ""},
+		{"whole record", "context.state.available && context.state == context.state", "", "state read failed", ""},
+		{"whole context", "context.state.available && context == context", "", "state read failed", "name the group of the fact"},
+		{"claimed encryption", count, "", "state is client-encrypted", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1479,10 +1482,11 @@ func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
 			if !errors.Is(err, gate.ErrRuleFailed) || !errors.As(err, &refusal) {
 				t.Fatalf("GuardStateWrite error = %v, want a rule failure", err)
 			}
+			want := cmp.Or(tc.diagnostic, tc.reason)
 			rec := e.newestRecord(t)
 			pr := rec.Units[0].Gates[0]
 			if rec.ID != refusal.Record || rec.Result != gate.ResultError || !pr.Error || pr.Skipped ||
-				!strings.Contains(pr.Diagnostic, tc.reason) || rec.Units[0].Facts.State.Available {
+				!strings.Contains(pr.Diagnostic, want) || rec.Units[0].Facts.State.Available {
 				t.Fatalf("wrong refusal record for %s", tc.name)
 			}
 		})

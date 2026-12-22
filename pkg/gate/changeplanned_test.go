@@ -81,6 +81,7 @@ func failingProducer(group gate.Group) fakeProducer {
 	return fakeProducer{group: group, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 		f.Plan.Available, f.Plan.Destroy = true, 99
 		f.Change.Available, f.Change.InputKeys = true, []string{"partial"}
+		f.Paths.Available, f.Change.Paths = true, []string{"partial.tf"}
 
 		return errProducer
 	}}
@@ -486,7 +487,8 @@ func TestChangePlannedProducerFails(t *testing.T) {
 			checkProducerWarning(t, d, tc.group)
 
 			f := e.onlyRecord(t).Units[0].Facts
-			if f.Plan.Available || f.Plan.Destroy != 0 || len(f.Change.InputKeys) != 0 {
+			if f.Plan.Available || f.Plan.Destroy != 0 || len(f.Change.InputKeys) != 0 ||
+				f.Paths.Available || len(f.Change.Paths) != 0 {
 				t.Fatalf("facts = %+v, want no partial value", f)
 			}
 
@@ -543,6 +545,62 @@ func TestChangePlannedWithoutTheInputKeys(t *testing.T) {
 				t.Fatalf("change = %+v, want not available and no partial value", f)
 			}
 		})
+	}
+}
+
+// TestChangePlannedPathsNeedTheirProducer proves that the producer of the input
+// keys cannot put changed paths into the facts.
+func TestChangePlannedPathsNeedTheirProducer(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, nil, fakeProducer{
+		group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
+			f.Change.Available, f.Change.InputKeys = true, []string{"cidr"}
+			f.Change.Paths = []string{"main.tf"}
+
+			return nil
+		},
+	})
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	if f := e.onlyRecord(t).Units[0].Facts; !f.Change.Available || f.Paths.Available || len(f.Change.Paths) != 0 {
+		t.Fatalf("facts = %+v, want known keys and no paths", f)
+	}
+}
+
+// TestChangePointsSchema proves that the save and the evaluation of each point of
+// a change use the fact schema 1.1.
+func TestChangePointsSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, point := range []gate.DecisionPoint{
+		gate.PointChangePropose, gate.PointChangePlanned, gate.PointChangeApply,
+	} {
+		svc, _ := newObjectService(t, cedargo.New())
+		g := planGateAt(point)
+
+		saved, err := svc.PutGate(t.Context(), g, 0, "", callerEntry())
+		if err != nil {
+			t.Fatalf("%s: PutGate() = %v", point, err)
+		}
+
+		if v := saved.CheckedWith.Schema; v.Subject != string(point) || v.Major != 1 || v.Minor != 1 {
+			t.Errorf("%s: the gate was checked with %+v, want 1.1", point, v)
+		}
+	}
+}
+
+// planGateAt returns a gate at point that reads the input keys.
+func planGateAt(point gate.DecisionPoint) gate.Gate {
+	return gate.Gate{
+		Scope: gate.NamespaceScope("acme"), ID: "keys", Version: 0, DecisionPoint: point,
+		Condition: `!context.change.available || context.change.inputKeys.contains("cidr")`, Unless: "",
+		Outcome: gate.OutcomeDeny, Message: "no", Mode: gate.ModeEnforce, OnError: gate.OnErrorFail, Final: false,
+		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
+		State:       "", Reads: nil,
 	}
 }
 
@@ -1147,12 +1205,15 @@ func TestChangePlannedTruncatesInOrder(t *testing.T) {
 	}
 	change := fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 		f.Change.Available, f.Change.InputKeys, f.Change.SecretKeys = true, list(10), list(3000)
+		// The producer of another group cannot give the changed paths.
+		f.Change.Paths = list(1)
 
 		return nil
 	}}
 	paths := fakeProducer{group: gate.GroupPaths, fill: func(c gate.Change, i int, f *gate.Facts) error {
 		err := pathProducer().fill(c, i, f)
 		f.Change.Paths = list(4000)
+		f.Paths.Only["network"] = true
 
 		return err
 	}}
@@ -1165,7 +1226,7 @@ func TestChangePlannedTruncatesInOrder(t *testing.T) {
 
 	f := e.onlyRecord(t).Units[0].Facts
 	if !slices.Equal(f.Document.Truncated, []string{"change.paths", "change.secretKeys"}) ||
-		len(f.Change.InputKeys) != 10 || !f.Paths.Touches["network"] {
+		len(f.Change.InputKeys) != 10 || !f.Paths.Touches["network"] || !f.Paths.Only["network"] {
 		t.Fatalf("truncated = %q, want the two largest sets in order and the path facts kept", f.Document.Truncated)
 	}
 }
