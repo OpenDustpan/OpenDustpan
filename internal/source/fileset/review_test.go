@@ -120,7 +120,10 @@ func TestConvertMemory(t *testing.T) {
 		want        error
 	}{
 		{"names above the limit", archiveOf(t, longLinks(5000)...), 60, 0, fileset.ErrLimit},
-		{"names below the limit", archiveOf(t, longLinks(1000)...), 150, 0, nil},
+		// Between the 112 to 161 MiB of correct code and the 329 MiB or more of an
+		// encoder that writes six bytes for each "<". The race detector drops
+		// pooled buffers at random, so the count changes between two runs.
+		{"names below the limit", archiveOf(t, longLinks(1000)...), 250, 0, nil},
 		{"long headers", archiveOf(t, longOwners()...), 0, 30, nil},
 	}
 
