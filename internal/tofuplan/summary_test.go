@@ -1,0 +1,371 @@
+package tofuplan_test
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/tofuplan"
+	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/changeorder/changeordertest"
+)
+
+// realPlan is the text of `tofu show -json` of OpenTofu 1.12.12 for
+// testdata/summary/after.tf, on the state of testdata/summary/before.tf.
+//
+//go:embed testdata/summary/plan.json
+var realPlan []byte
+
+// planSecret is the value of the sensitive variable of realPlan.
+const planSecret = "made-up-password"
+
+// planWith returns a plan with one change of the resource "r.a".
+func planWith(change string) []byte {
+	return fmt.Appendf(
+		nil,
+		`{"format_version":"1.2","errored":false,"resource_changes":[{"address":"r.a","type":"r","change":%s}]}`,
+		change,
+	)
+}
+
+// fixtures returns the plans of the conformance suite.
+func fixtures() changeordertest.PlanFixtures {
+	return changeordertest.PlanFixtures{
+		Tool: "opentofu",
+		Readable: []changeordertest.PlanFixture{
+			{
+				Name: "a real plan", Display: realPlan,
+				Changes: []string{
+					"replace terraform_data.created_first",
+					"forget terraform_data.forgotten",
+					"delete terraform_data.gone",
+					"import terraform_data.imported",
+					"move terraform_data.new",
+					"replace terraform_data.replaced",
+					"read data.terraform_remote_state.later",
+					"create terraform_data.created",
+					"create terraform_data.dependent",
+					"update terraform_data.plain",
+					"update terraform_data.secret",
+				},
+				UnknownValues: 13,
+				Masked:        []string{"terraform_data.secret /output"},
+				Secrets:       []string{planSecret},
+			},
+			{
+				Name: "actions that no kind covers",
+				Display: planWith(
+					`{"actions":["forget","create"],"before":null,"after":null,"before_sensitive":false,"after_sensitive":false}`,
+				),
+				Changes:       []string{"unknown r.a"},
+				UnknownValues: 0,
+				Masked:        nil,
+				Secrets:       nil,
+			},
+			{
+				Name: "no changes", Display: []byte(`{"format_version":"1.2","errored":false}`),
+				Changes: nil, UnknownValues: 0, Masked: nil, Secrets: nil,
+			},
+		},
+		Hostile: hostilePlans(),
+		Unreadable: map[string][]byte{
+			"an empty document":    nil,
+			"another document":     []byte(`{"steps":[]}`),
+			"an unknown version":   []byte(`{"format_version":"2.0"}`),
+			"a plan with an error": []byte(`{"format_version":"1.2","errored":true}`),
+			"deferred changes":     []byte(`{"format_version":"1.2","deferred_changes":[{}]}`),
+			"a change of a text":   []byte(`{"format_version":"1.2","resource_changes":["x"]}`),
+			"a change with no name": []byte(
+				`{"format_version":"1.2","resource_changes":[{"change":{"actions":["create"]}}]}`,
+			),
+			"no action":             planWith(`{"actions":[]}`),
+			"no list of actions":    planWith(`{"actions":"create"}`),
+			"an action of a number": planWith(`{"actions":[1]}`),
+			"an output of a text":   []byte(`{"format_version":"1.2","output_changes":{"a":"x"}}`),
+			"a repeated mark": planWith(
+				`{"actions":["create"],"after":{"a":"x"},"after_sensitive":{"a":true},"after_sensitive":{}}`,
+			),
+		},
+	}
+}
+
+// hostilePlans returns plans whose marks are missing or do not fit.
+func hostilePlans() []changeordertest.PlanFixture {
+	const secret = "hunter-two"
+
+	cases := []struct{ name, after, marks, path string }{
+		{"no marks", `{"a":"hunter-two"}`, "", ""},
+		{"null marks", `{"a":"hunter-two"}`, `,"after_sensitive":null`, ""},
+		{"false for an object", `{"a":"hunter-two"}`, `,"after_sensitive":false`, ""},
+		{"a list for an object", `{"a":"hunter-two"}`, `,"after_sensitive":[]`, ""},
+		{"a text for an object", `{"a":"hunter-two"}`, `,"after_sensitive":"no"`, ""},
+		{"the key in another case", `{"a":"hunter-two"}`, `,"after_sensitive":{"a":true},"AFTER_SENSITIVE":{}`, "/a"},
+		{"a text for a mark", `{"a":"hunter-two"}`, `,"after_sensitive":{"a":"true"}`, "/a"},
+		{"a null for a mark", `{"a":"hunter-two"}`, `,"after_sensitive":{"a":null}`, "/a"},
+		{"no mark for an object", `{"a":{"b":"hunter-two"}}`, `,"after_sensitive":{}`, "/a"},
+		{"no mark for a list", `{"a":["hunter-two"]}`, `,"after_sensitive":{}`, "/a"},
+		{"a short list of marks", `{"a":["x","hunter-two"]}`, `,"after_sensitive":{"a":[false]}`, "/a"},
+		{"a long list of marks", `{"a":["hunter-two"]}`, `,"after_sensitive":{"a":[false,true]}`, "/a"},
+		{"marks for a text", `{"a":"hunter-two"}`, `,"after_sensitive":{"a":{"b":true}}`, "/a"},
+		{"a mark on another key", `{"a":"hunter-two"}`, `,"after_sensitive":{"b":true}`, ""},
+		{"a mark above the value", `{"a":{"b":["hunter-two"]}}`, `,"after_sensitive":{"a":true}`, "/a"},
+		{"a mark on the resource", `{"a":"hunter-two"}`, `,"after_sensitive":true`, ""},
+		{"a mark in a list", `{"a":["x","hunter-two"]}`, `,"after_sensitive":{"a":[false,true]}`, "/a/1"},
+		{"a copy with no mark", `{"a":"hunter-two","b":"hunter-two"}`, `,"after_sensitive":{"a":true}`, "/b"},
+		{"a copy as a key", `{"a":"hunter-two","b":{"hunter-two":"x"}}`, `,"after_sensitive":{"a":true,"b":{}}`, "/b"},
+		{
+			"a copy in a list",
+			`{"a":{"k":"hunter-two"},"b":["hunter-two"]}`,
+			`,"after_sensitive":{"a":true,"b":[false]}`,
+			"/b/0",
+		},
+		{
+			"an unknown value of another shape", `{"a":["hunter-two"]}`,
+			`,"after_sensitive":{"a":[true]},"after_unknown":{"a":{"x":true}}`, "/a",
+		},
+	}
+
+	out := make([]changeordertest.PlanFixture, 0, len(cases)+1)
+
+	for _, tc := range cases {
+		out = append(out, changeordertest.PlanFixture{
+			Name: tc.name,
+			Display: planWith(`{"actions":["create"],"before":null,"before_sensitive":false,"after":` +
+				tc.after + tc.marks + `}`),
+			Changes: nil, UnknownValues: 0, Masked: []string{"r.a " + tc.path}, Secrets: []string{secret},
+		})
+	}
+
+	return append(out,
+		changeordertest.PlanFixture{
+			Name: "a mark on one side only",
+			Display: planWith(`{"actions":["update"],"before":{"a":"hunter-two"},"after":{"a":"other"},` +
+				`"before_sensitive":{},"after_sensitive":{"a":true}}`),
+			Changes: nil, UnknownValues: 0, Masked: []string{"r.a /a"}, Secrets: []string{secret, "other"},
+		},
+		changeordertest.PlanFixture{
+			Name: "a copy of a sensitive variable",
+			Display: []byte(`{"format_version":"1.2","variables":{"p":{"value":"hunter-two"}},` +
+				`"configuration":{"root_module":{"variables":{"p":{"sensitive":true}}}},"resource_changes":[` +
+				`{"address":"r.a","change":{"actions":["create"],"after":{"a":"hunter-two"},"before_sensitive":false,"after_sensitive":{}}}]}`),
+			Changes: nil, UnknownValues: 0, Masked: []string{"r.a /a"}, Secrets: []string{secret},
+		},
+		changeordertest.PlanFixture{
+			Name: "a copy of a sensitive output",
+			Display: []byte(
+				`{"format_version":"1.2","output_changes":{"o":{"actions":["create"],"after":"hunter-two","after_sensitive":true}},` +
+					`"resource_changes":[{"address":"r.a","change":{"actions":["create"],"after":{"a":"hunter-two"},"before_sensitive":false,"after_sensitive":{}}}]}`,
+			),
+			Changes:       nil,
+			UnknownValues: 0,
+			Masked:        []string{"r.a /a"},
+			Secrets:       []string{secret},
+		},
+	)
+}
+
+func TestSummaryReader(t *testing.T) {
+	t.Parallel()
+
+	changeordertest.RunPlanReader(t, tofuplan.SummaryReader{}, fixtures())
+}
+
+func TestSummaryRevealer(t *testing.T) {
+	t.Parallel()
+
+	changeordertest.RunPlanRevealer(t, tofuplan.SummaryRevealer{}, fixtures())
+}
+
+func TestSummarizeRealPlan(t *testing.T) {
+	t.Parallel()
+
+	summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(realPlan))
+	if err != nil {
+		t.Fatalf("Summarize: %v", err)
+	}
+
+	if summary.Outputs != 1 || summary.Drift != 0 {
+		t.Errorf("outputs = %d, drift = %d; want 1 and 0", summary.Outputs, summary.Drift)
+	}
+
+	type row struct {
+		order     changeorder.ReplaceOrder
+		movedFrom string
+		importing bool
+	}
+
+	got := map[string]row{}
+
+	for i := range summary.Changes {
+		if c := &summary.Changes[i]; c.Order != "" || c.MovedFrom != "" || c.Importing {
+			got[c.Address] = row{c.Order, c.MovedFrom, c.Importing}
+		}
+	}
+
+	want := map[string]row{
+		"terraform_data.created_first": {changeorder.ReplaceCreateFirst, "", false},
+		"terraform_data.replaced":      {changeorder.ReplaceDeleteFirst, "", false},
+		"terraform_data.new":           {"", "terraform_data.old", false},
+		"terraform_data.imported":      {"", "", true},
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("orders, moves and imports = %v, want %v", got, want)
+	}
+}
+
+// TestSummaryKinds checks each action with a move and with an import.
+func TestSummaryKinds(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		actions                string
+		plain, moved, imported changeorder.ChangeKind
+		toolAction             string
+	}{
+		{`["create"]`, changeorder.ChangeCreate, changeorder.ChangeCreate, changeorder.ChangeImport, ""},
+		{`["read"]`, changeorder.ChangeRead, changeorder.ChangeRead, changeorder.ChangeImport, ""},
+		{`["update"]`, changeorder.ChangeUpdate, changeorder.ChangeMove, changeorder.ChangeImport, ""},
+		{`["no-op"]`, "", changeorder.ChangeMove, changeorder.ChangeImport, ""},
+		{`["delete"]`, changeorder.ChangeDelete, changeorder.ChangeDelete, changeorder.ChangeDelete, ""},
+		{`["forget"]`, changeorder.ChangeForget, changeorder.ChangeForget, changeorder.ChangeForget, ""},
+		{`["create","delete"]`, changeorder.ChangeReplace, changeorder.ChangeReplace, changeorder.ChangeReplace, ""},
+		{
+			`["forget","create"]`,
+			changeorder.ChangeUnknown,
+			changeorder.ChangeUnknown,
+			changeorder.ChangeUnknown,
+			"forget,create",
+		},
+		{`["Explode"]`, changeorder.ChangeUnknown, changeorder.ChangeUnknown, changeorder.ChangeUnknown, ""},
+		{`["no-op\u001b[2J"]`, changeorder.ChangeUnknown, changeorder.ChangeUnknown, changeorder.ChangeUnknown, ""},
+		{`["a","b","c","d","e"]`, changeorder.ChangeUnknown, changeorder.ChangeUnknown, changeorder.ChangeUnknown, ""},
+	}
+
+	for _, tc := range cases {
+		for _, variant := range []struct {
+			name, resource, change string
+			want                   changeorder.ChangeKind
+		}{
+			{"plain", "", "", tc.plain},
+			{"moved", `"previous_address":"r.b",`, "", tc.moved},
+			{"importing", "", `"importing":{"id":"x"},`, tc.imported},
+		} {
+			body := fmt.Sprintf(
+				`{"format_version":"1.2","resource_changes":[{"address":"r.a",%s"change":{%s"actions":%s}}]}`,
+				variant.resource, variant.change, tc.actions,
+			)
+
+			summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body))
+			if err != nil {
+				t.Errorf("%s %s: %v", variant.name, tc.actions, err)
+
+				continue
+			}
+
+			var got changeorder.ResourceChange
+			if len(summary.Changes) > 0 {
+				got = summary.Changes[0]
+			}
+
+			if got.Kind != variant.want || got.ToolAction != tc.toolAction {
+				t.Errorf(
+					"%s %s = %q, %q; want %q, %q",
+					variant.name,
+					tc.actions,
+					got.Kind,
+					got.ToolAction,
+					variant.want,
+					tc.toolAction,
+				)
+			}
+		}
+	}
+}
+
+// TestSummaryUnknownBehindMask checks that a mask never hides that a value is
+// open.
+func TestSummaryUnknownBehindMask(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ marks, unknown string }{
+		"a mark above":            {`{"a":true}`, `{"a":{"c":true}}`},
+		"no mark":                 {`{}`, `{"a":{"c":true}}`},
+		"a mark beside":           {`{"a":{"b":true}}`, `{"a":{"c":true}}`},
+		"a flag of another shape": {`{"a":{}}`, `{"a":[true]}`},
+	} {
+		body := planWith(`{"actions":["create"],"before":null,"before_sensitive":false,"after":{"a":{"b":"x"}},` +
+			`"after_unknown":` + tc.unknown + `,"after_sensitive":` + tc.marks + `}`)
+
+		summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || summary.Changes[0].UnknownValues != 1 {
+			t.Errorf("%s: %+v, %v; want one unknown value", name, summary, err)
+		}
+	}
+}
+
+func TestSummaryTooLarge(t *testing.T) {
+	t.Parallel()
+
+	change := `{"address":"a","change":{"actions":["no-op"]}}`
+	body := `{"format_version":"1.2","resource_changes":[` + change +
+		strings.Repeat(","+change, changeorder.MaxSummaryChanges) + `]}`
+
+	_, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body))
+	if !errors.Is(err, changeorder.ErrPlanTooLarge) {
+		t.Errorf("error = %v, want ErrPlanTooLarge", err)
+	}
+}
+
+// TestRevealShowsBothSides checks that a reveal does not mask the side beside
+// an unknown value.
+func TestRevealShowsBothSides(t *testing.T) {
+	t.Parallel()
+
+	summary, err := tofuplan.SummaryRevealer{}.Reveal(t.Context(), bytes.NewReader(realPlan))
+	if err != nil {
+		t.Fatalf("Reveal: %v", err)
+	}
+
+	i := slices.IndexFunc(summary.Changes, func(c changeorder.ResourceChange) bool {
+		return c.Address == "terraform_data.secret"
+	})
+	if i < 0 || len(summary.Changes[i].Values) == 0 {
+		t.Fatal("the reveal does not list the change of terraform_data.secret")
+	}
+
+	var output struct {
+		Password string `json:"password"`
+	}
+
+	first := summary.Changes[i].Values[0]
+	if err := json.Unmarshal(first.Before.JSON(), &output); err != nil || output.Password != planSecret {
+		t.Errorf("%s before = %s; want the value", first.Path, first.Before.JSON())
+	}
+}
+
+func TestSummaryMaskReasons(t *testing.T) {
+	t.Parallel()
+
+	for marks, want := range map[string]changeorder.MaskReason{
+		`{"a":true}`: changeorder.MaskSensitive, `{"a":"yes"}`: changeorder.MaskUnclassified,
+	} {
+		body := planWith(
+			`{"actions":["create"],"before_sensitive":false,"after":{"a":"x"},"after_sensitive":` + marks + `}`,
+		)
+
+		summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Fatalf("Summarize with the marks %s = %+v, %v; want one value", marks, summary, err)
+		}
+
+		if got := summary.Changes[0].Values[0].After.Reason(); got != want {
+			t.Errorf("reason with the marks %s = %q, want %q", marks, got, want)
+		}
+	}
+}
