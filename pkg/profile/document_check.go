@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -27,35 +28,67 @@ func checkKeys(n *yaml.Node) error {
 			return fmt.Errorf("%w: line %d: binary keys are not allowed", ErrInvalid, k.Line)
 		}
 
-		same, err := keyValueOf(k)
-		if err != nil {
-			return err
-		}
-
-		if keys[k.Value] || keys[same] {
+		if keys[k.Value] {
 			return fmt.Errorf("%w: line %d: key %q is twice in one map", ErrInvalid, k.Line, k.Value)
 		}
 
-		keys[k.Value], keys[same] = true, true
+		keys[k.Value] = true
 	}
 
 	return nil
 }
 
-// keyValueOf returns the text of the value of the key k. It is one text for 1 and 0x1,
-// and for null and ~. A map of an open holds only one of two such keys, so the last one
-// would replace the value of the first one.
-func keyValueOf(k *yaml.Node) (string, error) {
-	if k.ShortTag() == tagStr {
-		return k.Value, nil
+// decodeValue reads n, the value of a leaf, into out. The maps in it have typed keys, so
+// 1 and 0x1 are one key, and the last value replaces the other one. decodeValue refuses
+// a text whose value holds fewer keys than the text. A map outside a leaf keeps the text
+// of each key, so 1.1 and 1.10 are two keys there.
+func decodeValue(n *yaml.Node, out *any) error {
+	if err := n.Decode(out); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	var v any
-	if err := k.Decode(&v); err != nil {
-		return "", fmt.Errorf("%w: line %d: the key does not fit its tag", ErrInvalid, k.Line)
+	if keysOfNode(n) != keysOfValue(*out) {
+		return fmt.Errorf("%w: line %d: a map in this value has two forms of one key, such as 1 and 0x1: "+
+			"write the keys in quotes", ErrInvalid, n.Line)
 	}
 
-	return fmt.Sprint(v), nil
+	return nil
+}
+
+// keysOfNode counts the keys of all the maps at and under n.
+func keysOfNode(n *yaml.Node) int {
+	total := 0
+	if n.Kind == yaml.MappingNode {
+		total = len(n.Content) / pairSize
+	}
+
+	for _, c := range n.Content {
+		total += keysOfNode(c)
+	}
+
+	return total
+}
+
+// keysOfValue counts the keys of all the maps at and under v, which the decoder of YAML
+// made.
+func keysOfValue(v any) int {
+	items := reflect.ValueOf(v)
+	isMap := items.Kind() == reflect.Map
+
+	if !isMap && items.Kind() != reflect.Slice {
+		return 0
+	}
+
+	total := 0
+	if isMap {
+		total = items.Len()
+	}
+
+	for _, item := range items.Seq2() {
+		total += keysOfValue(item.Interface())
+	}
+
+	return total
 }
 
 // checkPlain refuses an alias, a binary value and a duplicate key, at any depth.
@@ -241,8 +274,8 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 	}
 
 	e := newEntry(path)
-	if err := n.Decode(&e.Value); err != nil {
-		return fmt.Errorf("%w: value at %s: %w", ErrInvalid, path, err)
+	if err := decodeValue(n, &e.Value); err != nil {
+		return fmt.Errorf("value at %s: %w", path, err)
 	}
 
 	return leaf(e, n, count, visit)
@@ -317,9 +350,21 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 // checkSecretComment refuses a secret with no quotes and a comment on its line. In
 // "$secret: a #b", YAML reads the secret a and the comment "#b". The end of a password
 // would be lost, and the server would store it as a comment in plain text. The error
-// does not quote the text.
+// does not quote the text. An empty secret needs quotes too: in a flow map, the parser
+// gives the comment after "$secret:" to another node.
 func checkSecretComment(key, val *yaml.Node) error {
-	if key.Value != keySecret || val.Style != 0 || key.LineComment == "" && val.LineComment == "" {
+	const quoted = yaml.DoubleQuotedStyle | yaml.SingleQuotedStyle | yaml.LiteralStyle | yaml.FoldedStyle
+
+	if key.Value != keySecret || val.Style&quoted != 0 {
+		return nil
+	}
+
+	if val.Value == "" {
+		return fmt.Errorf("%w: line %d: %s is empty: write the secret in double quotes, also an empty one",
+			ErrInvalid, key.Line, keySecret)
+	}
+
+	if key.LineComment == "" && val.LineComment == "" {
 		return nil
 	}
 
@@ -336,8 +381,8 @@ func (e *Entry) setField(key string, val *yaml.Node) (bool, error) {
 			return false, err
 		}
 
-		if err := val.Decode(&e.Value); err != nil {
-			return false, fmt.Errorf("%w: %w", ErrInvalid, err)
+		if err := decodeValue(val, &e.Value); err != nil {
+			return false, err
 		}
 
 		return true, nil

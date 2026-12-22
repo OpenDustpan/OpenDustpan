@@ -57,8 +57,44 @@ func TestDigestTellsNodesApart(t *testing.T) {
 // keyForms are texts of keys. Some of them give one key for a reader.
 func keyForms() []string {
 	return []string{
-		"null", "Null", "NULL", "~", "'null'", "'~'", "1", "0x1", "01", "1.0", "'1'", "true", "True", "TRUE",
-		"'true'", "yes", "a", "'a'", "A", "!!str a", "!!str 1",
+		"null",
+		"Null",
+		"NULL",
+		"~",
+		"'null'",
+		"'~'",
+		"1",
+		"0x1",
+		"01",
+		"1.0",
+		"0.0",
+		"-0.0",
+		"010",
+		"8",
+		"1.1",
+		"1.10",
+		"'1'",
+		"true",
+		"True",
+		"TRUE",
+		"'true'",
+		"yes",
+		"a",
+		"'a'",
+		"A",
+		"!!str a",
+		"!!str 1", "!!null x",
+	}
+}
+
+// TestKeysOfValuesKeepTheirText writes keys that are one number into a map of values,
+// where each key is a path.
+func TestKeysOfValuesKeepTheirText(t *testing.T) {
+	t.Parallel()
+
+	entries := parsed(t, "values:\n  a: { 1.1: x, 1.10: x, 1: x, 1.0: x, 010: x, 8: x }\n").Entries()
+	if len(entries) != 6 {
+		t.Errorf("%d entries, want 6: %+v", len(entries), entries)
 	}
 }
 

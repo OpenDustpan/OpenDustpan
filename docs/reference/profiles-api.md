@@ -92,8 +92,8 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-A key under `values` is never empty. No map holds two forms of one key, such as `1`
-and `0x1`, or `null` and `~`. A document has no `!!binary` value: write
+A key under `values` is never empty. A map in a list or in
+a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
@@ -109,7 +109,9 @@ Write such a text in double quotes.
 
 A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
 reads `#b` as a comment, so the server refuses the save. Write a secret that holds
-` #`, or that starts with `#`, in double quotes.
+` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. A
+line that starts with `#` is always a comment and stays in the stored text, so write a
+secret of more than one line in double quotes or after `|`.
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
