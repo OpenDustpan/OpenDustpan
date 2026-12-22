@@ -920,6 +920,10 @@ type pinnedManifest struct {
 // in the backup, as the backup check shows it, so that the operator knows
 // which object to look for. The server log keeps the full error.
 func sanitizeRestoreError(err error) string {
+	if failure, ok := errors.AsType[*restoreFailureError](err); ok && failure != nil {
+		return failure.Text
+	}
+
 	if text, ok := secretRestoreMessage(err); ok {
 		return text
 	}

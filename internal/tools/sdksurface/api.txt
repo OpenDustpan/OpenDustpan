@@ -4427,6 +4427,7 @@ func pkg/durable.ErrorClass(err error) string
 func pkg/durable.NewRunner(cfg pkg/durable.RunnerConfig) (*pkg/durable.Runner, error)
 func pkg/durable.NewScheduler(cfg pkg/durable.SchedulerConfig) (*pkg/durable.Scheduler, error)
 func pkg/durable.Permanent(err error) error
+func pkg/durable.RecordOnly(name string) pkg/durable.Step
 func pkg/durable.TickKey(name string, dueAt time.Time) string
 func pkg/durable/durabletest.NewMem() *pkg/durable/durabletest.Mem
 func pkg/durable/durabletest.NewMemAt(now func() time.Time) *pkg/durable/durabletest.Mem

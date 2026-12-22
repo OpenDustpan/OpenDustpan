@@ -62,6 +62,10 @@ func RestoreErrorCodes() []RestoreErrorCode {
 // restoreErrorCode returns the code of the refusal err, or an empty code for
 // an error that has none.
 func restoreErrorCode(err error) RestoreErrorCode {
+	if failure, ok := errors.AsType[*restoreFailureError](err); ok && failure != nil {
+		return failure.Code
+	}
+
 	switch {
 	case errors.Is(err, ErrPreBackupForeign):
 		return CodePreBackupForeign

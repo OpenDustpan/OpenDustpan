@@ -160,13 +160,13 @@ func (s *RestoreService) steps() []durable.Step {
 		RestoreStepFinish:           s.stepFinish,
 	}
 
-	out := make([]durable.Step, 0, len(bodies))
+	out := make([]durable.Step, 0, len(bodies)+restoreRecordCount)
 
 	for _, name := range RestoreSteps() {
 		out = append(out, durable.Step{Name: name, Run: s.guarded(bodies[name])})
 	}
 
-	return out
+	return append(out, durable.RecordOnly(restoreRecordFailure), durable.RecordOnly(restoreRecordFailureEnd))
 }
 
 // guarded runs body with the decoded input and maps its error. A stop of
@@ -178,6 +178,13 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 		in, err := readRestoreInput(sc.Operation)
 		if err != nil {
 			return nil, err
+		}
+
+		// A worker decided that the restore failed after its swap, and
+		// stopped before it ended the row. No recorded step can make this
+		// restore succeed.
+		if failure, failed := recordedRestoreFailure(sc.Operation); failed {
+			return nil, s.endFailed(ctx, sc, in, failure)
 		}
 
 		out, err := body(ctx, sc, in)
@@ -237,8 +244,23 @@ func permanentRestoreError(err error) bool {
 	return false
 }
 
-// failRestore ends the restore of sc failed with the stable text of cause,
-// under the fence of the finish step, and leaves the maintenance mode that it
+// failRestore ends the restore of sc failed with cause. After the swap it
+// first records the failure, so that a worker that takes the restore over ends
+// it failed too, whatever steps are recorded. An error of that record ends
+// only this try of the step.
+func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext, in restoreInput, cause error) error {
+	if _, swapped := sc.Operation.Step(RestoreStepSwap); swapped {
+		failure := &restoreFailureError{Text: sanitizeRestoreError(cause), Code: restoreErrorCode(cause)}
+		if err := s.recordFailure(ctx, sc, failure); err != nil {
+			return err
+		}
+	}
+
+	return s.endFailed(ctx, sc, in, cause)
+}
+
+// endFailed ends the restore of sc failed with the stable text of cause,
+// under a fence of its own, and leaves the maintenance mode that it
 // entered unless the hold of the server keeps it. After the swap it first
 // writes the audit entries of the restore under the fence of the after-apply
 // step, as that step does: the swap replaced the audit log. Before the swap
@@ -247,7 +269,7 @@ func permanentRestoreError(err error) bool {
 // operation: cause as a permanent error, or the error of the write when the
 // claim is lost or the operation is canceled, which the runner reads as a
 // stop.
-func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext, in restoreInput, cause error) error {
+func (s *RestoreService) endFailed(ctx context.Context, sc durable.StepContext, in restoreInput, cause error) error {
 	held, err := s.maintenance.Held(ctx)
 	if err != nil {
 		// A hold that cannot be read keeps maintenance mode: fail closed.
@@ -263,16 +285,18 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		end.DevReport = refusedReport(sc.Operation, cause, code)
 	}
 
+	fence := sc.Operation.Claim.Step(RestoreStepFinish)
+
 	_, swapped := sc.Operation.Step(RestoreStepSwap)
 	if swapped {
+		fence = sc.Operation.Claim.Step(restoreRecordFailureEnd)
+
 		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
 			return stop
 		}
 	}
 
 	s.cleanAfterFailure(ctx, sc, in)
-
-	fence := sc.Operation.Claim.Step(RestoreStepFinish)
 
 	_, finishErr := s.live.FinishRestore(ctx, fence, end)
 
