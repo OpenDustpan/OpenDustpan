@@ -40,6 +40,34 @@ When an instance wrote a heartbeat after its claim expired, the store SHALL NOT 
 - **WHEN** an operation reached the expiry limit, and one of the counted instances wrote a heartbeat after its expiry
 - **THEN** the store takes that expiry back, and the operation runs
 
+### Requirement: stuck-step-has-a-limit
+
+The server SHALL count the claims in a row that expire in one step while the process of the holder lives, and SHALL end the operation failed at 20. The end SHALL name the step, the count and the cause, and SHALL write one audit entry.
+
+#### Scenario: 19 expiries
+- **WHEN** an operation is claimed after 19 such expiries in a row
+- **THEN** the step runs
+
+#### Scenario: 20 expiries
+- **WHEN** an operation is claimed after 20 such expiries in a row
+- **THEN** the step does not run, the operation ends failed, and the audit log has one entry that names the step and the count
+
+#### Scenario: A completed step in between
+- **WHEN** a step completes
+- **THEN** the count is 0
+
+#### Scenario: The process of a holder stopped
+- **WHEN** a claim expires with no later heartbeat of its holder
+- **THEN** this count does not change, and the count of the expiries goes up by 1
+
+#### Scenario: A restore after its swap
+- **WHEN** the step after the swap of a restore reaches 20
+- **THEN** the restore ends with the code `restore.data-not-checked`, and it does not end succeeded
+
+#### Scenario: A backup shows the count
+- **WHEN** a person reads or checks a backup
+- **THEN** the answer has the count as `livingExpiryCount` next to `expiryCount`
+
 ### Requirement: one-owner-for-each-process
 
 The server SHALL use one instance ID, new at each start, for the claims, the heartbeat and the sink leases of a process.

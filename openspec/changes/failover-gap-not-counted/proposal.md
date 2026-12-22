@@ -21,6 +21,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | An operation ends failed with the expiry limit | Three holders stopped without an end write, and none of them wrote a heartbeat after its claim expired: the processes crashed | `journalctl -u opendustpan` on the instances that the log names |
+| An operation ends failed with "durable operation step did not end" | The step, the count of 20, and that the process lived but the step did not end | `journalctl -u opendustpan` on the instance that ran the step |
 | A retention sweep stops with "check the sweep lock" | The database closed the connection of the sweep lock. The next sweep continues the work | none: the next scheduled sweep runs |
 
 Evidence for the claims above (main at 6726d8f8b):
@@ -38,6 +39,7 @@ Evidence for the claims above (main at 6726d8f8b):
 - `NewServer` makes one random instance ID when the program gives none. Every runner, the heartbeat and the sink leases use it.
 - The retention sweep checks its lock connection before each batch, and stops when the connection is dead.
 - A backup or a restore that failed stays failed when the gap comes at its end write, also when only the answer of that write is lost.
+- A step that does not end in 20 claims in a row, while the process of each holder lives, ends its operation failed. The text names the step and the count, and the audit log gets one entry. The answers of a backup show the count.
 - The heartbeat backs off with jitter after a failed write. The backoff of the audit sink shipping gets jitter.
 
 Out of scope:
@@ -52,7 +54,7 @@ Out of scope:
 Where the path still costs the person time or surprises them:
 
 - An expiry can count first and go away later. The operation then shows a lower number of expiries than before. The log has a line for it.
-- An operation that never renews its claim, in a process that lives, has no limit any more. The number of attempts shows it. A cancel stops a job, and a restore before its swap. Other operations have no cancel.
+- An operation whose step does not end, in a process that lives, runs 20 times before it ends failed. With a lease of 30 seconds, this takes 10 minutes or more. The answer of a backup shows the count as `livingExpiryCount`.
 
 ## What main already does
 
@@ -77,6 +79,7 @@ none
 
 Questions considered and answered:
 
+- What stops an operation whose step hangs in a process that lives? A second limit of 20 such expiries in a row in one step (lead, 2026-12-22). A completed step sets the count to 0.
 - How does the store check an expiry a second time, when the claim that expired is gone? It keeps the owner and the expiry of each counted claim in the table `durable_expiries`. The column `durable_heartbeats.at_ms` alone cannot answer, because the operation row holds only the newest claim.
 - Is a heartbeat at the exact time of the expiry a proof of life after it? No. ADR 298 says "after", so the comparison is strict.
 - What does an operation do when the second check fails? The runner never ends it with `ErrExpiryLimit` on an unchecked count. A database that cannot be reached gives the attempt back. Any other error counts as a failure, so `MaxAttempts` bounds it.

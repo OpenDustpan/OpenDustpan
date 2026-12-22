@@ -450,6 +450,10 @@ A piece of background work that the database keeps. If the server process that r
 _Avoid_: Job (alone), task queue item
 _Copy says_: "background task". Name the task in plain words, for example "the backup", not the mechanism. Say the one next step.
 
+**Living expiry**:
+The end of a claim on a durable operation while the process of its holder lives. The step did not end in the claim. The server counts the living expiries in a row for each step.
+_Avoid_: hang, timeout
+
 ### Federation
 
 **Installation name**:

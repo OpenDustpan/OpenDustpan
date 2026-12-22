@@ -36,7 +36,14 @@
 - [x] 7.4 Give the statements on the sweep lock connection the statement deadline (`internal/store/postgres/sweep_lock.go`). Removal test: TestSweepLockCheckEndsOnASilentConnection. Check: the same test.
 - [x] 7.5 Add the conformance cases of a second check after an earlier heartbeat and of a heartbeat at the time of the expiry. Check: `go test ./pkg/durable/durabletest/`, and the conformance suites of both stores.
 
-## 8. Definition of done
+## 8. The limit of a stuck step
 
-- [ ] 8.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
-- [ ] 8.2 `make check` with zero findings. Confirmed by: CI.
+- [x] 8.1 Count the expiries of a living holder in both stores, with `FailStuck` and its audit entry. Check: the conformance cases for 19, 20, a completed step in between and a stopped holder in `pkg/durable/durabletest/living.go`, with a rule of `mem.go` that breaks each count.
+- [x] 8.2 End a backup, a restore and a store check at the limit (`EndStuck`). Removal tests: TestStuckBackupEndsFailed, TestStuckCheckEndsFailed, and the two stuck cases of TestRestoreConformance. Check: the same tests.
+- [x] 8.3 Show `livingExpiryCount` in the two backup answers and in the CLI. Check: the status cases of TestBackupConformance and `go test ./internal/api/server ./internal/cli/client`.
+- [x] 8.4 Write the limit into ADR 298 decision 11 and `docs/reference/code-rules.md`. Check: `make docs-lint`.
+
+## 9. Definition of done
+
+- [ ] 9.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
+- [ ] 9.2 `make check` with zero findings. Confirmed by: CI.

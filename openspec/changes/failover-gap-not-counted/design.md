@@ -15,6 +15,9 @@ ADR 298 decision 11 says what a database gap must not do to durable operations a
 9. **A full database is no gap.** The code of the server in a failed connect gives the class, so a refusal because of the connection limit (53300) counts. The statement deadline in the wait for a pool connection counts too, when all connections of the pool are in use and the pool gave none to the call.
 10. **A dead session is a gap.** The functions of a long transaction return their own sentinel with no driver error. `inLongTx` marks the error as a gap when the session of the transaction ended.
 11. **The lock connection has the statement deadline.** The statements on the connection of the sweep lock run through the guarded wrapper.
+12. **A stuck step has a limit of 20 (lead, 2026-12-22).** A takeover of an operation whose holder wrote a heartbeat after the expiry adds 1 to `living_expiries`, in the transaction of the claim. The write that records a step sets it to 0. The expiry of a holder that stopped does not change it. The second check adds an expiry that it takes back only when the claim expired after the last recorded step. At 20, the runner does not run the step. It runs the function `EndStuck` of the kind, which ends the row of the domain, and ends the operation failed. The limit has no setting.
+13. **The end of a stuck step and its audit entry are one write.** The runner knows no audit log, so the port `durable.Store` gets the method `FailStuck`.
+14. **A stuck restore takes the path of every failed restore.** After the swap and before the end of the after-apply step, its cause is `ErrRestoreDataNotChecked` with the code `restore.data-not-checked`. The row keeps the state `failed` that this path writes now. A change of the end state of this path applies to a stuck restore too.
 
 ## Structure
 
@@ -38,7 +41,29 @@ type Store interface {
 	// takes back each one whose owner wrote a heartbeat after it, and returns
 	// the count that stays. Errors: ErrClaimLost when c does not hold the
 	// operation. It changes nothing on an error.
-	RecheckExpiries(ctx context.Context, c Claim) (int, error)
+	// It adds each expiry after the last recorded step to LivingExpiries.
+	RecheckExpiries(ctx context.Context, c Claim) (ExpiryCounts, error)
+	// FailStuck ends the operation of c failed with the text of stuck, and
+	// appends one audit entry in the same transaction. Errors: ErrClaimLost,
+	// and ErrInvalid for a stuck with no step or no count. A requested cancel
+	// ends the operation canceled, with no entry.
+	FailStuck(ctx context.Context, c Claim, stuck StuckStepError) error
+}
+
+// StuckStepLimit is the limit of Operation.LivingExpiries.
+const StuckStepLimit = 20
+
+type StuckStepError struct {
+	Step     string
+	Expiries int
+}
+
+type ExpiryCounts struct{ Expiries, Living int }
+
+type KindSpec struct {
+	// ...
+	// EndStuck ends the row of the domain in place of a stuck step, or nil.
+	EndStuck func(ctx context.Context, sc StepContext, cause error) error
 }
 
 // RandomDelay returns Delay(attempt) with a jitter from crypto/rand.
@@ -68,6 +93,8 @@ type RestoreEnd struct {
 }
 ```
 
+`RegistryReader.GetBackupStatus` returns `durable.ExpiryCounts` in place of the count of the expiries.
+
 `FinishRestore` returns the error of an audit entry that is not valid, and then changes nothing.
 
 Stored schema, the new table `durable_expiries`:
@@ -79,11 +106,16 @@ Stored schema, the new table `durable_expiries`:
 | `owner` | `text NOT NULL` | `TEXT NOT NULL` | the owner of that claim |
 | `expired_at_ms` | `bigint NOT NULL` | `INTEGER NOT NULL` | the expiry in Unix milliseconds, on the database clock |
 
-Primary key: `(operation_id, claim_token)`. No other index: the reads use the prefix `operation_id`.
+Table `durable_operations` gets the column `living_expiries` (`bigint` and `INTEGER`, `NOT NULL DEFAULT 0`).
+
+The answers of `GET /api/dustpan/v1/backups/{id}` and of its check get the field `livingExpiryCount` next to `expiryCount`.
+
+Primary key of `durable_expiries`: `(operation_id, claim_token)`. No other index: the reads use the prefix `operation_id`.
 
 ## Risks
 
-- An operation that never renews its claim, in a process that lives, has no limit: the heartbeat refutes each expiry. The number of attempts shows it. A cancel stops a job, and a restore before its swap. Other operations have no cancel.
+- A step that needs more than 20 claims, because it never renews and each run starts again, ends its operation failed.
+- A process that stops between the end of the domain row and `FailStuck` ends the operation with `ErrFailureRecorded` and with no entry of the stuck step. The row holds the text.
 - In a gap in which the connections stop answering and do not close, all connections of a pool can be in use. A step that waits for the pool then counts a failure.
 - The end entry of a store check follows its commit. A lost answer loses the entry. The row keeps the result.
 - The swap counts its try before it swaps. A gap in the swap uses one of the 3 tries.
