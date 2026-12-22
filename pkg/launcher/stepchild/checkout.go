@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/launcher/checkout"
@@ -86,10 +87,18 @@ func RunLimit(args []string) time.Duration {
 	return MaxRun
 }
 
-// OneReason returns text as one line of at most MaxCheckoutReason bytes. The
-// text can hold names from a repository.
+// OneReason returns text as one line of at most MaxCheckoutReason bytes. Each
+// character that does not print becomes a question mark: the text can hold names from a
+// repository, and the server refuses a reason with a control, format or separator
+// character.
 func OneReason(text string) string {
-	text = oneLine(strings.ToValidUTF8(text, "?"))
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+
+		return '?'
+	}, strings.ToValidUTF8(text, "?"))
 	if len(text) <= MaxCheckoutReason {
 		return text
 	}

@@ -104,7 +104,7 @@ The launcher cannot create, remove or signal anything that the step user owns,
 because it has no capability for it. It starts a short-lived child of itself,
 `dustpan-step-child`, for each such action. The child runs as the step user with
 an empty environment, does one action and ends. It ends after five seconds at
-most, and the launcher waits six seconds. Only the checkout has more time: 30
+most, and the launcher waits five seconds. Only the checkout has more time: 30
 minutes.
 
 | Action | What the child does |

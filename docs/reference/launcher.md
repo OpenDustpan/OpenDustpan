@@ -132,8 +132,11 @@ exit code 68.
    step user, a child of the launcher does it as that user.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
-of the launcher ends it. After any error, no step starts, and the launcher
-deletes the checkout. The reason of the phase starts with `source:`.
+of the launcher ends it. After any error, no step starts, and the reason of the
+phase starts with `source:`. The launcher then deletes the files that it wrote.
+With a step user it has five seconds for this, so many files can stay. It also
+keeps the directory when the child does not end. The log says that the directory
+stays. The launcher does not delete a file that was in the checkout before.
 
 | Limit | Value |
 | --- | --- |
@@ -232,7 +235,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. No step started. | Releases the claim. |
-| 68 | The launcher has no code for the steps, and it reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
+| 68 | The launcher has no code for the steps, or a cancel or a stop ended the work on it. It reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |

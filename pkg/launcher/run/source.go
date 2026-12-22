@@ -63,15 +63,22 @@ func (r *phaseRun) getSource(ctx context.Context, src *protocol.Source) error {
 
 	stop()
 
+	return r.endSource(ctx, err)
+}
+
+// endSource returns err, the error of the work on the source, or the reason why the
+// launcher starts no more work.
+func (r *phaseRun) endSource(ctx context.Context, err error) error {
 	// The cause says more than the call that it ended: a cancel, a lost claim or a
 	// stop. This check also refuses a stop that came after the last read of the
 	// context.
 	if why := r.stopReason(); why != "" {
-		err = errors.Join(fmt.Errorf("%w: %s", errSourceStopped, why), stuckOnly(err))
-	}
+		if err == nil {
+			// The stop came after the last file of the checkout.
+			r.removeCheckout(ctx, errSourceStopped)
+		}
 
-	if err != nil {
-		r.removeCheckout(ctx, err)
+		return errors.Join(fmt.Errorf("%w: %s", errSourceStopped, why), stuckOnly(err))
 	}
 
 	return err
@@ -133,10 +140,11 @@ func (r *phaseRun) untilStopped(ctx context.Context) (context.Context, func()) {
 }
 
 // removeCheckout removes the files that a failed checkout left. No step starts after
-// it, so a failure changes only what stays on the disk, and the log has it. A
-// checkout whose end is not proven can still write, so its directory stays.
+// it, so a failure changes only what stays on the disk, and the log has it. Files that
+// were there before the checkout are not its own, so they stay. A checkout whose end
+// is not proven can still write, so its directory stays too.
 func (r *phaseRun) removeCheckout(ctx context.Context, cause error) {
-	if errors.Is(cause, errCheckoutStuck) {
+	if errors.Is(cause, errCheckoutStuck) || errors.Is(cause, checkout.ErrNotEmpty) {
 		return
 	}
 
@@ -172,13 +180,18 @@ func (r *phaseRun) sourceFiles(ctx context.Context, src *protocol.Source) error 
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, stepchild.MaxCheckout)
+	limited, cancel := context.WithTimeout(ctx, stepchild.MaxCheckout)
 	defer cancel()
 
-	return r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
+	err = r.identity.writeCheckout(limited, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: checkout.DefaultLimits(), Millis: 0, Directory: r.checkout,
 	}, pack.read, spool.write)
+	if err != nil {
+		r.removeCheckout(ctx, err)
+	}
+
+	return err
 }
 
 // workFile is a file of the launcher that has no name: no step and no other process

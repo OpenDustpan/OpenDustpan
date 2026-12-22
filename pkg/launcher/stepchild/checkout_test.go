@@ -146,13 +146,15 @@ func TestCheckoutArguments(t *testing.T) {
 func TestCheckoutAnswerForm(t *testing.T) {
 	t.Parallel()
 
-	long, err := json.Marshal(stepchild.CheckoutAnswer{Result: "failed", Reason: "a\n" + strings.Repeat("é", 2000)})
+	long, err := json.Marshal(
+		stepchild.CheckoutAnswer{Result: "failed", Reason: "a\n\u202e\u0085\u2028" + strings.Repeat("é", 2000)},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	got, err := stepchild.ReadCheckoutAnswer(long)
-	if err != nil || !strings.HasPrefix(got.Reason, "a?é") || len(got.Reason) > stepchild.MaxCheckoutReason ||
+	if err != nil || !strings.HasPrefix(got.Reason, "a????é") || len(got.Reason) > stepchild.MaxCheckoutReason ||
 		len(got.Reason) < stepchild.MaxCheckoutReason-1 || !utf8.ValidString(got.Reason) {
 		t.Errorf(
 			"answer = %d bytes, %v; want one line of at most %d",

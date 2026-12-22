@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,9 +172,9 @@ var errBroken = errors.New("the connection broke")
 func noHeader(string) string { return "" }
 
 // notReady is the answer while the server gets the code.
-func notReady() *session.Response {
+func notReady(wait time.Duration) *session.Response {
 	resp := refusal(409, protocol.ErrorSourceNotReady)
-	resp.RetryAfter = 7 * time.Second
+	resp.RetryAfter = wait
 
 	return resp
 }
@@ -197,7 +198,7 @@ func sourceRun(t *testing.T, c *codeServer, user stepUserOf) runConfig {
 	return rc
 }
 
-// checkNoSource fails the test when the launcher left a file of the pack or the
+// checkNoSource fails the test when the launcher left a file of the pack or of the
 // checkout in its work directory, or started a step.
 func checkNoSource(t *testing.T, c *codeServer, rc runConfig) {
 	t.Helper()
@@ -206,16 +207,38 @@ func checkNoSource(t *testing.T, c *codeServer, rc runConfig) {
 		t.Errorf("the steps %q began with no source", c.begun)
 	}
 
-	entries, err := os.ReadDir(rc.workDir)
-	if err != nil {
-		t.Fatalf("read the work directory: %v", err)
-	}
+	for _, pattern := range []string{"source-*", "checkout/*"} {
+		left, err := filepath.Glob(filepath.Join(rc.workDir, pattern))
+		if err != nil {
+			t.Fatalf("list the work directory: %v", err)
+		}
 
-	for _, e := range entries {
-		if e.Name() == "checkout" || strings.HasPrefix(e.Name(), "source-") {
-			t.Errorf("the work directory still has %s", e.Name())
+		if len(left) != 0 {
+			t.Errorf("the work directory still has %q", left)
 		}
 	}
+}
+
+// openSources returns the files of a source in dir that a descriptor of this process
+// still has. A system with no /proc has none.
+func openSources(t *testing.T, dir string) []string {
+	t.Helper()
+
+	links, err := filepath.Glob("/proc/self/fd/*")
+	if err != nil {
+		t.Fatalf("list the descriptors: %v", err)
+	}
+
+	var open []string
+
+	for _, link := range links {
+		// A descriptor of another test can end before the read.
+		if name, err := os.Readlink(link); err == nil && strings.HasPrefix(name, filepath.Join(dir, "source-")) {
+			open = append(open, name)
+		}
+	}
+
+	return open
 }
 
 // eachUser gives the user of the launcher and a step user of its own.
@@ -235,7 +258,7 @@ func TestSourcePhase(t *testing.T) {
 			c := newCodeServer(t)
 			// The server did not have the pack at the exchange.
 			c.assignment.Source.PackSHA256, c.assignment.Source.PackSize = "", 0
-			c.answers = []any{notReady(), notReady(), errBroken}
+			c.answers = []any{notReady(7 * time.Second), notReady(time.Hour), errBroken}
 
 			rc := sourceRun(t, c, user)
 
@@ -255,7 +278,7 @@ func TestSourcePhase(t *testing.T) {
 					t.Errorf("list the work directory: %v", err)
 				}
 
-				left = found
+				left = slices.Concat(found, openSources(t, rc.workDir))
 
 				return nil
 			}
@@ -266,12 +289,12 @@ func TestSourcePhase(t *testing.T) {
 				t.Errorf("the step printed %q, want the file of the commit", got)
 			}
 
-			if len(waits) != 3 || waits[0] != 7*time.Second || waits[1] != 7*time.Second {
-				t.Errorf("the waits are %v, want two of 7s and one of the retry", waits)
+			if len(waits) != 3 || waits[0] != 7*time.Second || waits[1] != runner.MinLease {
+				t.Errorf("the waits are %v, want 7s, the longest wait and the wait of the retry", waits)
 			}
 
 			if len(left) != 0 {
-				t.Errorf("a step can open %q", left)
+				t.Errorf("a file of the source is open or has a name when the step runs: %q", left)
 			}
 		})
 	}
@@ -329,6 +352,13 @@ func sourceRefusals() []sourceRefusal {
 			}, protocol.ErrorSourceFailed,
 		},
 		{
+			"a hidden character in the reason", func(c *codeServer) {
+				c.answers = []any{answer(409, &protocol.Error{
+					Code: protocol.ErrorSourceFailed, Message: "a\u202eb\nc", Supported: "",
+				})}
+			}, "a?b?c",
+		},
+		{
 			"no server", func(c *codeServer) {
 				c.answers = []any{
 					errBroken,
@@ -371,6 +401,30 @@ func TestHostileDownload(t *testing.T) {
 	}
 }
 
+// TestSourceKeepsOtherFiles proves that a checkout directory with a file fails the phase,
+// and that the launcher does not delete a file that it did not write.
+func TestSourceKeepsOtherFiles(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	rc := sourceRun(t, c, asLauncher)
+	other := filepath.Join(rc.workDir, "checkout", "other")
+
+	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wantExit(t, rc, launcher.ExitSource)
+
+	if _, err := os.Stat(other); err != nil || len(c.begun) != 0 {
+		t.Errorf("the other file: %v, the steps: %q; want the file and no step", err, c.begun)
+	}
+}
+
 // TestSourceNeedsADownloader proves that a transport that cannot stream fails the phase.
 func TestSourceNeedsADownloader(t *testing.T) {
 	t.Parallel()
@@ -406,7 +460,7 @@ func TestSourceStops(t *testing.T) {
 	}{
 		{"cancel", func(c *codeServer, _ runConfig) {
 			c.renew = func(int) *session.Response {
-				return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false})
+				return answer(200, &protocol.RenewResponse{ExpiresAt: credentialExpiry(), Canceled: true, SessionOpen: false})
 			}
 		}, launcher.ExitSource, "the job was canceled"},
 		{"lost claim", func(c *codeServer, _ runConfig) {
@@ -414,13 +468,13 @@ func TestSourceStops(t *testing.T) {
 		}, launcher.ExitClaimLost, ""},
 		{
 			"stop", func(c *codeServer, rc runConfig) {
-				stop := make(chan struct{})
+				stop, wait := make(chan struct{}), c.during
 				rc.Stop = stop
 				// The stop comes while the pack is on its way.
 				c.during = func(ctx context.Context) error {
 					close(stop)
 
-					return untilEnd(ctx)
+					return wait(ctx)
 				}
 			}, launcher.ExitSource,
 			"the launcher got a stop signal",
@@ -434,13 +488,25 @@ func TestSourceStops(t *testing.T) {
 			t.Parallel()
 
 			c := newCodeServer(t)
-			c.during = untilEnd
+
+			// The download ends with the reason, and not only at the time limit.
+			ended := make(chan error, 1)
+			c.during = func(ctx context.Context) error {
+				err := untilEnd(ctx)
+				ended <- err
+
+				return err
+			}
 			rc := sourceRun(t, c, asLauncher)
 			run.SetSourceLimit(rc.Config, 20*time.Second)
 			tc.change(c, rc)
 
 			wantExit(t, rc, tc.code)
 			checkNoSource(t, c, rc)
+
+			if err := <-ended; errors.Is(err, context.DeadlineExceeded) != (tc.name == "time limit") {
+				t.Errorf("the download ended with %v", err)
+			}
 
 			if tc.reason == "" {
 				if c.finish != nil {
