@@ -24,7 +24,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -826,8 +825,9 @@ func TestKinds(t *testing.T) {
 	noHost.Err, noHost.IsNotFound = proxyBasic(), true
 	lookup.Err, lookup.IsTimeout = proxyBasic(), true
 
-	alertText := errors.New("tls: bad certificate") //nolint:err113 // The text of crypto/tls.
-	alert := &net.OpError{Op: "remote error", Net: "", Source: nil, Addr: nil, Err: alertText}
+	alert := &net.OpError{
+		Op: "remote error", Net: "", Source: nil, Addr: nil, Err: valueError("tls: bad certificate"),
+	}
 
 	for want, cause := range map[string]error{
 		"the call was canceled":                                context.Canceled,
@@ -1052,8 +1052,12 @@ func TestStandardLogger(t *testing.T) {
 		return
 	}
 
-	//nolint:gosec // The program is the test binary itself.
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStandardLogger$")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("find the test binary: %v", err)
+	}
+
+	cmd := command(exe, "-test.run=^TestStandardLogger$")
 	cmd.Env = []string{loggerChildEnv + "=1"}
 
 	out, err := cmd.CombinedOutput()
