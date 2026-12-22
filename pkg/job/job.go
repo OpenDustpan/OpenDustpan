@@ -538,11 +538,12 @@ type Job struct {
 }
 
 // Changes reports whether j can change resources, state or the code in git: its
-// spec says so, or one of its phases changes. The phases count on their own,
+// spec says so, or one of its phases is no plan phase. A phase of a kind that
+// this server does not know counts as a change. The phases count on their own,
 // because a restore or a server of another version can store phases that do not
 // match the spec, and a runner gets a phase and not a spec.
 func (j *Job) Changes() bool {
-	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind.Changes() })
+	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhasePlan })
 }
 
 // Phase is one phase of a job and its record.

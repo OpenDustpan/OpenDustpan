@@ -234,6 +234,10 @@ func testClaimHiddenChange(t *testing.T, h Harness) {
 			"apply as a drift check, missing part", job.OperationApply, job.PurposeDriftCheck, job.PhaseApply,
 			job.ErrNoSource, nil, job.ErrNoSource.Error(),
 		},
+		{
+			"plan with a phase of an unknown kind", job.OperationPlan, "", "destroy",
+			job.ErrNoSource, nil, job.ErrNoSource.Error(),
+		},
 		{"plan, late gate", job.OperationPlan, "", job.PhaseApply, nil, late, "no-applies"},
 		{"a true plan", job.OperationPlan, "", job.PhasePlan, job.ErrNoSource, late, ""},
 	} {
