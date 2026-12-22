@@ -38,7 +38,11 @@ Before each attempt, the server SHALL check that the address is still the addres
 
 #### Scenario: changed address
 - **WHEN** the stored address changed after the routing
-- **THEN** the old address gets no email
+- **THEN** the old address gets no token warning
+
+#### Scenario: notice of the change
+- **WHEN** the notice is `principal.email-changed`
+- **THEN** the server sends it only to the old address of the change that it names
 
 ### Requirement: warnings-stay-private
 
@@ -47,6 +51,18 @@ The server SHALL NOT send a `token.expiry-warning` to a subscription.
 #### Scenario: subscription with a matching filter
 - **WHEN** a subscription of the installation matches `token.*`
 - **THEN** its sink gets no warning of a token
+
+### Requirement: change-notice-stays-private
+
+The server SHALL NOT send `principal.email-changed` to a subscription, and SHALL let only the person of the change read it.
+
+#### Scenario: subscription that matches every type
+- **WHEN** a subscription of the installation matches `*`, and the address of a person changes
+- **THEN** its sink gets no notice of the change
+
+#### Scenario: person with no server grant
+- **WHEN** the address of a Developer with no grant on the server changes
+- **THEN** the old address gets the notice
 
 ### Requirement: owner-reads-the-own-warning
 

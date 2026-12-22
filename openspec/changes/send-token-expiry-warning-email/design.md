@@ -6,17 +6,17 @@ The server stores a notification for a token that expires soon. The dispatcher r
 
 1. **One value for the relay.** The package `internal/smtpsend` (NEW) has a type `Relay` with unexported fields. Only `NewRelay` makes one. It checks the host, the port, the sender address, the TLS mode and the certificate file. A server with a wrong setting stops at start, and a sender with a wrong relay cannot exist.
 2. **Static settings only.** The password is static, so the host, the port, the TLS mode, the certificate file and the user name are static too. A stored value could send the password to another server. The declarations of `smtp.host` and `smtp.port` set `StaticCredentialHost`.
-3. **TLS modes.** `starttls` connects in plain text and changes to TLS before any sign-in. If the relay does not offer STARTTLS, the send stops with `egress.ErrRefused`: it never continues in plain text. `implicit` uses TLS from the first byte. `none` sends in plain text, and works only for a loopback address or with `egress.allowPlainConnections` on. The start refuses `none` when the host is not a loopback address and the setting is off. Each send checks again, because the setting can change while the server runs. Both refusals name the relay, the setting and `opendustpan serve --allow-plain-connections`. With the setting on, a user name and a password go over the network in clear text, and the guide says so. The sender checks the resolved IP address of the open connection, not the name. It reads the setting for each connection, and a failed read counts as off.
+3. **TLS modes.** `starttls` connects in plain text and changes to TLS before any sign-in. If the relay does not offer STARTTLS, the send stops with `egress.ErrRefused`: it never continues in plain text. `implicit` uses TLS from the first byte. `none` sends in plain text, and works only for a loopback address or with `egress.allowPlainConnections` on. The start refuses `none` when the host is not a loopback address and the setting is off. Each send checks again, because the setting can change while the server runs. Both refusals name the relay, the setting and `opendustpan serve --allow-plain-connections`. At the start, only `localhost` and a literal loopback address count as loopback. `smtp.PlainAuth` of the standard library refuses a password without TLS, so the sender has its own `smtp.Auth`: it sends the password over TLS, or over a plain connection that passed this check. With the setting on, a user name and a password go over the network in clear text, and the guide says so. The sender checks the resolved IP address of the open connection, not the name. It reads the setting for each connection, and a failed read counts as off.
 4. **The certificate check has no off switch.** `smtp.caFile` adds a certificate authority. TLS 1.2 follows the installation policy (`--allow-tls12`, `--tls12-destinations`), like the LDAP client.
 5. **No free text in a header.** The sender builds the message from a struct. `From` and `To` come from `net/mail` addresses, the subject is a fixed text for each level, and `Message-ID` holds the delivery ID and the host of the public URL. The token name is in the body only. A header value with CR, LF or NUL is refused, and is not cleaned.
 6. **Two parts, English.** The body has a `text/plain` and a `text/html` part with the same text, quoted-printable. The text is a message of the new English message file of `internal/locale`. `html/template` writes the HTML, whose root has `lang="en"` and `dir="ltr"`. The header `Content-Language` is `en`. The email names the token, its ID, the expiry time in the time zone of the person (UTC when the person set none, with the name of the zone) and the page of the tokens in the console. It holds no secret, no prefix of one, and no link that acts without a sign-in.
 7. **The answer of the relay decides the class.** A 4xx answer and a network fault are `notify.ErrTemporary`. A 5xx answer is `notify.ErrPermanent`. A refused plain connection and a refused address are `egress.ErrRefused`. The log and the delivery hold the class, and the log also names the relay host and the setting that refused, for example `smtp.tls`. The text of the relay stays out of both, because it can repeat the address.
 8. **The address belongs to the sign-in.** The sign-in service writes the address in the transaction of the sign-in, with the ID of the provider that stated it. A later sign-in with another verified address replaces it at once. A sign-in with no verified address changes nothing. An unlink that ends the source of the address removes it. No route writes it.
-9. **A change is visible to the person.** A replace and a remove write an audit entry with the provider and not the address. In the same transaction, the server stores one notification `principal.email-changed`, of the severity `critical`, and one delivery to the old address. The email says that the address changed, and when. It shows a new address only as its first character and its domain, for example `d***@example.com`. The row keeps the old address and the fact that no fresh step confirmed the change. A remove also counts as a change, so an unlink before a new sign-in does not hide it. A first address is no change.
-10. **The notice to the old address has its own check.** The old address is no longer a contact of the person, so `ContactsOf` would skip the notice. For `principal.email-changed` only, `BeforeAttempt` compares the contact with the old address of the row. No other type can go to it.
+9. **One stored record for each change.** A change is a replace or a remove of the stored address, and a new address after a remove. Each change adds one row to `principal_email_changes`: an ID, the person, the old address, the time, and `confirmed`, which is false because this change has no fresh step. After a remove, the old address of the next change is the last one that was stored. So an unlink before a new sign-in gives two records and two notices to the same old address, and two quick changes give a notice to each old address. A first address is no change. The same address from another provider changes only `ProviderID`, writes an audit entry and is no change.
+10. **The notice to the old address.** `RecordEmailChange` writes the address, the change, the audit entry, the notification `principal.email-changed` (severity `critical`) and one delivery to the old address in one transaction. The notification has no `Recipients`, so the dispatcher makes no other delivery and the new address gets none. Its data holds the ID of the change and no address. With no relay, the delivery is stored as skipped with `no-sender`. Before each attempt, the server compares the person and the contact with the row of that change. `StillTrue` answers yes while the row exists, because a change stays a fact. A person who is disabled still gets the notice, and a purge of the person removes the rows. The subject is "Your email address changed". The body says when, that this address gets no more notices, and what to do: contact an administrator. It shows a new address only as its first character and its domain, for example `d***@example.com`.
 11. **A skip is a record.** A delivery to a person with no contact, or on a server with no sender, is stored in the state `skipped` with a reason. The unique key of the deliveries stays for a subscription, because the principal of a subscription can change between two rounds. A delivery to a person has a key of its own: scope, notification, contact and principal. Without the principal, two recipients with no contact, or with one shared address, would share one row. The principal of a skip for a group is `group:` and the ID of the group, and for the administrators it is `administrators`. Neither is the ID of a person. `Enqueue` accepts a delivery in the state `skipped` with a reason, no attempts and the time of the skip. A skip writes no audit entry. The person reads it in `GET /api/dustpan/v1/me/notification-deliveries`.
 12. **The check before each send.** `BeforeAttempt` calls a new port `Freshness`. For `token.expiry-warning`, the adapter reads the token by its ID. It answers no when the token is not active, when a rotation replaced it, when its owner is another principal, or when its expiry is not the expiry of the notification. The type `token.expiry-warning` still never goes to a subscription.
-13. **The owner reads the own warning.** The object of the warning is the notifications of the server, so the rule of `ScopeActions` asks for `server:observe` and `server:manage-notifications`, which a Developer does not have. `CanRead` gets one rule for `token.expiry-warning`, and it comes first: the principal reads it only when it is the current owner of the token `token.id`. No grant gives this right, and a grant does not replace it. The rule goes in the catalog of code rules and in the guide.
+13. **The owner reads the own warning.** The object of the warning is the notifications of the server, so the rule of `ScopeActions` asks for `server:observe` and `server:manage-notifications`, which a Developer does not have. `CanRead` gets one rule for `token.expiry-warning`, and it comes first: the principal reads it only when it is the current owner of the token `token.id`. No grant gives this right, and a grant does not replace it. `principal.email-changed` has the same kind of rule: only the person of the change reads it. `notify.Route` excludes both types, and both are in the catalog of notification types. The rule goes in the catalog of code rules and in the guide.
 14. **Business hours.** `notify.Quiet` with `calendar.Default()` gives the time of each attempt of a delivery to a person: at the routing, at each retry, and again directly before the send. So a retry, or a delivery that became due while the server was stopped, also waits. A wait counts as no attempt. The check before the attempt runs after the wait. A warning whose token has passed into the next level is `outdated`: the warning of that level goes at once, so the person gets one email and not two.
 15. **No sink for a delivery to a person.** `internal/notifydispatch` groups deliveries by sink and loads the sink of each. Deliveries to persons form one group with the email sender of the installation. They load no sink and no subscription, and a failure never suspends a subscription. The group has the same time limit and lease as a sink.
 16. **One email for one attempt that the relay accepted.** SMTP has no way to undo an accepted message. If the process stops after the relay accepted the message and before the record, the next claim sends it again. `Message-ID` is the same, so a mail client can show one message. The guide says that a second email is possible.
@@ -96,24 +96,38 @@ type VerifiedEmail struct {
 	At         time.Time
 }
 
-// PreviousEmail is the address before the last change, for the notice to it.
-// Confirmed says whether a fresh step confirmed the change. This change never
-// sets it to true.
-type PreviousEmail struct {
-	Address   string
-	ChangedAt time.Time
-	Confirmed bool
+// EmailChange is one replace or remove of the address, with the old address.
+type EmailChange struct {
+	ID, PrincipalID, OldAddress string
+	At                          time.Time
+	Confirmed                   bool
 }
 
-// SetVerifiedEmail stores or removes (nil) the address of the person id in the
-// transaction of a sign-in. It returns ErrNotFound for an unknown or deleted
-// principal and ErrInvalid for an address that is not one bare address.
-SetVerifiedEmail(ctx context.Context, id string, email *VerifiedEmail) error
+// EmailWrite is one write of the address with its records. Email is nil for a
+// remove. Change, Notice and Delivery are nil when the write is no change. The
+// store refuses a write that has one of the three without the others.
+type EmailWrite struct {
+	PrincipalID string
+	Email       *VerifiedEmail
+	Entry       audit.Entry
+	Change      *EmailChange
+	Notice      *notify.Notification
+	Delivery    *notify.Delivery
+}
+
+// RecordEmailChange stores w in the transaction of a sign-in or an unlink. It
+// compares the stored address with the old address of w and returns
+// ErrConcurrentModification when they differ. It returns ErrNotFound for an
+// unknown or deleted principal and ErrInvalid for an address that is not one
+// bare address.
+RecordEmailChange(ctx context.Context, w EmailWrite) error
 // VerifiedEmail returns ErrNotFound when the principal is unknown, deleted,
 // disabled or has no address.
 VerifiedEmail(ctx context.Context, id string) (VerifiedEmail, error)
-// PreviousEmail returns ErrNotFound when the address never changed.
-PreviousEmail(ctx context.Context, id string) (PreviousEmail, error)
+// EmailChange returns the change with this ID, or ErrNotFound.
+EmailChange(ctx context.Context, id string) (EmailChange, error)
+// LastEmailChange returns the newest change of the person, or ErrNotFound.
+LastEmailChange(ctx context.Context, principalID string) (EmailChange, error)
 ```
 
 Stored schema, in the baseline of each dialect:
@@ -123,16 +137,15 @@ Stored schema, in the baseline of each dialect:
 | `principals` | `verified_email` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` |
 | `principals` | `verified_email_provider_id` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` |
 | `principals` | `verified_email_at_ms` | `INTEGER` | `bigint` |
-| `principals` | `previous_email` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` |
-| `principals` | `email_changed_at_ms` | `INTEGER` | `bigint` |
-| `principals` | `email_change_confirmed` | `INTEGER NOT NULL DEFAULT 0` | `boolean NOT NULL DEFAULT false` |
 | `notification_deliveries` | `skip_reason` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` |
+
+The new table `principal_email_changes` has the columns `id` (primary key), `principal_id` (foreign key), `old_address`, `changed_at_ms` and `confirmed`, all `NOT NULL`, and an index on `(principal_id, changed_at_ms)`.
 
 The unique key of `notification_deliveries` becomes two partial unique indexes: `(scope, notification_id, subscription_id, contact)` where `subscription_id <> ''`, and `(scope, notification_id, contact, principal)` where `subscription_id = ''`.
 
 API: `GET /api/dustpan/v1/settings` lists the `smtp.*` keys with their value and source. `smtp.password` shows `"secret": true` and `"set"`. A `PATCH` of any of them answers 409 with the code that a static setting has today. Two routes are new. Both have the authorization action of `GET /api/dustpan/v1/me/preferences` and no other method.
 
-- `GET /api/dustpan/v1/me/contact` answers 200 with `{"verifiedEmail": "dev@example.com", "providerId": "<id>", "verifiedAt": "<RFC 3339, UTC>", "changedAt": null, "changeConfirmed": false}`, or with `null` in each field. It shows a person the address that the server uses.
+- `GET /api/dustpan/v1/me/contact` answers 200 with `{"verifiedEmail": "dev@example.com", "providerId": "<id>", "verifiedAt": "<RFC 3339, UTC>", "changedAt": null, "changeConfirmed": false}`, or with `null` in the first three fields when the person has no address. `changedAt` and `changeConfirmed` come from the last change and stay after a remove. It shows a person the address that the server uses.
 - `GET /api/dustpan/v1/me/notification-deliveries` answers 200 with `{"deliveries": [{"id": "<id>", "type": "token.expiry-warning", "state": "skipped", "skipReason": "no-contact", "createdAt": "<time>", "nextAttemptAt": null, "endedAt": "<time>"}], "nextCursor": null}`, newest first. It takes `limit` and `cursor` with the limits and the 400 of the other paged routes. It never holds a delivery to another person or to a subscription, and no address.
 
 No authorization action is new.
@@ -146,7 +159,7 @@ No authorization action is new.
 | store | The row holds one bare address | The same table straight to the adapter | `ErrInvalid` |
 | routing | One record for each recipient | A deleted person, a disabled person, a group, 51 recipients, two persons with one address | A skip with its reason, and one row for each person |
 | change of the address | A notice to the old address | A stolen provider account that states a new address; an unlink and then a sign-in with a new address; two changes in one hour | The old address gets one notice for each change, and the enrollment state is not confirmed |
-| before each attempt | The old address gets one type only | A token warning with the old address as its contact | A skip |
+| before each attempt | The person, the contact and the change must match | A token warning with the old address as its contact; a change of another person; a contact that differs from the row | A skip |
 | read rule | Only the owner of the token reads its warning | An administrator with every grant, the owner before a transfer, a missing `token.id` | `CanRead` answers no |
 | own deliveries | The query has the principal of the session | The ID of another person as a parameter | The answer holds the deliveries of the caller only |
 | before each attempt | `ContactsOf`, `CanRead`, `StillTrue` | An address that changed; a token that was revoked, rotated or given another owner after the routing | No email, a skip |
@@ -193,5 +206,6 @@ end
 ## Risks
 
 - A person who last signed in before this change has no address until the next sign-in. The reason `no-contact` shows it, and the guide says it.
+- An operator can turn `egress.allowPlainConnections` off through the API while `smtp.tls` is `none`. Each send then refuses, and the next restart fails with the name of the setting and the command. The guide says it.
 - An address can be old: the server learns a change only at a sign-in. A token warning holds no secret, so the harm is the name of a token and its expiry.
 - `email_verified` is a statement of the provider. The operator who trusts a provider for sign-in trusts it for this too.

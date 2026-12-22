@@ -30,7 +30,7 @@ The server SHALL read the SMTP settings only from a flag, an environment variabl
 
 ### Requirement: tls-before-credentials
 
-The email sender SHALL use TLS with a full certificate check before it sends a credential or a message.
+The email sender SHALL use TLS with a full certificate check before it sends a credential or a message, except on a plain connection to a loopback address or while `egress.allowPlainConnections` is on.
 
 #### Scenario: relay without STARTTLS
 - **WHEN** the mode is `starttls` and the relay does not offer it

@@ -4,6 +4,7 @@ Each guard task names its removal test. The removal test sends the hostile input
 
 - [ ] 0.1 Read each fact of "What main already does" on the current main. Check: the pull request body lists the differences, or says that there are none.
 - [ ] 0.2 Add the terms "verified address" and "relay" to `GLOSSARY.md`, each with its _Avoid_ line. Check: `make docs-lint` passes.
+- [ ] 0.3 Write the ADR for the exception to ADR 145 decision 15: a notice of a changed address goes to the old address. Check: the project lead accepts it, and `make docs-lint` passes.
 
 ## 1. SMTP settings and sender (#2945)
 
@@ -14,7 +15,7 @@ Each guard task names its removal test. The removal test sends the hostile input
 - [ ] 1.4 Add the message with its two parts. Check: NEW `TestMessageRefusesInjection` and NEW `TestMessageShowsHostileTextAsText`. Removal: the first test fails without the check in `newHeader`.
 - [ ] 1.5 Add the classes of the answers and the limits. Check: NEW `TestSendClasses`, NEW `TestSendIsBounded` with a silent relay and an endless line, and NEW `TestSendErrorHoldsNoRelayText`.
 - [ ] 1.6 Run the sender suite of `notifytest` for the sender. Check: `go test ./internal/smtpsend/...` passes.
-- [ ] 1.7 Refuse a plain relay at the start and at each send while the setting is off, and show the state on the settings route. Check: NEW `TestPlainRelayNeedsTheSetting` at both points: a loopback address, another host with the setting off and on, a setting that cannot be read, and a setting that changes while the server runs. Removal: it fails without either check. The error text holds the relay, the setting and the command.
+- [ ] 1.7 Refuse a plain relay at the start and at each send while the setting is off, and show the state on the settings route. Check: NEW `TestPlainRelayNeedsTheSetting` at both points: a loopback address, another host with the setting off and on, a setting that cannot be read, and a setting that changes while the server runs. Removal: it fails without either check. The error text holds the relay, the setting and the command. A sign-in to a plain relay works with the setting on, through the own `smtp.Auth`, and NEW `TestAuthRefusesAPlainConnection` sends to that layer directly.
 
 ## 2. Verified address
 
@@ -23,7 +24,9 @@ Each guard task names its removal test. The removal test sends the hostile input
 - [ ] 2.3 Store, replace and remove the address in the transaction of the sign-in and of the unlink. Check: NEW `TestSignInStoresTheVerifiedAddress` for each scenario of the spec. Each write has an audit entry that names the provider and not the address.
 - [ ] 2.4 Add the route `GET /api/dustpan/v1/me/contact`. Check: a route test for the value, for `null`, for a call with no sign-in (401) and for each other method (405). The API description is regenerated.
 - [ ] 2.5 Add `Contacts.FormatOf` with its conformance test. Check: a person with a time zone, with none, and with a zone that the server does not know (UTC).
-- [ ] 2.6 Store the old address, the time and the confirmation of a change, and send `principal.email-changed` to the old address. Check: NEW `TestOldAddressGetsTheNotice`: a replace, a remove, an unlink before a new address, a first address, and a rollback of the transaction that leaves no notice. NEW `TestOldAddressGetsNothingElse`. Removal: each fails without its guard.
+- [ ] 2.6 Add `principal_email_changes` and `RecordEmailChange`. Check: the principal suite on both stores: a write with a change and no notice, a stale old address, and a rollback that leaves no row, entry, notice or delivery.
+- [ ] 2.7 Send `principal.email-changed` to the old address. Check: NEW `TestOldAddressGetsTheNotice`: a replace, a remove, an unlink before a new address, two quick changes, a first address, the same address from another provider, a disabled person and no relay. The email holds no new address in full, and the new address gets none. NEW `TestOldAddressGetsNothingElse`. Removal: each fails without its guard.
+- [ ] 2.8 Add the read rule, the catalog entry and the exclusion from subscriptions for `principal.email-changed`. Check: NEW `TestOnlyThePersonReadsTheChange`: the person with no grant, an administrator with every grant, and a subscription that matches `*`. Removal: it fails without the rule and without the exclusion.
 
 ## 3. Delivery to a person
 
@@ -39,8 +42,8 @@ Each guard task names its removal test. The removal test sends the hostile input
 ## 4. Definition of done
 
 - [ ] 4.1 Wire the sender, the contacts and the freshness check in `pkg/dustpan`. Check: a server test with a test relay sends one email, and a server with no relay stores the skip.
-- [ ] 4.2 Add an e2e step in `e2e/tokenexpiry_test.go` on SQLite and PostgreSQL, with a test SMTP server over TLS and a sign-in with a verified address. A token with 10 days left gives one email with the level soon. After the clock moves to 2 days, one email with the level imminent follows. A rotated token gives none. The clock of the server under test starts at a business hour. This step replaces task 4.2 of the change `token-life-cycle-expiry-email-warning-email-queue`, which #5643 archives with that task open. Check: the step passes on both stores.
-- [ ] 4.3 Write `docs/guides/email.md` (NEW), and change `docs/guides/access-tokens.md`, which says that this release sends no warning email. Check: `make docs-lint` passes, and a test runs each command of the page.
+- [ ] 4.2 Add an e2e step in `e2e/tokenexpiry_test.go` on SQLite and PostgreSQL, with a test SMTP server over TLS and a sign-in with a verified address. A token with 10 days left gives one email with the level soon. After the clock moves to 2 days, one email with the level imminent follows. A rotated token gives none. A sign-in with another verified address then gives one email to the old address and none to the new one. The clock of the server under test starts at a business hour. This step replaces task 4.2 of the change `token-life-cycle-expiry-email-warning-email-queue`, which #5643 archives with that task open. Check: the step passes on both stores.
+- [ ] 4.3 Write `docs/guides/email.md` (NEW), with the clear text password of a plain relay and the failed restart after the setting is turned off, and change `docs/guides/access-tokens.md`, which says that this release sends no warning email. Check: `make docs-lint` passes, and a test runs each command of the page.
 - [ ] 4.4 Run the usability check. Check: an Operator sets up the relay from the guide alone, and a Developer finds why no email came. The transcript is in the pull request body.
 - [ ] 4.5 Get an independent security review of the final head. Check: the pull request body names the reviewed commit and the result.
 - [ ] 4.6 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI.

@@ -30,7 +30,7 @@ The server SHALL replace a stored address when a later sign-in states another ve
 
 #### Scenario: another verified address
 - **WHEN** the person signs in and the provider states another verified address
-- **THEN** the next notice goes to the new address
+- **THEN** the next token warning goes to the new address
 
 ### Requirement: change-is-announced-to-the-old-address
 
@@ -42,7 +42,15 @@ When a stored address is replaced or removed, the server SHALL write an audit en
 
 #### Scenario: unlink before the change
 - **WHEN** the link ends, and a later sign-in states a new address
-- **THEN** the old address gets a notice, and the change is not confirmed
+- **THEN** the old address gets one notice for each of the two changes, and neither change is confirmed
+
+#### Scenario: two quick changes
+- **WHEN** the address changes from A to B, and then to C before any email was sent
+- **THEN** A gets one notice and B gets one notice
+
+#### Scenario: no relay
+- **WHEN** the address changes on an installation with no SMTP relay
+- **THEN** a skipped delivery with the reason `no-sender` exists
 
 #### Scenario: first address
 - **WHEN** a person with no stored and no previous address signs in with a verified address

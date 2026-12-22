@@ -90,7 +90,8 @@ The chains come from `docs/adr/INDEX.md`.
 - Quote (25): "A personal notice of the severity `info` or `warning` waits for the business hours of the calendar of the person (ADR 140 decision 4). A `critical` notice goes at once."
 - Quote (28): "A delivery writes no entry. The delivery history is its record."
 - Quote (16): "A second enqueue of the same scope, notification, subscription and contact makes no second delivery." Effect: this rule and its key stay for a subscription. For a person, a contact belongs to one recipient, so the key of a delivery to a person also has the principal. Two persons with one shared address get one delivery each.
-- Effect: the routing and the check before each attempt follow these decisions. The 14-day warning has the severity `warning` and waits. The 3-day warning is `critical` and goes at once. A skip is a row of the delivery history, not an audit entry, and the person reads it with the new route. Conflict: none.
+- Effect: the routing and the check before each attempt follow these decisions. The 14-day warning has the severity `warning` and waits. The 3-day warning is `critical` and goes at once. A skip is a row of the delivery history, not an audit entry, and the person reads it with the new route.
+- Exception to 15: the notice `principal.email-changed` goes to an address that is no longer a contact of the person, so `ContactsOf` cannot allow it. A comparison with the stored change takes the place of `ContactsOf` for this type only. `CanRead` still runs. The project lead decided on 2026-12-22 that the old address gets this notice, and the decision is not owner-tagged. Task 0.3 records the exception in an ADR before the code. Conflict: resolved by that decision.
 
 **ADR 140: Business calendars** (not owner-tagged). Changed by: ADR 149 (decisions 1 and 18) and ADR 210.
 
