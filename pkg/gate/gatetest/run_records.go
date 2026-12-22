@@ -56,23 +56,41 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 	scope := gate.NamespaceScope("acme")
 
 	return gate.Record{
-		ID: gate.NewRecordID(), Point: gate.PointChangePlanned, Change: change, Namespace: ns, At: at,
+		SubjectID: "",
+		ID:        gate.NewRecordID(), Point: gate.PointChangePlanned, Change: change, Namespace: ns, At: at,
 		Subject: "alice", Schema: schema,
 		PathSets: []gate.PathSetVersion{{Scope: scope, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
+			UnitID: "",
 			Unit:   recordUnit(t),
 			Facts:  recordFacts(t, schema),
 			Digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			Gates: []gate.PolicyResult{
 				{
-					Policy: gate.PolicyID{Scope: gate.InstallationScope(), ID: "builtin/plan-readable"}, Version: 1,
-					Mode: gate.ModeEnforce, Outcome: gate.OutcomeDeny, Matched: false, Error: false, Diagnostic: "",
-					Skipped: false, BrokenBy: "", Message: "",
+					Final:      false,
+					Policy:     gate.PolicyID{Scope: gate.InstallationScope(), ID: "builtin/plan-readable"},
+					Version:    1,
+					Mode:       gate.ModeEnforce,
+					Outcome:    gate.OutcomeDeny,
+					Matched:    false,
+					Error:      false,
+					Diagnostic: "",
+					Skipped:    false,
+					BrokenBy:   "",
+					Message:    "",
 				},
 				{
-					Policy: gate.PolicyID{Scope: scope, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEvaluate,
-					Outcome: gate.ApprovalOutcome("dba-review"), Matched: true, Error: false, Diagnostic: "",
-					Skipped: false, BrokenBy: "audit-7", Message: "cost goes up by 150",
+					Final:      false,
+					Policy:     gate.PolicyID{Scope: scope, ID: "cost-cap"},
+					Version:    2,
+					Mode:       gate.ModeEvaluate,
+					Outcome:    gate.ApprovalOutcome("dba-review"),
+					Matched:    true,
+					Error:      false,
+					Diagnostic: "",
+					Skipped:    false,
+					BrokenBy:   "audit-7",
+					Message:    "cost goes up by 150",
 				},
 			},
 			Result: gate.ResultAwaitingApproval,
@@ -131,10 +149,21 @@ func accessRecord(t *testing.T, ns namespace.Name, subject string, limit gate.Po
 	r.Point = ""
 	r.Subject = subject
 	r.Action = "state.read"
-	r.Units[0].Gates = []gate.PolicyResult{{
-		Policy: limit, Version: 1, Mode: gate.ModeEnforce, Outcome: gate.OutcomeDeny, Matched: true, Error: false,
-		Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
-	}}
+	r.Units[0].Gates = []gate.PolicyResult{
+		{
+			Policy:     limit,
+			Version:    1,
+			Mode:       gate.ModeEnforce,
+			Outcome:    gate.OutcomeDeny,
+			Final:      false,
+			Matched:    true,
+			Error:      false,
+			Diagnostic: "",
+			Skipped:    false,
+			BrokenBy:   "",
+			Message:    "",
+		},
+	}
 	r.Requirements = nil
 	r.Result = gate.ResultDeny
 

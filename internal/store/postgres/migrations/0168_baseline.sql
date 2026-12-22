@@ -382,6 +382,7 @@ CREATE TABLE gate_break_glass_passes (
     expires_at_ms bigint NOT NULL,
     used_at_ms bigint DEFAULT 0 NOT NULL,
     used_record_id text DEFAULT ''::text NOT NULL,
+    final_gates boolean NOT NULL,
     CONSTRAINT gate_break_glass_passes_check CHECK (((expires_at_ms - issued_at_ms) = 900000)),
     CONSTRAINT gate_break_glass_passes_check1 CHECK (((used_at_ms = 0) = (used_record_id = ''::text))),
     CONSTRAINT gate_break_glass_passes_id_check CHECK ((id ~ '^bgp-[a-z0-9]{20}$'::text))

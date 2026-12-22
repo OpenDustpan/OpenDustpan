@@ -48,6 +48,9 @@ type PolicyResult struct {
 	Version int64    `json:"version"`
 	Mode    Mode     `json:"mode"`
 	Outcome Outcome  `json:"outcome"`
+	// Final is true for a final gate of the installation. A break-glass pass
+	// lets a write through such a gate only when its holder may break it.
+	Final bool `json:"final"`
 	// Matched is true when the policy matched. It is false for an error.
 	Matched bool `json:"matched"`
 	// Error is true when the engine gave a diagnostic error for the policy,
@@ -69,6 +72,10 @@ type UnitResult struct {
 	// Unit is the reference of the unit, so its JSON form is its wire
 	// form.
 	Unit UnitRef `json:"unit"`
+	// UnitID is the stable ID of the unit, or empty for a call on a unit that
+	// the server named without its ID. A new unit with the name of a deleted
+	// unit has another ID.
+	UnitID string `json:"unitID"`
 	// Facts is the fact document of the unit.
 	Facts Facts `json:"facts"`
 	// Digest is the SHA-256 of the fact document, in lowercase hex.
@@ -159,6 +166,9 @@ type Record struct {
 	At        time.Time      `json:"at"`
 	// Subject is the principal of the change or the call.
 	Subject string `json:"subject"`
+	// SubjectID is the stable ID of the principal record of Subject, or empty
+	// for a principal with no record.
+	SubjectID string `json:"principalID"`
 	// Schema is the version of the fact schema.
 	Schema SchemaVersion `json:"schema"`
 	// PathSets holds the ID and the version of each path set that the
@@ -185,6 +195,23 @@ type Record struct {
 	Count int `json:"count"`
 	// LastAt is the time of the last refusal that the record counts.
 	LastAt time.Time `json:"lastAt"`
+}
+
+// GatesInError returns the result of each enforced gate of r that gave an
+// error and that onError does not skip. These gates stopped the write.
+func (r *Record) GatesInError() []PolicyResult {
+	var out []PolicyResult
+
+	for i := range r.Units {
+		for j := range r.Units[i].Gates {
+			g := r.Units[i].Gates[j]
+			if g.Mode == ModeEnforce && g.Error && !g.Skipped {
+				out = append(out, g)
+			}
+		}
+	}
+
+	return out
 }
 
 // PathSetVersion names one version of one path set.

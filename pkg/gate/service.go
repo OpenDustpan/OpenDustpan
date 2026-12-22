@@ -85,8 +85,11 @@ type SubjectSource interface {
 }
 
 // UnitInfo is what the server keeps about a unit for the gates and the
-// access limits: its collection and its labels.
+// access limits: its stable ID, its collection and its labels.
 type UnitInfo struct {
+	// ID is the stable ID of the unit, or empty when the source keeps none. A
+	// decision record and a break-glass pass name the unit by it.
+	ID string
 	// Collection is the collection of the unit, or the empty name for a unit
 	// in no collection.
 	Collection collection.Name
@@ -94,10 +97,10 @@ type UnitInfo struct {
 	Labels []string
 }
 
-// UnitSource gives the collection and the labels of a unit with one read, so
-// that both facts come from one state of the unit.
+// UnitSource gives the stable ID, the collection and the labels of a unit with
+// one read, so that these facts come from one state of the unit.
 type UnitSource interface {
-	// Unit returns the collection and the labels of unit. It returns
+	// Unit returns the stable ID, the collection and the labels of unit. It returns
 	// ErrNotFound for a unit that does not exist.
 	Unit(ctx context.Context, unit identity.Object) (UnitInfo, error)
 }

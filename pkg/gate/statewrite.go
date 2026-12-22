@@ -12,7 +12,6 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // stateWriteSchema returns the version of the fact schema of state.write.
@@ -160,6 +159,9 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 // unitEval holds what the evaluation of one unit needs.
 type unitEval struct {
 	unit identity.Object
+	// id is the stable ID of the unit, or empty when neither the reference nor
+	// the source has one.
+	id string
 	// scopes holds the scopes whose configuration holds for the unit: its
 	// chain and the holders of the change.
 	scopes []Scope
@@ -246,7 +248,7 @@ func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPo
 // and writes the decision record. policy is the approver policy of the
 // installation, read once for the call.
 func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy ApproverPolicy) (Decision, error) {
-	passKey, setsPass, err := s.breakGlassKey(c)
+	setsPass, err := s.checkBreakGlass(c)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -269,6 +271,14 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 	run, err := s.newStateWriteRun(ctx, c, policy)
 	if err != nil {
 		return Decision{}, err
+	}
+
+	var passKey BreakGlassKey
+
+	if setsPass {
+		if passKey, err = run.breakGlassKey(); err != nil {
+			return Decision{}, err
+		}
 	}
 
 	rec := run.record()
@@ -378,6 +388,7 @@ func (r *gateRun) record() Record {
 		Namespace:    r.change.Namespace,
 		At:           at,
 		Subject:      r.change.Subject.ID,
+		SubjectID:    r.change.Subject.PrincipalID,
 		Schema:       schemaOf(r.change.Point),
 		PathSets:     pathSetVersions(r.units),
 		Units:        make([]UnitResult, 0, len(r.units)),
@@ -474,22 +485,34 @@ func (s *Service) stateWriteUnits(ctx context.Context, c Change) ([]unitEval, []
 			return nil, nil, err
 		}
 
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		facts, doc, err := stateWriteFacts(c, u, coll, labels)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		held := slices.Concat(chain, c.Holders)
-		for _, sc := range held {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
-		}
+		scopes = addScopes(scopes, held)
 
-		units = append(units, unitEval{unit: u, scopes: held, facts: facts, doc: doc, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: held, facts: facts, doc: doc, pathSets: nil})
 	}
 
 	return units, scopes, nil
+}
+
+// addScopes returns scopes with each scope of held that it lacks.
+func addScopes(scopes, held []Scope) []Scope {
+	for _, sc := range held {
+		if !slices.Contains(scopes, sc) {
+			scopes = append(scopes, sc)
+		}
+	}
+
+	return scopes
 }
 
 // checkStateChange checks the state change of c. A change is valid for a
@@ -672,7 +695,8 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res := UnitResult{
-		Unit: UnitRef{Object: u.unit}, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Result: ResultAllow,
+		Unit: UnitRef{Object: u.unit}, UnitID: u.id, Facts: u.facts, Digest: digest, Gates: []PolicyResult{},
+		Result: ResultAllow,
 	}
 	eff := &unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
@@ -769,11 +793,26 @@ func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Ans
 	return false
 }
 
+// finalInstallationGate is true for a final gate of the installation, which
+// only a pass with FinalGates lets a write through.
+func finalInstallationGate(g *Gate) bool {
+	return g.Final && g.Scope.Level() == LevelInstallation
+}
+
 // newPolicyResult returns the empty result of gate g.
 func newPolicyResult(g *Gate) PolicyResult {
 	return PolicyResult{
-		Policy: g.PolicyID(), Version: g.Version, Mode: g.Mode, Outcome: g.Outcome, Matched: false,
-		Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+		Policy:     g.PolicyID(),
+		Version:    g.Version,
+		Mode:       g.Mode,
+		Outcome:    g.Outcome,
+		Final:      finalInstallationGate(g),
+		Matched:    false,
+		Error:      false,
+		Diagnostic: "",
+		Skipped:    false,
+		BrokenBy:   "",
+		Message:    "",
 	}
 }
 
@@ -1021,15 +1060,15 @@ func factText(v any) string {
 	}
 }
 
-// breakGlassKey checks the break-glass of c and returns the key of its pass
-// and true, or false when c sets no break-glass. A pass ID that is not valid,
-// a change of more than one unit and a holder that is not the stable ID of a
-// person are a *RefusalError of the kind ErrInvalid: the input of the client
-// is bad. It returns ErrUnavailable when no store is wired, so that nothing
+// checkBreakGlass checks the break-glass of c before any read of the
+// configuration. It returns true when c sets one, and false when it does not.
+// A pass ID that is not valid, a change of more than one unit and a holder that
+// is not the stable ID of a person are a *RefusalError of the kind ErrInvalid:
+// the input of the client is bad. It returns ErrUnavailable when no store is wired, so that nothing
 // reads the configuration and no pass is used.
-func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
+func (s *Service) checkBreakGlass(c Change) (bool, error) {
 	if c.BreakGlass == "" {
-		return noBreakGlassKey(), false, nil
+		return false, nil
 	}
 
 	// Boundary check of the pass ID, by allowlist. The ID goes into the
@@ -1038,17 +1077,17 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	// header as it is and the store reads the ID by a placeholder; this check
 	// does not rely on either.
 	if err := CheckPassID(c.BreakGlass); err != nil {
-		return noBreakGlassKey(), false, breakGlassRefusal(err)
+		return false, breakGlassRefusal(err)
 	}
 
 	if _, ok := s.breakGlass.(unwiredBreakGlassStore); ok {
-		return noBreakGlassKey(), false, fmt.Errorf(
+		return false, fmt.Errorf(
 			"%w: a break-glass for a gate in error needs a pass store, and none is wired", ErrUnavailable,
 		)
 	}
 
 	if len(c.Units) != 1 {
-		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+		return false, breakGlassRefusal(fmt.Errorf(
 			"%w: a break-glass names exactly one unit, not %d", ErrInvalid, len(c.Units),
 		))
 	}
@@ -1059,17 +1098,26 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	// so that a service, an agent or a principal with no record never
 	// reaches the store with a pass.
 	if c.Subject.Kind != PrincipalPerson || c.Subject.PrincipalID == "" {
-		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+		return false, breakGlassRefusal(fmt.Errorf(
 			"%w: only a person with a principal record can use a break-glass pass", ErrInvalid,
 		))
 	}
 
-	key, err := NewBreakGlassKey(c.Subject.PrincipalID, c.Units[0], c.Operation)
+	return true, nil
+}
+
+// breakGlassKey returns the key of the pass of the run: the holder, the
+// stable ID of the unit that the evaluation read, and the operation kind. A
+// unit with no stable ID is a *RefusalError of the kind ErrInvalid.
+func (r *gateRun) breakGlassKey() (BreakGlassKey, error) {
+	u := &r.units[0]
+
+	key, err := NewBreakGlassKey(r.change.Subject.PrincipalID, u.unit.WithUnitID(u.id), r.change.Operation)
 	if err != nil {
-		return noBreakGlassKey(), false, breakGlassRefusal(err)
+		return noBreakGlassKey(), breakGlassRefusal(err)
 	}
 
-	return key, true, nil
+	return key, nil
 }
 
 // breakGlassRefusal returns the refusal of a bad break-glass input. It has no
@@ -1105,7 +1153,7 @@ func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGla
 	passed := passedRecord(*rec, r.change.BreakGlass)
 	// The time of the use is the time of the record: the store checks the
 	// window of the pass at rec.At.
-	check := passCheck(r.change.BreakGlass, key, rec.Namespace, rec.At)
+	check := passCheck(r.change.BreakGlass, key, rec)
 
 	pass, err := r.svc.breakGlass.UseBreakGlassPass(ctx, key, passed, r.change.Fence, check)
 	if err != nil {
@@ -1133,13 +1181,29 @@ func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGla
 	return true
 }
 
-// passCheck returns the check of a pass that a store found for the pass id,
-// key and namespace ns, at the time at of the use.
-func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) func(BreakGlassPass) error {
+// errPassNotFinal means that a pass that its holder got without
+// installation:break-gate-error meets a final gate of the installation in
+// error.
+var errPassNotFinal = errors.New("the break-glass pass does not pass a final gate of the installation")
+
+// passCheck returns the check of a pass that a store found for the pass id and
+// the key, for the write of rec at the time of rec.
+func passCheck(id string, key BreakGlassKey, rec *Record) func(BreakGlassPass) error {
+	ns, at := rec.Namespace, rec.At
+	final := slices.ContainsFunc(rec.GatesInError(), func(g PolicyResult) bool { return g.Final })
+
 	return func(p BreakGlassPass) error {
 		if p.ID() != id || p.Key() != key || p.Key().Namespace != ns || !p.ValidAt(at) {
 			return fmt.Errorf("%w: the store found a pass that is not for this change or is not valid",
 				ErrUnavailable)
+		}
+
+		// Defense in depth: the issue checked the final gates of the refused
+		// write. This check stays because the gates in error of this write can
+		// be other gates. It reads the gates of this evaluation, and it does
+		// not rely on the issue.
+		if final && !p.FinalGates() {
+			return errPassNotFinal
 		}
 
 		return nil
@@ -1150,6 +1214,14 @@ func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) fu
 // with a message, and replaces it with a refusal of the kind ErrUnavailable
 // for any other error of the pass.
 func (r *gateRun) refuseBreakGlass(err error) {
+	if errors.Is(err, errPassNotFinal) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The break-glass pass does not pass a final gate of the installation. "+
+				"A pass for it needs "+string(identity.ActionInstallationBreakGateError)+".")
+
+		return
+	}
+
 	if errors.Is(err, ErrNotFound) {
 		r.refusal.Messages = append(r.refusal.Messages, "No valid break-glass pass: it is missing, used or expired.")
 

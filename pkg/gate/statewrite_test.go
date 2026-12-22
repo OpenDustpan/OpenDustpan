@@ -31,7 +31,7 @@ type swUnits struct {
 }
 
 func (u swUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: u.collections[unit.String()], Labels: u.labels[unit.String()]}, nil
+	return gate.UnitInfo{ID: "", Collection: u.collections[unit.String()], Labels: u.labels[unit.String()]}, nil
 }
 
 // swSubjects gives the Subject of a principal by its subject: "alice" is a
@@ -278,12 +278,14 @@ func swEntry() audit.Entry {
 	}
 }
 
-// Where a test gate sits: on the unit under test, on its namespace, or on a
+// Where a test gate sits: on the unit under test, on its namespace, on the
+// installation, or on a
 // unit that is not under test.
 const (
 	atUnit      = "unit"
 	atNamespace = "namespace"
 	atOtherUnit = "other-unit"
+	atInstall   = "installation"
 )
 
 // swGate is a gate at state.write with the given behavior.
@@ -295,13 +297,14 @@ type swGate struct {
 	message   string
 	mode      gate.Mode
 	onError   gate.OnError
+	final     bool
 }
 
 // newSWGate returns a gate in enforce mode that fails on an error.
 func newSWGate(at, id, condition string, outcome gate.Outcome, message string) swGate {
 	return swGate{
 		at: at, id: id, condition: condition, outcome: outcome, message: message, mode: gate.ModeEnforce,
-		onError: gate.OnErrorFail,
+		onError: gate.OnErrorFail, final: false,
 	}
 }
 
@@ -328,6 +331,8 @@ func scopeAt(t *testing.T, at string) gate.Scope {
 		return gate.NamespaceScope("acme")
 	case atOtherUnit:
 		return swUnitScope(t, "other")
+	case atInstall:
+		return gate.InstallationScope()
 	default:
 		return swUnitScope(t, "web")
 	}
@@ -355,7 +360,7 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		Message:       g.message,
 		Mode:          g.mode,
 		OnError:       g.onError,
-		Final:         false,
+		Final:         g.final,
 		CheckedWith: gate.CheckedWith{
 			Engine: "test/1", Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
 		},
@@ -363,7 +368,13 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		Reads: nil,
 	}
 
-	if _, err := e.store.Gates().Put(t.Context(), obj, 0, e.fence, swEntry()); err != nil {
+	fence, entry := e.fence, swEntry()
+	if g.at == atInstall {
+		fence, entry.Namespace = namespace.Fence{Namespace: "", FailoverVersion: 0}, audit.ServerScope
+		entry.Action, entry.Object = "installation:manage-gates", "@server"
+	}
+
+	if _, err := e.store.Gates().Put(t.Context(), obj, 0, fence, entry); err != nil {
 		t.Fatalf("put gate %s: %v", g.id, err)
 	}
 }
@@ -1161,7 +1172,7 @@ var errUnitsDown = errors.New("units down")
 type swFailingUnits struct{}
 
 func (swFailingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, errUnitsDown
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errUnitsDown
 }
 
 // TestGuardFailsClosedWhenTheUnitFactsCannotBeRead checks that a unit source
@@ -1205,7 +1216,7 @@ type swUnknownUnits struct {
 }
 
 func (swUnknownUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, gate.ErrNotFound
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, gate.ErrNotFound
 }
 
 // A unit reference that resolves to nothing fails closed at state.write. The

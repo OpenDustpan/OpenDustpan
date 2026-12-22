@@ -193,6 +193,11 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 			return nil, nil, err
 		}
 
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		held := slices.Concat(chain, c.Holders)
 		for _, sc := range held {
 			if !slices.Contains(scopes, sc) {
@@ -207,7 +212,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 		f.Source = c.Source
 		f.Unit = UnitFacts{Tool: u.Tool(), Collection: coll.String(), Labels: known}
 		f.Operation = OperationFacts{Kind: c.Operation}
-		units = append(units, unitEval{unit: u, scopes: held, facts: f, doc: nil, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: held, facts: f, doc: nil, pathSets: nil})
 	}
 
 	return units, scopes, nil

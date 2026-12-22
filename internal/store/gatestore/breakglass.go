@@ -49,6 +49,7 @@ func (s *Store) IssueBreakGlassPass(
 	row := PassRow{
 		ID: pass.ID(), Holder: key.Holder, UnitID: key.UnitID, Kind: string(key.Kind),
 		Record: string(pass.Record()), Reason: pass.Reason(), IssuedAtMs: pass.IssuedAt().UnixMilli(),
+		FinalGates: pass.FinalGates(),
 	}
 
 	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) error {
@@ -105,14 +106,9 @@ func (s *Store) UseBreakGlassPass(
 			return fmt.Errorf("%w: no valid break-glass pass", gate.ErrNotFound)
 		}
 
-		loaded, loadErr := gate.LoadBreakGlassPass(found.ID, found.Reason,
-			gate.BreakGlassKey{
-				Holder: found.Holder, Namespace: ns, UnitID: found.UnitID, Kind: gate.OperationKind(found.Kind),
-			},
-			gate.RecordID(found.Record), time.UnixMilli(found.IssuedAtMs).UTC())
+		loaded, loadErr := loadPass(ns, &found)
 		if loadErr != nil {
-			// A stored row that is not a valid pass passes nothing.
-			return fmt.Errorf("%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, loadErr)
+			return loadErr
 		}
 
 		if checkErr := check(loaded); checkErr != nil {
@@ -125,6 +121,29 @@ func (s *Store) UseBreakGlassPass(
 	})
 	if err != nil {
 		return gate.BreakGlassPass{}, err
+	}
+
+	return pass, nil
+}
+
+// loadPass returns the pass of a stored row of ns. A row that is not a valid
+// pass is gate.ErrUnavailable, so that it passes nothing.
+func loadPass(ns namespace.Name, row *PassRow) (gate.BreakGlassPass, error) {
+	key := gate.BreakGlassKey{
+		Holder: row.Holder, Namespace: ns, UnitID: row.UnitID, Kind: gate.OperationKind(row.Kind),
+	}
+
+	pass, err := gate.LoadBreakGlassPass(
+		row.ID, row.Reason, key, gate.RecordID(row.Record), time.UnixMilli(row.IssuedAtMs).UTC(),
+	)
+	if err != nil {
+		return gate.BreakGlassPass{}, fmt.Errorf(
+			"%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, err,
+		)
+	}
+
+	if row.FinalGates {
+		pass = pass.WithFinalGates()
 	}
 
 	return pass, nil
