@@ -94,11 +94,11 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		}
 	}
 
-	return launchMode(argv, stderr, log)
+	return launchMode(argv, stderr, log, mask)
 }
 
 // launchMode runs one mode of the command line that launcher.Parse reads.
-func launchMode(argv []string, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
+func launchMode(argv []string, stderr io.Writer, log *slog.Logger, mask *run.LogMask) launcher.ExitCode {
 	args, err := launcher.Parse(argv)
 	if err != nil {
 		log.Error("read the command line", slog.Any("error", err))

@@ -260,18 +260,13 @@ func (noServer) Do(context.Context, *session.Request) (*session.Response, error)
 	return nil, errNoServer
 }
 
-// TestTheLogOfTheAuditIsMasked checks the mask below the logger alone: it calls
-// the audit of the binary with a token in each value, past the checks of the
-// package run.
-func TestTheLogOfTheAuditIsMasked(t *testing.T) {
-	t.Parallel()
+// maskedLogger returns the logger of the binary on out. A run with no server
+// gave token to its mask before.
+func maskedLogger(t *testing.T, out io.Writer, token string) *slog.Logger {
+	t.Helper()
 
-	var stderr bytes.Buffer
-
-	token := "dph_" + rand.Text()
 	mask := run.NewLogMask()
-	log := newLogger(&stderr, mask)
-	audit := logAudit{log: log}
+	log := newLogger(out, mask)
 	workDir, memDir := t.TempDir(), t.TempDir()
 
 	store, err := newStepState(workDir)
@@ -290,13 +285,27 @@ func TestTheLogOfTheAuditIsMasked(t *testing.T) {
 			Server: "https://dustpan.example.com", Transport: noServer{}, Release: "0.0.1", Now: nil, StepUser: nil,
 		},
 		Handoff: "", WorkDir: workDir, Path: "", Logger: log, LogMask: mask, Stop: nil, Grace: nil, RenewEvery: 0,
-		ChunkSize: 0, FlushEvery: 0, Retry: time.Millisecond, Sleep: nil, StepState: store, Audit: audit,
+		ChunkSize: 0, FlushEvery: 0, Retry: time.Millisecond, Sleep: nil, StepState: store, Audit: logAudit{log: log},
 		StepUser: nil, SecretsDir: memDir, Capabilities: run.ReadCapabilities,
 	}
 	cfg.Handoff = token
 
-	// The run gives the token to the mask, and ends because it has no server.
 	run.Run(t.Context(), cfg)
+
+	return log
+}
+
+// TestTheLogOfTheAuditIsMasked checks the mask below the logger alone: it calls
+// the audit of the binary with a token in each value, past the checks of the
+// package run.
+func TestTheLogOfTheAuditIsMasked(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+
+	token := "dph_" + rand.Text()
+	log := maskedLogger(t, &stderr, token)
+	audit := logAudit{log: log}
 
 	for name, record := range map[string]func() error{
 		"refusal": func() error { return audit.RecordStepRefusal(t.Context(), token+"/plan", token, "bad "+token) },
