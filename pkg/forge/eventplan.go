@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -59,10 +60,13 @@ type EventPlanner func(ev VerifiedEvent) (EventOperation, bool, error)
 // EventHint is the input of an operation that needs only the object of an
 // event. RepoID is the stable ID of the repository. Repo is its name at the time
 // of the event, for the calls that take a name: a person can rename a
-// repository. DeliveryID is for the record only, because no signature covers
-// it.
+// repository. APIAddress is the address of the Git host at that time: the IDs are
+// unique on one Git host only, so the operation compares it with the address of
+// the registration. DeliveryID is for the record only, because no signature
+// covers it.
 type EventHint struct {
 	Forge          Kind   `json:"forge"`
+	APIAddress     string `json:"apiAddress"`
 	InstallationID string `json:"installationID"`
 	RepoID         string `json:"repoID"`
 	Repo           string `json:"repo"`
@@ -74,10 +78,18 @@ type EventHint struct {
 // event, with an EventHint as its input.
 func HintPlanner(kind durable.Kind, version int) EventPlanner {
 	return func(ev VerifiedEvent) (EventOperation, bool, error) {
-		input, err := json.Marshal(EventHint{
-			Forge: ev.Forge, InstallationID: ev.InstallationID, RepoID: ev.RepoID, Repo: ev.Repo, ReviewID: ev.ReviewID,
-			DeliveryID: ev.DeliveryID,
-		})
+		hint := EventHint{
+			Forge: ev.Forge, APIAddress: ev.APIAddress, InstallationID: ev.InstallationID, RepoID: ev.RepoID,
+			Repo: ev.Repo, ReviewID: ev.ReviewID, DeliveryID: ev.DeliveryID,
+		}
+
+		// An operation with another hint would fail each time, and its receipt
+		// would refuse the redelivery.
+		if !hint.valid() {
+			return EventOperation{}, false, fmt.Errorf("%w: the event does not name an object", ErrInvalid)
+		}
+
+		input, err := json.Marshal(hint)
 		if err != nil {
 			return EventOperation{}, false, fmt.Errorf("encode the hint of an event: %w", err)
 		}
@@ -117,9 +129,17 @@ func ParseEventHint(input []byte) (EventHint, error) {
 
 // valid reports whether each field of h has its form.
 func (h EventHint) valid() bool {
-	return (h.Forge == KindGitHub || h.Forge == KindGitLab) && ValidNumericID(h.InstallationID) &&
+	return (h.Forge == KindGitHub || h.Forge == KindGitLab) && validHintAddress(h.APIAddress) &&
+		ValidNumericID(h.InstallationID) &&
 		ValidNumericID(h.RepoID) && ValidNumericID(h.ReviewID) && validHintRepo(h.Repo) &&
 		len(h.DeliveryID) <= maxHintTextBytes && hintDeliveryPattern.MatchString(h.DeliveryID)
+}
+
+// validHintAddress reports whether address is an https address with a host.
+func validHintAddress(address string) bool {
+	u, err := url.Parse(address)
+
+	return err == nil && len(address) <= maxHintTextBytes && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 // validHintRepo reports whether repo is a repository path with no part that

@@ -125,7 +125,7 @@ func insertEventReceipt(ctx context.Context, q *db.Queries, r *forge.EventReceip
 			return receiptWrite{}, fmt.Errorf("start the operation of the event: %w", err)
 		}
 
-		// The receipt expired and the operation did not. A stored receipt would
+		// The receipt expired, or a restore removed it, and the operation stays. A stored receipt would
 		// tell the sender that the event has an effect, and it has none.
 		if !result.started {
 			return receiptWrite{}, forge.ErrEventHandled

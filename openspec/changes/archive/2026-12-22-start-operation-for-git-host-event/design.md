@@ -30,6 +30,7 @@ type EventPlanner func(ev VerifiedEvent) (EventOperation, bool, error)
 
 type EventHint struct {
 	Forge          Kind   `json:"forge"`
+	APIAddress     string `json:"apiAddress"`
 	InstallationID string `json:"installationID"`
 	RepoID         string `json:"repoID"`
 	Repo           string `json:"repo"`
@@ -71,3 +72,4 @@ No table and no column changes.
 - No statement of the store deletes an operation today (`rg -i "DELETE FROM durable_operations" internal/store/*/queries.sql` gives no line), so a replay of a signed body starts no second operation in the same database. A restore into a new database has neither the receipts nor the ended operations, so a replay can start one there. If a later change deletes old operations, a replay can start one again. The operation reads the current object through the API before it acts, so such a replay acts on the current state and never on the state of the old event.
 - The rows of ended operations stay, as for each other kind of operation. The bound of the receipts limits the starts to about 100000 in 24 hours, and the input limit keeps each row small. A later purge of ended operations must keep the digests, or accept the replay above.
 - An operation that ended with an error does not run again from a redelivery. The delivery shows the reason `already-handled`. A new event of the same object, for example a new comment or a new push, starts a new operation.
+- A restore empties the receipts, puts the data back to the time of the backup and keeps the operations. A redelivery of an event after the restore then shows `already-handled`, and the restored data does not get its effect. Each consumer reads the current object from the Git host, so the catch-up read at the start of the server (ADR 299 decision 29) is the recovery, and not a redelivery. The change that adds that read owns it.

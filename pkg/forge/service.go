@@ -177,7 +177,8 @@ func (cfg Config) check() error {
 }
 
 // NewService returns a Service. It returns ErrMissingDependency when a
-// required dependency is missing.
+// required dependency is missing, and ErrInvalid for a planner of an event that
+// names no object.
 func NewService(cfg Config) (*Service, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err

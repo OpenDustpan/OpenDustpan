@@ -1,12 +1,17 @@
 package forge_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 )
 
@@ -59,8 +64,13 @@ func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 	}
 
 	want := forge.EventHint{
-		Forge: forge.KindGitHub, InstallationID: "101", RepoID: "44", Repo: "acme/app", ReviewID: "7",
-		DeliveryID: "delivery-1",
+		Forge:          forge.KindGitHub,
+		APIAddress:     apiURL,
+		InstallationID: "101",
+		RepoID:         "44",
+		Repo:           "acme/app",
+		ReviewID:       "7",
+		DeliveryID:     "delivery-1",
 	}
 	if hint != want {
 		t.Fatalf("hint = %+v, want %+v", hint, want)
@@ -170,10 +180,67 @@ func TestAnEventThatFailsACheckIsNotPlanned(t *testing.T) {
 
 	_, err = r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary, "Install", "999"))
 	wantRefusal(t, err, forge.EventReasonNotAssigned)
+
+	n := r.ns["acme"]
+	n.PrimaryInstallation = "us-east"
+	r.ns["acme"] = n
+
+	_, err = r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary))
+	wantRefusal(t, err, forge.EventReasonNotPrimary)
+}
+
+// TestHintPlannerRefusesAnEventWithNoObject proves that no operation starts that
+// could never read its input.
+func TestHintPlannerRefusesAnEventWithNoObject(t *testing.T) {
+	t.Parallel()
+
+	var ev forge.VerifiedEvent
+
+	ev.Forge, ev.APIAddress, ev.InstallationID, ev.DeliveryID = forge.KindGitHub, apiURL, "101", "d-1"
+
+	if _, needed, err := forge.HintPlanner(eventOpKind, 0)(ev); needed || !errors.Is(err, forge.ErrInvalid) {
+		t.Fatalf("plan = %t, %v, want ErrInvalid", needed, err)
+	}
+}
+
+// TestARefusalOfTheStoreLogsItsStep proves that the log tells a fault of the
+// configuration from a store that does not answer, with no text of the event.
+func TestARefusalOfTheStoreLogsItsStep(t *testing.T) {
+	t.Parallel()
+
+	for want, cause := range map[string]error{
+		"start-key-conflict": fmt.Errorf("start: %w", durable.ErrKeyConflict), "record": errPlan,
+	} {
+		r := newRig(t)
+		hook := r.register(t).HookID
+		r.assign(t, "101", "acme")
+		r.store.receiptErr = cause
+
+		var buf bytes.Buffer
+
+		svc, err := forge.NewService(forge.Config{
+			EventPlanners: map[forge.EventKind]forge.EventPlanner{forge.EventReview: forge.HintPlanner(eventOpKind, 0)},
+			Store:         r.store, Namespaces: r.ns, Secrets: r.sealer, Audit: r.audit,
+			Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
+			CheckLimits: nil, Logger: slog.New(slog.NewJSONHandler(&buf, nil)),
+			Now: func() time.Time { return time.UnixMilli(r.clock.Load()) },
+		})
+		if err != nil {
+			t.Fatalf("new service: %v", err)
+		}
+
+		_, err = svc.ReceiveEvent(t.Context(), hook, request(secretCanary))
+		wantRefusal(t, err, forge.EventReasonOther)
+
+		records := logRecords(t, &buf)
+		if len(records) != 1 || records[0]["step"] != want || strings.Contains(buf.String(), "acme/app") {
+			t.Fatalf("log = %s, want one line with the step %s and no repository", buf.String(), want)
+		}
+	}
 }
 
 // goodHint is the encoding of one hint.
-const goodHint = `{"forge":"github","installationID":"101","repoID":"44","repo":"acme/app",` +
+const goodHint = `{"forge":"github","apiAddress":"https://api.github.com","installationID":"101","repoID":"44","repo":"acme/app",` +
 	`"reviewID":"7","deliveryID":"d-1"}`
 
 func TestParseEventHintRefusesHostileInput(t *testing.T) {
@@ -196,6 +263,9 @@ func TestParseEventHintRefusesHostileInput(t *testing.T) {
 		"no forge":                  swap(`"forge":"github",`, ""),
 		"an unknown forge":          swap(`"github"`, `"nope"`),
 		"a wrong type":              swap(`"github"`, "1"),
+		"no address":                swap(`"apiAddress":"https://api.github.com",`, ""),
+		"a plain address":           swap("https:", "http:"),
+		"an address with a user":    swap("https://", "https://a@"),
 		"no installation":           swap(`"installationID":"101",`, ""),
 		"a hostile installation":    swap(`"101"`, `"1/../2"`),
 		"no repository ID":          swap(`"repoID":"44",`, ""),

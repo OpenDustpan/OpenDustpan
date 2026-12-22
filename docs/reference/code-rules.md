@@ -113,7 +113,7 @@ suffix" for each reason that gets this text.
   an earlier delivery is a duplicate, also when the table is at the bound,
   because it adds no row. A restore leaves the receipts and the counter empty.
 - A receipt and the operation that acts on its event commit together. An event
-  whose operation exists already, and whose receipt expired, is refused with the
+  whose operation exists already, and whose receipt is gone, is refused with the
   reason `already-handled`: nothing is stored and nothing runs.
 
 ## Break-glass accounts

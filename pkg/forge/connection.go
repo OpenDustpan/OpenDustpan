@@ -54,7 +54,7 @@ var (
 	// after it purged the receipts that expired.
 	ErrReceiptsFull = errors.New("the event receipts are at their bound")
 	// ErrEventHandled reports an event whose operation exists already: the
-	// receipt of the event expired, and the operation did not.
+	// receipt of the event expired, or a restore removed it.
 	ErrEventHandled = errors.New("the operation of the event exists already")
 	// ErrAddressChanged reports a stored credential whose address digest differs
 	// from the address and the parameters now. The server never sends such a

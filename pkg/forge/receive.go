@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -125,7 +126,7 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	case errors.Is(err, ErrEventHandled):
 		return EventReceipt{}, refuse(EventReasonHandled)
 	case err != nil:
-		s.warnEvent(ctx, "record", ev.Kind)
+		s.warnEvent(ctx, recordStep(err), ev.Kind)
 
 		return EventReceipt{}, refuse(EventReasonOther)
 	case !stored:
@@ -133,6 +134,17 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	}
 
 	return receipt, nil
+}
+
+// recordStep names the step of a failed record. A start key that names an
+// operation of another kind is a fault of the configuration, and not of the
+// store.
+func recordStep(err error) string {
+	if errors.Is(err, durable.ErrKeyConflict) {
+		return "start-key-conflict"
+	}
+
+	return "record"
 }
 
 // warnEvent logs a refusal with the reason other, so that a planner that always

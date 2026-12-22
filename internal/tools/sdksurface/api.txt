@@ -6230,7 +6230,7 @@ type pkg/forge.ConsumerNeeds struct{Consumer pkg/forge.Consumer; Missing pkg/for
 type pkg/forge.Credential struct{SetID string; Secret []byte; CreatedAt time.Time}
 type pkg/forge.Delivery struct{Trailer string; Base string; Branch string; Changes string}
 type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; RepoID string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
-type pkg/forge.EventHint struct{Forge pkg/forge.Kind "json:\"forge\""; InstallationID string "json:\"installationID\""; RepoID string "json:\"repoID\""; Repo string "json:\"repo\""; ReviewID string "json:\"reviewID\""; DeliveryID string "json:\"deliveryID\""}
+type pkg/forge.EventHint struct{Forge pkg/forge.Kind "json:\"forge\""; APIAddress string "json:\"apiAddress\""; InstallationID string "json:\"installationID\""; RepoID string "json:\"repoID\""; Repo string "json:\"repo\""; ReviewID string "json:\"reviewID\""; DeliveryID string "json:\"deliveryID\""}
 type pkg/forge.EventKind string
 type pkg/forge.EventOperation struct{Kind pkg/durable.Kind; Version int; Input []byte}
 type pkg/forge.EventPlanner func(ev pkg/forge.VerifiedEvent) (pkg/forge.EventOperation, bool, error)

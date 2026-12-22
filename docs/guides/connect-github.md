@@ -375,18 +375,19 @@ The reasons are:
 | `not-primary` | The namespace of the installation has its primary installation in another member of the federation | `GET /api/dustpan/v1/components` |
 | `secret-not-opened` | The server cannot open the stored event secret, for example after a change of the address | Register the app again (Step 1) |
 | `receipts-full` | The record of accepted deliveries holds 100000 rows | Wait: a row ends after 24 hours |
-| `already-handled` | The server started the operation of this event before, more than 24 hours ago. The delivery starts nothing, also when that operation failed | Make a new event, for example a new push or a new comment |
+| `already-handled` | The server started an operation for this event before, and no longer holds the receipt. The receipt ends after 24 hours or at a restore. The delivery starts nothing, also when that operation failed | Make a new event: push again, or close and reopen the pull request |
 | `other` | Any other failure, for example a store that does not answer | Read the server log |
 
 ### The record of a delivery
 
 For each accepted delivery the server keeps a receipt for 24 hours: the delivery
 ID, a digest of the body, the installation, the event kind, the repository and
-the pull request number. A later feature reads the receipt as a hint and reads
-the object from GitHub before it changes a record. The receipt is not state: a
-restore leaves the table empty. A redelivery from GitHub keeps its delivery ID, so
-the server drops it. A body that is sent again with a new delivery ID is dropped for
-the same 24 hours, because the delivery ID is not under the signature.
+the pull request number. The receipt only marks the event as
+taken, and the server reads the object from GitHub before it changes a record. The
+receipt is not state: a restore leaves the table empty. A redelivery from GitHub
+keeps its delivery ID, so the server drops it. A body that is sent again with a
+new delivery ID is dropped for the same 24 hours, because the delivery ID is not
+under the signature.
 
 The check for a repeat covers 24 hours only. GitHub signs no timestamp. A person
 who holds a signed delivery, for example from a leaked log, can send it again
