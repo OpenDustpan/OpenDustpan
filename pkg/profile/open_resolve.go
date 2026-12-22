@@ -244,10 +244,12 @@ func (s *Service) accessEntry(a *Actor, in OpenInput, root Profile, reads []prof
 
 // accessRefusedEntry makes the audit entry of a denied or refused open: the
 // kind access with the outcome and no value.
-func (s *Service) accessRefusedEntry(a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome) audit.Entry {
+func (s *Service) accessRefusedEntry(
+	a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome, reason string,
+) audit.Entry {
 	e := s.entry(a, record{
 		ns: ns, action: identity.ActionProfileOpen, id: root.ID, name: root.Name, rev: 0,
-		kind: audit.KindAccess, reason: "",
+		kind: audit.KindAccess, reason: reason,
 	})
 	e.Outcome = outcome
 
@@ -275,7 +277,7 @@ func (s *Service) recordAccessRefused(
 		return
 	}
 
-	e := s.accessRefusedEntry(a, ns, root, outcome)
+	e := s.accessRefusedEntry(a, ns, root, outcome, "")
 
 	s.appendRefused(ctx, fence, e)
 }

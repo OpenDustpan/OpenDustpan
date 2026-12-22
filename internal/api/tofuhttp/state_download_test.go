@@ -96,6 +96,7 @@ func newDownloadHandler(t *testing.T, p identity.Principal, store audit.Store) h
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  kindAuth{p: p},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -239,6 +240,7 @@ func TestStateReadAnswersNoContentWhenTheEntryIsLost(t *testing.T) {
 	var failures int
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  kindAuth{p: downloadPrincipal(identity.KindPerson, identity.CredentialAccessToken, "")},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -282,6 +284,7 @@ func TestStateReadNeedsTheSecretAction(t *testing.T) {
 	viewer := downloadPrincipal(identity.KindPerson, identity.CredentialAccessToken, "")
 	viewer.Subject, viewer.Admin = "bob", false
 	viewerHandler, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  kindAuth{p: viewer},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),

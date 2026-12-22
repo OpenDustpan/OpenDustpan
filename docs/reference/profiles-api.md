@@ -96,7 +96,8 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-A key under `values` is never empty. A document has no `!!binary` value: write
+A key under `values` is never empty. No map holds two forms of one key, such as `1`
+and `0x1`, or `null` and `~`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
@@ -105,13 +106,20 @@ starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 server writes the document again from its tree when the document has a
 `$secret` or an entry with no ID. Each value and the order of keys stay. The
 spacing and the quotes can change, and a folded text (`>`) becomes a literal text
-(`|`). Comments stay, but one in an empty map or list can go, and one in a nested
-list can move.
+(`|`). Comments stay, but one in an empty map or list, or beside a tag with no
+value, can go, and one in a nested list can move. The server refuses a text that it
+cannot write again with the same values, for example a `|+` text at the end of
+`values` with a comment after it. Write such a text in double quotes.
+
+A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
+reads `#b` as a comment, so the server refuses the save. Write a secret that holds
+` #`, or that starts with `#`, in double quotes.
 
 A document has at most 256 KiB, with the IDs that the server adds. It has at most
 4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator
 blocks and 32 imports. The path of a value, its keys with a dot between them, has at
-most 512 bytes. A namespace has at most 1,000 profiles. An answer with status 422 names the limit.
+most 512 bytes. A namespace has at most 1,000 profiles. An answer with status 422
+names the limit. For a path, it also gives the line and the start of the path.
 
 ### Access of a secret
 
@@ -373,10 +381,18 @@ curl -s -H "Authorization: token $TOKEN" \
 `?path=region` reads one path. An unknown path answers 404. The answer has
 `Cache-Control: no-store`, because it can hold secrets.
 
-A read checks `profile:open` again. After the grant ends, the read answers
-403 and deletes the session. A read by another principal answers 404: it never
-shows that the session exists. A session that ended answers 404. A forged ID
-answers 404.
+A read checks `profile:open` again on the profile and on each profile that the
+open imported. After one of these grants ends, the read answers 403 and
+deletes the session. A new grant does not bring the session back. The audit
+entry of the delete has the reason `the server deletes the open session after
+a denied read`. If the delete fails, the
+reason is `the server could not delete the open session after a denied read`.
+The session then stays until it expires, and each read of it checks the grants
+again. If the session ended at the same time, the reason is `the open session
+ended before the denied read could delete it`.
+
+A read by another principal answers 404: it never shows that the session
+exists. A session that ended answers 404. A forged ID answers 404.
 
 ## Routing changes
 

@@ -27,14 +27,35 @@ func checkKeys(n *yaml.Node) error {
 			return fmt.Errorf("%w: line %d: binary keys are not allowed", ErrInvalid, k.Line)
 		}
 
-		if keys[k.Value] {
+		same, err := keyValueOf(k)
+		if err != nil {
+			return err
+		}
+
+		if keys[k.Value] || keys[same] {
 			return fmt.Errorf("%w: line %d: key %q is twice in one map", ErrInvalid, k.Line, k.Value)
 		}
 
-		keys[k.Value] = true
+		keys[k.Value], keys[same] = true, true
 	}
 
 	return nil
+}
+
+// keyValueOf returns the text of the value of the key k. It is one text for 1 and 0x1,
+// and for null and ~. A map of an open holds only one of two such keys, so the last one
+// would replace the value of the first one.
+func keyValueOf(k *yaml.Node) (string, error) {
+	if k.ShortTag() == tagStr {
+		return k.Value, nil
+	}
+
+	var v any
+	if err := k.Decode(&v); err != nil {
+		return "", fmt.Errorf("%w: line %d: the key does not fit its tag", ErrInvalid, k.Line)
+	}
+
+	return fmt.Sprint(v), nil
 }
 
 // checkPlain refuses an alias, a binary value and a duplicate key, at any depth.
@@ -146,7 +167,7 @@ func checkBlocks(n *yaml.Node, key string, limit int) error {
 	for i := 0; i < len(n.Content); i += pairSize {
 		block := n.Content[i+1]
 
-		if use := useOf(block); use == nil || use.Kind != yaml.ScalarNode {
+		if use := useOf(block); use == nil || use.Kind != yaml.ScalarNode || use.ShortTag() == tagNull {
 			return fmt.Errorf("%w: %s.%s must be a map with a \"use\" key", ErrInvalid, key, n.Content[i].Value)
 		}
 	}
@@ -238,8 +259,8 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 
 		child := joinPath(path, n.Content[i].Value)
 		if len(child) > MaxPathBytes {
-			return fmt.Errorf("%w: line %d: the path of a value is longer than %d bytes", ErrLimit,
-				n.Content[i].Line, MaxPathBytes)
+			return fmt.Errorf("%w: line %d: the path of a value that starts with %.40q is longer than %d bytes",
+				ErrLimit, n.Content[i].Line, child, MaxPathBytes)
 		}
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
@@ -271,6 +292,10 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 
 	for i := 0; i < len(n.Content); i += pairSize {
 		form, err := e.setField(n.Content[i].Value, n.Content[i+1])
+		if err == nil {
+			err = checkSecretComment(n.Content[i], n.Content[i+1])
+		}
+
 		if err != nil {
 			return Entry{}, fmt.Errorf("%s: %w", path, err)
 		}
@@ -300,6 +325,19 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 	}
 
 	return e, nil
+}
+
+// checkSecretComment refuses a secret with no quotes and a comment on its line. In
+// "$secret: a #b", YAML reads the secret a and the comment "#b". The end of a password
+// would be lost, and the server would store it as a comment in plain text. The error
+// does not quote the text.
+func checkSecretComment(key, val *yaml.Node) error {
+	if key.Value != keySecret || val.Style != 0 || key.LineComment == "" && val.LineComment == "" {
+		return nil
+	}
+
+	return fmt.Errorf("%w: line %d: %s has no quotes and a comment on its line: write the secret in double "+
+		"quotes, or write the comment on the line above", ErrInvalid, key.Line, keySecret)
 }
 
 // setField reads one key of an entry map into e. It reports whether the key
@@ -361,7 +399,10 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 			return fmt.Errorf("%w: %s must be text", ErrInvalid, key)
 		}
 
-		e.Description = val.Value
+		// YAML has more than one text for a null, and a save can write another one.
+		if val.ShortTag() != tagNull {
+			e.Description = val.Value
+		}
 
 		return nil
 	case keyType:
