@@ -941,14 +941,35 @@ func TestCleanupKeepsTheRecordOfADelete(t *testing.T) {
 	}
 }
 
+// entryTexts returns the kind, the outcome and the reason of each entry, with
+// the commit or the review request that it names.
+func (w *world) entryTexts() []string {
+	texts := make([]string, 0, len(w.entries))
+
+	for i := range w.entries {
+		e := &w.entries[i]
+		parts := []string{fmt.Sprintf("%s %s, %s", e.Kind, e.Outcome, e.Reason)}
+
+		for _, c := range e.Changes {
+			if c.Key == "commit" || c.Key == "reviewRequest" {
+				parts = append(parts, c.New)
+			}
+		}
+
+		texts = append(texts, strings.Join(parts, " "))
+	}
+
+	return texts
+}
+
 // TestCleanupEntries checks the kind, the outcome and the text of each entry,
 // and the commit and the review request that it names.
 func TestCleanupEntries(t *testing.T) {
 	t.Parallel()
 
 	const (
-		closes  = "change success: the job ended with the state failed: the close of its review request starts 7"
-		deletes = "change success: the job ended with the state failed: the delete of its branch starts " + made
+		closes  = "change success, the job ended with the state failed: the close of its review request starts 7"
+		deletes = "change success, the job ended with the state failed: the delete of its branch starts " + made
 	)
 
 	for name, tt := range map[string]struct {
@@ -958,25 +979,25 @@ func TestCleanupEntries(t *testing.T) {
 		"a delete": {func(*world) {}, []string{closes, deletes}},
 		"a merge": {
 			func(w *world) { w.review.State, w.review.MergeCommit = forge.ReviewMerged, merged },
-			[]string{"change success: the cleanup changed nothing: a person merged the review request as commit " + merged},
+			[]string{"change success, the cleanup changed nothing: a person merged the review request as commit " + merged},
 		},
 		"an untrusted commit": {
 			func(w *world) { w.untrusted = true },
-			[]string{"security denied: the cleanup changed nothing: a commit with the trailer of the job is not from " +
+			[]string{"security denied, the cleanup changed nothing: a commit with the trailer of the job is not from " +
 				"the server, so the branch stays as evidence"},
 		},
 		"no permission": {
 			func(w *world) { w.authz = identity.ErrDenied },
-			[]string{"change denied: denied: " + cleaner + " may not job:clean-up"},
+			[]string{"change denied, denied: " + cleaner + " may not job:clean-up"},
 		},
 		"a connection that is gone": {
 			func(w *world) { w.openErr = forge.ErrConnectionNotFound },
-			[]string{"change failure: the cleanup cannot see the branch: the Git host connection cannot do the " +
+			[]string{"change failure, the cleanup cannot see the branch: the Git host connection cannot do the " +
 				"cleanup, so the branch can still exist"},
 		},
 		"a push during the delete": {
 			func(w *world) { w.before["DeleteBranch"] = func() { w.heads[jobBranch] = pushed } },
-			[]string{closes, deletes, "change failure: the delete of the branch changed nothing: a person pushed to " +
+			[]string{closes, deletes, "change failure, the delete of the branch changed nothing: a person pushed to " +
 				"the branch during the delete"},
 		},
 	} {
@@ -990,21 +1011,7 @@ func TestCleanupEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got := make([]string, 0, len(w.entries))
-
-			for i := range w.entries {
-				e := &w.entries[i]
-				text := fmt.Sprintf("%s %s: %s", e.Kind, e.Outcome, e.Reason)
-
-				for _, c := range e.Changes {
-					if c.Key == "commit" || c.Key == "reviewRequest" {
-						text += fmt.Sprintf(" %v", c.New)
-					}
-				}
-
-				got = append(got, text)
-			}
-
+			got := w.entryTexts()
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("entries = %q, want %q", got, tt.want)
 			}

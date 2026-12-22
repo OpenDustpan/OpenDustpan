@@ -72,15 +72,8 @@ func TestTheRecordRulesCheckTheirInput(t *testing.T) {
 		}
 	}
 
-	if _, err := job.BeginCommitRecord(
-		newJob(job.PhasePlan, job.StateRunning),
-		key,
-		good,
-		time.UnixMilli(1),
-	); !errors.Is(
-		err,
-		job.ErrInvalid,
-	) {
+	_, err := job.BeginCommitRecord(newJob(job.PhasePlan, job.StateRunning), key, good, time.UnixMilli(1))
+	if !errors.Is(err, job.ErrInvalid) {
 		t.Errorf("BeginCommitRecord in a plan phase = %v, want ErrInvalid", err)
 	}
 
@@ -94,12 +87,8 @@ func TestTheRecordRulesCheckTheirInput(t *testing.T) {
 		j := newJob(job.PhaseDeliver, job.StateFailed)
 		j.Intent = &good
 
-		if _, err := job.SetCleanupRecord(
-			j,
-			c,
-			time.UnixMilli(1),
-		); !errors.Is(err, job.ErrInvalid) ||
-			j.Cleanup != nil {
+		_, err := job.SetCleanupRecord(j, c, time.UnixMilli(1))
+		if !errors.Is(err, job.ErrInvalid) || j.Cleanup != nil {
 			t.Errorf("%s: SetCleanupRecord = %v, want ErrInvalid", name, err)
 		}
 	}
