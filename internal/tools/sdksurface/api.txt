@@ -5384,6 +5384,7 @@ func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, ha
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
 func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
+func pkg/runner/runnertest.FinishRetired(t *testing.T, h pkg/runner/runnertest.Harness, finish func(ctx context.Context, fence pkg/namespace.Fence, id string) error, maintain func(on bool) error)
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
 func pkg/runner/runnertest.RunPoolProxyStore(t *testing.T, newHarness pkg/runner/runnertest.ProxyFactory)
 func pkg/savedview.NewID() pkg/savedview.ID
@@ -7511,7 +7512,7 @@ type pkg/runner/protocol.Work struct{Operation string "json:\"operation\""; Toke
 type pkg/runner/runnertest.Canceler interface{Cancel(ctx context.Context, c pkg/durable.Claim) error; CancelAged(ctx context.Context, c pkg/durable.Claim, age time.Duration) error; CancelUntimed(ctx context.Context, c pkg/durable.Claim) error}
 type pkg/runner/runnertest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); ClaimLease(ctx context.Context, kind pkg/durable.Kind, owner string, lease time.Duration) (pkg/durable.Claim, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); End(ctx context.Context, c pkg/durable.Claim) error; Shorten(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Takeover(ctx context.Context, c pkg/durable.Claim) (pkg/durable.Claim, error); UsePool(ctx context.Context, fence pkg/namespace.Fence, id string) error}
 type pkg/runner/runnertest.Factory func(t *testing.T) pkg/runner/runnertest.Harness
-type pkg/runner/runnertest.Harness struct{Pools pkg/runner.PoolStore; Members pkg/runner.MemberStore; Sessions pkg/runner.SessionStore; Domain pkg/runner/runnertest.Domain; Canceler pkg/runner/runnertest.Canceler; Sweeps pkg/runner.SweepClaimStore; SweepStarter pkg/runner/runnertest.SweepStarter}
+type pkg/runner/runnertest.Harness struct{Pools pkg/runner.PoolStore; Members pkg/runner.MemberStore; Sessions pkg/runner.SessionStore; Domain pkg/runner/runnertest.Domain; Canceler pkg/runner/runnertest.Canceler; Sweeps pkg/runner.SweepClaimStore; SweepStarter pkg/runner/runnertest.SweepStarter; Records pkg/idempotency.Store}
 type pkg/runner/runnertest.ProxyFactory func(t *testing.T) pkg/runner/runnertest.ProxyHarness
 type pkg/runner/runnertest.ProxyHarness struct{Pools pkg/runner.PoolStore; Proxy pkg/runner.PoolProxyStore; Domain pkg/runner/runnertest.Domain}
 type pkg/runner/runnertest.SweepStarter interface{StartOperation(ctx context.Context, kind pkg/durable.Kind, key string) (pkg/durable.ID, error)}

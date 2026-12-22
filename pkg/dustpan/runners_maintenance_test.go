@@ -104,7 +104,7 @@ func TestRunnerControlMaintenanceReplay(t *testing.T) {
 		return dustpan.WithIdempotencyStore(s.Idempotency(testWrapper(t)))
 	})
 	rows := seedRunnerRows(t, st)
-	send := func(action string, status int, replay string) {
+	send := func(action, key string, status int, replay string) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(
 			t.Context(),
@@ -113,22 +113,26 @@ func TestRunnerControlMaintenanceReplay(t *testing.T) {
 			nil,
 		)
 		req.Header.Set("Authorization", "token "+runnerAdminToken)
-		req.Header.Set("Idempotency-Key", "maintenance-test")
+		req.Header.Set("Idempotency-Key", key)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != status || rec.Header().Get("Idempotent-Replayed") != replay {
 			t.Fatalf("%s status %d, want %d with replay %q", action, rec.Code, status, replay)
 		}
 	}
-	send("drain", http.StatusNoContent, "")
-	send("drain", http.StatusNoContent, "true")
+	const key = "maintenance-test"
+	send("drain", key, http.StatusNoContent, "")
+	send("drain", key, http.StatusNoContent, "true")
 	if err := st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
 		t.Fatal(err)
 	}
 	waitForRunnerAPIStatus(t, h, http.StatusServiceUnavailable)
-	send("drain", http.StatusServiceUnavailable, "")
-	send("retire", http.StatusNoContent, "")
-	send("retire", http.StatusNoContent, "true")
+	send("drain", key, http.StatusServiceUnavailable, "")
+	send("retire", key, http.StatusNoContent, "")
+	send("retire", key, http.StatusNoContent, "true")
+	// A new key on a retired runner changes nothing and still stores its answer.
+	send("retire", "maintenance-test-2", http.StatusNoContent, "")
+	send("retire", "maintenance-test-2", http.StatusNoContent, "true")
 }
 
 // TestRunnerManagementInMaintenanceMode proves that only the routes which

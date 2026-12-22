@@ -1663,8 +1663,10 @@ func validRunnerEntries(fence namespace.Fence, e []audit.Entry) error {
 }
 
 // finishRetired runs after a no-op rolled back the provisional journal entry.
-// Check the fence, membership and retirement again in the transaction that
-// stores the answer. A restore between the transactions can change all three.
+// Defense in depth: it checks the fence, membership and retirement again in the
+// transaction that stores the answer. It does not rely on the checks of the
+// handler and of the first transaction, because a restore or a failover between
+// the transactions can change all three.
 func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id string) error {
 	if _, ok := idempotency.CompletionFrom(ctx); !ok {
 		return nil
@@ -1737,6 +1739,8 @@ func (r *Runners) inRunnerTx(
 	return r.inRunnerWrite(ctx, fence, e, appendRunnerAudit, fn)
 }
 
+// inRunnerWrite is inRunnerTx with the last step of the transaction as finish,
+// which appends the entries e.
 func (r *Runners) inRunnerWrite(ctx context.Context, fence namespace.Fence, e []audit.Entry,
 	finish func(context.Context, *db.Queries, []audit.Entry) error, fn func(q *db.Queries, nsID string) error,
 ) error {

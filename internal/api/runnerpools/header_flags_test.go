@@ -180,6 +180,44 @@ func checkControlHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior)
 	checkDenialEntries(t, log.denied(), 1, refusal.ReasonPolicy, "acme")
 }
 
+// TestControlRefusesAKeyWithoutRecords proves that a handler with no replay
+// records refuses a key before it changes the runner.
+func TestControlRefusesAKeyWithoutRecords(t *testing.T) {
+	t.Parallel()
+
+	e := newEnvServing(t, openSQLite, func(_ stores, opts *serveOptions) {
+		opts.mutate = func(cfg *runnerpools.Config) { cfg.Idempotency = nil }
+	})
+	pool := e.createPool()
+
+	rn := e.newRunner("builder")
+	if status, _ := rn.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatal("join failed")
+	}
+
+	for _, action := range []string{"drain", "retire"} {
+		req := httptest.NewRequestWithContext(
+			t.Context(), http.MethodPost, "/api/dustpan/v1/namespaces/acme/runners/"+rn.id+"/"+action, http.NoBody,
+		)
+		req.Header.Set("Authorization", "token "+adminToken)
+		req.Header.Set("Idempotency-Key", "no-records")
+
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest ||
+			!strings.Contains(rec.Body.String(), errcode.RequestIdempotencyKeyUnsupported) {
+			t.Fatalf("%s = %d %s, want 400 %s", action, rec.Code, rec.Body.String(),
+				errcode.RequestIdempotencyKeyUnsupported)
+		}
+	}
+
+	got, err := e.store.runners.Runner(t.Context(), rn.id)
+	if err != nil || got.Draining || !got.RetiredAt.IsZero() {
+		t.Fatalf("runner after refused requests = %+v, %v, want it unchanged", got, err)
+	}
+}
+
 // answer is what the handler answers to one probe.
 type answer struct {
 	status int

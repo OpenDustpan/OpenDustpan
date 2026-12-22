@@ -261,8 +261,13 @@ func (rt Route) takesKey() bool {
 	return rt.Method == http.MethodPost && (rt.Path == drainPath || rt.Path == retirePath)
 }
 
-// keyedControl runs after authorization. Check membership and writability
-// even for a replay. The first request checks both again at the write.
+// keyedControl runs after authorization.
+//
+// Defense in depth: it checks the membership of the runner and that the
+// namespace is writable here, before a replay, which reaches no store write.
+// The first request does not rely on these checks: the handler of the route
+// finds the runner again, and the store checks the fence and the namespace of
+// the runner in the transaction of the write.
 func (h *Handler) keyedControl(w http.ResponseWriter, r *http.Request, rt Route, c *call) {
 	ctx := r.Context()
 	if h.idem == nil {
