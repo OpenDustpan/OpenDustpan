@@ -209,6 +209,7 @@ type settings struct {
 	secretKeys      secret.KeyStore
 	secretWrapper   secret.Wrapper
 	streamStop      *streamStop
+	pollStop        *pollStop
 	workspaceStore  workspace.Store
 	stateStore      workspace.StateStore
 	blobStore       blob.Store
@@ -727,6 +728,9 @@ type Server struct {
 	// starts. drainPeriod is the length of the drain.
 	ready       *readiness
 	drainPeriod time.Duration
+	// polls ends the waiting polls of the runners when Run shuts down the HTTP
+	// server.
+	polls *pollStop
 	// auditChainEvery is the period of the audit chain check: the schedule
 	// audit-chain-check, or the loop of each instance without a durable
 	// store.
@@ -869,6 +873,7 @@ func defaultSettings() *settings {
 		secretKeys:              nil,
 		secretWrapper:           nil,
 		streamStop:              &streamStop{stopped: atomic.Bool{}},
+		pollStop:                newPollStop(),
 		workspaceStore:          nil,
 		stateStore:              nil,
 		blobStore:               nil,
@@ -1325,7 +1330,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
 		observed: observed,
 		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
+		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
@@ -2637,7 +2642,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 // newHTTPServer returns the HTTP server that serves the handler on ln.
 func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server {
-	return &http.Server{
+	srv := &http.Server{
 		Addr:              ln.Addr().String(),
 		Handler:           s.handler,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -2645,6 +2650,12 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		MaxHeaderBytes:    maxHeaderBytes,
 		TLSConfig:         tlsCfg,
 	}
+
+	if s.polls != nil {
+		srv.RegisterOnShutdown(s.polls.stop)
+	}
+
+	return srv
 }
 
 // startBackupWorker claims and runs backup, restore and store check operations

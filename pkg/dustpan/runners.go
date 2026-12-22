@@ -388,7 +388,7 @@ func newRunnerHandler(
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
-		ServerURL: publicURL, Now: cfg.now, PollInterval: 0,
+		ServerURL: publicURL, Now: cfg.now, PollInterval: 0, Stopping: cfg.pollStop.ch,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,

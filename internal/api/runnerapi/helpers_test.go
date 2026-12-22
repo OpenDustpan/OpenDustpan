@@ -508,6 +508,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		ServerURL:                  serverURL,
 		Now:                        opts.now,
 		PollInterval:               20 * time.Millisecond,
+		Stopping:                   nil,
 		DenialLimiter:              nil,
 		Plans:                      nil,
 		Artifacts:                  nil,

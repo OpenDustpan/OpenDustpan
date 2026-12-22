@@ -418,6 +418,10 @@ func (h *Handler) waitForWork(
 		select {
 		case <-ctx.Done():
 			return
+		case <-h.stopping:
+			w.WriteHeader(http.StatusNoContent)
+
+			return
 		case <-deadline.C:
 			w.WriteHeader(http.StatusNoContent)
 
