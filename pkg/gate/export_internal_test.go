@@ -49,7 +49,6 @@ func OwnershipChangeStep(stored, next OwnershipRule) OwnershipStep {
 
 // OwnershipDeleteStep exposes the rule of a delete.
 func OwnershipDeleteStep(stored OwnershipRule) OwnershipStep { return ownershipDeleteStep(stored) }
-||||||| BASE
 
 // ChangedPaths exposes the paths of a change to black-box tests.
 type ChangedPaths = changedPaths
