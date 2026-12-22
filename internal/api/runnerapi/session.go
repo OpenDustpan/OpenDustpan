@@ -66,7 +66,7 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 	c.body = body
 
 	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
-	if err = decodeBody(c.body, &req); err != nil {
+	if c.handoffIgnored, err = decodeBody(c.body, &req); err != nil {
 		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
 
@@ -658,6 +658,8 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	resp, err := h.sessionResponse(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -1055,7 +1057,7 @@ func (h *Handler) readStepEnd(
 		CleanupMode: "", SweepFailure: "", RunAs: nil, HelperDenials: nil,
 	}
 
-	err := decodeBody(c.body, &req)
+	ignored, err := decodeBody(c.body, &req)
 	if err == nil {
 		err = checkStepEnd(&req)
 	}
@@ -1066,6 +1068,8 @@ func (h *Handler) readStepEnd(
 
 		return req, nil, false
 	}
+
+	h.noteRunner(r.Context(), c.session.Runner, ignored)
 
 	runAs, ok := h.readRunAs(w, r, c, &req)
 
@@ -1807,14 +1811,17 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	req := protocol.Finish{Succeeded: false, Message: ""}
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.finish.refused", c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if err := checkFinishMessage(req.Message); err != nil {
+	h.noteRunner(ctx, c.session.Runner, ignored)
+
+	if err = checkFinishMessage(req.Message); err != nil {
 		h.writeError(ctx, w, err)
 
 		return

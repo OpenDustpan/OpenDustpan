@@ -98,10 +98,19 @@ code `version-ahead`, and an older one gets 426 with `version-unsupported`.
 
 The rules of a request body apply to each JSON body of `/runner/v1`. The body
 is one JSON object and nothing after it, apart from whitespace. Each member
-name is exactly the name in this page, in the same letter case, and occurs one
-time. The server does not accept a member that the request does not have, or
-text that is not valid UTF-8. A body that breaks a rule gets 400 with the code
-`invalid`. The server does not run the requested operation.
+name of this page has the same letter case as in this page, and each member
+occurs one time. The text is valid UTF-8. A body that breaks a rule gets 400
+with the code `invalid`. The server does not run the requested operation.
+
+The server ignores a member that it does not know, because a later release of
+the runner or the launcher can send one. The server then writes one log line at
+the level `debug` for each runner, or for the workspace of a claim. The line has
+the number of the ignored members. It has no name and no value of one. A server
+writes the line again after a restart. The objects `stepUser` and `runAs` name
+the user of a step, so they accept only the keys `uid` and `gid`.
+
+A runner and a launcher also ignore a member of an answer that they do not know.
+A new member that changes what a phase does raises the assignment version.
 
 For join, rotate, heartbeat, poll, claim release, plan commit, finish and
 credentials, a body that fails to decode also produces a denial in the
@@ -769,7 +778,7 @@ Each answer with a status of 400 or more has the body
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid` | 400 | The request has a bad or unknown field, or its body breaks the rules of a request body. |
+| `invalid` | 400 | The request has a bad field, or its body breaks the rules of a request body. |
 | `bad-proof` | 401 | The proof does not match, is too old, or repeats a nonce. |
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |

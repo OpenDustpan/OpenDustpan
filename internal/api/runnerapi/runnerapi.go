@@ -204,6 +204,7 @@ type Handler struct {
 	pollRate      *limiter
 	sessionRate   *limiter
 	polls         sync.Map
+	ignored       ignoredLog
 	mux           *patternMux
 	routes        []Route
 	plans         job.PlanRecorder
@@ -381,6 +382,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
 		polls:               sync.Map{},
+		ignored:             ignoredLog{mu: sync.Mutex{}, seen: nil},
 		mux:                 newPatternMux(),
 		routes:              nil,
 		plans:               cfg.Plans,

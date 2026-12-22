@@ -79,6 +79,7 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	h.noteRunner(ctx, joined.Runner.ID, parsed.ignored)
 	h.writeJSON(ctx, w, http.StatusOK, protocol.JoinResponse{
 		Runner: joined.Runner.ID, Pool: pool.ID, Namespace: pool.Namespace.String(),
 		KeyExpires:  joined.Runner.Key.CreatedAt.Add(runner.MaxKeyAge),
@@ -93,6 +94,8 @@ type parsedJoin struct {
 	request protocol.JoinRequest
 	joining runner.JoinRequest
 	hash    string
+	// ignored is the number of members of the body that the server does not know.
+	ignored int
 }
 
 // parseJoin decodes and checks the body of a join.
@@ -103,7 +106,8 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 		Token: "", Pool: "", Name: "", Kind: "", Isolation: "", Labels: nil, PublicKey: nil, Proof: nil,
 	}
 
-	if err := decodeBody(body, &req); err != nil {
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
 		h.refuseBody(r, actionJoinRefused, "")
 		return none, err
 	}
@@ -125,7 +129,7 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 		return none, h.refuseJoin(r, joinRefusedRequest, "", fmt.Errorf("check join request: %w", err))
 	}
 
-	return parsedJoin{request: req, joining: joining, hash: sha256Hex(req.Token)}, nil
+	return parsedJoin{request: req, joining: joining, hash: sha256Hex(req.Token), ignored: ignored}, nil
 }
 
 // joinEntry returns the audit entry of a join. It holds IDs, names, the
@@ -192,17 +196,20 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	var req protocol.RotateRequest
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.rotate.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
+	h.noteRunner(ctx, c.runner.ID, ignored)
+
 	now := h.now()
 	next := runner.Key{Public: req.PublicKey, CreatedAt: now}
 
-	if err := next.Validate(); err != nil {
+	if err = next.Validate(); err != nil {
 		h.writeError(ctx, w, h.refuseRotate(r, rotateRefusedKey, c.runner.ID, err))
 
 		return
@@ -248,12 +255,15 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	var req protocol.Heartbeat
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.heartbeat.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.runner.ID, ignored)
 
 	if len(req.Claims) > runner.MaxConcurrency {
 		h.writeError(ctx, w,
@@ -348,12 +358,15 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	var req protocol.PollRequest
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.poll.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.runner.ID, ignored)
 
 	if _, busy := h.polls.LoadOrStore(c.runner.ID, struct{}{}); busy {
 		h.writeError(ctx, w, fmt.Errorf("%w: a runner has one poll at a time", runner.ErrLimit))
@@ -790,12 +803,15 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 
 	var req protocol.ReleaseRequest
 	if len(c.body) > 0 {
-		if err := decodeBody(c.body, &req); err != nil {
+		ignored, err := decodeBody(c.body, &req)
+		if err != nil {
 			h.refuseBody(r, "runner.claim.release.refused", c.runner.ID)
 			h.writeError(ctx, w, err)
 
 			return
 		}
+
+		h.noteRunner(ctx, c.runner.ID, ignored)
 	}
 
 	kind, err := checkRelease(&req)
