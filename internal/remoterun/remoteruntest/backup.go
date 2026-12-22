@@ -24,7 +24,8 @@ type BackupStore interface {
 }
 
 // RunBackup proves that the remote runs and their configuration versions
-// survive a portable export, its stage and its apply.
+// survive a portable export, its stage and its apply, and that no upload
+// capability does.
 func RunBackup(t *testing.T, newStore func(t *testing.T) BackupStore) {
 	t.Helper()
 
@@ -43,6 +44,7 @@ func RunBackup(t *testing.T, newStore func(t *testing.T) BackupStore) {
 	}
 
 	pending := w.mustConfig(t, runConfig2)
+	backedUp := w.acme
 	files, sum, descs := storetest.PortableFiles(t, s)
 
 	_, err = s.StagePortable(t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s))
@@ -50,10 +52,25 @@ func RunBackup(t *testing.T, newStore func(t *testing.T) BackupStore) {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
 
+	// The version takes its content after the backup, so the backup holds it as
+	// one that waits.
+	if _, err = w.FinishConfigUpload(t.Context(), w.upload(runConfig2, "content"), backedUp); err != nil {
+		t.Fatalf("upload after the backup: %v", err)
+	}
+
 	if err = s.ApplyStaging(t.Context()); err != nil {
 		t.Fatalf("apply the staged backup: %v", err)
 	}
 
+	restored := backedUp
+	restored.FailoverVersion++
+
+	for id, body := range map[remoterun.ConfigVersionID]string{runConfig: "content", runConfig2: "other content"} {
+		_, err = w.FinishConfigUpload(t.Context(), w.upload(id, body), restored)
+		wantErr(t, "upload to "+string(id)+" with a capability of the backup", err, remoterun.ErrUploadDenied)
+	}
+
+	cv.UploadExpiresAt, pending.UploadExpiresAt = time.UnixMilli(0).UTC(), time.UnixMilli(0).UTC()
 	w.wantConfig(t, cv)
 	w.wantConfig(t, pending)
 	w.wantRun(t, run)

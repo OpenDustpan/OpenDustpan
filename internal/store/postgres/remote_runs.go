@@ -49,7 +49,11 @@ func (s *Store) CreateConfigVersion(ctx context.Context, cv remoterun.ConfigVers
 			UploadDigest:      cv.Upload[:],
 			UploadExpiresAtMs: codec.Millis(cv.UploadExpiresAt),
 		})
-		if err != nil {
+
+		switch {
+		case isUniqueViolation(err):
+			return remoterun.ErrVersionExists
+		case err != nil:
 			return fmt.Errorf("insert configuration version: %w", err)
 		}
 
@@ -59,6 +63,10 @@ func (s *Store) CreateConfigVersion(ctx context.Context, cv remoterun.ConfigVers
 
 // GetConfigVersion implements remoterun.Store.
 func (s *Store) GetConfigVersion(ctx context.Context, id remoterun.ConfigVersionID) (remoterun.ConfigVersion, error) {
+	if !id.Valid() {
+		return remoterun.ConfigVersion{}, remoterun.ErrVersionNotFound
+	}
+
 	row, err := s.queries.GetConfigVersion(ctx, string(id))
 
 	return configVersionOf(row, err)
@@ -70,6 +78,10 @@ func (s *Store) GetConfigVersion(ctx context.Context, id remoterun.ConfigVersion
 func (s *Store) FinishConfigUpload(
 	ctx context.Context, u remoterun.Upload, fence namespace.Fence,
 ) (remoterun.ConfigVersion, error) {
+	if !u.ID.Valid() {
+		return remoterun.ConfigVersion{}, remoterun.ErrVersionNotFound
+	}
+
 	var out remoterun.ConfigVersion
 
 	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
@@ -172,6 +184,10 @@ func (s *Store) CreateRemoteRun(ctx context.Context, r remoterun.Run, fence name
 
 // GetRemoteRun implements remoterun.Store.
 func (s *Store) GetRemoteRun(ctx context.Context, id remoterun.ID) (remoterun.Run, error) {
+	if !id.Valid() {
+		return remoterun.Run{}, remoterun.ErrNotFound
+	}
+
 	row, err := s.queries.GetRemoteRun(ctx, string(id))
 
 	return remoteRunOf(row, err)
@@ -237,13 +253,16 @@ func (s *Store) EndRemoteRun(
 
 		rows, err := q.EndRemoteRun(ctx, db.EndRemoteRunParams{
 			EndState: string(end.End), Reason: end.Reason, EndedAtMs: codec.Millis(end.At), ID: string(end.ID),
+			JobID: end.ID.JobID(),
 		})
 		if err != nil {
 			return fmt.Errorf("end remote run: %w", err)
 		}
 
+		// The read above saw a run with no end, under the lock of this
+		// transaction. So the statement refuses only a run whose job exists.
 		if rows != 1 {
-			return remoterun.ErrNotFound
+			return remoterun.ErrHasJob
 		}
 
 		out.End, out.Reason, out.EndedAt = end.End, end.Reason, codec.FromMillis(codec.Millis(end.At))

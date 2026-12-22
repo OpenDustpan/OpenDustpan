@@ -6204,7 +6204,8 @@ func (q *Queries) EndMembershipsOfPrincipal(ctx context.Context, arg EndMembersh
 
 const endRemoteRun = `-- name: EndRemoteRun :execrows
 UPDATE remote_runs SET end_state = ?1, reason = ?2, ended_at_ms = ?3
-WHERE id = ?4 AND end_state = ''
+WHERE remote_runs.id = ?4 AND end_state = ''
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j WHERE j.id = ?5)
 `
 
 type EndRemoteRunParams struct {
@@ -6212,15 +6213,18 @@ type EndRemoteRunParams struct {
 	Reason    string
 	EndedAtMs int64
 	ID        string
+	JobID     string
 }
 
-// Ends a run one time. A run that ended stays as it is.
+// Ends a run one time. A run that ended stays as it is, and a run whose job
+// exists ends with its job.
 func (q *Queries) EndRemoteRun(ctx context.Context, arg EndRemoteRunParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, endRemoteRun,
 		arg.EndState,
 		arg.Reason,
 		arg.EndedAtMs,
 		arg.ID,
+		arg.JobID,
 	)
 	if err != nil {
 		return 0, err

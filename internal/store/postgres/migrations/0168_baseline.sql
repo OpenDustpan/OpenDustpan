@@ -270,6 +270,7 @@ CREATE TABLE configuration_versions (
     reason text DEFAULT ''::text NOT NULL,
     CONSTRAINT configuration_versions_body_check CHECK ((octet_length(body_sha256) = ANY (ARRAY[0, 32]))),
     CONSTRAINT configuration_versions_created_by_check CHECK ((created_by <> ''::text)),
+    CONSTRAINT configuration_versions_expiry_check CHECK (((upload_expires_at_ms = 0) OR (((upload_expires_at_ms - created_at_ms) >= 1) AND ((upload_expires_at_ms - created_at_ms) <= 900000)))),
     CONSTRAINT configuration_versions_file_set_check CHECK (((state = 'uploaded'::text) = (file_set <> ''::text))),
     CONSTRAINT configuration_versions_id_check CHECK ((id <> ''::text)),
     CONSTRAINT configuration_versions_pending_check CHECK (((state = 'pending'::text) = (octet_length(body_sha256) = 0))),

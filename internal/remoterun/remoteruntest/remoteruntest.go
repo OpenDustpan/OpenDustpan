@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -32,6 +33,8 @@ type Backend interface {
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
 	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	// CreateJob stores a new job.
+	CreateJob(ctx context.Context, j *job.Job, fence namespace.Fence) error
 }
 
 // BackendFactory returns an empty backend.
@@ -49,6 +52,10 @@ const (
 	nul       = "a\x00b"
 	noID      = "no ID"
 	noTime    = "no time"
+	badTime   = "time with a part of a millisecond"
+	epoch     = "time 0"
+	badBy     = "NUL in the creator"
+	longBy    = "long creator"
 )
 
 // runWorld is a backend with two namespaces of two workspaces each.
@@ -73,6 +80,8 @@ func RunStore(t *testing.T, newBackend BackendFactory) {
 	}{
 		{"configuration version round trip", runConfigRoundTrip},
 		{"hostile configuration versions", runConfigHostile},
+		{"configuration version with an ID in use", runConfigExists},
+		{"IDs that are not valid", runInvalidIDs},
 		{"configuration version of another namespace", runConfigOtherNamespace},
 		{"limit of the versions that wait", runConfigLimit},
 		{"TestUploadTokenOnce", runUploadTokenOnce},
@@ -80,6 +89,7 @@ func RunStore(t *testing.T, newBackend BackendFactory) {
 		{"refused upload", runUploadRefused},
 		{"hostile uploads", runUploadHostile},
 		{"parallel uploads", runUploadParallel},
+		{"parallel uploads of the same bytes", runUploadParallelSame},
 		{"run round trip", runRoundTrip},
 		{"hostile runs", runHostile},
 		{"run and version of two workspaces", runOtherWorkspace},
@@ -88,6 +98,7 @@ func RunStore(t *testing.T, newBackend BackendFactory) {
 		{"end of a run", runEnd},
 		{"hostile ends", runEndHostile},
 		{"parallel ends", runEndParallel},
+		{"end of a run that has a job", runEndWithJob},
 		{"stale fence", runStaleFence},
 		{"soft-deleted workspace", runDeletedWorkspace},
 	}
@@ -304,6 +315,15 @@ func runConfigHostile(t *testing.T, w *runWorld) {
 		"no workspace":         func(cv *remoterun.ConfigVersion) { cv.Workspace = "" },
 		"no creator":           func(cv *remoterun.ConfigVersion) { cv.CreatedBy = "" },
 		noTime:                 func(cv *remoterun.ConfigVersion) { cv.CreatedAt = time.Time{} },
+		badTime:                func(cv *remoterun.ConfigVersion) { cv.CreatedAt = cv.CreatedAt.Add(time.Microsecond) },
+		epoch:                  func(cv *remoterun.ConfigVersion) { cv.CreatedAt = time.UnixMilli(0) },
+		badBy:                  func(cv *remoterun.ConfigVersion) { cv.CreatedBy = nul },
+		"creator not UTF-8":    func(cv *remoterun.ConfigVersion) { cv.CreatedBy = "a\xffb" },
+		longBy:                 func(cv *remoterun.ConfigVersion) { cv.CreatedBy = strings.Repeat("a", 1025) },
+		"NUL in the workspace": func(cv *remoterun.ConfigVersion) { cv.Workspace = nul },
+		"end with a part of a millisecond": func(cv *remoterun.ConfigVersion) {
+			cv.UploadExpiresAt = cv.UploadExpiresAt.Add(-time.Microsecond)
+		},
 		"no capability":        func(cv *remoterun.ConfigVersion) { cv.Upload = token.Digest{} },
 		"no end":               func(cv *remoterun.ConfigVersion) { cv.UploadExpiresAt = time.Time{} },
 		"end above the window": func(cv *remoterun.ConfigVersion) { cv.UploadExpiresAt = cv.UploadExpiresAt.Add(time.Second) },
@@ -322,6 +342,39 @@ func runConfigHostile(t *testing.T, w *runWorld) {
 
 	_, err := w.GetConfigVersion(t.Context(), runConfig)
 	wantErr(t, "read after the refusals", err, remoterun.ErrVersionNotFound)
+}
+
+// runConfigExists proves that a create never replaces a version, also not one of
+// another workspace.
+func runConfigExists(t *testing.T, w *runWorld) {
+	t.Helper()
+
+	want := w.mustUploaded(t)
+
+	for name, ws := range map[string]workspace.ID{"same workspace": w.wsAcme, "another workspace": w.wsAcme2} {
+		cv := w.config(runConfig)
+		cv.Workspace = ws
+		wantErr(t, name, w.CreateConfigVersion(t.Context(), cv, w.acme), remoterun.ErrVersionExists)
+	}
+
+	w.wantConfig(t, want)
+}
+
+// runInvalidIDs proves that a hostile ID reads as missing, and never as an error
+// of the driver.
+func runInvalidIDs(t *testing.T, w *runWorld) {
+	t.Helper()
+
+	for _, id := range []string{"", nul, "a\xffb", "cv-../x", "run-../x", strings.Repeat("a", 1<<16)} {
+		_, err := w.GetConfigVersion(t.Context(), remoterun.ConfigVersionID(id))
+		wantErr(t, "read of a version", err, remoterun.ErrVersionNotFound)
+
+		_, err = w.FinishConfigUpload(t.Context(), w.upload(remoterun.ConfigVersionID(id), "content"), w.acme)
+		wantErr(t, "upload to a version", err, remoterun.ErrVersionNotFound)
+
+		_, err = w.GetRemoteRun(t.Context(), remoterun.ID(id))
+		wantErr(t, "read of a run", err, remoterun.ErrNotFound)
+	}
 }
 
 func runConfigOtherNamespace(t *testing.T, w *runWorld) {
@@ -485,6 +538,8 @@ func runUploadHostile(t *testing.T, w *runWorld) {
 			func(u *remoterun.Upload) { u.FileSet = "sha256:" + strings.Repeat("A", 64) }, remoterun.ErrInvalid,
 		},
 		noTime:    {func(u *remoterun.Upload) { u.At = time.Time{} }, remoterun.ErrInvalid},
+		badTime:   {func(u *remoterun.Upload) { u.At = u.At.Add(time.Microsecond) }, remoterun.ErrInvalid},
+		epoch:     {func(u *remoterun.Upload) { u.At = time.UnixMilli(0) }, remoterun.ErrInvalid},
 		"no body": {func(u *remoterun.Upload) { u.Body = [sha256.Size]byte{} }, remoterun.ErrInvalid},
 		"long reason": {
 			func(u *remoterun.Upload) { u.FileSet, u.Reason = "", strings.Repeat("a", 1025) },
@@ -549,6 +604,24 @@ func runUploadParallel(t *testing.T, w *runWorld) {
 	}
 }
 
+// runUploadParallelSame proves that each of several uploads of the same bytes at
+// the same time gets the stored version: the later ones see the first.
+func runUploadParallelSame(t *testing.T, w *runWorld) {
+	t.Helper()
+
+	w.mustConfig(t, runConfig)
+
+	for _, err := range inParallel(func(int) error {
+		_, err := w.FinishConfigUpload(t.Context(), w.upload(runConfig, "content"), w.acme)
+
+		return err
+	}) {
+		if err != nil {
+			t.Errorf("upload of the same bytes: %v", err)
+		}
+	}
+}
+
 func runRoundTrip(t *testing.T, w *runWorld) {
 	t.Helper()
 
@@ -582,6 +655,10 @@ func runHostile(t *testing.T, w *runWorld) {
 		"no workspace":       func(r *remoterun.Run) { r.Workspace = "" },
 		"no creator":         func(r *remoterun.Run) { r.CreatedBy = "" },
 		noTime:               func(r *remoterun.Run) { r.CreatedAt = time.Time{} },
+		badTime:              func(r *remoterun.Run) { r.CreatedAt = r.CreatedAt.Add(time.Microsecond) },
+		epoch:                func(r *remoterun.Run) { r.CreatedAt = time.UnixMilli(0) },
+		badBy:                func(r *remoterun.Run) { r.CreatedBy = nul },
+		longBy:               func(r *remoterun.Run) { r.CreatedBy = strings.Repeat("a", 1025) },
 		"long message":       func(r *remoterun.Run) { r.Message = strings.Repeat("a", remoterun.MaxMessageBytes+1) },
 		"NUL in the message": func(r *remoterun.Run) { r.Message = nul },
 		"message not UTF-8":  func(r *remoterun.Run) { r.Message = "a\xffb" },
@@ -737,6 +814,8 @@ func runEndHostile(t *testing.T, w *runWorld) {
 		"long reason":       func(e *remoterun.End) { e.Reason = strings.Repeat("a", 1025) },
 		"NUL in the reason": func(e *remoterun.End) { e.Reason = nul },
 		noTime:              func(e *remoterun.End) { e.At = time.Time{} },
+		badTime:             func(e *remoterun.End) { e.At = e.At.Add(time.Microsecond) },
+		epoch:               func(e *remoterun.End) { e.At = time.UnixMilli(0) },
 	} {
 		end := w.end()
 		change(&end)
@@ -787,8 +866,58 @@ func runEndParallel(t *testing.T, w *runWorld) {
 	}
 }
 
+// runEndWithJob proves that a run whose job exists gets no end of its own: it
+// would show an end while its job runs.
+func runEndWithJob(t *testing.T, w *runWorld) {
+	t.Helper()
+
+	want := w.mustRun(t)
+	if err := w.CreateJob(t.Context(), newJob(t, w, want.ID), w.acme); err != nil {
+		t.Fatalf("create job: %v", err)
+	}
+
+	before := w.countEntries(t)
+
+	_, err := w.EndRemoteRun(t.Context(), w.end(), entry(w.acme), w.acme)
+	wantErr(t, "end of a run with a job", err, remoterun.ErrHasJob)
+	w.wantRun(t, want)
+
+	if got := w.countEntries(t) - before; got != 0 {
+		t.Errorf("audit entries of the refused end = %d, want 0", got)
+	}
+}
+
+// newJob returns a queued plan job of the run id.
+func newJob(t *testing.T, w *runWorld, id remoterun.ID) *job.Job {
+	t.Helper()
+
+	object, err := identity.UnitObject("opentofu", w.acme.Namespace, string(network))
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	var spec job.Spec
+	spec.Unit = object.WithUnitID(w.wsAcme.String())
+	spec.Operation, spec.Executor = job.OperationPlan, job.ExecutorRunner
+
+	var phase job.Phase
+	phase.Kind = job.PhasePlan
+
+	var j job.Job
+	j.ID, j.Spec, j.Phases = job.ID(id.JobID()), spec, []job.Phase{phase}
+	j.State, j.Wait, j.StartedBy = job.StateQueued, job.WaitNone, principal
+	j.Source, j.Verification = job.SourceAPI, job.VerificationNone
+
+	return &j
+}
+
 func runStaleFence(t *testing.T, w *runWorld) {
 	t.Helper()
+
+	missing := w.acme
+	missing.Namespace = "missing"
+	wantErr(t, "create in a namespace that does not exist",
+		w.CreateConfigVersion(t.Context(), w.config("cv-missing"), missing), namespace.ErrNotFound)
 
 	stale := w.acme
 	stale.FailoverVersion++

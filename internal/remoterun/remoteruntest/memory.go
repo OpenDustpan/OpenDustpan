@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/remoterun"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -25,6 +26,7 @@ type MemoryBackend struct {
 
 	configs map[remoterun.ConfigVersionID]remoterun.ConfigVersion
 	runs    map[remoterun.ID]remoterun.Run
+	jobs    map[job.ID]bool
 	entries []audit.Entry
 }
 
@@ -38,6 +40,7 @@ func NewMemoryBackend() *MemoryBackend {
 		workspaces: make(map[workspace.ID]workspace.Workspace),
 		configs:    make(map[remoterun.ConfigVersionID]remoterun.ConfigVersion),
 		runs:       make(map[remoterun.ID]remoterun.Run),
+		jobs:       make(map[job.ID]bool),
 		entries:    nil,
 	}
 }
@@ -90,6 +93,16 @@ func (b *MemoryBackend) DeleteWorkspace(
 	return nil
 }
 
+// CreateJob implements Backend.
+func (b *MemoryBackend) CreateJob(_ context.Context, j *job.Job, _ namespace.Fence) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.jobs[j.ID] = true
+
+	return nil
+}
+
 // CreateConfigVersion implements remoterun.Store.
 func (b *MemoryBackend) CreateConfigVersion(
 	_ context.Context, cv remoterun.ConfigVersion, fence namespace.Fence,
@@ -103,6 +116,10 @@ func (b *MemoryBackend) CreateConfigVersion(
 
 	if err := b.checkFenced(fence, cv.Workspace); err != nil {
 		return err
+	}
+
+	if _, taken := b.configs[cv.ID]; taken {
+		return remoterun.ErrVersionExists
 	}
 
 	waiting := 0
@@ -265,6 +282,10 @@ func (b *MemoryBackend) EndRemoteRun(
 		return r, nil
 	}
 
+	if b.jobs[job.ID(r.ID.JobID())] {
+		return remoterun.Run{}, remoterun.ErrHasJob
+	}
+
 	r.End, r.Reason, r.EndedAt = end.End, end.Reason, end.At
 	b.runs[r.ID] = r
 	b.entries = append(b.entries, e)
@@ -281,7 +302,12 @@ func (b *MemoryBackend) checkFenced(fence namespace.Fence, ws workspace.ID) erro
 }
 
 func (b *MemoryBackend) checkRunFence(fence namespace.Fence) error {
-	if ns, ok := b.namespaces[fence.Namespace]; !ok || ns.Fence() != fence {
+	ns, ok := b.namespaces[fence.Namespace]
+	if !ok {
+		return namespace.ErrNotFound
+	}
+
+	if ns.Fence() != fence {
 		return fmt.Errorf("%w: %s", namespace.ErrFenced, fence.Namespace)
 	}
 

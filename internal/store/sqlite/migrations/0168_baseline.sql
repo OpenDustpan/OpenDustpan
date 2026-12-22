@@ -1173,11 +1173,13 @@ CREATE TABLE configuration_versions (
     speculative          INTEGER NOT NULL CHECK (speculative IN (0, 1)),
     state                TEXT    NOT NULL CHECK (state IN ('pending', 'uploaded', 'errored')),
     upload_digest        BLOB    NOT NULL CHECK (length(upload_digest) = 32),
+    -- 0 after a restore, which ends each upload capability of the backup.
     upload_expires_at_ms INTEGER NOT NULL,
     uploaded_at_ms       INTEGER NOT NULL DEFAULT 0,
     body_sha256          BLOB    NOT NULL DEFAULT x'' CHECK (length(body_sha256) IN (0, 32)),
     file_set             TEXT    NOT NULL DEFAULT '',
     reason               TEXT    NOT NULL DEFAULT '',
+    CHECK (upload_expires_at_ms = 0 OR upload_expires_at_ms - created_at_ms BETWEEN 1 AND 900000),
     CHECK ((state = 'pending') = (length(body_sha256) = 0)),
     CHECK ((state = 'uploaded') = (file_set <> '')),
     CHECK ((state = 'errored') = (reason <> '')),

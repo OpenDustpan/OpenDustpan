@@ -1258,9 +1258,11 @@ DELETE FROM configuration_versions WHERE workspace_id = sqlc.arg(workspace_id);
 DELETE FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id);
 
 -- name: EndRemoteRun :execrows
--- Ends a run one time. A run that ended stays as it is.
+-- Ends a run one time. A run that ended stays as it is, and a run whose job
+-- exists ends with its job.
 UPDATE remote_runs SET end_state = sqlc.arg(end_state), reason = sqlc.arg(reason), ended_at_ms = sqlc.arg(ended_at_ms)
-WHERE id = sqlc.arg(id) AND end_state = '';
+WHERE remote_runs.id = sqlc.arg(id) AND end_state = ''
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j WHERE j.id = sqlc.arg(job_id));
 
 -- name: FinishConfigVersion :execrows
 -- Stores the result of the upload of a version that waits. The first upload

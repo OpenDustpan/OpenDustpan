@@ -42,6 +42,7 @@ const (
 
 	maxRunIDBytes     = 64
 	maxRunReasonBytes = 1024
+	maxNameBytes      = 1024
 	fileSetPrefix     = "sha256:"
 )
 
@@ -53,6 +54,9 @@ var (
 	// ErrVersionNotReady reports a run of a configuration version that
 	// has no accepted upload.
 	ErrVersionNotReady = errors.New("configuration version has no accepted upload")
+	// ErrVersionExists reports that the ID of a new configuration version is in
+	// use.
+	ErrVersionExists = errors.New("configuration version exists")
 	// ErrUploadDenied reports an upload capability that is unknown or
 	// expired, or that already took other content.
 	ErrUploadDenied = errors.New("configuration upload not allowed")
@@ -63,6 +67,9 @@ var (
 	ErrNotFound = errors.New("remote run not found")
 	// ErrExists reports that the ID of a new remote run is in use.
 	ErrExists = errors.New("remote run exists")
+	// ErrHasJob reports the end of a run whose job exists. Such a run ends
+	// with its job.
+	ErrHasJob = errors.New("remote run has a job")
 	// ErrInvalid reports a record of a remote run, of its
 	// configuration version or of its end that is not valid.
 	ErrInvalid = errors.New("invalid remote run")
@@ -176,13 +183,18 @@ type Page struct {
 // Every write returns an error that matches namespace.ErrFenced for a stale
 // fence. A record of another namespace than the one of the fence reads as
 // missing. A read by ID is not limited to a namespace: the caller authorizes
-// the workspace of the record.
+// the workspace of the record, and checks that the workspace is live. An ID that
+// is not valid reads as missing.
+//
+// Every write returns namespace.ErrNotFound for a namespace that does not
+// exist. Each time of a record is a whole count of milliseconds after 1970, so
+// that a record is equal before and after its store. Another time is ErrInvalid.
 type Store interface {
 	// CreateConfigVersion stores a pending configuration version. It returns
 	// workspace.ErrNotFound for a workspace that is not live in the namespace of the
 	// fence, ErrInvalid for a record that ValidateNewConfigVersion
-	// refuses, and ErrTooManyVersions when MaxPendingVersions
-	// versions of the workspace wait at cv.CreatedAt.
+	// refuses, ErrVersionExists when the ID is in use, and ErrTooManyVersions
+	// when MaxPendingVersions versions of the workspace wait at cv.CreatedAt.
 	CreateConfigVersion(ctx context.Context, cv ConfigVersion, fence namespace.Fence) error
 	// GetConfigVersion returns the configuration version id, or
 	// ErrVersionNotFound.
@@ -190,7 +202,12 @@ type Store interface {
 	// FinishConfigUpload applies ConfigVersion.Finish in one transaction and
 	// returns the stored version. Of two uploads at the same time, one takes
 	// the version, and the other is compared with it. It returns
-	// ErrVersionNotFound, and the errors of Finish.
+	// ErrVersionNotFound, and the errors of Finish. A route whose caller has
+	// only the capability must answer ErrVersionNotFound and ErrUploadDenied in
+	// the same way. If not, the answer tells which IDs exist.
+	//
+	// A restore of a backup ends each capability, so a capability that took a
+	// content after the backup never takes a second one.
 	FinishConfigUpload(ctx context.Context, u Upload, fence namespace.Fence) (ConfigVersion, error)
 	// CreateRemoteRun stores a run before its job starts. It returns
 	// ErrInvalid for a record that ValidateNewRun refuses,
@@ -205,8 +222,13 @@ type Store interface {
 	ListRemoteRuns(ctx context.Context, ws workspace.ID, page Page) ([]Run, int, error)
 	// EndRemoteRun ends a run and writes the audit entry e, in one
 	// transaction, and returns the stored run. The first end stays: a later one
-	// changes nothing and writes no entry. It returns ErrNotFound, and
-	// ErrInvalid for an end that ValidateEnd refuses.
+	// changes nothing and writes no entry. It returns ErrNotFound, ErrInvalid
+	// for an end that ValidateEnd refuses, and ErrHasJob when the job
+	// ID.JobID exists.
+	//
+	// This check is one half of a pair. The transaction that inserts the job of
+	// a run must hold the same lock and refuse a run that ended. If not, a run
+	// can show an end while its job runs.
 	EndRemoteRun(ctx context.Context, end End, e audit.Entry, fence namespace.Fence) (Run, error)
 }
 
@@ -228,6 +250,12 @@ func (id ID) JobID() string {
 
 	return runJobPrefix + strings.TrimPrefix(string(id), IDPrefix)
 }
+
+// Valid reports whether id has the form of a configuration version ID.
+func (id ConfigVersionID) Valid() bool { return validRunID(string(id), ConfigVersionPrefix) }
+
+// Valid reports whether id has the form of a remote run ID.
+func (id ID) Valid() bool { return validRunID(string(id), IDPrefix) }
 
 // Finish returns the version after the upload u, and whether it changed. A
 // version takes one content: the first upload whose checks ended decides, and
@@ -252,7 +280,7 @@ func (cv *ConfigVersion) Finish(u *Upload) (ConfigVersion, bool, error) {
 	}
 
 	next := *cv
-	next.Status, next.Body, next.UploadedAt = ConfigUploaded, u.Body, u.At
+	next.Status, next.Body, next.UploadedAt = ConfigUploaded, u.Body, u.At.UTC()
 	next.FileSet, next.Reason = u.FileSet, u.Reason
 
 	if u.Reason != "" {
@@ -266,11 +294,11 @@ func (cv *ConfigVersion) Finish(u *Upload) (ConfigVersion, bool, error) {
 // it: it waits for an upload and has a capability with an end.
 func ValidateNewConfigVersion(cv *ConfigVersion) error {
 	switch {
-	case !validRunID(string(cv.ID), ConfigVersionPrefix):
+	case !cv.ID.Valid():
 		return fmt.Errorf("%w: the ID of the configuration version is not valid", ErrInvalid)
-	case cv.Workspace == "" || cv.CreatedBy == "" || cv.CreatedAt.IsZero():
+	case !validOrigin(cv.Workspace, cv.CreatedBy, cv.CreatedAt):
 		return errRequired()
-	case cv.Upload.IsZero() || !cv.UploadExpiresAt.After(cv.CreatedAt):
+	case cv.Upload.IsZero() || !validTime(cv.UploadExpiresAt) || !cv.UploadExpiresAt.After(cv.CreatedAt):
 		return fmt.Errorf("%w: a new configuration version has an upload capability with an end", ErrInvalid)
 	case cv.UploadExpiresAt.Sub(cv.CreatedAt) > UploadWindow:
 		return fmt.Errorf("%w: the upload capability is valid for more than %s", ErrInvalid, UploadWindow)
@@ -284,9 +312,9 @@ func ValidateNewConfigVersion(cv *ConfigVersion) error {
 // ValidateNewRun checks a run before a store makes it.
 func ValidateNewRun(r *Run) error {
 	switch {
-	case !validRunID(string(r.ID), IDPrefix) || !validRunID(string(r.Config), ConfigVersionPrefix):
+	case !r.ID.Valid() || !r.Config.Valid():
 		return fmt.Errorf("%w: the ID of the run or of its configuration version is not valid", ErrInvalid)
-	case r.Workspace == "" || r.CreatedBy == "" || r.CreatedAt.IsZero():
+	case !validOrigin(r.Workspace, r.CreatedBy, r.CreatedAt):
 		return errRequired()
 	case !validRunText(r.Message, MaxMessageBytes):
 		return fmt.Errorf("%w: the message has more than %d bytes or is not text", ErrInvalid, MaxMessageBytes)
@@ -301,11 +329,11 @@ func ValidateNewRun(r *Run) error {
 // a reason and a time.
 func ValidateEnd(end *End) error {
 	switch {
-	case !validRunID(string(end.ID), IDPrefix):
+	case !end.ID.Valid():
 		return fmt.Errorf("%w: the ID of the run is not valid", ErrInvalid)
 	case end.End != Errored && end.End != Canceled:
 		return fmt.Errorf("%w: a run with no job ends errored or canceled", ErrInvalid)
-	case end.At.IsZero() || end.Reason == "" || !validRunText(end.Reason, maxRunReasonBytes):
+	case !validTime(end.At) || end.Reason == "" || !validRunText(end.Reason, maxRunReasonBytes):
 		return fmt.Errorf("%w: an end has a time and a reason of at most %d bytes", ErrInvalid, maxRunReasonBytes)
 	default:
 		return nil
@@ -313,7 +341,20 @@ func ValidateEnd(end *End) error {
 }
 
 func errRequired() error {
-	return fmt.Errorf("%w: workspace, creator and time are required", ErrInvalid)
+	return fmt.Errorf("%w: a valid workspace, creator and time are required", ErrInvalid)
+}
+
+// validOrigin reports whether a new record names its workspace, its creator and
+// its time, in a form that each database can store.
+func validOrigin(ws workspace.ID, by string, at time.Time) bool {
+	return ws != "" && validRunText(ws.String(), maxNameBytes) &&
+		by != "" && validRunText(by, maxNameBytes) && validTime(at)
+}
+
+// validTime reports whether t is a whole count of milliseconds after 1970. The
+// databases store milliseconds, and 0 means no time.
+func validTime(t time.Time) bool {
+	return t.UnixMilli() > 0 && t.Equal(time.UnixMilli(t.UnixMilli()))
 }
 
 // hasUpload reports whether a field of the result of an upload is set.
@@ -330,7 +371,7 @@ func validateConfigUpload(u *Upload) error {
 		return fmt.Errorf("%w: the digest of the file set is not valid", ErrInvalid)
 	case !validRunText(u.Reason, maxRunReasonBytes):
 		return fmt.Errorf("%w: the reason has more than %d bytes or is not text", ErrInvalid, maxRunReasonBytes)
-	case u.At.IsZero() || u.Body == [sha256.Size]byte{}:
+	case !validTime(u.At) || u.Body == [sha256.Size]byte{}:
 		return fmt.Errorf("%w: an upload has a time and the hash of its bytes", ErrInvalid)
 	default:
 		return nil
