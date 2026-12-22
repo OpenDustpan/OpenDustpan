@@ -190,11 +190,12 @@ func (s *Store) checkKeptAccess(ctx context.Context, path string) error {
 		return err
 	}
 
-	defer func() {
-		_ = staged.Close() //nolint:errcheck // Read-only check handle.
-	}()
+	checkErr := keptaccess.Check(ctx, keptaccess.Sides{Live: keptAccessRead(s.conn), Staged: keptAccessRead(staged)})
+	if closeErr := staged.Close(); checkErr == nil && closeErr != nil {
+		return fmt.Errorf("close the staged database: %w", backup.ErrExportRead)
+	}
 
-	return keptaccess.Check(ctx, keptaccess.Sides{Live: keptAccessRead(s.conn), Staged: keptAccessRead(staged)})
+	return checkErr
 }
 
 // keptAccessRead returns the reads of the check on conn. A failure maps to
@@ -217,33 +218,39 @@ func keptAccessRead(conn queryRunner) keptaccess.Read {
 			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
 		}
 
-		defer func() {
-			_ = rows.Close() //nolint:errcheck // Rows read fully; close is best effort.
-		}()
-
-		var out [][]*string
-
-		for rows.Next() {
-			values := make([]*string, len(q.Columns))
-			pointers := make([]any, len(q.Columns))
-
-			for i := range values {
-				pointers[i] = &values[i]
-			}
-
-			if scanErr := rows.Scan(pointers...); scanErr != nil {
-				return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
-			}
-
-			out = append(out, values)
-		}
-
-		if err := rows.Err(); err != nil {
+		out, scanErr := scanTexts(rows, len(q.Columns))
+		if closeErr := rows.Close(); scanErr != nil || closeErr != nil {
 			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
 		}
 
 		return out, nil
 	}
+}
+
+// scanTexts reads all rows of n columns as text. A NULL is nil.
+func scanTexts(rows *sql.Rows, n int) ([][]*string, error) {
+	var out [][]*string
+
+	for rows.Next() {
+		values := make([]*string, n)
+		pointers := make([]any, n)
+
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, fmt.Errorf("scan a row: %w", err)
+		}
+
+		out = append(out, values)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the rows: %w", err)
+	}
+
+	return out, nil
 }
 
 // CheckKeptAccess implements backup.RestoreStaging.
