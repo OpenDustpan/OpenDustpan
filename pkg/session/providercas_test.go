@@ -72,7 +72,7 @@ func TestValidateCASProviders(t *testing.T) {
 		change(&p)
 
 		err := p.Validate()
-		if !errors.Is(err, session.ErrInvalidProvider) {
+		if err == nil || !errors.Is(err, session.ErrInvalidProvider) {
 			t.Errorf("%s: Validate = %v, want ErrInvalidProvider", name, err)
 
 			continue
@@ -224,7 +224,7 @@ func TestBindProvidersRefusesACASProviderThatIsNotValid(t *testing.T) {
 		store := &memoryProviders{err: nil, issuers: map[string]string{}}
 
 		err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
-		if !errors.Is(err, session.ErrInvalidProvider) || strings.Contains(err.Error(), "p@") {
+		if err == nil || !errors.Is(err, session.ErrInvalidProvider) || strings.Contains(err.Error(), "p@") {
 			t.Errorf("bind %q with %q = %v, want ErrInvalidProvider with no password", p.CASServerURL,
 				p.CASSubjectAttribute, err)
 		}
