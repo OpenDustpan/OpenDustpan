@@ -162,6 +162,61 @@ func TestUnlockClearsEveryCount(t *testing.T) {
 	}
 }
 
+// factorLocks counts the locks of the second factors of person that an
+// administrator sees.
+func (f *fixture) factorLocks(t *testing.T, person string) int {
+	t.Helper()
+
+	locks, err := f.svc.Locks(t.Context(), admin(), person)
+	if err != nil {
+		t.Fatalf("locks: %v", err)
+	}
+
+	n := 0
+
+	for _, l := range locks {
+		if l.Scope == authgate.ScopeFactor && !l.LockedUntil.IsZero() && l.Failures > 0 {
+			n++
+		}
+	}
+
+	return n
+}
+
+// lockFactors locks the second factors of person with one failure.
+func (f *fixture) lockFactors(t *testing.T, person string) {
+	t.Helper()
+
+	at := time.Now()
+	record := func(action string) audit.Entry {
+		e := base("admin")
+		e.At, e.Namespace, e.Kind, e.Outcome = at, audit.ServerScope, audit.KindSecurity, audit.OutcomeDenied
+		e.Action, e.Object = action, principal.Ref(person)
+
+		return e
+	}
+
+	rule := authgate.FactorRule()
+	rule.Limit = 1
+
+	_, err := f.store.AddNameFailure(t.Context(), authgate.NameFailure{
+		Events: &authgate.LockEvents{
+			Locked: record(authgate.ActionNameLocked), Ended: record(authgate.ActionNameLockEnded),
+			Alert: notify.Notification{
+				ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
+				Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
+				Subject: history.ServerSubject, Agent: "", Severity: notify.SeverityWarning, Summary: "",
+				Links: nil, Attributes: nil, DedupeKey: "", At: at, Sequence: 0,
+				Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
+			},
+		},
+		Scope: authgate.ScopeFactor, Name: person, Sub: "", Rule: rule,
+	})
+	if err != nil {
+		t.Fatalf("lock the factors: %v", err)
+	}
+}
+
 // TestUnlockEndsTheLockOfTheFactors proves that an administrator sees the
 // count of the second factors of the person and that an unlock ends its lock,
 // with its own entry, and leaves the lock of another person.
@@ -172,55 +227,10 @@ func TestUnlockEndsTheLockOfTheFactors(t *testing.T) {
 	c := f.mustCreate(t, "alice", goodPassword)
 	other := f.mustCreate(t, "bob", goodPassword)
 
-	factorLocks := func(person string) int {
-		locks, err := f.svc.Locks(t.Context(), admin(), person)
-		if err != nil {
-			t.Fatalf("locks: %v", err)
-		}
+	f.lockFactors(t, c.Principal.ID)
+	f.lockFactors(t, other.Principal.ID)
 
-		n := 0
-
-		for _, l := range locks {
-			if l.Scope == authgate.ScopeFactor && !l.LockedUntil.IsZero() && l.Failures > 0 {
-				n++
-			}
-		}
-
-		return n
-	}
-
-	at := time.Now()
-	record := func(action string) audit.Entry {
-		e := base("admin")
-		e.At, e.Namespace, e.Kind, e.Outcome = at, audit.ServerScope, audit.KindSecurity, audit.OutcomeDenied
-		e.Action, e.Object = action, principal.Ref(c.Principal.ID)
-
-		return e
-	}
-
-	for _, person := range []string{c.Principal.ID, other.Principal.ID} {
-		rule := authgate.FactorRule()
-		rule.Limit = 1
-
-		_, err := f.store.AddNameFailure(t.Context(), authgate.NameFailure{
-			Events: &authgate.LockEvents{
-				Locked: record(authgate.ActionNameLocked), Ended: record(authgate.ActionNameLockEnded),
-				Alert: notify.Notification{
-					ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
-					Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
-					Subject: history.ServerSubject, Agent: "", Severity: notify.SeverityWarning, Summary: "",
-					Links: nil, Attributes: nil, DedupeKey: "", At: at, Sequence: 0,
-					Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
-				},
-			},
-			Scope: authgate.ScopeFactor, Name: person, Sub: "", Rule: rule,
-		})
-		if err != nil {
-			t.Fatalf("lock the factors: %v", err)
-		}
-	}
-
-	if factorLocks(c.Principal.ID) != 1 {
+	if f.factorLocks(t, c.Principal.ID) != 1 {
 		t.Fatal("the lock of the factors is not in the list")
 	}
 
@@ -228,7 +238,7 @@ func TestUnlockEndsTheLockOfTheFactors(t *testing.T) {
 		t.Fatalf("unlock = %d, %v; want 1 count cleared", n, err)
 	}
 
-	if factorLocks(c.Principal.ID) != 0 || factorLocks(other.Principal.ID) != 1 {
+	if f.factorLocks(t, c.Principal.ID) != 0 || f.factorLocks(t, other.Principal.ID) != 1 {
 		t.Fatal("the unlock did not end the lock of this person only")
 	}
 
