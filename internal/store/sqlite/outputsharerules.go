@@ -160,10 +160,10 @@ func (o OutputSharingStore) Delete(
 // matches.
 func (o OutputSharingStore) Find(
 	ctx context.Context, producer, consumer outputshare.Placement,
-) (outputshare.Rule, error) {
+) ([]outputshare.Rule, error) {
 	args, ns, err := outputsharestore.FindArgs(producer, consumer)
 	if err != nil {
-		return outputshare.Rule{}, err
+		return nil, err
 	}
 
 	o.s.mu.RLock()
@@ -178,8 +178,10 @@ func (o OutputSharingStore) Find(
 		ConsumerCollectionID: args.ConsumerCollectionID,
 	})
 	if err != nil {
-		return outputshare.Rule{}, fmt.Errorf("select covering sharing rules: %w", err)
+		return nil, fmt.Errorf("select covering sharing rules: %w", err)
 	}
+
+	out := make([]outputshare.Rule, 0, len(rows))
 
 	for i := range rows {
 		r, ruleErr := outputsharestore.Row(rows[i]).Rule(ns)
@@ -187,10 +189,14 @@ func (o OutputSharingStore) Find(
 			continue
 		}
 
-		return r, nil
+		out = append(out, r)
 	}
 
-	return outputshare.Rule{}, outputshare.ErrNoRule
+	if len(out) == 0 {
+		return nil, outputshare.ErrNoRule
+	}
+
+	return out, nil
 }
 
 // ruleTx is the transaction port of the rule write over the queries of one

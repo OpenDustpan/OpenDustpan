@@ -72,13 +72,13 @@ type Store interface {
 	// changes nothing. The purge of a unit removes each rule whose producer or
 	// consumer is that unit by its namespace and stable ID.
 	Delete(ctx context.Context, producer identity.Object, id ID, fence namespace.Fence, e audit.Entry) error
-	// Find returns one rule that covers the producer and names the consumer.
+	// Find returns each rule that covers the producer and names the consumer,
+	// ordered by ID.
 	// A rule covers the producer when its producer is the unit, the
 	// collection of the unit or the namespace of the unit. A rule names the
 	// consumer when its consumer is the unit or the collection of the unit,
 	// by stable ID in the producer namespace, or that namespace itself. A
-	// name never matches. Of several matches it returns the one with the
-	// lowest ID.
+	// name never matches.
 	//
 	// A producer whose unit has no stable ID is a producer that the adapter
 	// could not resolve. Find runs the same query for it and returns
@@ -90,7 +90,7 @@ type Store interface {
 	// consumer fails Placement.Validate, or the producer fails it for a
 	// reason other than a unit with no stable ID. A stored rule that fails
 	// Rule.Validate never matches.
-	Find(ctx context.Context, producer, consumer Placement) (Rule, error)
+	Find(ctx context.Context, producer, consumer Placement) ([]Rule, error)
 	// Settings keeps the output sharing setting of each namespace.
 	Settings
 }
@@ -190,9 +190,10 @@ type ReadRequest struct {
 type Decision struct {
 	// Kind is the way of the read.
 	Kind ReadKind
-	// Rule is the rule that allowed a read by a job or by an attachment. It
-	// is empty for a read by a principal.
-	Rule ID
+	// Rules holds the ID of each rule that allowed a read by a job or by an
+	// attachment, sorted. It is empty for a read by a principal and for a
+	// read by a job of its own unit.
+	Rules []ID
 	// Secrets is true when the answer may hold the secret outputs. When it
 	// is false, the answer leaves out each secret output.
 	Secrets bool

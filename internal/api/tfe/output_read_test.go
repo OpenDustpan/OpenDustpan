@@ -563,11 +563,11 @@ type outputRules struct {
 	missing bool
 }
 
-func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
+func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) ([]outputshare.Rule, error) {
 	if s.missing || p.Unit.UnitID() != "ws-test123" || c.Unit.UnitID() != "stk-1" {
-		return outputshare.Rule{}, outputshare.ErrNoRule
+		return nil, outputshare.ErrNoRule
 	}
-	return outputshare.Rule{
+	return []outputshare.Rule{{
 		CreatedAt: time.Time{},
 		ID:        "rule-1",
 		CreatedBy: "admin",
@@ -577,7 +577,7 @@ func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) (output
 			Namespace: c.Unit.Namespace(),
 			ID:        c.Unit.UnitID(),
 		},
-	}, nil
+	}}, nil
 }
 
 func sharedJobChecker(
@@ -731,9 +731,9 @@ type removableRules struct {
 	removed *atomic.Bool
 }
 
-func (s removableRules) Find(ctx context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
+func (s removableRules) Find(ctx context.Context, p, c outputshare.Placement) ([]outputshare.Rule, error) {
 	if s.removed.Load() {
-		return outputshare.Rule{}, outputshare.ErrNoRule
+		return nil, outputshare.ErrNoRule
 	}
 	return s.outputRules.Find(ctx, p, c)
 }

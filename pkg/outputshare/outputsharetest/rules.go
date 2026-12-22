@@ -247,15 +247,16 @@ func (r *ruleRig) auditCount() int {
 	return len(r.h.Audited(r.t, r.ns.String()))
 }
 
-// find returns the rule that Find gives for the placements.
-func (r *ruleRig) find(producer, consumer outputshare.Placement) (outputshare.Rule, error) {
+// find returns the rules that Find gives for the placements.
+func (r *ruleRig) find(producer, consumer outputshare.Placement) ([]outputshare.Rule, error) {
 	r.t.Helper()
 
 	return r.h.Store.Find(r.t.Context(), producer, consumer)
 }
 
-// wantFind fails the test unless Find gives the rule id.
-func (r *ruleRig) wantFind(producer, consumer outputshare.Placement, id outputshare.ID) {
+// wantFind fails the test unless Find gives exactly the rules ids, in the order
+// of their IDs.
+func (r *ruleRig) wantFind(producer, consumer outputshare.Placement, ids ...outputshare.ID) {
 	r.t.Helper()
 
 	got, err := r.find(producer, consumer)
@@ -263,8 +264,13 @@ func (r *ruleRig) wantFind(producer, consumer outputshare.Placement, id outputsh
 		r.t.Fatalf("Find(%s, %s): %v", producer.Unit, consumer.Unit, err)
 	}
 
-	if got.ID != id {
-		r.t.Fatalf("Find(%s, %s) = %s, want %s", producer.Unit, consumer.Unit, got.ID, id)
+	found := make([]outputshare.ID, 0, len(got))
+	for i := range got {
+		found = append(found, got[i].ID)
+	}
+
+	if want := slices.Sorted(slices.Values(ids)); !slices.Equal(found, want) {
+		r.t.Fatalf("Find(%s, %s) = %s, want %s", producer.Unit, consumer.Unit, found, want)
 	}
 }
 
@@ -462,6 +468,7 @@ func ruleLifeCases() []suiteCase {
 			testFindConsumerLevels,
 			"store: find matches a consumer unit, its collection and the namespace of the producer",
 		},
+		{testFindEachMatch, "store: find returns each rule that matches, ordered by ID"},
 		{testFindNoNamespaceAcross, "store: find never matches a namespace rule for a consumer of another namespace"},
 		{testFindCrossByID, "store: find refuses even a stored rule for another namespace"},
 		{testFindAfterMove, "store: find after a move of the consumer to another collection"},
@@ -1184,6 +1191,23 @@ func testFindConsumerLevels(t *testing.T, h Harness) {
 	r.wantNoRule(a2, e)
 	r.wantFind(a3, b, byNamespace.ID)
 	r.wantFind(a3, e, byNamespace.ID)
+}
+
+// testFindEachMatch proves that Find hides no match: each rule can share other
+// outputs. The rule with the lowest ID is the last one that the test saves.
+func testFindEachMatch(t *testing.T, h Harness) {
+	t.Helper()
+
+	r := newRuleRig(t, h)
+	a, b := r.unit("a", "team"), r.unit("b", "dest")
+
+	r.mustPut(r.ruleWithID("rule-3", a.Unit, b.Unit))
+	r.mustPut(r.ruleWithID("rule-2", collectionOf(a), nsObject(r.ns)))
+	r.mustPut(r.ruleWithID("rule-1", nsObject(r.ns), collectionOf(b)))
+	// A rule for another consumer is not a match.
+	r.mustPut(r.ruleWithID("rule-0", a.Unit, r.unit("c", "").Unit))
+
+	r.wantFind(a, b, "rule-1", "rule-2", "rule-3")
 }
 
 func testFindNoNamespaceAcross(t *testing.T, h Harness) {
