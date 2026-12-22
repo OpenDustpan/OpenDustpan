@@ -1,0 +1,272 @@
+package proxy_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/launcher/proxy"
+)
+
+// loopbackPipe is a pipe listener that says that it is a loopback listener, as an
+// endpoint needs.
+type loopbackPipe struct{ *pipeListener }
+
+func (loopbackPipe) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: pipePort, Zone: ""}
+}
+
+// dialEndpoint serves the endpoint of the test host and opens a connection to it.
+func dialEndpoint(t *testing.T, e *env) net.Conn {
+	t.Helper()
+
+	l := loopbackPipe{newPipeListener()}
+	done := make(chan error, 1)
+
+	go func() { done <- e.p.ServeEndpoint(l, testHost, pipePort) }()
+
+	c, err := l.dial(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := errors.Join(c.Close(), e.p.Close(), <-done); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+
+	return c
+}
+
+// dialInspect opens a TLS connection to the test host through the job proxy.
+func dialInspect(t *testing.T, e *env) net.Conn {
+	t.Helper()
+
+	return dialUnbound(t, e, e.caPool())
+}
+
+// stallingHost starts its answer and then stops. It sends the end of the request
+// to ended: context.Canceled is an end by the job proxy.
+func stallingHost(t *testing.T, ended chan<- error) http.HandlerFunc {
+	t.Helper()
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*slowIdle)
+		defer cancel()
+
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush: %v", err)
+		}
+
+		<-ctx.Done()
+		ended <- ctx.Err()
+	}
+}
+
+// TestStalledRequestEnds checks that a host that answers the pings and stops the
+// request does not keep it open, when no limit of a connection ends it: the
+// client of an endpoint, and a client that sent a byte after its request, so that
+// no read waits on its connection.
+//
+// Guard under test: the timer in watch.
+func TestStalledRequestEnds(t *testing.T) {
+	t.Parallel()
+
+	get := fmt.Sprintf("GET /v1/items HTTP/1.1\r\nHost: %s:%d\r\n\r\n", testHost, pipePort)
+
+	for name, tt := range map[string]struct {
+		rules func(int) string
+		dial  func(t *testing.T, e *env) net.Conn
+	}{
+		"endpoint": {endpointRules, dialEndpoint},
+		"inspect":  {defaultRules, dialInspect},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ended := make(chan error, 1)
+			e := newPipeEnv(t, withRules(tt.rules), withLimits(slowLimits()), withHandler(stallingHost(t, ended)))
+
+			c := tt.dial(t, e)
+			send(t, c, get)
+			// The server waits for the next byte while it serves the request. This
+			// byte ends that wait, and with it the limit of the connection.
+			synctest.Wait()
+			send(t, c, "x")
+
+			if err := <-ended; !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: the stalled request = %v, want an end by the job proxy", name, err)
+			}
+
+			synctest.Wait()
+
+			if recs := e.sink.all(); len(recs) == 0 || recs[len(recs)-1].Reason != proxy.ReasonTimeout {
+				t.Errorf("%s: the records = %+v, want the reason timeout", name, recs)
+			}
+		})
+	}
+}
+
+// statusLater reads one answer from c in the background. It gives the status, or 0
+// when no answer comes.
+func statusLater(c net.Conn) <-chan int {
+	answer := make(chan int, 1)
+
+	go func() {
+		resp, err := http.ReadResponse(newReader(c), nil)
+		if err != nil {
+			answer <- 0
+
+			return
+		}
+
+		if err = resp.Body.Close(); err != nil {
+			answer <- 0
+
+			return
+		}
+
+		answer <- resp.StatusCode
+	}()
+
+	return answer
+}
+
+// TestStalledUploadEnds checks that a host that answers the pings and does not
+// read the body gives the client a 504.
+//
+// Guards under test: the timer in watch, and stalled in exchange.
+func TestStalledUploadEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const body = 8 << 20
+
+		over := make(chan struct{})
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(func(http.ResponseWriter, *http.Request) { <-over }))
+		c := dialUnbound(t, e, e.caPool())
+		sent := make(chan bool, 1)
+
+		go func() {
+			sent <- trySend(c, fmt.Sprintf("POST /v1/items HTTP/1.1\r\nHost: %s:%s\r\nContent-Length: %d\r\n\r\n%s",
+				testHost, portOf(e), body, strings.Repeat("x", body)))
+		}()
+
+		answer := statusLater(c)
+
+		pause(t, slowIdle+slowPause)
+		synctest.Wait()
+
+		select {
+		case got := <-answer:
+			if got != http.StatusGatewayTimeout {
+				t.Errorf("the stalled upload = %d, want 504", got)
+			}
+		default:
+			t.Error("the upload waits for a host that takes no bytes")
+
+			if err := e.p.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		}
+
+		close(over)
+
+		if <-sent {
+			t.Error("the host took the whole body")
+		}
+
+		pause(t, time.Second)
+	})
+}
+
+// TestSmallBodyReads checks that a read returns a small part of a body, so that
+// the next read shows that the host took it.
+//
+// Guard under test: maxBodyRead.
+func TestSmallBodyReads(t *testing.T) {
+	t.Parallel()
+
+	r, stop := proxy.ProgressReaderForTest(io.NopCloser(strings.NewReader(strings.Repeat("x", 1<<20))), slowIdle)
+	defer stop()
+
+	n, err := r.Read(make([]byte, 1<<20))
+	if n != proxy.MaxBodyReadForTest || err != nil {
+		t.Errorf("one read = %d, %v; want %d bytes", n, err, proxy.MaxBodyReadForTest)
+	}
+}
+
+// TestSlowClientAndSlowHost checks that the bytes that a slow client takes count
+// as progress: the host then has the whole idle time for its next bytes.
+//
+// Guard under test: moved after emit.
+func TestSlowClientAndSlowHost(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(func(w http.ResponseWriter, _ *http.Request) {
+			write(w, strings.Repeat("x", slowPart))
+
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush: %v", err)
+			}
+
+			pause(t, 2*slowPause)
+			write(w, strings.Repeat("y", slowPart))
+		}))
+
+		c := dialUnbound(t, e, e.caPool())
+		send(t, c, "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\nConnection: close\r\n\r\n")
+		pause(t, slowPause)
+
+		resp, err := http.ReadResponse(newReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := io.ReadAll(resp.Body)
+		if err = errors.Join(err, resp.Body.Close()); err != nil || len(got) != 2*slowPart {
+			t.Errorf("the client got %d bytes, %v; want %d", len(got), err, 2*slowPart)
+		}
+	})
+}
+
+// TestClientThatDoesNotRead checks that the client of an endpoint that does not
+// read an answer cannot hold the request.
+//
+// Guard under test: idleListener.
+func TestClientThatDoesNotRead(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		over := make(chan struct{})
+		e := newPipeEnv(t, withRules(endpointRules), withLimits(slowLimits()),
+			withHandler(func(w http.ResponseWriter, _ *http.Request) {
+				defer close(over)
+
+				for range 512 {
+					if _, err := w.Write([]byte(strings.Repeat("x", 64<<10))); err != nil {
+						return
+					}
+				}
+
+				t.Error("the host sent the whole answer")
+			}))
+
+		send(t, dialEndpoint(t, e), "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+		pause(t, slowIdle+slowPause)
+		synctest.Wait()
+
+		if len(e.sink.all()) == 0 {
+			t.Error("the request waits for a client that does not read")
+		}
+
+		<-over
+	})
+}

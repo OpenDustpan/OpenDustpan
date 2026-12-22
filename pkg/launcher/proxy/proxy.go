@@ -74,7 +74,7 @@ type Limits struct {
 	// ResponseHeaderTimeout is the time a host has to answer a request.
 	ResponseHeaderTimeout time.Duration
 	// IdleTimeout ends a connection, on any side, that moves no byte for this
-	// time.
+	// time, and a request that moves no byte of its bodies for this time.
 	IdleTimeout time.Duration
 	// MaxHeaderBytes is the largest request line plus headers.
 	MaxHeaderBytes int
@@ -396,7 +396,8 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 	}
 }
 
-// run runs an http.Server for h on l.
+// run runs an http.Server for h on l. Each connection of a client has the idle
+// limit, so a client that does not read cannot hold a request.
 func (p *Proxy) run(l net.Listener, h http.Handler) error {
 	srv := p.newServer(h)
 
@@ -411,7 +412,8 @@ func (p *Proxy) run(l net.Listener, h http.Handler) error {
 	p.servers = append(p.servers, srv)
 	p.mu.Unlock()
 
-	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err := srv.Serve(idleListener{Listener: l, idle: p.cfg.Limits.IdleTimeout})
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("%w: %w", ErrServe, err)
 	}
 

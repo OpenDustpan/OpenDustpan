@@ -1,0 +1,87 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"time"
+)
+
+// maxBodyRead is the most bytes that one read of a request body returns. The
+// transport reads the next part only after it sent the one before, so each read
+// shows that the host still takes the body.
+const maxBodyRead = 16 << 10
+
+// errStalled is the cause of the end of a request whose body stopped.
+var errStalled = errors.New("the request moved no byte in the idle time")
+
+// progress ends a request that moves no byte of its body or of its response for
+// the idle time. The limits of the connections are not enough for that: a host
+// can answer pings, or serve other requests on a shared connection, and never
+// go on with this request.
+type progress struct {
+	timer *time.Timer
+	idle  time.Duration
+	end   context.CancelCauseFunc
+	// cause returns the cause of the end of the request, or nil.
+	cause func() error
+}
+
+// watch returns the progress of a request with the context parent, and the
+// context that ends with it.
+func watch(parent context.Context, idle time.Duration) (context.Context, *progress) {
+	ctx, end := context.WithCancelCause(parent)
+
+	return ctx, &progress{
+		timer: time.AfterFunc(idle, func() { end(errStalled) }), idle: idle, end: end,
+		cause: func() error { return context.Cause(ctx) },
+	}
+}
+
+// moved starts the idle time again.
+func (p *progress) moved() { p.timer.Reset(p.idle) }
+
+// stop ends the watch.
+func (p *progress) stop() {
+	p.timer.Stop()
+	p.end(nil)
+}
+
+// stalled reports whether the watch ended the request.
+func (p *progress) stalled() bool { return errors.Is(p.cause(), errStalled) }
+
+// reader returns r, whose bytes count as progress.
+func (p *progress) reader(r io.ReadCloser) io.ReadCloser { return &progressReader{ReadCloser: r, p: p} }
+
+type progressReader struct {
+	io.ReadCloser
+
+	p *progress
+}
+
+func (r *progressReader) Read(b []byte) (int, error) {
+	n, err := r.ReadCloser.Read(b[:min(len(b), maxBodyRead)])
+	if n > 0 {
+		r.p.moved()
+	}
+
+	return same(n, err)
+}
+
+// idleListener gives each connection of a client the idle limit.
+type idleListener struct {
+	net.Listener
+
+	idle time.Duration
+}
+
+// Accept implements net.Listener.
+func (l idleListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, sameErr(err)
+	}
+
+	return newIdleConn(c, l.idle), nil
+}

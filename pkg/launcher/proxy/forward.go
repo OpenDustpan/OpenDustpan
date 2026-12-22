@@ -190,9 +190,16 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusBadGateway, ReasonAuthUnavailable)
 	}
 
-	out.req.Body = http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody)
+	ctx, moves := watch(r.Context(), p.cfg.Limits.IdleTimeout)
+	defer moves.stop()
 
-	resp, err := tr.RoundTrip(out.req.WithContext(r.Context()))
+	out.req.Body = moves.reader(http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody))
+
+	resp, err := tr.RoundTrip(out.req.WithContext(ctx))
+	if err != nil && moves.stalled() {
+		return newRefusal(http.StatusGatewayTimeout, ReasonTimeout)
+	}
+
 	if err != nil {
 		if errors.Is(err, tlspolicy.ErrVersionRefused) {
 			rec.Host = ruleAddress(adm.rule)
@@ -208,7 +215,8 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusBadGateway, reason)
 	}
 
-	relay(w, resp, out.scan, rec)
+	resp.Body = moves.reader(resp.Body)
+	relay(w, resp, out.scan, rec, moves)
 
 	return nil
 }
@@ -471,7 +479,7 @@ func encodedResponse(h http.Header) bool {
 // the scan finds a form of the credential, the stream breaks: the handler
 // aborts, so the client sees a failed transfer and not a short success. The
 // deferred call of forwardReserved writes the one record.
-func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record) {
+func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, moves *progress) {
 	h := resp.Header.Clone()
 	stripHopByHop(h)
 	maps.Copy(w.Header(), h)
@@ -494,6 +502,10 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record) {
 			panic(http.ErrAbortHandler)
 		}
 
+		if n > 0 {
+			moves.moved()
+		}
+
 		if err == nil {
 			continue
 		}
@@ -502,9 +514,13 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record) {
 			return
 		}
 
-		rec.Reason = ReasonUpstreamFailed
-		if errors.Is(err, ErrAuthInResponse) {
+		switch {
+		case errors.Is(err, ErrAuthInResponse):
 			rec.Reason = ReasonAuthInResponse
+		case moves.stalled():
+			rec.Reason = ReasonTimeout
+		default:
+			rec.Reason = ReasonUpstreamFailed
 		}
 
 		panic(http.ErrAbortHandler)
@@ -586,7 +602,8 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 
 // hostPings returns the HTTP/2 configuration for a host. Many requests share a
 // connection, and their bytes keep it open when the host is gone. A ping with no
-// answer ends it.
+// answer ends it. A host that answers the pings and stops one request is the
+// work of progress.
 func hostPings(idle time.Duration) *http.HTTP2Config {
 	c := new(http.HTTP2Config)
 	c.SendPingTimeout, c.PingTimeout = idle/pingsPerIdle, pingTimeout

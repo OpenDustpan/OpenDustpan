@@ -300,7 +300,8 @@ func dialReason(err error) (Reason, int) {
 	}
 }
 
-// hijack takes the connection of a CONNECT and answers 200.
+// hijack takes the connection of a CONNECT and answers 200. The connection has the
+// idle limit of idleListener.
 func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -314,7 +315,7 @@ func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 		return nil, false
 	}
 
-	var c net.Conn = newIdleConn(conn, p.cfg.Limits.IdleTimeout)
+	c := conn
 	if brw != nil && brw.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: c, r: brw.Reader}
 	}
