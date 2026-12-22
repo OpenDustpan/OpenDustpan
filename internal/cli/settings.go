@@ -5,6 +5,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // retentionDefault is the default of the retention settings: 400 days. A
@@ -328,6 +329,16 @@ var Settings = []*Setting{
 			"or every client reads as the address of the proxy. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile("ipAllowlist.enabled"),
+	boolSetting(
+		"fresh-auth-enabled", "DUSTPAN_FRESH_AUTH_ENABLED",
+		"lock the setting freshAuthEnabled, which asks a person for a fresh authentication, to on or to off "+
+			"(DUSTPAN_FRESH_AUTH_ENABLED)",
+		"(none: no lock). Without the option, an administrator changes the setting `freshAuthEnabled`, which is "+
+			"off by default. `true` locks the setting on and `false` locks it off, and the settings API then "+
+			"refuses a change of it. A server with no console sign-in refuses the change from on to off "+
+			"through the API. Use this option to turn the setting off there. "+
+			"See Recovery in docs/explanation/security-model.md for the recovery path.",
+	).WithFile(setting.SettingFreshAuthEnabled),
 	stringSetting(
 		"git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES", "",
 		"comma-separated CIDRs that a connection to a Git host may reach, in addition to public addresses "+
@@ -699,8 +710,8 @@ var Settings = []*Setting{
 		"ldap-subject",
 		"DUSTPAN_LDAP_SUBJECT",
 		"entryUUID",
-		"attribute that gives the subject of a person: entryUUID, objectGUID, or the name of another attribute; never the DN, uid or email (DUSTPAN_LDAP_SUBJECT)",
-		"`entryUUID`. Use `objectGUID` for Active Directory. The subject must not change when a person changes a name or an email.",
+		"attribute that gives the subject of a person: entryUUID or objectGUID, and no other attribute (DUSTPAN_LDAP_SUBJECT)",
+		"`entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email.",
 	).WithFile("ldap.subject"),
 	intSetting(
 		"ldap-subject-failure-limit",

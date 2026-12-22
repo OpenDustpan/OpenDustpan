@@ -30,6 +30,7 @@ type Store interface {
 	namespace.Store
 	audit.Store
 	audit.ServerStore
+	audit.ObjectLister
 }
 
 // TestStore is one fresh, empty store with hooks that change or remove a
@@ -128,6 +129,13 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a reason with a control character is refused", test: testReasonRefused},
 		{name: "a principal kind and a job ID round-trip with a valid chain", test: testPrincipalRoundTrip},
 		{name: "an unknown principal kind is refused", test: testPrincipalKindRefused},
+		{name: "a list of an object holds only its entries, newest first", test: testListObject},
+		{name: "a list of an object holds no entry of another namespace", test: testListObjectIsolation},
+		{name: "a list of an object in the server scope", test: testListObjectServerScope},
+		{name: "a list of an object pages with Before and More", test: testListObjectPages},
+		{name: "a list of an object that is not valid reads nothing", test: testListObjectHostileIDs},
+		{name: "an append refuses an object ID that is too long", test: testObjectIDTooLong},
+		{name: "a list of an object refuses a page that is not valid", test: testListObjectHostilePages},
 	}
 
 	for _, tc := range cases {

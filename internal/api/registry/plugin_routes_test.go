@@ -226,47 +226,64 @@ func TestPluginRoutes_ReadDenialEntry(t *testing.T) {
 }
 
 // TestPluginRoutes_PublishNeedsPublishAction proves that the plugin publish
-// route needs the registry publish action: a reader gets 403 and the release is
-// not stored.
+// route needs the registry publish action: the caller gets 403 and the release
+// is not stored. The one denied entry is in the log of the namespace for a
+// caller that holds a grant there, and in the installation scope for a caller
+// with none.
 func TestPluginRoutes_PublishNeedsPublishAction(t *testing.T) {
 	t.Parallel()
 
-	f := newFixture(t)
-	sg := pgpfixture.NewSigner(t)
-	f.trust(t, "acme", sg)
+	for subject, want := range map[string]map[namespace.Name]int{
+		"reader":    {"acme": 1, audit.ServerScope: 0},
+		"keyholder": {"acme": 0, audit.ServerScope: 1},
+	} {
+		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
 
-	body := f.publishPluginBody(t, buildPluginSet(t, sg))
-	got := f.call(t, "reader", http.MethodPut, pluginVersionTarget, body)
-	wantCode(t, "publish by a reader", got, http.StatusForbidden)
+			f := newFixture(t)
+			sg := pgpfixture.NewSigner(t)
+			f.trust(t, "acme", sg)
 
-	// The refusal reaches the server, so it writes one denied entry for the
-	// publish action with the subject reader. The route policy layer writes it
-	// in the namespace of the request, as for every registry route, and none goes
-	// to the installation scope. The service rule for a caller without the
-	// publish action is tested in internal/registry/service
-	// (plugin_publish_scope_test.go), which calls PublishPlugin direct.
-	for scope, want := range map[namespace.Name]int{"acme": 1, audit.ServerScope: 0} {
-		page, err := f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
-		if err != nil {
-			t.Fatalf("list audit of %s: %v", scope, err)
-		}
+			body := f.publishPluginBody(t, buildPluginSet(t, sg))
+			got := f.call(t, subject, http.MethodPut, pluginVersionTarget, body)
+			wantCode(t, "publish by "+subject, got, http.StatusForbidden)
 
-		got := 0
-
-		for i := range page.Entries {
-			e := page.Entries[i]
-			if e.Outcome == audit.OutcomeDenied && e.Action == string(pub) && e.Subject == "reader" {
-				got++
+			for scope, n := range want {
+				if got := deniedPublishEntries(t, f, scope, subject); got != n {
+					t.Fatalf("denied publish entries of %s in %s = %d, want %d", subject, scope, got, n)
+				}
 			}
-		}
 
-		if got != want {
-			t.Fatalf("denied publish entries of reader in %s = %d, want %d: %+v", scope, got, want, page.Entries)
+			file := registry.PluginArchiveName(pluginName, providerVersion, "linux_amd64")
+			wantCode(
+				t,
+				"download",
+				f.call(t, "reader", http.MethodGet, base+"/plugins/"+file, nil),
+				http.StatusNotFound,
+			)
+		})
+	}
+}
+
+// deniedPublishEntries counts the denied publish entries of subject in scope.
+func deniedPublishEntries(t *testing.T, f fixture, scope namespace.Name, subject string) int {
+	t.Helper()
+
+	page, err := f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit of %s: %v", scope, err)
+	}
+
+	n := 0
+
+	for i := range page.Entries {
+		e := page.Entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(pub) && e.Subject == subject {
+			n++
 		}
 	}
 
-	file := registry.PluginArchiveName(pluginName, providerVersion, "linux_amd64")
-	wantCode(t, "download", f.call(t, "reader", http.MethodGet, base+"/plugins/"+file, nil), http.StatusNotFound)
+	return n
 }
 
 // TestPluginRoutes_CorruptBlob proves the checksum check of the download
