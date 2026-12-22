@@ -182,6 +182,10 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	// PreBackupFound is what the backup before the restore found at the live
+	// files, and NotHeld is what the restored backup holds no copy of.
+	PreBackupFound *LiveFindings `json:"preBackupFound"`
+	NotHeld        *LiveFindings `json:"notHeld"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -747,6 +751,18 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		if _, err := fmt.Fprintf(stdout, "warning: %s\n", w.Text); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	if err := writeLiveFindings(
+		stdout,
+		heldBy(doc.PreBackupID, "the backup before this restore"),
+		doc.PreBackupFound,
+	); err != nil {
+		return err
+	}
+
+	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
+		return err
 	}
 
 	if doc.DevData == nil {

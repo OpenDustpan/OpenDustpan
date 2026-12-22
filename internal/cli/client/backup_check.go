@@ -72,6 +72,9 @@ type CheckBackupAnswer struct {
 	ID          string `json:"id"`
 	Complete    bool   `json:"complete"`
 	Error       string `json:"error"`
+	// NotHeld is what the backup found missing or damaged and holds no copy
+	// of. Only a backup before a restore can have it.
+	NotHeld *LiveFindings `json:"notHeld"`
 }
 
 // BackupCheck runs `opendustpan backup check --server <url> --backup <id>`:
@@ -146,12 +149,17 @@ func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) er
 		return checkFailure(id, answer.Error)
 	}
 
+	verdict := "is complete"
+	if answer.NotHeld != nil {
+		verdict = "holds every object of its list, and is not a full copy of the live data"
+	}
+
 	line := backupExpiryLine(answer.ExpiryCount)
-	if _, err := fmt.Fprintf(stdout, "backup %s is complete\n%s", id, line); err != nil {
+	if _, err := fmt.Fprintf(stdout, "backup %s %s\n%s", id, verdict, line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 
-	return nil
+	return writeLiveFindings(stdout, heldBy(id, "the backup"), answer.NotHeld)
 }
 
 // readBackupCheck asks the server to check the backup in its configured

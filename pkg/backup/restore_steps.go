@@ -613,7 +613,12 @@ func (s *RestoreService) stageInput(
 	// A backup before an earlier restore holds no copy of the blobs that it
 	// found missing or damaged. The restore leaves those keys as they are,
 	// and its answer names them.
-	if notHeld := findingsOf(manifest); !notHeld.Empty() {
+	notHeld, err := namedFindings(ctx, s.target, manifest)
+	if err != nil {
+		return StagingArea{Restore: "", Token: 0}, none, err
+	}
+
+	if !notHeld.Empty() {
 		dev.notHeld = &notHeld
 	}
 
@@ -821,13 +826,16 @@ func (s *RestoreService) stepPreBackup(ctx context.Context, sc durable.StepConte
 		return nil, fmt.Errorf("read the backup of the live data before restore %s: %w", in.ID, err)
 	}
 
-	found := findingsOf(manifest)
+	found, err := namedFindings(ctx, s.target, manifest)
+	if err != nil {
+		return nil, fmt.Errorf("read the backup of the live data before restore %s: %w", in.ID, err)
+	}
 
 	if recordErr := s.recordPreBackupFindings(ctx, sc.Fence, in, pre.ID, found); recordErr != nil {
 		return nil, recordErr
 	}
 
-	if refused := checkLiveFindings(manifest, EffectiveMissingBlobLimit()); refused != nil {
+	if refused := checkLiveFindings(manifest, found, EffectiveMissingBlobLimit()); refused != nil {
 		return nil, refused
 	}
 
@@ -884,7 +892,7 @@ type preBackupResult struct {
 // from the stored result of the pre-backup step. It reports false for a step
 // with no result, or with a result that does not decode.
 func preBackupFindingsOf(op durable.Operation) (BlobFindings, bool) {
-	none := BlobFindings{Named: 0, Missing: 0, Damaged: 0, Keys: nil}
+	none := BlobFindings{Named: 0, Missing: 0, Damaged: 0, Keys: nil, Files: nil}
 
 	rec, ok := op.Step(RestoreStepPreBackup)
 	if !ok || len(rec.Result) == 0 {
@@ -976,6 +984,10 @@ func (s *RestoreService) stepCopyBlobs(ctx context.Context, sc durable.StepConte
 		}
 	}
 
+	if recErr := s.recordNotHeld(ctx, sc.Fence, in, manifest, st.Report.NotHeld); recErr != nil {
+		return nil, recErr
+	}
+
 	// The registry files land first: each one is checked against its SHA-256
 	// content key before it becomes visible, and the copy of the other blobs
 	// then keeps the keys that hold the same bytes.
@@ -984,6 +996,29 @@ func (s *RestoreService) stepCopyBlobs(ctx context.Context, sc durable.StepConte
 	}
 
 	return nil, s.copyManifestBlobs(ctx, sc.Fence, in, manifest)
+}
+
+// recordNotHeld stores one audit event of restore in when its backup names
+// blobs that it holds no copy of, before the first copy: the restore leaves
+// those keys as they are. named holds the findings of the stage step, which
+// name the files. A second store of one event changes nothing.
+func (s *RestoreService) recordNotHeld(
+	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest, named *BlobFindings,
+) error {
+	found := findingsOf(manifest)
+	if found.Empty() {
+		return nil
+	}
+
+	if named != nil {
+		found.Files = named.Files
+	}
+
+	if err := s.live.RecordRestoreEvent(ctx, fence, in.ID, notHeldAuditObject(in, found)); err != nil {
+		return fmt.Errorf("record the blobs that backup %s does not hold for restore %s: %w", in.BackupID, in.ID, err)
+	}
+
+	return nil
 }
 
 // copyManifestBlobs copies each blob of the manifest into the live store.
@@ -1622,14 +1657,34 @@ func differingBlobAuditObject(in restoreInput, key string) string {
 // found at the live blobs, for its audit entry: the counts and the first
 // keys. The keys come from checked entries of the manifest, quoted.
 func preBackupFindingsAuditObject(in restoreInput, pre ID, found BlobFindings) string {
+	return "backup " + pre.String() + " before restore " + in.ID.String() + " found " +
+		strconv.Itoa(found.Missing) + " missing and " + strconv.Itoa(found.Damaged) + " damaged live blobs of " +
+		strconv.Itoa(found.Named) + ", first " + firstFindings(found)
+}
+
+// notHeldAuditObject names the blobs that the backup of restore in holds no
+// copy of, for its audit entry: the counts, the first keys and the first files.
+func notHeldAuditObject(in restoreInput, found BlobFindings) string {
+	return "restore " + in.ID.String() + " leaves out " + strconv.Itoa(found.Missing+found.Damaged) +
+		" blobs that backup " + in.BackupID.String() + " names and does not hold, first " + firstFindings(found)
+}
+
+// firstFindings returns the first keys of found, quoted, and the texts of its
+// first files.
+func firstFindings(found BlobFindings) string {
 	quoted := make([]string, 0, len(found.Keys))
 	for _, key := range found.Keys {
 		quoted = append(quoted, strconv.Quote(key))
 	}
 
-	return "backup " + pre.String() + " before restore " + in.ID.String() + " found " +
-		strconv.Itoa(found.Missing) + " missing and " + strconv.Itoa(found.Damaged) + " damaged live blobs of " +
-		strconv.Itoa(found.Named) + ", first " + strings.Join(quoted, ", ")
+	out := strings.Join(quoted, ", ")
+
+	files := liveFileTexts(found.Files, MaxReportedBlobKeys, func(LiveFile) bool { return true })
+	if files != "" {
+		out += ": " + files
+	}
+
+	return out
 }
 
 // copyRefusedAuditObject names the stop of restore in at the copy step, for

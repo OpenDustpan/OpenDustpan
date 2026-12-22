@@ -70,18 +70,20 @@ type listBackupsResponse struct {
 // succeeded, the manifest the backup wrote last. UnverifiedKeyLimit is the
 // bound on the unverified keys of a backup as this server applies it.
 // UnverifiedKeyCount is the count of the unverified keys of the manifest, and
-// 0 for a backup without one.
+// 0 for a backup without one. NotHeld is set when the backup holds no copy of
+// some blobs that its data names: only a backup before a restore can have it.
 type getBackupResponse struct {
-	ExpiryCount        int64            `json:"expiryCount"`
-	ID                 string           `json:"id"`
-	State              string           `json:"state"`
-	StartedAt          string           `json:"startedAt"`
-	EndedAt            string           `json:"endedAt,omitempty"`
-	Target             string           `json:"target"`
-	Error              string           `json:"error,omitempty"`
-	Manifest           *backup.Manifest `json:"manifest,omitempty"`
-	UnverifiedKeyLimit int              `json:"unverifiedKeyLimit"`
-	UnverifiedKeyCount int              `json:"unverifiedKeyCount"`
+	ExpiryCount        int64             `json:"expiryCount"`
+	ID                 string            `json:"id"`
+	State              string            `json:"state"`
+	StartedAt          string            `json:"startedAt"`
+	EndedAt            string            `json:"endedAt,omitempty"`
+	Target             string            `json:"target"`
+	Error              string            `json:"error,omitempty"`
+	Manifest           *backup.Manifest  `json:"manifest,omitempty"`
+	NotHeld            *blobFindingsJSON `json:"notHeld,omitempty"`
+	UnverifiedKeyLimit int               `json:"unverifiedKeyLimit"`
+	UnverifiedKeyCount int               `json:"unverifiedKeyCount"`
 }
 
 // startBackup starts a backup in the background and answers 202 with its ID.
@@ -164,6 +166,7 @@ func (h *Handler) getBackup(w http.ResponseWriter, r *http.Request, _ identity.P
 		Target:             record.Target,
 		Error:              record.Error,
 		Manifest:           nil,
+		NotHeld:            nil,
 		UnverifiedKeyLimit: h.backups.UnverifiedKeyLimit(),
 		UnverifiedKeyCount: 0,
 	}
@@ -178,7 +181,7 @@ func (h *Handler) getBackup(w http.ResponseWriter, r *http.Request, _ identity.P
 		return
 	}
 
-	manifest, err := h.backups.ReadManifest(ctx, id)
+	manifest, notHeld, err := h.readHeld(ctx, id)
 	if errors.Is(err, backup.ErrCorrupt) {
 		// The stored manifest is missing, cut or of another format. The
 		// answer gives the cause that the check route gives, so the caller
@@ -196,9 +199,26 @@ func (h *Handler) getBackup(w http.ResponseWriter, r *http.Request, _ identity.P
 	}
 
 	doc.Manifest = &manifest
+	doc.NotHeld = findingsJSON(&notHeld)
 	doc.UnverifiedKeyCount = len(manifest.Unverified)
 
 	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// readHeld returns the manifest of backup id, and the blobs that its data names
+// and that the backup holds no copy of.
+func (h *Handler) readHeld(ctx context.Context, id backup.ID) (backup.Manifest, backup.BlobFindings, error) {
+	manifest, err := h.backups.ReadManifest(ctx, id)
+	if err != nil {
+		return backup.Manifest{}, backup.BlobFindings{}, err
+	}
+
+	notHeld, err := h.backups.NotHeld(ctx, manifest)
+	if err != nil {
+		return backup.Manifest{}, backup.BlobFindings{}, err
+	}
+
+	return manifest, notHeld, nil
 }
 
 // maxCauseBytes is the largest length, in bytes, of the cause of a corrupt
@@ -231,12 +251,15 @@ func formatBackupTime(t time.Time) string {
 
 // checkBackupResponse answers the backup check: whether the configured
 // target holds every object the manifest names with the recorded size.
-// Complete is false with the first missing or short object in Error.
+// Complete is false with the first missing or short object in Error. NotHeld
+// is set for a complete backup before a restore that holds no copy of some
+// blobs that its data names, because that backup found them missing or damaged.
 type checkBackupResponse struct {
-	ExpiryCount int64  `json:"expiryCount"`
-	ID          string `json:"id"`
-	Complete    bool   `json:"complete"`
-	Error       string `json:"error,omitempty"`
+	ExpiryCount int64             `json:"expiryCount"`
+	ID          string            `json:"id"`
+	Complete    bool              `json:"complete"`
+	Error       string            `json:"error,omitempty"`
+	NotHeld     *blobFindingsJSON `json:"notHeld,omitempty"`
 }
 
 // checkBackup checks the backup in the configured target and answers the
@@ -280,6 +303,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 				ID:          id.String(),
 				Complete:    false,
 				Error:       err.Error(),
+				NotHeld:     nil,
 			})
 
 			return
@@ -297,6 +321,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 				ID:          id.String(),
 				Complete:    false,
 				Error:       err.Error(),
+				NotHeld:     nil,
 			})
 
 			return
@@ -307,12 +332,16 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	h.writeJSON(
-		ctx,
-		w,
-		http.StatusOK,
-		checkBackupResponse{ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: ""},
-	)
+	_, notHeld, err := h.readHeld(ctx, id)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
+		ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: "", NotHeld: findingsJSON(&notHeld),
+	})
 }
 
 // refineBackupStartError gives the 409 of a refused backup start the ID of

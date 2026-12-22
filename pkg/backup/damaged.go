@@ -221,6 +221,8 @@ type BlobFindings struct {
 	Missing int      `json:"missing"`
 	Damaged int      `json:"damaged"`
 	Keys    []string `json:"keys"`
+	// Files names the first MaxReportedLiveFiles files, lost state first.
+	Files []LiveFile `json:"files,omitempty"`
 }
 
 // Empty reports whether f names no missing and no damaged blob.
@@ -246,7 +248,7 @@ func findingsOf(manifest Manifest) BlobFindings {
 
 	out := BlobFindings{
 		Named:   len(named),
-		Missing: 0, Damaged: 0, Keys: []string{},
+		Missing: 0, Damaged: 0, Keys: []string{}, Files: nil,
 	}
 
 	for _, entry := range manifest.Damaged {
@@ -350,20 +352,40 @@ func (e *LiveBlobsError) Error() string {
 	}
 
 	keys := strings.Join(quoted, ", ")
+	state := e.stateText()
 
 	if errors.Is(e.Sentinel, ErrLiveBlobsMissing) {
 		return fmt.Sprintf("the backup before the restore found %d of %d live blobs missing, more than the limit "+
-			"of %d blobs, or %d percent when more than %d, first %s. The restore changed no live data. Check the "+
+			"of %d blobs, or %d percent when more than %d, first %s. %sThe restore changed no live data. Check the "+
 			"blob store setting of the server with opendustpan store check --target blobs: %s: %s",
-			e.Findings.Missing, e.Findings.Named, e.Limit.Count, e.Limit.Percent, e.Limit.PercentAbove, keys,
+			e.Findings.Missing, e.Findings.Named, e.Limit.Count, e.Limit.Percent, e.Limit.PercentAbove, keys, state,
 			ErrLiveBlobsMissing, ErrCorrupt)
 	}
 
 	return fmt.Sprintf("the backup before the restore found %d live blobs whose bytes do not match their "+
-		"records or do not open: %s. A restore never writes over a live blob, so it changed no live data. "+
+		"records or do not open: %s. %sA restore never writes over a live blob, so it changed no live data. "+
 		"Put the good bytes back at these keys from a copy of the blob store, then run opendustpan restore "+
 		"again. Sealed bytes that do not open can also come from a wrong key-encryption key: %s: %s",
-		e.Findings.Damaged, keys, ErrLiveBlobsDamaged, ErrCorrupt)
+		e.Findings.Damaged, keys, state, ErrLiveBlobsDamaged, ErrCorrupt)
+}
+
+// maxStateTexts bounds the state files that a refusal names in its text. The
+// answer of the restore names more.
+const maxStateTexts = 3
+
+// stateText returns the sentence that names the lost state among the findings
+// of e, with a space at its end, or "" when no state is lost.
+func (e *LiveBlobsError) stateText() string {
+	damaged := errors.Is(e.Sentinel, ErrLiveBlobsDamaged)
+
+	texts := liveFileTexts(e.Findings.Files, maxStateTexts, func(f LiveFile) bool {
+		return f.Kind.isState() && (f.State == DamageMismatch) == damaged
+	})
+	if texts == "" {
+		return ""
+	}
+
+	return "Lost state: " + texts + ". "
 }
 
 // Is reports whether target is the sentinel of e or ErrCorrupt.
@@ -373,10 +395,11 @@ func (e *LiveBlobsError) Is(target error) bool {
 
 // checkLiveFindings refuses the restore when the manifest of the backup
 // before it names damaged live blobs, or more missing live blobs than limit
-// allows. It returns nil, or a *LiveBlobsError.
-func checkLiveFindings(manifest Manifest, limit MissingBlobLimit) error {
+// allows. found holds the findings of manifest. It returns nil, or a
+// *LiveBlobsError.
+func checkLiveFindings(manifest Manifest, found BlobFindings, limit MissingBlobLimit) error {
 	return checkFindings(
-		findingsOf(manifest), limit, damagedKeys(manifest, DamageMismatch), damagedKeys(manifest, DamageMissing),
+		found, limit, damagedKeys(manifest, DamageMismatch), damagedKeys(manifest, DamageMissing),
 	)
 }
 

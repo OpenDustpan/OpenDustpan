@@ -69,11 +69,12 @@ var warningTexts = map[RestoreWarningCode]string{
 		"Its tokens and sessions are now in a dev data directory.",
 	WarnAuditAppendFailed: "The restore finished. The server could not write an audit entry for the removed dev data. " +
 		"The restore record holds the report.",
-	WarnMissingLiveBlobs: "The backup before this restore found live blobs missing. The restore wrote the " +
-		"checked bytes of the backup at each of those keys that the backup holds. The answer names the first keys.",
-	WarnBlobsNotHeld: "This backup holds no copy of some blobs that its data names, because the backup before an " +
+	WarnMissingLiveBlobs: "The backup before this restore found live files missing and holds no copy of them. " +
+		"This restore wrote the checked bytes of its own backup at each of those keys that it holds. " +
+		"The answer names the first files, lost state first.",
+	WarnBlobsNotHeld: "This backup holds no copy of some files that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
-		"answer names the first keys.",
+		"answer names the first files, lost state first.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.

@@ -1039,6 +1039,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LiveFile"
+            },
+            "type": "array"
+          },
           "keys": {
             "items": {
               "type": "string"
@@ -1056,6 +1062,7 @@
         },
         "required": [
           "damaged",
+          "files",
           "keys",
           "missing",
           "named"
@@ -1593,6 +1600,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
           }
         },
         "required": [
@@ -4271,6 +4281,9 @@
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
           },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
+          },
           "startedAt": {
             "type": "string"
           },
@@ -6375,6 +6388,54 @@
         },
         "required": [
           "views"
+        ],
+        "type": "object"
+      },
+      "LiveFile": {
+        "properties": {
+          "itemId": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "namespaceId": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "release": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "state",
+          "text"
         ],
         "type": "object"
       },

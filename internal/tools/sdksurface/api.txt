@@ -215,12 +215,21 @@ const pkg/backup.KindInteger pkg/backup.Kind = 2
 const pkg/backup.KindJSON pkg/backup.Kind = 6
 const pkg/backup.KindText pkg/backup.Kind = 1
 const pkg/backup.KindTime pkg/backup.Kind = 4
+const pkg/backup.LiveFileCheckpoint pkg/backup.LiveFileKind = "checkpoint"
+const pkg/backup.LiveFileItemKey pkg/backup.LiveFileKind = "item-key"
+const pkg/backup.LiveFileJobLog pkg/backup.LiveFileKind = "job-log"
+const pkg/backup.LiveFileJournal pkg/backup.LiveFileKind = "journal"
+const pkg/backup.LiveFileOther pkg/backup.LiveFileKind = "other"
+const pkg/backup.LiveFilePlan pkg/backup.LiveFileKind = "plan"
+const pkg/backup.LiveFileRegistry pkg/backup.LiveFileKind = "registry"
+const pkg/backup.LiveFileState pkg/backup.LiveFileKind = "state"
 const pkg/backup.MaxAuditedPrincipals untyped int = 100
 const pkg/backup.MaxCleanupDeferrals untyped int = 10
 const pkg/backup.MaxRegistryFileBytes int64 = 536870912
 const pkg/backup.MaxRegistryFilesTotalBytes int64 = 2147483648
 const pkg/backup.MaxReportedApprovers untyped int = 100
 const pkg/backup.MaxReportedBlobKeys untyped int = 10
+const pkg/backup.MaxReportedLiveFiles untyped int = 100
 const pkg/backup.MaxReportedSubjectBytes untyped int = 255
 const pkg/backup.MaxRestoreEvents untyped int = 1000
 const pkg/backup.MaxSwapRollbacks untyped int = 3
@@ -2666,6 +2675,7 @@ func (*pkg/backup.Service).Check(ctx context.Context, id pkg/backup.ID) error
 func (*pkg/backup.Service).Get(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error)
 func (*pkg/backup.Service).List(ctx context.Context) ([]pkg/backup.Record, error)
 func (*pkg/backup.Service).MaxSQLBytes() int64
+func (*pkg/backup.Service).NotHeld(ctx context.Context, manifest pkg/backup.Manifest) (pkg/backup.BlobFindings, error)
 func (*pkg/backup.Service).PreserveAfterRestore(ctx context.Context, rec pkg/backup.Record) error
 func (*pkg/backup.Service).ReadManifest(ctx context.Context, id pkg/backup.ID) (pkg/backup.Manifest, error)
 func (*pkg/backup.Service).RequireSucceeded(ctx context.Context, id pkg/backup.ID) error
@@ -5632,6 +5642,7 @@ func pkg/store/storetest.RunNamespacePaging(t *testing.T, newStore pkg/store/sto
 func pkg/store/storetest.RunPortable(t *testing.T, newStore pkg/store/storetest.PortableFactory)
 func pkg/store/storetest.RunRemovalBackup(t *testing.T, newStore pkg/store/storetest.RemovalBackupFactory)
 func pkg/store/storetest.RunRestore(t *testing.T, newStore pkg/store/storetest.RestoreFactory)
+func pkg/store/storetest.RunRestoreLostFiles(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory, newRig pkg/store/storetest.StoredBlobBackupFactory)
 func pkg/store/storetest.RunRevocations(t *testing.T, newStore pkg/store/storetest.RevocationFactory)
 func pkg/store/storetest.RunSchema(t *testing.T, newStore pkg/store/storetest.SchemaFactory)
 func pkg/store/storetest.RunSessionKeyBackup(t *testing.T, newRig pkg/store/storetest.ItemKeyBackupFactory)
@@ -5954,7 +5965,7 @@ type pkg/audit/audittest.Store interface{pkg/namespace.Store; pkg/audit.Store; p
 type pkg/audit/audittest.TestStore struct{Store pkg/audit/audittest.Store; TamperEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64, field string, value string) error; DeleteEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64) error}
 type pkg/backup.AccessKeepingApplier interface{ApplyStagingKeepingAccess(ctx context.Context) (pkg/backup.KeepAccessResult, error)}
 type pkg/backup.Applier interface{ApplyStaging(ctx context.Context) error}
-type pkg/backup.BlobFindings struct{Named int "json:\"named\""; Missing int "json:\"missing\""; Damaged int "json:\"damaged\""; Keys []string "json:\"keys\""}
+type pkg/backup.BlobFindings struct{Named int "json:\"named\""; Missing int "json:\"missing\""; Damaged int "json:\"damaged\""; Keys []string "json:\"keys\""; Files []pkg/backup.LiveFile "json:\"files,omitempty\""}
 type pkg/backup.BlobRef struct{MD5 [16]byte; Key string; Size int64; Sealed bool}
 type pkg/backup.BlobsNotBackedError struct{Count int; First string}
 type pkg/backup.CarriedTOTPDisable struct{FactorID string; PersonID string}
@@ -5992,6 +6003,8 @@ type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pk
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
+type pkg/backup.LiveFile struct{Kind pkg/backup.LiveFileKind "json:\"kind\""; State pkg/backup.DamageState "json:\"state\""; Key string "json:\"key\""; Text string "json:\"text\""; NamespaceID string "json:\"namespaceId,omitempty\""; Namespace string "json:\"namespace,omitempty\""; UnitID string "json:\"unitId,omitempty\""; Unit string "json:\"unit,omitempty\""; Release string "json:\"release,omitempty\""; Version string "json:\"version,omitempty\""; Number int64 "json:\"number,omitempty\""; ItemID string "json:\"itemId,omitempty\""}
+type pkg/backup.LiveFileKind string
 type pkg/backup.MFARestore struct{Carried pkg/backup.CarriedTOTPLocks; Ended pkg/backup.EndedTOTPLocks; Dropped pkg/backup.DroppedTOTPAttempts; Cleared pkg/backup.ClearedRecoveryCodes; CarriedDisables []pkg/backup.CarriedTOTPDisable; EndedDisables []pkg/backup.EndedTOTPDisable}
 type pkg/backup.Manifest struct{CreatedAt time.Time "json:\"createdAt\""; ID pkg/backup.ID "json:\"id\""; Dialect pkg/backup.Dialect "json:\"dialect\""; PrimaryInstallations []string "json:\"primaryInstallations\""; WrapperIDs []string "json:\"wrapperIds\""; Blobs []pkg/backup.ManifestBlob "json:\"blobs\""; Version string "json:\"version\""; SQLSHA256 string "json:\"sqlSha256\""; Format int "json:\"format\""; SchemaVersion int "json:\"schemaVersion\""; SQLSize int64 "json:\"sqlSize\""; Attempt string "json:\"attempt\""; RowCounts map[string]int64 "json:\"rowCounts\""; SQLFormat string "json:\"sqlFormat\""; SQLFiles []pkg/backup.PortableFile "json:\"sqlFiles\""; InstallationKind pkg/installation.Kind "json:\"installationKind\""; Unverified []string "json:\"unverified,omitempty\""; Damaged []pkg/backup.DamagedBlob "json:\"damaged,omitempty\""; RegistryFiles map[string]pkg/backup.RegistryFileSection "json:\"registryFiles\""}
 type pkg/backup.ManifestBlob struct{Key string "json:\"key\""; Size int64 "json:\"size\""; MD5 string "json:\"md5\""; Sealed bool "json:\"sealed,omitempty\""}

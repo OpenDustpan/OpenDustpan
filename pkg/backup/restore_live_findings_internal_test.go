@@ -369,7 +369,7 @@ func TestCheckLiveFindings(t *testing.T) {
 			text:     []string{"found 11 of 1000 live blobs missing"},
 		},
 	} {
-		mustLiveFindings(t, tc.name, checkLiveFindings(tc.manifest, limit), tc.want, tc.text)
+		mustLiveFindings(t, tc.name, checkLiveFindings(tc.manifest, findingsOf(tc.manifest), limit), tc.want, tc.text)
 	}
 }
 
