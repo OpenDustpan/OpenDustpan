@@ -36,6 +36,18 @@ When the CLI uploads a configuration version to an agent workspace, the server S
 - **WHEN** the file set of an old upload is redacted and the CLI uploads the same configuration
 - **THEN** the server stores a new file set and the plan runs.
 
+#### Scenario: Redaction of a file set with copies
+- **WHEN** a person redacts a file set and two more uploads of the workspace have the same content
+- **THEN** the answer names the two uploads, and one option redacts all of them.
+
+#### Scenario: Storage of a workspace is full
+- **WHEN** an upload would pass the limit of the stored bytes of the workspace
+- **THEN** the server answers 422 with the limit, the size in use and the way to make room, and stores nothing.
+
+#### Scenario: Upload that no run uses
+- **WHEN** no run uses an upload for 24 hours
+- **THEN** the server redacts it and writes an audit entry with the cause.
+
 ### Requirement: Speculative plan on runner
 
 When the Developer runs tofu plan on a workspace with `execution-mode` `agent`, the server SHALL start a plan job on a runner with only the fixed arguments from the allowlist.
