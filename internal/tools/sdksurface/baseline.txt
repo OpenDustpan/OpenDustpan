@@ -562,7 +562,6 @@ pkg/jobproxy/jobproxytest: Harness is not reachable
 pkg/jobproxy/rulestore: no type is reachable from pkg/dustpan or a store port
 pkg/jobproxy: Decision is not reachable
 pkg/jobproxy: Mode is not reachable
-pkg/jobproxy: Operation is not reachable
 pkg/jobproxy: Reason is not reachable
 pkg/jobproxy: Record is not reachable
 pkg/jobproxy: RecordPart is not reachable

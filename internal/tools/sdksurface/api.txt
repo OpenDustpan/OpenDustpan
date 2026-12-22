@@ -1198,6 +1198,7 @@ const pkg/job.WaitUnitBusy pkg/job.WaitReason = "unit-busy"
 const pkg/job.WriteBackStepCommit untyped string = "commit"
 const pkg/job.WriteBackStepReview untyped string = "review-request"
 const pkg/jobproxy.DefaultPort untyped int = 443
+const pkg/jobproxy.MaxBatchBytes untyped int = 1048576
 const pkg/jobproxy.MaxBatchRecords untyped int = 1000
 const pkg/jobproxy.MaxDocumentBytes untyped int = 65536
 const pkg/jobproxy.MaxHostBytes untyped int = 253
@@ -3895,7 +3896,8 @@ func (pkg/jobproxy.Mode).Valid() bool
 func (pkg/jobproxy.Operation).Valid() bool
 func (pkg/jobproxy.Record).Clean() pkg/jobproxy.Record
 func (pkg/jobproxy.RecordBatch).Counts() pkg/jobproxy.RecordCounts
-func (pkg/jobproxy.RecordBatch).Lines() ([]byte, error)
+func (pkg/jobproxy.RecordBatch).Lines() []byte
+func (pkg/jobproxy.RecordBatch).Operation() pkg/jobproxy.Operation
 func (pkg/jobproxy.RecordReason).Valid() bool
 func (pkg/jobproxy.Rendered).Digest() string
 func (pkg/jobproxy.Rendered).Rules() []pkg/jobproxy.RenderedRule
@@ -4840,7 +4842,7 @@ func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
 func pkg/job.ConfirmChunkRecord(j *pkg/job.Job, k pkg/job.StepKey, version string, seq int, row pkg/job.ChunkRow) (bool, error)
 func pkg/job.ConfirmationGate(bindPlan bool) pkg/job.Gate
-func pkg/job.CountProxyRecords(j *pkg/job.Job, k pkg/job.StepKey, n pkg/jobproxy.RecordCounts)
+func pkg/job.CountProxyRecords(j *pkg/job.Job, k pkg/job.StepKey, n pkg/jobproxy.RecordCounts) error
 func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.LogRef) error
 func pkg/job.CursorAfter(f *pkg/job.Freeze) pkg/job.FreezeCursor
 func pkg/job.DefaultPhases(k pkg/job.ExecutorKind, op pkg/job.Operation) ([]pkg/job.PhaseKind, error)
