@@ -479,7 +479,7 @@ func checkProxyEntry(t *testing.T, h RecorderHarness, f fixture, a *job.Assignme
 	e := &got[0]
 	if e.Action != string(job.ActionRunnerClaim) || e.Subject != history.ServerSubject ||
 		e.Outcome != audit.OutcomeSuccess || changeOf(e, "allowed") != "1" || changeOf(e, "refused") != "2" ||
-		changeOf(e, "sessions") != "1" || changeOf(e, "rulesDigest") != proxyOpen("").RulesDigest {
+		changeOf(e, "sessions") != "1" || changeOf(e, "rulesDigest") != "sha256:"+proxyOpen("").RulesDigest {
 		t.Errorf("%s: entry = %+v; want 1 allowed, 2 refused and the digest", name, *e)
 	}
 
