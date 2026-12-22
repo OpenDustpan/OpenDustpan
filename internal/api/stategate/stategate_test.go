@@ -698,6 +698,43 @@ func TestRefusedPassIsInTheAuditEntry(t *testing.T) {
 	}
 }
 
+// TestEachRefusalCauseIsItsOwn proves that refusals of different causes give
+// the recorder different causes, so that the limiter never hides one of them
+// behind another. Each one has a cause that is not empty.
+func TestEachRefusalCauseIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	refusal := func(err error) error { return &gate.RefusalError{Err: err, Record: "", Messages: nil, Job: nil} }
+	seen := map[string]string{}
+
+	for name, err := range map[string]error{
+		"a deny":                refusal(gate.ErrDenied),
+		"an access limit":       refusal(gate.ErrLimited),
+		"a gate in error":       refusal(gate.ErrRuleFailed),
+		"an engine that failed": refusal(gate.ErrUnavailable),
+		"a store that is lost":  fmt.Errorf("write the record: %w", namespace.ErrUnavailable),
+		"a refused pass":        refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
+		"a pass that is no ID":  refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
+	} {
+		guard := &fakeGuard{mu: sync.Mutex{}, decision: decision("", ""), got: nil, err: err}
+
+		var got string
+
+		out := newAdmitter(t, guard).Admit(t.Context(),
+			write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")),
+			func(_ context.Context, _, cause string) { got = cause })
+		if out.Allowed || got == "" {
+			t.Errorf("%s: allowed %v with the cause %q, want a refusal with a cause", name, out.Allowed, got)
+		}
+
+		if other, ok := seen[got]; ok {
+			t.Errorf("%s and %s have the cause %q", name, other, got)
+		}
+
+		seen[got] = name
+	}
+}
+
 // TestAdmitRefusesAStateAboveALimitWithTheLimitCode proves that a state read
 // error that wraps gate.ErrLimit gives the code gate.limit, with the audit
 // entry, and that the guard is not asked.
