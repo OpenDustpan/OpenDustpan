@@ -150,6 +150,7 @@ func jobClaimLosses() []jobClaimLoss {
 		{name: "the operation ended", keepsStart: false, lose: setClaim("state = 'succeeded'")},
 		{name: "the job is missing", keepsStart: true, lose: setUpdates("job_id = 'job-missing'")},
 		{name: "the update is from before a restore", keepsStart: true, lose: setUpdates("job_fence = job_fence - 1")},
+		{name: "the update stores no fence", keepsStart: true, lose: setUpdates("job_fence = 0")},
 		{name: "the update names no claim", keepsStart: true, lose: setUpdates("job_operation = '', job_claim = 0")},
 	}
 }
