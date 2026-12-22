@@ -108,15 +108,15 @@ func TestLoopStopsTheWorkOnAnUndecodableRenewalAnswer(t *testing.T) {
 	lease := runner.DefaultLease
 	ticks := newFakeTicks()
 	srv := newFakeServer(map[string][]answer{
-		protocol.PathPoll:       {ok(work(lease))},
+		protocol.PathPoll:       {ok(work(lease)), retired()},
 		protocol.PathClaimRenew: {rawAnswer(http.StatusOK, []byte("not json"))},
 	})
 	l, logs := loggedLoop(t, srv, ticks)
 
 	go ticks.fire(t.Context(), t, runner.RenewEvery(lease))
 
-	if res := boundedRun(t, l); !errors.Is(res.stopped, client.ErrInvalid) {
-		t.Errorf("work stopped with %v, want ErrInvalid", res.stopped)
+	if res := boundedRun(t, l); !errors.Is(res.stopped, client.ErrInvalid) || !errors.Is(res.run, client.ErrRetired) {
+		t.Errorf("work stopped with %v, Run = %v; want ErrInvalid, and ErrRetired of the next poll", res.stopped, res.run)
 	}
 
 	if !logs.has(slog.LevelWarn, refusedMessage, "the answer is not a renewal") {

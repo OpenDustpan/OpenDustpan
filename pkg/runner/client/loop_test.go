@@ -62,6 +62,11 @@ func noWork() answer {
 	return answer{status: http.StatusNoContent, body: nil, retryAfter: 0, raw: nil}
 }
 
+// retired is the answer to a poll that ends the loop.
+func retired() answer {
+	return refusal(http.StatusForbidden, protocol.ErrorRetired, 0)
+}
+
 // refusal is an error answer with the protocol code.
 func refusal(status int, code string, retryAfter time.Duration) answer {
 	return answer{

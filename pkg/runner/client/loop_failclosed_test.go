@@ -229,7 +229,7 @@ func TestLoopRefusesA204OnRenewalAndHeartbeat(t *testing.T) {
 		lease := runner.DefaultLease
 		ticks := newFakeTicks()
 		srv := newFakeServer(map[string][]answer{
-			protocol.PathPoll:       {ok(work(lease))},
+			protocol.PathPoll:       {ok(work(lease)), retired()},
 			protocol.PathClaimRenew: {noWork()},
 		})
 		l, logs := loggedLoop(t, srv, ticks)
@@ -244,8 +244,8 @@ func TestLoopRefusesA204OnRenewalAndHeartbeat(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !errors.Is(res.run, client.ErrInvalid) {
-			t.Errorf("Run = %v, want ErrInvalid", res.run)
+		if !errors.Is(res.run, client.ErrRetired) {
+			t.Errorf("Run = %v, want ErrRetired: the loop polls again after the work stopped", res.run)
 		}
 
 		if !errors.Is(res.stopped, client.ErrInvalid) {

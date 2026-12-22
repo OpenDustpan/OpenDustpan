@@ -194,7 +194,7 @@ func TestLoopStopsOnAnAnswerAboveTheLimit(t *testing.T) {
 		lease := runner.DefaultLease
 		ticks := newFakeTicks()
 		srv := newFakeServer(map[string][]answer{
-			protocol.PathPoll:       {ok(work(lease))},
+			protocol.PathPoll:       {ok(work(lease)), retired()},
 			protocol.PathClaimRenew: {rawAnswer(http.StatusOK, big)},
 		})
 
@@ -213,8 +213,8 @@ func TestLoopStopsOnAnAnswerAboveTheLimit(t *testing.T) {
 
 			return nil
 		})
-		if !errors.Is(err, client.ErrAnswerTooLarge) || !errors.Is(stopped, client.ErrAnswerTooLarge) {
-			t.Errorf("Run = %v, work stopped with %v; want ErrAnswerTooLarge for both", err, stopped)
+		if !errors.Is(err, client.ErrRetired) || !errors.Is(stopped, client.ErrAnswerTooLarge) {
+			t.Errorf("Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrAnswerTooLarge", err, stopped)
 		}
 	})
 }

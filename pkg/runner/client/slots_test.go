@@ -29,6 +29,9 @@ type slotServer struct {
 	queue []string
 	// pollEnd, when it is not nil, answers a poll with an empty queue at once.
 	pollEnd *answer
+	// before, when it is not nil, can answer a request in place of the server. A
+	// false result leaves the request to the server.
+	before func(ctx context.Context, path string) (*client.Answer, bool)
 	// beat is the answer to each heartbeat.
 	beat answer
 	// beats are the heartbeats that the server got, and renewed counts the
@@ -70,6 +73,18 @@ func (s *slotServer) lastBeat(t *testing.T) protocol.Heartbeat {
 
 // Do implements client.Transport.
 func (s *slotServer) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
+	s.mu.Lock()
+	before := s.before
+	s.mu.Unlock()
+
+	if before != nil {
+		if a, done := before(ctx, req.Path); done && a == nil {
+			return nil, errNoAnswer
+		} else if done {
+			return a, nil
+		}
+	}
+
 	switch req.Path {
 	case protocol.PathPoll:
 		return s.poll(ctx)
@@ -168,7 +183,7 @@ func startSlots(t *testing.T, n int, ops ...string) *slotRun {
 
 	r := &slotRun{
 		srv: &slotServer{
-			mu: sync.Mutex{}, queue: ops, pollEnd: nil,
+			mu: sync.Mutex{}, queue: ops, pollEnd: nil, before: nil,
 			beat:  ok(protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: false, Draining: false}),
 			beats: nil, renewed: map[string]int{}, polls: 0, maxPolls: 0,
 		},
@@ -437,8 +452,8 @@ func TestLoopNeverRunsOneOperationTwice(t *testing.T) {
 
 			return r.srv.lastBeat(t)
 		}
-		if got := beat(); !slices.Equal(got.Claims, []string{"op-a"}) {
-			t.Errorf("claims of the heartbeat = %v, want op-a once", got.Claims)
+		if got := beat(); !slices.Equal(got.Claims, []string{"op-a"}) || got.Free != 0 {
+			t.Errorf("heartbeat = %+v, want op-a once and no free slot: three claims hold one each", got)
 		}
 
 		// The first handler ends. The second claim ended before its work started,
@@ -560,6 +575,9 @@ func TestLoopEndsAfterARefusedPoll(t *testing.T) {
 		"retired": {
 			end: refusal(http.StatusForbidden, protocol.ErrorRetired, 0), want: client.ErrRetired, stops: true,
 		},
+		"key expired": {
+			end: refusal(http.StatusUnauthorized, protocol.ErrorKeyExpired, 0), want: client.ErrRefused, stops: true,
+		},
 		"bad proof": {
 			end: refusal(http.StatusUnauthorized, protocol.ErrorBadProof, 0), want: client.ErrBadProof, stops: true,
 		},
@@ -606,5 +624,109 @@ func TestLoopEndsARunnerThatIsRetiredInADrain(t *testing.T) {
 		r.srv.set(func() { r.srv.beat = refusal(http.StatusForbidden, protocol.ErrorRetired, 0) })
 		r.want(t, runner.HeartbeatEvery)
 		r.wantEnd(t, client.ErrRetired)
+	})
+}
+
+// TestLoopRefusesTheRenewalOfOneClaim proves that an answer to a renewal that the
+// loop cannot read stops the work of its claim, and not the other claim.
+func TestLoopRefusesTheRenewalOfOneClaim(t *testing.T) {
+	t.Parallel()
+
+	for name, bad := range map[string]struct {
+		body   string
+		status int
+	}{
+		"not JSON":    {body: "<html>", status: http.StatusOK},
+		"no body":     {body: "", status: http.StatusNoContent},
+		"large body":  {body: strings.Repeat("x", protocol.MaxBody+1), status: http.StatusOK},
+		"no expiry":   {body: "{}", status: http.StatusOK},
+		"not a claim": {body: `{"code":"not-found"}`, status: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := startSlots(t, 2, "op-a", "op-b")
+				r.srv.set(func() {
+					r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+						return &client.Answer{
+							Status: bad.status, RetryAfter: 0, Body: io.NopCloser(strings.NewReader(bad.body)),
+						}, strings.Contains(path, "op-a")
+					}
+				})
+				r.want(t, runner.MinLease, "op-b")
+				r.wantRuns(t)
+				r.cancel()
+				r.wantEnd(t, nil)
+			})
+		})
+	}
+}
+
+// TestLoopDrainsWithAStuckPoll proves that a poll with no answer does not hold a
+// drain.
+//
+// Removal test: remove the timeout of poll.
+func TestLoopDrainsWithAStuckPoll(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 2, "op-a")
+		r.srv.set(func() {
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if path != protocol.PathPoll {
+					return nil, false
+				}
+
+				<-ctx.Done()
+
+				return nil, true
+			}
+		})
+		// The poll that was open before the change ends first.
+		r.want(t, protocol.MaxPollWait+time.Second, "op-a")
+		r.loop.Drain()
+		r.want(t, protocol.MaxPollWait+time.Minute, "op-a")
+		r.wantRuns(t)
+
+		r.finish["op-a"] <- nil
+
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLateHeartbeatLeavesANewClaim proves that the answer to a heartbeat that
+// names a claim as lost does not stop a newer claim of the same operation.
+//
+// Removal test: use the claims that run now in applyHeartbeat.
+func TestLateHeartbeatLeavesANewClaim(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 2, "op-a")
+		answerNow := make(chan struct{})
+
+		r.srv.set(func() {
+			r.srv.beat = beatAnswer([]string{"op-a"}, nil, false)
+			r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+				if path == protocol.PathHeartbeat {
+					<-answerNow
+				}
+
+				return nil, false
+			}
+		})
+		r.want(t, runner.HeartbeatEvery+time.Second, "op-a")
+		r.srv.add("op-a")
+		r.want(t, 2*time.Second, "op-a")
+
+		if got := r.ended["op-a"]; len(got) != 1 {
+			t.Fatalf("ends of op-a = %v, want the end of the first claim", got)
+		}
+
+		close(answerNow)
+		r.want(t, time.Second, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
 	})
 }

@@ -62,14 +62,14 @@ func TestLoopRefusesANilRenewalAnswer(t *testing.T) {
 
 	lease := runner.DefaultLease
 	ticks := newFakeTicks()
-	srv := newFakeServer(map[string][]answer{protocol.PathPoll: {ok(work(lease))}})
+	srv := newFakeServer(map[string][]answer{protocol.PathPoll: {ok(work(lease)), retired()}})
 	l, logs := nilLoop(t, srv, ticks, protocol.PathClaimRenew)
 
 	go ticks.fire(t.Context(), t, runner.RenewEvery(lease))
 
 	res := boundedRun(t, l)
-	if !errors.Is(res.stopped, client.ErrInvalid) || !errors.Is(res.run, client.ErrInvalid) {
-		t.Errorf("Run = %v, work stopped with %v; want ErrInvalid for both", res.run, res.stopped)
+	if !errors.Is(res.stopped, client.ErrInvalid) || !errors.Is(res.run, client.ErrRetired) {
+		t.Errorf("Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrInvalid", res.run, res.stopped)
 	}
 
 	if !logs.has(slog.LevelWarn, refusedMessage, noAnswerReason) {

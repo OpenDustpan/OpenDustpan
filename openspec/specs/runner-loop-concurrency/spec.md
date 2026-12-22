@@ -13,7 +13,7 @@ The runner loop SHALL run at most the number of claims of its concurrency at the
 - **THEN** two phases run, and the third starts after one of them ends
 
 ### Requirement: The end of one claim leaves the others
-The loss, the cancel, the refusal or the failure of one claim SHALL stop the work of that claim only. When the server refuses a whole heartbeat as `claim-lost` or `not-found`, the loop SHALL stop each claim that the heartbeat named.
+The loss, the cancel, the refusal or the failure of one claim SHALL stop the work of that claim only, also when the answer to its renewal is not readable. When the server refuses a whole heartbeat as `claim-lost` or `not-found`, the loop SHALL stop each claim that the heartbeat named.
 
 #### Scenario: One claim is lost
 - **WHEN** a heartbeat answer names one of two claims as lost
@@ -27,7 +27,7 @@ When the server gives an operation that the loop still runs, the loop SHALL stop
 - **THEN** the context of that handler ends, and the new handler starts after it returns
 
 ### Requirement: The loop stops in two steps
-After a drain by the server or by the program, the loop SHALL take no more work, SHALL let the running claims end with their renewals and heartbeats, and SHALL then end with no error. The end of its context SHALL stop the running claims. A refused answer to a poll SHALL end the loop in the same way with its error, except that `retired` and `bad-proof` SHALL stop the running claims at once.
+After a drain by the server or by the program, the loop SHALL take no more work, SHALL let the running claims end with their renewals and heartbeats, and SHALL then end with no error. A poll with no answer SHALL end 10 seconds after its longest wait. The end of its context SHALL stop the running claims. A refused answer to a poll SHALL end the loop in the same way with its error, except that `retired`, `bad-proof` and `key-expired` SHALL stop the running claims at once.
 
 #### Scenario: A program drains its loop
 - **WHEN** the program calls the drain while one claim runs
