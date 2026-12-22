@@ -355,11 +355,73 @@ func TestJobTokenUpdateCreateMeetsTheGate(t *testing.T) {
 	}
 }
 
-// TestJobTokenStartOfAnotherUpdate has a person create an update before the gate
-// exists. A job starts it: the lease of the start would save state, so the start
+// TestJobTokenStartOfAnotherUpdate starts and cancels an update that the job did not
+// make: the update of its starter, and the update of a second job of its starter.
+// Each phase and each kind gets 403, and the update stays as it was. The starter and
+// the second job then start their own update.
+func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"update", "preview"} {
+		for name, apply := range map[string]bool{"plan phase": false, "apply phase": true} {
+			t.Run(kind+" in the "+name, func(t *testing.T) {
+				t.Parallel()
+
+				env := setupJobTokenStateGate(t)
+				env.bindJobToStack(t)
+				env.setApplyPhase(t, "job-1")
+
+				second := env.addJobToken(t, "job-other")
+				updates := map[string]string{
+					adminToken: env.createByPerson(t, kind, `{}`),
+					second:     env.createWith(t, second, kind, `{}`),
+				}
+
+				if !apply {
+					env.setPhase(t, "job-1", 0)
+				}
+
+				for owner, id := range updates {
+					env.checkUpdateOfAnother(t, owner, id, kind)
+				}
+			})
+		}
+	}
+}
+
+// checkUpdateOfAnother proves that job-1 cannot start or cancel the update id of
+// kind, and that the holder of the token owner still can start it. The update ends
+// before the function returns, so that the next one can start.
+func (e gateEnv) checkUpdateOfAnother(t *testing.T, owner, id, kind string) {
+	t.Helper()
+
+	start := pulumiReq(http.MethodPost, "/update/"+id, `{}`)
+	cancel := pulumiReq(http.MethodPost, "/update/"+id+"/cancel", "")
+
+	for _, req := range []gateReq{start, cancel} {
+		status, body := e.send(t, e.token, req)
+		checkOwnWorkAnswer(t, status, body)
+	}
+
+	if status, body := e.send(t, owner, start); status != http.StatusOK {
+		t.Fatalf("start by the owner = %d %s, want the update not started before", status, body)
+	}
+
+	// A preview does not hold the stack, so nothing must end.
+	if kind == "preview" {
+		return
+	}
+
+	if status, body := e.send(t, adminToken, cancel); status != http.StatusOK {
+		t.Fatalf("cancel by the person = %d %s, want 200", status, body)
+	}
+}
+
+// TestJobTokenStartMeetsTheGate has a job create an update before the gate exists.
+// Then the job starts it: the lease of the start would save state, so the start
 // meets the job model and the gates of the job. A refused start gives no lease
 // and leaves the update as it was.
-func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
+func TestJobTokenStartMeetsTheGate(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -383,7 +445,7 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 			env := setupJobTokenStateGate(t)
 			env.bindJobToStack(t)
 
-			start := pulumiReq(http.MethodPost, "/update/"+env.createByPerson(t, tc.kind, tc.create), `{}`)
+			start := pulumiReq(http.MethodPost, "/update/"+env.createByJob(t, tc.kind, tc.create), `{}`)
 			env.putStackGateOn(t, tc.mode, gateOperationOf(tc.kind))
 
 			if tc.apply {
@@ -420,11 +482,19 @@ func gateOperationOf(kind string) string {
 func (e gateEnv) createByPerson(t *testing.T, kind, body string) string {
 	t.Helper()
 
+	return e.createWith(t, adminToken, kind, body)
+}
+
+// createWith creates an update of kind of acme/web/prod with token, and returns its
+// ID.
+func (e gateEnv) createWith(t *testing.T, token, kind, body string) string {
+	t.Helper()
+
 	var created struct {
 		UpdateID string `json:"updateID"`
 	}
 
-	status, answer := e.send(t, adminToken, pulumiReq(http.MethodPost, "/"+kind, body))
+	status, answer := e.send(t, token, pulumiReq(http.MethodPost, "/"+kind, body))
 	if err := json.Unmarshal([]byte(answer), &created); err != nil || status != http.StatusOK {
 		t.Fatalf("create = %d %s, %v", status, answer, err)
 	}
