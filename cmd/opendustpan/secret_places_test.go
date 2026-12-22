@@ -1,0 +1,345 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/fakecred"
+)
+
+// secretRow is one setting of one command in TestNoPlaceShowsASecret.
+type secretRow struct {
+	command *cli.Command
+	setting *cli.Setting
+}
+
+// secretRows answers a row for each setting of each command, and a row for each
+// declared variable that no command lists: a row of dev for the variables of
+// dev, and else a row of serve. The rows come from the
+// declarations, so a new setting is in the table with no edit.
+func secretRows() []secretRow {
+	commands := commandTable()
+	listed := map[string]bool{}
+	byPath := map[string]*cli.Command{}
+
+	var out []secretRow
+
+	for i := range commands {
+		command := &commands[i]
+		byPath[strings.Join(command.Path, " ")] = command
+
+		for _, s := range command.Settings {
+			listed[s.Env] = true
+			out = append(out, secretRow{command: command, setting: s})
+		}
+	}
+
+	for _, s := range cli.Settings {
+		if s.Flag == "" && s.Env != "" && !listed[s.Env] {
+			command := byPath[commandServe]
+			if slices.Contains(cli.DevEnvs(), s) {
+				command = byPath["dev"]
+			}
+
+			out = append(out, secretRow{command: command, setting: s})
+		}
+	}
+
+	return out
+}
+
+// malformedSecrets answers values that hold the canary in the forms that the
+// parsers of the start refuse: text, a control character, base64, and URLs
+// that net/url or the database driver puts in its error.
+func malformedSecrets(s *cli.Setting) []string {
+	return append(
+		badValues(s),
+		usageCanary,
+		usageCanary+"\x01",
+		usageCanary+"\r\nX="+usageCanary,
+		"X-Token="+usageCanary+"%zz",
+		"https://%zz"+usageCanary,
+		"https://host.example:"+usageCanary,
+		fakecred.URL("postgres", "app", usageCanary, "db.example:x", "app"),
+		"postgres://db.example/app?application_name=a="+usageCanary,
+		"postgres://db.example/app?connect_timeout="+usageCanary,
+	)
+}
+
+// secretContents answers the contents of a file that holds the canary.
+func secretContents() []string {
+	return []string{
+		usageCanary + "\n",
+		usageCanary + "\x01\n",
+		`{"database": "` + usageCanary,
+		`{"log-level": "` + usageCanary + `"}`,
+		"-----BEGIN CERTIFICATE-----\n" + usageCanary + "\n-----END CERTIFICATE-----\n",
+	}
+}
+
+// placeOutput runs args and answers all that a person can see: the output, the
+// log, the error, and the text of a panic.
+func placeOutput(ctx context.Context, args []string) string {
+	return seen(func(out io.Writer) error { return run(ctx, args, out, out) })
+}
+
+// seen answers what do writes, and the text of its error or of its panic.
+func seen(do func(out io.Writer) error) (output string) {
+	var out lockedBuffer
+
+	defer func() {
+		if p := recover(); p != nil {
+			output = out.String() + fmt.Sprint(p)
+		}
+	}()
+
+	if err := do(&out); err != nil {
+		return out.String() + err.Error()
+	}
+
+	return out.String()
+}
+
+// secretArgs answers the arguments that make the command of r read each of its
+// secrets, without the setting of r.
+func secretArgs(t *testing.T, r secretRow) []string {
+	t.Helper()
+
+	path := strings.Join(r.command.Path, " ")
+
+	if path != commandServe {
+		args := slices.Clone(r.command.Path)
+
+		defaults := commandDefaults(t)
+		for _, other := range r.command.Settings {
+			if good, ok := defaults[other.Flag]; ok && other.Flag != r.setting.Flag {
+				args = append(args, "--"+other.Flag+"="+good)
+			}
+		}
+
+		return args
+	}
+
+	good := companions(t, r.setting)
+	maps.Copy(good, ldapCompanions("ldap-url"))
+	maps.Copy(good, map[string]string{
+		"oidc-issuer": "https://id.example", "oidc-provider": "corp-oidc", "oidc-client-id": "app",
+		"public-url": "https://dustpan.example",
+	})
+	delete(good, r.setting.Flag)
+
+	args := append([]string{commandServe}, flagArgs(good)...)
+
+	for _, name := range []string{"audit-sink", "log-sink"} {
+		if r.setting.Flag != name {
+			args = append(args, "--"+name+"=hook=webhook:https://hooks.example/x", "--"+name+"=otlp=otlp:https://otlp.example")
+		}
+	}
+
+	return args
+}
+
+// setGoodSecrets sets each secret variable to a good value, and then clears
+// the variables that win over the one of s.
+func setGoodSecrets(t *testing.T, s *cli.Setting) {
+	t.Helper()
+
+	for env, value := range map[string]string{
+		"DUSTPAN_ADMIN_TOKEN":          adminTestToken,
+		"DUSTPAN_LDAP_BIND_PASSWORD":   "reader-password",
+		"DUSTPAN_OIDC_CLIENT_SECRET":   "client-secret",
+		"DUSTPAN_AUDIT_WEBHOOK_SECRET": strings.Repeat("0", 64),
+		"DUSTPAN_LOG_WEBHOOK_SECRET":   strings.Repeat("0", 64),
+	} {
+		t.Setenv(env, value)
+	}
+
+	if direct, ok := strings.CutSuffix(s.Env, "_FILE"); ok {
+		t.Setenv(direct, "")
+	}
+}
+
+// checkPlace fails when output holds the canary.
+func checkPlace(t *testing.T, place, output string) {
+	t.Helper()
+
+	if strings.Contains(output, usageCanary) {
+		t.Errorf("%s shows the value:\n%s", place, output)
+	}
+}
+
+// TestNoPlaceShowsASecret sends the canary through each place where the value
+// of a setting can reach a person, for each declared setting that can hold a
+// secret, and as the content of a file for each declared setting:
+//
+//   - a flag before the command, and a URL in its place
+//   - a refused or accepted value from the flag, the variable, the file of the
+//     setting and the configuration file, and a URL that does not parse
+//   - the usage text, after -h and after a wrong flag
+//   - a panic: placeOutput adds its text to the output
+//
+// Settings that are not sensitive can show an accepted value, so the walks of
+// the refusals check those.
+func TestNoPlaceShowsASecret(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	for _, r := range secretRows() {
+		if r.setting.StepInput {
+			continue
+		}
+
+		name := strings.Join(r.command.Path, " ") + "/" + settingID(r.setting)
+
+		if r.setting.Sensitive {
+			for i, value := range malformedSecrets(r.setting) {
+				t.Run(name+"/value/"+strconv.Itoa(i), func(t *testing.T) { checkSecretValue(t, r, value) })
+			}
+		}
+
+		for i, content := range secretContents() {
+			t.Run(name+"/content/"+strconv.Itoa(i), func(t *testing.T) { checkSecretContent(t, r, content) })
+		}
+	}
+}
+
+// checkSecretValue sends value for the setting of r through each place.
+func checkSecretValue(t *testing.T, r secretRow, value string) {
+	t.Helper()
+
+	setGoodSecrets(t, r.setting)
+
+	args := secretArgs(t, r)
+	operands := commandOperands()[strings.Join(r.command.Path, " ")]
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if name := r.setting.Flag; name != "" {
+		assigned := "--" + name + "=" + value
+
+		checkPlace(t, "a flag before the command", placeOutput(ctx, append([]string{assigned}, args...)))
+		checkPlace(t, "a flag and its value before the command", placeOutput(ctx, append([]string{"--" + name, value}, args...)))
+		checkPlace(t, "a value in the place of the command", placeOutput(ctx, append([]string{value}, args...)))
+		checkPlace(t, "the flag", placeOutput(ctx, slices.Concat(args, []string{assigned}, operands)))
+		checkPlace(t, "a value after an empty flag", placeOutput(ctx, slices.Concat(args, []string{"--" + name + "=", value})))
+		checkPlace(t, "the usage text after the flag", placeOutput(ctx, slices.Concat(args, []string{assigned, "-h"})))
+		checkPlace(t, "a wrong flag after the flag", placeOutput(ctx, slices.Concat(args, []string{assigned, "--databse"})))
+	}
+
+	if name := r.setting.File; name != "" && strings.Join(r.command.Path, " ") == commandServe {
+		config := "--config=" + writeConfig(t, configWith(t, r.setting, value))
+		checkPlace(t, "the configuration file", placeOutput(ctx, append(slices.Clone(args), config)))
+	}
+
+	if r.setting.Env != "" {
+		t.Setenv(r.setting.Env, value)
+
+		checkPlace(t, "a variable before the command", placeOutput(ctx, []string{r.setting.Env + "=" + value, "serve"}))
+		checkPlace(t, "the variable", placeOutput(ctx, slices.Concat(args, operands)))
+		checkPlace(t, "the usage text", placeOutput(ctx, append(slices.Clone(args), "-h")))
+		checkPlace(t, "a wrong flag", placeOutput(ctx, append(slices.Clone(args), "--databse")))
+	}
+}
+
+// checkSecretContent gives the setting of r the path of a file that holds
+// content. A file that a command reads by mistake is in the walk too: each
+// setting gets the path, not only the ones that name a file.
+func checkSecretContent(t *testing.T, r secretRow, content string) {
+	t.Helper()
+
+	setGoodSecrets(t, r.setting)
+
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write the file: %v", err)
+	}
+
+	args := secretArgs(t, r)
+	operands := commandOperands()[strings.Join(r.command.Path, " ")]
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if r.setting.Flag != "" {
+		flagged := slices.Concat(args, []string{"--" + r.setting.Flag + "=" + path}, operands)
+		checkPlace(t, "the content of the file of the flag", placeOutput(ctx, flagged))
+	}
+
+	if r.setting.Env != "" {
+		t.Setenv(r.setting.Env, path)
+		checkPlace(t, "the content of the file of the variable", placeOutput(ctx, slices.Concat(args, operands)))
+	}
+}
+
+// TestSecretPlacesReachEachSecret proves that the rows of the table reach the
+// code that reads each secret variable of serve: a control character in the
+// variable, or in the file of its _FILE form, stops the start with an error
+// that names the variable. The errors of the administrator token and of the
+// OTLP headers name the thing and not the variable.
+func TestSecretPlacesReachEachSecret(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, r := range secretRows() {
+		s := r.setting
+		direct, isFile := strings.CutSuffix(s.Env, "_FILE")
+
+		if s.Flag != "" || strings.Join(r.command.Path, " ") != commandServe || !s.Sensitive && !isFile {
+			continue
+		}
+
+		t.Run(s.Env, func(t *testing.T) {
+			setGoodSecrets(t, s)
+
+			value := usageCanary + "\x01"
+
+			if isFile {
+				path := filepath.Join(t.TempDir(), "secret")
+				if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+					t.Fatalf("write the file: %v", err)
+				}
+
+				value = path
+			}
+
+			t.Setenv(s.Env, value)
+
+			ctx, cancel := context.WithTimeout(t.Context(), shutdownWait)
+			defer cancel()
+
+			output := placeOutput(ctx, secretArgs(t, r))
+			checkPlace(t, "the start", output)
+
+			names := []string{direct, "admin token: token too short", "each OTLP header is"}
+			if !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(output, name) }) {
+				t.Errorf("the start does not refuse the value of %s:\n%s", s.Env, output)
+			}
+		})
+	}
+}
+
+// TestSeenHoldsAPanic proves that the table reads the text of a panic.
+func TestSeenHoldsAPanic(t *testing.T) {
+	t.Parallel()
+
+	output := seen(func(out io.Writer) error {
+		if _, err := io.WriteString(out, "first "); err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+
+		panic(usageCanary)
+	})
+	if output != "first "+usageCanary {
+		t.Errorf("seen = %q, want the output and the text of the panic", output)
+	}
+}

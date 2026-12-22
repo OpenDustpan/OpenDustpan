@@ -374,8 +374,8 @@ func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
 }
 
 // secretVariable reports whether s is a variable that holds a secret itself. A
-// start cannot refuse each wrong secret, so TestNoStartShowsASecretVariable
-// reads these.
+// start cannot refuse each wrong secret, so TestNoPlaceShowsASecret reads
+// these.
 func secretVariable(s *cli.Setting) bool { return s.Sensitive && s.Flag == "" }
 
 // walkCase is one wrong value of one setting from one source.
@@ -432,31 +432,6 @@ func TestNoStartShowsARefusedValue(t *testing.T) {
 				checkAccepted(t, c.setting, output, err)
 			} else {
 				checkRefused(t, c.setting, c.source, output, err)
-			}
-		})
-	}
-}
-
-// TestNoStartShowsASecretVariable gives each variable that holds a secret the
-// canary. The start can accept it or refuse it, and must not show it.
-func TestNoStartShowsASecretVariable(t *testing.T) {
-	t.Chdir(t.TempDir())
-
-	for _, s := range cli.ServeSettings() {
-		if !secretVariable(s) {
-			continue
-		}
-
-		t.Run(s.Env, func(t *testing.T) {
-			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
-
-			output, err := startWith(t, s, cli.SourceEnv, badText)
-			if err != nil {
-				output += err.Error()
-			}
-
-			if strings.Contains(output, usageCanary) {
-				t.Errorf("the output or the error shows the secret:\n%s", output)
 			}
 		})
 	}
