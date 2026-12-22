@@ -1165,8 +1165,8 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 
 		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
 
-		// A cancel ends each right of a job token but the last state write and
-		// the unlock. The rule is the outermost one, so no other rule can give a
+		// A cancel ends each right of a job token but the last state write, the
+		// unlock and the encryption while an apply step runs. The rule is the outermost one, so no other rule can give a
 		// right back.
 		authz = jobcancel.Rule{Next: authz, Jobs: units}
 	}

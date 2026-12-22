@@ -61,12 +61,14 @@ Read `state` in the response.
 ## What the job can still do
 
 After the cancel request, the job starts no new step and gets no new
-credential. The job token that a step already has can do two things only:
+credential. The job token that a step already has can do three things only:
 
 - Write state under the lock that the job took itself. Only a phase that
   passed the apply decision can do this. The state then contains the resources
   that the tool made before it stopped.
 - Release this lock.
+- Encrypt values for the stack of the job, while a step of the apply phase runs.
+  The state of a Pulumi stack needs this.
 
 The server refuses each other request with the job token, for example a read, a
 new lock or a request for another unit. A request that the job token does not

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -405,12 +406,17 @@ func TestEndedJobEncryptsNothing(t *testing.T) {
 	}
 }
 
-// encryptReq returns a request to a secrets route of the project acme/web. Its body is
-// valid for each of the routes.
+// encryptReq returns a request to a secrets route of the project acme/web, with a body
+// that is valid for the route.
 func encryptReq(suffix string) gateReq {
+	_, route, _ := strings.Cut(suffix, "/")
+
 	return gateReq{
 		method: http.MethodPost, path: "/api/stacks/acme/web/" + suffix, scheme: schemeToken, user: "",
-		body: `{"plaintext":"aGk=","plaintexts":["aGk="],"ciphertext":"aGk=","ciphertexts":["aGk="]}`,
+		body: map[string]string{
+			"encrypt": `{"plaintext":"aGk="}`, "batch-encrypt": `{"plaintexts":["aGk="]}`,
+			"decrypt": `{"ciphertext":"aGk="}`, "batch-decrypt": `{"ciphertexts":["aGk="]}`,
+		}[route],
 	}
 }
 

@@ -500,6 +500,7 @@ func TestApplyStepRuns(t *testing.T) {
 		{"no step", job.PhaseApply, 0, nil, false},
 		{"a step with no start", job.PhaseApply, 0, []job.StepRecord{step(1, time.Time{}, time.Time{})}, false},
 		{"an open step of an earlier claim", job.PhaseApply, 0, []job.StepRecord{open, step(2, at, at)}, false},
+		{"an open step before the next claim records one", job.PhaseApply, 0, []job.StepRecord{open}, true},
 		{"a plan step", job.PhasePlan, 0, []job.StepRecord{open}, false},
 		{"a deliver step", job.PhaseDeliver, 0, []job.StepRecord{open}, false},
 		{"a negative phase", job.PhaseApply, -1, []job.StepRecord{open}, false},

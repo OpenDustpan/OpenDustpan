@@ -197,9 +197,12 @@ func (j *Job) PassedApply() bool {
 	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool { return p.Kind == PhaseApply })
 }
 
-// ApplyStepRuns reports whether j is in its apply phase and a step of the claim that ran
-// last did not end. A step of an earlier claim that never reported its end does not count.
-// It fails closed: with no current phase and with no record, no step runs.
+// ApplyStepRuns reports whether j is in its apply phase and a step of the latest claim that
+// recorded a step did not end. An open step of an earlier claim does not count after a later
+// claim recorded a step. The job does not hold the token of its live claim. So between a
+// takeover and the first step of the new claim, the open step of the lost claim still counts,
+// and the caller must check the claim itself, as the job token service does. It fails
+// closed: with no current phase and with no record, no step runs.
 func (j *Job) ApplyStepRuns() bool {
 	if j.Current < 0 || j.Current >= len(j.Phases) || j.Phases[j.Current].Kind != PhaseApply {
 		return false
