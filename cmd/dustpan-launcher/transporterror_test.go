@@ -4,14 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	stdlog "log"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -93,6 +101,18 @@ func checkQuiet(t *testing.T, err error) {
 func serveRaw(t *testing.T, ln net.Listener, serve func(net.Conn, *http.Request)) {
 	t.Helper()
 
+	serveConns(t, ln, func(c net.Conn) {
+		if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+			serve(c, r)
+		}
+	})
+}
+
+// serveConns accepts connections on ln until the test ends, and calls serve
+// for each one.
+func serveConns(t *testing.T, ln net.Listener, serve func(net.Conn)) {
+	t.Helper()
+
 	done := make(chan struct{})
 
 	go func() {
@@ -104,9 +124,7 @@ func serveRaw(t *testing.T, ln net.Listener, serve func(net.Conn, *http.Request)
 				return
 			}
 
-			if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
-				serve(c, r)
-			}
+			serve(c)
 
 			if err := c.Close(); err != nil {
 				continue
@@ -220,19 +238,257 @@ func TestProxyStatusText(t *testing.T) {
 }
 
 // TestDescribeCallAlone checks the second layer on its own: with no hook for
-// the status of the proxy, net/http makes an error of the status text, and the
-// error of Do does not hold it.
+// the status of the proxy, net/http makes an error of the status text alone.
+// The error of Do does not hold it, and a status text that is the text of an
+// error of crypto/tls does not give the advice for TLS 1.2.
 func TestDescribeCallAlone(t *testing.T) {
 	t.Parallel()
 
-	tr, inner := proxiedTransport(t, echoProxy(t, "407", "you sent"))
-	inner.OnProxyConnectResponse = nil
+	for _, text := range []string{
+		"you sent %s", "tls: protocol version not supported", "tls: server selected unsupported protocol version 303",
+	} {
+		ln := listen(t)
+		serveRaw(t, ln, func(c net.Conn, r *http.Request) {
+			status := strings.ReplaceAll(text, "%s", r.Header.Get("Proxy-Authorization"))
+			if _, err := io.WriteString(c, "HTTP/1.1 502 "+status+"\r\n\r\n"); err != nil {
+				t.Errorf("answer the CONNECT: %v", err)
+			}
+		})
 
-	err := renewCall(t, tr)
-	checkQuiet(t, err)
+		tr, inner := proxiedTransport(t, proxyURLOf(t, ln.Addr().String()))
+		inner.OnProxyConnectResponse = nil
 
-	if want := "send the request: the HTTP exchange failed"; err.Error() != want {
-		t.Errorf("err = %v, want %q", err, want)
+		err := renewCall(t, tr)
+		checkQuiet(t, err)
+
+		if want := "send the request: connect through the proxy: the HTTP exchange failed"; err.Error() != want {
+			t.Errorf("text %q: err = %v, want %q", text, err, want)
+		}
+
+		if errors.Is(err, tlspolicy.ErrVersionRefused) {
+			t.Errorf("text %q gave the advice for TLS 1.2", text)
+		}
+	}
+}
+
+// TestProxyGivesNoAnswer checks a proxy that takes the CONNECT and gives no
+// valid answer: the error names the proxy.
+func TestProxyGivesNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	for answer, want := range map[string]string{
+		"":                 "the connection ended before the end of the answer",
+		"nonsense\r\n\r\n": "the other side sent a malformed answer",
+	} {
+		ln := listen(t)
+		serveRaw(t, ln, func(c net.Conn, _ *http.Request) {
+			if _, err := io.WriteString(c, answer); err != nil {
+				t.Errorf("answer the CONNECT: %v", err)
+			}
+		})
+
+		tr, _ := proxiedTransport(t, proxyURLOf(t, ln.Addr().String()))
+		err := renewCall(t, tr)
+		checkQuiet(t, err)
+
+		if want = "send the request: connect through the proxy: " + want; err.Error() != want {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+	}
+}
+
+// TestConnectedCallDoesNotNameTheProxy checks a call that got another
+// connection while its CONNECT waited: its failure is not at the proxy.
+func TestConnectedCallDoesNotNameTheProxy(t *testing.T) {
+	t.Parallel()
+
+	_, trace := watch(t.Context())
+	trace.connecting, trace.connected = true, true
+
+	if err := trace.describe(io.EOF, "x"); strings.Contains(err.Error(), "proxy") {
+		t.Errorf("err = %v, want no proxy", err)
+	}
+}
+
+// TestSOCKSProxy checks the failures of a SOCKS proxy: the error names the
+// proxy and holds no credential.
+func TestSOCKSProxy(t *testing.T) {
+	t.Parallel()
+
+	const refused = "the SOCKS proxy refused the connection or the credential"
+
+	for name, tc := range map[string]struct {
+		answers []string
+		want    string
+	}{
+		"credential refused": {[]string{"\x05\x02", "\x01\x01"}, refused},
+		"no method":          {[]string{"\x05\xff"}, refused},
+		"no route":           {[]string{"\x05\x00", "\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00"}, refused},
+		"hangup":             {nil, "the connection ended before the end of the answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ln := listen(t)
+			serveConns(t, ln, func(c net.Conn) {
+				for _, answer := range tc.answers {
+					writeAfterRead(answer)(c)
+				}
+
+				// Read the last message, so that the close is not a reset.
+				writeAfterRead("")(c)
+			})
+
+			proxy := proxyURLOf(t, ln.Addr().String())
+			proxy.Scheme = "socks5"
+
+			tr, _ := proxiedTransport(t, proxy)
+			err := renewCall(t, tr)
+			checkQuiet(t, err)
+
+			if want := "send the request: connect through the SOCKS proxy: " + tc.want; err.Error() != want {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// TestHandshakeThroughProxy checks the TLS handshake with a server behind a
+// proxy, which net/http makes itself: a server with TLS 1.2 gives the advice,
+// and a server that does not speak TLS gives its own text.
+func TestHandshakeThroughProxy(t *testing.T) {
+	t.Parallel()
+
+	old := httptest.NewUnstartedServer(http.NotFoundHandler())
+	oldVersion := uint16(tls.VersionTLS12)
+	old.TLS = &tls.Config{MinVersion: oldVersion, MaxVersion: oldVersion}
+	old.StartTLS()
+	t.Cleanup(old.Close)
+
+	for name, tc := range map[string]struct {
+		serve func(c net.Conn)
+		want  string
+	}{
+		"tls 1.2": {
+			func(c net.Conn) { join(t, c, old.Listener.Addr().String()) },
+			"TLS handshake with server.example:443: TLS 1.2 is not allowed for this destination: " +
+				"set --tls12-destinations server.example:443",
+		},
+		"plain HTTP": {writeAfterRead("HTTP/1.1 400 Bad Request\r\n\r\n"), "the TLS handshake failed: the answer is not TLS"},
+		"other text": {writeAfterRead("220 mail.example ready\r\n"), "the TLS handshake failed: the answer is not TLS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ln := listen(t)
+			serveRaw(t, ln, func(c net.Conn, _ *http.Request) {
+				if _, err := io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n"); err == nil {
+					tc.serve(c)
+				}
+			})
+
+			tr, _ := proxiedTransport(t, proxyURLOf(t, ln.Addr().String()))
+			err := renewCall(t, tr)
+			checkQuiet(t, err)
+
+			if want := "send the request: " + tc.want; err.Error() != want {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// writeAfterRead returns a function that reads once and then writes text.
+func writeAfterRead(text string) func(net.Conn) {
+	return func(c net.Conn) {
+		if _, err := c.Read(make([]byte, 4096)); err != nil {
+			return
+		}
+
+		if _, err := io.WriteString(c, text); err != nil {
+			return
+		}
+	}
+}
+
+// join copies c to a new connection to addr and back until both ends close.
+func join(t *testing.T, c net.Conn, addr string) {
+	t.Helper()
+
+	var d net.Dialer
+
+	up, err := d.DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Errorf("connect to the server: %v", err)
+
+		return
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		copyHalf(up, c, func() {})
+	}()
+
+	copyHalf(c, up, func() {})
+	<-done
+
+	if err := up.Close(); err != nil {
+		t.Errorf("close the connection to the server: %v", err)
+	}
+}
+
+// TestCertificateTextGivesNoAdvice checks a server whose certificate does not
+// parse: crypto/tls puts text of the certificate into an error of its own, and
+// that text must not give the advice for TLS 1.2.
+func TestCertificateTextGivesNoAdvice(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const uriTag = 6
+
+	uri := new(asn1.RawValue)
+	uri.Class, uri.Tag = asn1.ClassContextSpecific, uriTag
+	uri.Bytes = []byte("http://a/%zz protocol version not supported " +
+		"tls: server selected unsupported protocol version 303")
+
+	names, err := asn1.Marshal([]asn1.RawValue{*uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	template := new(x509.Certificate)
+	template.SerialNumber = big.NewInt(1)
+	template.ExtraExtensions = []pkix.Extension{
+		{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Critical: false, Value: names},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pair := new(tls.Certificate)
+	pair.Certificate, pair.PrivateKey = [][]byte{der}, key
+
+	ln := tls.NewListener(listen(t), &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{*pair}})
+	serveRaw(t, ln, func(net.Conn, *http.Request) { t.Error("the launcher accepted the certificate") })
+
+	tr, err := newTransport("https://"+ln.Addr().String(), tlspolicy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = renewCall(t, tr)
+	if want := "send the request: the TLS handshake failed"; err.Error() != want ||
+		errors.Is(err, tlspolicy.ErrVersionRefused) {
+		t.Errorf("err = %v, want %q with no advice", err, want)
 	}
 }
 
@@ -384,7 +640,7 @@ func TestMalformedAnswer(t *testing.T) {
 	t.Parallel()
 
 	const (
-		malformed = "the server or the proxy sent a malformed answer"
+		malformed = "the other side sent a malformed answer"
 		hint      = " tls: protocol version not supported "
 	)
 
@@ -448,31 +704,26 @@ func TestKinds(t *testing.T) {
 
 	alertText := errors.New("tls: bad certificate") //nolint:err113 // The text of crypto/tls.
 	alert := &net.OpError{Op: "remote error", Net: "", Source: nil, Addr: nil, Err: alertText}
-	version := errors.New("tls: server selected unsupported protocol version 303") //nolint:err113 // As in crypto/tls.
-	certificate := &tls.CertificateVerificationError{
-		UnverifiedCertificates: nil,
-		Err:                    valueError("tls: protocol version not supported"),
-	}
 
 	for want, cause := range map[string]error{
-		"the call was canceled":                               context.Canceled,
-		"the call timed out":                                  timeoutError{io.ErrNoProgress},
-		"the DNS lookup found no such host":                   noHost,
-		"the DNS lookup failed":                               lookup,
-		"the TLS certificate is from an unknown authority":    x509.UnknownAuthorityError{Cert: nil},
-		"the TLS certificate is for another host":             x509.HostnameError{Certificate: new(x509.Certificate), Host: "x"},
-		"the TLS certificate is expired or not yet valid":     x509.CertificateInvalidError{Cert: nil, Reason: x509.Expired, Detail: ""},
-		"the TLS handshake failed: the answer is not TLS":     http.ErrSchemeMismatch,
-		"the TLS handshake failed: the other side refused it": alert,
-		"the TLS handshake failed":                            valueError("tls: internal error"),
-		"the connection was reset":                            syscall.ECONNRESET,
-		"the network has no route to the host":                syscall.EHOSTUNREACH,
-		"the connection ended before the end of the answer":   io.EOF,
-		"the HTTP exchange failed":                            io.ErrNoProgress,
-		"TLS handshake with server.example:443: TLS 1.2 is not allowed for this destination: " +
-			"set --tls12-destinations server.example:443": version,
+		"the call was canceled":                                context.Canceled,
+		"the call timed out":                                   timeoutError{io.ErrNoProgress},
+		"the DNS lookup found no such host":                    noHost,
+		"the DNS lookup failed":                                lookup,
+		"the TLS certificate is from an unknown authority":     x509.UnknownAuthorityError{Cert: nil},
+		"the TLS certificate is for another host":              x509.HostnameError{Certificate: new(x509.Certificate), Host: "x"},
+		"the TLS certificate is expired or not yet valid":      x509.CertificateInvalidError{Cert: nil, Reason: x509.Expired, Detail: ""},
+		"the TLS handshake failed: the answer is not TLS":      http.ErrSchemeMismatch,
+		"the other side ended the connection with a TLS alert": alert,
+		"the connection was reset":                             syscall.ECONNRESET,
+		"the connection did not open": &net.OpError{
+			Op: "dial", Net: "", Source: nil, Addr: nil, Err: syscall.EADDRNOTAVAIL,
+		},
+		"the network has no route to the host":              syscall.EHOSTUNREACH,
+		"the connection ended before the end of the answer": io.EOF,
+		"the HTTP exchange failed":                          io.ErrNoProgress,
 	} {
-		err := describeCall(fmt.Errorf("%s: %w", proxyBasic(), cause), "server.example:443")
+		err := describeCall(fmt.Errorf("%s: %w", proxyBasic(), cause), nil, "server.example:443")
 		checkQuiet(t, err)
 
 		if err.Error() != want || !errors.Is(err, cause) {
@@ -480,17 +731,43 @@ func TestKinds(t *testing.T) {
 		}
 	}
 
-	// The text of a certificate cannot give the advice for TLS 1.2.
-	err := describeCall(certificate, "server.example:443")
-	if want := "the TLS certificate is not valid"; err.Error() != want || errors.Is(err, tlspolicy.ErrVersionRefused) {
-		t.Errorf("describeCall(certificate) = %v, want %q", err, want)
-	}
-
 	// A verb that prints the fields of the error does not print the cause.
 	checkQuiet(t, newCallError("the kind", valueError(proxyBasic())))
 
-	if err := describeCall(nil, "server.example:443"); err != nil {
+	if err := describeCall(nil, nil, "server.example:443"); err != nil {
 		t.Errorf("describeCall(nil) = %v", err)
+	}
+}
+
+// TestVersionRefusal checks which handshake errors give the advice for TLS 1.2:
+// only the whole text of the two errors of crypto/tls for the version.
+func TestVersionRefusal(t *testing.T) {
+	t.Parallel()
+
+	alert := func(op, text string) error {
+		return &net.OpError{Op: op, Net: "", Source: nil, Addr: nil, Err: valueError(text)}
+	}
+
+	const local = "tls: server selected unsupported protocol version 303"
+
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{valueError(local), true},
+		{alert("remote error", versionAlert), true},
+		{valueError(versionAlert), false},
+		{valueError("x " + local), false},
+		{valueError(local + " x"), false},
+		{valueError("tls: failed to parse certificate from server: " + versionAlert), false},
+		{alert("remote error", "tls: bad certificate"), false},
+		{alert("local error", versionAlert), false},
+		{&tls.CertificateVerificationError{UnverifiedCertificates: nil, Err: valueError(local)}, false},
+	} {
+		if got := versionRefusal(tc.err, "server.example:443"); (got != nil) != tc.want ||
+			tc.want != errors.Is(got, tlspolicy.ErrVersionRefused) {
+			t.Errorf("versionRefusal(%v) = %v, want a refusal: %t", tc.err, got, tc.want)
+		}
 	}
 }
 
@@ -534,6 +811,72 @@ func TestRunLogHoldsNoProxyCredential(t *testing.T) {
 	t.Parallel()
 
 	tr, _ := proxiedTransport(t, echoProxy(t, "407", "you sent"))
+	out := runLog(t, tr, runner.HandoffTokenPrefix+"abc")
+
+	for _, want := range []string{"open the job session", "POST /runner/v1/session", "with the status 407"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log does not hold %q: %s", want, out)
+		}
+	}
+
+	checkNoSecret(t, "the log", out)
+}
+
+// TestRunLogHoldsNoServerText runs the phase against a server that sends the
+// session exchange back in its error body, with control characters and with
+// more text than a log line can hold.
+func TestRunLogHoldsNoServerText(t *testing.T) {
+	t.Parallel()
+
+	const word = "not-a-real-token"
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(got, []byte(word)) {
+			t.Errorf("the exchange holds no handoff token: %v", err)
+		}
+
+		body, err := json.Marshal(protocol.Error{
+			Code:      "\x1b[31m" + string(got),
+			Message:   "\x1b[2J\r\nlevel=ERROR forged " + string(got) + strings.Repeat("A", 1<<20),
+			Supported: string(got),
+		})
+		if err != nil {
+			t.Errorf("encode the answer: %v", err)
+		}
+
+		w.WriteHeader(http.StatusBadRequest)
+
+		if _, err := w.Write(body); err != nil {
+			t.Errorf("write the answer: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr.client.Transport = srv.Client().Transport
+	out := runLog(t, tr, runner.HandoffTokenPrefix+word)
+
+	if !strings.Contains(out, "the server answered with the status 400 and an unknown code") {
+		t.Errorf("the log does not name the status: %.2000s", out)
+	}
+
+	for _, bad := range []string{word, "forged", "AAAA", "[31m", "[2J"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the log holds %q of the answer: %.2000s", bad, out)
+		}
+	}
+}
+
+// runLog runs the phase through tr with the logger of the binary, and returns
+// the log. The session exchange must fail.
+func runLog(t *testing.T, tr *httpTransport, handoff string) string {
+	t.Helper()
+
 	workDir := t.TempDir()
 
 	state, err := newStepState(workDir)
@@ -554,7 +897,7 @@ func TestRunLogHoldsNoProxyCredential(t *testing.T) {
 		Client: &session.Client{
 			Server: "https://server.example", Transport: tr, Release: "0.0.1", Now: nil, StepUser: nil,
 		},
-		Handoff: runner.HandoffTokenPrefix + "abc", WorkDir: workDir, Path: "", Logger: log, Stop: nil, Grace: nil,
+		Handoff: handoff, WorkDir: workDir, Path: "", Logger: log, Stop: nil, Grace: nil,
 		RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil, StepState: state, Audit: logAudit{log: log},
 		StepUser: nil, SecretsDir: t.TempDir(),
 		Capabilities: func() (runner.CapabilitySets, error) {
@@ -566,13 +909,7 @@ func TestRunLogHoldsNoProxyCredential(t *testing.T) {
 		t.Errorf("Run = %d, want %d", code, launcher.ExitHandoff)
 	}
 
-	for _, want := range []string{"open the job session", "POST /runner/v1/session", "with the status 407"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("the log does not hold %q: %s", want, out.String())
-		}
-	}
-
-	checkNoSecret(t, "the log", out.String())
+	return out.String()
 }
 
 // loggerChildEnv makes TestStandardLogger run as its own child process.

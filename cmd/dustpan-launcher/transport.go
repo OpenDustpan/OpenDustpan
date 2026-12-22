@@ -63,6 +63,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	// the TLS connection to the server, so it has the minimum of the server.
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
+	tr.GetProxyConnectHeader = noteConnect
 	tr.OnProxyConnectResponse = refuseProxyStatus
 
 	return &httpTransport{base: u, client: &http.Client{
@@ -92,7 +93,7 @@ func policyDialTLS(
 
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
-			return nil, describeCall(err, addr)
+			return nil, describeCall(err, err, addr)
 		}
 
 		return conn, nil
@@ -125,6 +126,8 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 		return nil, fmt.Errorf("%w: the path is not a path of the server", errTransport)
 	}
 
+	ctx, trace := watch(ctx)
+
 	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, fmt.Errorf("build the request: %w", newCallError("the method or the URL is not valid", err))
@@ -136,12 +139,12 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 
 	resp, err := t.client.Do(hr)
 	if err != nil {
-		return nil, fmt.Errorf("send the request: %w", describeCall(err, serverAddress(t.base)))
+		return nil, fmt.Errorf("send the request: %w", trace.describe(err, serverAddress(t.base)))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
-		return nil, fmt.Errorf("read the answer: %w", describeCall(err, serverAddress(t.base)))
+		return nil, fmt.Errorf("read the answer: %w", describeCall(err, nil, serverAddress(t.base)))
 	}
 
 	if len(body) > maxAnswer {

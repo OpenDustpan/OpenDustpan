@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/textproto"
+	"net/http/httptrace"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -59,7 +61,9 @@ var errProxyStatus = errors.New("the proxy refused the connection")
 // Defense in depth: describeCall gives each error of net/http a fixed text
 // too; this check stays so that the status text never gets into an error. It
 // does not rely on describeCall.
-func refuseProxyStatus(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+func refuseProxyStatus(ctx context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+	setConnecting(ctx, false)
+
 	switch res.StatusCode {
 	case http.StatusOK:
 		return nil
@@ -72,9 +76,75 @@ func refuseProxyStatus(_ context.Context, _ *url.URL, _ *http.Request, res *http
 	}
 }
 
+// callTraceKey is the context key of the callTrace of a call.
+type callTraceKey struct{}
+
+// callTrace records how far one call came. net/http gives no such fact in its
+// error, and the text of the error can be text of a proxy.
+type callTrace struct {
+	mu sync.Mutex
+	// handshake is the error of the TLS handshake with the server through a
+	// proxy, as crypto/tls gave it.
+	handshake error
+	// connecting is set from the CONNECT to the answer of the proxy.
+	connecting bool
+	// connected is set when the call has a connection to the server.
+	connected bool
+}
+
+// watch returns ctx with the trace of one call, and the trace.
+func watch(ctx context.Context) (context.Context, *callTrace) {
+	c := new(callTrace)
+	hooks := new(httptrace.ClientTrace)
+	hooks.TLSHandshakeDone = func(_ tls.ConnectionState, err error) { c.set(func() { c.handshake = err }) }
+	hooks.GotConn = func(httptrace.GotConnInfo) { c.set(func() { c.connected = true }) }
+
+	return httptrace.WithClientTrace(context.WithValue(ctx, callTraceKey{}, c), hooks), c
+}
+
+// set changes the trace under its lock: a dial can outlive its call.
+func (c *callTrace) set(change func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	change()
+}
+
+// setConnecting records the start or the end of a CONNECT in the trace of ctx.
+func setConnecting(ctx context.Context, on bool) {
+	if c, ok := ctx.Value(callTraceKey{}).(*callTrace); ok {
+		c.set(func() { c.connecting = on })
+	}
+}
+
+// noteConnect is the GetProxyConnectHeader hook of the transport. net/http
+// calls it before each CONNECT. It adds no header.
+func noteConnect(ctx context.Context, _ *url.URL, _ string) (http.Header, error) {
+	setConnecting(ctx, true)
+
+	return http.Header{}, nil
+}
+
+// describe returns the callError of err, the error of the call that c traced.
+func (c *callTrace) describe(err error, dest string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	e := describeCall(err, c.handshake, dest)
+
+	// The proxy gave no answer to the CONNECT, and the call got no other
+	// connection, so the failure is at the proxy.
+	if c.connecting && !c.connected {
+		return newCallError("connect through the proxy: "+e.Error(), e)
+	}
+
+	return e
+}
+
 // describeCall returns the callError of err, an error of net/http for a call
-// or a dial to dest. For a nil error it returns nil.
-func describeCall(err error, dest string) error {
+// or a dial to dest. handshake is the error of a TLS handshake with dest as
+// crypto/tls gave it, or nil. For a nil err it returns nil.
+func describeCall(err, handshake error, dest string) error {
 	if err == nil {
 		return nil
 	}
@@ -83,65 +153,64 @@ func describeCall(err error, dest string) error {
 
 	if known, ok := errors.AsType[*callError](err); ok {
 		text = known.text
-	} else if refused := versionRefusal(err, dest); refused != nil {
-		text, err = refused.Error(), refused
+	} else if errors.Is(err, handshake) {
+		if refused := versionRefusal(handshake, dest); refused != nil {
+			text, err = refused.Error(), refused
+		} else if text == textOther {
+			text = "the TLS handshake failed"
+		}
 	}
 
-	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "proxyconnect" {
-		text = "connect to the proxy: " + text
-	}
-
-	return newCallError(text, err)
+	return newCallError(nameProxy(text, err), err)
 }
+
+// nameProxy returns text with the name of the proxy step that failed, when
+// net/http marks err as a failure of that step.
+func nameProxy(text string, err error) string {
+	op, ok := errors.AsType[*net.OpError](err)
+
+	switch {
+	case ok && op.Op == "proxyconnect":
+		return "connect to the proxy: " + text
+	case ok && op.Op == "socks connect" && text == textOther:
+		return "connect through the SOCKS proxy: the SOCKS proxy refused the connection or the credential"
+	case ok && op.Op == "socks connect":
+		return "connect through the SOCKS proxy: " + text
+	default:
+		return text
+	}
+}
+
+// unsupportedVersion is the whole text of the error of crypto/tls for a server
+// that selects a TLS version that the launcher did not offer.
+var unsupportedVersion = regexp.MustCompile(`^tls: server selected unsupported protocol version [0-9a-f]{1,4}$`)
+
+// versionAlert is the whole text of the TLS alert for the version.
+const versionAlert = "tls: protocol version not supported"
 
 // versionRefusal returns the refusal of tlspolicy for a handshake with dest
-// that failed on the TLS version, or nil for another error.
+// that failed on the TLS version, or nil for another error. handshake comes
+// from crypto/tls, never from net/http.
 //
-// tlspolicy finds the failure in the text of the error. The text of an answer
-// or of a certificate must not make the launcher advise a weaker TLS version,
-// so tlspolicy gets only an alert or an error that crypto/tls wrote itself.
-func versionRefusal(err error, dest string) error {
-	own := remoteAlert(err)
-	if own == nil {
-		own = localTLSError(err)
-	}
+// tlspolicy finds the failure in a part of the text. The text of a certificate
+// must not make the launcher advise a weaker TLS version, so versionRefusal
+// takes only the whole text of the two errors of crypto/tls for the version.
+func versionRefusal(handshake error, dest string) error {
+	alert, ok := errors.AsType[*net.OpError](handshake)
+	ok = ok && alert.Op == opAlert && alert.Err != nil && alert.Err.Error() == versionAlert
 
-	refused := tlspolicy.WrapHandshake(own, dest, tls12Setting)
-	if !errors.Is(refused, tlspolicy.ErrVersionRefused) {
+	if !ok && !unsupportedVersion.MatchString(handshake.Error()) {
 		return nil
 	}
 
-	return refused
+	return tlspolicy.WrapHandshake(handshake, dest, tls12Setting)
 }
 
-// localTLSError returns the error in err that crypto/tls wrote itself, or nil.
-// The text of a certificate error can hold text of the certificate, so it is
-// not one of them. An answer that holds "tls: " is not one either: net/http
-// puts its own words before the text of an answer.
-func localTLSError(err error) error {
-	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return nil
-	}
+// opAlert is the Op of the error of crypto/tls for an alert of the other side.
+const opAlert = "remote error"
 
-	for ; err != nil; err = errors.Unwrap(err) {
-		if errors.Unwrap(err) == nil && strings.HasPrefix(err.Error(), "tls: ") {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// remoteAlert returns the TLS alert of the other side in err, or nil.
-func remoteAlert(err error) error {
-	for ; err != nil; err = errors.Unwrap(err) {
-		if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "remote error" {
-			return op
-		}
-	}
-
-	return nil
-}
+// textOther is the text for an error of no other kind.
+const textOther = "the HTTP exchange failed"
 
 // kindOf returns the fixed text for the kind of err. Text of the server or of
 // a proxy can select one of the texts, but it never becomes a part of one.
@@ -178,6 +247,7 @@ func tlsKind(err error) string {
 		invalid   x509.CertificateInvalidError
 		verify    *tls.CertificateVerificationError
 		record    tls.RecordHeaderError
+		alert     *net.OpError
 	)
 
 	switch {
@@ -191,10 +261,8 @@ func tlsKind(err error) string {
 		return "the TLS certificate is not valid"
 	case errors.As(err, &record), errors.Is(err, http.ErrSchemeMismatch):
 		return "the TLS handshake failed: the answer is not TLS"
-	case remoteAlert(err) != nil:
-		return "the TLS handshake failed: the other side refused it"
-	case localTLSError(err) != nil:
-		return "the TLS handshake failed"
+	case errors.As(err, &alert) && alert.Op == opAlert:
+		return "the other side ended the connection with a TLS alert"
 	default:
 		return ""
 	}
@@ -203,7 +271,7 @@ func tlsKind(err error) string {
 // connectionKind returns the fixed text for a failure of the connection or of
 // the answer.
 func connectionKind(err error) string {
-	var header textproto.ProtocolError
+	var dial *net.OpError
 
 	switch {
 	case errors.Is(err, syscall.ECONNREFUSED):
@@ -214,10 +282,12 @@ func connectionKind(err error) string {
 		return "the network has no route to the host"
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "the connection ended before the end of the answer"
-	case errors.As(err, &header), strings.Contains(err.Error(), "malformed"):
-		return "the server or the proxy sent a malformed answer"
+	case strings.Contains(err.Error(), "malformed"):
+		return "the other side sent a malformed answer"
+	case errors.As(err, &dial) && dial.Op == "dial":
+		return "the connection did not open"
 	default:
-		return "the HTTP exchange failed"
+		return textOther
 	}
 }
 
