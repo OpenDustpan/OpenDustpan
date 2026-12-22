@@ -1,0 +1,126 @@
+Issue: #5715 (part of it).
+
+## Why
+
+**Persona: operator.** The operator restores a backup while runners work. On main, the
+restore enters maintenance mode with no look at the jobs. A runner that applies a change
+then gets 503 for each renewal, loses its claim, and the launcher kills the tool. The
+last state of the tool can be lost, and no answer names the job.
+
+The user path after this change:
+
+1. **CLI.** `opendustpan restore --server <url> --backup <id>` stops at a job that changes
+   resources, and names the job and its unit. No data changed.
+2. **CLI.** The operator waits for the job, or runs the command again with `--force`. The
+   server cancels the job in the normal way, and the tool gets the grace to save its state.
+3. **CLI.** While the server waits, the command prints the jobs and the end of the wait:
+   `waiting for 2 jobs until 2026-12-22T03:40:00Z: job-a (opentofu:acme/network), job-b (pulumi:acme/app/prod)`.
+4. **API.** `GET /api/dustpan/v1/restores/{id}` shows the same facts in `jobWait`.
+5. The restore goes on when the jobs ended, or at the end of the wait. A job that is
+   left is in a warning of the restore and in the audit log.
+6. **CLI.** An operator who cannot wait adds `--skip-job-wait`. Its help says that running
+   tools are killed and that their last state can be lost.
+7. **Docs page.** `docs/guides/backup-restore-upgrade.md` walks this path, and tells the
+   operator to compare the real resources with the restored state after it.
+
+| Error the person may hit | Answer | What helps |
+| --- | --- | --- |
+| A job changes resources, no `--force` | the restore ends `failed`, code `maintenance.active-work`, with each job | `opendustpan restore ... --force` |
+| `--skip-job-wait` with no `--force` | 400 `request.body-invalid`, and a usage error of the CLI that names the flag | the same command with `--force` |
+| The operator does not want to wait more | the state stays `checking` or `applying` with `jobWait` | `POST /restores/{id}/cancel`, then a start with `--skip-job-wait` |
+
+## Evidence (main at f0b1c136)
+
+- `rg -n -i '\bjobs?\b' pkg/maintenance/maintenance.go` answers nothing (exit 1): the enter
+  counts updates and runs, and no jobs.
+- `pkg/backup/restore_steps.go:713`, `stepEnter`: the step enters maintenance mode with
+  `Force` in one call. It has no wait.
+- `pkg/runner/coordinator.go:211`: `const SessionCancelBound = GraceChanges + ReportTime`.
+  A renewal later than this after the cancel is refused, so the wait has a natural end.
+- The switch of `restoreErrorCode` in `pkg/backup` has no case for `maintenance.ErrActiveWork`: a
+  restore that active work stopped has an error text and no `errorCode`.
+- `internal/store/jobstore/rules.go:76` and `:162`: `checkDispatch` calls `checkFreeze` in
+  the transaction of the dispatch, for phases that change a unit only. The hold of this
+  change is one more check there.
+- `pkg/job/service_start.go:1205`, `waitOf`: a start whose dispatch is refused for a busy
+  unit or a manual lock stays `queued` with a wait reason. `job.reconcile` dispatches it later.
+
+## What changes
+
+- The enter of maintenance mode counts each job in a phase that changes resources, state or
+  the code in git (`PhaseKind.Changes()`: `apply` and `deliver`). Without `force`, it refuses
+  and names them. The restore row gets the error code `maintenance.active-work`, which a
+  restore row does not have on main.
+- A restore with `force` cancels these jobs before maintenance mode, waits for them until a
+  stored deadline, and then goes on in every case.
+- While it waits, no new phase that changes a unit dispatches. The job stays `queued` with
+  the wait reason `restore`.
+- The restore shows the wait in the API and in the CLI.
+- NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
+
+Not in this change:
+
+- The fence in the claim record, the refusal of late writes, and the rule that an apply never
+  runs twice after a restore. They protect the jobs that are left at the deadline. They are
+  the bug fix of the same issue.
+- The list of jobs that a restore rolled back.
+- The grace as a setting of the runner pool. Its change moves the deadline (see design).
+- The console page.
+
+## ADR check
+
+- **ADR 38 decision 5** (not owner-tagged; changed by ADR 42, 48, 70, 151, 210, 212 and 248,
+  none of them in this decision): "The server does not enter maintenance mode while an update
+  or a run is active, unless the request sets `force`. With `force`, the server cancels the
+  active updates and runs first, and the response names them." This change extends it to jobs
+  and adds the wait. An ADR that extends decision 5 needs the owner (see task 0.2).
+- **ADR 38 decision 9**: "The server leaves maintenance mode when the restore ends, also after
+  a failure." It stays.
+- **ADR 100 decision 11** (the owner approved the decisions of ADR 100): "A cancel of a job
+  that no executor holds ends it `canceled` at once, and cancels its operation in the same
+  transaction. A cancel of a running job moves it to `canceling`". The forced restore uses
+  this cancel and no other one.
+- **ADR 100 decision 13**: "A phase that changes resources never dispatches again because of a
+  restore." This change does not touch it. The hold ends when the restore ends.
+- **ADR 103 decision 4** (changed by ADR 141 and others): "While a freeze is active, no phase
+  that changes resources, state or the code in git dispatches. The store checks this in the
+  transaction of the dispatch. Plans still run." The hold has the same place and the same
+  phases. It is no freeze: no person creates it, and no break-glass passes it.
+- **ADR 212 decision 5** (extends ADR 38 decision 9; changed by ADR 365): the start, the end
+  and the failure of a restore each write an entry. The entries of this change are added.
+- **ADR 280 decision 3** (owner): "A restore is a durable operation". The deadline is stored,
+  so another instance that takes the restore over keeps it.
+- **ADR 72 decision 5** (the project owner decided the ADR): "Control tables stay outside the restore swap." The row of the restore
+  is in such a table, so the wait stays visible after the swap.
+- **ADR 17** (the project owner made the decision; ADR 210, 222, 224, 266, 305 and 326 change or extend it): the skip is a field of the API, and the CLI uses it.
+- **ADR 439 decision 9** (owner) is on an open branch and not on main: "The runner pool sets the
+  grace". The design follows the longest grace in use, so the two fit.
+
+No conflict with an owner-tagged decision.
+
+## Open questions
+
+none
+
+Considered:
+
+1. Refuse, or cancel and wait, with `force`. Cancel, wait until a fixed deadline, then go on in
+   every case (lead, 2026-12-22).
+2. A damaged job row or a lost runner. It never blocks a forced restore: the restore can be the
+   repair of that row (lead, 2026-12-22).
+3. New applies during the wait. The dispatch refuses them, because one check in an existing
+   place is enough (lead, 2026-12-22: only if it is cheap). A check at the claim is not
+   necessary: a phase that dispatched before the hold is in the list of the restore, and the
+   restore cancels it.
+4. The skip. One flag, right after the wait, with its own audit entry (lead, 2026-12-22).
+5. The `deliver` phase. It counts, with the existing rule `PhaseKind.Changes()` (lead,
+   2026-12-22).
+6. The right to cancel. The restore already cancels updates and runs with `server:restore`, and
+   with no action on each unit. Jobs follow the same rule. The audit entry of each job names
+   the restore and the person who asked for it.
+7. A caller with `server:restore` and no `job:read` sees the ID and the unit of a job. The
+   refusal of an enter already shows the unit of each update and run to this caller.
+8. The database does not answer during the wait. The restore waits as each restore step does
+   today. This is not a damaged list, and it must not kill an apply.
+9. The second pass of `openspec/project.md` by a model of another provider was not possible in
+   this session. An independent review must read the change instead.
