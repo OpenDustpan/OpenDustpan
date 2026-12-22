@@ -30,8 +30,10 @@ change decision point also holds the keys of the secret inputs of the change
 When an access limit refuses a call on an object that is not a stack or a
 workspace, for example a namespace, the record has no unit. Its field `access`
 then holds the object, the SHA-256 of the facts and the result of each access
-limit. Refusals of the same principal, the same action and the same limits
-within 60 seconds share one record, and `object` names the first of them.
+limit. Refusals of the same principal and the same action by the same limits
+within 60 seconds share one record, and `object` names the first of them. The
+record of a call on a namespace that does not exist is a record of the
+installation.
 
 The caller needs these actions on the namespace:
 

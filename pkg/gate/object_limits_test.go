@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
@@ -251,6 +252,98 @@ func TestObjectLimitsFailClosed(t *testing.T) {
 	if err := e.svc.CheckAccess(t.Context(), call); !errors.Is(err, gate.ErrInvalid) {
 		t.Fatalf("CheckAccess with no object = %v, want ErrInvalid", err)
 	}
+}
+
+// TestObjectLimitRefusalsNameTheirLimit proves that calls that different limits
+// refused have records of their own, and that a limit in error does not share
+// the record of a limit that matched.
+func TestObjectLimitRefusalsNameTheirLimit(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	ns := gate.NamespaceScope("acme")
+	onlyOn := func(coll string) string {
+		return `forbid (principal, action, resource) when { resource == OpenDustpan::Object::"acme/` + coll + `" };`
+	}
+	e.putLimit(t, ns, "limit-prod", onlyOn("prod"))
+	e.putLimit(t, ns, "limit-dev", onlyOn("dev"))
+
+	refuse := func(coll string) gate.Record {
+		err := e.svc.CheckAccess(t.Context(), gate.AccessCall{
+			Principal: principal("alice", false), Action: identity.ActionNamespaceRead,
+			Object: identity.CollectionObject("acme", coll),
+		})
+
+		refusal, ok := errors.AsType[*gate.RefusalError](err)
+		if !ok {
+			t.Fatalf("CheckAccess(%s) = %v, want a refusal", coll, err)
+		}
+
+		rec, err := e.store.Records().Get(t.Context(), "acme", refusal.Record)
+		if err != nil {
+			t.Fatalf("read the record of %s: %v", coll, err)
+		}
+
+		return rec
+	}
+
+	prod, dev := refuse("prod"), refuse("dev")
+	if prod.ID == dev.ID || dev.Count != 1 || dev.Access.Object != "acme/dev" {
+		t.Fatalf("records = %s and %s of %+v, want one for each limit", prod.ID, dev.ID, dev.Access)
+	}
+}
+
+// TestLimitRefusalOfAMissingNamespaceIsRecorded proves that the refusal of a
+// call on a namespace that does not exist has a record at the installation.
+func TestLimitRefusalOfAMissingNamespaceIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	e.putScopeLimit(t, gate.InstallationScope(), forbidServiceCalls)
+
+	obj := identity.NamespaceObject("nowhere")
+	err := e.svc.CheckAccess(t.Context(), gate.AccessCall{
+		Principal: principal("ci", false), Action: identity.ActionNamespaceRead, Object: obj,
+	})
+
+	refusal, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok || !errors.Is(err, gate.ErrLimited) {
+		t.Fatalf("CheckAccess(missing namespace) = %v, want ErrLimited", err)
+	}
+
+	e.wantAccessRecord(t, audit.ServerScope, refusal.Record, obj)
+}
+
+// TestBreakGlassAccountNeedsNoLimitStore proves that a break-glass account
+// keeps its access when the server cannot read the limits, and that no other
+// principal does.
+func TestBreakGlassAccountNeedsNoLimitStore(t *testing.T) {
+	t.Parallel()
+
+	e := newWrappedSWEnv(t, swUnits{collections: nil, labels: nil}, nil, func(st *sqlite.Store) gate.Store {
+		return brokenSnapshotStore{Store: st}
+	})
+	check := func(subject string) error {
+		return e.svc.CheckAccess(t.Context(), gate.AccessCall{
+			Principal: swWrite(t, subject, "web", gate.OperationLock).Principal,
+			Action:    identity.ActionNamespaceRead, Object: identity.ServerObject(),
+		})
+	}
+
+	if err := check("glass"); err != nil {
+		t.Fatalf("CheckAccess(break-glass account) = %v, want nil", err)
+	}
+
+	if err := check("alice"); !errors.Is(err, gate.ErrUnavailable) || !errors.Is(err, errSnapshotDown) {
+		t.Fatalf("CheckAccess(person) = %v, want ErrUnavailable", err)
+	}
+}
+
+// brokenSnapshotStore is a gate store that cannot read its configuration.
+type brokenSnapshotStore struct{ gate.Store }
+
+func (brokenSnapshotStore) Snapshot(context.Context, []gate.Scope) (gate.Config, error) {
+	return gate.Config{}, errSnapshotDown
 }
 
 // refusingSubjects refuses each subject, as the server refuses an agent.
