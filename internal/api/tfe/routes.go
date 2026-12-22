@@ -68,6 +68,11 @@ const (
 	// 403 and never the hidden 404, and the answer names no namespace. Only the
 	// agent token route may use it.
 	ScopeRunnerPool
+	// ScopeLastWrite is ScopeAuthorized for a route that writes state under the
+	// lock of the caller, or that releases this lock. The job token of a canceling
+	// job may use these routes and no other, so that a tool that a cancel stops can
+	// save its state. Only the declare of a state version and the unlock may use it.
+	ScopeLastWrite
 )
 
 // ObjectResolver returns the authorization object for a request: the unit
@@ -260,7 +265,7 @@ func (h *Handler) lockRoutes() []Route {
 			Path:   "/api/v2/workspaces/{id}/actions/unlock",
 			// An unlock needs unit:write. The holder unlocks. Another
 			// principal gets 409.
-			Scope:   ScopeAuthorized,
+			Scope:   ScopeLastWrite,
 			Actions: []identity.Action{identity.ActionUnitWrite},
 			Resolve: h.resolveWorkspaceID,
 			Serve:   h.unlockWorkspace,
@@ -406,7 +411,7 @@ func (h *Handler) stateWriteRoutes() []Route {
 			// unit without reading the body: the create body holds the
 			// base64 outputs document and is far larger than the shared
 			// resolver limit. A caller without the lock gets 409.
-			Scope:   ScopeAuthorized,
+			Scope:   ScopeLastWrite,
 			Actions: []identity.Action{identity.ActionUnitWrite},
 			Resolve: h.workspaceIn("id"),
 			Serve:   h.createStateVersion,
@@ -601,7 +606,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 	switch route.Scope {
 	case ScopePublic, ScopeUpload:
 		return h.enforcePublic(route)
-	case ScopeAuthorized, ScopeConsole:
+	case ScopeAuthorized, ScopeConsole, ScopeLastWrite:
 		return h.enforceAuthorized(route)
 	case ScopeDiscovery:
 		return h.enforceDiscovery(route)
@@ -643,6 +648,11 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			h.writeError(ctx, w, err)
 
 			return
+		}
+
+		if route.Scope == ScopeLastWrite {
+			ctx = identity.WithLastWrite(ctx)
+			r = r.WithContext(ctx)
 		}
 
 		if caller != nil {

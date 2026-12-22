@@ -33,6 +33,20 @@ error when the server or coordinator contacts the cluster never triggers
 revocation. A user cancel alone does not prove that the pod ended
 (ADR 427 decision 2).
 
+The owner decided on 21 December 2026 what a user cancel leaves: "On a user
+cancel, new steps and new credentials are refused at once. The job token can
+still write state under the lock that the job already holds, and unlock it,
+until the process ends or the grace passes. Everything else that the token
+could do is refused at once. A confirmed shutdown still revokes everything at
+once, and a transient failure to reach a controller never revokes."
+
+The reason: a tool that a cancel stops saves the resources that it made. With no
+last write, these resources are not in the state.
+
+The grace of the token is `runner.SessionCancelBound`: the longest grace of a
+step and the time for the last report. The setting of the pool (question 2)
+replaces it.
+
 ### Termination evidence
 
 The current `runner.Cluster.JobEnded` reports the status of a Job by name.

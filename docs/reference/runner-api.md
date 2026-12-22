@@ -363,7 +363,10 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
@@ -531,7 +534,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -541,7 +546,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -675,7 +680,8 @@ for the settings that the assignment carries.
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
 
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one

@@ -126,7 +126,7 @@ func withManualLocks(t *testing.T, f fixture, locks workspace.ManualLocks) *work
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
-		JobWrites:          nil,
+		JobWrites:          workspacetest.AnyJob{},
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,

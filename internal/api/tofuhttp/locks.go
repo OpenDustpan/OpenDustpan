@@ -45,16 +45,18 @@ type lockInfo struct {
 func (h *Handler) lockRoutes() []Route {
 	return []Route{
 		{
-			Method:  "LOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.lockWorkspace,
+			Method:    "LOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: false,
+			Serve:     h.lockWorkspace,
 		},
 		{
-			Method:  "UNLOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.unlockWorkspace,
+			Method:    "UNLOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.unlockWorkspace,
 		},
 	}
 }

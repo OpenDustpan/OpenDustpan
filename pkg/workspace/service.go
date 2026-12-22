@@ -358,8 +358,9 @@ type Config struct {
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
 	// JobWrites answers whether the job of a job token may write the state of
-	// a workspace. Nil refuses each state write that names a job: the service
-	// fails closed. A write that names no job never asks it.
+	// a workspace or take its lock. Nil refuses each state write and each lock
+	// that names a job: the service fails closed. A request that names no job
+	// never asks it.
 	JobWrites JobWrites
 	// BlobSweep names the principal that the sweep of state blobs acts as,
 	// the authorizer that checks it, and the audit log that records its
@@ -370,8 +371,9 @@ type Config struct {
 	BlobSweep SweepAccess
 }
 
-// JobWrites is the job model of a state write. The service asks it before each
-// state write that names a job with WithJob, also under a lock of that job.
+// JobWrites is the job model of a state write and of a lock. The service asks it
+// before each state write that names a job with WithJob, also under a lock of that
+// job, and before each new lock for a job.
 type JobWrites interface {
 	// CheckStateWrite returns nil when the job jobID holds the workspace id
 	// and its current phase passed change.apply. It returns an error that
@@ -379,6 +381,13 @@ type JobWrites interface {
 	// a job that does not exist and for an empty ID. Any other error means
 	// that the answer is not known, and it refuses the write too.
 	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+	// CheckLock returns nil when the job jobID holds the workspace id and may
+	// take its lock, in any phase. It returns an error that wraps
+	// identity.ErrDenied for a job that is canceling, that ended, that does
+	// not exist or that holds another workspace, and for an empty ID. Any
+	// other error means that the answer is not known, and it refuses the lock
+	// too.
+	CheckLock(ctx context.Context, jobID string, id ID) error
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -875,6 +884,10 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
 	}
 
+	if err := s.checkJobLock(ctx, id, jobID); err != nil {
+		return Workspace{}, err
+	}
+
 	// The store checks the manual lock again in the transaction of the save,
 	// with the start of the phase of the job that this check passes in ctx, so a
 	// manual lock that commits between the two stops the tool lock too.
@@ -914,6 +927,10 @@ func (s *Service) LockForJobInCollection(ctx context.Context, id ID, holder, rea
 	// service without the handler gets the same refusal.
 	if !w.InCollection {
 		return Workspace{}, fmt.Errorf("lock %s: %w", w.Ref, collection.ErrNoCollection)
+	}
+
+	if jobErr := s.checkJobLock(ctx, id, jobID); jobErr != nil {
+		return Workspace{}, jobErr
 	}
 
 	if lockErr := s.refuseManualLock(ctx, w, jobID); lockErr != nil {
@@ -973,6 +990,10 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	repeated, isRepeat, err := s.repeatedLock(ctx, id, holder, lockID)
 	if err != nil || isRepeat {
 		return repeated, err
+	}
+
+	if jobErr := s.checkJobLock(ctx, id, jobID); jobErr != nil {
+		return Workspace{}, jobErr
 	}
 
 	// The store checks the manual lock again in the transaction of the save,
@@ -3540,6 +3561,33 @@ func (s *Service) checkJobWrite(ctx context.Context, w Workspace) error {
 		return fmt.Errorf("%w: %w", ErrJobWrite, err)
 	default:
 		return fmt.Errorf("read the job of the state write: %w", err)
+	}
+}
+
+// checkJobLock refuses a new lock of the workspace id for the job jobID when that
+// job may not take one. An empty jobID passes.
+//
+// Defense in depth: the authorizer refuses a lock request of a canceling job too.
+// This check does not rely on it, so an adapter that marks a lock route as the
+// last write of a job cannot give a canceling job a new lock.
+func (s *Service) checkJobLock(ctx context.Context, id ID, jobID string) error {
+	if jobID == "" {
+		return nil
+	}
+
+	if s.jobWrites == nil {
+		return fmt.Errorf("lock %s: %w: the service cannot read the job", id, ErrJobLock)
+	}
+
+	err := s.jobWrites.CheckLock(ctx, jobID, id)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, identity.ErrDenied):
+		return fmt.Errorf("lock %s: %w: %w", id, ErrJobLock, err)
+	default:
+		return fmt.Errorf("lock %s: read the job of the lock: %w", id, err)
 	}
 }
 

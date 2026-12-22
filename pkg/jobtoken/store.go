@@ -25,7 +25,7 @@ type Store interface {
 	//   - ErrNotFound when the job or the claim operation does not exist;
 	//   - ErrNotLive when the claim or the job is not live: the operation is
 	//     not running, the claim token differs, the lease ended at or before
-	//     e.At, the job state is not dispatched, running or canceling, the
+	//     e.At, the job state is not dispatched or running, the
 	//     current operation of the job differs, the unit ID differs, the live
 	//     unit row of the unit ID is not in the namespace of the fence, the
 	//     job is in another namespace than the fence, or the starter is

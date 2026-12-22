@@ -32,6 +32,10 @@ func (brokenJobs) CheckStateWrite(context.Context, string, workspace.ID) error {
 	return errJobStoreDown
 }
 
+func (brokenJobs) CheckLock(context.Context, string, workspace.ID) error {
+	return errJobStoreDown
+}
+
 // jobWriter is the job that writes state in the tests of the port.
 const jobWriter = "job-a"
 
@@ -110,7 +114,10 @@ func checkJobStateWrite(
 
 	svc := newServiceWithJobs(t, f, f.blobs, jobs(f.ws.ID))
 
-	if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+	// Another service takes the lock, so that only the write can refuse the job.
+	locker := newServiceWithJobs(t, f, f.blobs, workspacetest.AnyJob{})
+
+	if _, err := locker.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 

@@ -78,15 +78,15 @@ func TestJobStateWritesFailClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := jobStateWrites{
-				claims: newJobClaimSubjects(tc.jobs, nil),
-			}.CheckStateWrite(
-				t.Context(),
-				"job-a",
-				"ws-1",
-			)
-			if err == nil || errors.Is(err, identity.ErrDenied) != tc.denied {
-				t.Fatalf("CheckStateWrite() = %v, want an error with denied = %v", err, tc.denied)
+			port := jobStateWrites{claims: newJobClaimSubjects(tc.jobs, nil)}
+
+			for method, err := range map[string]error{
+				"CheckStateWrite": port.CheckStateWrite(t.Context(), "job-a", "ws-1"),
+				"CheckLock":       port.CheckLock(t.Context(), "job-a", "ws-1"),
+			} {
+				if err == nil || errors.Is(err, identity.ErrDenied) != tc.denied {
+					t.Errorf("%s() = %v, want an error with denied = %v", method, err, tc.denied)
+				}
 			}
 		})
 	}

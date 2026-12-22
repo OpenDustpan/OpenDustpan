@@ -254,13 +254,14 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 	return jobtoken.Match{
 		Token: tok,
 		Claim: jobtoken.Claim{
-			OperationState: durable.StateRunning,
-			LeaseEndsAt:    now.Add(time.Hour),
-			JobID:          job.ID(jobID),
-			JobState:       job.StateRunning,
-			JobOperation:   "op-1",
-			JobUnitID:      unit.UnitID(),
-			JobStarterID:   "prn-ada",
+			OperationState:    durable.StateRunning,
+			LeaseEndsAt:       now.Add(time.Hour),
+			JobID:             job.ID(jobID),
+			JobState:          job.StateRunning,
+			JobStateChangedAt: now,
+			JobOperation:      "op-1",
+			JobUnitID:         unit.UnitID(),
+			JobStarterID:      "prn-ada",
 			Starter: identity.Principal{
 				Subject:                "ada",
 				DisplayName:            "ada",

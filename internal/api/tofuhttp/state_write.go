@@ -26,10 +26,11 @@ import (
 func (h *Handler) writeStateRoutes() []Route {
 	return []Route{
 		{
-			Method:  http.MethodPost,
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.postState,
+			Method:    http.MethodPost,
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.postState,
 		},
 	}
 }
@@ -389,6 +390,10 @@ func (h *Handler) forceUnlockWorkspace(
 	}
 
 	if !h.rules().Permits(ctx, c.principal, identity.ActionUnitWriteForced, obj) {
+		h.guard.Record(ctx, r, c.principal, refusal.Denial{
+			Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the caller may not force-unlock",
+			ReasonWithin: nil, Window: 0,
+		})
 		h.writeError(
 			ctx,
 			w,

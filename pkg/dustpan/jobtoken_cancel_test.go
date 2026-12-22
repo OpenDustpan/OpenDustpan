@@ -1,0 +1,283 @@
+package dustpan_test
+
+import (
+	"maps"
+	"net/http"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
+)
+
+// cancelJob cancels job-1, age before the clock of the server: the job record and the
+// record of its token hold the state canceling and the time of the cancel.
+func (e gateEnv) cancelJob(t *testing.T, age time.Duration) {
+	t.Helper()
+
+	at := e.now.Add(-age)
+
+	e.jobs.update(t, "job-1", func(j *job.Job) {
+		j.State = job.StateCanceling
+		j.StateChangedAt = at
+	})
+
+	m := e.jobMatch(t)
+	m.Claim.JobState = job.StateCanceling
+	m.Claim.JobStateChangedAt = at
+
+	matches := maps.Clone(e.tokens.matches)
+	matches[m.Token.Digest] = m
+	e.tokens.matches = matches
+}
+
+// denied counts the denied entries of acme.
+func (e gateEnv) denied(t *testing.T) int {
+	t.Helper()
+
+	list, err := e.f.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	denied := 0
+
+	for i := range list.Entries {
+		if list.Entries[i].Outcome == audit.OutcomeDenied {
+			denied++
+		}
+	}
+
+	return denied
+}
+
+// tfeReq is a request to the TFE-compatible API for the workspace of e.
+func (e gateEnv) tfeReq(method, suffix string) gateReq {
+	return gateReq{
+		method: method, path: "/api/v2/workspaces/" + e.wsID + suffix, body: "", scheme: schemeBearer, user: "",
+	}
+}
+
+// unlockOf returns the request that releases the lock of write.
+func unlockOf(e gateEnv, write lockedWrite) gateReq {
+	if write.name == "tfe declare" {
+		return e.tfeReq(http.MethodPost, "/actions/unlock")
+	}
+
+	return tofuReq("UNLOCK", "web", `{"ID":"job-lock"}`)
+}
+
+// TestCanceledApplyWritesItsStateAndUnlocks proves that a canceled apply job writes
+// state under its lock and releases the lock, until the longest grace after the
+// cancel. After it the token authenticates nothing, and the state stays.
+func TestCanceledApplyWritesItsStateAndUnlocks(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range lockedWrites() {
+		for _, limit := range []struct {
+			name string
+			age  time.Duration
+			live bool
+		}{
+			{"at once", 0, true},
+			{"at the end of the grace", runner.SessionCancelBound, true},
+			{"after the grace", runner.SessionCancelBound + time.Second, false},
+		} {
+			t.Run(tc.name+"/"+limit.name, func(t *testing.T) {
+				t.Parallel()
+
+				e := setupJobTokenStateGate(t)
+				e.setApplyPhase(t, "job-1")
+
+				if status, body := e.send(t, e.token, tc.lock(e)); status != http.StatusOK {
+					t.Fatalf("lock = %d %s, want 200", status, body)
+				}
+
+				if !limit.live {
+					checkEndedToken(t, e, tc, limit.age)
+
+					return
+				}
+
+				e.cancelJob(t, limit.age)
+
+				if status, body := e.send(t, e.token, tc.write(e)); status != tc.written {
+					t.Fatalf("write = %d %s, want %d", status, body, tc.written)
+				}
+
+				if status, body := e.send(t, e.token, unlockOf(e, tc)); status != http.StatusOK {
+					t.Fatalf("unlock = %d %s, want 200", status, body)
+				}
+			})
+		}
+	}
+}
+
+// checkEndedToken cancels the job of e with the age age, and checks that the token
+// neither writes nor unlocks.
+func checkEndedToken(t *testing.T, e gateEnv, tc lockedWrite, age time.Duration) {
+	t.Helper()
+
+	before := e.currentVersion(t)
+	e.cancelJob(t, age)
+
+	for name, req := range map[string]gateReq{"write": tc.write(e), "unlock": unlockOf(e, tc)} {
+		if status, body := e.send(t, e.token, req); status != http.StatusUnauthorized {
+			t.Errorf("%s = %d %s, want 401", name, status, body)
+		}
+	}
+
+	if after := e.currentVersion(t); after != before {
+		t.Errorf("current version = %s, want %s", after, before)
+	}
+}
+
+// TestCanceledPlanUnlocksAndWritesNothing proves that a canceled plan job releases
+// its lock and writes no state.
+func TestCanceledPlanUnlocksAndWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range lockedWrites() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			before := e.currentVersion(t)
+
+			if status, body := e.send(t, e.token, tc.lock(e)); status != http.StatusOK {
+				t.Fatalf("lock = %d %s, want 200", status, body)
+			}
+
+			e.cancelJob(t, 0)
+
+			status, body := e.send(t, e.token, tc.write(e))
+			checkGateAnswer(t, status, body, http.StatusForbidden)
+
+			if after := e.currentVersion(t); after != before {
+				t.Errorf("current version = %s, want %s", after, before)
+			}
+
+			if status, body = e.send(t, e.token, unlockOf(e, tc)); status != http.StatusOK {
+				t.Fatalf("unlock = %d %s, want 200", status, body)
+			}
+		})
+	}
+}
+
+// TestCanceledJobDoesNothingElse sends each other request of a job token after the
+// cancel, with an authorizer that allows everything and every override on. Each one
+// is refused with a denied entry.
+func TestCanceledJobDoesNothingElse(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		// locked reports whether an administrator holds the lock.
+		locked bool
+		req    func(e gateEnv) gateReq
+	}{
+		{"a new lock", false, func(gateEnv) gateReq { return tofuReq("LOCK", "web", `{"ID":"new-lock"}`) }},
+		{"a new lock through the TFE API", false, func(e gateEnv) gateReq {
+			return e.tfeReq(http.MethodPost, "/actions/lock")
+		}},
+		{"a read of the state", false, func(gateEnv) gateReq { return tofuReq(http.MethodGet, "web", "") }},
+		{"a read of the workspace", false, func(e gateEnv) gateReq { return e.tfeReq(http.MethodGet, "") }},
+		{"a read of the current state", false, func(e gateEnv) gateReq {
+			return e.tfeReq(http.MethodGet, "/current-state-version")
+		}},
+		{"a read of the outputs", false, func(e gateEnv) gateReq {
+			return e.tfeReq(http.MethodGet, "/current-state-version-outputs")
+		}},
+		{"a list of the units", false, func(gateEnv) gateReq {
+			return gateReq{
+				method: http.MethodGet, path: "/api/v2/organizations/acme/workspaces/web", body: "",
+				scheme: schemeBearer, user: "",
+			}
+		}},
+		{"a write with no lock", false, func(gateEnv) gateReq { return tofuReq(http.MethodPost, "web", gateState) }},
+		{"a forced unlock", true, func(gateEnv) gateReq { return tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`) }},
+		{"a forced unlock through the TFE API", true, func(e gateEnv) gateReq {
+			return e.tfeReq(http.MethodPost, "/actions/force-unlock")
+		}},
+		{"a write of another workspace", false, func(gateEnv) gateReq {
+			return tofuReq(http.MethodPost, "other?ID=x", gateState)
+		}},
+		{"an unlock of another workspace", false, func(gateEnv) gateReq { return tofuReq("UNLOCK", "other", `{"ID":"x"}`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.seedWorkspace(t, "other")
+			e.setApplyPhase(t, "job-1")
+
+			if tc.locked {
+				e.adminLock(t)
+			}
+
+			before, denied := e.currentVersion(t), e.denied(t)
+
+			e.cancelJob(t, 0)
+
+			status, body := e.send(t, e.token, tc.req(e))
+			if status != http.StatusForbidden && status != http.StatusNotFound {
+				t.Fatalf("answer = %d %s, want 403 or 404", status, body)
+			}
+
+			if after := e.currentVersion(t); after != before {
+				t.Errorf("current version = %s, want %s", after, before)
+			}
+
+			if got := e.denied(t); got != denied+1 {
+				t.Errorf("denied entries = %d, want %d", got, denied+1)
+			}
+		})
+	}
+}
+
+// TestCanceledJobDeclaresNoStateWithoutItsLock proves that a canceled apply job gets a
+// conflict for a declare with no lock, and that the state stays.
+func TestCanceledJobDeclaresNoStateWithoutItsLock(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.setApplyPhase(t, "job-1")
+	before := e.currentVersion(t)
+	e.cancelJob(t, 0)
+
+	status, body := e.send(t, e.token, lockedWrites()[1].write(e))
+	if status != http.StatusConflict {
+		t.Fatalf("declare = %d %s, want 409", status, body)
+	}
+
+	if after := e.currentVersion(t); after != before {
+		t.Errorf("current version = %s, want %s", after, before)
+	}
+}
+
+// TestCanceledJobStartsNoPulumiUpdate proves that the token of a canceled job creates
+// no update of its stack, and that a started update of its stack does not start.
+func TestCanceledJobStartsNoPulumiUpdate(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"/update", "/preview", "/refresh", "/destroy"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.bindJobToStack(t)
+			e.setApplyPhase(t, "job-1")
+
+			id := createPulumiUpdate(t, e.f, "/api/stacks/acme/web/prod"+kind)
+			e.cancelJob(t, 0)
+
+			for _, suffix := range []string{kind, kind + "/" + id} {
+				status, body := e.send(t, e.token, pulumiReq(http.MethodPost, suffix, `{}`))
+				if status != http.StatusForbidden && status != http.StatusNotFound {
+					t.Errorf("POST %s = %d %s, want 403 or 404", suffix, status, body)
+				}
+			}
+		})
+	}
+}

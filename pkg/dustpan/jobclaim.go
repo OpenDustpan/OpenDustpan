@@ -63,6 +63,17 @@ func (s jobClaimSubjects) Subject(ctx context.Context, p identity.Principal) (ga
 // claim reads the job with the ID id and returns its claim. A job that does
 // not resolve, an empty ID and a terminal job are denied.
 func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim, error) {
+	j, err := s.read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return jobClaimOf(j)
+}
+
+// read returns the job with the ID id when it holds its unit. A job that does not
+// resolve, an empty ID and a job that does not hold its unit are denied.
+func (s jobClaimSubjects) read(ctx context.Context, id string) (*job.Job, error) {
 	// A server with no job store issues no job claim: it fails closed.
 	if s.jobs == nil {
 		return nil, fmt.Errorf("%w: the server has no job store to read the job token", identity.ErrDenied)
@@ -91,8 +102,13 @@ func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim,
 		return nil, fmt.Errorf("%w: job %q is %s and takes no state write", identity.ErrDenied, id, j.State)
 	}
 
+	return &j, nil
+}
+
+// jobClaimOf returns the claim of the job j. A job with no current phase is denied.
+func jobClaimOf(j *job.Job) (*gate.JobClaim, error) {
 	if j.Current < 0 || j.Current >= len(j.Phases) {
-		return nil, fmt.Errorf("%w: job %q has no phase at index %d", identity.ErrDenied, id, j.Current)
+		return nil, fmt.Errorf("%w: job %q has no phase at index %d", identity.ErrDenied, j.ID, j.Current)
 	}
 
 	// A phase passed change.apply when it is the apply phase or a phase after it.
@@ -131,11 +147,8 @@ func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id wo
 		return err
 	}
 
-	holds := id != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
-		return u.Tool() == workspace.InventoryTool && u.UnitID() == id.String()
-	})
-	if !holds {
-		return fmt.Errorf("%w: job %s does not hold the workspace %s", identity.ErrDenied, claim.Job, id)
+	if holdErr := holdsWorkspace(claim, id); holdErr != nil {
+		return holdErr
 	}
 
 	if !claim.PassedApply {
@@ -145,6 +158,43 @@ func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id wo
 			claim.Phase,
 			claim.Job,
 		)
+	}
+
+	return nil
+}
+
+// CheckLock implements workspace.JobWrites. A canceling job takes no lock: it only
+// writes the state under the lock that it has, and releases it.
+func (w jobStateWrites) CheckLock(ctx context.Context, jobID string, id workspace.ID) error {
+	j, err := w.claims.read(ctx, jobID)
+	if err != nil {
+		return err
+	}
+
+	claim, err := jobClaimOf(j)
+	if err != nil {
+		return err
+	}
+
+	if holdErr := holdsWorkspace(claim, id); holdErr != nil {
+		return holdErr
+	}
+
+	if j.State == job.StateCanceling {
+		return fmt.Errorf("%w: job %s is canceling and takes no lock", identity.ErrDenied, claim.Job)
+	}
+
+	return nil
+}
+
+// holdsWorkspace returns an error that wraps identity.ErrDenied unless a unit of
+// claim is the workspace id. It compares the stable ID, never the name.
+func holdsWorkspace(claim *gate.JobClaim, id workspace.ID) error {
+	holds := id != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
+		return u.Tool() == workspace.InventoryTool && u.UnitID() == id.String()
+	})
+	if !holds {
+		return fmt.Errorf("%w: job %s does not hold the workspace %s", identity.ErrDenied, claim.Job, id)
 	}
 
 	return nil

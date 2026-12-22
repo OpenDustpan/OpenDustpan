@@ -192,3 +192,43 @@ func TestNewRefusesAReaderWithoutAStore(t *testing.T) {
 		t.Fatalf("unit reader without a store = %v, want ErrMissingStore", err)
 	}
 }
+
+// TestCanceling proves that only a canceling job reads as canceling, that an unknown
+// job is ErrJobNotFound, and that a store fault is another error.
+func TestCanceling(t *testing.T) {
+	t.Parallel()
+
+	unit := worldUnit(t, "acme", "unt-live")
+	jobs := map[job.ID]job.Job{}
+
+	for _, state := range job.States() {
+		id := job.ID("job-" + string(state))
+		jobs[id] = worldJob(id, unit, state)
+	}
+
+	units, err := jobunits.New(&fakeJobs{Store: nil, jobs: jobs, err: nil})
+	if err != nil {
+		t.Fatalf("unit reader: %v", err)
+	}
+
+	for id := range jobs {
+		got, readErr := units.Canceling(t.Context(), string(id))
+		if want := jobs[id].State == job.StateCanceling; readErr != nil || got != want {
+			t.Errorf("Canceling(%s) = %v, %v, want %v", id, got, readErr, want)
+		}
+	}
+
+	if _, err = units.Canceling(t.Context(), "job-missing"); !errors.Is(err, identity.ErrJobNotFound) {
+		t.Errorf("Canceling of an unknown job = %v, want ErrJobNotFound", err)
+	}
+
+	down, err := jobunits.New(&fakeJobs{Store: nil, jobs: nil, err: errStoreDown})
+	if err != nil {
+		t.Fatalf("unit reader: %v", err)
+	}
+
+	if _, err = down.Canceling(t.Context(), "job-live"); !errors.Is(err, errStoreDown) ||
+		errors.Is(err, identity.ErrJobNotFound) {
+		t.Errorf("Canceling with a store that fails = %v, want its error", err)
+	}
+}

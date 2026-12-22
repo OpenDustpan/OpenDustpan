@@ -141,7 +141,8 @@ decision can take the lock of its plan, but it cannot write state under that
 lock. The server reads the job when the job token writes a state version or
 declares one, also under a lock, and answers `403` with the code `gate.denied`.
 No gate runs again. A phase that passed the apply decision writes under its
-lock, also while a cancel of the job runs. The TFE-compatible API gives an
+lock, also while a cancel of the job runs. A canceled job takes no new lock. See
+[What the job can still do](job-cancel.md#what-the-job-can-still-do). The TFE-compatible API gives an
 upload URL for a declared version. The upload does not read the job again.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token

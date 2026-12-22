@@ -672,10 +672,26 @@ func (h *Handler) handoff(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, kind runner.SessionKind) {
 	ctx := r.Context()
 
-	claim, _, err := h.liveClaim(r, &c.runner)
+	claim, op, err := h.liveClaim(r, &c.runner)
 	if err != nil {
 		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A canceled job gets no job proxy. Its launcher session can still open: the
+	// launcher reports the end of the phase, and it gets no step and no
+	// credential.
+	//
+	// Defense in depth: the proxy session service refuses the rules and the
+	// credential of a canceled job too. This check stays so that no token for
+	// them exists. It does not rely on that service.
+	if kind == runner.SessionKindProxy && op.CancelRequested {
+		h.recordHandoffRefusal(ctx, r, &runner.HandoffRefusal{
+			Reason: runner.HandoffCanceled, Runner: c.runner.ID, Verified: true,
+		}, c.runner.Namespace)
+		h.writeError(ctx, w, fmt.Errorf("%w: a canceled job gets no job proxy", job.ErrCanceled))
 
 		return
 	}

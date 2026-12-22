@@ -110,6 +110,13 @@ func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) 
 		return Secret{}, fmt.Errorf("%w: the claim is not the current operation of the job", ErrInvalid)
 	}
 
+	// Defense in depth: Store.Issue reads the state of the job in its transaction
+	// and refuses too. This check stays so that a caller cannot get a token for a
+	// job that it knows to be canceling. It does not rely on the store.
+	if !JobStateIssues(req.Job.State) {
+		return Secret{}, fmt.Errorf("%w: the job is %q", ErrNotLive, req.Job.State)
+	}
+
 	entry := req.Entry
 	entry.At = now
 
@@ -247,8 +254,8 @@ func live(m *Match, now time.Time) error {
 	// Check 4: the job is in a state that allows a live token. Defense in
 	// depth: Store.Issue checks it at the issue; this check stays so that a
 	// job that changes state later cannot authenticate.
-	if !JobStateLive(m.Claim.JobState) {
-		return fmt.Errorf("%w: the job is not live", identity.ErrJobTokenEnded)
+	if err := jobLive(&m.Claim, now); err != nil {
+		return err
 	}
 
 	// Check 5: the current operation of the job is the claim operation of
@@ -306,6 +313,28 @@ func live(m *Match, now time.Time) error {
 	// stays so that an adapter that joins another job cannot authenticate.
 	if m.Claim.JobID != m.Token.JobID {
 		return fmt.Errorf("%w: the job record differs", identity.ErrUnauthenticated)
+	}
+
+	return nil
+}
+
+// jobLive returns an error that wraps identity.ErrJobTokenEnded when the job of c
+// is not in a state that allows a live token at the time now. A cancel leaves the
+// token live for runner.SessionCancelBound, so that a running tool can write its
+// last state and release its lock. The token then ends, also when the launcher
+// still renews its claim. A cancel with no time, and one with a time in the future,
+// ends the token at once.
+func jobLive(c *Claim, now time.Time) error {
+	if !JobStateLive(c.JobState) {
+		return fmt.Errorf("%w: the job is not live", identity.ErrJobTokenEnded)
+	}
+
+	// Defense in depth: the session store refuses the renewal of a claim after the
+	// same time, so the lease ends soon after it. This check stays so that the
+	// token ends at that time with no help from the lease or from the launcher.
+	cancel := runner.SessionCancel{Requested: c.JobState == job.StateCanceling, At: c.JobStateChangedAt}
+	if err := runner.CheckSessionRenew(cancel, now); err != nil {
+		return fmt.Errorf("%w: the time after the cancel ended: %w", identity.ErrJobTokenEnded, err)
 	}
 
 	return nil

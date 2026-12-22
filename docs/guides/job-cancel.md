@@ -58,6 +58,34 @@ Read `state` in the response.
 | `failed` | Check the job logs and the resources before you retry. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
 
+## What the job can still do
+
+After the cancel request, the job starts no new step and gets no new
+credential. The job token that a step already has can do two things only:
+
+- Write state under the lock that the job already holds. Only a phase that
+  passed the apply decision can do this. The state then contains the resources
+  that the tool made before it stopped.
+- Release this lock.
+
+The server refuses each other request with the job token, for example a read, a
+new lock or a request for another unit, and writes a denied audit entry.
+
+The token ends when the job ends. It ends at the latest 12 minutes after the
+cancel request: the longest grace period of a step (10 minutes) and the time for
+the last report (2 minutes). After that, the server refuses the state write and
+the lock stays. See [Manual locks](manual-locks.md) and the logs of the job
+before you remove it.
+
+The first apply of a workspace is a limit. OpenTofu reads the state again before
+the first save of a workspace that has no state, and the server refuses this read
+after the cancel. OpenTofu then writes the state to `errored.tfstate` in the work
+directory of the runner. Check the resources of the first apply before you retry.
+
+A `pulumi` command writes its state with the lease of its update, not with the
+job token. It can save its state and complete its update after the cancel. The
+12 minutes do not end this lease.
+
 ## If the request fails
 
 | HTTP status | What to do |

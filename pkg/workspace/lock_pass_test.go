@@ -52,7 +52,7 @@ func withPassRecording(
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
-		JobWrites:          nil,
+		JobWrites:          workspacetest.AnyJob{},
 		Workspaces:         store,
 		States:             f.store,
 		Blobs:              f.blobs,

@@ -34,6 +34,9 @@ var _ workspace.JobWrites = AnyJob{}
 // CheckStateWrite implements workspace.JobWrites.
 func (AnyJob) CheckStateWrite(context.Context, string, workspace.ID) error { return nil }
 
+// CheckLock implements workspace.JobWrites.
+func (AnyJob) CheckLock(context.Context, string, workspace.ID) error { return nil }
+
 // JobWrites is a workspace.JobWrites in memory. It knows the jobs that it
 // holds.
 type JobWrites []JobWrite
@@ -49,6 +52,17 @@ func (w JobWrites) CheckStateWrite(_ context.Context, jobID string, id workspace
 	}
 
 	return fmt.Errorf("%w: the job writes no state", identity.ErrDenied)
+}
+
+// CheckLock implements workspace.JobWrites.
+func (w JobWrites) CheckLock(_ context.Context, jobID string, id workspace.ID) error {
+	for _, j := range w {
+		if jobID != "" && id != "" && j.ID == jobID && j.Holds == id && !j.Canceling && !j.Ended {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: the job takes no lock", identity.ErrDenied)
 }
 
 // RunJobWritesSuite checks the contract of workspace.JobWrites. newPort
@@ -71,31 +85,55 @@ func RunJobWritesSuite(t *testing.T, newPort func(t *testing.T, j JobWrite) work
 		ask     string
 		id      workspace.ID
 		allowed bool
+		// locks reports whether the job may take the lock.
+		locks bool
 	}{
-		{name: "an apply phase writes its workspace", job: apply, ask: claimJobA, id: held, allowed: true},
-		{name: "a canceling apply phase writes its workspace", job: canceling, ask: claimJobA, id: held, allowed: true},
-		{name: "a plan phase writes nothing", job: plan, ask: claimJobA, id: held, allowed: false},
-		{name: "a job writes no other workspace", job: apply, ask: claimJobA, id: other, allowed: false},
-		{name: "a job that ended writes nothing", job: ended, ask: claimJobA, id: held, allowed: false},
-		{name: "an unknown job writes nothing", job: apply, ask: "job-b", id: held, allowed: false},
-		{name: "an empty job ID writes nothing", job: apply, ask: "", id: held, allowed: false},
-		{name: "a blank job ID writes nothing", job: apply, ask: " \t", id: held, allowed: false},
-		{name: "an empty workspace ID matches no unit", job: noUnit, ask: claimJobA, id: "", allowed: false},
+		{name: "an apply phase writes its workspace", job: apply, ask: claimJobA, id: held, allowed: true, locks: true},
+		{
+			name:    "a canceling apply phase writes its workspace",
+			job:     canceling,
+			ask:     claimJobA,
+			id:      held,
+			allowed: true,
+			locks:   false,
+		},
+		{name: "a plan phase writes nothing", job: plan, ask: claimJobA, id: held, allowed: false, locks: true},
+		{name: "a job writes no other workspace", job: apply, ask: claimJobA, id: other, allowed: false, locks: false},
+		{name: "a job that ended writes nothing", job: ended, ask: claimJobA, id: held, allowed: false, locks: false},
+		{name: "an unknown job writes nothing", job: apply, ask: "job-b", id: held, allowed: false, locks: false},
+		{name: "an empty job ID writes nothing", job: apply, ask: "", id: held, allowed: false, locks: false},
+		{name: "a blank job ID writes nothing", job: apply, ask: " \t", id: held, allowed: false, locks: false},
+		{
+			name:    "an empty workspace ID matches no unit",
+			job:     noUnit,
+			ask:     claimJobA,
+			id:      "",
+			allowed: false,
+			locks:   false,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := newPort(t, tc.job).CheckStateWrite(t.Context(), tc.ask, tc.id)
-
-			if tc.allowed && err != nil {
-				t.Fatalf("CheckStateWrite() = %v, want nil", err)
-			}
-
-			if !tc.allowed && !errors.Is(err, identity.ErrDenied) {
-				t.Fatalf("CheckStateWrite() = %v, want identity.ErrDenied", err)
-			}
+			port := newPort(t, tc.job)
+			checkJobAnswer(t, "CheckStateWrite", port.CheckStateWrite(t.Context(), tc.ask, tc.id), tc.allowed)
+			checkJobAnswer(t, "CheckLock", port.CheckLock(t.Context(), tc.ask, tc.id), tc.locks)
 		})
+	}
+}
+
+// checkJobAnswer checks the error of one method of the port: nil when the job may
+// do it, and a denial when it may not.
+func checkJobAnswer(t *testing.T, method string, err error, allowed bool) {
+	t.Helper()
+
+	if allowed && err != nil {
+		t.Errorf("%s() = %v, want nil", method, err)
+	}
+
+	if !allowed && !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("%s() = %v, want identity.ErrDenied", method, err)
 	}
 }

@@ -2,6 +2,7 @@ package tofuhttp_test
 
 import (
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -33,6 +34,15 @@ func TestRoutesReturnsACopy(t *testing.T) {
 	routes := h.Routes()
 	if len(routes) != 4 {
 		t.Fatalf("routes = %d, want 4", len(routes))
+	}
+
+	// The job token of a canceling job may use only the state write and the
+	// release of the lock.
+	for i := range routes {
+		last := routes[i].Method == "UNLOCK" || routes[i].Method == http.MethodPost
+		if routes[i].LastWrite != last {
+			t.Errorf("%s: LastWrite = %v, want %v", routes[i].Method, routes[i].LastWrite, last)
+		}
 	}
 
 	want := routes[0].Actions[0]
