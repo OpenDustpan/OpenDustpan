@@ -44,7 +44,7 @@ The first draft named a design that main does not have. This version states what
 | First draft | Main |
 | --- | --- |
 | The staging name `restore-staging-<restore-id>` is stored in the restore row. | The name comes from the restore ID and the claim token, so two holders never share an area. The stage step result holds the area. The hostile name test runs on both stores. |
-| A start raises the failover version. | The swap raises the version of each restored namespace by one in its own transaction. A restore that stops after it entered maintenance mode raises it too. |
+| A start raises the failover version. | The swap raises the version of each restored namespace by one in its own transaction. A restore that stops after it entered maintenance mode raises it too. The version comes from the backup plus one, so it can equal the live version from before the restore, or be lower. This is a known defect of main (#5680), and not a promise. |
 | Drop-old waits 12 times and ends with the code `restore.lock-wait`. | The cleanup waits 10 times, 5 s each, and ends the restore failed with a reason on the row and an audit entry. No request answers this error, so it has no code. |
 | The codes `restore.running`, `restore.forbidden` and `restore.worker-absent`. | The codes `restore.already-running`, `access.denied` and `worker.absent`. |
 | The 503 answer has Retry-After. | The answer names the command that starts a worker, as ADR 249 decision 6 says. It has no Retry-After, because a wait alone does not start a worker. |
