@@ -46,7 +46,7 @@ func TestFollowsTriggersGuide(t *testing.T) {
 			body := `{"kind":"follows","source":{"id":"` + ids["net"] + `"}}`
 			g.empty(t, route)
 			g.noPool(t, route, body)
-			createClockPool(t.Context(), t, env)
+			makeGuidePool(t, env)
 
 			saved := g.call(t, http.MethodPost, route, body, http.StatusCreated)
 			var doc triggerDoc
@@ -66,6 +66,17 @@ func TestFollowsTriggersGuide(t *testing.T) {
 			g.empty(t, route)
 		})
 	}
+}
+
+// makeGuidePool makes the pool as a second person, with only the permissions and
+// the body that the guide names.
+func makeGuidePool(t *testing.T, env *e2e.Env) {
+	t.Helper()
+	helper := followsGuide{env: env, person: newTriggerPerson(t.Context(), t, env, "ben", "")}
+	helper.grant(t, "pool-maker", "/grants", `"namespace:read","namespace:manage-runners"`)
+	helper.call(
+		t, http.MethodPost, followsBase+"/runner-pools", `{"name":"jobs","purpose":"jobs"}`, http.StatusCreated,
+	)
 }
 
 const appGrants = "/unit-grants?tool=opentofu&unit=app"

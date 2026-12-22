@@ -13,8 +13,8 @@ public URL. The [runner API reference](../reference/runner-api.md) has the
 fields and the limits.
 
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
-namespace `acme`. The token needs the actions `namespace:read-runners` and
-`namespace:manage-runners` on the namespace.
+namespace `acme`. The token needs the actions `namespace:read`,
+`namespace:read-runners` and `namespace:manage-runners` on the namespace.
 
 ## Make a pool
 
