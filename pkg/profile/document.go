@@ -62,7 +62,7 @@ type Entry struct {
 	// none.
 	ID string
 	// Access says which jobs get a static secret. It is empty when the entry has
-	// no $access.
+	// no $access. In a View, it is also the access of a value of an expression.
 	Access string
 	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
 	AllowUntrustedPreviews bool

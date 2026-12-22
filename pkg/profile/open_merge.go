@@ -149,6 +149,7 @@ func (r *openResolver) computeTemplates(
 		leaf := tmpl.leaf
 		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
 			leaf.never || got.never
+		leaf.reach = leaf.reach.and(got.reach)
 
 		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}}
 		if err := merged.merge(computed, p); err != nil {
@@ -159,25 +160,22 @@ func (r *openResolver) computeTemplates(
 	return nil
 }
 
-// templateResult is the computed value of one template with the secret and
-// never-store marks of the paths that it read.
+// templateResult is the computed value of one template with the marks of the paths
+// that it read.
 type templateResult struct {
-	value  any
-	secret bool
-	never  bool
+	leafMarks
+
+	value any
 }
 
 // computeTemplate computes one template against tree and answers the value
-// with the secret and never-store marks of the paths that it reads.
+// with the marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
 	ctx context.Context, p Profile, tree *profileTree, source string,
 ) (templateResult, error) {
 	values := tree.toMap()
 
-	var (
-		secret bool
-		never  bool
-	)
+	marks := leafMarks{secret: false, never: false, reach: everyJob()}
 
 	eval := func(inner string) (any, error) {
 		reads, err := r.svc.evaluator.Reads(inner)
@@ -196,8 +194,7 @@ func (r *openResolver) computeTemplate(
 				)
 			}
 
-			marks := tree.marksOf(ref)
-			secret, never = secret || marks.secret, never || marks.never
+			marks = marks.and(tree.marksOf(ref))
 		}
 
 		// The expression sees only the paths whose marks count above. So a
@@ -224,7 +221,7 @@ func (r *openResolver) computeTemplate(
 		return templateResult{}, err
 	}
 
-	return templateResult{value: value, secret: secret, never: never}, nil
+	return templateResult{leafMarks: marks, value: value}, nil
 }
 
 // spend takes the size of value from the budget of the open for computed
@@ -341,13 +338,19 @@ func valuesAt(values map[string]any, reads [][]string) map[string]any {
 type leafMarks struct {
 	secret bool
 	never  bool
+	reach  reach
 }
 
-// marksOf answers the secret and never-store marks of the leaves at, under or
-// above ref: an expression that reads a secret feeds a secret result. A leaf
-// above ref is a computed map or list that ref reads a part of.
+// and returns the marks of a value that is made from a value of m and a value of o.
+func (m leafMarks) and(o leafMarks) leafMarks {
+	return leafMarks{secret: m.secret || o.secret, never: m.never || o.never, reach: m.reach.and(o.reach)}
+}
+
+// marksOf answers the marks of the leaves at, under or above ref: an expression that
+// reads a secret feeds a secret result. A leaf above ref is a computed map or list
+// that ref reads a part of.
 func (t *profileTree) marksOf(ref []string) leafMarks {
-	var marks leafMarks
+	marks := leafMarks{secret: false, never: false, reach: everyJob()}
 
 	prefix := strings.Join(ref, "\x00")
 
@@ -355,7 +358,7 @@ func (t *profileTree) marksOf(ref []string) leafMarks {
 		joined := strings.Join(leaf.segments, "\x00")
 		if len(ref) == 0 || joined == prefix ||
 			strings.HasPrefix(joined, prefix+"\x00") || strings.HasPrefix(prefix, joined+"\x00") {
-			marks.secret, marks.never = marks.secret || leaf.secret, marks.never || leaf.never
+			marks = marks.and(leafMarks{secret: leaf.secret, never: leaf.never, reach: leaf.reach})
 		}
 	}
 

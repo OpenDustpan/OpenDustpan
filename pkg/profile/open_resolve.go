@@ -59,6 +59,9 @@ type mergeLeaf struct {
 	value    any
 	secret   bool
 	never    bool
+	// reach says which jobs can get the value. A leaf has no flag: a flag counts
+	// only in the document that holds it.
+	reach    reach
 	final    bool
 	from     ID
 	fromName Name
@@ -469,8 +472,15 @@ func (r *openResolver) ownLeaves(
 
 	for _, l := range doc.leaves {
 		leaf := mergeLeaf{
-			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
-			never: l.entry.NeverStore, final: l.entry.Final, from: p.ID, fromName: p.Name,
+			segments: splitJoined(l.entry.Path),
+			key:      l.entry.Path,
+			value:    nil,
+			secret:   l.entry.Secret,
+			never:    l.entry.NeverStore,
+			reach:    reachOf(l.entry.Access),
+			final:    l.entry.Final,
+			from:     p.ID,
+			fromName: p.Name,
 		}
 
 		if l.entry.Secret {
