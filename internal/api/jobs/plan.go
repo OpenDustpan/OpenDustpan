@@ -206,9 +206,15 @@ func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer *
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, answer)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
 
-	err = errors.Join(rc.Flush(), rc.SetWriteDeadline(time.Time{}))
+	// The answer is JSON and never a part of a page, so it needs no escapes of
+	// HTML. Such an escape takes six bytes for one.
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+
+	err = errors.Join(enc.Encode(answer), rc.Flush(), rc.SetWriteDeadline(time.Time{}))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		h.logger.DebugContext(ctx, "end the answer of a plan failed", slog.String("error", err.Error()))
 	}

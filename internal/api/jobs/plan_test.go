@@ -522,13 +522,14 @@ func TestPlanSummaryEndsALargePage(t *testing.T) {
 		pageTop = 5 << 20
 	)
 
-	value := strings.Repeat("a", 4000)
+	value := strings.Repeat("<", 4000)
 	fields := make(map[string]string, 40)
 
 	for i := range 40 {
 		fields["f"+strconv.Itoa(i)] = value
 	}
 
+	// json.Marshal writes each "<" as six bytes. The answer must hold one.
 	after, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
