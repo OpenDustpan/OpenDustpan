@@ -691,7 +691,10 @@ func runClaimJobs(t *testing.T, works []string, refuse ...string) claimJobsRun {
 
 	loop, err := client.New(client.Config{
 		Server: "https://dustpan.example", Transport: srv, RunnerID: "rn-1", Key: key,
-		NextKey: nil, Keys: nil, Release: "0.1.0", Concurrency: 0,
+		NextKey: nil,
+	Keys: nil,
+	Release: "0.1.0",
+	Concurrency: 0,
 		Lease: runner.DefaultLease, Wait: time.Second, Ticker: nil, Now: nil, Random: nil,
 		Logger: slog.New(slog.DiscardHandler),
 	})

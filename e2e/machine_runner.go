@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,13 +104,11 @@ func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg Machine
 		stop: stop, done: make(chan error, 1),
 		mu: sync.Mutex{}, gone: false, claims: 0, live: nil, output: bytes.Buffer{},
 	}
-	m.coord = runnerproxysvc.NewCoordinator(&processSandbox{m: m}, m.runner.Opener(),
-		netip.MustParseAddr("127.0.0.1"), nil)
+	m.coord = runnerproxysvc.NewCoordinator(&processSandbox{m: m}, m.runner.Opener(), tb.TempDir(), nil)
 
 	loop, err := client.New(client.Config{
 		Server: e.URL, Transport: machineTransport{m: m}, RunnerID: m.runner.id, Key: m.runner.priv,
-		NextKey: nil, Keys: nil, Concurrency: 0,
-		Release: launcherRelease, Lease: m.runner.lease, Wait: 0,
+		NextKey: nil, Keys: nil, Concurrency: 0, Release: launcherRelease, Lease: m.runner.lease, Wait: 0,
 		Ticker: nil, Now: e.protocolClient().Now, Random: nil,
 		Logger: slog.New(slog.NewTextHandler(m, nil)),
 	})
@@ -278,6 +275,7 @@ func (m *MachineRunner) runLauncher(
 			}),
 			Env: nil, Deadline: w.Deadline.Std(), Grace: w.Grace.Std(), MemoryVolumeSize: 0, CPU: 0, Memory: 0,
 			StepUID: 0, StepGID: 0,
+			ProxySocket: "", // The coordinator sets the socket of the claim.
 		},
 		Handoff: strings.NewReader(token), Log: m,
 	})

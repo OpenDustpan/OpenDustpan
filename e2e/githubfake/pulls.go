@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -202,6 +203,8 @@ func (f *Fake) ClosePull(fullName string, number int) error {
 		return err
 	}
 
+	p.refreshHead()
+
 	p.state = pullClosed
 
 	return nil
@@ -270,8 +273,13 @@ func (f *Fake) pullByNumber(fullName string, number int) (*pull, error) {
 }
 
 // refreshHead copies the head commit of the head branch, while the branch
-// exists.
+// exists and the pull request is open. A pull request that closed or merged
+// keeps its head, also when the branch moves.
 func (p *pull) refreshHead() {
+	if p.state != pullOpen {
+		return
+	}
+
 	if sha, found := p.headRepo.branches[p.headRef]; found {
 		p.headSHA = sha
 	}
@@ -463,7 +471,7 @@ func (f *Fake) getRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	f.writeJSON(w, http.StatusOK, map[string]any{
-		"id": rp.id, fieldFullName: rp.name, fieldDefaultBranch: rp.defaultBranch, "fork": false,
+		"id": rp.id, "node_id": nodeID(rp), fieldFullName: rp.name, fieldDefaultBranch: rp.defaultBranch, "fork": false,
 	})
 }
 
@@ -575,7 +583,8 @@ func (f *Fake) createPull(w http.ResponseWriter, r *http.Request) {
 }
 
 // listPulls answers the pull requests of a repository, filtered by state,
-// head ("owner:branch") and base.
+// head ("owner:branch") and base. The newest one is first, as on GitHub, unless
+// the query asks for the direction asc.
 func (f *Fake) listPulls(w http.ResponseWriter, r *http.Request) {
 	rp, ok := f.pullsOf(w, r, levelNameRead)
 	if !ok {
@@ -601,6 +610,10 @@ func (f *Fake) listPulls(w http.ResponseWriter, r *http.Request) {
 		default:
 			out = append(out, f.wirePullOf(rp, p))
 		}
+	}
+
+	if q.Get("direction") != "asc" {
+		slices.Reverse(out)
 	}
 
 	perPage := pageOf(q.Get("per_page"), defaultPerPage)
@@ -667,6 +680,8 @@ func (f *Fake) patchPull(w http.ResponseWriter, r *http.Request) {
 	case p.merged:
 		f.customProblem(w, "The pull request merged.")
 	default:
+		p.refreshHead()
+
 		p.state = pullClosed
 
 		f.writeJSON(w, http.StatusOK, f.wirePullOf(rp, p))
