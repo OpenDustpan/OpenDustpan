@@ -6824,10 +6824,9 @@ DELETE FROM audit_signing_keys
 WHERE key_id = sqlc.arg(key_id);
 
 -- name: InsertBootstrapTokenHashing :exec
--- Writes the salt and the cost of the token verifiers when no row exists.
+-- Writes the salt and the cost of the token verifiers. It fails when a row exists.
 INSERT INTO bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism)
-VALUES (1, sqlc.arg(salt), sqlc.arg(memory_kib), sqlc.arg(iterations), sqlc.arg(parallelism))
-ON CONFLICT (id) DO NOTHING;
+VALUES (1, sqlc.arg(salt), sqlc.arg(memory_kib), sqlc.arg(iterations), sqlc.arg(parallelism));
 
 -- name: GetBootstrapTokenHashing :one
 -- Reads the salt and the cost of the token verifiers.

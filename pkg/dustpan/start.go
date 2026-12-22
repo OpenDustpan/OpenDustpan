@@ -33,9 +33,10 @@ func newStartState() *startState {
 // the check of the key-encryption key against every wrapped key in the
 // database, the failure of every backup and restore that was running when the
 // server stopped (with the fence of the namespaces after a restore that
-// stopped), the check of the audit chain, the comparison of the signing key and
-// the bootstrap admin tokens with the record of the installation, the record
-// of the effective value of the state.write gates and the binding of the sign-in providers. It
+// stopped), the check of the audit chain, the record of the effective value of
+// the state.write gates, the check that a sign-in path remains, the binding of
+// the sign-in providers and, last, the comparison of the signing key and the
+// bootstrap admin tokens with the record of the installation. It
 // opens no listener. Run calls Start. A program that serves Handler by itself
 // must call Start before it serves a request: until Start has succeeded,
 // Handler answers 503 on each route except GET /health/live.
@@ -69,11 +70,14 @@ func (s *Server) startSteps(ctx context.Context) error {
 		s.startUp,
 		s.loadSessionKeys,
 		s.startUpAuditChain,
-		s.checkAgreement,
 		s.recordStateWriteGates,
 		s.recordIPAllowlistLock,
 		s.refuseSignInLockout,
 		s.bindSignInProviders,
+		// The comparison is the last step. It records the signing key and the
+		// tokens of this start, and a start that another step refuses must not
+		// leave them in the record: other instances then refuse to start.
+		s.checkAgreement,
 	}
 
 	for _, step := range steps {

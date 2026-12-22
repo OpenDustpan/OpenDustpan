@@ -1,22 +1,27 @@
 package dustpan_test
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -251,7 +256,8 @@ func TestStartRefusesUnknownSigningKey(t *testing.T) {
 
 	srv, err := startAgreement(t, st, blobs, signingOptions(st, signerOf(t, 2))...)
 	recorded := base64.StdEncoding.EncodeToString(signerOf(t, 1).PublicKey())
-	requireRefusedStart(t, st, srv, err, "--audit-verify-keys-file", "DUSTPAN_AUDIT_VERIFY_KEYS_FILE", recorded)
+	requireRefusedStart(t, st, srv, err, "--audit-verify-keys-file", "DUSTPAN_AUDIT_VERIFY_KEYS_FILE", recorded,
+		"(recorded by ", "\"audit checkpoints are on\" in the start log of the named instance")
 	requireRecordedSeeds(t, st, 1)
 
 	fields := strings.Fields(err.Error())
@@ -368,4 +374,176 @@ func TestStartRefusesMovedToken(t *testing.T) {
 	if _, err := startAgreement(t, st, blobs, tokenOptions(t, st, secondAdminToken, firstAdminToken)...); err != nil {
 		t.Errorf("start with the new order after the delete: %v", err)
 	}
+}
+
+// TestRefusedStartLeavesNoSigningKey starts with a new signing key and a moved
+// token. The refused start must not leave its key in the record, because each
+// other instance would then refuse to start.
+func TestRefusedStartLeavesNoSigningKey(t *testing.T) {
+	t.Parallel()
+
+	st := openChainStore(t)
+	blobs := openCheckpointBlobs(t)
+
+	unchanged := slices.Concat(
+		signingOptions(st, signerOf(t, 1)),
+		tokenOptions(t, st, firstAdminToken, secondAdminToken),
+	)
+	if _, err := startAgreement(t, st, blobs, unchanged...); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+
+	srv, err := startAgreement(t, st, blobs, slices.Concat(
+		signingOptions(st, signerOf(t, 2, 1)), tokenOptions(t, st, secondAdminToken, firstAdminToken),
+	)...)
+	requireRefusedStart(t, st, srv, err, "DUSTPAN_ADMIN_TOKEN")
+	requireRecordedSeeds(t, st, 1)
+
+	if _, err := startAgreement(t, st, blobs, unchanged...); err != nil {
+		t.Errorf("restart of the unchanged instance: %v", err)
+	}
+}
+
+// TestStartRefusedByAnotherStepLeavesNoRecord starts with no way to sign in, so
+// another step of the start refuses. The record must stay empty.
+func TestStartRefusedByAnotherStepLeavesNoRecord(t *testing.T) {
+	t.Parallel()
+
+	st := openChainStore(t)
+
+	srv, err := startAgreement(t, st, openCheckpointBlobs(t), slices.Concat(
+		signingOptions(st, signerOf(t, 1)), tokenOptions(t, st, firstAdminToken), lockoutOptions(t, st),
+	)...)
+	if err == nil || srv == nil {
+		t.Fatal("the start passed, want the refusal of the sign-in path")
+	}
+
+	if errors.Is(err, installation.ErrInvalidAgreement) || strings.Contains(err.Error(), "DUSTPAN_ADMIN_TOKEN") {
+		t.Errorf("error = %v, want the refusal of another step", err)
+	}
+
+	requireRecordedSeeds(t, st)
+
+	rows, err := st.ListBootstrapTokens(t.Context())
+	if err != nil || len(rows) != 0 {
+		t.Errorf("recorded tokens = %+v, %v, want none", rows, err)
+	}
+}
+
+// staticPasswordOff is a static layer that turns the password sign-in off.
+type staticPasswordOff struct{}
+
+func (staticPasswordOff) Lookup(key string) (setting.StaticValue, bool) {
+	return setting.StaticValue{
+		Source: setting.SourceFlag,
+		Value:  "false",
+		By:     "--test",
+	}, key == localuser.SettingEnabled
+}
+
+// lockoutOptions gives a configuration with which nobody can sign in, so the
+// check of the sign-in path refuses the start.
+func lockoutOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
+	t.Helper()
+
+	return []dustpan.Option{
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), staticPasswordOff{}),
+	}
+}
+
+// openAgreementFile opens a store and a second connection to its database, with
+// which a test changes the record like a person with write access.
+func openAgreementFile(t *testing.T) (*sqlite.Store, func(statement string)) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+
+	st, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	raw, err := sql.Open("sqlite3", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := raw.Close(); closeErr != nil {
+			t.Errorf("close the database: %v", closeErr)
+		}
+	})
+
+	return st, func(statement string) {
+		t.Helper()
+
+		if _, err := raw.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("change the record: %v", err)
+		}
+	}
+}
+
+// TestStartRefusesLostSalt removes the salt of the recorded tokens, and then
+// replaces it. Without the check, a start with another order would pass.
+func TestStartRefusesLostSalt(t *testing.T) {
+	t.Parallel()
+
+	st, change := openAgreementFile(t)
+	blobs := openCheckpointBlobs(t)
+	if _, err := startAgreement(t, st, blobs, tokenOptions(t, st, firstAdminToken, secondAdminToken)...); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+
+	for _, damage := range []string{
+		"DELETE FROM bootstrap_token_hashing",
+		"INSERT INTO bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism) " +
+			"VALUES (1, zeroblob(16), 19456, 2, 1)",
+	} {
+		change(damage)
+
+		for _, tokens := range [][]string{{secondAdminToken, firstAdminToken}, {firstAdminToken, secondAdminToken}} {
+			srv, err := startAgreement(t, st, blobs, tokenOptions(t, st, tokens...)...)
+			requireRefusedStart(t, st, srv, err, "DUSTPAN_ADMIN_TOKEN", "bootstrap_tokens", "bootstrap_token_hashing",
+				"delete all rows of both tables", "Repair the record")
+		}
+	}
+}
+
+// TestStartRefusesDamagedRow changes one row of each part of the record. The
+// refusal names the table and the row, and it has a denied entry.
+func TestStartRefusesDamagedRow(t *testing.T) {
+	t.Parallel()
+
+	st, change := openAgreementFile(t)
+	blobs := openCheckpointBlobs(t)
+	options := slices.Concat(signingOptions(st, signerOf(t, 1)), tokenOptions(t, st, firstAdminToken))
+
+	if _, err := startAgreement(t, st, blobs, options...); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+
+	keys, keyErr := st.ListSigningKeys(t.Context())
+	tokens, tokenErr := st.ListBootstrapTokens(t.Context())
+
+	if keyErr != nil || tokenErr != nil || len(keys) != 1 || len(tokens) != 1 {
+		t.Fatalf("record = %+v, %+v (%v, %v), want one row of each", keys, tokens, keyErr, tokenErr)
+	}
+
+	change("UPDATE bootstrap_tokens SET recorded_by = 'a b'")
+
+	srv, err := startAgreement(t, st, blobs, options...)
+	requireRefusedStart(t, st, srv, err, "the row "+tokens[0].ID+" of the table bootstrap_tokens is damaged",
+		"Repair the record")
+
+	change("UPDATE audit_signing_keys SET recorded_by = 'a b'")
+
+	srv, err = startAgreement(t, st, blobs, options...)
+	requireRefusedStart(t, st, srv, err, "the row "+keys[0].ID+" of the table audit_signing_keys is damaged",
+		"Repair the record")
 }

@@ -33,6 +33,16 @@ var (
 	// ErrTokenRecordNotFound reports an ID that has no row of a recorded
 	// bootstrap admin token.
 	ErrTokenRecordNotFound = errors.New("recorded bootstrap admin token not found")
+	// ErrNoTokenHashing reports an installation with no stored salt.
+	ErrNoTokenHashing = errors.New("the salt of the bootstrap admin tokens is not stored")
+	// ErrTokenHashingStale reports a list of tokens that a start hashed with
+	// another salt or cost than the stored one. Another start stored its salt
+	// first. The caller reads the stored salt and tries again.
+	ErrTokenHashingStale = errors.New("the salt of the bootstrap admin tokens changed during the start")
+	// ErrTokenHashingLost reports recorded tokens that nobody can compare,
+	// because their salt is gone or is another one. A *LostHashingError wraps
+	// it.
+	ErrTokenHashingLost = errors.New("the recorded bootstrap admin tokens cannot be compared")
 )
 
 // Bounds of the record.
@@ -46,10 +56,21 @@ const (
 	// verifiers.
 	MinTokenSaltBytes = 16
 	MaxTokenSaltBytes = 64
+	// MaxShownKeys is the count of the unknown signing keys that one refusal
+	// shows.
+	MaxShownKeys = 4
 
 	maxVerifierLength = 256
 	keyIDLength       = 16
 	maxRecordIDLength = 64
+)
+
+// Names of the tables of the record. An error about a damaged row names the
+// table, so that an operator can find the row.
+const (
+	signingKeysTable  = "audit_signing_keys"
+	tokensTable       = "bootstrap_tokens"
+	tokenHashingTable = "bootstrap_token_hashing"
 )
 
 // tokenRecordPrefix starts the ID of each row of a recorded token.
@@ -121,7 +142,7 @@ func (u SigningKeyUse) Check(recorded []SigningKey) (bool, error) {
 		// check stays so that a row that a person changed in the database
 		// does not reach the comparison or the text of the error.
 		if err := key.Validate(); err != nil {
-			return false, err
+			return false, damagedRow(signingKeysTable, key.ID, ValidKeyID(key.ID), err)
 		}
 
 		if key.PublicKey == u.PublicKey {
@@ -150,9 +171,33 @@ func (u SigningKeyUse) Row(at time.Time) (SigningKey, error) {
 	}, nil
 }
 
+// plan compares the start with the recorded keys. It returns the row of the key
+// of the start, and whether the record needs it.
+func (u SigningKeyUse) plan(recorded []SigningKey, at time.Time) (SigningKey, bool, error) {
+	add, err := u.Check(recorded)
+	if err != nil {
+		return SigningKey{}, false, err
+	}
+
+	row, err := u.Row(at)
+
+	return row, add, err
+}
+
 // Change returns the change of the audit entry of a new row.
 func (k SigningKey) Change() audit.Change {
 	return audit.Change{Key: "audit-signing-keys", Old: nil, New: k.ID, Layer: "", TakesEffect: ""}
+}
+
+// damagedRow returns the error of a stored row that is not allowed. It names
+// the table, and the row only when idErr is nil: an ID that is not allowed
+// never reaches a log line or a terminal.
+func damagedRow(table, id string, idErr, err error) error {
+	if idErr != nil {
+		return fmt.Errorf("the table %s has a row whose ID is not allowed: %w", table, err)
+	}
+
+	return fmt.Errorf("the row %s of the table %s is damaged: %w", id, table, err)
 }
 
 // UnknownKeysError reports the recorded keys that a start does not know.
@@ -160,14 +205,29 @@ type UnknownKeysError struct {
 	Keys []SigningKey
 }
 
-// Error names the IDs of the keys.
+// Shown returns the keys that a refusal shows: the oldest ones, at most
+// MaxShownKeys. A person who can write to the database can add many rows, and
+// the limit keeps the text short enough to read.
+func (e *UnknownKeysError) Shown() []SigningKey {
+	return e.Keys[:min(len(e.Keys), MaxShownKeys)]
+}
+
+// Error names the ID of each shown key with the instance that recorded it, and
+// the count of the other keys.
 func (e *UnknownKeysError) Error() string {
-	ids := make([]string, 0, len(e.Keys))
-	for _, key := range e.Keys {
-		ids = append(ids, key.ID)
+	shown := e.Shown()
+
+	names := make([]string, 0, len(shown))
+	for _, key := range shown {
+		names = append(names, key.ID+" (recorded by "+key.RecordedBy+")")
 	}
 
-	return ErrSigningKeyUnknown.Error() + ": " + strings.Join(ids, ", ")
+	text := ErrSigningKeyUnknown.Error() + ": " + strings.Join(names, ", ")
+	if more := len(e.Keys) - len(shown); more > 0 {
+		text += fmt.Sprintf(" and %d more", more)
+	}
+
+	return text
 }
 
 // Unwrap returns ErrSigningKeyUnknown.
@@ -181,6 +241,14 @@ type TokenHashing struct {
 	MemoryKiB   uint32
 	Iterations  uint32
 	Parallelism uint8
+}
+
+// VerifierPrefix returns the text that each verifier of h starts with: the
+// algorithm, the cost and the salt, in the PHC string format. So a stored
+// verifier shows the salt and the cost that it was made with.
+func (h TokenHashing) VerifierPrefix() string {
+	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$",
+		h.MemoryKiB, h.Iterations, h.Parallelism, base64.RawStdEncoding.EncodeToString(h.Salt))
 }
 
 // Validate returns an error that wraps ErrInvalidAgreement for a salt with a
@@ -204,15 +272,23 @@ func (h TokenHashing) Validate() error {
 func StoredTokenHashing(salt []byte, memoryKiB, iterations, parallelism int64) (TokenHashing, error) {
 	if memoryKiB < 0 || memoryKiB > math.MaxUint32 || iterations < 0 || iterations > math.MaxUint32 ||
 		parallelism < 0 || parallelism > math.MaxUint8 {
-		return TokenHashing{}, fmt.Errorf("%w: a cost of the token hash is out of range", ErrInvalidAgreement)
+		return TokenHashing{}, damagedRow(tokenHashingTable, tokenHashingRow, nil,
+			fmt.Errorf("%w: a cost of the token hash is out of range", ErrInvalidAgreement))
 	}
 
 	h := TokenHashing{
 		Salt: salt, MemoryKiB: uint32(memoryKiB), Iterations: uint32(iterations), Parallelism: uint8(parallelism),
 	}
 
-	return h, h.Validate()
+	if err := h.Validate(); err != nil {
+		return TokenHashing{}, damagedRow(tokenHashingTable, tokenHashingRow, nil, err)
+	}
+
+	return h, nil
 }
+
+// tokenHashingRow is the ID of the one row of the salt.
+const tokenHashingRow = "1"
 
 // RecordedToken is one bootstrap admin token that a position had. It holds no
 // token and no verifier.
@@ -256,16 +332,24 @@ func (t StoredToken) Validate() error {
 }
 
 // TokenUse is the list of tokens of a start, as one verifier for each token.
-// The first verifier has position 1.
+// The first verifier has position 1. Hashing is the salt and the cost that the
+// start made the verifiers with: the stored ones, or new ones when the
+// installation has none.
 type TokenUse struct {
 	Instance  string
 	Verifiers []string
+	Hashing   TokenHashing
 }
 
 // Validate returns an error that wraps ErrInvalidAgreement for an empty list,
-// a list that is too long, a verifier that is not allowed or that occurs
-// twice, or an instance that is not allowed.
+// a list that is too long, a verifier that is not allowed, that occurs twice
+// or that has another salt or cost than Hashing, or an instance that is not
+// allowed.
 func (u TokenUse) Validate() error {
+	if err := u.Hashing.Validate(); err != nil {
+		return err
+	}
+
 	if len(u.Verifiers) == 0 || len(u.Verifiers) > MaxTokenPositions {
 		return fmt.Errorf("%w: a list must have 1 to %d tokens", ErrInvalidAgreement, MaxTokenPositions)
 	}
@@ -273,6 +357,10 @@ func (u TokenUse) Validate() error {
 	for i, verifier := range u.Verifiers {
 		if err := checkVerifier(verifier); err != nil {
 			return err
+		}
+
+		if !strings.HasPrefix(verifier, u.Hashing.VerifierPrefix()) {
+			return fmt.Errorf("%w: position %d has a verifier with another salt or cost", ErrInvalidAgreement, i+1)
 		}
 
 		if slices.Contains(u.Verifiers[:i], verifier) {
@@ -284,10 +372,12 @@ func (u TokenUse) Validate() error {
 }
 
 // TokenPlan is what a start changes in the record: the new tokens, and the
-// oldest rows of a position that has too many.
+// oldest rows of a position that has too many. Older changes nothing: it holds
+// the rows of the listed tokens that have a newer token at their position.
 type TokenPlan struct {
-	Add  []StoredToken
-	Drop []RecordedToken
+	Add   []StoredToken
+	Drop  []RecordedToken
+	Older []RecordedToken
 }
 
 // Plan compares the list with the recorded tokens. It returns a
@@ -302,14 +392,14 @@ func (u TokenUse) Plan(recorded []StoredToken, at time.Time) (TokenPlan, error) 
 		// check stays so that a row that a person changed in the database
 		// does not take part in the comparison.
 		if err := row.Validate(); err != nil {
-			return TokenPlan{}, err
+			return TokenPlan{}, damagedRow(tokensTable, row.ID, ValidRecordID(row.ID), err)
 		}
 
 		byVerifier[row.Verifier] = row.RecordedToken
 		byPosition[row.Position] = append(byPosition[row.Position], row.RecordedToken)
 	}
 
-	plan := TokenPlan{Add: nil, Drop: nil}
+	plan := TokenPlan{Add: nil, Drop: nil, Older: nil}
 
 	for i, verifier := range u.Verifiers {
 		position := i + 1
@@ -320,6 +410,10 @@ func (u TokenUse) Plan(recorded []StoredToken, at time.Time) (TokenPlan, error) 
 		}
 
 		if found {
+			if row.ID != newest(byPosition[position]).ID {
+				plan.Older = append(plan.Older, row)
+			}
+
 			continue
 		}
 
@@ -341,11 +435,18 @@ func oldest(rows []RecordedToken) []RecordedToken {
 		return nil
 	}
 
-	slices.SortFunc(rows, func(a, b RecordedToken) int {
-		return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
-	})
+	slices.SortFunc(rows, byAge)
 
 	return rows[:extra]
+}
+
+// newest returns the row of one position that a start recorded last. rows has
+// at least one row.
+func newest(rows []RecordedToken) RecordedToken { return slices.MaxFunc(rows, byAge) }
+
+// byAge orders the rows of one position from the oldest one to the newest one.
+func byAge(a, b RecordedToken) int {
+	return cmp.Or(a.RecordedAt.Compare(b.RecordedAt), cmp.Compare(a.ID, b.ID))
 }
 
 // Empty reports whether the plan changes nothing.
@@ -393,6 +494,170 @@ func (e *MovedTokenError) Error() string {
 
 // Unwrap returns ErrTokenMoved.
 func (*MovedTokenError) Unwrap() error { return ErrTokenMoved }
+
+// LostHashingError reports recorded tokens whose salt or cost is not the stored
+// one. A comparison would find no token of the list, so each start would pass.
+type LostHashingError struct {
+	// ID names the first row that has another salt or cost.
+	ID string
+	// Missing is true when the installation has no stored salt.
+	Missing bool
+}
+
+// Error names the tables and the row.
+func (e *LostHashingError) Error() string {
+	if e.Missing {
+		return fmt.Sprintf("%v: the table %s has rows, but the table %s has none",
+			ErrTokenHashingLost, tokensTable, tokenHashingTable)
+	}
+
+	return fmt.Sprintf("%v: the row %s of the table %s has another salt or cost than the table %s",
+		ErrTokenHashingLost, e.ID, tokensTable, tokenHashingTable)
+}
+
+// Unwrap returns ErrTokenHashingLost.
+func (*LostHashingError) Unwrap() error { return ErrTokenHashingLost }
+
+// StartUse is what one start compares with the record. A part that is nil is
+// not compared: SigningKey with signed checkpoints off, and Tokens for an
+// authenticator that keeps no list.
+type StartUse struct {
+	// At is the time of each new row.
+	At         time.Time
+	SigningKey *SigningKeyUse
+	Tokens     *TokenUse
+}
+
+// Validate returns the error of the first part that is not allowed.
+func (u StartUse) Validate() error {
+	if u.SigningKey != nil {
+		if err := u.SigningKey.Validate(); err != nil {
+			return err
+		}
+	}
+
+	if u.Tokens != nil {
+		return u.Tokens.Validate()
+	}
+
+	return nil
+}
+
+// StartRecord is the stored record that a start compares itself with. Hashing
+// is nil when the installation has no stored salt.
+type StartRecord struct {
+	Hashing     *TokenHashing
+	SigningKeys []SigningKey
+	Tokens      []StoredToken
+}
+
+// StartPlan is what a start changes in the record. SigningKey and Hashing are
+// nil when the record holds them.
+type StartPlan struct {
+	SigningKey *SigningKey
+	Hashing    *TokenHashing
+	Tokens     TokenPlan
+}
+
+// Plan compares each part of the start with the record, before the store
+// writes a row. So a start that one part refuses leaves nothing of the other
+// part in the record. It returns the errors of SigningKeyUse.Check and
+// TokenUse.Plan, a *LostHashingError, and ErrTokenHashingStale.
+func (u StartUse) Plan(record StartRecord) (StartPlan, error) {
+	none := StartPlan{SigningKey: nil, Hashing: nil, Tokens: TokenPlan{Add: nil, Drop: nil, Older: nil}}
+	plan := none
+
+	if u.SigningKey != nil {
+		row, add, err := u.SigningKey.plan(record.SigningKeys, u.At)
+		if err != nil {
+			return none, err
+		}
+
+		if add {
+			plan.SigningKey = &row
+		}
+	}
+
+	if u.Tokens == nil {
+		return plan, nil
+	}
+
+	// A damaged row comes first: the check of the salt reads the rows. The
+	// check of the salt comes before a moved token, because with another salt
+	// the comparison of the tokens means nothing.
+	tokens, err := u.Tokens.Plan(record.Tokens, u.At)
+	if errors.Is(err, ErrInvalidAgreement) {
+		return none, err
+	}
+
+	if hashingErr := u.Tokens.checkHashing(record); hashingErr != nil {
+		return none, hashingErr
+	}
+
+	if err != nil {
+		return none, err
+	}
+
+	plan.Tokens = tokens
+	if record.Hashing == nil {
+		plan.Hashing = &u.Tokens.Hashing
+	}
+
+	return plan, nil
+}
+
+// checkHashing proves that a comparison of the verifiers means something: the
+// stored tokens and the tokens of the start have the stored salt and cost.
+func (u TokenUse) checkHashing(record StartRecord) error {
+	if record.Hashing == nil {
+		if len(record.Tokens) > 0 {
+			return &LostHashingError{ID: record.Tokens[0].ID, Missing: true}
+		}
+
+		return nil
+	}
+
+	prefix := record.Hashing.VerifierPrefix()
+
+	for i := range record.Tokens {
+		if !strings.HasPrefix(record.Tokens[i].Verifier, prefix) {
+			return &LostHashingError{ID: record.Tokens[i].ID, Missing: false}
+		}
+	}
+
+	if u.Hashing.VerifierPrefix() != prefix {
+		return ErrTokenHashingStale
+	}
+
+	return nil
+}
+
+// StartEntries are the audit entries of the two parts of a start. Each part
+// has its own action and object.
+type StartEntries struct {
+	SigningKey audit.Entry
+	Tokens     audit.Entry
+}
+
+// Entries returns the entry of each part that the plan changes, with its
+// changes.
+func (p StartPlan) Entries(entries *StartEntries) []audit.Entry {
+	var out []audit.Entry
+
+	if p.SigningKey != nil {
+		e := entries.SigningKey
+		e.Changes = append(slices.Clone(e.Changes), p.SigningKey.Change())
+		out = append(out, e)
+	}
+
+	if !p.Tokens.Empty() {
+		e := entries.Tokens
+		e.Changes = append(slices.Clone(e.Changes), p.Tokens.Changes()...)
+		out = append(out, e)
+	}
+
+	return out
+}
 
 // ValidKeyID returns an error that wraps ErrInvalidAgreement when id is not
 // the ID of a signing key: 16 lowercase hexadecimal digits.
@@ -460,13 +725,18 @@ func checkRecordedBy(name string) error {
 // error of a binary below the minimum of the schema, and it works in
 // maintenance mode.
 type AgreementStore interface {
-	// RecordSigningKey compares use with the recorded keys under a lock and
-	// adds the key of use when no row holds it. It appends e, with the
-	// change, only then, and reports it as added. The time of the row is the
-	// time of e. It returns an *UnknownKeysError, and changes nothing, when
-	// use does not know a recorded key, ErrInvalidAgreement for a value or a
-	// row that is not allowed, and ErrUnavailable when the store fails.
-	RecordSigningKey(ctx context.Context, use SigningKeyUse, e audit.Entry) (added bool, err error)
+	// RecordStart compares use with the record under a lock and writes the plan
+	// of StartUse.Plan. It compares the signing keys, the tokens and the salt
+	// before the first write, so a refused start changes nothing. For each part
+	// that the plan changes, it appends the entry of the part with the changes.
+	// entries is not nil, and the store does not change it.
+	// It returns the errors of StartUse.Plan, ErrInvalidAgreement for a value
+	// or a row that is not allowed, and ErrUnavailable when the store fails.
+	RecordStart(ctx context.Context, use StartUse, entries *StartEntries) (StartPlan, error)
+	// GetTokenHashing returns the stored salt and cost. It returns
+	// ErrNoTokenHashing when the installation has none, ErrInvalidAgreement for
+	// a row that is not allowed, and ErrUnavailable when the store fails.
+	GetTokenHashing(ctx context.Context) (TokenHashing, error)
 	// ListSigningKeys returns every recorded key, oldest first. It returns
 	// ErrUnavailable when the store fails.
 	ListSigningKeys(ctx context.Context) ([]SigningKey, error)
@@ -474,18 +744,6 @@ type AgreementStore interface {
 	// ErrSigningKeyNotFound when no row has id, ErrInvalidAgreement for an ID
 	// that is not allowed, and ErrUnavailable when the store fails.
 	DeleteSigningKey(ctx context.Context, id string, e audit.Entry) error
-	// KeepTokenHashing stores candidate when the installation has no salt
-	// yet, and returns the stored salt and cost. It returns
-	// ErrInvalidAgreement for a candidate or a row that is not allowed, and
-	// ErrUnavailable when the store fails.
-	KeepTokenHashing(ctx context.Context, candidate TokenHashing) (TokenHashing, error)
-	// RecordBootstrapTokens compares use with the recorded tokens under a lock and
-	// writes the plan of TokenUse.Plan. It appends e, with the changes, only
-	// when the plan is not empty. It returns a *MovedTokenError, and changes
-	// nothing, for a token that is recorded for another position,
-	// ErrInvalidAgreement for a value or a row that is not allowed, and
-	// ErrUnavailable when the store fails.
-	RecordBootstrapTokens(ctx context.Context, use TokenUse, e audit.Entry) (TokenPlan, error)
 	// ListBootstrapTokens returns every recorded token by position, then oldest
 	// first, with no verifier. It returns ErrUnavailable when the store
 	// fails.

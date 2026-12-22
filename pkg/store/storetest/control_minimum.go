@@ -234,13 +234,13 @@ func instancePaths() []controlPath {
 	return []controlPath{
 		agreementPath("record the signing key of a start",
 			func(ctx context.Context, store installation.AgreementStore) error {
-				_, err := store.RecordSigningKey(ctx, agreementKeyUse(1), agreementEntry(0))
+				_, err := recordSigningKey(ctx, store, agreementKeyUse(1), agreementEntry(0))
 
 				return err
 			}),
-		agreementPath("keep the token hashing of a start",
+		agreementPath("record the admin tokens of a start",
 			func(ctx context.Context, store installation.AgreementStore) error {
-				_, err := store.KeepTokenHashing(ctx, agreementHashing(1))
+				_, err := recordBootstrapTokens(ctx, store, agreementTokenUse("va"), agreementEntry(0))
 
 				return err
 			}),

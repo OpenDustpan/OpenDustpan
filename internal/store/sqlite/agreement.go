@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -16,53 +17,114 @@ import (
 
 var _ installation.AgreementStore = (*Store)(nil)
 
-// RecordSigningKey implements installation.AgreementStore. The write lock
+// RecordStart implements installation.AgreementStore. The write lock
 // of SQLite orders two starts at the same time.
-func (s *Store) RecordSigningKey(
-	ctx context.Context, use installation.SigningKeyUse, e audit.Entry,
-) (bool, error) {
+func (s *Store) RecordStart(
+	ctx context.Context, use installation.StartUse, entries *installation.StartEntries,
+) (installation.StartPlan, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// Defense in depth: the server validates the keys too; this check stays so
-	// that a new caller cannot record a value that is no public key.
-	if err := use.Validate(); err != nil {
-		return false, fmt.Errorf("record signing key: %w", err)
+	none := installation.StartPlan{
+		SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
 	}
 
-	added := false
+	// Defense in depth: the server validates the keys and the list too; this
+	// check stays so that a new caller cannot record a value that is not
+	// allowed.
+	if err := use.Validate(); err != nil {
+		return none, fmt.Errorf("record start: %w", err)
+	}
 
-	err := s.inAgreementTx(ctx, &e, func(q *db.Queries) (bool, error) {
-		recorded, err := listSigningKeys(ctx, q)
+	plan := none
+
+	err := s.inAgreementTx(ctx, func(q *db.Queries) ([]audit.Entry, error) {
+		record, err := readStartRecord(ctx, q, use)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 
-		add, err := use.Check(recorded)
-		if err != nil || !add {
-			return false, err
-		}
-
-		row, err := use.Row(e.At)
+		// The plan is complete before the first write, so a refused start
+		// changes nothing.
+		plan, err = use.Plan(record)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 
-		e.Changes = append(e.Changes, row.Change())
-		added = true
+		return plan.Entries(entries), writeStartPlan(ctx, q, plan)
+	})
+	if err != nil {
+		return none, agreementError("record start", err)
+	}
 
-		return true, q.InsertAuditSigningKey(ctx, db.InsertAuditSigningKeyParams{
+	return plan, nil
+}
+
+// readStartRecord reads the part of the record that use compares, in the
+// transaction of q.
+func readStartRecord(
+	ctx context.Context, q *db.Queries, use installation.StartUse,
+) (installation.StartRecord, error) {
+	record := installation.StartRecord{Hashing: nil, SigningKeys: nil, Tokens: nil}
+
+	if use.SigningKey != nil {
+		keys, err := listSigningKeys(ctx, q)
+		if err != nil {
+			return record, err
+		}
+
+		record.SigningKeys = keys
+	}
+
+	if use.Tokens == nil {
+		return record, nil
+	}
+
+	tokens, err := listRecordedTokens(ctx, q)
+	if err != nil {
+		return record, err
+	}
+
+	record.Tokens = tokens
+
+	hashing, err := readTokenHashing(ctx, q)
+	if errors.Is(err, installation.ErrNoTokenHashing) {
+		return record, nil
+	}
+
+	if err != nil {
+		return record, err
+	}
+
+	record.Hashing = &hashing
+
+	return record, nil
+}
+
+func writeStartPlan(ctx context.Context, q *db.Queries, plan installation.StartPlan) error {
+	if row := plan.SigningKey; row != nil {
+		err := q.InsertAuditSigningKey(ctx, db.InsertAuditSigningKeyParams{
 			KeyID:        row.ID,
 			PublicKey:    row.PublicKey,
 			RecordedAtMs: codec.Millis(row.RecordedAt),
 			RecordedBy:   row.RecordedBy,
 		})
-	})
-	if err != nil {
-		return false, agreementError("record signing key", err)
+		if err != nil {
+			return err
+		}
 	}
 
-	return added, nil
+	if hashing := plan.Hashing; hashing != nil {
+		err := q.InsertBootstrapTokenHashing(ctx, db.InsertBootstrapTokenHashingParams{
+			Salt: hashing.Salt, MemoryKib: int64(hashing.MemoryKiB),
+			Iterations: int64(hashing.Iterations), Parallelism: int64(hashing.Parallelism),
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return writeTokenPlan(ctx, q, plan.Tokens)
 }
 
 // ListSigningKeys implements installation.AgreementStore.
@@ -116,86 +178,33 @@ func (s *Store) DeleteSigningKey(ctx context.Context, id string, e audit.Entry) 
 	)
 }
 
-// KeepTokenHashing implements installation.AgreementStore. The insert does
-// nothing when a row exists, so of two starts at the same time both read the
-// salt of the first one.
-func (s *Store) KeepTokenHashing(
-	ctx context.Context, candidate installation.TokenHashing,
-) (installation.TokenHashing, error) {
+// GetTokenHashing implements installation.AgreementStore.
+func (s *Store) GetTokenHashing(ctx context.Context) (installation.TokenHashing, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	none := installation.TokenHashing{Salt: nil, MemoryKiB: 0, Iterations: 0, Parallelism: 0}
-
-	// Defense in depth: the server validates the candidate too.
-	if err := candidate.Validate(); err != nil {
-		return none, fmt.Errorf("keep token hashing: %w", err)
-	}
-
-	kept := none
-
-	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		err := q.InsertBootstrapTokenHashing(ctx, db.InsertBootstrapTokenHashingParams{
-			Salt: candidate.Salt, MemoryKib: int64(candidate.MemoryKiB),
-			Iterations: int64(candidate.Iterations), Parallelism: int64(candidate.Parallelism),
-		})
-		if err != nil {
-			return err
-		}
-
-		row, err := q.GetBootstrapTokenHashing(ctx)
-		if err != nil {
-			return err
-		}
-
-		kept, err = installation.StoredTokenHashing(row.Salt, row.MemoryKib, row.Iterations, row.Parallelism)
-
-		return err
-	})
+	hashing, err := readTokenHashing(ctx, s.queries)
 	if err != nil {
-		return none, agreementError("keep token hashing", err)
+		return installation.TokenHashing{Salt: nil, MemoryKiB: 0, Iterations: 0, Parallelism: 0},
+			agreementError("select token hashing", err)
 	}
 
-	return kept, nil
+	return hashing, nil
 }
 
-// RecordBootstrapTokens implements installation.AgreementStore. The write lock
-// of SQLite orders two starts at the same time.
-func (s *Store) RecordBootstrapTokens(
-	ctx context.Context, use installation.TokenUse, e audit.Entry,
-) (installation.TokenPlan, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func readTokenHashing(ctx context.Context, q *db.Queries) (installation.TokenHashing, error) {
+	none := installation.TokenHashing{Salt: nil, MemoryKiB: 0, Iterations: 0, Parallelism: 0}
 
-	none := installation.TokenPlan{Add: nil, Drop: nil}
-
-	// Defense in depth: the server validates the list too.
-	if err := use.Validate(); err != nil {
-		return none, fmt.Errorf("record bootstrap tokens: %w", err)
+	row, err := q.GetBootstrapTokenHashing(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, installation.ErrNoTokenHashing
 	}
 
-	plan := none
-
-	err := s.inAgreementTx(ctx, &e, func(q *db.Queries) (bool, error) {
-		recorded, err := listRecordedTokens(ctx, q)
-		if err != nil {
-			return false, err
-		}
-
-		plan, err = use.Plan(recorded, e.At)
-		if err != nil || plan.Empty() {
-			return false, err
-		}
-
-		e.Changes = append(e.Changes, plan.Changes()...)
-
-		return true, writeTokenPlan(ctx, q, plan)
-	})
 	if err != nil {
-		return none, agreementError("record bootstrap tokens", err)
+		return none, err
 	}
 
-	return plan, nil
+	return installation.StoredTokenHashing(row.Salt, row.MemoryKib, row.Iterations, row.Parallelism)
 }
 
 func writeTokenPlan(ctx context.Context, q *db.Queries, plan installation.TokenPlan) error {
@@ -279,13 +288,13 @@ func (s *Store) DeleteBootstrapToken(ctx context.Context, id string, e audit.Ent
 func (s *Store) deleteAgreementRow(
 	ctx context.Context, op string, e audit.Entry, missing error, del func(q *db.Queries) (int64, error),
 ) error {
-	err := s.inAgreementTx(ctx, &e, func(q *db.Queries) (bool, error) {
+	err := s.inAgreementTx(ctx, func(q *db.Queries) ([]audit.Entry, error) {
 		deleted, err := del(q)
 		if err == nil && deleted == 0 {
 			err = missing
 		}
 
-		return true, err
+		return []audit.Entry{e}, err
 	})
 	if err != nil {
 		return agreementError(op, err)
@@ -294,26 +303,30 @@ func (s *Store) deleteAgreementRow(
 	return nil
 }
 
-// inAgreementTx runs fn in one control transaction with the write lock of SQLite and
-// appends e when fn reports a change, so the comparison, the rows and the entry
-// commit together. It works in maintenance mode, because a start and its repair
-// must work there too.
+// inAgreementTx runs fn in one control transaction with the write lock of
+// SQLite and appends the entries that fn returns, so the comparison, the rows
+// and the entries commit together. It works in maintenance mode, because a
+// start and its repair must work there too.
 func (s *Store) inAgreementTx(
-	ctx context.Context, e *audit.Entry, fn func(q *db.Queries) (bool, error),
+	ctx context.Context, fn func(q *db.Queries) ([]audit.Entry, error),
 ) error {
 	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		changed, err := fn(q)
-		if err != nil || !changed {
+		entries, err := fn(q)
+		if err != nil {
 			return err
 		}
 
-		if entryErr := validServerEntry(*e); entryErr != nil {
-			return entryErr
+		for i := range entries {
+			if err := validServerEntry(entries[i]); err != nil {
+				return err
+			}
+
+			if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+				return err
+			}
 		}
 
-		_, err = appendAuditEntry(ctx, q, *e)
-
-		return err
+		return nil
 	})
 }
 
@@ -322,7 +335,8 @@ func (s *Store) inAgreementTx(
 func agreementError(op string, err error) error {
 	for _, known := range []error{
 		installation.ErrSigningKeyUnknown, installation.ErrSigningKeyNotFound, installation.ErrTokenMoved,
-		installation.ErrTokenRecordNotFound, installation.ErrInvalidAgreement, audit.ErrInvalidEntry,
+		installation.ErrTokenRecordNotFound, installation.ErrNoTokenHashing, installation.ErrTokenHashingStale,
+		installation.ErrTokenHashingLost, installation.ErrInvalidAgreement, audit.ErrInvalidEntry,
 		schema.ErrBinaryBelowMinimum,
 	} {
 		if errors.Is(err, known) {

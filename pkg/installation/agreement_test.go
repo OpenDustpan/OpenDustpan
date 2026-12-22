@@ -40,6 +40,19 @@ func token(id string, position int, verifier string, atMs int64) installation.St
 	}
 }
 
+// testHashing returns a salt and a cost. fill is each byte of the salt.
+func testHashing(fill byte) installation.TokenHashing {
+	return installation.TokenHashing{
+		Salt: slices.Repeat([]byte{fill}, installation.MinTokenSaltBytes), MemoryKiB: 19456, Iterations: 2,
+		Parallelism: 1,
+	}
+}
+
+// tokenUse returns a list with the verifiers and the salt of testHashing(1).
+func tokenUse(verifiers ...string) installation.TokenUse {
+	return installation.TokenUse{Instance: "i-2", Verifiers: verifiers, Hashing: testHashing(1)}
+}
+
 func TestSigningKeyUseCheck(t *testing.T) {
 	t.Parallel()
 
@@ -153,7 +166,7 @@ func TestTokenUsePlan(t *testing.T) {
 
 			at := time.UnixMilli(500).UTC()
 
-			plan, err := installation.TokenUse{Instance: "i-2", Verifiers: tc.verifiers}.Plan(tc.recorded, at)
+			plan, err := tokenUse(tc.verifiers...).Plan(tc.recorded, at)
 			if err != nil {
 				t.Fatalf("Plan: %v", err)
 			}
@@ -172,7 +185,7 @@ func TestTokenUsePlanRefuses(t *testing.T) {
 	for name, verifiers := range map[string][]string{
 		"other order": {"vb", "va"}, "first token removed": {"vb"}, "new token next to it": {"vb", "new"},
 	} {
-		plan, err := installation.TokenUse{Instance: "i-2", Verifiers: verifiers}.Plan(two, time.UnixMilli(5))
+		plan, err := tokenUse(verifiers...).Plan(two, time.UnixMilli(5))
 
 		moved, ok := errors.AsType[*installation.MovedTokenError](err)
 		if !ok || !errors.Is(err, installation.ErrTokenMoved) || *moved != want || !plan.Empty() {
@@ -250,8 +263,19 @@ func TestAgreementHostile(t *testing.T) {
 		return row.Validate()
 	}
 	use := func(verifiers ...string) error {
-		return installation.TokenUse{Instance: "i-1", Verifiers: verifiers}.Validate()
+		list := tokenUse()
+		for _, verifier := range verifiers {
+			list.Verifiers = append(list.Verifiers, list.Hashing.VerifierPrefix()+verifier)
+		}
+
+		return list.Validate()
 	}
+	otherSalt := tokenUse(testHashing(2).VerifierPrefix() + "v")
+	badInstance := tokenUse(testHashing(1).VerifierPrefix() + "v")
+	badInstance.Instance = "a b"
+	badSalt := tokenUse(testHashing(1).VerifierPrefix() + "v")
+	badSalt.Hashing.Salt = nil
+	badSalt.Verifiers = []string{badSalt.Hashing.VerifierPrefix() + "v"}
 
 	for name, err := range map[string]error{
 		"key ID of another key":      key(func(k *installation.SigningKey) { k.ID = audit.KeyID(make([]byte, 32)) }),
@@ -268,11 +292,14 @@ func TestAgreementHostile(t *testing.T) {
 		}.Validate(),
 		"no tokens":                 use(),
 		"too many tokens":           use(slices.Repeat([]string{"v"}, installation.MaxTokenPositions+1)...),
-		"empty verifier":            use(""),
+		"empty verifier":            tokenUse("").Validate(),
+		"verifier with no salt":     tokenUse("v").Validate(),
+		"verifier of another salt":  otherSalt.Validate(),
+		"list with a bad salt":      badSalt.Validate(),
 		"long verifier":             use(long),
 		"verifier with a quote":     use("v'"),
 		"repeated verifier":         use("v", "v"),
-		"tokens of a bad instance":  installation.TokenUse{Instance: "a b", Verifiers: []string{"v"}}.Validate(),
+		"tokens of a bad instance":  badInstance.Validate(),
 		"row at position 0":         token("bat-a", 0, "v", 1).Validate(),
 		"row after the last place":  token("bat-a", installation.MaxTokenPositions+1, "v", 1).Validate(),
 		"row with a bad ID":         token("bat-A", 1, "v", 1).Validate(),
@@ -309,9 +336,7 @@ func TestAgreementChangedRow(t *testing.T) {
 		t.Errorf("Check = %v, %v, want ErrInvalidAgreement", add, err)
 	}
 
-	tokens := installation.TokenUse{Instance: "i-1", Verifiers: []string{"v"}}
-
-	plan, err := tokens.Plan([]installation.StoredToken{token("bat-a", 99, "v", 1)}, time.UnixMilli(1))
+	plan, err := tokenUse("v").Plan([]installation.StoredToken{token("bat-a", 99, "v", 1)}, time.UnixMilli(1))
 	if !errors.Is(err, installation.ErrInvalidAgreement) || !plan.Empty() {
 		t.Errorf("Plan = %+v, %v, want ErrInvalidAgreement", plan, err)
 	}
@@ -348,5 +373,192 @@ func TestStoredTokenHashingHostile(t *testing.T) {
 		if !errors.Is(err, installation.ErrInvalidAgreement) {
 			t.Errorf("%s: error = %v, want ErrInvalidAgreement", tc.name, err)
 		}
+	}
+}
+
+// TestTokenUsePlanOlder proves that the plan names each listed token that has a
+// newer token at its position.
+func TestTokenUsePlanOlder(t *testing.T) {
+	t.Parallel()
+
+	recorded := []installation.StoredToken{
+		token("bat-a", 1, "va", 1), token("bat-c", 2, "vc", 9), token("bat-b", 2, "vb", 1),
+	}
+
+	for _, tc := range []struct {
+		name string
+		list []string
+		want []string
+	}{
+		{name: "newest tokens", list: []string{"va", "vc"}, want: nil},
+		{name: "older token", list: []string{"va", "vb"}, want: []string{"bat-b"}},
+		{name: "new token", list: []string{"va", "vd"}, want: nil},
+	} {
+		plan, err := tokenUse(tc.list...).Plan(recorded, time.UnixMilli(20))
+		if err != nil {
+			t.Fatalf("%s: Plan: %v", tc.name, err)
+		}
+
+		var got []string
+		for _, row := range plan.Older {
+			got = append(got, row.ID)
+		}
+
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: older rows = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// startUse returns a start with the signing key of seed 2, which knows the key
+// of seed 1, and the tokens in names with the salt of testHashing(1).
+func startUse(names ...string) installation.StartUse {
+	key := installation.SigningKeyUse{PublicKey: publicKey(2), Instance: "i-2", Accepts: []string{publicKey(1)}}
+	tokens := tokenUse()
+
+	for _, name := range names {
+		tokens.Verifiers = append(tokens.Verifiers, tokens.Hashing.VerifierPrefix()+name)
+	}
+
+	return installation.StartUse{At: time.UnixMilli(5).UTC(), SigningKey: &key, Tokens: &tokens}
+}
+
+func TestStartUsePlan(t *testing.T) {
+	t.Parallel()
+
+	first, err := startUse("va").Plan(installation.StartRecord{Hashing: nil, SigningKeys: nil, Tokens: nil})
+	if err != nil || first.SigningKey == nil || first.Hashing == nil || len(first.Tokens.Add) != 1 {
+		t.Fatalf("plan of the first start = %+v, %v, want a key, a salt and a token", first, err)
+	}
+
+	requirePlanEntries(t, first, "keys", "tokens")
+
+	stored := testHashing(1)
+
+	second, err := startUse("va").Plan(installation.StartRecord{
+		Hashing: &stored, SigningKeys: []installation.SigningKey{*first.SigningKey}, Tokens: first.Tokens.Add,
+	})
+	if err != nil || second.SigningKey != nil || second.Hashing != nil || !second.Tokens.Empty() {
+		t.Errorf("plan of the same start = %+v, %v, want no change", second, err)
+	}
+
+	requirePlanEntries(t, second)
+}
+
+// requirePlanEntries fails the test when the entries of the plan do not have
+// the objects in want, with one change each.
+func requirePlanEntries(t *testing.T, plan installation.StartPlan, want ...string) {
+	t.Helper()
+
+	entries := new(installation.StartEntries)
+	entries.SigningKey.Object, entries.Tokens.Object = "keys", "tokens"
+
+	planned := plan.Entries(entries)
+	got := make([]string, 0, len(planned))
+
+	for i := range planned {
+		got = append(got, planned[i].Object)
+
+		if len(planned[i].Changes) != 1 {
+			t.Errorf("entry %s has %d changes, want 1", planned[i].Object, len(planned[i].Changes))
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("entries of the plan = %v, want %v", got, want)
+	}
+}
+
+// TestStartUsePlanRefuses gives the comparison one part that does not agree. The
+// start has a new signing key, and the plan must not hold it.
+func TestStartUsePlanRefuses(t *testing.T) {
+	t.Parallel()
+
+	stored, otherSalt, otherCost := testHashing(1), testHashing(2), testHashing(1)
+	otherCost.Iterations++
+
+	row := func(hashing installation.TokenHashing, id string) []installation.StoredToken {
+		return []installation.StoredToken{token(id, 2, hashing.VerifierPrefix()+"va", 1)}
+	}
+
+	for _, tc := range []struct {
+		want    error
+		hashing *installation.TokenHashing
+		name    string
+		tokens  []installation.StoredToken
+		text    []string
+	}{
+		{
+			name: "moved token", hashing: &stored, tokens: row(stored, "bat-a"), want: installation.ErrTokenMoved,
+			text: []string{"position 1", "position 2", "bat-a"},
+		},
+		{
+			name: "tokens with no salt", hashing: nil, tokens: row(stored, "bat-a"),
+			want: installation.ErrTokenHashingLost, text: []string{"bootstrap_tokens", "bootstrap_token_hashing"},
+		},
+		{
+			name: "tokens of another salt", hashing: &stored, tokens: row(otherSalt, "bat-a"),
+			want: installation.ErrTokenHashingLost, text: []string{"the row bat-a", "another salt or cost"},
+		},
+		{
+			name: "tokens of another cost", hashing: &stored, tokens: row(otherCost, "bat-a"),
+			want: installation.ErrTokenHashingLost, text: []string{"the row bat-a", "another salt or cost"},
+		},
+		{
+			name: "salt of another first start", hashing: &otherSalt, tokens: row(otherSalt, "bat-a"),
+			want: installation.ErrTokenHashingStale, text: nil,
+		},
+		{
+			name: "damaged row", hashing: &stored, tokens: []installation.StoredToken{token("bat-a", 99, "v", 1)},
+			want: installation.ErrInvalidAgreement, text: []string{"the row bat-a of the table bootstrap_tokens"},
+		},
+		{
+			name: "damaged row with a hostile ID", hashing: nil,
+			tokens: []installation.StoredToken{token("bat-\x1b[31m\n", 1, "v", 1)},
+			want:   installation.ErrInvalidAgreement, text: []string{"bootstrap_tokens", "ID is not allowed"},
+		},
+	} {
+		plan, err := startUse("va").Plan(installation.StartRecord{
+			Hashing: tc.hashing, SigningKeys: nil, Tokens: tc.tokens,
+		})
+		if !errors.Is(err, tc.want) || plan.SigningKey != nil || plan.Hashing != nil || !plan.Tokens.Empty() {
+			t.Errorf("%s: Plan = %+v, %v, want %v and no plan", tc.name, plan, err, tc.want)
+
+			continue
+		}
+
+		for _, text := range tc.text {
+			if !strings.Contains(err.Error(), text) {
+				t.Errorf("%s: the error %q does not hold %q", tc.name, err, text)
+			}
+		}
+
+		if strings.ContainsAny(err.Error(), "\x1b\n") || strings.Contains(err.Error(), "argon2id") {
+			t.Errorf("%s: the error %q holds a value of the row", tc.name, err)
+		}
+	}
+}
+
+// TestUnknownKeysErrorLimit proves that a record with many keys gives a short
+// text, with the instance of each shown key.
+func TestUnknownKeysErrorLimit(t *testing.T) {
+	t.Parallel()
+
+	recorded := make([]installation.SigningKey, 0, installation.MaxShownKeys+3)
+	for seed := range installation.MaxShownKeys + 3 {
+		recorded = append(recorded, signingKey(t, byte(seed+10)))
+	}
+
+	use := installation.SigningKeyUse{PublicKey: publicKey(1), Instance: "i-2", Accepts: nil}
+	_, err := use.Check(recorded)
+
+	unknown, ok := errors.AsType[*installation.UnknownKeysError](err)
+	if !ok || len(unknown.Shown()) != installation.MaxShownKeys {
+		t.Fatalf("Check = %v, want an UnknownKeysError that shows %d keys", err, installation.MaxShownKeys)
+	}
+
+	if text := err.Error(); !strings.Contains(text, recorded[0].ID+" (recorded by i-1)") ||
+		!strings.HasSuffix(text, " and 3 more") || strings.Contains(text, recorded[installation.MaxShownKeys].ID) {
+		t.Errorf("error = %q, want the shown keys with their instance and the count of the others", text)
 	}
 }

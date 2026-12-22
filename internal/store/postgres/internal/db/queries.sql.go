@@ -14938,7 +14938,6 @@ func (q *Queries) InsertBootstrapToken(ctx context.Context, arg InsertBootstrapT
 const insertBootstrapTokenHashing = `-- name: InsertBootstrapTokenHashing :exec
 INSERT INTO bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism)
 VALUES (1, $1, $2, $3, $4)
-ON CONFLICT (id) DO NOTHING
 `
 
 type InsertBootstrapTokenHashingParams struct {
@@ -14948,7 +14947,7 @@ type InsertBootstrapTokenHashingParams struct {
 	Parallelism int64
 }
 
-// Writes the salt and the cost of the token verifiers when no row exists.
+// Writes the salt and the cost of the token verifiers. It fails when a row exists.
 func (q *Queries) InsertBootstrapTokenHashing(ctx context.Context, arg InsertBootstrapTokenHashingParams) error {
 	_, err := q.db.Exec(ctx, insertBootstrapTokenHashing,
 		arg.Salt,

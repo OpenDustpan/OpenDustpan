@@ -40,26 +40,22 @@ func seedAgreement(t *testing.T, st *sqlite.Store) agreementIDs {
 	use := installation.SigningKeyUse{
 		PublicKey: base64.StdEncoding.EncodeToString(key[ed25519.SeedSize:]), Instance: "i-1", Accepts: nil,
 	}
-	if _, err := st.RecordSigningKey(t.Context(), use, storetest.ServerChange(at, "seed")); err != nil {
-		t.Fatalf("record signing key: %v", err)
+	hashing := installation.TokenHashing{
+		Salt: make([]byte, installation.MinTokenSaltBytes), MemoryKiB: 19456, Iterations: 2, Parallelism: 1,
 	}
-
+	prefix := hashing.VerifierPrefix() + agreementVerifier
 	tokens := installation.TokenUse{
-		Instance:  "i-1",
-		Verifiers: []string{agreementVerifier + "1", agreementVerifier + "2"},
+		Instance: "i-1", Verifiers: []string{prefix + "1", prefix + "2"}, Hashing: hashing,
 	}
+	entry := storetest.ServerChange(at, "seed")
 
-	plan, err := st.RecordBootstrapTokens(t.Context(), tokens, storetest.ServerChange(at, "seed"))
+	plan, err := st.RecordStart(t.Context(), installation.StartUse{At: at, SigningKey: &use, Tokens: &tokens},
+		&installation.StartEntries{SigningKey: entry, Tokens: entry})
 	if err != nil {
-		t.Fatalf("record tokens: %v", err)
+		t.Fatalf("record a start: %v", err)
 	}
 
-	row, err := use.Row(at)
-	if err != nil {
-		t.Fatalf("row: %v", err)
-	}
-
-	return agreementIDs{key: row.ID, token: plan.Add[1].ID}
+	return agreementIDs{key: plan.SigningKey.ID, token: plan.Tokens.Add[1].ID}
 }
 
 // requireAgreementRows fails the test when the record does not hold the counts.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,26 +19,32 @@ import (
 type fixedAgreement struct {
 	installation.AgreementStore
 
-	keyErr   error
-	tokenErr error
+	startErr error
 	hashErr  error
 	hashing  installation.TokenHashing
+	plan     installation.StartPlan
+	starts   *int
+	// passAfter is the count of refused starts after which a start passes. With
+	// 0, startErr refuses each one.
+	passAfter int
 }
 
-func (f fixedAgreement) RecordSigningKey(context.Context, installation.SigningKeyUse, audit.Entry) (bool, error) {
-	return false, f.keyErr
+func (f fixedAgreement) RecordStart(
+	context.Context, installation.StartUse, *installation.StartEntries,
+) (installation.StartPlan, error) {
+	if f.starts != nil {
+		*f.starts++
+
+		if f.passAfter > 0 && *f.starts > f.passAfter {
+			return f.plan, nil
+		}
+	}
+
+	return f.plan, f.startErr
 }
 
-func (f fixedAgreement) KeepTokenHashing(
-	context.Context, installation.TokenHashing,
-) (installation.TokenHashing, error) {
+func (f fixedAgreement) GetTokenHashing(context.Context) (installation.TokenHashing, error) {
 	return f.hashing, f.hashErr
-}
-
-func (f fixedAgreement) RecordBootstrapTokens(
-	context.Context, installation.TokenUse, audit.Entry,
-) (installation.TokenPlan, error) {
-	return installation.TokenPlan{Add: nil, Drop: nil}, f.tokenErr
 }
 
 func agreementServer(t *testing.T, store installation.AgreementStore, auditStore audit.ServerStore) *Server {
@@ -84,42 +91,41 @@ func TestCheckAgreementFailsClosed(t *testing.T) {
 	}
 	good := salt(16, localuser.DefaultMemoryKiB)
 
+	noPlan := installation.StartPlan{
+		SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
+	}
+	fixed := func(startErr, hashErr error, hashing installation.TokenHashing) fixedAgreement {
+		return fixedAgreement{
+			AgreementStore: nil, startErr: startErr, hashErr: hashErr, hashing: hashing, plan: noPlan, starts: nil,
+			passAfter: 0,
+		}
+	}
+
 	for name, tc := range map[string]struct {
 		want  error
 		store fixedAgreement
 	}{
-		"key record down": {
-			want:  installation.ErrUnavailable,
-			store: fixedAgreement{AgreementStore: nil, keyErr: installation.ErrUnavailable, tokenErr: nil, hashErr: nil, hashing: good},
-		},
-		"token record down": {
-			want:  installation.ErrUnavailable,
-			store: fixedAgreement{AgreementStore: nil, keyErr: nil, tokenErr: installation.ErrUnavailable, hashErr: nil, hashing: good},
-		},
-		"salt down": {
-			want:  installation.ErrUnavailable,
-			store: fixedAgreement{AgreementStore: nil, keyErr: nil, tokenErr: nil, hashErr: installation.ErrUnavailable, hashing: good},
-		},
+		"record down": {want: installation.ErrUnavailable, store: fixed(installation.ErrUnavailable, nil, good)},
+		"salt down":   {want: installation.ErrUnavailable, store: fixed(nil, installation.ErrUnavailable, good)},
 		"salt row with an unbounded cost": {
-			want:  localuser.ErrInvalid,
-			store: fixedAgreement{AgreementStore: nil, keyErr: nil, tokenErr: nil, hashErr: nil, hashing: salt(16, 1<<31)},
+			want: installation.ErrInvalidAgreement, store: fixed(nil, nil, salt(16, 1<<31)),
 		},
 		"salt row with a short salt": {
-			want:  localuser.ErrInvalid,
-			store: fixedAgreement{AgreementStore: nil, keyErr: nil, tokenErr: nil, hashErr: nil, hashing: salt(1, localuser.DefaultMemoryKiB)},
+			want: installation.ErrInvalidAgreement, store: fixed(nil, nil, salt(1, localuser.DefaultMemoryKiB)),
+		},
+		"salt that changes each time": {
+			want: installation.ErrTokenHashingStale, store: fixed(installation.ErrTokenHashingStale, nil, good),
 		},
 		"refused key with a failed append": {
-			want: installation.ErrSigningKeyUnknown,
-			store: fixedAgreement{
-				AgreementStore: nil, keyErr: &installation.UnknownKeysError{Keys: nil}, tokenErr: nil, hashErr: nil, hashing: good,
-			},
+			want: installation.ErrSigningKeyUnknown, store: fixed(&installation.UnknownKeysError{Keys: nil}, nil, good),
 		},
 		"refused token with a failed append": {
-			want: installation.ErrTokenMoved,
-			store: fixedAgreement{
-				AgreementStore: nil, keyErr: nil,
-				tokenErr: &installation.MovedTokenError{ID: "bat-a", Position: 1, Recorded: 2}, hashErr: nil, hashing: good,
-			},
+			want:  installation.ErrTokenMoved,
+			store: fixed(&installation.MovedTokenError{ID: "bat-a", Position: 1, Recorded: 2}, nil, good),
+		},
+		"lost salt with a failed append": {
+			want:  installation.ErrTokenHashingLost,
+			store: fixed(&installation.LostHashingError{ID: "bat-a", Missing: false}, nil, good),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -134,5 +140,105 @@ func TestCheckAgreementFailsClosed(t *testing.T) {
 				t.Errorf("checkAgreement with no audit store = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// loggedAgreement runs checkAgreement on store with no audit store and returns
+// its log and its error.
+func loggedAgreement(t *testing.T, store fixedAgreement) (string, error) {
+	t.Helper()
+
+	var logs bytes.Buffer
+
+	srv := agreementServer(t, store, nil)
+	srv.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	err := srv.checkAgreement(t.Context())
+
+	return logs.String(), err
+}
+
+func agreementTestHashing() installation.TokenHashing {
+	defaults := localuser.DefaultHashParams()
+
+	return installation.TokenHashing{
+		Salt: make([]byte, defaults.SaltBytes), MemoryKiB: defaults.MemoryKiB, Iterations: defaults.Iterations,
+		Parallelism: defaults.Parallelism,
+	}
+}
+
+// TestRefusedStartWithoutAuditStoreWarns proves that a refusal with no audit
+// store leaves a warning, because no denied entry exists.
+func TestRefusedStartWithoutAuditStoreWarns(t *testing.T) {
+	t.Parallel()
+
+	logs, err := loggedAgreement(t, fixedAgreement{
+		AgreementStore: nil, hashErr: nil, hashing: agreementTestHashing(), starts: nil, passAfter: 0,
+		startErr: &installation.MovedTokenError{ID: "bat-a", Position: 1, Recorded: 2},
+		plan: installation.StartPlan{
+			SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
+		},
+	})
+	if !errors.Is(err, installation.ErrTokenMoved) {
+		t.Errorf("checkAgreement = %v, want ErrTokenMoved", err)
+	}
+
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "no audit store") ||
+		!strings.Contains(logs, "bat-a") {
+		t.Errorf("log = %q, want a warning with the reason", logs)
+	}
+}
+
+// TestCheckAgreementWarnsOfOlderToken proves that the log names the position and
+// the row of a listed token that is not the newest one, and no verifier.
+func TestCheckAgreementWarnsOfOlderToken(t *testing.T) {
+	t.Parallel()
+
+	older := installation.RecordedToken{RecordedAt: time.Unix(1, 0), ID: "bat-old", RecordedBy: "i-1", Position: 2}
+
+	logs, err := loggedAgreement(t, fixedAgreement{
+		AgreementStore: nil, startErr: nil, hashErr: nil, hashing: agreementTestHashing(), starts: nil, passAfter: 0,
+		plan: installation.StartPlan{
+			SigningKey: nil, Hashing: nil,
+			Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: []installation.RecordedToken{older}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("checkAgreement: %v", err)
+	}
+
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "position=2") ||
+		!strings.Contains(logs, "record_id=bat-old") || strings.Contains(logs, "argon2id") {
+		t.Errorf("log = %q, want a warning with the position and the row", logs)
+	}
+}
+
+// TestCheckAgreementReadsTheSaltAgain proves that a start compares again when
+// another start stored its salt first, and that it stops after a fixed count.
+func TestCheckAgreementReadsTheSaltAgain(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		want      error
+		name      string
+		passAfter int
+		starts    int
+	}{
+		{name: "one other start", passAfter: 1, want: nil, starts: 2},
+		{name: "a salt that changes each time", passAfter: 0, want: installation.ErrTokenHashingStale, starts: 3},
+	} {
+		starts := 0
+
+		_, err := loggedAgreement(t, fixedAgreement{
+			AgreementStore: nil, startErr: installation.ErrTokenHashingStale, hashErr: nil,
+			hashing: agreementTestHashing(), starts: &starts, passAfter: tc.passAfter,
+			plan: installation.StartPlan{
+				SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
+			},
+		})
+		if !errors.Is(err, tc.want) || starts != tc.starts {
+			t.Errorf("%s: checkAgreement = %v after %d comparisons, want %v after %d",
+				tc.name, err, starts, tc.want, tc.starts)
+		}
 	}
 }
