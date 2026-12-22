@@ -118,7 +118,9 @@ func TestPasswordAloneAddsNoFactorWhenOneIsNeeded(t *testing.T) {
 		options  []dustpan.Option
 	}{
 		"identity provider": {`{"mfa.enabled":true}`, []dustpan.Option{dustpan.WithOIDCProvider(oidcProvider("corp"))}},
-		"required for all":  {`{"mfa.enabled":true,"mfa.requireForAll":true}`, nil},
+		"required for all": {
+			`{"mfa.enabled":true,"mfa.requireForAll":true}`, []dustpan.Option{dustpan.AllowRequireForAll()},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

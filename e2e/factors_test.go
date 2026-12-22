@@ -115,9 +115,13 @@ func runFirstFactorOnStore(t *testing.T, env *e2e.Env) {
 
 	checkEnrollmentCodes(t, admin, c, alice)
 
-	// The policy now needs a factor of each person. The session of alice stays,
-	// but her password alone is no fresh step any more, so she needs a code.
-	requireFactors(t, env)
+	// The change of the password gives alice a session with no fresh step, so she
+	// needs a code for her first factor.
+	turnMFAOn(t, env)
+	c.send(t, http.MethodPost, "/api/dustpan/v1/me/password",
+		`{"currentPassword":"`+e2ePassword+`","newPassword":"`+e2eNewPassword+`"}`, asBrowser(alice.csrf)).
+		want(t, "change the password", http.StatusNoContent, "")
+	alice.csrf = c.readSession(t, alice.subject)
 
 	alice.csrf = addTOTPWithCode(t, admin, c, alice)
 	alice.csrf = removeTOTP(t, c, alice)
@@ -215,22 +219,6 @@ func removeTOTP(t *testing.T, c localClient, person signedInPerson) string {
 	return csrf
 }
 
-// requireFactors turns MFA on for each person.
-func requireFactors(t *testing.T, env *e2e.Env) {
-	t.Helper()
-
-	read, _ := settingsRead(t.Context(), t, env, settingsRoute)
-
-	resp, err := env.ServerAPIStatusKeyed(t.Context(), e2e.TypedRequest{
-		Token: env.AdminToken(), Method: http.MethodPatch, Path: settingsRoute,
-		ContentType: "application/merge-patch+json", Body: `{"mfa.enabled":true,"mfa.requireForAll":true}`,
-		IfMatch: read.Header.Get("ETag"),
-	}, e2e.NewIdempotencyKey())
-	if err != nil || resp.Status != http.StatusOK {
-		t.Fatalf("require a factor = %d, %v: %s", resp.Status, err, resp.Body)
-	}
-}
-
 // addTOTPWithCode adds the TOTP factor of the person with an enrollment code,
 // and then signs the person in with the password and the factor. It returns
 // the CSRF value of the new session, which has a fresh step.
@@ -269,7 +257,7 @@ func addTOTPWithCode(t *testing.T, admin codeIssuer, c localClient, person signe
 
 	signIn := func(name string, step int64, status int, code string) {
 		c.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
-			`{"userName":"alice","password":"`+e2ePassword+`"}`, asBrowser("")).
+			`{"userName":"alice","password":"`+e2eNewPassword+`"}`, asBrowser("")).
 			want(t, "password of a person with a factor", http.StatusAccepted, "")
 		c.send(t, http.MethodPost, secondFactorRoute,
 			`{"method":"totp","code":"`+totp.Code(secret, step)+`"}`, asBrowser("")).
