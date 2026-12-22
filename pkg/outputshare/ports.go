@@ -209,19 +209,15 @@ type ReadRequest struct {
 	// decision with Secrets false, and the answer leaves out each secret
 	// output.
 	Secrets bool
-}
-
-// Decision is the answer of an allowed read.
-type Decision struct {
-	// Kind is the way of the read.
-	Kind ReadKind
-	// Rules holds the ID of each rule that allowed a read by a job or by an
-	// attachment, sorted. It is empty for a read by a principal and for a
-	// read by a job of its own unit.
-	Rules []ID
-	// Secrets is true when the answer may hold the secret outputs. When it
-	// is false, the answer leaves out each secret output.
-	Secrets bool
+	// Loaded names the outputs that the caller loaded and wants to answer. It
+	// is empty for a check before the load. Only a read by a job of another
+	// unit uses it: the caller answers an output only when Decision.Shares is
+	// true for its name.
+	Loaded []OutputName
+	// Single is true when the route answers one output by its name. When Loaded
+	// then holds a secret output that a rule shares, a read by a job of another
+	// unit is denied by CheckSecrets, because no answer gives its value.
+	Single bool
 }
 
 // The checks of a read that a DeniedError can name. When more than one check

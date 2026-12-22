@@ -80,7 +80,10 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 			return r.readCheckpoint(ctx, p, unit, checkpoints, checker)
 		}
 	}
-	latest, err := r.latest(ctx, p, unit, finalRead)
+	if isJob(p) {
+		return r.readForJob(ctx, p, unit, source.Outputs)
+	}
+	latest, err := r.latest(ctx, p, unit)
 	if err != nil {
 		return Result{}, err
 	}
@@ -109,18 +112,8 @@ func (r *Reader) latest(
 	ctx context.Context,
 	p identity.Principal,
 	unit identity.Object,
-	phase readPhase,
 ) (string, error) {
-	req := outputshare.ReadRequest{
-		Caller:     p,
-		Producer:   outputshare.Placement{Unit: unit, Collection: identity.Object{}},
-		Attachment: outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0},
-		Latest:     "",
-		Secrets:    false,
-	}
-	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
-		return r.jobLatest(ctx, &req, phase)
-	}
+	req := readRequest(p, unit)
 	// A states port that fails gives an empty ID. The checker reads the state
 	// again and denies, with its own audit entry.
 	latest := ""
@@ -161,17 +154,74 @@ func (r *Reader) latest(
 	return latest, nil
 }
 
-func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest, phase readPhase) (string, error) {
+func isJob(p identity.Principal) bool {
+	return p.JobID != "" || p.Credential == identity.CredentialJobToken
+}
+
+func readRequest(p identity.Principal, unit identity.Object) outputshare.ReadRequest {
+	return outputshare.ReadRequest{
+		Caller:     p,
+		Producer:   outputshare.Placement{Unit: unit, Collection: identity.Object{}},
+		Attachment: outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0},
+		Latest:     "",
+		Secrets:    false,
+		Loaded:     nil,
+		Single:     false,
+	}
+}
+
+// loadOutputs reads the outputs of the state stateID of the unit u.
+type loadOutputs func(ctx context.Context, u identity.Object, stateID string) ([]outputshare.Output, error)
+
+// readForJob checks the read before the load and again after it, with the names
+// of the loaded outputs. So a rule that somebody removed or narrowed during the
+// load counts, and the answer holds only what the live rules share. It returns
+// outputshare.ErrStateMoved when a new state came in during the load.
+func (r *Reader) readForJob(
+	ctx context.Context, p identity.Principal, unit identity.Object, load loadOutputs,
+) (Result, error) {
+	req := readRequest(p, unit)
+	latest, _, err := r.jobLatest(ctx, &req, beforeLoad)
+	if err != nil {
+		return Result{}, err
+	}
+	outputs, err := load(ctx, unit, latest)
+	if err != nil {
+		return Result{}, fmt.Errorf("read the outputs of %s: %w", unit, err)
+	}
+	req.Latest = latest
+	for i := range outputs {
+		req.Loaded = append(req.Loaded, outputshare.OutputName{Name: outputs[i].Name, Secret: outputs[i].Secret})
+	}
+	_, dec, err := r.jobLatest(ctx, &req, finalRead)
+	if err != nil {
+		return Result{}, err
+	}
+	shared := make([]outputshare.Output, 0, len(outputs))
+	for i := range outputs {
+		if dec.Shares(outputs[i].Name) {
+			shared = append(shared, outputs[i])
+		}
+	}
+	return maskedResult(latest, shared, false), nil
+}
+
+// jobLatest runs the checks of a read by a job. It returns the ID of the latest
+// state and the decision.
+func (r *Reader) jobLatest(
+	ctx context.Context, req *outputshare.ReadRequest, phase readPhase,
+) (string, outputshare.Decision, error) {
 	c, ok := r.checker.(*Checker)
 	if !ok || c.jobs == nil {
-		return "", outputshare.ErrUnknownProducer
+		return "", outputshare.Decision{}, outputshare.ErrUnknownProducer
 	}
 	if err := validateRead(req); err != nil {
-		return "", err
+		return "", outputshare.Decision{}, err
 	}
 	var latest string
-	if _, err := c.checkJob(ctx, req, &latest, phase); err != nil {
-		return "", fmt.Errorf("check the job read of outputs: %w", err)
+	dec, err := c.checkJob(ctx, req, &latest, phase)
+	if err != nil {
+		return "", outputshare.Decision{}, fmt.Errorf("check the job read of outputs: %w", err)
 	}
-	return latest, nil
+	return latest, dec, nil
 }

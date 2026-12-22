@@ -72,6 +72,14 @@ func (noRules) Find(_ context.Context, _, _ outputshare.Placement) ([]outputshar
 func newJobOutputsFixture(t *testing.T, jobNamespace namespace.Name) outputsFixture {
 	t.Helper()
 
+	return newRuleOutputsFixture(t, jobNamespace, noRules{Store: nil})
+}
+
+// newRuleOutputsFixture returns the outputs fixture for a job of the unit
+// stk-9 in jobNamespace, with the rule store rules.
+func newRuleOutputsFixture(t *testing.T, jobNamespace namespace.Name, rules outputshare.Store) outputsFixture {
+	t.Helper()
+
 	unit, err := identity.UnitObject("pulumi", jobNamespace, "job/unit")
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +92,7 @@ func newJobOutputsFixture(t *testing.T, jobNamespace namespace.Name) outputsFixt
 		func(units coreinventory.Reader) *outputsharesvc.JobReads {
 			reads, readsErr := outputsharesvc.NewJobReads(
 				runningJob{Store: nil, unit: unit.WithUnitID("stk-9")}, units, new(collection.Service),
-				noRules{Store: nil}, nil,
+				rules, nil,
 			)
 			if readsErr != nil {
 				t.Fatal(readsErr)

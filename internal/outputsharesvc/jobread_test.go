@@ -375,6 +375,7 @@ func TestJobReadChecksBothCollectionIDs(t *testing.T) {
 		Consumer: outputshare.Consumer{Kind: outputshare.ConsumerCollection, Namespace: "acme", ID: "col-web"},
 		Shares:   outputshare.AllPlain(), Version: 1,
 	}
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
 	dec, err := f.checker.CheckRead(t.Context(), f.request)
 	if err != nil || !slices.Equal(dec.Rules, []outputshare.ID{"rule-web"}) || dec.Secrets {
 		t.Fatalf("collection decision = %+v, %v", dec, err)
@@ -391,7 +392,8 @@ func TestJobReadChecksSelfGrant(t *testing.T) {
 	f := newJobReadFixture(t)
 	f.jobs.current.Spec.Unit = f.request.Producer.Unit
 	f.rules.missing = true
-	if dec, err := f.checker.CheckRead(t.Context(), f.request); err != nil || len(dec.Rules) != 0 || dec.Secrets {
+	if dec, err := f.checker.CheckRead(t.Context(), f.request); err != nil || len(dec.Rules) != 0 || dec.Secrets ||
+		!dec.Shares("any") {
 		t.Fatalf("self decision = %+v, %v", dec, err)
 	}
 	f.authz.errs[identity.ActionUnitReadOutputs] = identity.ErrDenied
@@ -471,6 +473,8 @@ func TestJobReadNamesEachRule(t *testing.T) {
 		rule("rule-a", outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: ns, ID: "stk-2"}),
 	}
 
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
+
 	dec, err := f.checker.CheckRead(t.Context(), f.request)
 	if err != nil {
 		t.Fatalf("CheckRead: %v", err)
@@ -480,9 +484,9 @@ func TestJobReadNamesEachRule(t *testing.T) {
 		t.Errorf("Rules = %q, want %q", dec.Rules, want)
 	}
 
-	if len(f.audit.entries) != 1 || len(f.audit.entries[0].Changes) != 1 ||
-		f.audit.entries[0].Changes[0].Key != "rules" || f.audit.entries[0].Changes[0].New != "rule-a\nrule-c" {
-		t.Errorf("entries = %+v, want one entry with the change rules", f.audit.entries)
+	if len(f.audit.entries) != 1 || changeText(&f.audit.entries[0], "rules") != "rule-a\nrule-c" ||
+		changeText(&f.audit.entries[0], "outputs") != `"count" rule-a,rule-c` {
+		t.Errorf("entries = %+v, want one entry with the changes outputs and rules", f.audit.entries)
 	}
 
 	f.rules.all = f.rules.all[1:2]

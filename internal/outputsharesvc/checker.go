@@ -133,11 +133,7 @@ func (c *Checker) CheckRead(ctx context.Context, req outputshare.ReadRequest) (o
 		return outputshare.Decision{}, denied
 	}
 
-	return outputshare.Decision{
-		Kind:    outputshare.ReadByPrincipal,
-		Rules:   nil,
-		Secrets: p.secretsErr == nil,
-	}, nil
+	return outputshare.Unfiltered(outputshare.ReadByPrincipal, p.secretsErr == nil), nil
 }
 
 // validateRead checks the shape of the request. Defense in depth: the tool

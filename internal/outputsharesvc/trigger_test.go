@@ -128,6 +128,7 @@ func TestTriggerReadAuthority(t *testing.T) {
 	// A trigger job starts only by a manual fire. Its read follows the
 	// trigger and the grants of its caller.
 	f, s := newTriggerRead(t)
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
 	d, err := f.checker.CheckRead(t.Context(), f.request)
 	if err != nil || d.Kind != outputshare.ReadByJob || !slices.Equal(d.Rules, []outputshare.ID{"rule-1"}) ||
 		d.Secrets {

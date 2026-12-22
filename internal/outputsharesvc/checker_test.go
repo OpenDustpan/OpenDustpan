@@ -178,6 +178,8 @@ func personRequest(latest string, secrets bool) outputshare.ReadRequest {
 		Attachment: outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0},
 		Latest:     latest,
 		Secrets:    secrets,
+		Loaded:     nil,
+		Single:     false,
 	}
 }
 
@@ -340,9 +342,7 @@ func TestCheckerDecisions(t *testing.T) {
 			wantPortCalls(t, rig)
 
 			if tt.wantCheck == "" {
-				wantAllowedRead(t, rig, dec, err, outputshare.Decision{
-					Kind: outputshare.ReadByPrincipal, Rules: nil, Secrets: tt.wantSecrets,
-				})
+				wantAllowedRead(t, rig, dec, err, outputshare.Unfiltered(outputshare.ReadByPrincipal, tt.wantSecrets))
 
 				return
 			}
@@ -627,6 +627,7 @@ func TestToolStatesRoutesByTool(t *testing.T) {
 func TestCheckerReadsStoredRules(t *testing.T) {
 	t.Parallel()
 	f := newJobReadFixture(t)
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
 	dec, err := f.checker.CheckRead(t.Context(), f.request)
 	if err != nil || dec.Kind != outputshare.ReadByJob || !slices.Equal(dec.Rules, []outputshare.ID{"rule-1"}) ||
 		len(f.audit.entries) != 1 ||

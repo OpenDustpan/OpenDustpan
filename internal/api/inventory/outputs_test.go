@@ -130,6 +130,7 @@ func newOutputsFixtureWith(
 		"acme": {
 			outputsEntry("acme", "opentofu", "prod", "ws-1"),
 			outputsEntry("acme", "pulumi", "web/prod", "stk-1"),
+			outputsEntry("acme", "pulumi", "job/unit", "stk-9"),
 		},
 		"globex": {outputsEntry("globex", "opentofu", "prod", "ws-2")},
 	}, err: nil}
