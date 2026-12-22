@@ -125,11 +125,20 @@ type Record struct {
 	Time    time.Time
 }
 
-// queued is a record in a queue.
+// peer is what a request goes to.
+type peer int
+
+const (
+	// toHost is a host of the rules.
+	toHost peer = iota
+	// toServer is the barrier host.
+	toServer
+)
+
+// queued is a record in a queue. The record itself does not show the peer.
 type queued struct {
 	rec Record
-	// server is true for a connection to the barrier host.
-	server bool
+	to  peer
 }
 
 // Records is the sink of the records. The job proxy gives it the records in
@@ -239,16 +248,16 @@ func newRecordQueue(cfg queueConfig) *recordQueue {
 // reserve takes n slots, or none. It returns ErrRecordsFull when the buffer has
 // not enough free slots, the final error of the sink, and ErrClosed after close. A
 // connection to the server passes a final error and has slots of its own.
-func (q *recordQueue) reserve(n int, server bool) error {
+func (q *recordQueue) reserve(n int, to peer) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if err := q.stopped(server); err != nil {
+	if err := q.stopped(to); err != nil {
 		return err
 	}
 
 	size := q.size
-	if server {
+	if to == toServer {
 		size += serverSlots
 	}
 
@@ -263,11 +272,11 @@ func (q *recordQueue) reserve(n int, server bool) error {
 
 // stopped returns the error that stops a new request, or nil. The caller holds the
 // lock.
-func (q *recordQueue) stopped(server bool) error {
+func (q *recordQueue) stopped(to peer) error {
 	switch {
 	case q.closed:
 		return ErrClosed
-	case server:
+	case to == toServer:
 		return nil
 	default:
 		return q.final
@@ -312,7 +321,7 @@ func (q *recordQueue) drop(r *queued) {
 	q.used--
 
 	late := r.rec.Part == jobproxy.PartEnd && errors.Is(q.final, ErrRecordsEnded)
-	if !r.server && !late {
+	if r.to != toServer && !late {
 		q.lost = true
 	}
 }
@@ -576,9 +585,9 @@ func newRecordQueues(cfg Config) recordQueues {
 }
 
 // reserve takes n slots in each queue, or none.
-func (qs recordQueues) reserve(n int, server bool) error {
+func (qs recordQueues) reserve(n int, to peer) error {
 	for i, q := range qs {
-		if err := q.reserve(n, server); err != nil {
+		if err := q.reserve(n, to); err != nil {
 			qs[:i].free(n)
 
 			return err
@@ -598,13 +607,11 @@ func (qs recordQueues) free(n int) {
 // start queues the start of a request for each sink, or for none. It returns an
 // error when a sink stopped after the reserve: the request must then not go on.
 func (qs recordQueues) start(r queued) error {
-	for _, q := range qs {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-	}
+	qs.lock()
+	defer qs.unlock()
 
 	for _, q := range qs {
-		if err := q.stopped(r.server); err != nil {
+		if err := q.stopped(r.to); err != nil {
 			return err
 		}
 	}
@@ -615,6 +622,20 @@ func (qs recordQueues) start(r queued) error {
 	}
 
 	return nil
+}
+
+// lock takes the lock of each queue, always in the same order.
+func (qs recordQueues) lock() {
+	for _, q := range qs {
+		q.mu.Lock()
+	}
+}
+
+// unlock is the other half of lock.
+func (qs recordQueues) unlock() {
+	for _, q := range qs {
+		q.mu.Unlock()
+	}
 }
 
 // put queues a record for each sink.

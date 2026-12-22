@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
@@ -627,47 +628,60 @@ func TestFinalErrorAfterTheReserve(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
 
-			var (
-				e     *env
-				calls atomic.Int32
-				dials atomic.Int32
-			)
+				e := endingEnv(t, tt.rules, tt.calls, &dials)
 
-			e = newEnv(t, withRules(tt.rules), func(o *options) {
-				o.edit = func(cfg proxy.Config) proxy.Config {
-					// The clock gives the time of the start just before the start is
-					// queued.
-					cfg.Now = func() time.Time {
-						if e != nil && calls.Add(1) == tt.calls {
-							proxy.EndRecordsForTest(e.p, proxy.ErrRecordsEnded)
-						}
+				if status := tt.ask(t, e); status != http.StatusServiceUnavailable {
+					t.Errorf("status = %d, want 503", status)
+				}
 
-						return time.Now()
-					}
+				if n := dials.Load(); n != 0 {
+					t.Errorf("%d connections to the host, want none", n)
+				}
 
-					return proxy.WithPipeDial(cfg, func(context.Context) (net.Conn, error) {
-						dials.Add(1)
-
-						return nil, proxy.ErrDialFailed
-					})
+				// The refusal has no record on a sink that ended, so Close reports it.
+				if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+					t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
 				}
 			})
-
-			if status := tt.ask(t, e); status != http.StatusServiceUnavailable {
-				t.Errorf("status = %d, want 503", status)
-			}
-
-			if n := dials.Load(); n != 0 {
-				t.Errorf("%d connections to the host, want none", n)
-			}
-
-			// The refusal has no record on a sink that ended, so Close reports it.
-			if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
-				t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
-			}
 		})
 	}
+}
+
+// endingEnv starts a job proxy whose sinks give their final error when the job proxy
+// reads the time for the call number calls. The time of a start is read just before
+// the start is queued. Call it only inside synctest.Test. It counts the connections to the host in dials.
+func endingEnv(t *testing.T, rules func(int) string, calls int32, dials *atomic.Int32) *env {
+	t.Helper()
+
+	var (
+		p     atomic.Pointer[proxy.Proxy]
+		count atomic.Int32
+	)
+
+	e := newPipeEnv(t, withRules(rules), func(o *options) {
+		o.edit = func(cfg proxy.Config) proxy.Config {
+			cfg.Now = func() time.Time {
+				if running := p.Load(); running != nil && count.Add(1) == calls {
+					proxy.EndRecordsForTest(running, proxy.ErrRecordsEnded)
+				}
+
+				// The clock of a test bubble starts at this time.
+				return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+			}
+
+			return proxy.WithPipeDial(cfg, func(context.Context) (net.Conn, error) {
+				dials.Add(1)
+
+				return nil, proxy.ErrDialFailed
+			})
+		}
+	})
+	p.Store(e.p)
+
+	return e
 }
 
 func connectStatus(t *testing.T, e *env) int {

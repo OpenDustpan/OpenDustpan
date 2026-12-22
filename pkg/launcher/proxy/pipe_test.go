@@ -105,7 +105,7 @@ func serveTLS(t *testing.T, srv *http.Server, l net.Listener) {
 // newPipeEnv is newEnv on in-memory pipes: the client, the proxy and the
 // fake host connect with no socket. Call it only inside synctest.Test, so
 // every timeout of the proxy runs on the fake clock of the bubble. The
-// options rules, limits and handler apply.
+// options rules, limits, handler and edit apply.
 func newPipeEnv(t *testing.T, opts ...option) *env {
 	t.Helper()
 
@@ -147,6 +147,10 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 	cfg.Egress, cfg.Credentials, cfg.SystemRoots = o.egress, o.creds, pool
 	cfg.RecordBuffer, cfg.Resolver, cfg.Limits = o.buffer, o.res, o.limits
 	cfg = proxy.WithPipeDial(cfg, hostL.dial)
+
+	if o.edit != nil {
+		cfg = o.edit(cfg)
+	}
 
 	p, err := proxy.New(cfg)
 	if err != nil {

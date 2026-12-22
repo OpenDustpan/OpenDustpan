@@ -162,26 +162,7 @@ func TestTransportNewConn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var conns atomic.Int64
-
-			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			srv.EnableHTTP2 = h2
-			srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
-				if s == http.StateNew {
-					conns.Add(1)
-				}
-			}
-			srv.StartTLS()
-			t.Cleanup(srv.Close)
-
-			tr, err := newTransport(srv.URL, tlspolicy.Policy{})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			tr.client.Transport, tr.once.Transport = trusting(t, tr.client, srv), trusting(t, tr.once, srv)
+			tr, conns := countingTransport(t, h2)
 
 			for i, step := range []struct {
 				newConn bool
@@ -203,6 +184,35 @@ func TestTransportNewConn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// countingTransport returns a transport to a test server, and the number of
+// connections that the server got.
+func countingTransport(t *testing.T, h2 bool) (*httpTransport, *atomic.Int64) {
+	t.Helper()
+
+	conns := new(atomic.Int64)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.EnableHTTP2 = h2
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr.client.Transport, tr.once.Transport = trusting(t, tr.client, srv), trusting(t, tr.once, srv)
+
+	return tr, conns
 }
 
 // trusting returns the transport of c with the roots and the protocols of the

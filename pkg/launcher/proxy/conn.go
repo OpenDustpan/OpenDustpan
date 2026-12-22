@@ -120,15 +120,19 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	// Layer 1: the target. The raw request target is parsed, and the Host
 	// that the server derived from it must be the same text.
 	host, port, err := ParseConnectTarget(r.RequestURI)
-	server := err == nil && p.isServer(hostKey{host: host, port: port})
 
-	if !p.begin(w, server) {
+	to := toHost
+	if err == nil {
+		to = p.peerOf(hostKey{host: host, port: port})
+	}
+
+	if !p.begin(w, to) {
 		return
 	}
 
 	rec := p.newRecord(http.MethodConnect, "", "")
 
-	defer func() { p.finish(&rec, server) }()
+	defer func() { p.finish(&rec, to) }()
 
 	if err != nil || r.Host != r.RequestURI {
 		rec.Reason, rec.Status = ReasonBadTarget, http.StatusBadRequest
@@ -239,7 +243,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 	}
 	defer p.release()
 
-	if !p.start(rec, p.isServer(key)) {
+	if !p.start(rec, p.peerOf(key)) {
 		refuseRecords(w, rec, key)
 
 		return
@@ -334,7 +338,7 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 	}
 	defer p.release()
 
-	if !p.start(rec, p.isServer(key)) {
+	if !p.start(rec, p.peerOf(key)) {
 		refuseRecords(w, rec, key)
 
 		return
@@ -421,7 +425,7 @@ func (p *Proxy) endTLS(ctx context.Context, nc net.Conn, key hostKey) (*tls.Conn
 
 // plain serves a plain proxy request: an absolute-form request to http.
 func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
-	if !p.begin(w, false) {
+	if !p.begin(w, toHost) {
 		return
 	}
 
@@ -437,7 +441,7 @@ func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
 		}
 
 		refuse(w, rec.Status, "blocked by the job proxy: the request target is not valid")
-		p.finish(&rec, false)
+		p.finish(&rec, toHost)
 
 		return
 	}

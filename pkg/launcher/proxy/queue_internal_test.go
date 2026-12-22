@@ -80,7 +80,7 @@ func (e *queueEnv) put(n int, path string) {
 	e.t.Helper()
 
 	for range n {
-		if err := e.q.reserve(1, false); err != nil {
+		if err := e.q.reserve(1, toHost); err != nil {
 			e.t.Fatalf("reserve: %v", err)
 		}
 
@@ -88,7 +88,7 @@ func (e *queueEnv) put(n int, path string) {
 		var r Record
 		r.ID, r.Path = e.last, path
 
-		e.q.put(queued{rec: r, server: false})
+		e.q.put(queued{rec: r, to: toHost})
 	}
 
 	synctest.Wait()
@@ -235,7 +235,7 @@ func TestQueueRefused(t *testing.T) {
 		e.wait(10 * queueRetry)
 		e.want("after a final error", []int64{1})
 
-		if err := e.q.reserve(1, false); !errors.Is(err, ErrRecordsRefused) {
+		if err := e.q.reserve(1, toHost); !errors.Is(err, ErrRecordsRefused) {
 			t.Errorf("reserve = %v, want %v", err, ErrRecordsRefused)
 		}
 
@@ -284,49 +284,59 @@ func TestQueueFinalErrorLoss(t *testing.T) {
 	t.Parallel()
 
 	for name, tt := range map[string]struct {
-		err    error
-		part   jobproxy.RecordPart
-		server bool
-		lost   bool
+		err  error
+		part jobproxy.RecordPart
+		to   peer
+		lost bool
 	}{
-		"refused, a refusal":         {ErrRecordsRefused, jobproxy.PartRefused, false, true},
-		"refused, an end":            {ErrRecordsRefused, jobproxy.PartEnd, false, true},
-		"refused, the server":        {ErrRecordsRefused, jobproxy.PartEnd, true, false},
-		"ended, a start":             {ErrRecordsEnded, jobproxy.PartStart, false, true},
-		"ended, a refusal":           {ErrRecordsEnded, jobproxy.PartRefused, false, true},
-		"ended, an end":              {ErrRecordsEnded, jobproxy.PartEnd, false, false},
-		"ended, start to the server": {ErrRecordsEnded, jobproxy.PartStart, true, false},
+		"refused, a refusal":         {ErrRecordsRefused, jobproxy.PartRefused, toHost, true},
+		"refused, an end":            {ErrRecordsRefused, jobproxy.PartEnd, toHost, true},
+		"refused, the server":        {ErrRecordsRefused, jobproxy.PartEnd, toServer, false},
+		"ended, a start":             {ErrRecordsEnded, jobproxy.PartStart, toHost, true},
+		"ended, a refusal":           {ErrRecordsEnded, jobproxy.PartRefused, toHost, true},
+		"ended, an end":              {ErrRecordsEnded, jobproxy.PartEnd, toHost, false},
+		"ended, start to the server": {ErrRecordsEnded, jobproxy.PartStart, toServer, false},
 	} {
-		for _, waits := range []bool{true, false} {
+		// The record waits when the error comes, or comes after it.
+		for _, before := range []error{nil, tt.err} {
 			synctest.Test(t, func(t *testing.T) {
-				e := newQueueEnv(t, 10, tt.err)
-
 				var r queued
-				r.rec.Part, r.server = tt.part, tt.server
+				r.rec.Part, r.to = tt.part, tt.to
 
-				if !waits {
-					e.q.mu.Lock()
-					e.q.end(tt.err)
-					e.q.mu.Unlock()
-				}
-
-				if err := e.q.reserve(1, true); err != nil {
-					t.Fatalf("%s: reserve = %v", name, err)
-				}
-
-				e.q.put(r)
-				synctest.Wait()
-
-				if e.q.used != 0 {
-					t.Errorf("%s: %d slots in use, want 0", name, e.q.used)
-				}
-
-				if err := e.q.close(); errors.Is(err, ErrRecordsLost) != tt.lost || (err != nil) != tt.lost {
-					t.Errorf("%s, waits %t: close = %v, want lost %t", name, waits, err, tt.lost)
+				err := closeAfterFinal(t, r, tt.err, before)
+				if errors.Is(err, ErrRecordsLost) != tt.lost || (err != nil) != tt.lost {
+					t.Errorf("%s: close = %v, want lost %t", name, err, tt.lost)
 				}
 			})
 		}
 	}
+}
+
+// closeAfterFinal gives a queue the record r and the final error of its sink, and
+// returns the error of its close. An error before comes before the record.
+func closeAfterFinal(t *testing.T, r queued, final, before error) error {
+	t.Helper()
+
+	e := newQueueEnv(t, 10, final)
+
+	if before != nil {
+		e.q.mu.Lock()
+		e.q.end(before)
+		e.q.mu.Unlock()
+	}
+
+	if err := e.q.reserve(1, toServer); err != nil {
+		t.Fatalf("reserve = %v", err)
+	}
+
+	e.q.put(r)
+	synctest.Wait()
+
+	if e.q.used != 0 {
+		t.Errorf("%d slots in use, want 0", e.q.used)
+	}
+
+	return e.q.close()
 }
 
 // TestQueueServerSlots checks that a full buffer and a final error stop the
@@ -341,15 +351,15 @@ func TestQueueServerSlots(t *testing.T) {
 		e := newQueueEnv(t, 2, errQueueSink)
 		e.put(2, "/a")
 
-		if err := e.q.reserve(1, false); !errors.Is(err, ErrRecordsFull) {
+		if err := e.q.reserve(1, toHost); !errors.Is(err, ErrRecordsFull) {
 			t.Errorf("a step with a full buffer = %v, want %v", err, ErrRecordsFull)
 		}
 
-		if err := e.q.reserve(serverSlots, true); err != nil {
+		if err := e.q.reserve(serverSlots, toServer); err != nil {
 			t.Errorf("the server with a full buffer = %v", err)
 		}
 
-		if err := e.q.reserve(1, true); !errors.Is(err, ErrRecordsFull) {
+		if err := e.q.reserve(1, toServer); !errors.Is(err, ErrRecordsFull) {
 			t.Errorf("the server with no slot left = %v, want %v", err, ErrRecordsFull)
 		}
 
@@ -357,7 +367,7 @@ func TestQueueServerSlots(t *testing.T) {
 		e.sink.answer(ErrRecordsRefused)
 		e.wait(queueRetry)
 
-		if err := e.q.reserve(1, true); err != nil {
+		if err := e.q.reserve(1, toServer); err != nil {
 			t.Errorf("the server after a final error = %v", err)
 		}
 
@@ -365,9 +375,9 @@ func TestQueueServerSlots(t *testing.T) {
 			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
 		}
 
-		for _, server := range []bool{true, false} {
-			if err := e.q.reserve(1, server); !errors.Is(err, ErrClosed) {
-				t.Errorf("reserve after close, server %t = %v, want %v", server, err, ErrClosed)
+		for _, to := range []peer{toServer, toHost} {
+			if err := e.q.reserve(1, to); !errors.Is(err, ErrClosed) {
+				t.Errorf("reserve after close, peer %d = %v, want %v", to, err, ErrClosed)
 			}
 		}
 	})
@@ -384,11 +394,11 @@ func TestQueuesAllOrNone(t *testing.T) {
 		wide, narrow := newQueueEnv(t, 10, nil), newQueueEnv(t, 1, nil)
 		qs := recordQueues{wide.q, narrow.q}
 
-		if err := qs.reserve(2, false); !errors.Is(err, ErrRecordsFull) || wide.q.used != 0 {
+		if err := qs.reserve(2, toHost); !errors.Is(err, ErrRecordsFull) || wide.q.used != 0 {
 			t.Errorf("reserve = %v with %d slots in use, want %v and none", err, wide.q.used, ErrRecordsFull)
 		}
 
-		if err := qs.reserve(1, false); err != nil {
+		if err := qs.reserve(1, toHost); err != nil {
 			t.Fatal(err)
 		}
 
@@ -407,7 +417,7 @@ func TestQueuesAllOrNone(t *testing.T) {
 			t.Errorf("the other sink got %v, want nothing", got)
 		}
 
-		r.server = true
+		r.to = toServer
 		if err := qs.start(r); err != nil {
 			t.Errorf("start of a connection to the server = %v", err)
 		}
@@ -453,18 +463,29 @@ func TestQueueFlushGap(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		e := newQueueEnv(t, 100, nil)
-		began := time.Now()
 
-		for range 2*flushGap + 1 {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*queueInterval-time.Millisecond)
+		defer cancel()
+
+		// The first batch does not wait, so the batch after these comes at the end of
+		// the second interval.
+		for range 2 * flushGap {
 			e.put(1, "/a")
 
-			if err := e.q.flush(t.Context()); err != nil {
+			if err := e.q.flush(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
 
-		if took := time.Since(began); took < 2*queueInterval {
-			t.Errorf("%d batches took %v, want at least %v", 2*flushGap+1, took, 2*queueInterval)
+		e.put(1, "/a")
+
+		if err := e.q.flush(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf(
+				"flush %d = %v before the end of two intervals, want %v",
+				2*flushGap+1,
+				err,
+				context.DeadlineExceeded,
+			)
 		}
 
 		if err := e.q.close(); err != nil {

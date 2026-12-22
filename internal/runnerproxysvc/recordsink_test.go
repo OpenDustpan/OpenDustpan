@@ -245,22 +245,37 @@ func TestSessionSender(t *testing.T) {
 				t.Errorf("SendRecords = %v, want ok %t", serr, tt.ok)
 			}
 
-			for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
-				if errors.Is(serr, final) != errors.Is(tt.final, final) {
-					t.Errorf("SendRecords = %v, want the final error %v", serr, tt.final)
-				}
-			}
+			wantFinal(t, serr, tt.final)
 
-			var body protocol.ProxyRecordsRequest
-			if derr := json.Unmarshal(tr.last.Body, &body); derr != nil || len(body.Records) != 1 ||
-				body.Records[0].Part != "start" || body.Records[0].Host != "a.example.com" {
-				t.Errorf("body = %s, %v", tr.last.Body, derr)
-			}
-
-			if tr.last.Path != "/runner/v1/proxy/session/records/7" || tr.last.Header[protocol.HeaderProof] == "" {
-				t.Errorf("request = %s with a proof %t", tr.last.Path, tr.last.Header[protocol.HeaderProof] != "")
-			}
+			wantBatchRequest(t, tr.last)
 		})
+	}
+}
+
+// wantFinal checks that err is the final error want, or no final error for nil.
+func wantFinal(t *testing.T, err, want error) {
+	t.Helper()
+
+	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+		if errors.Is(err, final) != errors.Is(want, final) {
+			t.Errorf("SendRecords = %v, want the final error %v", err, want)
+		}
+	}
+}
+
+// wantBatchRequest checks the request of batch 7 with the start of a request to
+// a.example.com.
+func wantBatchRequest(t *testing.T, req *session.Request) {
+	t.Helper()
+
+	var body protocol.ProxyRecordsRequest
+	if err := json.Unmarshal(req.Body, &body); err != nil || len(body.Records) != 1 ||
+		body.Records[0].Part != "start" || body.Records[0].Host != "a.example.com" {
+		t.Errorf("body = %s, %v", req.Body, err)
+	}
+
+	if req.Path != "/runner/v1/proxy/session/records/7" || req.Header[protocol.HeaderProof] == "" {
+		t.Errorf("request = %s with a proof %t", req.Path, req.Header[protocol.HeaderProof] != "")
 	}
 }
 

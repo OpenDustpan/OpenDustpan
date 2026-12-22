@@ -114,8 +114,10 @@ func (b *BlockedLog) recordsRefused(code string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if _, err := io.WriteString(b.w, blockedPrefix+unknownPart+" "+unknownPart+reasonSeparator+
-		string(proxy.ReasonRecordsUnavailable)+reasonSeparator+safeCode(code)+"\n"); err != nil {
+	line := blockedPrefix + unknownPart + " " + unknownPart + reasonSeparator +
+		string(proxy.ReasonRecordsUnavailable) + reasonSeparator + safeCode(code) + "\n"
+
+	if _, err := io.WriteString(b.w, line); err != nil {
 		return fmt.Errorf("write the line for the refused records: %w", err)
 	}
 

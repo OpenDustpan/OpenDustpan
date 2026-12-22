@@ -1237,6 +1237,7 @@ const pkg/jobproxy.RecordReasonNoRuleHost pkg/jobproxy.RecordReason = "no-rule-h
 const pkg/jobproxy.RecordReasonNoRuleMatched pkg/jobproxy.RecordReason = "no-rule-matched"
 const pkg/jobproxy.RecordReasonNone pkg/jobproxy.RecordReason = ""
 const pkg/jobproxy.RecordReasonPathNotCanonical pkg/jobproxy.RecordReason = "path-not-canonical"
+const pkg/jobproxy.RecordReasonRecordsUnavailable pkg/jobproxy.RecordReason = "records-unavailable"
 const pkg/jobproxy.RecordReasonResolveFailed pkg/jobproxy.RecordReason = "resolve-failed"
 const pkg/jobproxy.RecordReasonTLSVersion pkg/jobproxy.RecordReason = "tls-version-refused --tls12-destinations"
 const pkg/jobproxy.RecordReasonTimeout pkg/jobproxy.RecordReason = "timeout"
@@ -1386,6 +1387,7 @@ const pkg/launcher/proxy.ReasonNoRuleHost pkg/launcher/proxy.Reason = "no-rule-h
 const pkg/launcher/proxy.ReasonNoRuleMatched pkg/launcher/proxy.Reason = "no-rule-matched"
 const pkg/launcher/proxy.ReasonNone pkg/launcher/proxy.Reason = ""
 const pkg/launcher/proxy.ReasonPathNotCanonical pkg/launcher/proxy.Reason = "path-not-canonical"
+const pkg/launcher/proxy.ReasonRecordsUnavailable pkg/launcher/proxy.Reason = "records-unavailable"
 const pkg/launcher/proxy.ReasonResolveFailed pkg/launcher/proxy.Reason = "resolve-failed"
 const pkg/launcher/proxy.ReasonTLSVersion pkg/launcher/proxy.Reason = "tls-version-refused --tls12-destinations"
 const pkg/launcher/proxy.ReasonTimeout pkg/launcher/proxy.Reason = "timeout"
@@ -6858,15 +6860,16 @@ type pkg/launcher/procwalk.HelperSystem struct{SetNoNewPrivs func() error; SetNo
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
 type pkg/launcher/procwalk.Sys interface{Open(pid int) (pkg/launcher/procwalk.Pidfd, error); StartTime(pid int) (uint64, error)}
 type pkg/launcher/procwalk.Walker struct{}
-type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
+type pkg/launcher/proxy.Barrier struct{Host string; Port int; Timeout time.Duration}
+type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records []pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; RecordInterval time.Duration; Barrier pkg/launcher/proxy.Barrier; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
 type pkg/launcher/proxy.Credential struct{Kind pkg/launcher/proxy.CredentialKind; Name string; Value string; User string; Password string; Certificate *crypto/tls.Certificate}
 type pkg/launcher/proxy.CredentialKind int
 type pkg/launcher/proxy.Credentials interface{Credential(name string) (pkg/launcher/proxy.Credential, error)}
 type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTimeout time.Duration; DialTimeout time.Duration; ResponseHeaderTimeout time.Duration; IdleTimeout time.Duration; MaxHeaderBytes int; MaxRequestBody int64; MaxConnections int}
 type pkg/launcher/proxy.Proxy struct{}
 type pkg/launcher/proxy.Reason string
-type pkg/launcher/proxy.Record struct{Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
-type pkg/launcher/proxy.Records interface{Write(rec pkg/launcher/proxy.Record) error}
+type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy.RecordPart; Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
+type pkg/launcher/proxy.Records interface{Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
@@ -6877,7 +6880,7 @@ type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
 type pkg/launcher/session.Error struct{Status int; Body pkg/runner/protocol.Error; RetryAfter time.Duration}
-type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
+type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string; NewConn bool}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
@@ -8572,12 +8575,16 @@ var pkg/launcher/procwalk.ErrIdentity error
 var pkg/launcher/proxy.ErrAuthInResponse error
 var pkg/launcher/proxy.ErrBadTarget error
 var pkg/launcher/proxy.ErrCA error
+var pkg/launcher/proxy.ErrClosed error
 var pkg/launcher/proxy.ErrConfig error
 var pkg/launcher/proxy.ErrCredential error
 var pkg/launcher/proxy.ErrDialFailed error
 var pkg/launcher/proxy.ErrEndpoint error
 var pkg/launcher/proxy.ErrGuardRefused error
+var pkg/launcher/proxy.ErrRecordsEnded error
+var pkg/launcher/proxy.ErrRecordsFull error
 var pkg/launcher/proxy.ErrRecordsLost error
+var pkg/launcher/proxy.ErrRecordsRefused error
 var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
 var pkg/launcher/run.ErrHandoffSandbox error
