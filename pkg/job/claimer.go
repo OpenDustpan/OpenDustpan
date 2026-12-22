@@ -345,6 +345,22 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 	})
 }
 
+// refusedSuccess returns refusal, or ErrClaimLost when another claim replaced
+// pc: the holder of a replaced claim has no end records under the current claim,
+// and it must learn that it lost the phase.
+func (c *DurableClaimer) refusedSuccess(ctx context.Context, pc *PhaseClaim, refusal error) error {
+	op, err := c.operations.Get(ctx, pc.Claim.Operation)
+	if err != nil {
+		return fmt.Errorf("read the operation of job %s: %w", pc.Job, claimError(err))
+	}
+
+	if op.State != durable.StateRunning || op.Claim.Token != pc.Claim.Token || op.Claim.Owner != pc.Claim.Owner {
+		return fmt.Errorf("%w: %w: job %s", ErrClaimLost, durable.ErrClaimLost, pc.Job)
+	}
+
+	return refusal
+}
+
 // releaseEnd returns the end of the phase of j that the holder of claim gives
 // back, or that a claimer finds with a requested cancel: the rule of
 // AfterLostClaim with EventRelease. A step that changes resources and began
@@ -374,7 +390,13 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 // Finish implements Claimer. It ends the claim with the context of
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
-// write-back executor calls Recorder.Delivered first.
+// write-back executor calls Recorder.Delivered first. It returns
+// ErrUnprovenSuccess for a success that the step records do not support. The
+// refusal is not a failure of the tool: the claim stays as it is, and its loss or
+// its release ends the phase with the rule of AfterLostClaim.
+//
+// Defense in depth: the session layer checks the step records too. The check
+// here stays so that a new caller cannot report a success that did not happen.
 //
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
@@ -398,6 +420,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
+		if o.Succeeded {
+			if err := CheckSuccess(j, pc.Phase, pc.Claim.Token); err != nil {
+				return phaseEnd{}, c.refusedSuccess(ctx, &pc, err)
+			}
+		}
+
 		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
 
 		var delivery *DeliveryResult

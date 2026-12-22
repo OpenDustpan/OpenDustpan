@@ -77,6 +77,73 @@ func FinishEvent(k PhaseKind, last bool, o Outcome) Event {
 	}
 }
 
+// CheckSuccess returns an error that wraps ErrUnprovenSuccess when the records of the
+// phase do not support a success that the executor of the claim token reports.
+// The report comes from a runner, so the server believes the step records only.
+//
+// Each step of a phase that a runner runs needs an end record under this claim,
+// with the exit code 0 or with AllowFailure. The phase needs one step or more,
+// and an apply phase needs a step that can change resources: a phase that ran
+// nothing did not do its work. A deliver phase has no steps, and its delivery
+// record supports it.
+func CheckSuccess(j *Job, phase int, token int64) error {
+	if phase < 0 || phase >= len(j.Phases) {
+		return fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, phase)
+	}
+
+	p := &j.Phases[phase]
+	if p.Kind == PhaseDeliver {
+		return nil
+	}
+
+	ran, changes := false, false
+
+	for i := range j.Spec.Steps {
+		s := &j.Spec.Steps[i]
+		if s.Phase != p.Kind {
+			continue
+		}
+
+		if err := checkStepEnded(p, s, token); err != nil {
+			return err
+		}
+
+		ran = true
+		changes = changes || s.ChangesResources
+	}
+
+	switch {
+	case !ran:
+		return unproven("the %s phase has no step", p.Kind)
+	case p.Kind == PhaseApply && !changes:
+		return unproven("the apply phase has no step that can change resources")
+	default:
+		return nil
+	}
+}
+
+// checkStepEnded returns an error that wraps ErrUnprovenSuccess when the step s has no
+// end record under the claim token, or ended with an exit code that fails the
+// phase.
+func checkStepEnded(p *Phase, s *Step, token int64) error {
+	i := recordIndex(p, token, s.Name)
+	if i < 0 || p.Steps[i].FinishedAt.IsZero() {
+		return unproven("the step %q has no end record under this claim", s.Name)
+	}
+
+	if exit := p.Steps[i].ExitCode; exit != 0 && !s.AllowFailure {
+		return unproven("the step %q ended with the exit code %d", s.Name, exit)
+	}
+
+	return nil
+}
+
+// unproven returns an error that wraps ErrInvalid and ErrUnprovenSuccess, with
+// the reason that format and args give.
+func unproven(format string, args ...any) error {
+	return fmt.Errorf("%w: %w: %s", ErrInvalid, ErrUnprovenSuccess, fmt.Sprintf(format, args...))
+}
+
 // AfterLostClaim returns the event for a phase whose claim ended with no
 // end write. records are the step records of every claim of the phase so
 // far. ev is EventClaim for a takeover of the operation by a new claim, or
