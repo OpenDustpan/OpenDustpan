@@ -211,10 +211,11 @@ So this person can read each value of these files that is not encrypted.
 The edits of a job cannot change after its start. So an approval of the job
 covers the values that this route showed. Each request that the server allows
 writes an audit entry with the action `job:view-edits` and no value, before the
-server reads the Git host. The entry stays when that read fails, and when the answer is 429. The server keeps
-the values in memory for 5 minutes. It checks the permission and writes the audit
-entry for each request all the same. The answer has the header
-`Cache-Control: no-store`.
+server reads the Git host. The entry stays when that read fails, and when the
+answer is 429. The server answers a second read of a job from its memory for 5
+minutes, also when an administrator removed the Git host connection in that time.
+It checks the permission and writes the audit entry for each request all the same.
+The answer has the header `Cache-Control: no-store`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |

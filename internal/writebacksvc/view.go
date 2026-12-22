@@ -93,8 +93,7 @@ func NewViewer(cfg ViewerConfig) (*Viewer, error) {
 
 // View returns the edits of the job of req. It writes the audit entry first, so
 // that no value leaves the server without a record. It then answers from memory
-// when it read the same edits a short time before. The caller must not change the
-// bytes of the view. It returns:
+// when it read the same edits a short time before. It returns:
 //
 //   - identity.ErrDenied when the principal has none of ViewActions on the unit
 //   - job.ErrNotFound for a job with no edits

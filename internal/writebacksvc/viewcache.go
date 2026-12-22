@@ -1,9 +1,11 @@
 package writebacksvc
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,7 +13,8 @@ import (
 )
 
 const (
-	// keepViews is the time that the server keeps a view in memory.
+	// keepViews is the time in which the server answers with a view from memory. An
+	// older view leaves the memory at the next lookup.
 	keepViews = 5 * time.Minute
 	// maxKeptViews is the most views in memory, and maxKeptBytes is the size of the
 	// largest one. A larger view is read again each time.
@@ -27,7 +30,12 @@ type viewKey [sha256.Size]byte
 // backup replaced never gets the view of the earlier one.
 func viewKeyOf(j *job.Job) (viewKey, error) {
 	raw, err := json.Marshal([]any{
-		j.ID, j.Spec.Unit.Namespace().String(), j.Spec.Unit.String(), j.Spec.Location, j.Spec.Edits,
+		j.ID,
+		j.Spec.Unit.Namespace().String(),
+		j.Spec.Unit.String(),
+		j.Spec.Unit.UnitID(),
+		j.Spec.Location,
+		j.Spec.Edits,
 	})
 	if err != nil {
 		return viewKey{}, fmt.Errorf("%w: the edits have no form in JSON", job.ErrInvalid)
@@ -61,7 +69,7 @@ func (c *viewCache) get(key viewKey, now time.Time) (View, bool) {
 
 	k, ok := c.kept[key]
 
-	return k.view, ok
+	return k.view.clone(), ok
 }
 
 func (c *viewCache) put(key viewKey, v View, now time.Time) {
@@ -74,11 +82,11 @@ func (c *viewCache) put(key viewKey, v View, now time.Time) {
 
 	c.expire(now)
 
-	if len(c.kept) >= maxKeptViews {
+	if _, ok := c.kept[key]; !ok && len(c.kept) >= maxKeptViews {
 		c.dropOldest()
 	}
 
-	c.kept[key] = keptView{view: v, at: now}
+	c.kept[key] = keptView{view: v.clone(), at: now}
 }
 
 func (c *viewCache) expire(now time.Time) {
@@ -103,6 +111,17 @@ func (c *viewCache) dropOldest() {
 	}
 
 	delete(c.kept, oldest)
+}
+
+// clone returns a copy, so that no caller changes a view in memory.
+func (v View) clone() View {
+	v.Values = slices.Clone(v.Values)
+	for i := range v.Values {
+		v.Values[i].Before = bytes.Clone(v.Values[i].Before)
+		v.Values[i].After = bytes.Clone(v.Values[i].After)
+	}
+
+	return v
 }
 
 // size returns the number of the bytes of the texts of v.

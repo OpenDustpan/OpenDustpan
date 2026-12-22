@@ -286,10 +286,15 @@ func TestViewKeepsTheLastViews(t *testing.T) {
 		t.Fatalf("View = %v", err)
 	}
 
+	// A caller that changes its answer does not change the next one.
+	want := show(first)
+	clear(first.Values[0].Before)
+	clear(first.Values[0].After)
+
 	w.now = w.now.Add(5*time.Minute - time.Second)
 
 	again, err := w.view()
-	if err != nil || show(again) != show(first) || w.count("Open") != 1 || len(w.entries) != 2 {
+	if err != nil || show(again) != want || w.count("Open") != 1 || len(w.entries) != 2 {
 		t.Errorf("View again = %s, %v after %d calls and %d entries", show(again), err, w.count("Open"), len(w.entries))
 	}
 
@@ -323,6 +328,7 @@ func TestViewKeepsNoOtherEdits(t *testing.T) {
 		"the new value":  func(s *job.Spec) { s.Edits[0].Keys["size"] = []byte("7") },
 		"the commit":     func(s *job.Spec) { s.Location.Revision = strings.Repeat("e", 40) },
 		"the repository": func(s *job.Spec) { s.Location.Repository = "acme/other" },
+		"the unit":       func(s *job.Spec) { s.Unit = unitOf(t, "opentofu", "other") },
 		"the directory":  func(s *job.Spec) { s.Location.Directory = "other" },
 	} {
 		w := newView(t)
