@@ -223,6 +223,12 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 // walkChildren walks the values of the map n.
 func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(Entry, *yaml.Node)) error {
 	for i := 0; i < len(n.Content); i += pairSize {
+		// An empty key would give its children the paths of their parent, so
+		// they could replace other values.
+		if n.Content[i].Value == "" {
+			return fmt.Errorf("%w: line %d: a key of values is empty", ErrInvalid, n.Content[i].Line)
+		}
+
 		child := joinPath(path, n.Content[i].Value)
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)

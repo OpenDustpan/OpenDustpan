@@ -37,6 +37,9 @@ type openResolver struct {
 	visiting []ID
 	names    []string
 	cache    map[ID]*profileTree
+	// budget is the bytes that the computed values of the open can still
+	// take.
+	budget int
 	// reads names each profile and revision that the open read, for the audit
 	// entry.
 	reads []profileRead
@@ -110,7 +113,8 @@ func (s *Service) newOpenResolver(a *Actor, in OpenInput) (*openResolver, error)
 	return &openResolver{
 		svc: s, actor: a, ns: in.Namespace, ref: in.Ref, consumer: consumer,
 		asked: nilIfEmpty(asked), duration: duration,
-		revisions: 0, visiting: nil, names: nil, cache: map[ID]*profileTree{}, reads: nil,
+		revisions: 0, visiting: nil, names: nil, cache: map[ID]*profileTree{},
+		budget: MaxResultBytes, reads: nil,
 	}, nil
 }
 

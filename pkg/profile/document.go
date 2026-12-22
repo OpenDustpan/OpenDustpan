@@ -253,7 +253,11 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 // syntax of the two documents. It errs on the side of reporting too much: a
 // computed index counts as a read of the whole subtree. A nil before is an
 // empty document. Each item names the block, the import or the path.
-func RoutingChanges(before, after *Document) []string {
+//
+// The function reads is the method Reads of the Evaluator that computes the
+// expressions of an open. An expression that it refuses counts as a read of all
+// values.
+func RoutingChanges(before, after *Document, reads func(source string) ([][]string, error)) []string {
 	b, a := before.orEmpty(), after.orEmpty()
 
 	var out []string
@@ -267,10 +271,10 @@ func RoutingChanges(before, after *Document) []string {
 	tainted := map[string][]string{}
 
 	for _, group := range []string{topProviders, topRotators} {
-		changed, reads := blockChanges(b, a, group)
+		changed, read := blockChanges(b, a, group, reads)
 		out = append(out, changed...)
 
-		maps.Copy(tainted, reads)
+		maps.Copy(tainted, read)
 	}
 
 	// A value that an export reads goes to the job proxy, to a file, to an
@@ -278,14 +282,65 @@ func RoutingChanges(before, after *Document) []string {
 	// such a value changes where a secret goes.
 	for _, doc := range []*Document{b, a} {
 		for _, n := range routedExports(doc) {
-			maps.Copy(tainted, doc.taint(n))
+			maps.Copy(tainted, doc.taint(n, reads))
 		}
 	}
 
-	for _, k := range slices.Sorted(maps.Keys(tainted)) {
-		p := tainted[k]
-		if nodeText(b.nodeAt(p)) != nodeText(a.nodeAt(p)) {
+	return append(out, changedReads(b, a, tainted)...)
+}
+
+// changedReads returns the paths of reads whose value differs between the two
+// documents, and the expressions among them that have another order. The open
+// computes the expressions in document order: an expression that reads a later one
+// gets the value of an import, so the order is a part of the value.
+func changedReads(b, a *Document, reads map[string][]string) []string {
+	var out []string
+
+	for _, k := range slices.Sorted(maps.Keys(reads)) {
+		p := reads[k]
+		// The same text at another depth is another value: "db: x" and
+		// "db: { host: x }" give one node for the path db.host.
+		was, wasDepth := b.resolve(p)
+		is, isDepth := a.resolve(p)
+
+		if wasDepth != isDepth || nodeText(was) != nodeText(is) {
 			out = append(out, topValues+joinSegments(p))
+		}
+	}
+
+	before, after := b.expressionOrder(reads), a.expressionOrder(reads)
+	inBoth := func(list, other []string) []string {
+		return slices.DeleteFunc(slices.Clone(list), func(at string) bool { return !slices.Contains(other, at) })
+	}
+
+	old := inBoth(before, after)
+	for i, at := range inBoth(after, before) {
+		if at != old[i] && !slices.Contains(out, at) {
+			out = append(out, at)
+		}
+	}
+
+	return out
+}
+
+// expressionOrder returns the path of each expression that reads touches, in
+// document order.
+func (d *Document) expressionOrder(reads map[string][]string) []string {
+	var out []string
+
+	for _, l := range d.leaves {
+		text, ok := l.entry.Value.(string)
+		if !ok || !strings.Contains(text, "${") {
+			continue
+		}
+
+		at := splitJoined(l.entry.Path)
+		for _, p := range reads {
+			if n := min(len(p), len(at)); slices.Equal(p[:n], at[:n]) {
+				out = append(out, topValues+joinSegments(at))
+
+				break
+			}
 		}
 	}
 
@@ -295,7 +350,7 @@ func RoutingChanges(before, after *Document) []string {
 // blockChanges compares the blocks of one group in two documents. It returns
 // the names of the blocks that differ, and the paths that the blocks of
 // either document read.
-func blockChanges(b, a *Document, group string) ([]string, map[string][]string) {
+func blockChanges(b, a *Document, group string, reads readsOf) ([]string, map[string][]string) {
 	names := map[string]bool{}
 
 	for _, doc := range []*Document{b, a} {
@@ -308,7 +363,7 @@ func blockChanges(b, a *Document, group string) ([]string, map[string][]string) 
 
 	var changed []string
 
-	reads := map[string][]string{}
+	read := map[string][]string{}
 
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		bn, an := blockOf(b, group, name), blockOf(a, group, name)
@@ -321,12 +376,12 @@ func blockChanges(b, a *Document, group string) ([]string, map[string][]string) 
 			node *yaml.Node
 		}{{b, bn}, {a, an}} {
 			if side.node != nil {
-				maps.Copy(reads, side.doc.taint(side.node))
+				maps.Copy(read, side.doc.taint(side.node, reads))
 			}
 		}
 	}
 
-	return changed, reads
+	return changed, read
 }
 
 func (d *Document) check() error {
@@ -512,35 +567,44 @@ func (d *Document) secretNodes() []secretNode {
 // nodeAt returns the node at path under the values of d, or the nearest
 // node on the way when the path ends inside an entry or a plain value.
 func (d *Document) nodeAt(path []string) *yaml.Node {
+	n, _ := d.resolve(path)
+
+	return n
+}
+
+// resolve returns the node of nodeAt, and how many segments of path lead to it or,
+// with no node, to the last map on the way.
+func (d *Document) resolve(path []string) (*yaml.Node, int) {
 	cur := mapGet(d.root, topValues)
 
-	for _, seg := range path {
+	for depth, seg := range path {
 		if cur == nil || cur.Kind != yaml.MappingNode || isEntryMap(cur) {
-			return cur
+			return cur, depth
 		}
 
 		next := mapGet(cur, seg)
 		if next == nil {
-			return nil
+			return nil, depth
 		}
 
 		cur = next
 	}
 
-	return cur
+	return cur, len(path)
 }
 
 // taint returns the paths under values that feed the block n, directly or
-// through other expressions, keyed by their joined form.
-func (d *Document) taint(n *yaml.Node) map[string][]string {
+// through other expressions. The key escapes each segment, so two paths never
+// have one key.
+func (d *Document) taint(n *yaml.Node, reads readsOf) map[string][]string {
 	out := map[string][]string{}
-	queue := refsIn(n)
+	queue := refsIn(n, reads)
 
 	for len(queue) > 0 {
 		p := queue[0]
 		queue = queue[1:]
 
-		key := strings.Join(p, "\x00")
+		key := joinSegments(p)
 		if _, ok := out[key]; ok {
 			continue
 		}
@@ -548,7 +612,7 @@ func (d *Document) taint(n *yaml.Node) map[string][]string {
 		out[key] = p
 
 		if target := d.nodeAt(p); target != nil {
-			queue = append(queue, refsIn(target)...)
+			queue = append(queue, refsIn(target, reads)...)
 		}
 	}
 

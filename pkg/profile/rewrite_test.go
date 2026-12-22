@@ -67,7 +67,7 @@ func checkSameDocument(t *testing.T, before, after *profile.Document) {
 		}
 	}
 
-	if changes := profile.RoutingChanges(before, after); len(changes) != 0 {
+	if changes := routingChanges(t, before, after); len(changes) != 0 {
 		t.Errorf("RoutingChanges = %v, want none in\n%s", changes, after.Text())
 	}
 

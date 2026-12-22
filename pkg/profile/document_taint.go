@@ -18,45 +18,74 @@ var (
 	pathSegment = regexp.MustCompile(`\.(` + identifier + `)|\[\s*"([^"\\]*)"\s*\]|\[\s*'([^'\\]*)'\s*\]`)
 )
 
+// readsOf answers the paths under values that one expression reads, as the method
+// Reads of Evaluator does.
+type readsOf = func(source string) ([][]string, error)
+
 // refsIn returns the paths under values that the expressions in n read. A
 // computed index stops the path, so the path then names the whole subtree.
-func refsIn(n *yaml.Node) [][]string {
+func refsIn(n *yaml.Node, reads readsOf) [][]string {
 	var out [][]string
 
 	if n.Kind == yaml.ScalarNode {
-		out = append(out, refsInText(n.Value)...)
+		out = append(out, refsInText(n.Value, reads)...)
 	}
 
 	for _, c := range n.Content {
-		out = append(out, refsIn(c)...)
+		out = append(out, refsIn(c, reads)...)
 	}
 
 	return out
 }
 
-// refsInText returns the paths under values that the expressions in text
-// read. A scalar with an expression is scanned whole, because a "}" inside a
-// string in the expression ends a match of "${...}" early. A scalar that
-// reads $env may build the name of a key, so it reads the whole values tree.
-func refsInText(text string) [][]string {
+// refsInText returns the paths under values that the expressions in text read. It
+// splits the text as the open does. A text that does not split, or an expression
+// that reads cannot follow, counts as a read of the whole values tree.
+func refsInText(text string, reads readsOf) [][]string {
 	if !strings.Contains(text, "${") {
 		return nil
 	}
 
+	whole := [][]string{{}}
+
+	spans, err := splitTemplate(text)
+	if err != nil {
+		return whole
+	}
+
 	var out [][]string
 
-	for _, m := range valuesRef.FindAllStringSubmatch(text, -1) {
-		var segs []string
+	for _, span := range spans {
+		if !span.expr {
+			continue
+		}
 
-		for _, s := range pathSegment.FindAllStringSubmatch(m[1], -1) {
+		paths, err := reads(span.text)
+		if err != nil {
+			return whole
+		}
+
+		out = append(out, paths...)
+	}
+
+	return out
+}
+
+// pathsInText returns the path of each reference into values in text. Use it only
+// for a text that soleValuesRef matches: a scan does not see each form of a read.
+func pathsInText(text string) [][]string {
+	found := valuesRef.FindAllStringSubmatch(text, -1)
+	out := make([][]string, 0, len(found))
+
+	for _, m := range found {
+		keys := pathSegment.FindAllStringSubmatch(m[1], -1)
+		segs := make([]string, 0, len(keys))
+
+		for _, s := range keys {
 			segs = append(segs, s[1]+s[2]+s[3])
 		}
 
 		out = append(out, segs)
-	}
-
-	if strings.Contains(text, "$env") {
-		out = append(out, []string{})
 	}
 
 	return out

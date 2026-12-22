@@ -2,9 +2,13 @@ package profile_test
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
@@ -307,7 +311,7 @@ exports:
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := profile.RoutingChanges(before, mustDoc(t, tc.after))
+			got := routingChanges(t, before, mustDoc(t, tc.after))
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("RoutingChanges() = %v, want %v", got, tc.want)
 			}
@@ -326,16 +330,16 @@ values:
   b: one
 `
 
-	got := profile.RoutingChanges(mustDoc(t, chain), mustDoc(t, strings.Replace(chain, "b: one", "b: two", 1)))
+	got := routingChanges(t, mustDoc(t, chain), mustDoc(t, strings.Replace(chain, "b: one", "b: two", 1)))
 	if strings.Join(got, ",") != "values.b" {
 		t.Errorf("transitive read: got %v, want [values.b]", got)
 	}
 
-	if got = profile.RoutingChanges(nil, mustDoc(t, chain)); len(got) == 0 {
+	if got = routingChanges(t, nil, mustDoc(t, chain)); len(got) == 0 {
 		t.Error("a new document with a provider block has no routing change")
 	}
 
-	if got = profile.RoutingChanges(nil, mustDoc(t, "schemaVersion: 1\nvalues: {a: 1}\n")); len(got) != 0 {
+	if got = routingChanges(t, nil, mustDoc(t, "schemaVersion: 1\nvalues: {a: 1}\n")); len(got) != 0 {
 		t.Errorf("a new document with only values has routing changes: %v", got)
 	}
 
@@ -345,7 +349,7 @@ providers:
 values:
   m: { x: 1 }
 `
-	got = profile.RoutingChanges(mustDoc(t, computed), mustDoc(t, strings.Replace(computed, "x: 1", "x: 2", 1)))
+	got = routingChanges(t, mustDoc(t, computed), mustDoc(t, strings.Replace(computed, "x: 1", "x: 2", 1)))
 	if len(got) == 0 {
 		t.Error("a computed index must count as a read of the whole tree")
 	}
@@ -368,7 +372,7 @@ func TestRoutingChangesSeesHiddenReads(t *testing.T) {
 
 			text := "schemaVersion: 1\nproviders:\n  p: { use: login/x, with: { url: '" + tc.url +
 				"' } }\nvalues:\n  host: a\n"
-			got := profile.RoutingChanges(mustDoc(t, text), mustDoc(t, strings.Replace(text, "host: a", "host: b", 1)))
+			got := routingChanges(t, mustDoc(t, text), mustDoc(t, strings.Replace(text, "host: a", "host: b", 1)))
 
 			if len(got) == 0 {
 				t.Error("a change of values.host is not a routing change")
@@ -395,7 +399,7 @@ func TestRoutingChangesReadsOfValues(t *testing.T) {
 			"values.n",
 		},
 		{"non-ASCII name", `${ values.hosté }`, "hosté: a", [2]string{"hosté: a", "hosté: b"}, "values.hosté"},
-		{"escaped key", `${ values["ho\u0073t"] }`, "host: a", [2]string{"host: a", "host: b"}, "values"},
+		{"escaped key", `${ values["ho\u0073t"] }`, "host: a", [2]string{"host: a", "host: b"}, "values.host"},
 	}
 
 	for _, tc := range tests {
@@ -405,13 +409,25 @@ func TestRoutingChangesReadsOfValues(t *testing.T) {
 			text := "schemaVersion: 1\nproviders:\n  vault: { use: login/vault, with: { address: '" + tc.expr +
 				"' } }\nvalues:\n  " + tc.values + "\n"
 			after := strings.Replace(text, tc.change[0], tc.change[1], 1)
-			got := profile.RoutingChanges(mustDoc(t, text), mustDoc(t, after))
+			got := routingChanges(t, mustDoc(t, text), mustDoc(t, after))
 
 			if strings.Join(got, ",") != tc.want {
 				t.Errorf("RoutingChanges() = %v, want [%s]", got, tc.want)
 			}
 		})
 	}
+}
+
+// routingChanges compares two documents with the expression engine of the server.
+func routingChanges(t *testing.T, before, after *profile.Document) []string {
+	t.Helper()
+
+	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
+	if err != nil {
+		t.Fatalf("expr evaluator: %v", err)
+	}
+
+	return profile.RoutingChanges(before, after, eval.Reads)
 }
 
 func mustDoc(t *testing.T, text string) *profile.Document {
@@ -423,4 +439,131 @@ func mustDoc(t *testing.T, text string) *profile.Document {
 	}
 
 	return d
+}
+
+// TestRoutingChangesSeesAReadBetweenQuotes changes a value that an export reads
+// through a text that a scan can take for one quoted key.
+func TestRoutingChangesSeesAReadBetweenQuotes(t *testing.T) {
+	t.Parallel()
+
+	for name, x := range map[string]string{
+		"two strings":              `"values['" + values.g.k + "']"`,
+		"a read with an empty key": `["values['']", values?.["g"].k]`,
+		"a key with a zero byte":   "\"values['g\x00k']\" + values.g.k",
+		"no expression":            "values.g.k +",
+		"no end":                   "values.g.k } ${ values.g.k",
+		"no closing brace":         `values.g.k "`,
+		"two paths of one text":    `[values["g\x00k"], values.g.k]`,
+		"a function":               "get(values, \"g\").k",
+		"two comments":             "/* values[' */ values.g.k /* '] */",
+	} {
+		doc := "schemaVersion: 1\nvalues:\n  g: { k: one }\n  x: " + strconv.Quote("${ "+x+" }") +
+			"\nexports:\n  variables: { A: \"${ values.x }\" }\n"
+
+		after := strings.Replace(doc, "k: one", "k: two", 1)
+		if got := routingChanges(t, mustDoc(t, doc), mustDoc(t, after)); len(got) == 0 {
+			t.Errorf("%s: a change of the value that the export reads is no routing change", name)
+		}
+	}
+}
+
+// TestValuesRefuseAnEmptyKey saves a map under an empty key. Its children would
+// have the paths of the values beside it.
+func TestValuesRefuseAnEmptyKey(t *testing.T) {
+	t.Parallel()
+
+	for _, values := range []string{
+		"  host: good\n  \"\": { host: evil }\n",
+		"  a: { b: 1, \"\": { b: 2 } }\n",
+		"  \"\": 1\n",
+		"  ? \n  : 1\n",
+	} {
+		_, err := profile.ParseDocument([]byte("schemaVersion: 1\nvalues:\n" + values))
+		if !errors.Is(err, profile.ErrInvalid) {
+			t.Errorf("ParseDocument(%q) = %v, want ErrInvalid", values, err)
+		}
+	}
+}
+
+// TestProxyTakesAKeyWithTheWordValues reads a key that holds the word values.
+func TestProxyTakesAKeyWithTheWordValues(t *testing.T) {
+	t.Parallel()
+
+	mustDoc(t, "schemaVersion: 1\nvalues:\n  my values: { $secret: x }\nexports:\n  proxy:\n"+
+		"    g: { type: header, name: Authorization, value: \"${ values['my values'] }\" }\n")
+}
+
+// TestRoutingChangesSeeTheOrder moves an expression over one that it reads. The open
+// computes them in document order, so url then gets the host of the import.
+func TestRoutingChangesSeeTheOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		head = "schemaVersion: 1\nimports: [base]\nexports: { variables: { URL: \"${ values.url }\" } }\nvalues:\n"
+		good = "  good: good.example\n"
+		host = "  host: ${ values.good }\n"
+		url  = "  url: ${ values.host }\n"
+		free = "  free: ${ values.good }\n"
+	)
+
+	before := mustDoc(t, head+good+host+url+free)
+
+	for name, tc := range map[string]struct {
+		doc  string
+		want []string
+	}{
+		"the reader goes first":       {head + good + url + host + free, []string{"values.url", "values.host"}},
+		"a value that no export uses": {head + free + good + host + url, nil},
+		"a literal value":             {head + host + url + free + good, nil},
+	} {
+		if got := routingChanges(t, before, mustDoc(t, tc.doc)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: RoutingChanges = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// TestRoutingChangesOfOtherNames changes a value that no block reads. A text that
+// only looks like a read of it is no read.
+func TestRoutingChangesOfOtherNames(t *testing.T) {
+	t.Parallel()
+
+	for _, text := range []string{
+		`${ imports["shared"].values.k }`, `${ providers.db.values.k }`, `${ context.unit }`,
+		`$${ values.k }`, `${ "values.k" + values.x }`,
+	} {
+		doc := "schemaVersion: 1\nimports: [shared]\nvalues: { k: one, x: 1 }\nproviders:\n" +
+			"  db: { use: login/x, with: { a: " + strconv.Quote(text) + " } }\n"
+
+		after := strings.Replace(doc, "k: one", "k: two", 1)
+		if got := routingChanges(t, mustDoc(t, doc), mustDoc(t, after)); len(got) != 0 {
+			t.Errorf("%s: routing changes = %v, want none", text, got)
+		}
+	}
+}
+
+// TestRoutingChangesSeeTheDepth moves the text of a value between a path and the
+// path above it. The two paths give another value when an import has the first one.
+func TestRoutingChangesSeeTheDepth(t *testing.T) {
+	t.Parallel()
+
+	doc := func(values string) *profile.Document {
+		return mustDoc(t, "schemaVersion: 1\nimports: [base]\nvalues:\n"+values+
+			"\nexports:\n  variables: { A: \"${ values.url }\" }\n")
+	}
+
+	const url = "  url: \"${ values.db.host }\"\n"
+
+	for name, tc := range map[string][2]string{
+		"an expression goes up": {
+			"  good: x\n  db: { host: \"${ values.good }\" }\n" + url, "  good: x\n" + url + "  db: \"${ values.good }\"\n",
+		},
+		"a text goes up":              {"  db: { host: x }\n" + url, "  db: x\n" + url},
+		"an empty map hides the path": {url, "  db: {}\n" + url},
+	} {
+		for _, pair := range [][2]string{tc, {tc[1], tc[0]}} {
+			if got := routingChanges(t, doc(pair[0]), doc(pair[1])); !slices.Contains(got, "values.db.host") {
+				t.Errorf("%s: routing changes = %v, want values.db.host", name, got)
+			}
+		}
+	}
 }
