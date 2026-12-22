@@ -73,8 +73,8 @@ type outputShareStore interface {
 	workspace.StateStore
 	// The update store is also the index of the item keys of the updates.
 	secret.ItemKeyIndex
-	// OutputSharingSettings returns the port of the setting.
-	OutputSharingSettings() outputshare.Settings
+	// OutputSharing returns the store of the rules and of the setting.
+	OutputSharing() outputshare.Store
 }
 
 // outputShareOptions opens the store of the dialect and returns the options of
@@ -208,7 +208,7 @@ func (r *outputShareRig) harness() outputsharetest.Harness {
 		// This rig serves the setting and the checker, not the rule store. The rule
 		// cases and the cases of the unit hooks skip when Store is nil.
 		RemoveUnit: nil, PurgeUnit: nil, RenameUnit: nil, MoveUnit: nil, RemakeCollection: nil,
-		Settings:       r.store.OutputSharingSettings(),
+		Settings:       r.store.OutputSharing(),
 		Attachments:    nil,
 		UnitFault:      nil,
 		Authority:      nil,
