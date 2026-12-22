@@ -1,0 +1,183 @@
+package requesttest
+
+import (
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/quota"
+	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/pkg/backup"
+)
+
+const (
+	requests  = `UPDATE self_service_requests SET `
+	revisions = `UPDATE self_service_revisions SET `
+)
+
+// runRows changes one stored row as another version or a restore could, and
+// proves that the store does not serve it, does not write over it, and that
+// the check of a staged backup refuses it.
+func runRows(t *testing.T, newHarness Factory) {
+	t.Helper()
+
+	for _, tc := range []struct{ name, update string }{
+		{"a blueprint name that is not valid", requests + `blueprint = 'a/b'`},
+		{"a home that is not JSON", requests + `home_json = '{'`},
+		{"a home with an unknown field", requests + `home_json = replace(home_json, '{', '{"x":1,')`},
+		{"a home with text after it", requests + `home_json = home_json || '{}'`},
+		{"a home with an unknown kind", requests + `home_json = replace(home_json, '"git"', '"ftp"')`},
+		{"quota scopes that are no list", requests + `quota_scopes_json = '{}'`},
+		{"an empty quota scope", requests + `quota_scopes_json = '[""]'`},
+		{"an ensure with no applied revision", requests + `ensure = 'absent'`},
+		{"an applied revision with no ensure", requests + `applied_revision = 1`},
+		{"a unit name that is not valid", requests + `unit_name = 'a:b'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			req := storedRow(t, &h)
+			exec(t, &h, tc.update)
+
+			all := selfservice.ListFilter{Namespace: "", Blueprint: "", UnitID: "", States: nil, After: "", Limit: 0}
+			_, err := h.Requests(nil).ListRequests(t.Context(), all)
+			wantErr(t, "ListRequests()", err, h.Corrupt)
+
+			// A row with another blueprint name is another request.
+			if !strings.Contains(tc.update, "SET blueprint") {
+				_, err = h.Requests(nil).Get(t.Context(), req.Ref)
+				wantErr(t, "Get()", err, h.Corrupt)
+
+				_, err = h.Requests(nil).Change(t.Context(), move(&req, selfservice.StateRunning), h.Fence, nil)
+				wantErr(t, "Change()", err, h.Corrupt)
+			}
+
+			wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
+		})
+	}
+
+	runRevisionRows(t, newHarness)
+}
+
+// runRevisionRows is runRows for the rows of revisions.
+func runRevisionRows(t *testing.T, newHarness Factory) {
+	t.Helper()
+
+	for _, tc := range []struct{ name, update string }{
+		{"a document that is not JSON", revisions + `document_json = '{'`},
+		{"a document with an unknown field", revisions + `document_json = replace(document_json, '{"', '{"x":1,"')`},
+		{
+			"a document of another request",
+			revisions + `document_json = replace(document_json, '"name":"orders-db"', '"name":"other"')`,
+		},
+		{
+			"a document of another namespace",
+			revisions + `document_json = replace(document_json, '"payments"', '"billing"')`,
+		},
+		{"a blueprint version that the document does not pin", revisions + `blueprint_version = 2`},
+		{"a record that is not JSON", revisions + `record_json = 'x'`},
+		{"a record with an unknown field", revisions + `record_json = '{"decision":{"effect":"allow"},"x":1}'`},
+		{"a record with no decision", revisions + `record_json = '{}'`},
+		{"a decision with an unknown effect", revisions + `record_json = '{"decision":{"effect":"maybe"}}'`},
+		{"an approve with no requirement", revisions + `record_json = '{"decision":{"effect":"approve"}}'`},
+		{
+			"an approve that needs no approval",
+			revisions + `record_json = '{"decision":{"effect":"approve","approvals":[{"rule":"dba","count":0}]}}'`,
+		},
+		{
+			"an engine decision that is not valid",
+			revisions + `record_json = '{"decision":{"effect":"allow"},"decisions":[{"point":"submit","inputDigest":"",` +
+				`"decision":{"effect":"maybe"}}]}'`,
+		},
+		{"an API revision with a commit", revisions + `git_commit = 'c0ffee'`},
+		{"a git revision with no commit", revisions + `origin = 'git'`},
+		{"a revision with no deadline", revisions + `deadline_at_ms = 0`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			req := storedRow(t, &h)
+			exec(t, &h, tc.update)
+
+			_, err := h.Requests(nil).Revision(t.Context(), req.ID, 1)
+			wantErr(t, "Revision()", err, h.Corrupt)
+
+			_, err = h.Requests(nil).Change(t.Context(), move(&req, selfservice.StateRunning), h.Fence, nil)
+			wantErr(t, "Change()", err, h.Corrupt)
+			wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
+		})
+	}
+
+	t.Run("a revision after the last one", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		req := storedRow(t, &h)
+		req = change(t, &h, move(&req, selfservice.StateFailed))
+		s := create(name)
+		s.Request = req
+		submit(t, &h, s)
+		exec(t, &h, requests+`last_revision = 1`)
+		wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
+	})
+
+	t.Run("a request with no last revision", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		storedRow(t, &h)
+		exec(t, &h, requests+`last_revision = 2`)
+		wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
+	})
+}
+
+// storedRow stores a create with a quota scope, and checks that its rows pass.
+func storedRow(t *testing.T, h *Harness) selfservice.Request {
+	t.Helper()
+
+	s := create(name)
+	s.Request.QuotaKeys = []quota.Key{unitsKey(Ours)}
+	req, _ := submit(t, h, s)
+
+	if len(req.QuotaKeys) != 1 || req.QuotaKeys[0] != unitsKey(Ours) {
+		t.Fatalf("Submit() quota keys = %v, want %v", req.QuotaKeys, unitsKey(Ours))
+	}
+
+	if err := h.CheckStaged(t.Context()); err != nil {
+		t.Fatalf("check of good rows = %v, want nil", err)
+	}
+
+	return req
+}
+
+// testInFlightIndex writes a second revision in flight with no store. The
+// unique index is a layer of its own.
+func testInFlightIndex(t *testing.T, h *Harness) {
+	t.Helper()
+
+	submit(t, h, create(name))
+
+	err := h.Apply(t.Context(), `INSERT INTO self_service_revisions (request_id, number, origin, state, operation,
+blueprint_version, git_commit, job_id, job_version, submitted_by, agent, reason, reservation_id, deadline_at_ms,
+document_json, record_json, created_at_ms, updated_at_ms)
+SELECT request_id, 2, origin, 'queued', operation, blueprint_version, git_commit, job_id, job_version, submitted_by,
+agent, reason, reservation_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
+FROM self_service_revisions`)
+	if err == nil {
+		t.Error("the table took a second revision in flight of one request")
+	}
+}
+
+// testUnitIndex gives one unit to two requests with no store.
+func testUnitIndex(t *testing.T, h *Harness) {
+	t.Helper()
+
+	submit(t, h, create(name))
+	submit(t, h, create("second"))
+
+	err := h.Apply(t.Context(), requests+`unit_tool = 'opentofu', unit_id = 'ws-1'`)
+	if err == nil {
+		t.Error("the table took one unit for two requests")
+	}
+}

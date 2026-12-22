@@ -19,7 +19,7 @@ func pgCopyTriggerTables() []pgCopyTable {
 		{
 			table: "triggers",
 			columns: []string{
-				pgColNamespaceID, "id", "unit_tool", pgColUnitID, pgColKind, "preset", "cron", "source_namespace",
+				pgColNamespaceID, "id", pgColUnitTool, pgColUnitID, pgColKind, "preset", "cron", "source_namespace",
 				"source_tool", "source_unit_id", pgColEnabled, "last_saver_subject",
 				"last_saver_id", "run_as_id", pgColCreatedAtMs, pgColUpdatedAtMs, "next_slot_ms",
 			},
