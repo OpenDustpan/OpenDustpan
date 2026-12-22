@@ -97,17 +97,8 @@ func TestMergeStateUpload_UnclaimedInstanceMembers(t *testing.T) {
 				return
 			}
 
-			if got, want := instanceOf(
-				t,
-				body,
-				"b",
-			), decodeObject(
-				t,
-				instanceObject("b0", ""),
-			); !reflect.DeepEqual(
-				got,
-				want,
-			) {
+			got, want := instanceOf(t, body, "b"), decodeObject(t, instanceObject("b0", ""))
+			if !reflect.DeepEqual(got, want) {
 				t.Errorf("instance outside the claim = %v, want its stored form %v", got, want)
 			}
 		})

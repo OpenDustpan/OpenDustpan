@@ -250,6 +250,15 @@ func sameInstance(a, b map[string]any, claimed bool) bool {
 	return true
 }
 
+type mergeViews struct {
+	base    map[string]map[string]any
+	cur     map[string]map[string]any
+	upload  map[string]map[string]any
+	allowed map[string]struct{}
+	changed map[string]struct{}
+	merged  map[string]map[string]any
+}
+
 // sameObjects reports whether the instance addr has equal objects in both lists.
 func (v mergeViews) sameObjects(addr string, a, b []map[string]any) bool {
 	_, claimed := v.allowed[addr]
@@ -540,15 +549,6 @@ func (v mergeViews) checkInstanceConflicts(
 		return fmt.Errorf("%w: %s", ErrInstanceConflict, addr)
 	}
 	return nil
-}
-
-type mergeViews struct {
-	base    map[string]map[string]any
-	cur     map[string]map[string]any
-	upload  map[string]map[string]any
-	allowed map[string]struct{}
-	changed map[string]struct{}
-	merged  map[string]map[string]any
 }
 
 type baseResource struct {
