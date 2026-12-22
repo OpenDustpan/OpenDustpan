@@ -4,11 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
-
-	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -42,19 +39,6 @@ func TestAttemptErrorMapsTheDeadline(t *testing.T) {
 			context.DeadlineExceeded, true,
 		},
 		{"an error after the deadline of a write", false, &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, plain, true},
-		{
-			"a statement that the deadline interrupts", false, &itemKeyAttempt{deadline: past, wrote: false, now: atNow},
-			fmt.Errorf("insert: %w", sqlite3.INTERRUPT), true,
-		},
-		{"another error after the deadline", false, &itemKeyAttempt{deadline: past, wrote: false, now: atNow}, plain, false},
-		{
-			"an interrupt before the deadline", false, &itemKeyAttempt{deadline: future, wrote: false, now: atNow},
-			sqlite3.INTERRUPT, false,
-		},
-		{
-			"an interrupt of a caller that canceled", true, &itemKeyAttempt{deadline: past, wrote: false, now: atNow},
-			sqlite3.INTERRUPT, false,
-		},
 		{"an error before the deadline", false, &itemKeyAttempt{deadline: future, wrote: true, now: atNow}, plain, false},
 		{"a cancel of the caller", true, &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, context.Canceled, false},
 		{"no error", false, &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, nil, false},

@@ -40,6 +40,21 @@ func translate(err error) error {
 	return err
 }
 
+// translateIn translates the error of a call that ran under a context, whose Err
+// is ctxErr. SQLite answers INTERRUPT when the context ends while a statement
+// runs. translateIn then returns the error of the context, with no error of the
+// driver, so a caller sees a deadline or a cancel in the same form at any moment.
+// An INTERRUPT with a context that has not ended stays as it is.
+func translateIn(ctxErr func() error, err error) error {
+	if errors.Is(err, sqlite3.INTERRUPT) {
+		if cause := ctxErr(); cause != nil {
+			return fmt.Errorf("the statement was interrupted: %w", cause)
+		}
+	}
+
+	return translate(err)
+}
+
 // openGuarded opens dsn with a driver that translates its errors.
 func openGuarded(dsn string) (*sql.DB, error) {
 	return openGuardedFile(dsn, "", refuseWide, nil)
@@ -198,10 +213,10 @@ func (c *guardedConn) Begin() (driver.Tx, error) {
 func (c *guardedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	tx, err := c.inner.BeginTx(ctx, opts)
 	if err != nil {
-		return nil, translate(err)
+		return nil, translateIn(ctx.Err, err)
 	}
 
-	return guardedTx{inner: tx}, nil
+	return guardedTx{inner: tx, ctxErr: ctx.Err}, nil
 }
 
 func (c *guardedConn) ExecContext(
@@ -209,7 +224,7 @@ func (c *guardedConn) ExecContext(
 ) (driver.Result, error) {
 	res, err := forwardConnExec(ctx, c.inner, query, args)
 
-	return res, translate(err)
+	return res, translateIn(ctx.Err, err)
 }
 
 func (c *guardedConn) QueryContext(
@@ -222,10 +237,10 @@ func (c *guardedConn) QueryContext(
 
 	rows, err := forwardConnQuery(ctx, q, query, args)
 	if err != nil {
-		return nil, translate(err)
+		return nil, translateIn(ctx.Err, err)
 	}
 
-	return &guardedRows{Rows: rows}, nil
+	return &guardedRows{Rows: rows, ctxErr: ctx.Err}, nil
 }
 
 func (c *guardedConn) Ping(ctx context.Context) error {
@@ -234,7 +249,7 @@ func (c *guardedConn) Ping(ctx context.Context) error {
 		return nil
 	}
 
-	return translate(p.Ping(ctx))
+	return translateIn(ctx.Err, p.Ping(ctx))
 }
 
 // ResetSession forwards to the driver when it resets sessions. The ncruces
@@ -245,7 +260,7 @@ func (c *guardedConn) ResetSession(ctx context.Context) error {
 		return nil
 	}
 
-	return translate(r.ResetSession(ctx))
+	return translateIn(ctx.Err, r.ResetSession(ctx))
 }
 
 // CheckNamedValue forwards to the driver, so that database/sql binds each
@@ -269,7 +284,7 @@ func (c *guardedConn) prepareNamed(ctx context.Context, query string) (driver.St
 
 	st, err := forwardConnPrepare(ctx, c.inner, query)
 	if err != nil {
-		return nil, translate(err)
+		return nil, translateIn(ctx.Err, err)
 	}
 
 	inner, ok := st.(innerStmt)
@@ -359,10 +374,14 @@ func (c *guardedConn) evict(cs *cachedStmt) error {
 	return translate(cs.inner.Close())
 }
 
-type guardedTx struct{ inner driver.Tx }
+type guardedTx struct {
+	inner driver.Tx
+	// ctxErr is the Err of the context of the transaction.
+	ctxErr func() error
+}
 
-func (t guardedTx) Commit() error   { return translate(t.inner.Commit()) }
-func (t guardedTx) Rollback() error { return translate(t.inner.Rollback()) }
+func (t guardedTx) Commit() error   { return translateIn(t.ctxErr, t.inner.Commit()) }
+func (t guardedTx) Rollback() error { return translateIn(t.ctxErr, t.inner.Rollback()) }
 
 // guardedStmt wraps a driver statement. A statement that its connection
 // keeps has conn and cached set: its close resets it for the next call, and
@@ -422,16 +441,16 @@ func (s *guardedStmt) QueryContext(ctx context.Context, args []driver.NamedValue
 func (s *guardedStmt) execNamed(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	res, err := forwardStmtExec(ctx, s.inner, args)
 
-	return res, translate(err)
+	return res, translateIn(ctx.Err, err)
 }
 
 func (s *guardedStmt) queryNamed(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	rows, err := forwardStmtQuery(ctx, s.inner, args)
 	if err != nil {
-		return nil, translate(err)
+		return nil, translateIn(ctx.Err, err)
 	}
 
-	return &guardedRows{Rows: rows}, nil
+	return &guardedRows{Rows: rows, ctxErr: ctx.Err}, nil
 }
 
 // namedValues numbers positional arguments, as database/sql does.
@@ -444,7 +463,12 @@ func namedValues(args []driver.Value) []driver.NamedValue {
 	return out
 }
 
-type guardedRows struct{ driver.Rows }
+type guardedRows struct {
+	driver.Rows
+
+	// ctxErr is the Err of the context of the query.
+	ctxErr func() error
+}
 
 func (r *guardedRows) Next(dest []driver.Value) error {
 	err := r.Rows.Next(dest)
@@ -452,10 +476,10 @@ func (r *guardedRows) Next(dest []driver.Value) error {
 		return io.EOF
 	}
 
-	return translate(err)
+	return translateIn(r.ctxErr, err)
 }
 
-func (r *guardedRows) Close() error { return translate(r.Rows.Close()) }
+func (r *guardedRows) Close() error { return translateIn(r.ctxErr, r.Rows.Close()) }
 
 // skipOrWrap returns driver.ErrSkip as it is, because database/sql compares the
 // result of CheckNamedValue with it by ==, and wraps any other error.

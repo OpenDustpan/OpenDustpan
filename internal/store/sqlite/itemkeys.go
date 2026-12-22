@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	sqlite3 "github.com/ncruces/go-sqlite3"
-
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -68,9 +66,7 @@ func (a *itemKeyAttempt) beforeCommit() error {
 // driver, when the deadline of the attempt ended the transaction, or when the
 // transaction wrote a record and failed after its deadline. It returns err for
 // any other error, also when the caller canceled parent. A deadline of parent
-// is a deadline of the attempt too (see secret.AttemptDeadline). SQLite answers
-// INTERRUPT, and not the error of the context, when the deadline passes while a
-// statement runs.
+// is a deadline of the attempt too (see secret.AttemptDeadline).
 func (a *itemKeyAttempt) attemptError(parent context.Context, err error) error {
 	if err == nil || a == nil || errors.Is(err, secret.ErrItemKeyAttemptExpired) ||
 		errors.Is(parent.Err(), context.Canceled) {
@@ -81,7 +77,7 @@ func (a *itemKeyAttempt) attemptError(parent context.Context, err error) error {
 		return err
 	}
 
-	if a.wrote || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sqlite3.INTERRUPT) {
+	if a.wrote || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: the transaction failed after its deadline", secret.ErrItemKeyAttemptExpired)
 	}
 
