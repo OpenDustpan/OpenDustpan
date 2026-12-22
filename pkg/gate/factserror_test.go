@@ -308,7 +308,11 @@ func TestChangePlannedWithoutFactsLogsTheError(t *testing.T) {
 		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
 	}
 
-	var line struct{ Record, Error string }
+	var line struct {
+		Record string `json:"record"`
+		Error  string `json:"error"`
+	}
+
 	if err := json.Unmarshal(out.Bytes(), &line); err != nil {
 		t.Fatalf("log = %q, want one line: %v", out.String(), err)
 	}
