@@ -626,7 +626,13 @@ The token reads only the repository of the code location of the job, on the
 connection of that code location. It expires within one hour. The launcher
 gives it to git only for `git.host`, only over HTTPS and only until
 `git.expiresAt`. A git request for another host, for another port of the host
-or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
+or for a name under the host gets no credential. A job that ends or is canceled
+does not end the token at the Git host: the token works until `git.expiresAt`. A
+pool with the mode `none` or `custom` gets no `git` object.
+
+When the Git host or the budget of the app asks the server to wait, the answer
+is 503 with the error code `unavailable` and the time to wait in `Retry-After`,
+in seconds.
 
 The server writes one audit entry with the event `git-credential-issued` for
 each git credential. The entry names the job, the step, the host, the

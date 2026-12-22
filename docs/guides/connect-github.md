@@ -268,18 +268,24 @@ instance, below the GitHub limit of 5,000. All installations and all
 namespaces of the app share this budget. A call over the budget makes no call
 to GitHub, and the request answers 503 with `Retry-After`.
 
-The server keeps the installation tokens of a connection in memory, so most
-uses sign no call. The first use of a connection reads the installation. Then
-the server signs one call for each repository and permission:
+The server keeps the installation tokens that it uses itself in memory, so most
+of its reads and writes sign no call. The read of the source for a job is one of them. The first use of a
+connection reads the installation. Then the server signs one call for each
+repository and permission. It uses such a token until 4 minutes before the
+token expires, and at most 50 minutes after the first use of the connection. It
+never gives such a token to a job.
 
-- A token that the server reads or writes with is used until 4 minutes before
-  it expires, and at most 50 minutes after the first use of the connection.
-- A token for the `git` commands of a job is used for 5 minutes. Jobs that
-  start in these 5 minutes for one repository get the same token, so each job
-  has a token that is valid for 55 minutes or more.
+Each step of a job that gets a token for its `git` commands gets a new one,
+and the server signs one call for it. So about 80 such steps that start in one
+minute use the whole budget, and the later steps wait.
 
 The server drops the tokens of a connection when GitHub refuses one, and when
-the connection, its installation or the key of the app changes.
+the connection, its installation or the key of the app changes. When another
+instance made the change, the server uses no older token. An old token stays in
+its memory for at most 51 minutes after the first use of the connection.
+
+A job that ends or is canceled does not end the token that its step got. The
+token works until it expires, at most one hour after the step got it.
 
 The budget lives in the memory of one instance: each instance keeps its own
 budget. With several instances, the app can sign 80 calls in a minute in each
