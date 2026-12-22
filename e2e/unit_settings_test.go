@@ -132,12 +132,12 @@ func runUnitSettingsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	fx.writesWithTheVersionThatWasRead(ctx, t)
 	t.Run("job_uses_location", func(t *testing.T) { fx.jobUsesTheLocation(ctx, t) })
 	fx.refusesWhatItMust(ctx, t)
-	fx.refusesARepositoryWithoutTheConnectionAction(ctx, t)
 	fx.setsNamespaceDefaults(ctx, t)
 	fx.linksManyUnits(ctx, t)
 	fx.repeatsAKeyedWrite(ctx, t)
 	fx.resetsAndAudits(ctx, t)
 	fx.roundTripsTheRootDirectory(ctx, t)
+	fx.refusesARepositoryWithoutTheConnectionAction(ctx, t)
 }
 
 // unitSettingsFixture holds the tokens, the unit IDs and the pool of the
@@ -391,7 +391,7 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 			http.StatusForbidden, nil).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
 	)
 	fx.run(ctx, t, person.token.Secret, readStep("let the same person keep the repository", path,
-		http.StatusPreconditionFailed, nil).sending(http.MethodPut, kept, `"0"`))
+		http.StatusOK, nil).sending(http.MethodPut, kept, `"1"`))
 }
 
 // setsNamespaceDefaults sets the default pool and reads it as the origin of the

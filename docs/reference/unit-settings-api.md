@@ -41,7 +41,7 @@ A `PUT` needs two more actions when its body asks for them:
 
 | Action | When |
 | --- | --- |
-| `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, the body sets another repository, or the effective connection changes. |
+| `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, the body sets another repository, or it clears the connection of the record. |
 | `unit:define-steps` on the unit | The body changes the custom steps. |
 
 A repository needs the action also when no connection applies yet, because a

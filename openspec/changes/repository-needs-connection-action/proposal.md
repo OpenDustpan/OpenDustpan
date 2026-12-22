@@ -19,6 +19,7 @@ The user path:
 ## What Changes
 
 - A write of the settings that sets another repository needs `namespace:use-git-host-connection` on the namespace. It does not matter whether the settings name a connection or whether the namespace has a default one.
+- A write that clears the connection of the settings needs the action in each case, also when the server finds no default connection.
 - A write with an `Idempotency-Key` needs the action when its body sets a repository.
 
 Out of scope:
@@ -26,7 +27,7 @@ Out of scope:
 - The start of a job. A person who only starts plans needs no action on the connection of the settings. The person who chose the repository had it.
 - Settings that exist. They stay as they are.
 - A change of only the branch or the directory of the same repository. It needs no action on the connection.
-- A job start whose location names a repository and no connection. It needs `unit:define-steps` today.
+- A job start whose location names a repository. It needs `unit:define-steps`, and #1305 covers one that names a connection.
 
 ## What main already does
 

@@ -463,10 +463,10 @@ func TestNeedsOfDropsToTheDefaultConnection(t *testing.T) {
 	}
 }
 
-// TestNeedsOfARepositoryWithNoConnection proves that the rule for a repository
-// does not need a connection in the view: the namespace can get a default
+// TestNeedsOfWithNoDefaultConnection proves that the rule does not need a
+// default connection in the view: the namespace can get a default
 // connection later, and a damaged one is not in the view.
-func TestNeedsOfARepositoryWithNoConnection(t *testing.T) {
+func TestNeedsOfWithNoDefaultConnection(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, false)
@@ -478,6 +478,17 @@ func TestNeedsOfARepositoryWithNoConnection(t *testing.T) {
 
 	if view.DefaultConnection != "" {
 		t.Fatalf("default connection = %q, want none", view.DefaultConnection)
+	}
+
+	// The write clears the connection of the record and keeps the repository.
+	view.Settings.CodeLocation.Connection = connRO
+	view.Settings.CodeLocation.Repository = "acme/infra"
+
+	cleared := view.Settings
+	cleared.CodeLocation.Connection = ""
+
+	if got := unitsettingssvc.NeedsOf(&view, &cleared); !got.UseConnection {
+		t.Fatalf("NeedsOf = %+v for a cleared connection, want the use action", got)
 	}
 
 	s := settingsFor(r.unit)

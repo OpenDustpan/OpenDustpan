@@ -11,7 +11,7 @@ The settings of a unit can name a repository and no connection. The default conn
 
 ## Risks
 
-- A person without the action cannot set a repository in a namespace that uses no connection. No job can fetch from that repository, so the loss is small.
+- A person without the action cannot set a repository in a namespace that uses no connection. This has a cost for a runner pool with its own credential helper: the pool can fetch the repository with no Git host connection, and the person still needs the action.
 
 - A person who loses the action keeps the repository that they set before. An administrator reads the audit log and changes the settings.
 - An administrator who changes the default connection changes what the settings of other units read. That administrator holds `namespace:manage-git-host-connections`.

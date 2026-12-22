@@ -213,27 +213,21 @@ type Needs struct {
 }
 
 // NeedsOf returns the actions that a write of next over the view cur needs.
-// A write needs the use action when it names a connection or a repository that
-// the record did not name, or when the effective connection after the write is
-// not the one before it. A write needs the steps action when the steps differ.
+// A write needs the use action when its connection is not the one of the
+// record, also when it clears the connection, because the default one then
+// applies. It needs the action too when it sets another repository. A write
+// needs the steps action when the steps differ.
 //
-// The rule for the repository does not look at the connections. A namespace
-// with no default connection can get one later, and a default connection that
-// the store cannot read is not in the view. The repository would then be read
-// with no check.
+// The rule does not look at the default connection. A namespace can get one
+// later, and one that the store cannot read is not in the view. The unit would
+// then use it with no check.
 func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 	before, after := &cur.Settings.CodeLocation, &next.CodeLocation
 
-	named := after.Connection != "" && after.Connection != before.Connection
 	moved := after.Repository != "" && after.Repository != before.Repository
 
-	effective := after.Connection
-	if effective == "" {
-		effective = cur.DefaultConnection
-	}
-
 	return Needs{
-		UseConnection: named || moved || (effective != "" && effective != cur.Effective.Connection.Value),
+		UseConnection: after.Connection != before.Connection || moved,
 		Steps:         !sameSteps(cur.Settings.Steps, next.Steps),
 	}
 }
