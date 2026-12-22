@@ -4,16 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
-
-// chainWriteWait is how long the swap stays open for a write of the chain
-// record that does not wait for it. A write that waits ends after the swap.
-const chainWriteWait = 2 * time.Second
 
 // TestRestoreSwapLosesNoChainRecordWrite proves that a write of the audit
 // chain record during the swap of a restore is not lost. The swap is held
@@ -35,25 +30,28 @@ func TestRestoreSwapLosesNoChainRecordWrite(t *testing.T) {
 	next := old
 	next.Pending = !old.Pending
 
-	written := make(chan error, 1)
-	early := false
+	var (
+		writeErr error
+		early    bool
+	)
+
+	ended := make(chan struct{})
 
 	s.swapBeforeLockHook = func(ctx context.Context) {
-		go func() { written <- other.SwapChainRecord(ctx, old, next) }()
+		go func() {
+			defer close(ended)
 
-		select {
-		case writeErr := <-written:
-			early = true
-			written <- writeErr
-		case <-time.After(chainWriteWait):
-		}
+			writeErr = other.SwapChainRecord(ctx, old, next)
+		}()
+
+		early = endsWithoutLockWait(t, other, ended)
 	}
 
 	if _, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
 		t.Fatalf("swap: %v", err)
 	}
 
-	writeErr := <-written
+	<-ended
 
 	got, err := s.ChainRecord(t.Context())
 	if err != nil {
@@ -70,5 +68,35 @@ func TestRestoreSwapLosesNoChainRecordWrite(t *testing.T) {
 
 	if early {
 		t.Error("the write did not wait for the swap")
+	}
+}
+
+// endsWithoutLockWait returns false when a session of the database of s waits
+// for a lock, and true when ended closes first. So the caller goes on only
+// after the write reached the lock or finished. Each round trip is the pause
+// between two asks, so the test reads no clock; the test timeout ends a wait
+// that never comes.
+func endsWithoutLockWait(t *testing.T, s *Store, ended <-chan struct{}) bool {
+	t.Helper()
+
+	const waiters = "SELECT count(*) FROM pg_stat_activity" +
+		" WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"
+
+	for {
+		select {
+		case <-ended:
+			return true
+		default:
+		}
+
+		var waiting int
+
+		if err := s.pool.QueryRow(t.Context(), waiters).Scan(&waiting); err != nil {
+			t.Fatalf("ask for the lock waiters: %v", err)
+		}
+
+		if waiting > 0 {
+			return false
+		}
 	}
 }
