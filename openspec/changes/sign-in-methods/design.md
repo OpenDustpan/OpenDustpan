@@ -73,7 +73,7 @@ C->>R: GET /api/server/sign-in/{provider}
 R->>AZ: no action (ScopePublic)
 R->>H: startSignIn
 H->>Flogger: WarnContext
-H->>Fsessions: BeginRequest
+H->>Fsessions: NewRequest (sealed into the cookie)
 H-->>C: answer
 ```
 
@@ -88,7 +88,7 @@ participant Fsessions as sessions
 participant S as signinsvc
 C->>R: GET /api/server/sign-in/{provider}/callback
 R->>H: finishSignIn
-H->>Fsessions: TakeRequest (works once)
+H->>Fsessions: MatchRequest (request from the sealed cookie)
 H->>S: Complete
 H-->>C: session cookie, or 400 generic
 ```
