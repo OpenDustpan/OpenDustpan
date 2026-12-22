@@ -2,12 +2,15 @@ package dustpan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -19,7 +22,7 @@ func onListedRoute(ctx context.Context) context.Context {
 
 // noJobRoutes is the gate of a test that sends no job token.
 func noJobRoutes() jobRouteGate {
-	return jobRouteGate{guard: nil, units: nil, logger: nil, routes: jobRouteList{mux: nil}, known: nil}
+	return closedJobRouteGate(nil)
 }
 
 // jobCallers are the principals that claim to be a job token: a job token, and one
@@ -43,7 +46,7 @@ func TestJobRouteGateRefusesAlone(t *testing.T) {
 
 	gate := jobRouteGate{
 		guard: nil, units: nil, logger: slog.New(slog.DiscardHandler),
-		routes: newJobRouteList([]string{"GET /open/{id}"}), known: nil,
+		routes: newJobRouteList([]string{"GET /open/{id}"}), marked: jobRouteList{mux: nil}, known: nil,
 	}
 
 	send := func(p identity.Principal, method, path string) (bool, int) {
@@ -97,7 +100,18 @@ func TestJobRouteRuleRefusesAlone(t *testing.T) {
 		t.Fatalf("the authorizer is a %T, want the rule of the routes", ports.authorizer)
 	}
 
-	p := jobTokenPrincipal("alice")
+	for name, p := range jobCallers() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkRouteRule(t, w, rule, p)
+		})
+	}
+}
+
+// checkRouteRule asks rule for each decision about p, off the list and on it.
+func checkRouteRule(t *testing.T, w jobTokenWorld, rule jobRouteRule, p identity.Principal) {
+	t.Helper()
 
 	decide := func(ctx context.Context) map[string]error {
 		_, startErr := rule.AuthorizeStartupRead(ctx, p, w.unit.Namespace())
@@ -125,5 +139,49 @@ func TestJobRouteRuleRefusesAlone(t *testing.T) {
 	scope, err := rule.ListObjects(t.Context(), p, identity.ActionUnitRead)
 	if err != nil || len(scope.Units) != 0 {
 		t.Errorf("list off the list = %v, %v, want no unit", scope.Units, err)
+	}
+}
+
+// TestZeroJobRouteListHoldsNothing asks a list that nobody built. It closes every
+// route.
+func TestZeroJobRouteListHoldsNothing(t *testing.T) {
+	t.Parallel()
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/open/1", nil)
+	if (jobRouteList{mux: nil}).holds(r) || newJobRouteList(nil).holds(r) {
+		t.Error("an empty list holds a route")
+	}
+}
+
+// TestJobRouteGateAnswersOpenTofu wants the document that OpenTofu shows, and the
+// name of the route for the request log.
+func TestJobRouteGateAnswersOpenTofu(t *testing.T) {
+	t.Parallel()
+
+	const pattern = "GET /api/v2/things/{id}"
+
+	gate := jobRouteGate{
+		guard: nil, units: nil, logger: slog.New(slog.DiscardHandler), routes: newJobRouteList(nil),
+		marked: jobRouteList{mux: nil}, known: []jobRouteList{newJobRouteList([]string{pattern})},
+	}
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v2/things/secret-in-path", nil)
+
+	if !gate.refuses(rec, r, jobTokenPrincipal("alice")) || rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+
+	var doc maintenanceTFEDocument
+	if err := json.NewDecoder(rec.Body).Decode(&doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if len(doc.Errors) != 1 || doc.Errors[0].Status != "403" || doc.Errors[0].Code != errcode.AccessDenied ||
+		!strings.Contains(doc.Errors[0].Detail, pattern) || strings.Contains(doc.Errors[0].Detail, "secret-in-path") {
+		t.Errorf("errors = %+v, want one 403 that names %s", doc.Errors, pattern)
+	}
+
+	if r.Pattern != pattern {
+		t.Errorf("route of the request log = %q, want %q", r.Pattern, pattern)
 	}
 }

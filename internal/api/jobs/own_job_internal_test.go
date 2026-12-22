@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,5 +67,106 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 		if !strings.Contains(own, want) {
 			t.Errorf("the document for the job has no %s: %s", want, own)
 		}
+	}
+}
+
+// fillText puts text in each string below v, and makes each pointer and one element
+// of each list, so that every field of a document has a value.
+func fillText(v reflect.Value, text string) {
+	switch v.Kind() { //nolint:exhaustive // the other kinds hold no text and no other value
+	case reflect.String:
+		v.SetString(text)
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillText(v.Elem(), text)
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fillText(v.Index(0), text)
+	case reflect.Map:
+		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		fillText(key, "key")
+		fillText(value, text)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(key, value)
+	case reflect.Struct:
+		for _, field := range v.Fields() {
+			if field.CanSet() {
+				fillText(field, text)
+			}
+		}
+	default:
+	}
+}
+
+// textPaths returns the JSON path of each string of doc that is text.
+func textPaths(doc any, path, text string) []string {
+	var out []string
+
+	switch d := doc.(type) {
+	case string:
+		if d == text {
+			return []string{path}
+		}
+	case []any:
+		for _, item := range d {
+			out = append(out, textPaths(item, path+"[]", text)...)
+		}
+	case map[string]any:
+		for key, item := range d {
+			out = append(out, textPaths(item, path+"."+key, text)...)
+		}
+	default:
+	}
+
+	return out
+}
+
+// TestDocumentForTheOwnJobKeepsTheseFields fills every string of the document, also
+// in the nested types. A new field of a nested type fails this test until a change
+// decides if a job token can read it.
+func TestDocumentForTheOwnJobKeepsTheseFields(t *testing.T) {
+	t.Parallel()
+
+	const text = "marked"
+
+	var full jobResponse
+
+	fillText(reflect.ValueOf(&full).Elem(), text)
+
+	raw, err := json.Marshal(withoutPersons(&full))
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	var doc any
+	if err = json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	got := textPaths(doc, "", text)
+	slices.Sort(got)
+
+	if want := ownJobFields(); !slices.Equal(got, want) {
+		t.Errorf("fields with text =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// ownJobFields are the fields with text that a job token can read of its own job. No
+// field of this list holds a login, a group or the comment of a person.
+func ownJobFields() []string {
+	return []string{
+		".breakGlass.freeze", ".closed.commit", ".closed.versionID", ".defaulted[]", ".delivery.branch",
+		".delivery.commit", ".delivery.delivery", ".delivery.reviewRequest", ".executor", ".id",
+		".labelWait.reason", ".labelWait.state", ".location.connection", ".location.directory",
+		".location.ref", ".location.repository", ".location.revision", ".location.source",
+		".missingLabels.key", ".namespace", ".operation", ".phases[].approvals[].for[]",
+		".phases[].approvals[].gate", ".phases[].approvals[].verdict", ".phases[].executor",
+		".phases[].gates[].name", ".phases[].gates[].type", ".phases[].kind", ".phases[].plan.id",
+		".phases[].plan.parts[].kind", ".phases[].plan.parts[].sha256", ".phases[].plan.stateVersion",
+		".phases[].stateVersion", ".phases[].steps[].cleanupMode", ".phases[].steps[].log.id",
+		".phases[].steps[].name", ".pool", ".poolID", ".profile", ".purpose", ".requiredLabels.key",
+		".source", ".state", ".steps[].name", ".steps[].phase", ".steps[].role", ".tokenLimit.actions[]",
+		".tokenLimit.startupReads[]", ".trigger.id", ".unit.id", ".unit.name", ".unit.tool", ".verification",
+		".wait",
 	}
 }

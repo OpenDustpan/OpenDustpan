@@ -2,10 +2,15 @@ package dustpan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -52,8 +57,6 @@ func jobTokenRoutes() []string {
 		// The Pulumi CLI.
 		"GET " + stack,
 		"GET " + stack + "/export",
-		"GET " + stack + "/export/{version}",
-		"GET " + stack + "/updates",
 		"GET " + update,
 		"POST " + stack + "/encrypt",
 		"POST " + stack + "/batch-encrypt",
@@ -104,10 +107,18 @@ func jobTokenRoutes() []string {
 	}
 }
 
-// jobTokenRouteText is the answer to a job token on a route that is not on the
-// list. It names the page of the list, and no job and no unit.
-const jobTokenRouteText = "a job token cannot call this route. " +
-	"The guide docs/guides/job-token-routes.md lists the routes for a job token."
+// jobTokenRouteText is the answer to a job token on the route name, which is not on
+// the list. It has the pattern of the route and never its path, because a path can
+// hold a secret. It names no job and no unit.
+func jobTokenRouteText(method, name string) string {
+	text := "a job token cannot call the route " + name + ". Use a route that docs/guides/job-token-routes.md lists"
+
+	if method == http.MethodGet || method == http.MethodHead {
+		return text + ", or call it with an access token."
+	}
+
+	return text + ". To manage OpenDustpan from a job, call it with an access token that has its own grants."
+}
 
 // jobTokenRouteAction is the action of the audit entry of such a refusal.
 const jobTokenRouteAction identity.Action = "caller:use-route"
@@ -170,6 +181,8 @@ type jobRouteGate struct {
 	units  *jobunits.Service
 	logger *slog.Logger
 	routes jobRouteList
+	// marked is the list that jobRouteRule reads through the mark of a request.
+	marked jobRouteList
 	// known has one list for each adapter, with all its routes. It gives the name
 	// of a refused route.
 	known []jobRouteList
@@ -190,13 +203,27 @@ func gatedRoutes(a adapters, cfg *settings, svc services, observed *metrics.Serv
 	return routes(a, cfg, observed)
 }
 
+// closedJobRouteGate returns the gate of a server under construction. It closes every
+// route to a job token.
+func closedJobRouteGate(logger *slog.Logger) jobRouteGate {
+	return jobRouteGate{
+		guard:  nil,
+		units:  nil,
+		logger: logger,
+		routes: jobRouteList{mux: nil},
+		marked: jobRouteList{mux: nil},
+		known:  nil,
+	}
+}
+
 // newJobRouteGate returns the gate of the routes in sources.
 func newJobRouteGate(
 	cfg *settings, sources []routeSource, namespaces refusal.Namespaces, onFailure func(),
 ) (jobRouteGate, error) {
 	gate := jobRouteGate{
-		guard: nil, units: nil, logger: cfg.logger, routes: newJobRouteList(cfg.jobTokenRoutes),
-		known: make([]jobRouteList, 0, len(sources)),
+		guard: nil, units: nil, logger: cfg.logger, routes: newJobRouteList(cfg.jobTokenGateRoutes),
+		marked: newJobRouteList(cfg.jobTokenRoutes),
+		known:  make([]jobRouteList, 0, len(sources)),
 	}
 
 	// The adapters have a router each, so two patterns of different adapters can
@@ -236,29 +263,67 @@ func (g jobRouteGate) refuses(w http.ResponseWriter, r *http.Request, p identity
 	}
 
 	ctx := r.Context()
+	name := g.nameOf(r)
 
 	if g.guard != nil {
 		// The entry names the pattern and never the path, because a path can hold
 		// a secret, for example the token of a download. The code of the hint is
-		// the same pattern, from a fixed set, so the refusals on one route do not
-		// hide those on another one.
-		name := g.nameOf(r)
+		// from the same pattern, so the refusals on one route do not hide those on
+		// another one.
 		named := r.Clone(ctx)
 		named.Pattern = name
 
 		g.guard.RecordKeyed(ctx, named, p, refusal.Denial{
 			Action: jobTokenRouteAction, Object: g.objectOf(ctx, p),
 			Reason: "the route is not on the list of a job token", ReasonWithin: nil, Window: 0,
-		}, refusal.KeyHint{Code: name, ByClient: false})
+		}, refusal.KeyHint{Code: routeCode(name), ByClient: false})
 	}
 
-	writer := problem.Writer{Logger: g.logger, KeepDenied: nil, Classify: nil}
-	writer.WriteProblem(ctx, w, problem.New(
-		http.StatusForbidden, errcode.AccessDenied, jobTokenRouteText,
-	))
+	// No router ran, so the request log and the metrics take the route from here.
+	if name != unknownRoute {
+		r.Pattern = name
+	}
+
+	g.answer(w, r, jobTokenRouteText(r.Method, name))
 
 	return true
 }
+
+// answer writes 403 with text in the shape of the errors of the called API.
+func (g jobRouteGate) answer(w http.ResponseWriter, r *http.Request, text string) {
+	if !strings.HasPrefix(r.URL.Path, tfeAPIPrefix) {
+		writer := problem.Writer{Logger: g.logger, KeepDenied: nil, Classify: nil}
+		writer.WriteProblem(r.Context(), w, problem.New(http.StatusForbidden, errcode.AccessDenied, text))
+
+		return
+	}
+
+	// OpenTofu shows the text of a refusal only from a JSON:API document.
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+
+	doc := maintenanceTFEDocument{Errors: []maintenanceTFEError{{
+		Status: strconv.Itoa(http.StatusForbidden), Code: errcode.AccessDenied, Title: "forbidden", Detail: text,
+	}}}
+	if err := json.NewEncoder(w).Encode(doc); err != nil {
+		g.logger.WarnContext(r.Context(), "write job token refusal failed", slog.String("error", err.Error()))
+	}
+}
+
+// tfeAPIPrefix is the prefix of the TFE-compatible API.
+const tfeAPIPrefix = "/api/v2/"
+
+// routeCode returns a short code for the route name. The limiter of the denied
+// entries cuts a long code, and many patterns share a long start.
+func routeCode(name string) string {
+	sum := sha256.Sum256([]byte(name))
+
+	return "route-" + hex.EncodeToString(sum[:routeCodeBytes])
+}
+
+// routeCodeBytes is the length of the part of the hash in a routeCode.
+const routeCodeBytes = 16
 
 // unknownRoute names a request that no adapter has a route for.
 const unknownRoute = "an unknown route"

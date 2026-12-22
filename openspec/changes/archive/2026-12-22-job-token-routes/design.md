@@ -23,7 +23,7 @@ grants of the starter decide each request after the list.
 
 The entry has the action `caller:use-route` and the unit of the job as its object, so it
 is in the log of that namespace. The reason names the pattern of the route. It never holds
-the path, because a path can hold a secret. The limiter key holds the pattern, so the
+the path, because a path can hold a secret. The limiter key holds a hash of the pattern, so the
 refusals on one route do not hide those on another one.
 
 ## The own job

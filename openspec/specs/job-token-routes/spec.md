@@ -7,7 +7,7 @@ A job token reaches only the routes that a run needs, so code of a plan that nob
 
 ### Requirement: A fixed list of routes for a job token
 
-The system MUST refuse a job token on each route that is not on the fixed list of routes for a job token, before the route does any work. The answer MUST be 403 with the code `access.denied`, and its text MUST name the page that lists the routes. The system MUST write an audit entry with the outcome `denied` that names the route and does not hold the path. The system MAY join equal refusals of one window into one entry.
+The system MUST refuse a job token on each route that is not on the fixed list of routes for a job token, before the route does any work. The answer MUST be 403 with the code `access.denied`, and its text MUST name the refused route and the page that lists the routes. The system MUST write an audit entry with the outcome `denied` that names the route and does not hold the path. The system MAY join equal refusals of one window into one entry, and MUST NOT join refusals on different routes.
 
 #### Scenario: A route off the list
 
@@ -32,6 +32,11 @@ The project MUST have a test that fails for each route which a job token can use
 
 - **WHEN** a change adds a route that needs only `unit:read` and makes no decision about a job token
 - **THEN** the test fails and names the route
+
+#### Scenario: A new action of a job token
+
+- **WHEN** a change adds an action to the list of actions of a job token, and this action opens a route with no decision
+- **THEN** the test fails and names each such route
 
 ### Requirement: The document of the own job
 

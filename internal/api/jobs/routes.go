@@ -510,6 +510,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 
 		t, err := rt.resolveRequest(r, caller)
 		if err != nil {
+			h.recordMissedJob(ctx, r, p, err)
 			h.writeError(ctx, w, err)
 
 			return
@@ -578,6 +579,23 @@ func (h *Handler) checkOwnJob(ctx context.Context, r *http.Request, p identity.P
 		return nil
 	}
 
+	h.recordOtherJob(ctx, r, p)
+
+	return errNotFound
+}
+
+// recordMissedJob writes a denied entry when a job token names its own job in a
+// place that does not hold it, for example another namespace. err is the error of
+// the lookup.
+func (h *Handler) recordMissedJob(ctx context.Context, r *http.Request, p identity.Principal, err error) {
+	if p.ClaimsJob() && errors.Is(err, errNotFound) {
+		h.recordOtherJob(ctx, r, p)
+	}
+}
+
+// recordOtherJob writes the denied entry of a job token that asks for more than its
+// own job.
+func (h *Handler) recordOtherJob(ctx context.Context, r *http.Request, p identity.Principal) {
 	obj := identity.CallerObject()
 	if name, err := namespace.ParseName(r.PathValue("namespace")); err == nil {
 		obj = identity.NamespaceObject(name)
@@ -586,8 +604,6 @@ func (h *Handler) checkOwnJob(ctx context.Context, r *http.Request, p identity.P
 	h.guard.Record(ctx, r, p, refusal.Denial{
 		Action: identity.ActionJobRead, Object: obj, Reason: reasonOtherJob, ReasonWithin: nil, Window: 0,
 	})
-
-	return errNotFound
 }
 
 // reasonOtherJob is the reason of the entry of a job token that asks for more than

@@ -529,6 +529,16 @@ func (a admission) withSwitch(r *http.Request) *http.Request {
 	return r.WithContext(allowlistswitch.With(r.Context(), a.switchOn))
 }
 
+// appendSubject adds the subject of a signed-in caller to the attributes of the
+// request log line.
+func (a admission) appendSubject(attrs []slog.Attr) []slog.Attr {
+	if !a.signedIn {
+		return attrs
+	}
+
+	return append(attrs, slog.String("subject", a.caller.Subject))
+}
+
 // admit checks the installation list before the credential is used, so a
 // refused request writes no sign-in entry and reads no token. A refused
 // request gets its 403 here. Otherwise admit answers the caller of the

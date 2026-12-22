@@ -17,6 +17,38 @@ func CheckAddress(ctx context.Context, h *Handler, r *http.Request, p identity.P
 	return h.checkAddress(ctx, r, p, jobPath)
 }
 
+// CheckOwnJob runs the check of the own job for p on r, a request of the route with
+// the pattern path.
+func CheckOwnJob(h *Handler, r *http.Request, p identity.Principal, path string) error {
+	var rt Route
+
+	rt.Method, rt.Path = r.Method, path
+
+	return h.checkOwnJob(r.Context(), r, p, &rt)
+}
+
+// ServeJob answers p with the job j, as if the checks before the handler let the
+// request pass.
+func ServeJob(w http.ResponseWriter, r *http.Request, h *Handler, p identity.Principal, j *job.Job) {
+	var t target
+
+	t.job = *j
+	h.getJob(w, r, p, &t)
+}
+
+// AuthorizeJobRead runs the check of job:read for p on obj.
+func AuthorizeJobRead(h *Handler, r *http.Request, p identity.Principal, obj identity.Object) error {
+	var (
+		t  target
+		rt Route
+	)
+
+	t.ns.Name, t.obj = obj.Namespace(), obj
+	rt.Method, rt.Path, rt.Actions = http.MethodGet, jobPath, []identity.Action{identity.ActionJobRead}
+
+	return h.authorizeTarget(r.Context(), r, p, &t, &rt)
+}
+
 // WriteError answers err as a handler does, with a logger that discards
 // every line.
 func WriteError(ctx context.Context, w http.ResponseWriter, err error) {

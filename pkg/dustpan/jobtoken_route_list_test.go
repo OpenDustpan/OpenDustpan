@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -37,6 +38,8 @@ func refusedJobTokenRoutes() map[string]string {
 	)
 
 	return map[string]string{
+		"GET " + stack + "/export/{version}":                         history,
+		"GET " + stack + "/updates":                                  "no CLI reads the history in a run",
 		"GET " + stack + "/state-at/{at}/resources":                  console,
 		"GET " + stack + "/state/diff":                               console,
 		"GET " + stack + "/state/{version}/outputs":                  console,
@@ -58,6 +61,7 @@ func refusedJobTokenRoutes() map[string]string {
 		"GET " + ns + "/freezes":                                     plan,
 		"GET " + ns + "/jobs":                                        others,
 		"GET " + ns + "/jobs/{job_id}/logs/{phase}":                  others,
+		"GET " + ns + "/jobs/{job_id}/plan/summary":                  others,
 		"GET " + ns + "/settings/unit-defaults":                      plan,
 		"GET " + unit + "/context":                                   plan,
 		"GET " + unit + "/dependents":                                plan,
@@ -76,6 +80,7 @@ func refusedJobTokenRoutes() map[string]string {
 		"GET /oidc/{nsid}/jwks":                                      "a verifier reads it with no credential",
 		"POST /api/dustpan/v1/local-users/redeem":                    signIn,
 		"POST " + ns + "/trust-rules/exchange":                       signIn,
+		"POST /api/dustpan/v1/sign-in/dev-code":                      signIn,
 		"POST /api/dustpan/v1/sign-in/passkey/begin":                 signIn,
 		"POST /api/dustpan/v1/sign-in/passkey/finish":                signIn,
 		"POST /api/dustpan/v1/sign-in/password":                      signIn,
@@ -109,20 +114,13 @@ func TestEachRouteHasAJobTokenDecision(t *testing.T) {
 	allowed, refused := dustpan.ListedJobTokenRoutes(), refusedJobTokenRoutes()
 	known := map[string]bool{}
 
-	for _, d := range factsOf(t, newEveryModuleServer(t)).declarations {
+	for _, d := range declaredRoutes(t) {
 		known[d.Pattern] = true
 
-		otherAction := slices.ContainsFunc(d.Actions, func(a identity.Action) bool {
-			return !slices.Contains(identity.JobTokenApplyActions(), a)
-		})
 		onList := slices.Contains(allowed, d.Pattern)
 
 		if onList && refused[d.Pattern] != "" {
 			t.Errorf("%s of %s: the route is on the list and refused", d.Pattern, d.Adapter)
-		}
-
-		if !onList && refused[d.Pattern] == "" && !otherAction {
-			t.Errorf("%s of %s: decide if a job token can call the route", d.Pattern, d.Adapter)
 		}
 
 		if got := dustpan.JobTokenRouteListed(requestOfPattern(t, d.Pattern)); got != onList {
@@ -130,10 +128,82 @@ func TestEachRouteHasAJobTokenDecision(t *testing.T) {
 		}
 	}
 
+	for _, pattern := range undecidedRoutes(t, identity.JobTokenApplyActions()) {
+		t.Errorf("%s: decide if a job token can call the route", pattern)
+	}
+
 	for _, pattern := range slices.Concat(allowed, slices.Collect(maps.Keys(refused))) {
 		if !known[pattern] {
 			t.Errorf("%s: the server has no such route, so remove the entry", pattern)
 		}
+	}
+}
+
+// declaredRoutes returns the routes of a server with every module and of a server for
+// development, which has a sign-in of its own.
+func declaredRoutes(t *testing.T) []dustpan.RouteDeclaration {
+	t.Helper()
+
+	return slices.Concat(
+		factsOf(t, newEveryModuleServer(t)).declarations, factsOf(t, newDevModuleServer(t)).declarations,
+	)
+}
+
+// undecidedRoutes returns the routes that need a decision when a job token has the
+// actions in list: each action of the route is in list, and the route is neither on
+// the list of a job token nor refused with a reason.
+func undecidedRoutes(t *testing.T, list []identity.Action) []string {
+	t.Helper()
+
+	allowed, refused := dustpan.ListedJobTokenRoutes(), refusedJobTokenRoutes()
+
+	var undecided []string
+
+	for _, d := range declaredRoutes(t) {
+		otherAction := slices.ContainsFunc(d.Actions, func(a identity.Action) bool {
+			return !slices.Contains(list, a)
+		})
+
+		if !otherAction && !slices.Contains(allowed, d.Pattern) && refused[d.Pattern] == "" {
+			undecided = append(undecided, d.Pattern)
+		}
+	}
+
+	slices.Sort(undecided)
+
+	return slices.Compact(undecided)
+}
+
+// TestNewJobTokenActionNeedsRouteDecisions adds one action to the list of a job token.
+// Each route that this action opens then needs a decision, so an added action cannot
+// open a route that nobody looked at.
+func TestNewJobTokenActionNeedsRouteDecisions(t *testing.T) {
+	t.Parallel()
+
+	const added identity.Action = "profile:open"
+
+	if slices.Contains(identity.JobTokenApplyActions(), added) {
+		t.Fatalf("%s is on the list of a job token, so use another action for this test", added)
+	}
+
+	var want []string
+
+	for _, d := range declaredRoutes(t) {
+		if slices.Equal(d.Actions, []identity.Action{added}) {
+			want = append(want, d.Pattern)
+		}
+	}
+
+	slices.Sort(want)
+	want = slices.Compact(want)
+
+	if len(want) == 0 {
+		t.Fatalf("no route needs only %s", added)
+	}
+
+	got := undecidedRoutes(t, slices.Concat(identity.JobTokenApplyActions(), []identity.Action{added}))
+	if !slices.Equal(got, want) {
+		t.Errorf("undecided routes = %q, want %q", got, want)
 	}
 }
 
@@ -199,8 +269,8 @@ func TestJobTokenRouteOffTheList(t *testing.T) {
 			}
 
 			// The second refusal is in the same window, so it writes no entry.
-			e.wantRouteRefused(t, req)
-			e.wantRouteRefused(t, req)
+			e.wantRouteRefused(t, req, tc.route)
+			e.wantRouteRefused(t, req, tc.route)
 
 			reasons := e.routeRefusals(t)
 			if len(reasons) != 1 || !strings.HasSuffix(reasons[0], " on "+tc.route) {
@@ -214,13 +284,133 @@ func TestJobTokenRouteOffTheList(t *testing.T) {
 	}
 }
 
-// wantRouteRefused wants 403 with the page of the list for the job token.
-func (e gateEnv) wantRouteRefused(t *testing.T, req gateReq) {
+// TestJobRouteCodes wants a code of its own for each route that fits the key of the
+// limiter, so that the refusal on one route does not hide that on another one.
+func TestJobRouteCodes(t *testing.T) {
+	t.Parallel()
+
+	routes := map[string]string{}
+
+	for _, d := range declaredRoutes(t) {
+		code := dustpan.JobRouteCode(d.Pattern)
+		if code == "" || len(code) > refusal.MaxCodeBytes {
+			t.Errorf("code of %s = %q, want 1 to %d bytes", d.Pattern, code, refusal.MaxCodeBytes)
+		}
+
+		if other, ok := routes[code]; ok && other != d.Pattern {
+			t.Errorf("%s and %s share the code %s", other, d.Pattern, code)
+		}
+
+		routes[code] = d.Pattern
+	}
+}
+
+// TestJobTokenRefusalsOnTwoRoutes sends the job token to two closed routes with a
+// long common start. Each one writes its own denied entry.
+func TestJobTokenRefusalsOnTwoRoutes(t *testing.T) {
+	t.Parallel()
+
+	const collection = "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}"
+
+	e := setupJobTokenStateGate(t)
+
+	for _, route := range []string{collection + "/context", collection + "/gates/{gate}"} {
+		e.wantRouteRefused(t, gateReq{
+			method: http.MethodDelete, path: wildcard.ReplaceAllString(route, "acme"), body: "", scheme: schemeBearer,
+			user: "",
+		}, "")
+	}
+
+	if got := e.routeRefusals(t); len(got) != 2 {
+		t.Errorf("denied entries = %q, want one for each route", got)
+	}
+}
+
+// TestJobRouteRuleStopsTheServerAlone opens the gate in front of the handlers. The
+// rule of the routes then refuses the job token by itself: no closed route answers
+// it with success, except a route that answers a caller with no credential too.
+func TestJobRouteRuleStopsTheServerAlone(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobGateWith(t, dustpan.WithOpenJobRouteGate())
+	success := func(status int) bool { return status >= http.StatusOK && status < http.StatusMultipleChoices }
+
+	for _, path := range []string{"/api/v2/workspaces/" + e.wsID + "/override-switches"} {
+		req := gateReq{method: http.MethodGet, path: path, body: "", scheme: schemeBearer, user: ""}
+
+		if status, body := e.send(t, adminToken, req); !success(status) {
+			t.Errorf("%s: answer to a person = %d %s, want success", path, status, body)
+		}
+
+		if status, body := e.send(t, e.token, req); success(status) {
+			t.Errorf("%s: answer to the job = %d %s, want a refusal", path, status, body)
+		}
+	}
+
+	names := strings.NewReplacer(
+		"{namespace}", "acme", "{organization}", "acme", "{workspace}", "web", "{workspace_id}", e.wsID, "{id}", e.wsID,
+		"{job_id}", "job-1", "{project}", "app", "{stack}", "dev",
+	)
+
+	for _, d := range declaredRoutes(t) {
+		method, path, _ := strings.Cut(d.Pattern, " ")
+		if slices.Contains(dustpan.ListedJobTokenRoutes(), d.Pattern) {
+			continue
+		}
+
+		req := gateReq{
+			method: method, path: wildcard.ReplaceAllString(names.Replace(path), "x"), body: "{}", scheme: schemeBearer,
+			user: "",
+		}
+
+		if status, body := e.send(t, e.token, req); success(status) {
+			if public, _ := e.send(t, "", req); !success(public) {
+				t.Errorf("%s: answer to the job = %d %s, want a refusal", d.Pattern, status, body)
+			}
+		}
+	}
+}
+
+// TestJobTokenOwnJobInAnotherNamespace names the own job in a namespace that does not
+// hold it. The answer is 404, and the refusal writes a denied entry.
+func TestJobTokenOwnJobInAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+
+	status, body := e.send(t, e.token, gateReq{
+		method: http.MethodGet, path: "/api/dustpan/v1/namespaces/nope/jobs/job-1", body: "", scheme: schemeBearer,
+		user: "",
+	})
+	if status != http.StatusNotFound {
+		t.Errorf("answer = %d %s, want 404", status, body)
+	}
+
+	list, err := e.f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	denied := slices.ContainsFunc(list.Entries, func(entry audit.Entry) bool {
+		return entry.Action == string(identity.ActionJobRead) && entry.Outcome == audit.OutcomeDenied
+	})
+	if !denied {
+		t.Error("the installation log has no denied entry")
+	}
+}
+
+// wantRouteRefused wants 403 with the name of the route and the page of the list for
+// the job token. The answer never has the text of the path that can hold a secret.
+func (e gateEnv) wantRouteRefused(t *testing.T, req gateReq, route string) {
 	t.Helper()
 
 	status, body := e.send(t, e.token, req)
-	if status != http.StatusForbidden || !strings.Contains(body, routeListPage) {
-		t.Errorf("answer = %d %s, want 403 with %s", status, body, routeListPage)
+	if status != http.StatusForbidden || !strings.Contains(body, routeListPage) || !strings.Contains(body, route) {
+		t.Errorf("answer = %d %s, want 403 with %s and %s", status, body, route, routeListPage)
+	}
+
+	if strings.Contains(body, "secret-in-path") {
+		t.Errorf("answer = %s, want no text of the path", body)
 	}
 }
 

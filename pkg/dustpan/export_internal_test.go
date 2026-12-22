@@ -403,8 +403,19 @@ func OpenBuiltinPostgresForTest(dsn string) error {
 // this option: they show that the guards behind the list of routes stop a request
 // alone.
 func WithEveryJobTokenRoute() Option {
-	return func(cfg *settings) { cfg.jobTokenRoutes = []string{"/"} }
+	return func(cfg *settings) {
+		cfg.jobTokenRoutes, cfg.jobTokenGateRoutes = []string{"/"}, []string{"/"}
+	}
 }
+
+// WithOpenJobRouteGate opens the gate in front of the handlers and keeps the rule of
+// the routes, so that a test shows that the rule stops a request alone.
+func WithOpenJobRouteGate() Option {
+	return func(cfg *settings) { cfg.jobTokenGateRoutes = []string{"/"} }
+}
+
+// JobRouteCode returns the code of a route in the key of the limiter.
+func JobRouteCode(name string) string { return routeCode(name) }
 
 // ListedJobTokenRoutes returns the patterns of the routes that a job token may call.
 func ListedJobTokenRoutes() []string { return jobTokenRoutes() }

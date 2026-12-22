@@ -4,7 +4,7 @@ This guide lists the routes that a job token can call. Read it when a step or a
 hook of a job calls the server, or when the server answers this error:
 
 ```text
-a job token cannot call this route. The guide docs/guides/job-token-routes.md lists the routes for a job token.
+a job token cannot call the route GET /api/v2/state-versions. Use a route that docs/guides/job-token-routes.md lists, or call it with an access token.
 ```
 
 A job token is the credential that a job gets for its run. A step of a plan runs
@@ -19,6 +19,11 @@ person who started the job.
 
 Use a [personal or service token](access-tokens.md) with the smallest role that
 works. Do not give this token to a plan of a change that nobody has read.
+
+To manage OpenDustpan from a job, for example to change a setting or a grant, use an
+access token that has its own grants. A job token never gets these routes.
+
+A job token cannot restore an older version of the state.
 
 ## Read the job
 
@@ -54,8 +59,6 @@ sees them. The server answers 404 for each other job.
 | --- | --- |
 | `GET /api/stacks/{namespace}/{project}/{stack}` | Reads the stack. |
 | `GET /api/stacks/{namespace}/{project}/{stack}/export` | Reads the state. |
-| `GET /api/stacks/{namespace}/{project}/{stack}/export/{version}` | Reads one version of the state. |
-| `GET /api/stacks/{namespace}/{project}/{stack}/updates` | Lists the updates. |
 | `GET /api/stacks/{namespace}/{project}/{stack}/update/{update}` | Reads the progress of an update. |
 | `POST /api/stacks/{namespace}/{project}/{stack}/encrypt` | Encrypts a value. Needs the apply decision. |
 | `POST /api/stacks/{namespace}/{project}/{stack}/batch-encrypt` | Encrypts values. Needs the apply decision. |

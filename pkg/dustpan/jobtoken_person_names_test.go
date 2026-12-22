@@ -231,7 +231,7 @@ func TestJobTokenWritesUnderALockWithNoName(t *testing.T) {
 func TestJobTokenSeesTheJobOfAnUpdate(t *testing.T) {
 	t.Parallel()
 
-	e := setupJobTokenStateGate(t)
+	e := setupJobTokenGuards(t)
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
