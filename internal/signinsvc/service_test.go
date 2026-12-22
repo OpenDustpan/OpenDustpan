@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -395,6 +396,38 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 				t.Fatalf("a method error reached the principal service: %+v", w.signInInputs)
 			}
 		})
+	}
+}
+
+// TestMethodErrorLogHoldsNoRequestURL proves that the log line of a refused
+// sign-in keeps the cause of a failed request and drops its URL, which can hold a
+// ticket and a state. The method of the test keeps the URL in its error, as if
+// the guard of each method had failed.
+func TestMethodErrorLogHoldsNoRequestURL(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+
+	cause := &url.Error{
+		Op: "Get", URL: "https://cas.example/p3/serviceValidate?service=x%3Fstate%3Dthe-state&ticket=ST-the-ticket",
+		Err: errDriver,
+	}
+
+	var none session.Assertion
+
+	_, err := w.service(t).Complete(t.Context(),
+		requestOf(oidcProvider(), none, fmt.Errorf("%w: call: %w", session.ErrMethodUnavailable, cause)))
+	refusalOf(t, err)
+
+	got := w.logs.text()
+	if !strings.Contains(got, "sign-in refused") || !strings.Contains(got, errDriver.Error()) {
+		t.Fatalf("log = %q, want the refusal with its cause", got)
+	}
+
+	for _, secret := range []string{"ST-the-ticket", "the-state", "cas.example"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("log = %q holds %q", got, secret)
+		}
 	}
 }
 

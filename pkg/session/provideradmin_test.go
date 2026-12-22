@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -191,6 +192,7 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
 		Guard: nil, Logger: slog.New(slog.DiscardHandler),
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -484,6 +486,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Secrets: failSealer{}, Now: time.Now, Static: nil,
 		Guard: nil, Logger: slog.New(slog.DiscardHandler),
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -631,6 +634,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Secrets: xorSealer{},
 		Now: time.Now, Static: nil, Guard: path, Logger: slog.New(slog.DiscardHandler),
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -795,6 +799,7 @@ func newAlertFixture(t *testing.T) alertFixture {
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Secrets: xorSealer{},
 		Now: time.Now, Static: nil, Guard: nil, Logger: slog.New(slog.NewJSONHandler(buf, nil)),
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -904,6 +909,7 @@ func TestNewProviderAdminNeedsALogger(t *testing.T) {
 	_, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store:   newMemProviderConfigs(),
 		Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil, Logger: nil,
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if !errors.Is(err, session.ErrMissingDependency) {
 		t.Fatalf("provider admin with no logger = %v, want ErrMissingDependency", err)

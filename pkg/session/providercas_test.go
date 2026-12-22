@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -80,6 +81,62 @@ func TestValidateCASProviders(t *testing.T) {
 		if strings.Contains(err.Error(), "p@") || strings.Contains(err.Error(), "x=1") {
 			t.Errorf("%s: error %q holds a part of the server URL", name, err)
 		}
+	}
+}
+
+// refusedServerURLs are the CAS server URLs whose host the egress rules refuse.
+func refusedServerURLs() []string {
+	return []string{
+		"https://10.0.0.5/cas", "https://169.254.169.254/cas", "https://127.0.0.1/cas", "https://[::1]/cas",
+		"https://localhost/cas", "https://cas.localhost/cas", "https://192.168.1.1:8443/cas",
+	}
+}
+
+// TestProviderAdminRefusesACASServerAddress proves that a create and a change
+// refuse a CAS server URL that the egress rules refuse, and store and bind
+// nothing. A stored row with such a URL can still be disabled.
+func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
+	t.Parallel()
+
+	for _, serverURL := range refusedServerURLs() {
+		t.Run(serverURL, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAdminFixture(t)
+			in := corpInput()
+			in.ID, in.Mode, in.Issuer, in.ClientID, in.ClientSecret = "campus", session.ModeCAS, "", "", ""
+			in.Scopes, in.CASServerURL, in.CASSubjectAttribute = nil, serverURL, "employeeNumber"
+
+			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
+				t.Fatalf("create = %v, want ErrInvalidProvider of the egress rules", err)
+			}
+
+			if len(f.store.providers) != 0 || len(f.binder.issuers) != 0 {
+				t.Fatalf("the refused create left %v and %v", f.store.providers, f.binder.issuers)
+			}
+
+			in.CASServerURL = "https://cas.example/cas"
+
+			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			if err != nil {
+				t.Fatalf("create with a public name: %v", err)
+			}
+
+			change := session.ProviderChange{Version: p.Version, CASServerURL: &serverURL} //nolint:exhaustruct // Nil keeps.
+			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change); !errors.Is(err, egress.ErrRefused) {
+				t.Fatalf("change = %v, want a refusal of the egress rules", err)
+			}
+
+			p.CASServerURL = serverURL
+			f.store.providers[p.ID] = p
+			off := false
+			disable := session.ProviderChange{Version: p.Version, Enabled: &off} //nolint:exhaustruct // Nil keeps.
+
+			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable); err != nil {
+				t.Fatalf("disable of a stored row with the URL: %v", err)
+			}
+		})
 	}
 }
 

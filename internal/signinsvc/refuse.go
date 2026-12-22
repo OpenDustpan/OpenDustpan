@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -88,7 +90,7 @@ func (s *Service) methodFailed(ctx context.Context, req *Request) error {
 	err := req.MethodErr
 
 	s.cfg.Logger.WarnContext(ctx, "sign-in refused", slog.String("provider", req.Provider.ID),
-		slog.String("method", string(req.Provider.Kind)), slog.String("error", err.Error()))
+		slog.String("method", string(req.Provider.Kind)), slog.String("error", logText(err)))
 
 	if errors.Is(err, session.ErrSubjectDisabled) {
 		return s.subjectDisabled(ctx, req)
@@ -97,6 +99,23 @@ func (s *Service) methodFailed(ctx context.Context, req *Request) error {
 	return s.refuse(ctx, req, &refusal{
 		reason: methodReason(req.Provider.Kind, err), answer: AnswerFailed, idpSubject: "", cause: err,
 	})
+}
+
+// logText returns the text of err for the log. The text of a *url.Error holds the
+// URL of the request, and the query of that URL can hold a ticket, a state or a
+// code, so only the error inside it stays.
+//
+// Defense in depth: the CAS method keeps the URL out of its errors. This check
+// stays so that another method, or a change of that one, cannot write a value of
+// a sign-in to the log. It does not rely on the methods.
+func logText(err error) string {
+	text := err.Error()
+
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		text = strings.ReplaceAll(text, urlErr.Error(), "the request failed: "+urlErr.Err.Error())
+	}
+
+	return text
 }
 
 // methodReason returns the audit reason for the error err of a method of the

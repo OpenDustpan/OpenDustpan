@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -116,12 +117,45 @@ func TestStoredProvidersCASEgress(t *testing.T) {
 	}
 
 	got, ok, err := casLookup(f, srv, false).Provider(t.Context(), "campus")
-	if !errors.Is(err, egress.ErrRefused) || ok || got.Method != nil {
-		t.Fatalf("lookup of a loopback CAS server = %+v, %t, %v; want a refusal", got, ok, err)
+	if !errors.Is(err, egress.ErrRefused) || !errors.Is(err, session.ErrMethodUnavailable) || ok || got.Method != nil {
+		t.Fatalf("lookup of a loopback CAS server = %+v, %t, %v; want a refusal that the provider is not "+
+			"available", got, ok, err)
 	}
 
 	if n := srv.Validations(); n != 0 {
 		t.Fatalf("the CAS server got %d requests, want 0", n)
+	}
+}
+
+// TestProviderServiceRefusesACASServerOnLoopback proves that the provider service
+// of a server with no test option stores no CAS server on a loopback address.
+func TestProviderServiceRefusesACASServerOnLoopback(t *testing.T) {
+	t.Parallel()
+
+	var stores providerStores
+
+	newStoredFixtureWith(t, func(st providerStores) providerStores {
+		stores = st
+
+		return st
+	})
+
+	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("key wrapper: %v", err)
+	}
+
+	cfg := defaultSettings()
+	cfg.secretWrapper, cfg.now = wrapper, time.Now
+
+	admin, err := newProviderAdmin(cfg, stores)
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	_, err = admin.Create(t.Context(), adminEntry(), casInput("https://127.0.0.1/cas"))
+	if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
+		t.Fatalf("create = %v, want ErrInvalidProvider for the loopback address", err)
 	}
 }
 

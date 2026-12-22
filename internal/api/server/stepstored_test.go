@@ -12,6 +12,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -79,6 +80,7 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: configs, Secrets: stepSecrets{SecretSealer: nil},
 		Now: f.sessions.Now, Static: nil, Guard: nil, Logger: slog.New(slog.DiscardHandler),
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

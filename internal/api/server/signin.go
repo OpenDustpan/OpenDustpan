@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -163,7 +162,8 @@ type SignIn struct {
 type StoredProviders interface {
 	// Provider returns the enabled stored provider id. It returns false
 	// for an ID with no enabled stored provider, and an error when the
-	// store or the client secret fails.
+	// store fails. A provider that is stored and enabled, but whose method the
+	// server cannot make, is session.ErrMethodUnavailable.
 	Provider(ctx context.Context, id string) (SignInProvider, bool, error)
 }
 
@@ -332,6 +332,31 @@ func (h *Handler) failSignIn(ctx context.Context) {
 	}
 }
 
+// routeProvider returns the sign-in provider that the route of r names. It
+// returns errUnknownProvider for an ID with no enabled provider. For a stored
+// provider whose method the server cannot make, it writes a log line and an
+// audit entry of the refused sign-in, and returns errProviderDown.
+func (h *Handler) routeProvider(r *http.Request) (SignInProvider, error) {
+	ctx, id := r.Context(), r.PathValue("provider")
+
+	provider, ok, err := h.signIn.provider(ctx, id)
+
+	switch {
+	case errors.Is(err, session.ErrMethodUnavailable):
+		h.logger.WarnContext(ctx, "sign-in provider cannot start", slog.String("provider", id),
+			slog.String("error", err.Error()))
+		h.recordSignInDenial(ctx, r, "sign-in:"+id, reasonProviderBuild)
+
+		return provider, errProviderDown
+	case err != nil:
+		return provider, err
+	case !ok:
+		return provider, errUnknownProvider
+	default:
+		return provider, nil
+	}
+}
+
 // startSignIn stores a new sign-in request, binds the browser to it with
 // the sign-in cookie, and sends the browser to the identity provider. The
 // query parameter return names where the browser goes after the sign-in:
@@ -349,9 +374,9 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 
 	h.failSignIn(ctx)
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+	provider, err := h.routeProvider(r)
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -439,10 +464,10 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 		return
 	}
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
+	provider, err := h.routeProvider(r)
+	if err != nil {
 		h.failSignIn(ctx)
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -808,23 +833,33 @@ func classifySignIn(err error) (failure, bool) {
 // against login CSRF refused.
 const reasonOtherSite = "sign-in request of another site: not JSON, a foreign Origin or cross-site"
 
+// reasonProviderBuild is the audit reason of a sign-in through a stored
+// provider whose method the server cannot make.
+const reasonProviderBuild = "sign-in provider cannot start: the server log holds the cause"
+
 // recordOtherSiteSignIn writes the audit entry of a sign-in that the check
-// against login CSRF refused. The request has no principal yet, so the entry
+// against login CSRF refused.
+func (h *Handler) recordOtherSiteSignIn(ctx context.Context, r *http.Request, actor string) {
+	h.recordSignInDenial(ctx, r, actor, reasonOtherSite)
+}
+
+// recordSignInDenial writes the audit entry of a sign-in that a sign-in route
+// refused for reason before a method ran. The request has no principal yet, so the entry
 // names actor, the sign-in route. The limiter of the denial recorder bounds
 // the entries: under a burst it writes the first refusal of each window and
 // counts the others.
-func (h *Handler) recordOtherSiteSignIn(ctx context.Context, r *http.Request, actor string) {
+func (h *Handler) recordSignInDenial(ctx context.Context, r *http.Request, actor, reason string) {
 	var p identity.Principal
 
 	p.Subject = actor
 
 	// The limiter keys the entry by the client address and by the actor, which
-	// is the sign-in route of a configured provider or the password route. The
-	// actor comes from the server configuration, never from the request, so the
+	// is the sign-in route of a provider that exists or the password route. The
+	// actor names no text that only the request holds, so the
 	// caller cannot open a new key with it. One client cannot hide the refusal
 	// of another, and a refusal of one route does not hide that of another.
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
-		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reasonOtherSite,
+		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	}, denials.KeyHint{Code: actor, ByClient: true})
 }

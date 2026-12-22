@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -137,8 +138,13 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 }
 
 // casMethod makes the CAS method of p, as the server does for the cas mode. It
-// trusts the certificate of the CAS server of the test.
+// trusts the certificate of the CAS server of the test. An environment with no
+// CAS server cannot make the method, as a server that refuses the settings.
 func (s testStored) casMethod(p *session.ProviderConfig) (*casauth.Method, error) {
+	if s.cas.server == nil {
+		return nil, fmt.Errorf("%w: the environment has no CAS server", session.ErrMethodUnavailable)
+	}
+
 	return casauth.New(casauth.Config{
 		TLS: tlspolicy.Policy{}, Enabled: func(context.Context) (bool, error) { return true, nil },
 		Tickets: s.tickets, Now: s.now, RootCAs: s.cas.server.RootCAs(), Resolver: nil,
@@ -264,6 +270,8 @@ func newProviderEnvLockout(
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
 				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),
+				// The CAS server of a test is on a loopback address.
+				Egress: egress.Rules{Allow: nil, LoopbackForTests: true},
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)

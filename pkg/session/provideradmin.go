@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -124,7 +125,9 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // Guard is the rule of the settings that each update, disable and delete
 // applies in its transaction, for example that a sign-in path remains; nil
 // makes the store apply its strictest rule. Logger gets the alert of each
-// change of a stored provider.
+// change of a stored provider. Egress holds the address rules that a create and
+// a change apply to the server URL of a CAS provider, the same rules as the
+// requests to that server. The zero value lets only a public address pass.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Secrets SecretSealer
@@ -132,6 +135,7 @@ type ProviderAdminConfig struct {
 	Guard   setting.Guard
 	Logger  *slog.Logger
 	Static  []string
+	Egress  egress.Rules
 }
 
 // ProviderAdmin manages the sign-in providers that the API keeps. The store
@@ -147,6 +151,7 @@ type ProviderAdmin struct {
 	static  []string
 	guard   setting.Guard
 	logger  *slog.Logger
+	egress  egress.Rules
 }
 
 // NewProviderAdmin returns a ProviderAdmin. Store, Secrets and Logger
@@ -169,7 +174,7 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 
 	return &ProviderAdmin{
 		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard, logger: cfg.Logger,
+		guard: cfg.Guard, logger: cfg.Logger, egress: cfg.Egress,
 	}, nil
 }
 
@@ -241,7 +246,7 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		p.SealedSecret = []byte{0}
 	}
 
-	if err := p.Validate(); err != nil {
+	if err := a.validate(p); err != nil {
 		return ProviderConfig{}, err
 	}
 
@@ -309,7 +314,7 @@ func (a *ProviderAdmin) Update(
 	// no field. A stored row that the current rules refuse, from an older
 	// version or a restored backup, must still be possible to disable.
 	// Any other change validates the whole merged row.
-	disable, err := checkMerged(old, p, c)
+	disable, err := a.checkMerged(old, p, c)
 	if err != nil {
 		return ProviderConfig{}, err
 	}
@@ -326,12 +331,12 @@ func (a *ProviderAdmin) Update(
 // checkMerged reports whether c only disables the provider, and validates the
 // merged row p when it does not. A change that only disables the provider
 // sets no field, so it checks no field.
-func checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
+func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
 	if disablesOnly(old, p, c) {
 		return true, nil
 	}
 
-	return false, p.Validate()
+	return false, a.validate(p)
 }
 
 // disablesOnly reports whether the change from old to p, made by c, sets the

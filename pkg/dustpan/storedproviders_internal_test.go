@@ -49,6 +49,8 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 
 	cfg := defaultSettings()
 	cfg.namespaceStore, cfg.secretWrapper, cfg.now = st, wrapper, time.Now
+	// The provider service stores a CAS server of a test, on a loopback address.
+	cfg.signInLoopback = true
 	cfg.oidcProviders = []OIDCProvider{{
 		HTTPClient: nil, ID: "corp", DisplayName: "", Issuer: "https://corp.example", ClientID: "c", ClientSecret: "s",
 		Scopes: nil, AutoCreate: true,

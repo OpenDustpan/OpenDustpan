@@ -283,6 +283,81 @@ func TestFinishRefusesAServiceMismatch(t *testing.T) {
 	}
 }
 
+// TestFinishErrorHoldsNoTicket proves that the error of a validation request that
+// fails holds neither the ticket nor the state: for a server that is down and for
+// one that is slow.
+func TestFinishErrorHoldsNoTicket(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]castest.Answer{
+		"the server is down": castest.AnswerSuccess, "the server is slow": castest.AnswerSlow,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+			cb := s.issue(t, s.begin(t, false), alice(), answer)
+
+			if answer != castest.AnswerSlow {
+				s.srv.Close()
+			}
+
+			a, err := s.method.Finish(t.Context(), cb)
+			refused(t, a, err, session.ErrMethodUnavailable)
+
+			for _, secret := range []string{cb.Ticket, cb.State, "ticket=", "serviceValidate"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("the error %q holds %q", err, secret)
+				}
+			}
+		})
+	}
+}
+
+// TestParseErrorQuotesNoAnswer proves that the error of an answer that is not
+// valid XML, or not a CAS response, quotes no text of the answer. A hostile CAS
+// server can put the ticket there.
+func TestParseErrorQuotesNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	const ticket = "ST-the-ticket"
+
+	for name, body := range map[string]string{
+		"an entity":        "<a>&" + ticket + ";</a>",
+		"the root element": "<" + ticket + "></" + ticket + ">",
+		"the end tag":      "<a></" + ticket + ">",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := casauth.ParseResponse([]byte(body))
+			if !errors.Is(err, casauth.ErrAnswer) || strings.Contains(err.Error(), ticket) {
+				t.Fatalf("ParseResponse() = %v, want ErrAnswer with no text of the answer", err)
+			}
+		})
+	}
+}
+
+// TestFinishRefusesASubjectWithOuterSpaces proves that the method refuses a
+// subject that starts or ends with a space, and does not make it another
+// subject.
+func TestFinishRefusesASubjectWithOuterSpaces(t *testing.T) {
+	t.Parallel()
+
+	for _, subject := range []string{" alice-0001", "alice-0001 ", "\u00a0alice-0001", " "} {
+		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+			p := alice()
+			p.Subject = subject
+
+			a, err := s.method.Finish(t.Context(), s.issue(t, s.begin(t, false), p, castest.AnswerSuccess))
+			refused(t, a, err, session.ErrMethodAnswer)
+		})
+	}
+}
+
 // TestFinishSendsNoPGTURL is layer 3 of the request: the method never asks
 // for a proxy-granting ticket.
 func TestFinishSendsNoPGTURL(t *testing.T) {

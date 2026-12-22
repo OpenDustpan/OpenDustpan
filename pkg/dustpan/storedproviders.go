@@ -29,9 +29,9 @@ func WithSignInHTTPClient(c *http.Client) Option {
 	return func(o *settings) { o.signInHTTPClient = c }
 }
 
-// WithSignInLoopbackForTests lets the server reach the CAS server of a stored
-// provider on a loopback address, with a certificate of roots, for tests. The
-// egress rules refuse loopback otherwise. No flag and no setting reaches it.
+// WithSignInLoopbackForTests lets the server store and reach a CAS server on a
+// loopback address, with a certificate of roots, for tests. The egress rules
+// refuse loopback otherwise. No flag and no setting reaches it.
 func WithSignInLoopbackForTests(roots *x509.CertPool) Option {
 	return func(o *settings) { o.signInLoopback, o.signInRoots = true, roots }
 }
@@ -65,13 +65,19 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
-		Logger: cfg.logger,
+		Logger: cfg.logger, Egress: signInEgress(cfg.signInLoopback),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sign-in provider service: %w", err)
 	}
 
 	return admin, nil
+}
+
+// signInEgress returns the address rules of the server URL of a stored provider
+// and of the requests to it: public addresses only, and the loopback for tests.
+func signInEgress(loopback bool) egress.Rules {
+	return egress.Rules{Allow: nil, LoopbackForTests: loopback}
 }
 
 // storedProviders finds the enabled sign-in providers of the API for the
@@ -118,7 +124,7 @@ func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
 	return &storedProviders{
 		admin: cfg.Admin, http: cfg.HTTPClient, tls: cfg.TLS, now: cfg.Now, tickets: cfg.Tickets,
 		roots: cfg.RootCAs, cache: map[string]cachedProvider{}, base: cfg.Base,
-		rules: egress.Rules{Allow: nil, LoopbackForTests: cfg.Loopback}, mu: sync.Mutex{},
+		rules: signInEgress(cfg.Loopback), mu: sync.Mutex{},
 	}
 }
 
@@ -160,9 +166,11 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 		return cached.provider, true, nil
 	}
 
+	// The build names its failure ErrMethodUnavailable, so the sign-in routes
+	// answer that the provider is not available and record the refusal.
 	provider, err := s.build(ctx, &p)
 	if err != nil {
-		return none, false, err
+		return none, false, fmt.Errorf("%w: %w", session.ErrMethodUnavailable, err)
 	}
 
 	s.mu.Lock()
