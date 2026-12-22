@@ -202,15 +202,8 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 			return err
 		}
 
-		u.Version = locked.Version
-		if u.Mutates() {
-			if lockErr := refuseStartUnderManualLock(ctx, q, u.Ref); lockErr != nil {
-				return lockErr
-			}
-
-			if u.Version, err = allocateVersion(ctx, q, locked.ID); err != nil {
-				return err
-			}
+		if u.Version, err = startVersion(ctx, q, u, locked.ID, locked.Version); err != nil {
+			return err
 		}
 
 		if err := saveUpdate(ctx, q, u, locked.ID); err != nil {
@@ -226,6 +219,23 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	}
 
 	return u, nil
+}
+
+// startVersion returns the version of the update u that starts on the stack
+// stackID, which is at version current: a new version for a mutating update,
+// which a manual lock refuses, and current for any other update.
+func startVersion(
+	ctx context.Context, q *db.Queries, u stack.Update, stackID string, current int64,
+) (int64, error) {
+	if !u.Mutates() {
+		return current, nil
+	}
+
+	if err := refuseStartUnderManualLock(ctx, q, u.Ref); err != nil {
+		return 0, err
+	}
+
+	return allocateVersion(ctx, q, stackID)
 }
 
 // refuseStartUnderManualLock returns an error that matches
