@@ -107,8 +107,10 @@ type phaseResponse struct {
 }
 
 type stepRecordResponse struct {
-	Name       string     `json:"name"`
-	ExitCode   int        `json:"exitCode"`
+	Name string `json:"name"`
+	// ExitCode is the exit code of the step. It is null while the step has no
+	// result: it runs, or its runner stopped before it reported the end.
+	ExitCode   *int       `json:"exitCode"`
 	StartedAt  *time.Time `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	Log        *logRef    `json:"log,omitempty"`
@@ -456,8 +458,13 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	for i := range p.Steps {
 		s := &p.Steps[i]
 		rec := stepRecordResponse{
-			Name: s.Name, ExitCode: s.ExitCode, StartedAt: timeOrNil(s.StartedAt), FinishedAt: timeOrNil(s.FinishedAt),
-			Log: nil, CleanupMode: cleanupModeOf(s.CleanupMode), RunAs: runAsOf(s.RunAs),
+			Name:        s.Name,
+			ExitCode:    exitCodeOf(s),
+			StartedAt:   timeOrNil(s.StartedAt),
+			FinishedAt:  timeOrNil(s.FinishedAt),
+			Log:         nil,
+			CleanupMode: cleanupModeOf(s.CleanupMode),
+			RunAs:       runAsOf(s.RunAs),
 		}
 
 		if l := s.Log; l != nil {
@@ -547,6 +554,16 @@ func cleanupModeOf(m job.CleanupMode) string {
 	}
 
 	return string(mode)
+}
+
+// exitCodeOf returns the exit code of s, or nil for a step that has no result. A
+// stored step with no end holds the code 0, which is not a result.
+func exitCodeOf(s *job.StepRecord) *int {
+	if s.FinishedAt.IsZero() {
+		return nil
+	}
+
+	return &s.ExitCode
 }
 
 // runAsOf returns the response form of r, or nil for none.

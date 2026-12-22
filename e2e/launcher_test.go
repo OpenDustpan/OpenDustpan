@@ -135,7 +135,7 @@ type launcherPhase struct {
 // launcherStep is the record of a step of launcherPhase.
 type launcherStep struct {
 	Name        string       `json:"name"`
-	ExitCode    int          `json:"exitCode"`
+	ExitCode    *int         `json:"exitCode"`
 	CleanupMode string       `json:"cleanupMode"`
 	Log         *launcherLog `json:"log"`
 }
@@ -160,8 +160,12 @@ func checkLauncherJob(body string) error {
 	names := make([]string, 0, len(doc.Phases[0].Steps))
 
 	for _, s := range doc.Phases[0].Steps {
-		if s.ExitCode != 0 || s.Log == nil || !s.Log.Closed {
-			return fmt.Errorf("%w: step %s: exit %d, log %+v", errLauncherRun, s.Name, s.ExitCode, s.Log)
+		if s.ExitCode == nil {
+			return fmt.Errorf("%w: step %s has no result", errLauncherRun, s.Name)
+		}
+
+		if *s.ExitCode != 0 || s.Log == nil || !s.Log.Closed {
+			return fmt.Errorf("%w: step %s: exit %d, log %+v", errLauncherRun, s.Name, *s.ExitCode, s.Log)
 		}
 
 		if s.CleanupMode != "subreaper" {
