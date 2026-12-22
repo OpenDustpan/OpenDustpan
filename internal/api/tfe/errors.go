@@ -145,9 +145,8 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	}
 
 	class := classify(err)
-	if errors.Is(err, workspace.ErrLockedByOther) && !holdername.Shown(ctx) {
-		// The error text of the domain names the holder of the lock.
-		class.detail = workspace.ErrLockedByOther.Error()
+	if text, ok := hiddenHolderText(ctx, err); ok {
+		class.detail = text
 	}
 
 	if class.status == http.StatusInternalServerError {
@@ -169,6 +168,32 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	}
 
 	h.writeClassError(ctx, w, class)
+}
+
+// hiddenHolderText returns the text of a refusal by a lock for a caller that may not
+// see its holder: the refusal with the job of the lock, or with another-principal.
+// The text of the domain names the holder. It returns false for a caller that may see
+// the holder, and for an error that names no holder.
+func hiddenHolderText(ctx context.Context, err error) (string, bool) {
+	lock, ok := workspace.RefusingLock(err)
+	if !ok || lock.Holder == "" || holdername.Shown(ctx) {
+		return "", false
+	}
+
+	text := "the lock of the workspace refuses the request"
+
+	// ErrLockTokenMismatch wraps ErrLockedByOther, so it comes first.
+	for _, sentinel := range []error{
+		workspace.ErrLockTokenMismatch, workspace.ErrLockedByOther, workspace.ErrLocked, workspace.ErrLockMismatch,
+	} {
+		if errors.Is(err, sentinel) {
+			text = sentinel.Error()
+
+			break
+		}
+	}
+
+	return text + ": held by " + holdername.Name(ctx, lock.Holder, lock.JobID), true
 }
 
 // writeManualLock answers 409 for a request that a manual lock refuses, with

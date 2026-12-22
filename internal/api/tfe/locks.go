@@ -62,10 +62,9 @@ func lockConflictDetail(id workspace.ID, holder string) string {
 }
 
 // refusingHolder returns the holder of the lock that refused err, as the caller
-// of ctx may see it. The domain
-// names that lock in its refusal, as the refusing revision held it. A
-// refusal without one, such as a lost compare-and-swap of the store, reads
-// the workspace again.
+// of ctx may see it. The domain names that lock in its refusal, as the refusing
+// revision held it. A refusal without one, such as a lost compare-and-swap of the
+// store, reads the workspace again.
 func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
 	if lock, ok := workspace.RefusingLock(err); ok {
 		return holdername.Name(ctx, lock.Holder, lock.JobID)
@@ -89,8 +88,8 @@ func lockConflict(id workspace.ID, holder string) errorClass {
 }
 
 // lockHolder returns the stored workspace and the holder of its lock, as the
-// caller of ctx may see it. The holder is "" when the workspace is unlocked. It returns the read error, and
-// no workspace, when the workspace cannot be read.
+// caller of ctx may see it. The holder is "" when the workspace is unlocked. It
+// returns the read error, and no workspace, when the workspace cannot be read.
 func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Workspace, string, error) {
 	ws, err := h.workspaces.GetByID(ctx, id)
 	if err != nil {
