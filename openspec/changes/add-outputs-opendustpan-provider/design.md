@@ -1,14 +1,16 @@
 ## Structure
 
-- **One way to a value.** `outputsharesvc.AttachmentReader` loads the outputs, runs the final
-  check with the names that it loaded, and answers only the outputs that the decision shares
+- **One way to a value.** `outputsharesvc.Reader` loads the outputs, runs the final check of the
+  `Checker` with the names that it loaded, and answers only the outputs that the decision shares
   (`name-outputs-in-sharing-rules`). The adapter gets this reader and not the port
   `outputshare.Outputs`. So no adapter can read an output with no check.
 - **No path for a secret.** `outputshare.Outputs` answers no value for a secret output, and this
   change adds no port that does. So a mistake in the adapter cannot send one.
-- **The stored job, and no token.** The open comes before the server makes the job token, so no
-  principal and no job-ID claim exist. The reader takes the ID of the job, and reads the unit, the
-  ref and the pins from the job store. No caller can give it another unit or another authority.
+- **The `Checker` decides, from a reference.** As ADR 273 decision 5 says, the caller gives only
+  `ReadRequest.Attachment`, and the `Checker` reads the attachment, the producer and the authority
+  through the port `Attachments`. One thing differs: the open comes before the server makes the job
+  token. So the ID of the job comes from the claim of the job session, which the credentials route
+  checked, and not from a job token. The open question 2 is about this.
 - **The ID and not the name.** The open reads the stored ID of the unit. It never looks up
   the text of `unit`.
 
@@ -19,7 +21,7 @@
 type UnitRead struct {
 	Block string          // the name of the block
 	Key   string          // the key under with.units
-	Unit  identity.Object // with its stable ID
+	Unit  identity.Object // with its stable ID; the name is that of the save, for people only
 }
 
 // Revision gets Units []UnitRead, in the order of the block and the key.
@@ -51,16 +53,25 @@ type BlockStart struct {
 }
 
 type BlockOpen struct {
-	Job       string             // the stored job, or empty for a direct open
-	Principal identity.Principal // for a direct open only
-	Blocks    []PinnedBlock
+	Namespace    namespace.Name
+	Job          string             // the stored job, or empty for a direct open
+	RefProtected bool               // from the stored spec of the job
+	Principal    identity.Principal // for a direct open only
+	Blocks       []PinnedBlock
 }
 
+// PinnedBlock is one block of a fixed revision. Attachment, Object and Authority are those of
+// profile.Fixed, because a detach does not change a job that runs. They are zero for a direct open.
 type PinnedBlock struct {
-	Attachment Attachment // zero for a direct open
+	Attachment AttachmentID
+	Object     identity.Object
+	Authority  string // the stable ID of a principal
 	Profile    ID
 	Revision   int
 	Block      string
+	Use        string         // the provider
+	With       map[string]any // the evaluated inputs
+	Timeout    time.Duration
 	Units      []UnitRead
 }
 
@@ -68,29 +79,44 @@ type PinnedBlock struct {
 // Output gets HoldsSecret bool: the value has the marker of a secret inside an object or a
 // list. The source of each tool sets it, because only the source knows its marker.
 //
-// ReadRequest loses Attachment. A read by an attachment has no request of a caller, so it goes
-// through the AttachmentReader and not through Checker.CheckRead. The port Attachments stays.
+// ReadRequest gets Job string: the stored job of a read by an attachment, from the claim of the
+// job session. A request with Attachment and Job has a zero Caller, and is ReadByAttachment. The
+// checker refuses with ErrInvalid each other mix of Attachment, Job and Caller.
 
 // internal/outputsharesvc
-type JobRead struct {
+type AttachmentRead struct {
 	Namespace namespace.Name
 	Job       string
 	Ref       outputshare.AttachmentRef
 	Producer  identity.Object // with its stable ID
 }
 
-// Read answers the shared outputs for a stored job. It returns a *outputshare.DeniedError,
-// ErrNoState, outputshare.ErrStateMoved, outputshare.ErrClientEncrypted.
-func (r *AttachmentReader) Read(ctx context.Context, in JobRead) ([]outputshare.Output, error)
+// ReadForAttachment answers the shared outputs for a stored job. It returns a
+// *outputshare.DeniedError, ErrNoState, outputshare.ErrStateMoved,
+// outputshare.ErrClientEncrypted, outputshare.ErrUnknownProducer.
+func (r *Reader) ReadForAttachment(ctx context.Context, in AttachmentRead) (Result, error)
 
-type StartRead struct {
-	Unit       identity.Object        // the unit of the job, with its stable ID
-	Attachment outputshare.Attachment // as FixForUnit resolved it
+// Read stays, for a direct open: it reads with the grants of the principal.
+
+type AttachmentStart struct {
+	Unit      identity.Object // the unit of the job, with its stable ID
+	Object    identity.Object // the object of the attachment
+	Authority string
+	Producer  identity.Object
 }
 
-// CheckStart decides the read with the live rules and grants. It loads no value.
-func (r *AttachmentReader) CheckStart(ctx context.Context, in StartRead) error
+// CheckAttachmentStart decides the read with the live rules and grants. It loads no value and
+// writes no entry: the job start writes the entry of its refusal.
+func (r *Reader) CheckAttachmentStart(ctx context.Context, in AttachmentStart) error
 ```
+
+The checker gets the port `profile.Authorities` of `open-profiles-in-runner-jobs`, which answers the
+live principal of an authority. A checker with no such port refuses each read by an attachment.
+
+The profile service fills `BlockOpen` from the stored job: `OpenForJob` has the namespace and the job,
+and it gets the protection of the ref from the spec. The job ID comes only from the claim of the job
+session. The reader finds the present name of a producer by its stable ID, as it does for a read by
+a job on main.
 
 Which condition each entry point checks:
 
@@ -103,6 +129,7 @@ Which condition each entry point checks:
 | A sharing rule names the unit | yes | yes | - |
 | A rule shares the output | no, it depends on the state | yes | - |
 | `unit:read-outputs` | the authority | the authority | the caller |
+| The source has a state, and the client did not encrypt it | yes | yes | yes |
 
 A block that names the unit of the job itself needs no sharing rule, as a read with a job token on
 main. The authority still needs the action.
@@ -147,14 +174,15 @@ Inputs of the block:
 | `units.<key>.outputs` | 1 to 100 names of outputs, each at most 256 bytes and each one time. |
 
 Stored schema, both dialects, table `profile_revision_units`: `namespace_id`,
-`profile_id`, `number`, `block`, `unit_key`, `tool`, `unit_id`, all text except `number`
-(integer). Primary key: the first five columns. Foreign key: the revision. No foreign key
+`profile_id`, `number`, `block`, `unit_key`, `tool`, `unit_id`, `unit_name`, all text except `number`
+(integer). `unit_name` is the name at the save. Only messages use it, for example when the source is gone. Primary key: the first five columns. Foreign key: the revision. No foreign key
 to the unit: a purge of the source unit must not change a revision, and the next open
 fails. The table is in `backup.Tables` and in the portable spec.
 
 A save and a create resolve each name. **A rollback copies the stored IDs** of the revision that it
 brings back, and resolves no name. So a rollback never binds a profile to another unit that has the
-old name. The next open names a source that is gone. A person who wants the new unit saves the profile.
+old name. It checks the author on each source that exists, and skips a source that is gone: there is
+nothing to read, and the next open names it. A person who wants the new unit saves the profile.
 
 ## Errors
 
@@ -182,6 +210,9 @@ and it does not tell a job more than the outputs route does. The message gives t
 "block network: opentofu:acme/network does not share output db_password with this unit. The output does
 not exist, no sharing rule shares it, or it is secret. This provider reads plain outputs only."
 
+**A direct open** has no unit and no rule, and the caller can read the outputs. So a missing output gives
+`provider.ErrRemoteNotFound` with the message "opentofu:acme/network has no output db_password".
+
 **A secret output.** The adapter knows it only when a rule names it as a secret, or for a direct open.
 Then the message is: "block network: output db_password of opentofu:acme/network is secret.
 outputs/opendustpan does not support a secret output yet."
@@ -198,13 +229,17 @@ of this table replace it.
    narrowed during step 2 counts here.
 4. The final check writes the audit entry. When the write fails, the open answers no value.
 
-A state that moved between step 1 and step 2 starts the read again one time.
+A state that moved before step 4 starts the read again one time. It is not a denial: it writes no denied
+entry and does not count toward the limit.
 
 ## Audit
 
-- An allowed open writes one entry for each source unit of a block. It names the source unit with its
-  ID, the state ID, the outputs of the answer, the rules that gave them, the unit of the job, the job,
-  the attachment and the authority.
+- An allowed open by a job writes one entry for each source unit of a block. It names the source unit
+  with its ID, the state ID, the outputs of the answer, the rules that gave them, the unit of the job,
+  the job, the attachment and the authority. When a later part of the open fails, the entry stays: it
+  says that the server read the outputs, and the entry of the open says that it failed.
+- An allowed direct open writes no entry for a source unit, as each read by a principal on main. The
+  entry of the open itself names the source units with their IDs, the state IDs and the outputs.
 - A denied open writes a denied entry with the check that denied. The limit on denied reads of
   `output-sharing` applies, with the job as its key. Above the limit the open still fails, and no
   entry is written.

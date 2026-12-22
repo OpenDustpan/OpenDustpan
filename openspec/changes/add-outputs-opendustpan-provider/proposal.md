@@ -95,10 +95,11 @@ rule shares).
   "**A job open needs both rules.**" The change does each. It refuses a secret
   output, which ADR 207 allows, until the question on ADR 393 decision 6 has an answer.
 - **ADR 273 decision 5** (changed by ADR 393): "check 2 uses `unit:read-outputs` in
-  place of `unit:read`." So this change checks `unit:read-outputs`. "The `Checker`
-  does not trust the reference." The change keeps this. ADR 273 reads the job from the job-ID
-  claim of the job token. Here the server opens the profile before it makes that token, so the
-  reader takes the ID of the stored job from the job session. It checks each other point.
+  place of `unit:read`." So this change checks `unit:read-outputs`. "the profile service passes only
+  a reference (`ReadRequest.Attachment`)" and "The `Checker` does not trust the reference." The change
+  keeps both. **One point departs from the text:** ADR 273 reads the attachment "for the job of the
+  job-ID claim of the job token". The server opens the profile before it makes that token, so the ID
+  comes from the claim of the job session. Open question 2 asks for the decision.
 - **ADR 393** (owner): decision 5, "The producer can limit a rule to chosen fields." Decision 1, a rule stores stable IDs. Decision 3, "Check 2 of ADR 273 decision
   5 stays for reads inside one namespace only." Decision 7, a linked unit carries a
   read across a boundary. The change follows each. No secret value leaves the
@@ -133,6 +134,10 @@ rule shares).
    the port has only a free map of claims. `BlockError` must also pass three more error
    classes. `design.md` proposes a change. Decides: the
    owner of the port, `add-profile-provider-port-its`.
+2. **The source of the job ID.** ADR 273 decision 5 names the claim of the job token, and no such
+   token exists at the open. Proposal: the claim of the job session, which the credentials route
+   checks. `openspec/project.md` asks for an RFC when a change conflicts with an ADR. Decides: the
+   project lead, who says if this point needs an RFC.
 
 Considered and answered:
 
@@ -144,5 +149,6 @@ Considered and answered:
 - A rollback copies the stored unit IDs. It never binds the profile to a new unit that has the old name.
 - A block that names the unit of the job itself: no sharing rule, as on main, and the authority still
   needs the action.
+- A rollback skips a source that is gone, and checks the author on each other one.
 - A direct open by a person: the grants of the caller decide, and no sharing rule applies
   (ADR 273 decision 2).

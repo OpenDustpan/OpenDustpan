@@ -16,8 +16,12 @@ When an open runs a block `outputs/opendustpan`, the server SHALL answer the nam
 - **THEN** the job start fails and names the source unit
 
 #### Scenario: Missing output
-- **WHEN** the output does not exist, no rule shares it, or it is a secret that no rule names
+- **WHEN** a job opens the block, and the output does not exist, no rule shares it, or it is a secret that no rule names
 - **THEN** the open fails with one message for the three causes, and answers no value
+
+#### Scenario: Missing output in a direct open
+- **WHEN** a person opens the profile and the output does not exist
+- **THEN** the open fails and says that the source unit has no such output
 
 #### Scenario: State that moves
 - **WHEN** a new state comes in during the read, and again during the second read
@@ -44,7 +48,11 @@ The server SHALL store the stable ID of each source unit with the revision, and 
 
 #### Scenario: Rollback after the source was made again
 - **WHEN** a person rolls a profile back to a revision whose source unit was deleted and made again with the same name
-- **THEN** the new revision keeps the old ID, and the next open fails and names the reference
+- **THEN** the rollback succeeds, the new revision keeps the old ID, and the next open fails and names the reference
+
+#### Scenario: Rollback with no read of the source
+- **WHEN** a person rolls a profile back and does not hold `unit:read-outputs` on a source unit that exists
+- **THEN** the rollback answers 403, stores no revision and writes a denied audit entry
 
 ### Requirement: An attach checks the source units
 The server SHALL refuse an attach and a re-authorize when the caller does not hold `unit:read-outputs` on each source unit of the profile and of each profile that it imports.
@@ -102,7 +110,7 @@ The server SHALL refuse a block `outputs/opendustpan` for a job whose ref is not
 - **THEN** the open fails and names the block, and the server reads no state
 
 ### Requirement: Each read has an audit entry
-The server SHALL write one audit entry for each source unit of each allowed open, and MUST NOT answer a value when the write fails. A denied open SHALL write a denied entry within the limit on denied reads.
+The server SHALL write one audit entry for each source unit of each allowed open by a job, and the entry of a direct open SHALL name the source units and the outputs. The server MUST NOT answer a value when the write fails. A denied open SHALL write a denied entry within the limit on denied reads.
 
 #### Scenario: Entry of a read
 - **WHEN** a job reads two source units through one block

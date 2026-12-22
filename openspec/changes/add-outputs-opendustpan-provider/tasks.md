@@ -2,15 +2,15 @@
 
 - [ ] 1.1 The inputs of the block, with one hostile row for each rule of the table "Inputs of the block" and for a flag. Removal test: `TestUnitOutputsInputs`. Check: `go test -run TestUnitOutputsInputs ./pkg/profile/...`.
 - [ ] 1.2 `Revision.Units` and the table `profile_revision_units` in both baselines, in `backup.Tables` and in the portable spec. `profiletest` cases before the adapters: a unit ID of another namespace, a purge of the source, and `TestRollbackKeepsUnits` with a source that was made again. Check: the profile and backup conformance suites on both stores.
-- [ ] 1.3 A create and a save resolve each unit and check the author. A rollback checks the author on the stored IDs. Removal and denial entry test: `TestSaveUnitOutputs`. Check: `go test -run TestSaveUnitOutputs ./pkg/profile/profiletest/`.
+- [ ] 1.3 A create and a save resolve each unit and check the author. A rollback checks the author on each stored ID that still exists. Removal and denial entry tests: `TestSaveUnitOutputs` and `TestRollbackUnitOutputs`. Check: `go test -run 'TestSaveUnitOutputs|TestRollbackUnitOutputs' ./pkg/profile/profiletest/`.
 - [ ] 1.4 An attach and a re-authorize check the caller on each source, also of an imported profile. Removal and denial entry test: `TestAttachUnitOutputs`. Check: `go test -run TestAttachUnitOutputs ./pkg/profile/profiletest/`.
 
 ## 2. The read by an attachment
 
 - [ ] 2.1 `outputshare.Output.HoldsSecret`, set by the sources of both tools. A plain object with the shape of the Pulumi marker is not a secret. Check: the cases of `outputsharetest` on both tools.
 - [ ] 2.2 The adapter of `outputshare.Attachments` reads the pins of the job, on both stores. Check: the suite of `outputsharetest`, with an older revision, another attachment of the same profile and another job.
-- [ ] 2.3 `AttachmentReader.CheckStart`. Removal and denial entry test: `TestAttachmentStart`. Check: `go test -run TestAttachmentStart ./internal/outputsharesvc/`.
-- [ ] 2.4 `AttachmentReader.Read`, for a stored job. Removal and denial entry tests: `TestAttachmentReadRule`, `TestAttachmentReadAuthority` and `TestAttachmentReadReference`. Each table lets the other check pass. `TestAttachmentReadState` covers a renamed source, a source that was made again, no state, a state that the client encrypted, a state that moved one time and two times, and a rule that was narrowed during the load. `TestAttachmentReadDenialLimit` covers the limit. Check: `go test -run TestAttachmentRead ./internal/outputsharesvc/`.
+- [ ] 2.3 `Reader.CheckAttachmentStart`, which writes no entry. Removal test: `TestAttachmentStart`. Task 3.3 has the test of the denied entry. Check: `go test -run TestAttachmentStart ./internal/outputsharesvc/`.
+- [ ] 2.4 `ReadRequest.Job` and `Reader.ReadForAttachment`, through the `Checker`. `TestAttachmentReadRequest` refuses each other mix of `Attachment`, `Job` and `Caller`. Removal and denial entry tests: `TestAttachmentReadRule`, `TestAttachmentReadAuthority` and `TestAttachmentReadReference`. Each table lets the other check pass. `TestAttachmentReadState` covers a renamed source, a source that was made again, no state, a state that the client encrypted, a state that moved one time and two times, and a rule that was narrowed during the load. `TestAttachmentReadDenialLimit` covers the limit. Check: `go test -run TestAttachmentRead ./internal/outputsharesvc/`.
 
 ## 3. The provider
 
