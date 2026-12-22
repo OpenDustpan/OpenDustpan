@@ -92,8 +92,8 @@ func (s *service) checkStartWrite(ctx context.Context, a Actor, req *StartReques
 	}
 	if f := origin.follows; f != nil {
 		needs = append(needs, RequestRequirements(req, j.Spec.Unit)...)
-		if s.authorizeAll(ctx, a, needs) != nil {
-			return identity.ErrDenied
+		if err = s.authorizeAll(ctx, a, needs); err != nil {
+			return s.followsRefusal(ctx, f, err)
 		}
 		return s.verifyFollows(ctx, a, f)
 	}

@@ -266,7 +266,10 @@ func (s *service) startUnit(
 		}
 	}
 	unit, err := s.unitOf(ctx, a, source, req)
-	if f != nil && (err != nil || unit != f.Expected.Unit) {
+	if f != nil && err != nil {
+		return identity.Object{}, s.followsRefusal(ctx, f, err)
+	}
+	if f != nil && unit != f.Expected.Unit {
 		return identity.Object{}, identity.ErrDenied
 	}
 	return unit, err

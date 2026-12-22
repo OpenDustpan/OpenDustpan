@@ -171,7 +171,6 @@ func TestFollowsEvidence(t *testing.T) {
 		},
 		"no cache bypass":   func(x *followsFixture) { x.admission.WithoutRequestCache = nil },
 		"no reader":         func(x *followsFixture) { x.admission.Read = nil },
-		"failed read":       func(x *followsFixture) { x.failure = errFollowsRead },
 		"disabled":          func(x *followsFixture) { x.row.Enabled = false; x.admission.Expected = x.row },
 		"manual":            func(x *followsFixture) { x.row.Kind = "manual"; x.admission.Expected = x.row },
 		"invalid trigger":   func(x *followsFixture) { x.row.Trigger.ID = "Bad ID"; x.admission.Expected = x.row },
@@ -190,7 +189,6 @@ func TestFollowsEvidence(t *testing.T) {
 		"builtin":           func(x *followsFixture) { x.service.Source = principal.SourceBuiltin },
 		"disabled service":  func(x *followsFixture) { x.service.DisabledAt = x.now },
 		"invalid service":   func(x *followsFixture) { x.service.DisplayName = "bad\nname" },
-		"subject lookup":    func(x *followsFixture) { x.ids.err = errFollowsRead },
 		"reused subject":    func(x *followsFixture) { x.ids.id = "prn-new" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -232,17 +230,15 @@ func TestFollowsUnitFailure(t *testing.T) {
 	x := newFollows(t, func(c *job.ServiceConfig, _ *rig) {
 		c.Units = svcUnits{err: errFollowsRead, unit: identity.Object{}, other: nil, byID: nil}
 	})
-	x.refused(t, 0, 0)
+	x.unavailable(t, 0, 0)
 }
 
 func TestFollowsWrite(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*followsFixture){
-		"disabled":        func(x *followsFixture) { x.row.Enabled = false },
-		"service":         func(x *followsFixture) { x.service.DisabledAt = x.now },
-		"subject":         func(x *followsFixture) { x.ids.id = "prn-new" },
-		"failed evidence": func(x *followsFixture) { x.failure = errFollowsRead },
-		"failed lookup":   func(x *followsFixture) { x.ids.err = errFollowsRead },
+		"disabled": func(x *followsFixture) { x.row.Enabled = false },
+		"service":  func(x *followsFixture) { x.service.DisabledAt = x.now },
+		"subject":  func(x *followsFixture) { x.ids.id = "prn-new" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

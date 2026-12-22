@@ -1,0 +1,265 @@
+package job_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// unavailable starts the plan while a dependency fails. The caller must see
+// that this is not a denial, and must not see the text of the cause.
+func (x *followsFixture) unavailable(t *testing.T, planned, attempts int) {
+	t.Helper()
+
+	j, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, job.ErrFollowsUnavailable) || err.Error() != job.ErrFollowsUnavailable.Error() ||
+		errors.Is(err, identity.ErrDenied) || created || !reflect.ValueOf(j).IsZero() {
+		t.Fatalf("start with a failed dependency = %v, created %v, job %q", err, created, j.ID)
+	}
+
+	x.checkRefusalEffects(t, planned, attempts)
+}
+
+func TestFollowsOutage(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*followsFixture){
+		"evidence": func(x *followsFixture) { x.failure = errFollowsRead },
+		"subject":  func(x *followsFixture) { x.ids.err = errFollowsRead },
+		"grants": func(x *followsFixture) {
+			x.authz.fail = map[string]error{string(job.ActionUnitRunPlan) + " " + x.unit.String(): errFollowsRead}
+		},
+	} {
+		t.Run("admission "+name, func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t)
+			change(x)
+			x.unavailable(t, 0, 0)
+		})
+		t.Run("retry "+name, func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t, storeFails(job.ErrUnitBusy))
+			x.store.onCreateFailure = func() { change(x) }
+			x.unavailable(t, 1, 1)
+		})
+	}
+}
+
+func TestFollowsReadDenied(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	x.failure = errors.Join(errFollowsRead, identity.ErrDenied)
+	x.refused(t, 0, 0)
+}
+
+// TestFollowsRequestHash compares the hashes alone. A replay also compares the
+// stored job, so a replay test passes when the hash misses an ID.
+func TestFollowsRequestHash(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	req := x.plan(x.row.Key)
+	base := job.TriggerRequestHash(req, "prn-build")
+
+	if base == "" || job.TriggerRequestHash(req, "prn-build") != base {
+		t.Fatal("the hash of one request is empty or changes")
+	}
+
+	if job.TriggerRequestHash(req, "prn-new") == base {
+		t.Error("the hash does not hold the ID of the service")
+	}
+
+	req.Unit = req.Unit.WithUnitID("unt-new")
+	if job.TriggerRequestHash(req, "prn-build") == base {
+		t.Error("the hash does not hold the ID of the unit")
+	}
+}
+
+func TestFollowsPlanner(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*job.Spec){
+		"operation": func(s *job.Spec) { s.Operation = job.OperationApply },
+		"purpose":   func(s *job.Spec) { s.Purpose = "other" },
+		"unit":      func(s *job.Spec) { s.Unit = mustUnit("acme", "other").WithUnitID(s.Unit.UnitID()) },
+		"unit ID":   func(s *job.Spec) { s.Unit = s.Unit.WithUnitID("unt-other") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t)
+			plan := x.planner.spec
+			x.planner.spec = func(u identity.Object, r *job.StartRequest) job.Spec {
+				spec := plan(u, r)
+				change(&spec)
+
+				return spec
+			}
+			asked := 0
+			x.planner.spec = countAsked(x, x.planner.spec, &asked)
+
+			_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+			if !errors.Is(err, job.ErrInvalid) || created {
+				t.Fatalf("start with a changed plan = %v, created %v", err, created)
+			}
+
+			if len(x.authz.asked) != asked {
+				t.Error("the changed plan reached the authorizer")
+			}
+
+			x.checkRefusalEffects(t, 1, 0)
+		})
+	}
+}
+
+type followsSpec = func(identity.Object, *job.StartRequest) job.Spec
+
+// countAsked stores the number of authorizer calls before the plan returns.
+func countAsked(x *followsFixture, plan followsSpec, asked *int) followsSpec {
+	return func(u identity.Object, r *job.StartRequest) job.Spec {
+		*asked = len(x.authz.asked)
+
+		return plan(u, r)
+	}
+}
+
+// TestFollowsPlannerInput lets the planner change its input. The stored job
+// keeps the request that the server selected.
+func TestFollowsPlannerInput(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	plan := x.planner.spec
+	x.planner.spec = func(u identity.Object, r *job.StartRequest) job.Spec {
+		spec := plan(u, r)
+		r.Reason, r.IdempotencyKey, r.Trigger.ID = "changed", "changed", "trg-changed"
+
+		return spec
+	}
+
+	j, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil || !created {
+		t.Fatalf("start = created %v, %v", created, err)
+	}
+
+	x.checkPlan(t, &j)
+
+	// The key did not change either, so a second delivery finds the job.
+	x.planner.spec = plan
+
+	again, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil || created || again.ID != j.ID {
+		t.Fatalf("second start = job %q, created %v, %v, want job %q", again.ID, created, err, j.ID)
+	}
+}
+
+func TestFollowsGates(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*svcGates){
+		"enforced": func(g *svcGates) { g.enforced = make([]job.EnforcedGate, 1) },
+		"failed":   func(g *svcGates) { g.err = errFollowsRead },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t)
+			change(x.gates)
+
+			_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+			if !errors.Is(err, job.ErrGateEnforced) || errors.Is(err, errFollowsRead) || created {
+				t.Fatalf("start under a gate = %v, created %v", err, created)
+			}
+
+			x.checkRefusalEffects(t, 1, 0)
+		})
+	}
+}
+
+// resolvedDenier denies each action on a unit that has its stable ID. So the
+// admission passes, and the check of the resolved unit must refuse.
+type resolvedDenier struct{ identity.Authorizer }
+
+func (d resolvedDenier) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if obj.UnitID() != "" {
+		return identity.ErrDenied
+	}
+
+	return d.Authorizer.Authorize(ctx, p, action, obj)
+}
+
+func TestFollowsResolvedGrant(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t, func(c *job.ServiceConfig, _ *rig) { c.Authorizer = resolvedDenier{c.Authorizer} })
+
+	_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, identity.ErrDenied) || created {
+		t.Fatalf("start = %v, created %v", err, created)
+	}
+
+	x.checkRefusalEffects(t, 0, 0)
+}
+
+// TestFollowsSpecGrant removes the grant while the planner runs. The check of
+// the spec must refuse before the gates are read.
+func TestFollowsSpecGrant(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	plan := x.planner.spec
+	x.planner.spec = func(u identity.Object, r *job.StartRequest) job.Spec {
+		x.authz.denied = x.service.Subject
+
+		return plan(u, r)
+	}
+
+	_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, identity.ErrDenied) || created || len(x.gates.asked) != 0 {
+		t.Fatalf("start = %v, created %v, %d reads of the gates", err, created, len(x.gates.asked))
+	}
+
+	x.checkRefusalEffects(t, 1, 0)
+}
+
+func TestFollowsReservedFirst(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	x.service.Subject = identity.NamespaceServicePrefix + "other"
+	x.admission.Subject = x.service.Subject
+	x.refused(t, 0, 0)
+
+	if len(x.authz.asked) != 0 || x.reads != 0 {
+		t.Fatal("a reserved subject reached the authorizer or the evidence")
+	}
+}
+
+// TestFollowsUnitEvidence calls the check of the evidence alone, because the
+// resolution of the unit refuses these objects too.
+func TestFollowsUnitEvidence(t *testing.T) {
+	t.Parallel()
+
+	for name, unit := range map[string]identity.Object{
+		"no stable ID": mustUnit("acme", "web"),
+		"namespace":    identity.NamespaceObject("acme"),
+		"not a unit":   identity.NamespaceObject("acme").WithUnitID("unt-build"),
+	} {
+		x := newFollows(t)
+		x.row.Unit = unit
+		x.admission.Expected = x.row
+
+		if err := job.CheckFollows(t.Context(), x.admission); !errors.Is(err, identity.ErrDenied) || x.reads != 0 {
+			t.Errorf("%s: check = %v after %d reads, want a denial before a read", name, err, x.reads)
+		}
+	}
+}
