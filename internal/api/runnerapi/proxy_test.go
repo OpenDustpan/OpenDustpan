@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -101,6 +102,7 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		raw = s
 
 		return stores{
+			records:    s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 			namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 			runners: s.Runners(), audit: s, ageCancel: nil, expireClaim: nil,
 		}

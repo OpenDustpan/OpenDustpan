@@ -637,7 +637,8 @@ func (h *Handler) listRunners(w http.ResponseWriter, r *http.Request, c *call) {
 // resolveRunner finds the runner of the path in the namespace of the call.
 func (h *Handler) resolveRunner(r *http.Request, c *call) (runner.Runner, error) {
 	rn, err := h.members.Runner(r.Context(), r.PathValue("runner"))
-	if errors.Is(err, runner.ErrNotFound) || (err == nil && rn.Namespace != c.ns.Name) {
+	if errors.Is(err, runner.ErrNotFound) ||
+		(err == nil && (rn.Namespace != c.ns.Name || rn.ID != r.PathValue("runner"))) {
 		return runner.Runner{}, errNotFound
 	}
 

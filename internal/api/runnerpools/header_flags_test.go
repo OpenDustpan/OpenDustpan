@@ -1,18 +1,22 @@
 package runnerpools_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // headerBehavior is what a route of the management adapter does with the
-// three conditional-request headers. The runner management routes are outside
-// the description of the tool-neutral REST API, so no generated client reads
-// a flag for them. This table is the record of their behavior, and the test
-// below compares it with the handler.
+// three conditional headers. Compare it with the API description and handler.
 type headerBehavior struct {
 	// body is the JSON body of the probe request, empty for none.
 	body string
@@ -43,6 +47,8 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 	const ns = "/api/dustpan/v1/namespaces/{namespace}"
 
+	keyed := noHeaders("")
+	keyed.idempotencyKey = true
 	want := map[string]headerBehavior{
 		"GET " + ns + "/runner-pools": noHeaders(""),
 		"POST " + ns + "/runner-pools": noHeaders(
@@ -55,11 +61,17 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"POST " + ns + "/runner-pools/{pool}/join-tokens":             noHeaders(""),
 		"POST " + ns + "/runner-pools/{pool}/join-tokens/{id}/revoke": noHeaders(""),
 		"GET " + ns + "/runner-pools/{pool}/runners":                  noHeaders(""),
-		"POST " + ns + "/runners/{runner}/drain":                      noHeaders(""),
-		"POST " + ns + "/runners/{runner}/retire":                     noHeaders(""),
+		"POST " + ns + "/runners/{runner}/drain":                      keyed,
+		"POST " + ns + "/runners/{runner}/retire":                     keyed,
 	}
 
-	routes := newEnv(t).handler.Routes()
+	h := newEnv(t).handler
+	for _, op := range h.Operations() {
+		if op.IdempotencyKey != want[op.Method+" "+op.Path].idempotencyKey {
+			t.Errorf("wrong key declaration for %s", op.ID)
+		}
+	}
+	routes := h.Routes()
 	if len(routes) != len(want) {
 		t.Fatalf("the handler serves %d routes, the test has %d rows", len(routes), len(want))
 	}
@@ -76,7 +88,11 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		t.Run(pattern, func(t *testing.T) {
 			t.Parallel()
 
-			if row.ifMatch || row.idempotencyKey {
+			if row.idempotencyKey {
+				checkControlHeaders(t, rt, row)
+				return
+			}
+			if row.ifMatch {
 				t.Fatalf("route %s: add a scenario for If-Match or Idempotency-Key, "+
 					"as internal/api/jobs/header_flags_test.go does", pattern)
 			}
@@ -84,6 +100,84 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 			checkRouteHeaders(t, rt, row)
 		})
 	}
+}
+
+type replayAccess struct {
+	namespace.Store
+
+	away    atomic.Bool
+	blocked atomic.Bool
+}
+
+func (a *replayAccess) CheckAddress(ctx context.Context, name namespace.Name) error {
+	if a.blocked.Load() {
+		return (refusedAddresses{}).CheckAddress(ctx, name)
+	}
+	return nil
+}
+
+func (a *replayAccess) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	ns, err := a.Store.GetNamespace(ctx, name)
+	if a.away.Load() {
+		ns.PrimaryInstallation = "elsewhere"
+	}
+	return ns, err
+}
+
+func checkControlHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior) {
+	t.Helper()
+	var access replayAccess
+	log := newTestAudit()
+	e := newEnvServing(t, func(t *testing.T) stores {
+		t.Helper()
+		s := openSQLite(t)
+		access.Store = s.namespaces
+		s.namespaces = &access
+		return s
+	}, func(_ stores, opts *serveOptions) {
+		opts.mutate = func(cfg *runnerpools.Config) { cfg.AddressGate = &access; cfg.Audit = log }
+	})
+	pool := e.createPool()
+	rn := e.newRunner("builder")
+	if status, _ := rn.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatal("join failed")
+	}
+	rt.Path = strings.ReplaceAll(rt.Path, "{runner}", rn.id)
+	const key = "header-test-key-1"
+	for _, replay := range []string{"", "true"} {
+		ans := probeOn(t, e, rt, row, map[string]string{"Idempotency-Key": key, "If-Match": "stale"})
+		if ans.status != http.StatusNoContent || ans.header.Get("Idempotent-Replayed") != replay ||
+			ans.header.Get("ETag") != "" {
+			t.Fatal("unexpected control headers")
+		}
+	}
+	refuse := func(status int, code, message string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			rt.Method,
+			strings.ReplaceAll(rt.Path, "{namespace}", "acme"),
+			http.NoBody,
+		)
+		req.Header.Set("Authorization", "token "+adminToken)
+		req.Header.Set("Idempotency-Key", key)
+		req.Header.Set("If-Match", "stale")
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+		if rec.Code != status || rec.Header().Get("Idempotent-Replayed") != "" {
+			t.Fatalf("status %d, want %d without replay", rec.Code, status)
+		}
+		want := fmt.Sprintf(`{"message":%q,"code":%d,"errorCode":%q}`, message, status, code)
+		if strings.TrimSpace(rec.Body.String()) != want {
+			t.Fatal("unexpected refusal body")
+		}
+	}
+	access.away.Store(true)
+	refuse(http.StatusMisdirectedRequest, errcode.NamespaceNotHome, namespace.ErrNotHome.Error())
+	access.away.Store(false)
+	access.blocked.Store(true)
+	refuse(http.StatusForbidden, errcode.AccessIPNotAllowed, "forbidden")
+	checkDenialEntries(t, log.denied(), 1, refusal.ReasonPolicy, "acme")
 }
 
 // answer is what the handler answers to one probe.
@@ -129,7 +223,11 @@ func checkRouteHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior) {
 func probeRoute(t *testing.T, rt runnerpools.Route, row headerBehavior, headers map[string]string) answer {
 	t.Helper()
 
-	e := newEnv(t)
+	return probeOn(t, newEnv(t), rt, row, headers)
+}
+
+func probeOn(t *testing.T, e *env, rt runnerpools.Route, row headerBehavior, headers map[string]string) answer {
+	t.Helper()
 	path := strings.NewReplacer(
 		"{namespace}", "acme", "{pool}", "rp-1", "{id}", "rjt-1", "{runner}", "rn-1",
 	).Replace(rt.Path)

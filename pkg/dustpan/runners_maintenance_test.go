@@ -97,6 +97,43 @@ func seedRunnerRows(t *testing.T, st *sqlite.Store) runnerRows {
 	return runnerRows{pool: p.ID, token: unused.ID, runner: joined.Runner.ID}
 }
 
+func TestRunnerControlMaintenanceReplay(t *testing.T) {
+	t.Parallel()
+	var st *sqlite.Store
+	h := runnerServer(t, "https://dustpan.test/", func(s *sqlite.Store) dustpan.Option {
+		st = s
+		return withRunnerStores(s)
+	}, func(s *sqlite.Store) dustpan.Option {
+		return dustpan.WithIdempotencyStore(s.Idempotency(testWrapper(t)))
+	})
+	rows := seedRunnerRows(t, st)
+	send := func(action string, status int, replay string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/api/dustpan/v1/namespaces/acme/runners/"+rows.runner+"/"+action,
+			nil,
+		)
+		req.Header.Set("Authorization", "token "+runnerAdminToken)
+		req.Header.Set("Idempotency-Key", "maintenance-test")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != status || rec.Header().Get("Idempotent-Replayed") != replay {
+			t.Fatalf("%s status %d, want %d with replay %q", action, rec.Code, status, replay)
+		}
+	}
+	send("drain", http.StatusNoContent, "")
+	send("drain", http.StatusNoContent, "true")
+	if err := st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunnerAPIStatus(t, h, http.StatusServiceUnavailable)
+	send("drain", http.StatusServiceUnavailable, "")
+	send("retire", http.StatusNoContent, "")
+	send("retire", http.StatusNoContent, "true")
+}
+
 // TestRunnerManagementInMaintenanceMode proves that only the routes which
 // reduce access pass the maintenance gate: the retire of a runner and the
 // revoke of a join token succeed, and every other route of the management

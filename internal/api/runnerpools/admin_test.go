@@ -84,6 +84,7 @@ func handlerAuthorizing(
 	members := s.Runners()
 
 	cfg := runnerpools.Config{
+		Idempotency:    nil,
 		AddressGate:    nil,
 		Namespaces:     service,
 		Pools:          members,
