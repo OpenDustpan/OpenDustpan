@@ -1,0 +1,98 @@
+[
+ {
+  "name": "the peer comes from a forwarded header",
+  "file": "internal/headerauth/headerauth.go",
+  "old": "\tpeer := PeerOf(r)\n",
+  "new": "\tpeer := PeerOf(r)\n\tif a, perr := netip.ParseAddr(r.Header.Get(\"X-Forwarded-For\")); perr == nil {\n\t\tpeer = a\n\t}\n",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderSignInRefusals"
+ },
+ {
+  "name": "the untrusted proxy gets the generic answer",
+  "file": "internal/api/server/signin_header.go",
+  "old": "if reason == errcode.SignInUntrustedProxy {",
+  "new": "if false && reason == errcode.SignInUntrustedProxy {",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderSignInRefusals"
+ },
+ {
+  "name": "the handler gives no peer to the service",
+  "file": "internal/api/server/signin.go",
+  "old": "Peer: out.peer,",
+  "new": "Peer: netip.Addr{},",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderSignInRefusals"
+ },
+ {
+  "name": "a fresh start signs in",
+  "file": "internal/api/server/signin.go",
+  "old": "\t\tif fresh {\n\t\t\t// The proxy",
+  "new": "\t\tif false && fresh {\n\t\t\t// The proxy",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderSignInRoutes"
+ },
+ {
+  "name": "the callback accepts a header provider",
+  "file": "internal/api/server/signin.go",
+  "old": "if err == nil && provider.Method == nil {",
+  "new": "if false {",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderSignInRoutes"
+ },
+ {
+  "name": "an address with a zone is accepted",
+  "file": "internal/api/server/providers_header.go",
+  "old": " || addr.Zone() != \"\"",
+  "new": "",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderProviderRequests"
+ },
+ {
+  "name": "a create accepts a header object of another mode",
+  "file": "internal/api/server/providers.go",
+  "old": " || (req.Header != nil) != (mode == session.ModeHeader)",
+  "new": "",
+  "pkg": "./internal/api/server",
+  "test": "TestHeaderProviderRequests"
+ },
+ {
+  "name": "a stored header provider counts as SSO",
+  "file": "internal/api/server/stepfacts.go",
+  "old": "p.Mode == session.ModeCAS {",
+  "new": "p.Mode == session.ModeCAS || p.Mode == session.ModeHeader {",
+  "pkg": "./internal/api/server",
+  "test": "TestStep.*|TestStored.*"
+ },
+ {
+  "name": "a change of the list keeps the old method",
+  "file": "pkg/dustpan/storedproviders.go",
+  "old": "sameHeader(a, b) && ",
+  "new": "",
+  "pkg": "./pkg/dustpan",
+  "test": "TestStoredProvidersHeader|TestSameSettingsComparesTheHeader"
+ },
+ {
+  "name": "the read of the keys skips the egress rules",
+  "file": "pkg/dustpan/storedproviders.go",
+  "old": "HTTPClient: egresshttp.ClientWith(s.rules,",
+  "new": "HTTPClient: egresshttp.ClientWith(egress.Rules{Allow: nil, LoopbackForTests: true},",
+  "pkg": "./pkg/dustpan",
+  "test": "TestStoredProvidersHeaderEgress"
+ },
+ {
+  "name": "a dropped header method stays open",
+  "file": "pkg/dustpan/storedproviders.go",
+  "old": "[]any{p.Method, p.Header}",
+  "new": "[]any{p.Method}",
+  "pkg": "./pkg/dustpan",
+  "test": "TestStoredProvidersCloseADroppedHeaderMethod"
+ },
+ {
+  "name": "no address check of the key URL",
+  "file": "pkg/session/provideradmin.go",
+  "old": "if p.Mode != ModeCAS && p.Mode != ModeHeader {",
+  "new": "if p.Mode != ModeCAS {",
+  "pkg": "./pkg/session",
+  "test": "TestProviderAdminRefusesAKeyURLAddress"
+ }
+]

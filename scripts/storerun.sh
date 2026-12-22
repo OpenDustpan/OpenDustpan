@@ -1,0 +1,1 @@
+STORE_RUN="^(TestSessionConformance|TestTicketStoreConformance|TestSchemaConformance|TestBackupConformance|TestPortableExportConformance|TestBackupCoverage.*|TestPortable.*|TestDevStrip.*|TestEmbeddedMigrationsMatchSchema|TestOpenRecordsTheSchemaFile|TestUpgradeSchemaFromReleasedTags|TestAuditServer.*|TestSignIn.*)$"
