@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ const (
 	sourcePack   = "a pack with\x00raw bytes"
 	sourceGone   = "the source of this job is not on the server; start the job again"
 )
+
+// errDial is a fault whose text must not reach a launcher.
+var errDial = errors.New("dial 10.0.0.1")
 
 // codeJobs is a job reader whose jobs name the commit revision.
 type codeJobs struct {
@@ -143,11 +147,11 @@ func sourceCases() []sourceCase {
 		gone("the pack is gone", func(f *fakeSources) { f.openErr = blob.ErrNotFound }, true),
 		gone("the key of the pack is gone", func(f *fakeSources) { f.openErr = secret.ErrShredded }, true),
 		{
-			"the store fails", func(f *fakeSources) { f.findErr = errors.New("dial 10.0.0.1") },
+			"the store fails", func(f *fakeSources) { f.findErr = errDial },
 			http.StatusInternalServerError, "", "internal error", false, http.StatusInternalServerError,
 		},
 		{
-			"the blob store fails", func(f *fakeSources) { f.openErr = errors.New("dial 10.0.0.1") },
+			"the blob store fails", func(f *fakeSources) { f.openErr = errDial },
 			http.StatusInternalServerError, "", "internal error", true, 0,
 		},
 	}
@@ -163,42 +167,49 @@ func TestSourceStates(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				f := readySource()
-				tc.change(f)
-
-				s := newPlanEnv(t, b, 0, nil)
-				x := s.newExchange(s.runner.handoff(s.work.Operation))
-				status, body := s.exchangeAt(s.sourceServer(sourceCommit, f), x)
-
-				if tc.exchange != 0 {
-					if status != tc.exchange || strings.Contains(string(body), "10.0.0.1") {
-						t.Fatalf("exchange = %d %s, want %d and no address", status, body, tc.exchange)
-					}
-
-					return
-				}
-
-				var resp protocol.SessionResponse
-
-				decode(t, body, &resp)
-
-				want := protocol.Source{
-					Commit: sourceCommit, ObjectFormat: "sha1", PackSHA256: "", PackSize: 0, Directory: "infra/prod",
-					Submodules: nil, LargeFiles: nil,
-				}
-				if tc.assigned {
-					want.PackSHA256, want.PackSize = textHash(sourcePack), int64(len(sourcePack))
-				}
-
-				if got := resp.Assignment.Source; got == nil || fmt.Sprint(*got) != fmt.Sprint(want) {
-					t.Errorf("the source of the assignment = %+v, want %+v", got, want)
-				}
-
-				l := &launcher{e: s.sessionEnv, id: resp.Session, pub: x.pub, priv: x.priv}
-				checkSource(t, s, l, &tc, f)
+				checkSourceState(t, b, &tc)
 			})
 		}
 	}
+}
+
+// checkSourceState opens a session whose job has the state tc and asks for the source.
+func checkSourceState(t *testing.T, b backend, tc *sourceCase) {
+	t.Helper()
+
+	f := readySource()
+	tc.change(f)
+
+	s := newPlanEnv(t, b, 0, nil)
+	x := s.newExchange(s.runner.handoff(s.work.Operation))
+	status, body := s.exchangeAt(s.sourceServer(sourceCommit, f), x)
+
+	if tc.exchange != 0 {
+		if status != tc.exchange || strings.Contains(string(body), "10.0.0.1") {
+			t.Fatalf("exchange = %d %s, want %d and no address", status, body, tc.exchange)
+		}
+
+		return
+	}
+
+	var resp protocol.SessionResponse
+
+	decode(t, body, &resp)
+
+	want := protocol.Source{
+		Commit: sourceCommit, ObjectFormat: "sha1", PackSHA256: "", PackSize: 0, Directory: "infra/prod",
+		Submodules: nil, LargeFiles: nil,
+	}
+	if tc.assigned {
+		want.PackSHA256, want.PackSize = textHash(sourcePack), int64(len(sourcePack))
+	}
+
+	if got := resp.Assignment.Source; got == nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("the source of the assignment = %+v, want %+v", got, want)
+	}
+
+	l := &launcher{e: s.sessionEnv, id: resp.Session, pub: x.pub, priv: x.priv}
+	checkSource(t, s, l, tc, f)
 }
 
 // checkSource gets the source as the launcher l and compares the answer with tc.
@@ -206,13 +217,13 @@ func checkSource(t *testing.T, s *planEnv, l *launcher, tc *sourceCase, f *fakeS
 	t.Helper()
 
 	resp, body := l.fetch(t, l.get(protocol.PathSessionSource), s.sourceServer(sourceCommit, f))
-	if resp.StatusCode != tc.status {
-		t.Fatalf("source = %d %s, want %d", resp.StatusCode, body, tc.status)
+	if resp.status != tc.status {
+		t.Fatalf("source = %d %s, want %d", resp.status, body, tc.status)
 	}
 
 	if tc.status == http.StatusOK {
-		h := resp.Header
-		if body != sourcePack || resp.ContentLength != int64(len(sourcePack)) ||
+		h := resp.header
+		if body != sourcePack || resp.length != int64(len(sourcePack)) ||
 			h.Get("Content-Type") != "application/octet-stream" || h.Get(protocol.HeaderCommit) != sourceCommit ||
 			h.Get(protocol.HeaderPackSHA256) != textHash(sourcePack) {
 			t.Errorf("source = %q %v, want the pack with its commit, hash and size", body, h)
@@ -229,13 +240,20 @@ func checkSource(t *testing.T, s *planEnv, l *launcher, tc *sourceCase, f *fakeS
 		t.Errorf("source = %+v, want %s %q", got, tc.code, tc.message)
 	}
 
-	if retry := resp.Header.Get("Retry-After"); (retry == "5") != (tc.code == protocol.ErrorSourceNotReady) {
+	if retry := resp.header.Get("Retry-After"); (retry == "5") != (tc.code == protocol.ErrorSourceNotReady) {
 		t.Errorf("Retry-After = %q for the code %s", retry, got.Code)
 	}
 }
 
+// sourceAnswer is an answer of the source path.
+type sourceAnswer struct {
+	status int
+	header http.Header
+	length int64
+}
+
 // fetch sends the call c to the server at url and returns the answer and its body.
-func (*launcher) fetch(t *testing.T, c lcall, url string) (*http.Response, string) {
+func (*launcher) fetch(t *testing.T, c lcall, url string) (sourceAnswer, string) {
 	t.Helper()
 
 	req, err := http.NewRequestWithContext(t.Context(), c.method, url+c.path, http.NoBody)
@@ -258,7 +276,7 @@ func (*launcher) fetch(t *testing.T, c lcall, url string) (*http.Response, strin
 		t.Fatal(err)
 	}
 
-	return resp, string(body)
+	return sourceAnswer{status: resp.StatusCode, header: resp.Header, length: resp.ContentLength}, string(body)
 }
 
 // TestSourceOfAnotherJob proves that the snapshot comes from the claim of the session: a
@@ -275,8 +293,9 @@ func TestSourceOfAnotherJob(t *testing.T) {
 			f := readySource()
 			hostile := protocol.PathSessionSource + "?job=job-2&snapshot=src-two&namespace=other"
 
-			if resp, body := l.fetch(t, l.get(hostile), s.sourceServer(sourceCommit, f)); resp.StatusCode != http.StatusOK {
-				t.Fatalf("source = %d %s", resp.StatusCode, body)
+			resp, body := l.fetch(t, l.get(hostile), s.sourceServer(sourceCommit, f))
+			if resp.status != http.StatusOK {
+				t.Fatalf("source = %d %s", resp.status, body)
 			}
 
 			if got := f.calls(); !slices.Equal(got, []string{"acme/job-1", "open src-one"}) {
@@ -371,12 +390,13 @@ type deadlineWriter struct {
 	*httptest.ResponseRecorder
 
 	limits []time.Time
+	err    error
 }
 
 func (w *deadlineWriter) SetWriteDeadline(at time.Time) error {
 	w.limits = append(w.limits, at)
 
-	return nil
+	return w.err
 }
 
 // TestSourceTimeLimit proves that the stream has a time limit, and that the next request
@@ -399,7 +419,7 @@ func TestSourceTimeLimit(t *testing.T) {
 	req.Header.Set(protocol.HeaderRelease, c.release)
 	req.Header.Set(protocol.HeaderProof, signedProof(t, &c))
 
-	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil}
+	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil, err: nil}
 	h.ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK || len(w.limits) != 2 || w.limits[0].IsZero() || !w.limits[1].IsZero() {

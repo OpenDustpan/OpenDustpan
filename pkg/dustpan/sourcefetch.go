@@ -239,22 +239,24 @@ func newSourceBlobs(cfg *settings, svc services) (*sourcesvc.Blobs, error) {
 	return blobs, nil
 }
 
-// newSourceReader returns the reader of the code of the jobs, or nil for a server that
-// keeps no code. Then the source path of a job session answers with the reason.
-func newSourceReader(cfg *settings, svc services) (runnerapi.SourceReader, error) {
+// setSourceReader gives the runner protocol the code of the jobs. A server that keeps no
+// code has no reader. Then the source path of a job session answers with the reason.
+func setSourceReader(to *runnerapi.Config, cfg *settings, svc services) error {
 	if cfg.sourceSnapshots.store == nil || cfg.blobStore == nil || svc.secrets == nil {
-		return nil, nil
+		return nil
 	}
 
 	blobs, err := newSourceBlobs(cfg, svc)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	reader, err := sourcesvc.NewReader(cfg.sourceSnapshots.store, blobs)
 	if err != nil {
-		return nil, fmt.Errorf("source reader: %w", err)
+		return fmt.Errorf("source reader: %w", err)
 	}
 
-	return reader, nil
+	to.Sources = reader
+
+	return nil
 }

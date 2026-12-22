@@ -141,10 +141,6 @@ func classifyProtocol(err error) (int, protocol.Error) {
 		return mk(http.StatusConflict, protocol.ErrorPlanStale, job.ErrPlanStale)
 	}
 
-	if status, body, ok := classifySource(err); ok {
-		return status, body
-	}
-
 	// The starter of the job lost its grant or is disabled: the fixed text
 	// only, so the answer names no principal and no grant.
 	if errors.Is(err, errGrantLost) {
@@ -169,7 +165,7 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	case errors.Is(err, runner.ErrVersionAhead):
 		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionAhead, runner.ErrVersionAhead)
 	default:
-		return classifyProxy(err, mk)
+		return classifySource(err, mk)
 	}
 }
 

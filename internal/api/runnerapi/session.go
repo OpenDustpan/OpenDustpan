@@ -836,6 +836,32 @@ func (h *Handler) recordStepUser(r *http.Request, sess *runner.Session) error {
 // decimalBase is the base of the numbers in an audit change.
 const decimalBase = 10
 
+// sweepResponse returns the answer to the exchange of a sweep session. Its assignment has
+// the sweep ID but no job, phase, unit or tool.
+func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol.SessionResponse {
+	return protocol.SessionResponse{
+		Session:           sess.ID,
+		ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
+		Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
+		AssignmentVersion: runner.AssignmentVersion,
+		Assignment: protocol.Assignment{
+			Namespace:      sp.pool.Namespace.String(),
+			Unit:           "",
+			Tool:           "",
+			Job:            "",
+			Phase:          "",
+			Sweep:          sp.op.Key, // The operation key is the sweep ID
+			ServerURL:      h.serverURL,
+			Source:         nil,
+			Steps:          nil,
+			Plan:           nil,
+			GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			GitHelper:      sp.pool.GitCredentials.Helper,
+			Profile:        "",
+		},
+	}
+}
+
 // sessionResponse returns the answer to the exchange: the session, its lease
 // and the assignment of the phase.
 func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protocol.SessionResponse, error) {
@@ -849,29 +875,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	if sp.sweep {
-		// For a sweep session, the assignment has the sweep ID but no job,
-		// phase, unit or tool.
-		return protocol.SessionResponse{
-			Session:           sess.ID,
-			ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
-			Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
-			AssignmentVersion: runner.AssignmentVersion,
-			Assignment: protocol.Assignment{
-				Namespace:      sp.pool.Namespace.String(),
-				Unit:           "",
-				Tool:           "",
-				Job:            "",
-				Phase:          "",
-				Sweep:          sp.op.Key, // The operation key is the sweep ID
-				ServerURL:      h.serverURL,
-				Source:         nil,
-				Steps:          nil,
-				Plan:           nil,
-				GitCredentials: gitModeOf(sp.pool.GitCredentials),
-				GitHelper:      sp.pool.GitCredentials.Helper,
-				Profile:        "",
-			},
-		}, nil
+		return h.sweepResponse(sess, &sp), nil
 	}
 
 	j, err := h.jobs.Get(ctx, sp.claim.Job)
@@ -892,24 +896,22 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		}
 	}
 
-	resp := protocol.SessionResponse{
-		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
-		Assignment: protocol.Assignment{
-			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
-			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
-			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
-		},
-	}
-
 	code, err := h.assignedSource(ctx, sp.claim.Fence.Namespace, &j)
 	if err != nil {
 		return none, err
 	}
 
-	resp.Assignment.Source = code
+	resp := protocol.SessionResponse{
+		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
+		AssignmentVersion: runner.AssignmentVersion,
+		Assignment: protocol.Assignment{
+			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
+			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code,
+			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
+			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
+		},
+	}
 
 	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
 		return none, planErr
