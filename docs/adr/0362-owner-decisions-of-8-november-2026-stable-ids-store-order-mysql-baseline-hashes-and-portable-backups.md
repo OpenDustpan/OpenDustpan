@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 363 extends decision 2: RFC 103 step 8 also comes before ADR 220 decisions 1, 2 and 3.
 - ADR 424 extends decision 1: the object entries of a notification filter store stable IDs.
+- ADR 449 extends decision 1: the subject of a service principal of a namespace is a stable ID.
 
 Changes:
 

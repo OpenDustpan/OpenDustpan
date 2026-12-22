@@ -12,6 +12,8 @@ Changed by:
 - ADR 215 changes decision 7: persons, workloads and groups of a namespace.
 - ADR 369 extends decisions 1 and 6: a service principal from an external
   identity system, keyed by its external ID, with a named owner.
+- ADR 449 extends decision 7: the name of a service principal of a namespace is
+  unique in that namespace only.
 
 ## Context
 
