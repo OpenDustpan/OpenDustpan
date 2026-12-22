@@ -37,6 +37,20 @@ func TestOpenRefuses(t *testing.T) {
 		},
 		{"bad UTF-8", strings.NewReader("{\"a\":\"" + secret + "\xff\"}"), 0, changeorder.ErrPlanFormat},
 		{"one byte above the limit", strings.NewReader(`{"a":"b"}`), 8, changeorder.ErrPlanTooLarge},
+		{
+			"too many levels",
+			strings.NewReader(`{"a":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + `}`),
+			0,
+			changeorder.ErrPlanTooLarge,
+		},
+		{
+			"too many fields", strings.NewReader(`{"a":1` + strings.Repeat(`,"a":1`, 1000) + `}`), 0,
+			changeorder.ErrPlanTooLarge,
+		},
+		{
+			"too many values", strings.NewReader(`{"a":[1` + strings.Repeat(`,1`, 5_000_000) + `]}`), 0,
+			changeorder.ErrPlanTooLarge,
+		},
 		{"a changed part", io.MultiReader(strings.NewReader(`{"a":1}`), iotest.ErrReader(errDisplay)), 0, errDisplay},
 	}
 
@@ -128,6 +142,59 @@ func TestReadsOfAWrongType(t *testing.T) {
 	for name, err := range map[string]error{"Fields": fields, "Flag": flag, "Text": text} {
 		if !errors.Is(err, changeorder.ErrPlanFormat) || strings.Contains(err.Error(), "hunter-two") {
 			t.Errorf("%s = %v; want a format error with no part of the plan", name, err)
+		}
+	}
+}
+
+func TestEachFieldAndEachCutTheirParts(t *testing.T) {
+	t.Parallel()
+
+	raw := json.RawMessage(` { "a\\\"" : [1, {"b":"]}"}] , "c":"\\\\" ,"d" : -1.5e3 , "e":{}, "f":null } `)
+
+	want := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := planread.Fields(raw, "the part")
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("Fields = %v, %v; want %d fields", got, err, len(want))
+	}
+
+	for key, value := range want {
+		if string(got[key]) != string(value) {
+			t.Errorf("field %q = %s, want %s", key, got[key], value)
+		}
+	}
+
+	var items []string
+
+	count, err := planread.Each(got[`a\"`], 5, "the list", func(item json.RawMessage) error {
+		items = append(items, string(item))
+
+		return nil
+	})
+	if err != nil || count != 2 || strings.Join(items, "|") != `1|{"b":"]}"}` {
+		t.Errorf("Each = %d, %q, %v", count, items, err)
+	}
+}
+
+// TestCutPartsNeverPanic gives the reader of parts texts that are not JSON.
+func TestCutPartsNeverPanic(t *testing.T) {
+	t.Parallel()
+
+	none := func(json.RawMessage) error { return nil }
+
+	for _, text := range []string{
+		`{`, `[`, `{"a`, `{"a\`, `{"a"`, `{"a":`, `{"a":1`, `{"a":1,`, `{"a" 1}`, `{1:2}`, `{,}`, `[1`, `[1 2]`, `[,]`, `["\`, `]`, ` `,
+	} {
+		if _, err := planread.Fields(json.RawMessage(text), "the part"); !errors.Is(err, changeorder.ErrPlanFormat) {
+			t.Errorf("Fields(%q) = %v, want a format error", text, err)
+		}
+
+		_, err := planread.Each(json.RawMessage(text), 9, "the part", none)
+		if !errors.Is(err, changeorder.ErrPlanFormat) {
+			t.Errorf("Each(%q) = %v, want a format error", text, err)
 		}
 	}
 }

@@ -96,6 +96,7 @@ func areas() []func() []Spec {
 		ipAllowlistSpecs,
 		issuerSpecs,
 		jobLogSpecs,
+		jobPlanSpecs,
 		jobSpecs,
 		journalSpecs,
 		launcherSpecs,

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -58,6 +59,10 @@ type Config struct {
 	// Artifacts opens the logs of jobs. Nil serves no log route: a server
 	// that lacks a port of the artifact reader has no log to read.
 	Artifacts job.ArtifactReader
+	// PlanReaders make the masked summary of a stored plan, one reader for
+	// each tool. Without one, or without Artifacts, the handler serves no plan
+	// route.
+	PlanReaders []changeorder.PlanReader
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
@@ -121,6 +126,10 @@ type Handler struct {
 	jobs       job.Store
 	units      coreinventory.Reader
 	artifacts  job.ArtifactReader
+	// planReaders holds the reader of each tool.
+	planReaders map[string]changeorder.PlanReader
+	// planReads limits the plan reads that run at one time.
+	planReads  *streamLimiter
 	authz      identity.Authorizer
 	logs       LogOptions
 	streams    *streamLimiter
@@ -169,16 +178,18 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		namespaces: cfg.Namespaces,
-		jobs:       cfg.Jobs,
-		units:      cfg.Units,
-		artifacts:  cfg.Artifacts,
-		authz:      cfg.Authorizer,
-		logs:       logLimits(cfg.Logs),
-		streams:    nil,
-		cursors:    cfg.Cursors,
-		approvers:  cfg.Approvers,
-		starter:    cfg.Starter, principals: cfg.Principals,
+		namespaces:  cfg.Namespaces,
+		jobs:        cfg.Jobs,
+		units:       cfg.Units,
+		artifacts:   cfg.Artifacts,
+		planReaders: map[string]changeorder.PlanReader{},
+		planReads:   newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
+		authz:       cfg.Authorizer,
+		logs:        logLimits(cfg.Logs),
+		streams:     nil,
+		cursors:     cfg.Cursors,
+		approvers:   cfg.Approvers,
+		starter:     cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
@@ -196,6 +207,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	if h.clock == nil {
 		h.clock = time.Now
+	}
+
+	for _, reader := range cfg.PlanReaders {
+		h.planReaders[reader.Tool()] = reader
 	}
 
 	h.streams = newStreamLimiter(h.logs.PerPrincipal, h.logs.Total)
@@ -317,7 +332,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
-		return classifyStart(err)
+		return classifyPlan(err)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,8 +19,11 @@ import (
 // file that can hold a secret value, so the scenario also proves that the blob
 // directory holds none of its text.
 const (
-	planDisplayText = `{"changes": 3}`
 	planApplySecret = "plan-secret-value-"
+	// planDisplayFile is a readable plan that OpenTofu wrote, and
+	// planDisplaySecret is the sensitive value in it.
+	planDisplayFile   = "../internal/tofuplan/testdata/summary/plan.json"
+	planDisplaySecret = "made-up-password"
 )
 
 // planPartsScenario drives the upload and the commit of a plan through the job
@@ -34,6 +38,13 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	ctx := t.Context()
 	run := openLaunchedSession(t, env)
 	applyText := planApplySecret + run.job
+
+	planDisplay, err := os.ReadFile(planDisplayFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	planDisplayText := string(planDisplay)
 
 	upload := func(part string, content []byte) (int, []byte) {
 		return run.launcher.PutLog(ctx, t, planPartPath(protocol.PathSessionPlanUpload, part), content)
@@ -83,6 +94,8 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	// The parts are staged, not stored: the job has no plan yet.
 	wantNoPlanInTheJob(ctx, t, env, run.job, display.SHA256, apply.SHA256)
 
+	wantPlanSummary(ctx, t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+
 	// A commit that names another hash than the one the server holds changes
 	// nothing, and the staged parts stay.
 	wrong := apply
@@ -114,6 +127,11 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 		},
 	})
 
+	// The summary shows the changes of the plan and the hash that an approval
+	// takes back, and it masks the sensitive value.
+	wantPlanSummary(ctx, t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
+		`"state":"masked"`)
+
 	if env.InProcess() {
 		return
 	}
@@ -122,6 +140,31 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	if env.BlobDirHolds(t, applyText) || env.BlobDirHolds(t, planDisplayText) {
 		t.Fatal("a blob of the blob directory holds the plaintext of a plan part")
 	}
+}
+
+// wantPlanSummary reads the summary of the plan of the job id. It fails the test
+// when the answer has another status, lacks one of the texts, or holds the
+// sensitive value of the plan.
+func wantPlanSummary(ctx context.Context, t *testing.T, env *e2e.Env, id string, status int, texts ...string) {
+	t.Helper()
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the plan summary", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: status, Scheme: "token",
+		Check: func(body string) error {
+			if strings.Contains(body, planDisplaySecret) {
+				return fmt.Errorf("%w: the summary holds the sensitive value of the plan", errLauncherFlow)
+			}
+
+			for _, want := range texts {
+				if !strings.Contains(body, want) {
+					return fmt.Errorf("%w: the summary lacks %s: %s", errLauncherFlow, want, body)
+				}
+			}
+
+			return nil
+		},
+	})
 }
 
 // wantConflict calls send and fails the test when its status is not 409 with
