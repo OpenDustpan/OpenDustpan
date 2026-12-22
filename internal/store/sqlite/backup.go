@@ -450,14 +450,19 @@ func finishRow(
 // row whose operation ended failed or canceled. The error text is the last
 // error of the operation.
 func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	var n int64
 
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Prefix:    backup.OperationKeyPrefix,
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: optionalMillis(endedAt),
-		Kind:      string(backup.OperationKind),
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Prefix:    backup.OperationKeyPrefix,
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: optionalMillis(endedAt),
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)

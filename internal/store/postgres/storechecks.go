@@ -178,11 +178,19 @@ func finishStoreCheckFailure(ctx context.Context, q *db.Queries, id storecheck.I
 
 // FailEndedChecks implements storecheck.Records.
 func (s *Store) FailEndedChecks(ctx context.Context, endedAt time.Time) (int, error) {
-	n, err := s.queries.FailEndedStoreChecks(ctx, db.FailEndedStoreChecksParams{
-		Error:     storecheck.EndedWithoutFinishText,
-		EndedAtMs: pgtype.Int8{Int64: codec.Millis(endedAt), Valid: true},
-		Prefix:    storecheck.OperationKeyPrefix,
-		Kind:      string(storecheck.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedStoreChecks(ctx, db.FailEndedStoreChecksParams{
+			Error:     storecheck.EndedWithoutFinishText,
+			EndedAtMs: pgtype.Int8{Int64: codec.Millis(endedAt), Valid: true},
+			Prefix:    storecheck.OperationKeyPrefix,
+			Kind:      string(storecheck.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended store checks: %w", err)

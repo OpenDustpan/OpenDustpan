@@ -35,6 +35,7 @@ type ControlBackups interface {
 		endedAt time.Time,
 		attempt string,
 	) (backup.Record, error)
+	FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error)
 }
 
 // ControlDurable is every port of the durable operations that a control path
@@ -333,6 +334,16 @@ func backupPaths() []controlPath {
 				}
 			},
 		},
+		{
+			name: "fail ended backups", openReason: "",
+			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
+				return func(ctx context.Context) error {
+					_, err := s.Backups.FailEndedBackups(ctx, checkAt())
+
+					return err
+				}
+			},
+		},
 	}
 }
 
@@ -371,6 +382,16 @@ func storeCheckPaths() []controlPath {
 					return s.StoreChecks.Records.FinishCheck(
 						ctx, claim.Step(storecheck.StepFinish), rec.ID, endOf(rec.StartedAt.Add(time.Minute)),
 					)
+				}
+			},
+		},
+		{
+			name: "fail ended store checks", openReason: "",
+			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
+				return func(ctx context.Context) error {
+					_, err := s.StoreChecks.Records.FailEndedChecks(ctx, checkAt())
+
+					return err
 				}
 			},
 		},
