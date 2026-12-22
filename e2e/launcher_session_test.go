@@ -109,23 +109,27 @@ func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	t.Helper()
 
 	ctx := t.Context()
-	id, poolID := startAPlanInAPool(t, env)
-	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")
+	plan := startAPlanInAPool(t, env)
+	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, plan.pool, "builder-1")
 
 	work := fake.Poll(ctx, t, pollWait)
-	if work == nil || work.Job != id {
-		t.Fatalf("poll = %+v, want the phase of the job %s", work, id)
+	if work == nil || work.Job != plan.job {
+		t.Fatalf("poll = %+v, want the phase of the job %s", work, plan.job)
 	}
 
 	return claimed{
-		job: id, handoff: fake.Handoff(ctx, t, work.Operation), pool: poolID, runner: fake,
+		job: plan.job, handoff: fake.Handoff(ctx, t, work.Operation), pool: plan.pool, runner: fake,
 		operation: work.Operation,
 	}
 }
 
-// startAPlanInAPool makes the unit and the pool and starts a plan job. It returns
-// the ID of the job and the ID of the pool.
-func startAPlanInAPool(t *testing.T, env *e2e.Env) (jobID, poolID string) {
+// pooledPlan holds the ID of a plan job and the ID of its pool.
+type pooledPlan struct {
+	job, pool string
+}
+
+// startAPlanInAPool makes the unit and the pool and starts a plan job.
+func startAPlanInAPool(t *testing.T, env *e2e.Env) pooledPlan {
 	t.Helper()
 
 	ctx := t.Context()
@@ -142,6 +146,8 @@ func startAPlanInAPool(t *testing.T, env *e2e.Env) (jobID, poolID string) {
 	}
 
 	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
+
+	var poolID string
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "create the workspace", Method: http.MethodPost,
@@ -169,7 +175,7 @@ func startAPlanInAPool(t *testing.T, env *e2e.Env) (jobID, poolID string) {
 		},
 	})
 
-	return startsAJob(ctx, t, env).ID, poolID
+	return pooledPlan{job: startsAJob(ctx, t, env).ID, pool: poolID}
 }
 
 // pathOf returns the path of a step route with the step and the chunk number

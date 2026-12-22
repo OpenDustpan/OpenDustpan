@@ -35,10 +35,10 @@ func claimRefusesAStoredApply(t *testing.T, store e2e.Store) {
 	ctx := t.Context()
 	env := e2e.NewEnvWithRealTimeSignIn(ctx, t, e2e.NoCLI(), store)
 
-	id, pool := startAPlanInAPool(t, env)
-	env.AddApplyPhase(ctx, t, id)
+	plan := startAPlanInAPool(t, env)
+	env.AddApplyPhase(ctx, t, plan.job)
 
-	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, pool, "builder-1")
+	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, plan.pool, "builder-1")
 	if work := fake.Poll(ctx, t, pollWait); work != nil {
 		t.Fatalf("poll = %+v, want no work", work)
 	}
@@ -48,7 +48,7 @@ func claimRefusesAStoredApply(t *testing.T, store e2e.Store) {
 		Reason string `json:"reason"`
 	}
 
-	status, body, err := env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, id), "")
+	status, body, err := env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, plan.job), "")
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil {
 		t.Fatalf("read the job = %d, %v: %s", status, err, body)
 	}
