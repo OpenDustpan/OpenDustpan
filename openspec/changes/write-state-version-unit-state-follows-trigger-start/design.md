@@ -67,7 +67,7 @@ the event on a crash. Polling durable rows adds latency but needs no broker.
 
 Use the store clock, bounded batches and a conditional update of a due
 pending row. Increment attempts and assign a unique claim with a 60 second
-lease. An expired claim is reclaimable. Compare the live claim, pending
+lease. Recover expired claims before reclaiming. Compare the live claim, pending
 state and fence at every transition, including retries. A stale worker
 writes nothing. Use SQLite immediate transactions and PostgreSQL row
 locks in a consistent source, event, delivery order. Keep external work
@@ -79,8 +79,8 @@ the outcome because authority and finality can change during any lookup.
    pkg/trigger/trigger.go:35), trigger ID, event membership, namespace ID,
    source and target ownership and binding revision before using row data
    for protected lookups. A confirmed binding change refuses the old
-   delivery with trigger.run-as-denied. Park unverifiable scope without
-   an audit under a guessed identity. Reject disabled, moved, replaced or rebound
+   delivery with trigger.run-as-denied. Retry unavailable evidence. Never
+   audit under a guessed identity. Reject disabled, moved, replaced or rebound
    triggers. Resolve the same enabled service ID and current reach and
    grants before reading settings or pools. Check the jobs pool and job
    gates. Recheck service authority, binding, claim and sharing rules at
@@ -116,12 +116,77 @@ cannot enforce this transaction. Require serialization with those writes
 or equivalent conditional evidence at job commit before enabling starts.
 A plan committed first stands. A later revocation still blocks reads.
 
-Use capped exponential delay (1, 2, 4 seconds doubling to 5 minutes)
-for transient failures including expansion, dependency and audit errors.
-After eight claims park pending with a safe code and no next attempt,
-including expiry of the last lease. Resume only by explicit authorized
-repair of the same evidence, subject to all checks and supersession.
-This bounds load without fabricating a refusal. A manual fire is separate.
+### Agent decision on continuing retries and notifying administrators
+
+On transient failure of expansion or delivery, release the claim and
+schedule from the store clock. Wait 1, 2, 4, 8, 16, 32 and 64 seconds
+after failures one through seven, then **five minutes after failure eight
+and every subsequent failure**. A claim alone proves no failure. After
+an expired lease, reconcile the commit first. Count an abandoned attempt
+once by conditional update, then use the same delay. Recheck due time,
+fence, authority, binding and finality on every retry. A newer final
+supersedes pending work even during backoff. Manual fire is independent.
+
+Stopping after 127 seconds would turn a short outage into a permanent
+miss. The cap bounds load per row while preserving automatic recovery.
+Use bounded batches to absorb synchronized retries. This trades recovery
+latency for lower load (AWS Builders’ Library, “Timeouts, retries, and
+backoff with jitter”, Retries and backoff).
+
+Only independent proof of corrupt scope, binding or identity evidence
+permits parking (pending with no due time). Record the safe reason.
+A failed lookup, missing dependency response or failed audit is transient.
+A parked row remains eligible for supersession on trusted evidence.
+A valid rebind or definitive denial follows the atomic refusal rule above.
+Resume parked work only after authorized repair and full validation.
+Never revive terminal rows.
+
+Commit a durable notice obligation with the eighth failed delivery attempt
+or earlier parking, whichever happens first. Use one immutable marker per
+full delivery key, independent of reason, claim and attempt. Freeze the
+first safe code so successful recovery cannot erase the notice reason. A failed
+marker write rolls back the transition for lease recovery. A separate
+worker retries outstanding obligations on the store clock with separate counters
+using the same capped delays, without delaying plan retries, even
+after delivery recovery, refusal or supersession. Check the current fence and lock the marker.
+Atomically append the scoped outbox notice and mark it published. On
+ambiguous commit reread the marker. Retain it through replay beyond the
+32-day outbox retention. This costs storage but prevents repeat alerts.
+
+Derive scope from the independently verified event and namespace fence.
+With unknown scope retain an internal obligation against trusted storage
+identity only. Send nothing until reconciled. Never guess a namespace or
+fall back to server scope. Use a collision-safe scoped key over the full
+delivery identity from the trusted event, never a restored row alone. Include only independently verified trigger ID, source
+unit ID, version ID and allowlisted error code. Omit unverified fields.
+Exclude names, raw errors, credentials and arbitrary metadata, including
+from keys, links and logs. Restrict routing and each send to current
+namespace administrators with access to both units and a verified contact.
+Retry failed checks without sending. Recheck immediately before handoff.
+Revocation after handoff cannot recall a message. One durable notice can
+have multiple recipients and transport retries (ADR 145 decisions 7–8,
+11–12, 15–16 and 24, ADR 149 decision 8).
+
+### Unchecked future work for task 2.4
+
+- [ ] Implement and test the retry, parking and notice transitions on both
+  stores, including loss of a commit response and replay after retention.
+- [ ] Expose one unlabeled installation gauge of overdue pending deliveries.
+  Count rows past next_attempt_ms by the store clock without a live claim,
+  including expired claims due for recovery. Exclude parked and terminal
+  rows. Recompute from durable rows, never sum worker observations.
+  No identity or error labels (ADR 32 decision 5 and Prometheus,
+  “Instrumentation”, “Do not overuse labels”).
+- [ ] Extend only `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}`
+  (internal/api/triggers/routes.go, triggerPath and serve.go, getTrigger).
+  The wrapper currently resolves the trigger before authorization. Add
+  no delivery read to resolution. After namespace:read and target unit:read, verify the live trigger,
+  owner and binding and require current source unit:read before a delivery
+  lookup. Preserve the existing hidden 404 for namespace or target denial.
+  Omit delivery data on unavailable source access or unverified binding.
+  Return only attempt count, nullable next retry (UTC epoch milliseconds)
+  and nullable safe last code for the latest delivery of this binding by
+  publication sequence. Recheck before disclosure. No list or fire change.
 
 ## Contract
 
@@ -139,9 +204,13 @@ BIGINT. No exported port or API change here.
   nullable claim_id and lease_until_ms. Only started has job_id. Only
   superseded has newer_version_id. Index pending work by namespace and
   next_attempt_ms and by source for supersession.
+- Delivery also retains nullable parked_at_ms, notice_due_at_ms and
+  notice_published_at_ms, nullable notice_code and notice_next_attempt_ms,
+  and notice_attempt_count under its unique key. Index outstanding notices
+  by notice_next_attempt_ms. Keep notice_due_at_ms as the original time.
 - Both retain attempt_count, nullable next_attempt_ms and nullable
-  last_error_code from a fixed catalog. Only unexpanded events or pending work has a lease or
-  retry time. Clear transient errors on success. Never copy raw inputs,
+  last_error_code from a fixed catalog. Only unexpanded events or pending rows
+  carry a work lease or work retry time. Notice retries are independent. Clear transient errors on success. Never copy raw inputs,
   names, errors, state or tokens into diagnostics.
 
 ## Threat model and acceptance

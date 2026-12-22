@@ -67,9 +67,37 @@ enforce the bound service and the store can check finality at job commit.
 - **WHEN** either write fails independently, even if the outer dispatch error is nil
 - **THEN** neither commits. The delivery remains pending with no job. Recovery records one denial in total and never retries a successful sibling.
 
-#### Scenario: Bounded retries
-- **WHEN** a dependency read fails repeatedly
-- **THEN** no plan starts, no denial is inferred and no attempt runs early. After eight attempts the pending row has no next attempt and a safe failure code.
+### Requirement: Recovery and one administrator notice
+
+On SQLite and PostgreSQL temporary failures SHALL keep retrying while
+pending, every five minutes from the eighth failure onward. Only
+independently proven corrupt scope, binding or identity evidence SHALL
+permit parking. The server SHALL durably request one administrator notice
+per delivery at failure eight or earlier parking.
+
+#### Scenario: Recovery after an extended outage
+- **WHEN** a dependency fails ten times and recovers
+- **THEN** delays are 1, 2, 4, 8, 16, 32 and 64 seconds then 300 seconds each. No attempt runs early. The next due attempt starts one eligible plan without manual intervention. A newer final during the delay supersedes instead.
+
+#### Scenario: Concurrent threshold and replay
+- **WHEN** competing workers reconcile an expired eighth claim, lose the notice commit response or replay after 32 days
+- **THEN** count the failure once and persist one notice per delivery, none for seven transient failures. Repeated failures, later parking and lease races add no notice.
+
+#### Scenario: Notification failure
+- **WHEN** the obligation write, outbox append or publication marker fails independently
+- **THEN** no partial transition commits. Recovery retries the missing step, retains the original safe notice code even after a plan starts and produces one durable notice without duplicating a job or refusal audit.
+
+#### Scenario: Corruption and authority
+- **WHEN** independent evidence proves corruption before attempt eight
+- **THEN** park pending and retain one notice obligation. With no trusted namespace send nothing. After reconciliation only authorized administrators receive verified trigger, source and version IDs and a safe code. A revoked recipient receives nothing. A failed lookup retries and a definitive denial commits with its audit, neither parks.
+
+#### Scenario: Overdue gauge and authorized trigger read
+- **WHEN** two workers observe one overdue delivery and the individual trigger GET is requested
+- **THEN** one unlabeled gauge counts it once and drops it when claimed or resolved. An authorized reader sees attempts, next retry and safe last code. Namespace or target denial returns the same 404 as absence. Hidden source or replaced binding exposes no delivery fields. Denied cases perform zero delivery lookups and leak no canaries.
+
+### Requirement: Identity and supersession during retry
+
+Every retry SHALL revalidate current scope, identity, authority and finality before dispatch and at commit.
 
 #### Scenario: Hostile evidence or changed authority
 - **WHEN** one restored field mismatches the event, namespace, owner, claim or binding, a version is malformed, a trigger is recreated or rebound, or the service loses access
