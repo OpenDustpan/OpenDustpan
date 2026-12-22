@@ -1,6 +1,6 @@
 ## Context
 
-Self-service request path for milestone 6 step 1. Main has the domain of requests in `internal/selfservice`, the quota port in `internal/quota`, and the blueprint routes. Main has no SQL store for requests, no request service, no unit adapters and no request routes. This change adds them.
+Self-service request path for milestone 6 step 1. Main has the domain of requests in `internal/selfservice`, the quota port in `internal/quota`, and the blueprint routes. Task 2.1 of this change adds the SQL store for requests. The later tasks add the request service, the unit adapters and the request routes.
 
 ## Decisions
 
@@ -36,6 +36,8 @@ The tables of each dialect. A time is Unix milliseconds. `text` is TEXT in both 
 
 Keys and indexes: UNIQUE (`namespace_id`, `blueprint`, `name`). Index `self_service_requests_namespace_id` on (`namespace_id`, `id`). Unique index `self_service_requests_unit` on (`unit_id`) where `unit_id` is not empty, so one request owns a unit.
 
+CHECK constraints: `ensure` is empty, `present` or `absent`. `last_revision` and `version` are at least 1. `applied_revision` is 0 to `last_revision`. `unit_tool` and `unit_id` are both empty or both set.
+
 `self_service_revisions`:
 
 | Column | Type | Meaning |
@@ -56,6 +58,19 @@ Keys and indexes: UNIQUE (`namespace_id`, `blueprint`, `name`). Index `self_serv
 
 Indexes: unique index `self_service_revisions_in_flight` on (`request_id`) for the states that are not terminal, so a request has one revision in flight. Index `self_service_revisions_reservation` on (`reservation_id`) where it is not empty.
 
+CHECK constraints: `origin`, `state` and `operation` have one of their values. `number` and `blueprint_version` are at least 1. `job_version` is at least 0.
+
+Byte limits, which the store checks on each write and each read:
+
+| Value | Limit |
+| --- | --- |
+| Unit ID, commit, job ID, submitter, agent, reservation ID, and each quota scope | 64 KiB |
+| `reason` | 64 KiB. The store keeps the start of a longer reason, with the mark ` [cut]` (`selfservice.ClipReason`). A refusal would keep the revision in flight. |
+| `home_json` | 16 KiB |
+| `quota_scopes_json` | 64 KiB |
+| `document_json` | 64 KiB (`MaxDocumentBytes`) |
+| `record_json` | 1 MiB |
+
 The store. `S` is `*sql.Tx` in SQLite and `pgx.Tx` in PostgreSQL:
 
 ```go
@@ -64,7 +79,46 @@ type SelfServiceUnits func(tx S) selfservice.UnitTx
 func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.RequestStore
 ```
 
+Both dialects use one set of rules in `internal/store/selfservicestore`. Each dialect gives it the transactions and the SQL:
+
+```go
+// RequestRunner opens the transactions. Write checks the installation state and
+// the fence first, and the writes of one namespace run one at a time.
+type RequestRunner interface {
+	Write(ctx context.Context, fence namespace.Fence, fn func(RequestTx) error) error
+	Read(ctx context.Context, fn func(RequestTx) error) error
+}
+
+// RequestTx is one transaction on both tables.
+type RequestTx interface {
+	RequestReader   // Now, Request, RequestOfUnit, Requests, Revision, CountRequests, CountInFlight
+	ReferenceReader // ReservationUsed, VersionExists, UnitExists
+	RequestWriter   // InsertRequest, UpdateRequest, InsertRevision, UpdateRevision, Quota, Provision, Start, Append
+}
+
+// ListQuery is a checked ListFilter. An empty field selects each request.
+type ListQuery struct {
+	Namespace, Blueprint, UnitID, After string
+	States                              []string
+	Limit                               int64
+}
+```
+
+`Extend` of the port takes audit entries, as `Submit` and `Change` do:
+
+```go
+Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
+```
+
 `RequestStore` implements `selfservice.Store` (`internal/selfservice/ports.go:19`) with the errors that the port documents. It also returns:
+
+- `namespace.ErrFenced` for a stale fence, and for a request, a unit or a state version in another namespace than the fence.
+- `audit.ErrInvalidEntry` for a `Submit`, a `Change` or an `Extend` with no audit entry, with an entry that fails `Entry.Validate`, or with an entry of another namespace than the fence.
+- `selfservicestore.ErrNoUnitWriter`, which wraps `selfservice.ErrInvalid`, for a submit with a `Provision` on a store with a nil `SelfServiceUnits`.
+- `selfservice.ErrInvalid` for a decision to deny, a blueprint version that does not exist, a home or a unit name that differs from the stored request, a unit that the inventory does not have, and a unit that replaces a unit that exists.
+- `selfservice.ErrInvalid` for a reservation of a revision that is not a create, and for a create whose reservation does not have exactly the keys of `Request.QuotaKeys`.
+- `selfservice.ErrInvalid` for an `Extend` of a revision that is not `ExtendDue` at the time of the database.
+- `durable.ErrFinished` for a write whose durable operation already ended (see "Restore").
 
 - `selfservice.ErrLimit` for a submit above `MaxRequests` or `MaxInFlight` of a namespace (`internal/selfservice/selfservice.go:103`), and for a text or a JSON value above its limit.
 - `selfservice.ErrInvalid` for a `ListFilter` with a limit outside 0 to 1000 or an unknown state. The limit 0 gives 100 requests.
@@ -72,7 +126,23 @@ func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.Req
 - `selfservice.ErrTransition` for a `Change` to `superseded`. Only a submit from git supersedes a revision.
 - `selfservicestore.ErrCorruptRequest` for a stored row that fails its checks.
 
-Both tables are in the backup, after `self_service_blueprint_versions`.
+A create that a revision with another operation supersedes starts its `self-service.quota` operation. The unit and the reservation of a create that a create supersedes go to the new revision.
+
+Both tables are in the backup, after `self_service_blueprint_versions`. The check of a staged backup also refuses:
+
+- a request whose last revision does not exist, or whose applied revision does not exist or is not `applied`.
+- a revision whose reservation, blueprint version or request does not exist.
+
+### Restore
+
+A restore brings back the requests and the revisions of the backup, and keeps the durable operations (ADR 100 decision 13). So a request of the backup can meet an operation that ended after the backup:
+
+- The next submit has the start key `<request ID>/<number>` of a revision that the restore removed.
+- The end of a create has the start key `<request ID>/<number>/quota` of an end that the restore removed.
+
+The store does not take an operation that ended for the start of a write. The write fails with `durable.ErrFinished`, and changes nothing. An operation that did not end stays, and serves the restored revision.
+
+ADR 100 decision 13 and ADR 198 decision 5 say how a restored job and a restored change order end: with the reason `restored`, and with no second start. They do not say it for a request. See "Open questions" of the proposal.
 
 ## Structure
 
@@ -90,7 +160,7 @@ The service is an unexported type `requests` that only `NewRequests` builds. The
 | --- | --- | --- |
 | HTTP handler | Body limit, strict decode, and the actions `self-service:request` and `self-service:read` on the namespace | A document above 64 KiB gives 413. A token without the action gets 403 and an audit entry. |
 | service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
-| port adapter | The store refuses a revision with no deadline and a unit that another request owns, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
+| port adapter | The store refuses a revision with no deadline, a unit that another request owns and a start key whose operation ended, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
 | port adapter, read | The store decodes each row strictly and applies the rules of the document, the decision and the names again. The check of a staged backup calls the same functions. | A changed row gives `selfservicestore.ErrCorruptRequest`, and a restore of it gives `backup.ErrCorrupt`. |
 
 ## Diagrams

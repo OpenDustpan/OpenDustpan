@@ -82,7 +82,7 @@ Each fact names its file, line and symbol on main. The change specifies only the
 - The request document and its limit: `internal/selfservice/document.go:90` (`ParseDocument`) and `:21` (`MaxDocumentBytes`, 64 KiB).
 - The render adapters for each tool: `internal/selfservice/render/pulumi.go` and `internal/selfservice/render/tofu.go`.
 - The quota port: `internal/quota/counter.go:86` (`Tx`), `:120` (`Counter`), `:37` (`Reservation`). `internal/quota/quota.go:245` (`ExceededError`).
-- The conformance suites: `internal/selfservice/selfservicetest/selfservicetest.go:65` (`Run`, with `requests.go` and `submits.go`) and `internal/selfservice/selfservicetest/units.go:32` (`RunUnitTx`). Only the memory store of `mem_test.go:1072` runs `Run`.
+- The conformance suites: `internal/selfservice/selfservicetest/selfservicetest.go:65` (`Run`, with `requests.go` and `submits.go`) and `internal/selfservice/selfservicetest/units.go:32` (`RunUnitTx`). The memory store of `mem_test.go` runs `Run`. The SQL stores of task 2.1 run it too.
 - The actions: `internal/selfservice/actions.go:31` (`self-service:request`) and `:44` (`self-service:read`).
 - The blueprint service and routes: `internal/selfservicesvc/blueprints.go:62` (`New`) and `internal/api/selfservice/selfservice.go:31-35`.
 - The Idempotency-Key parser: `pkg/idempotency/idempotency.go:73` (`ParseKey`).
@@ -108,13 +108,46 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 
 **ADR 115: Quotas and reservations** (not owner-tagged by the rule of `openspec/project.md`. Its context records decisions of the owner of 17 October 2026).
 
-- Decisions that apply: 1 (current, with ADR 272), 4 (current), 5 (current), 6 (current), 9 (current).
+- Decisions that apply: 1 (current, with ADR 272), 4 (current), 5 (current), 6 (current), 8 (current), 9 (current).
 - Changed by: ADR 222 changes decision 2. ADR 222 supersedes decision 13. ADR 224 changes decision 2. ADR 224 supersedes decision 13. ADR 226 supersedes decision 13. ADR 241 extends. ADR 286 changes.
 - Current rule: this ADR, with ADR 222, 224, 226, 241, 286.
+- Quote: "The settled count of a key counts the units whose request holds the key."
 - Quote: "A reservation holds a unit for a create in flight."
 - Quote: "A reservation ends in one of two ways."
+- Quote: "An update or a destroy reserves nothing."
 - Quote: "The settled count follows the inventory."
-- Effect: The submit reserves in the store transaction through `quota.Tx`. The operation `self-service.quota` settles or releases at the end of the revision.
+- Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision.
+- Conflict: none.
+
+**ADR 116: Request states, jobs, approvals and freezes** (not owner-tagged by the rule of `openspec/project.md`. Its context records a decision of the owner).
+
+- Decisions that apply: 9 (current, changed by ADR 299), 12 (current), 13 (current).
+- Changed by: ADR 222 changes decisions 5 and 6. ADR 225 changes decisions 5 and 6. ADR 286 changes. ADR 299 changes decision 9.
+- Current rule: this ADR, with ADR 222, 225, 286, 299.
+- Quote: "When both revisions are creates, the new revision takes over the unit and the reservation of the old one."
+- Quote: "The Catalog applies this rule in the transaction of the state write"
+- Quote: "the store checks the fence and appends the audit entries in the transaction of each write"
+- Quote: "from `catalog.ExtendLead` before the deadline, moves the deadline of the revision and the end time of its reservation by the grace of 1 day"
+- Effect: The store applies the supersede, the audit entries and the deadline rules. `ObserveStateVersion` opens its own transaction and takes no audit entry, so it does not meet decisions 9 and 12 yet (see "Open questions").
+- Conflict: none for the other writes.
+
+**ADR 100: A shared job model on durable operations** (the owner approved its decisions on 17 October 2026).
+
+- Decisions that apply: 13 (current).
+- Changed by: no ADR changes decision 13. The chain of the other decisions is in `docs/adr/INDEX.md`.
+- Current rule: this ADR, for decision 13.
+- Quote: "The durable operations are control tables, which a restore keeps (ADR 72 decision 5)."
+- Quote: "A phase that changes resources never dispatches again because of a restore."
+- Effect: The store never takes an operation that ended for the start of a write.
+- Conflict: none.
+
+**ADR 198: Change order history, blame, retention and backups** (not owner-tagged).
+
+- Decisions that apply: 5 (current). It is the rule for change orders, and an example for requests.
+- Changed by: -.
+- Current rule: this ADR.
+- Quote: "An apply never starts again because of a restore"
+- Effect: The same effect as ADR 100 decision 13. The end of a restored request is an open question.
 - Conflict: none.
 
 **ADR 117: Catalog actions, audit entries, routes and limits** (not owner-tagged).
@@ -166,7 +199,10 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 
 ## Open questions
 
-none
+Two questions came from the review of task 2.1. The project owner decides them. They block tasks 2.3 and 2.6.
+
+1. What ends a request that a restore brings back in flight, and how does its next revision start? The start keys `<request ID>/<number>` and `<request ID>/<number>/quota` can belong to operations that ended. The store then fails closed, so the request cannot take a new revision, and its create cannot end. ADR 100 decision 13 and ADR 198 decision 5 give the rule for jobs and for change orders, not for requests.
+2. How does the state write call `ObserveStateVersion` in its own transaction, and which audit entry does the applied revision get? ADR 116 decision 9 asks for the transaction of the state write, and decision 12 for an audit entry with each write. The port method opens its own transaction and takes no entry. No code on main calls it.
 
 Questions considered and answered:
 
