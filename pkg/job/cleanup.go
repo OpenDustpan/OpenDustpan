@@ -3,6 +3,7 @@ package job
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +46,9 @@ func (i *DeliveryIntent) Validate() error {
 type CleanupState string
 
 const (
+	// CleanupClosing is stored before the close of the review request, with the
+	// audit entry of the close.
+	CleanupClosing CleanupState = "closing"
 	// CleanupDeleting is stored before the delete of the branch, with the audit
 	// entry of the delete. It changes to CleanupDeleted when the Git host
 	// answers.
@@ -59,7 +63,10 @@ const (
 
 // Valid reports whether s is one of the states.
 func (s CleanupState) Valid() bool {
-	return slices.Contains([]CleanupState{CleanupDeleting, CleanupDeleted, CleanupAbsent, CleanupKept}, s)
+	return slices.Contains(
+		[]CleanupState{CleanupClosing, CleanupDeleting, CleanupDeleted, CleanupAbsent, CleanupKept},
+		s,
+	)
 }
 
 // Cleanup is the result of the operation of KindAbandon.
@@ -88,8 +95,9 @@ func (c *Cleanup) Validate() error {
 }
 
 // NeedsAbandon reports whether j ended without success and can have left a
-// branch or an open review request on the Git host. A claim of the deliver
-// phase is enough, because the commit comes before the record of the delivery.
+// branch or an open review request on the Git host. A claim of a phase is
+// enough, and the deliver phase is the only one of a write-back, because the commit comes before the record of the
+// delivery.
 // A direct push stays, so it never needs an abandon.
 func (j *Job) NeedsAbandon() bool {
 	if j.Spec.Executor != ExecutorWriteBack || j.Spec.Delivery != DeliveryReviewRequest ||
@@ -113,10 +121,21 @@ func reasonPushUnknown(id ID) string {
 		"Search the branch for the trailer %q.", TrailerJob+": "+string(id))
 }
 
+// AbandonKey returns the durable start key of the operation of KindAbandon of
+// the job id that ended at the time ended. The time is part of the key, because a
+// restore can bring back a job that did not end and keep the operation of its
+// earlier end. The next end of that job then starts an operation of its own.
+func AbandonKey(id ID, ended time.Time) string {
+	return FollowUpKey(id, KindAbandon) + "/" + strconv.FormatInt(ended.UnixMilli(), 10)
+}
+
 // AbandonedJob returns the job of the operation of KindAbandon with the start
 // key key, and false for a key of another operation.
 func AbandonedJob(key string) (ID, bool) {
-	id, ok := strings.CutSuffix(key, "/"+string(KindAbandon))
+	id, ended, ok := strings.Cut(key, "/"+string(KindAbandon)+"/")
+	if _, err := strconv.ParseInt(ended, 10, 64); err != nil {
+		return "", false
+	}
 
 	return ID(id), ok && id != ""
 }

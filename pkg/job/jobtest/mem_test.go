@@ -642,10 +642,6 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, err
 	}
 
-	if next.State != cur.State {
-		next.StateChangedAt = now
-	}
-
 	m.jobs[next.ID] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
 
@@ -1308,9 +1304,14 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 	return m.startOp(ctx, &start)
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
-	_, err := m.startOp(ctx, &durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil})
+// followUp starts the follow-up operation of kind k of the job j.
+func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	}
+
+	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})
 
 	return err
 }
@@ -1491,7 +1492,7 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return m.followUp(ctx, next.ID, k)
+		return m.followUp(ctx, next, k)
 	}
 
 	return nil
@@ -1741,6 +1742,10 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 
 	if err := m.bindClaim(ctx, cur, c); err != nil {
 		return err
+	}
+
+	if next.State != cur.State {
+		next.StateChangedAt = now
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)

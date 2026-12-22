@@ -68,8 +68,13 @@ func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Del
 func followUp(t *testing.T, h Harness, id job.ID, k durable.Kind) bool {
 	t.Helper()
 
+	key := job.FollowUpKey(id, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(id, jobOf(t, h, id).StateChangedAt)
+	}
+
 	_, created, err := h.Durable.Start(t.Context(), durable.StartRequest{
-		Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil,
+		Key: key, Kind: k, Version: 1, Input: nil,
 	})
 	if err != nil {
 		t.Fatalf("durable Start(%s) = %v", k, err)
