@@ -632,6 +632,14 @@ const (
 	// ActionBlueprintSetContext allows setting and deleting the API context
 	// of a blueprint. Its object is the blueprint.
 	ActionBlueprintSetContext Action = "blueprint:set-context"
+	// ActionBlueprintPublish allows writing the draft of a blueprint and
+	// publishing it as a version. A publish that names a source principal
+	// also needs principal:manage-tokens on that principal. Its object is a
+	// blueprint, or the namespace for a new one.
+	ActionBlueprintPublish Action = "blueprint:publish"
+	// ActionBlueprintRetire allows retiring a version of a blueprint. Its
+	// object is a blueprint.
+	ActionBlueprintRetire Action = "blueprint:retire"
 	// ActionUnitRedact allows a redaction of an old history item of a unit:
 	// the server destroys its content and keeps its metadata. It cannot be
 	// undone. Its object is a unit.
@@ -778,7 +786,7 @@ func Actions() []Action {
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
 		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
-		ActionBlueprintRead, ActionBlueprintSetContext, ActionUnitRedact,
+		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
 		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,

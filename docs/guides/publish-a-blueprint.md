@@ -7,7 +7,8 @@ routes are in the [self-service API reference](../reference/self-service-api.md)
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 Grants apply at namespace level today: the token needs `blueprint:publish` on
-the namespace that holds the blueprint. A grant on one blueprint comes in a
+the namespace that holds the blueprint. The role `admin` on the namespace holds
+it. Each built-in role that reads units can read the blueprints. A grant on one blueprint comes in a
 later change.
 
 ## 1. Write the first draft
