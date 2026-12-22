@@ -138,6 +138,10 @@ type groupResponse struct {
 	// write but could not check the group afterward: the group then shows as
 	// protected with no cause.
 	ProtectedBy *protectionCauseResponse `json:"protectedBy"`
+	// IdentityProviderTrust names who marked the group as trusted from the
+	// identity provider and when. It is null when the group is not trusted, and
+	// when the server stored a write but could not read the group afterward.
+	IdentityProviderTrust *groupTrustResponse `json:"identityProviderTrust"`
 }
 
 // protectionCauseResponse is one grant that makes a group protected, on the
@@ -465,7 +469,7 @@ func markTempAdminMembers(
 
 // groupOf returns one group on the wire with its protected flag and the
 // cause of the flag.
-func groupOf(g principal.Group, p protection) groupResponse {
+func groupOf(g principal.Group, p protection, trust principal.GroupTrust) groupResponse {
 	return groupResponse{
 		ID:                       g.ID,
 		Name:                     g.Name,
@@ -477,6 +481,7 @@ func groupOf(g principal.Group, p protection) groupResponse {
 		ClosedToIdentityProvider: g.ClosedToIdentityProvider,
 		Protected:                p.protected,
 		ProtectedBy:              p.cause,
+		IdentityProviderTrust:    groupTrustOf(trust),
 	}
 }
 
@@ -501,7 +506,12 @@ func (h *Handler) protectedGroupOf(
 		return groupResponse{}, err
 	}
 
-	return groupOf(g, p), nil
+	trusts, err := h.principals.GroupTrusts(ctx, []string{g.ID})
+	if err != nil {
+		return groupResponse{}, err
+	}
+
+	return groupOf(g, p, trusts[g.ID]), nil
 }
 
 // storedGroupOf returns one stored group on the wire with its protected
@@ -515,7 +525,7 @@ func (h *Handler) storedGroupOf(ctx context.Context, caller identity.Principal, 
 		h.logger.WarnContext(ctx, "the protected check of a stored group failed",
 			slog.String("group", g.ID), slog.String("cause", causeType(err)))
 
-		return groupOf(g, protection{protected: true, cause: nil, object: identity.Object{}})
+		return groupOf(g, protection{protected: true, cause: nil, object: identity.Object{}}, principal.GroupTrust{})
 	}
 
 	return body
@@ -554,13 +564,19 @@ func (h *Handler) protectedGroupsOf(
 		flags[id] = p
 	}
 
-	return groupsWithFlags(page, flags)
+	trusts, trustErr := h.principals.GroupTrusts(ctx, ids)
+	if trustErr != nil {
+		return groupListResponse{}, trustErr
+	}
+
+	return groupsWithFlags(page, flags, trusts)
 }
 
 // groupsWithFlags returns page on the wire with the flag of each group from
-// flags. A group with no flag answers an error, never a false flag.
+// flags and its trust from trusts. A group with no flag answers an error, never
+// a false flag. A group with no trust is not trusted.
 func groupsWithFlags(
-	page principal.Page[principal.Group], flags map[string]protection,
+	page principal.Page[principal.Group], flags map[string]protection, trusts map[string]principal.GroupTrust,
 ) (groupListResponse, error) {
 	out := groupListResponse{
 		Groups: make([]groupResponse, 0, len(page.Items)), NextCursor: page.NextCursor, Total: page.Total,
@@ -576,7 +592,7 @@ func groupsWithFlags(
 			return groupListResponse{}, fmt.Errorf("protected flag of group %q: %w", g.ID, access.ErrInvalid)
 		}
 
-		out.Groups = append(out.Groups, groupOf(*g, protected))
+		out.Groups = append(out.Groups, groupOf(*g, protected, trusts[g.ID]))
 	}
 
 	return out, nil
@@ -842,12 +858,13 @@ func (h *Handler) principalRoutes() []Route {
 	}
 }
 
-// groupRoutes returns the group and membership rows of the route table.
+// groupRoutes returns the group, membership and group trust rows of the route
+// table.
 func (h *Handler) groupRoutes() []Route {
 	read := []identity.Action{identity.ActionServerReadPrincipals}
 	manage := []identity.Action{identity.ActionServerManageGroups}
 
-	return []Route{
+	return append([]Route{
 		authorizedRoute(http.MethodPost, groupsPath, manage, resolveServer,
 			h.servePrincipalChange(identity.ActionServerManageGroups, h.createGroup)),
 		authorizedRoute(http.MethodGet, groupsPath, read, resolveServer,
@@ -867,7 +884,7 @@ func (h *Handler) groupRoutes() []Route {
 		authorizedRoute(http.MethodDelete, membersPath+"/{principal}", manage, resolveServer,
 			h.fresh(identity.ActionServerManageGroups,
 				h.servePrincipalGroupChange(identity.ActionServerManageGroups, removeMember))),
-	}
+	}, h.groupTrustRoutes()...)
 }
 
 // decodeStrict reads one JSON object from r into dst with no unknown field
@@ -1745,7 +1762,7 @@ func classifyPrincipalRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, errPrincipalBody), errors.Is(err, errPrincipalChangeBody),
 		errors.Is(err, errGroupBody), errors.Is(err, errGroupChangeBody), errors.Is(err, errMemberBody),
-		errors.Is(err, errNamespacePrincipalBody):
+		errors.Is(err, errNamespacePrincipalBody), errors.Is(err, errGroupTrustBody):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
 	case errors.Is(err, principal.ErrAgentSponsorInvalid):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.AgentSponsorInvalid), true
@@ -1781,7 +1798,7 @@ func classifyPrincipalState(err error) (failure, bool) {
 		return failCoded(http.StatusConflict, err.Error(), errcode.PrincipalDisabled), true
 	case errors.Is(err, principal.ErrNotFound):
 		return failCoded(http.StatusNotFound, err.Error(), errcode.PrincipalNotFound), true
-	case errors.Is(err, errNoPrincipalStore):
+	case errors.Is(err, errNoPrincipalStore), errors.Is(err, principal.ErrNoGroupTrust):
 		return failCoded(http.StatusNotImplemented, err.Error(), errcode.PrincipalUnsupported), true
 	}
 
