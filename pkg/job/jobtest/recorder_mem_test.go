@@ -509,14 +509,17 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 		return false, nil
 	}
 
+	if changed {
+		if countErr := job.CountProxyRecords(&next, memKey(&pc, c.Step), c.Counts); countErr != nil {
+			return false, countErr
+		}
+
+		m.store(&next, time.Now().UTC())
+	}
+
 	row.Confirmed = true
 	row.BlobKey = c.BlobKey
 	m.records.chunks[c.Version][c.Seq] = row
-
-	if changed {
-		job.CountProxyRecords(&next, memKey(&pc, c.Step), c.Counts)
-		m.store(&next, time.Now().UTC())
-	}
 
 	return true, nil
 }
