@@ -36,9 +36,9 @@ func (e pathEvaluator) Eval(_ context.Context, source string, values map[string]
 }
 
 // treeLeaf returns a leaf at the dotted path key.
-func treeLeaf(key, value string, secret bool, r reach) mergeLeaf {
+func treeLeaf(key, value string, isSecret bool, r reach) mergeLeaf {
 	return mergeLeaf{
-		segments: strings.Split(key, "."), key: key, value: value, secret: secret, never: false,
+		segments: strings.Split(key, "."), key: key, value: value, secret: isSecret, never: false,
 		reach: r, final: false, from: "", fromName: "",
 	}
 }
