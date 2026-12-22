@@ -164,7 +164,7 @@ func TestRepeatsRelease(t *testing.T) {
 }
 
 // TestRepeatsLock proves the rule of a repeated LOCK: the lock is held with
-// the same lock ID and the same holder.
+// the same lock ID, the same holder and the same job.
 func TestRepeatsLock(t *testing.T) {
 	t.Parallel()
 
@@ -178,24 +178,38 @@ func TestRepeatsLock(t *testing.T) {
 		JobID:    "",
 	}
 
+	ofJob := held
+	ofJob.Lock.JobID = "job-a"
+
 	cases := []struct {
-		name, holder, lockID string
-		w                    workspace.Workspace
-		want                 bool
+		name, holder, jobID, lockID string
+		w                           workspace.Workspace
+		want                        bool
 	}{
-		{name: "same lock ID and holder", holder: "bob", lockID: "lock-a", w: held, want: true},
-		{name: "another lock ID", holder: "bob", lockID: "lock-b", w: held, want: false},
-		{name: "another holder", holder: "alice", lockID: "lock-a", w: held, want: false},
-		{name: "no lock ID", holder: "bob", lockID: "", w: held, want: false},
-		{name: "a free workspace", holder: "bob", lockID: "lock-a", w: freeWith(normalRecord()), want: false},
+		{name: "same lock ID and holder", holder: "bob", jobID: "", lockID: "lock-a", w: held, want: true},
+		{name: "another lock ID", holder: "bob", jobID: "", lockID: "lock-b", w: held, want: false},
+		{name: "another holder", holder: "alice", jobID: "", lockID: "lock-a", w: held, want: false},
+		{name: "no lock ID", holder: "bob", jobID: "", lockID: "", w: held, want: false},
+		{
+			name:   "a free workspace",
+			holder: "bob",
+			jobID:  "",
+			lockID: "lock-a",
+			w:      freeWith(normalRecord()),
+			want:   false,
+		},
+		{name: "the same job", holder: "bob", jobID: "job-a", lockID: "lock-a", w: ofJob, want: true},
+		{name: "a job on the lock of a person", holder: "bob", jobID: "job-a", lockID: "lock-a", w: held, want: false},
+		{name: "another job", holder: "bob", jobID: "job-b", lockID: "lock-a", w: ofJob, want: false},
+		{name: "a person on the lock of a job", holder: "bob", jobID: "", lockID: "lock-a", w: ofJob, want: false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := tc.w.RepeatsLock(tc.holder, tc.lockID); got != tc.want {
-				t.Fatalf("RepeatsLock(%q, %q) = %v, want %v", tc.holder, tc.lockID, got, tc.want)
+			if got := tc.w.RepeatsLock(tc.holder, tc.jobID, tc.lockID); got != tc.want {
+				t.Fatalf("RepeatsLock(%q, %q, %q) = %v, want %v", tc.holder, tc.jobID, tc.lockID, got, tc.want)
 			}
 		})
 	}

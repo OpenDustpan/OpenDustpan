@@ -45,16 +45,18 @@ type lockInfo struct {
 func (h *Handler) lockRoutes() []Route {
 	return []Route{
 		{
-			Method:  "LOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.lockWorkspace,
+			Method:    "LOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: false,
+			Serve:     h.lockWorkspace,
 		},
 		{
-			Method:  "UNLOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.unlockWorkspace,
+			Method:    "UNLOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.unlockWorkspace,
 		},
 	}
 }
@@ -148,7 +150,7 @@ func (h *Handler) lockWorkspace(w http.ResponseWriter, r *http.Request, c call) 
 	}
 
 	req := workspace.LockRequest{
-		Holder: c.principal.Subject, Reason: info.Info, LockID: info.ID, JobID: c.principal.JobTokenID(),
+		Holder: c.principal.Subject, Reason: info.Info, LockID: info.ID, JobID: c.principal.JobMark(),
 	}
 
 	ws, err := h.workspaceOf(ctx, c, func(ctx context.Context) error {

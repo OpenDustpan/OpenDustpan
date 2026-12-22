@@ -36,6 +36,7 @@ const (
 	reasonGrantLost   = "grant-lost"
 	reasonSweep       = "sweep"
 	reasonNotLive     = "not-live"
+	reasonCanceled    = "canceled"
 	reasonExpired     = "expired"
 	reasonRefused     = "refused"
 
@@ -47,6 +48,10 @@ const (
 // stepNotValid stands in the denial entry for a step name that failed the
 // name check. The entry never holds text that was not checked.
 const stepNotValid = "(invalid)"
+
+// errCanceledCredentials reports a credentials request of a job that a user
+// canceled. The answer is 409 with protocol.ErrorCanceled.
+var errCanceledCredentials = fmt.Errorf("%w: a canceled job gets no new credential", job.ErrCanceled)
 
 // errGrantLost reports a starter of a job that keeps its record but no
 // longer holds the grant to run the job, or is disabled. The answer is 403
@@ -147,6 +152,34 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 	})
 }
 
+// tokenJob returns the job of the phase sp, which must still take new credentials.
+func (h *Handler) tokenJob(ctx context.Context, sp *sessionPhase) (job.Job, *credentialsFailure) {
+	var none job.Job
+
+	jobID := string(sp.claim.Job)
+
+	j, err := h.jobs.Get(ctx, sp.claim.Job)
+	if err != nil {
+		return none, &credentialsFailure{err: fmt.Errorf("get job: %w", err), job: jobID, reason: ""}
+	}
+
+	// Defense in depth: check the job ID before any forge call. Do not rely
+	// on the job store or the later checks in the job token store.
+	if j.ID != sp.claim.Job {
+		return none, &credentialsFailure{err: runner.ErrClaimLost, job: jobID, reason: reasonClaimLost}
+	}
+
+	// Defense in depth: the operation holds the cancel too, and the token store
+	// refuses a canceling job in its transaction. This check stays so that a
+	// canceling job never reaches the forge for a git credential. It does not
+	// rely on the operation or on the token store.
+	if j.State == job.StateCanceling {
+		return none, &credentialsFailure{err: errCanceledCredentials, job: jobID, reason: reasonCanceled}
+	}
+
+	return j, nil
+}
+
 // issueToken checks the phase of the session and issues the token of the step.
 func (h *Handler) issueToken(
 	r *http.Request, sess *runner.Session, step string,
@@ -172,15 +205,13 @@ func (h *Handler) issueToken(
 
 	jobID := string(sp.claim.Job)
 
-	j, err := h.jobs.Get(ctx, sp.claim.Job)
-	if err != nil {
-		return none, &credentialsFailure{err: fmt.Errorf("get job: %w", err), job: jobID, reason: ""}
+	if sp.op.CancelRequested {
+		return none, &credentialsFailure{err: errCanceledCredentials, job: jobID, reason: reasonCanceled}
 	}
 
-	// Defense in depth: check the job ID before any forge call. Do not rely
-	// on the job store or the later checks in the job token store.
-	if j.ID != sp.claim.Job {
-		return none, &credentialsFailure{err: runner.ErrClaimLost, job: jobID, reason: reasonClaimLost}
+	j, failure := h.tokenJob(ctx, &sp)
+	if failure != nil {
+		return none, failure
 	}
 
 	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
