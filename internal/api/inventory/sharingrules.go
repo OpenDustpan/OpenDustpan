@@ -282,7 +282,7 @@ func classifySharingRule(err error) (problem.Problem, bool) {
 		return problem.New(
 			http.StatusPreconditionFailed,
 			errcode.RequestPreconditionFailed,
-			"The rule changed since you read it. Read the rule with GET and send the change again.",
+			"The rule changed since you read it. Read the rule with GET and send the request again.",
 		), true
 	case errors.Is(err, outputshare.ErrInvalid):
 		return problem.New(

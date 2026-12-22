@@ -226,6 +226,24 @@ func TestHeadChangesNoRule(t *testing.T) {
 	}
 }
 
+// TestRemoveBusyRule proves that a removal answers 412 and keeps the rule when
+// somebody else changes the rule each time.
+func TestRemoveBusyRule(t *testing.T) {
+	t.Parallel()
+
+	f := openRules(t)
+	saved := readRule(t, f.do(t, "alice", http.MethodPost, unitRules,
+		`{"consumer":"acme","outputs":["`+busyOutput+`"]}`), http.StatusCreated)
+	one := unitRules + "/" + saved.ID
+
+	w := f.do(t, "alice", http.MethodDelete, one, "")
+	if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), "request.precondition-failed") {
+		t.Fatalf("DELETE = %d %s, want 412 request.precondition-failed", w.Code, w.Body)
+	}
+
+	readRule(t, f.do(t, "alice", http.MethodGet, one, ""), http.StatusOK)
+}
+
 // TestRuleWarningQuotesNames proves that a name cannot add text to a warning.
 func TestRuleWarningQuotesNames(t *testing.T) {
 	t.Parallel()

@@ -451,7 +451,7 @@ The same requests work for the rules of a collection and of a namespace.
 | --- | --- |
 | 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. For a name that is not valid, the message says which list and which name. |
 | 400 with `request.if-match-invalid` | Send one version in quotes, as the `ETag` header has it. |
-| 412 | The rule changed since you read it. Read the rule and send the change again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
+| 412 | The rule changed since you read it. Read the rule and send the request again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
 | 413 | The body is larger than 512 KiB. |
 | 428 | Send the version of the rule in the `If-Match` header. |
 | 403 | Ask an administrator to check your action on the producer. |

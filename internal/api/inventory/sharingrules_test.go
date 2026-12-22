@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -105,6 +106,10 @@ func newRulesFixtureWithOutputs(
 	return lockFixture{handler: handler, store: nil, audit: auditStore}
 }
 
+// busyOutput is the name of an output. In ruleMemory, somebody else changes a
+// rule that shares it before each removal.
+const busyOutput = "busy"
+
 type ruleMemory struct {
 	outputshare.Store
 
@@ -157,8 +162,12 @@ func (m *ruleMemory) Delete(
 	_ namespace.Fence,
 	_ audit.Entry,
 ) error {
-	if _, err := m.Get(ctx, r.Producer, r.ID); err != nil {
+	rule, err := m.Get(ctx, r.Producer, r.ID)
+	if err != nil {
 		return err
+	}
+	if rule.Version != r.Version || slices.Contains(rule.Shares.Plain(), busyOutput) {
+		return outputshare.ErrConflict
 	}
 	m.rules = nil
 	return nil
