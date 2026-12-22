@@ -16,21 +16,21 @@ When a TFE-compatible lock request has no associated claim record, the server SH
 - **WHEN** run presents an associated claim record from the claim model
 - **THEN** server treats the request on the claim path and never as a plain lock
 
-### Requirement: runner-job-waits-for-plain-holder
+### Requirement: plain-holder-blocks-runner-job
 
-While a plain local run holds the whole-unit lock, the server SHALL hold a runner job that starts meanwhile in the FIFO whole-unit lock queue until the plain lock ends.
+While a plain local run holds the whole-unit lock, the server SHALL end a runner job that asks for its apply claim or the lock on that workspace as blocked. The server SHALL NOT start the job again.
 
 #### Scenario: Job starts during plain apply
-- **WHEN** runner job starts while a plain run holds the whole-unit lock
-- **THEN** server holds the runner job in the FIFO whole-unit lock queue behind the plain holder and starts its apply only after release, expiry, or force-unlock
+- **WHEN** runner job asks for its apply claim while a plain run holds the whole-unit lock
+- **THEN** the job ends as blocked, its apply does not start, and no state changes
 
-#### Scenario: Two jobs wait in order
-- **WHEN** two runner jobs wait behind the same plain holder
-- **THEN** server starts the waiting jobs in FIFO order after the plain lock ends
+#### Scenario: Plain lock ends
+- **WHEN** the plain lock ends by release, expiry, or force-unlock after it blocked a runner job
+- **THEN** the job stays blocked, and a new job that a person starts can apply
 
-#### Scenario: Restart with waiting job
-- **WHEN** server restarts or fails over while a plain lock is held and a runner job waits in the queue
-- **THEN** queue position and lock state survive restart and failover from SQL and the queued job starts after release
+#### Scenario: Restart with a blocked job
+- **WHEN** server restarts or fails over after a plain lock blocked a runner job
+- **THEN** the job is still blocked with the same reason
 
 ### Requirement: plain-lock-refused-during-claim
 
@@ -46,7 +46,7 @@ When a plain local run ends without unlock, the server SHALL release its whole-u
 
 #### Scenario: Plain run disconnects without unlock
 - **WHEN** plain run crashes, loses the network, or never uploads state
-- **THEN** lock ends only by existing lock expiry or by operator force-unlock with unit:manage, fence version, and audit entry, and a queued runner job starts
+- **THEN** lock ends only by existing lock expiry or by operator force-unlock with unit:manage, fence version, and audit entry, and a blocked runner job stays blocked
 
 #### Scenario: Expired holder uploads late
 - **WHEN** plain holder lock expired or was fenced before the state upload
@@ -72,13 +72,13 @@ When a plain whole-unit lock ends for any cause, the server SHALL record the hol
 - **WHEN** plain lock ends by expiry or operator force-unlock
 - **THEN** history and audit show holder principal, lock interval, end cause expiry or force-unlock, and reason local-without-wrapper
 
-### Requirement: runner-wait-record-names-holder
+### Requirement: blocked-job-names-plain-holder
 
-While a runner job waits behind a plain holder, the server SHALL expose the plain holder identity in the wait record of the queued job.
+When a plain holder blocks a runner job, the server SHALL name the plain holder, the start of the lock, and the command that starts the job again in the reason of the job.
 
-#### Scenario: Read queued job status
-- **WHEN** runner job waits in the queue behind a plain holder
-- **THEN** wait record names the plain holder identity, the lock ID, and the wait cause
+#### Scenario: Read blocked job
+- **WHEN** a person reads a runner job that a plain holder blocked
+- **THEN** the reason names the plain holder identity, the start of the lock, and the command that starts the job again
 
 ### Requirement: lock-held-error-names-wrapper
 
