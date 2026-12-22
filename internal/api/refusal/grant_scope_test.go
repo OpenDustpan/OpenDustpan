@@ -3,7 +3,9 @@ package refusal_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -133,4 +135,61 @@ func TestGrantScopeOfTheFlush(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGrantScopeKeepsNamespacesApart checks that a caller with no grant cannot
+// hide a refusal in one namespace behind a refusal in another one, and that the
+// entry with the count names its namespace.
+func TestGrantScopeKeepsNamespacesApart(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
+	lim := denylimit.New(denylimit.Config{
+		Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0,
+		Now: func() time.Time { return clock },
+	})
+
+	store, failures := newFakeStore(nil), 0
+	rec := newRecorder(t, store, lim, &failures).WithGrantScope(nil)
+
+	for _, ns := range []namespace.Name{"team", "beta", "beta"} {
+		deny(t, rec, request(t, "/x"), person("stranger"), identity.NamespaceObject(ns))
+	}
+
+	clock = clock.Add(2 * time.Minute)
+
+	rec.Flush(t.Context())
+
+	if len(store.entries) != 3 || store.entries[0].Object != "team" || store.entries[1].Object != "beta" ||
+		!strings.HasSuffix(store.entries[2].Object, " in beta") {
+		t.Fatalf("entries = %+v, want one on team, one on beta and the count in beta", store.entries)
+	}
+}
+
+// slowHolders is a grant store that answers only when its context ends.
+type slowHolders struct{}
+
+func (slowHolders) HoldsGrantIn(ctx context.Context, _ identity.Principal, _ namespace.Name) (bool, error) {
+	<-ctx.Done()
+
+	return true, errGrantsDown
+}
+
+// TestSlowGrantsLeaveTimeForTheEntry checks that a grant store that hangs does
+// not use up the time of the append.
+func TestSlowGrantsLeaveTimeForTheEntry(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store, failures := newFakeStore(nil), 0
+		rec := newRecorder(t, store, nil, &failures).WithGrantScope(slowHolders{})
+		start := time.Now()
+
+		deny(t, rec, request(t, "/x"), person("holder"), identity.NamespaceObject("team"))
+
+		if len(store.entries) != 1 || store.entries[0].Namespace != audit.ServerScope ||
+			time.Since(start) > 3*time.Second {
+			t.Fatalf("entries after %s = %+v, want one in the installation log", time.Since(start), store.entries)
+		}
+	})
 }

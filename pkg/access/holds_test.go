@@ -1,6 +1,7 @@
 package access_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -150,5 +151,53 @@ func TestHoldsGrantInFailsClosed(t *testing.T) {
 
 	if got, err := authz.HoldsGrantIn(t.Context(), alice, "acme"); !errors.Is(err, errReadFailed) || got {
 		t.Fatalf("HoldsGrantIn = %t, %v, want false and the read error", got, err)
+	}
+}
+
+// grantStore answers the grants of a caller with fixed rows or an error.
+type grantStore struct {
+	access.Store
+
+	err    error
+	grants []access.Grant
+}
+
+func (s grantStore) GrantsOfSubjects(context.Context, []access.Subject) ([]access.Grant, error) {
+	return s.grants, s.err
+}
+
+// TestHoldsGrantInChecksTheRows sends rows straight to the check that the store
+// never returns: a grant of a principal of beta in acme does not count. It also
+// checks that a failed read of the grants gives the error.
+func TestHoldsGrantInChecksTheRows(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.namespaceBot(t, "prn-bot", "bot", "beta")
+
+	foreign := access.Grant{
+		ExpiresAt: nil, CreatedAt: time.Time{}, Condition: nil, Object: identity.NamespaceObject("acme"),
+		ID: "grt-foreign", Role: access.RoleViewer, CreatedBy: "root", Subject: prn("bot"),
+	}
+
+	for name, tc := range map[string]struct {
+		store grantStore
+		err   error
+	}{
+		"a grant outside the namespace of the holder": {
+			grantStore{Store: f.store, err: nil, grants: []access.Grant{foreign}}, nil,
+		},
+		"a failed read": {grantStore{Store: f.store, err: errReadFailed, grants: nil}, errReadFailed},
+	} {
+		authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+			Now: nil, Store: tc.store, Callers: f.store, Collections: f.units, Units: f.store, Principals: f.store,
+		})
+		if err != nil {
+			t.Fatalf("new authorizer: %v", err)
+		}
+
+		if got, err := authz.HoldsGrantIn(t.Context(), principalNamed("bot"), "acme"); got || !errors.Is(err, tc.err) {
+			t.Errorf("%s: HoldsGrantIn = %t, %v, want false, %v", name, got, err, tc.err)
+		}
 	}
 }

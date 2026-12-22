@@ -243,7 +243,7 @@ func (s *Service) denyServerLimited(ctx context.Context, c *Caller, action ident
 // holds the subject, the action and the reason, and not the changes, so a
 // caller that varies the text of a request still writes one entry in a window.
 func (s *Service) denyServerLimitedWith(ctx context.Context, c *Caller, d serverDenial) {
-	s.denyLimited(ctx, d, s.serverEntry(c, d), func(e audit.Entry) bool { return s.appendServer(ctx, e) })
+	s.denyLimited(ctx, d.reason, s.serverEntry(c, d), func(e audit.Entry) bool { return s.appendServer(ctx, e) })
 }
 
 // denyInNamespace writes the entry of a refusal d of a request of c for the
@@ -253,23 +253,36 @@ func (s *Service) denyServerLimitedWith(ctx context.Context, c *Caller, d server
 // add entries to the log of a namespace.
 func (s *Service) denyInNamespace(ctx context.Context, c *Caller, ns namespace.Name, d serverDenial) {
 	rec, held := s.grantedNamespace(ctx, c, ns)
-	if !held {
+	if rec.Name == "" {
 		s.denyServerLimitedWith(ctx, c, d)
 
 		return
 	}
 
 	e := s.serverEntry(c, d)
-	e.Namespace = rec.Name
 	e.Object = identity.NamespaceObject(rec.Name).String()
 
-	s.denyLimited(ctx, d, e, func(e audit.Entry) bool { return s.appendNamespace(ctx, rec, e) })
+	if !held {
+		// The key keeps the namespace, so the refusals of one caller in two
+		// namespaces give two entries, and the entry with a count names the
+		// namespace.
+		s.denyLimited(ctx, d.reason+" in "+rec.Name.String(), e, func(e audit.Entry) bool {
+			return s.appendServer(ctx, e)
+		})
+
+		return
+	}
+
+	e.Namespace = rec.Name
+
+	s.denyLimited(ctx, d.reason, e, func(e audit.Entry) bool { return s.appendNamespace(ctx, rec, e) })
 }
 
 // grantedNamespace returns the record of ns, and whether c holds a grant that
-// applies to it. It fails closed: a caller with no subject, a name that is not
-// valid, a namespace that cannot be read, a service with no Grants and a failed read of the grants give
-// false. The log has the cause of a failed read.
+// applies to it. The record is empty for a service with no Grants, a caller with
+// no subject, a name that is not valid and a namespace that cannot be read. It
+// fails closed: each of these and a failed read of the grants give false.
+// The log has the cause of a failed read.
 func (s *Service) grantedNamespace(
 	ctx context.Context, c *Caller, ns namespace.Name,
 ) (namespace.Namespace, bool) {
@@ -294,7 +307,7 @@ func (s *Service) grantedNamespace(
 	if err != nil {
 		s.logger.ErrorContext(ctx, "read of the grants failed for a registry refusal", slog.Any("cause", err))
 
-		return none, false
+		return rec, false
 	}
 
 	return rec, held
@@ -316,15 +329,16 @@ func (s *Service) appendNamespace(ctx context.Context, rec namespace.Namespace, 
 	return false
 }
 
-// denyLimited writes the entry e of the refusal d with write, through the
-// shared denial limiter. The scope of e is part of the key, so the count of a
-// window goes to the same log as the entry.
-func (s *Service) denyLimited(ctx context.Context, d serverDenial, e audit.Entry, write func(audit.Entry) bool) {
-	reason := d.reason
+// denyLimited writes the entry e of a refusal with write, through the shared
+// denial limiter. The scope of e is part of the key, so the count of a window
+// goes to the same log as the entry. kind is the part of the key that separates
+// the refusals: the reason, and for an entry of the installation scope about a
+// namespace, its name.
+func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, write func(audit.Entry) bool) {
 	key := denylimit.Key{
 		Principal: e.Subject,
-		Action:    string(d.action),
-		Kind:      limiterKind + reason,
+		Action:    e.Action,
+		Kind:      limiterKind + kind,
 		Scope:     e.Namespace.String(),
 	}
 
@@ -344,7 +358,7 @@ func (s *Service) denyLimited(ctx context.Context, d serverDenial, e audit.Entry
 	}
 
 	if decision.Suppressed > 0 {
-		e.Reason = fmt.Sprintf("%s; %d further refusals since the last entry", reason, decision.Suppressed)
+		e.Reason = fmt.Sprintf("%s; %d further refusals since the last entry", e.Reason, decision.Suppressed)
 	}
 
 	if !write(e) {

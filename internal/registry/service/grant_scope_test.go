@@ -168,3 +168,69 @@ func TestFlushScopeFollowsTheGrant(t *testing.T) {
 		})
 	}
 }
+
+// everyGrant says that each caller holds a grant in each namespace.
+type everyGrant struct{}
+
+func (everyGrant) HoldsGrantIn(context.Context, identity.Principal, namespace.Name) (bool, error) {
+	return true, nil
+}
+
+// TestGrantedNamespaceRefusesHostileInput sends a caller with no subject and a
+// name that is not valid straight to the check of the grant. The namespace
+// store holds that name and the grants allow each caller, so no other layer
+// stops them.
+func TestGrantedNamespaceRefusesHostileInput(t *testing.T) {
+	t.Parallel()
+
+	const hostile = namespace.Name("../acme")
+
+	at := fixtureNow()
+	cfg := configAudit(newMemStore(), refBlobs{Store: nil, data: nil, gets: nil}, nsStub{
+		acme: namespaceOf(acme, namespace.NewID(), at), hostile: namespaceOf(hostile, namespace.NewID(), at),
+	}, at, auditSinks{aud: newMemAudit(), logger: slog.New(slog.DiscardHandler), onFail: func() {}})
+	cfg.Grants = everyGrant{}
+
+	svc, err := service.New(cfg)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		caller *service.Caller
+		ns     namespace.Name
+		want   bool
+	}{
+		"a valid request":        {callerOf(intruder), acme, true},
+		"no caller":              {nil, acme, false},
+		"a caller of no subject": {callerOf(""), acme, false},
+		"a hostile name":         {callerOf(intruder), hostile, false},
+	} {
+		got, held := svc.NamespaceOfRefusal(t.Context(), tc.caller, tc.ns)
+		if held != tc.want || (got != "") != tc.want {
+			t.Errorf("%s: namespace %q, held %t, want held %t", name, got, held, tc.want)
+		}
+	}
+}
+
+// TestRefusalsInTwoNamespacesGiveTwoEntries checks that a caller with no grant
+// cannot hide a refusal in one namespace behind a refusal in another one, and
+// that each entry of the installation log names its namespace.
+func TestRefusalsInTwoNamespacesGiveTwoEntries(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow()
+	svc, aud := scopedService(t, fakeGrants{err: nil}, &clock)
+
+	for _, ns := range []namespace.Name{acme, beta, acme} {
+		if _, err := svc.ResolvePluginArchive(t.Context(), callerOf("other"), dlRequest(ns)); err == nil {
+			t.Fatalf("the read in %s succeeded, want a refusal", ns)
+		}
+	}
+
+	got := aud.serverEntries()
+	if len(got) != 2 || got[0].Object != identity.NamespaceObject(acme).String() ||
+		got[1].Object != identity.NamespaceObject(beta).String() {
+		t.Fatalf("entries = %+v, want one on acme and one on beta", got)
+	}
+}

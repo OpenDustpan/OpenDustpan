@@ -88,11 +88,11 @@ func newFakeStore(failWith error) *fakeStore {
 	return &fakeStore{entries: nil, failWith: failWith, fenceSeen: namespace.Fence{Namespace: "", FailoverVersion: 0}}
 }
 
-// fakeNamespaces knows the namespace team at failover version 3.
+// fakeNamespaces knows the namespaces team and beta at failover version 3.
 type fakeNamespaces struct{}
 
 func (fakeNamespaces) Get(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	if name != "team" {
+	if name != "team" && name != "beta" {
 		return namespace.Namespace{}, fmt.Errorf("%w: %s", namespace.ErrNotFound, name)
 	}
 

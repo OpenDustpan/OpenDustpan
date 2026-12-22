@@ -91,6 +91,10 @@ const unknownScope = "@unknown"
 // the connection cannot make an entry get lost.
 const writeTimeout = 5 * time.Second
 
+// grantTimeout bounds the read of the grants of a refused caller. It is a part
+// of writeTimeout.
+const grantTimeout = 2 * time.Second
+
 // suppressedSubject is the subject of the entries that count denials which
 // no entry of their own carries.
 const suppressedSubject = "denial-limiter"
@@ -461,7 +465,10 @@ func (r *Recorder) scopeOf(
 	found := r.resolve(ctx, scope)
 
 	if r.scoped && !found.unknown && scope != audit.ServerScope && !r.holdsGrant(ctx, p, hint, scope) {
-		return audit.ServerScope, r.resolve(ctx, audit.ServerScope)
+		installation := r.resolve(ctx, audit.ServerScope)
+		installation.about = scope
+
+		return audit.ServerScope, installation
 	}
 
 	return scope, found
@@ -476,6 +483,11 @@ func (r *Recorder) holdsGrant(
 	if hint.ByClient || r.holders == nil {
 		return false
 	}
+
+	// The read gets a part of the time only, so a slow grant store leaves time
+	// for the append of the entry.
+	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
+	defer cancel()
 
 	held, err := r.holders.HoldsGrantIn(ctx, p, ns)
 	if err != nil {
@@ -500,6 +512,13 @@ func (r *Recorder) limiterKey(
 	kind := r.keyKind(d.Object)
 	if hint.Code != "" {
 		kind += ":" + Clean(hint.Code, MaxCodeBytes)
+	}
+
+	// A refusal in the log of the installation keeps its namespace in the key.
+	// So the refusals of one caller in two namespaces give two entries, and the
+	// entry with a count names the namespace.
+	if t.about != "" {
+		kind += " in " + t.about.String()
 	}
 
 	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
@@ -543,13 +562,16 @@ type target struct {
 	ns *namespace.Namespace
 	// unknown is true when the namespace does not exist.
 	unknown bool
+	// about is the namespace of a refusal that goes to the log of the
+	// installation because the caller holds no grant there. It exists.
+	about namespace.Name
 }
 
 // resolve reads the namespace of scope once. The key of a namespace that does
 // not exist is one fixed value, so the names that a caller makes up do not make
 // keys.
 func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
-	t := target{key: scope.String(), ns: nil, unknown: false}
+	t := target{key: scope.String(), ns: nil, unknown: false, about: ""}
 
 	if scope == audit.ServerScope || r.namespaces == nil {
 		return t
