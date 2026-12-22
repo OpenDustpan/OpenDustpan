@@ -34,6 +34,21 @@ func WithJobTokenStore(st jobtoken.Store) Option {
 	return func(o *settings) { o.jobTokenStore = st }
 }
 
+// addEditViewer sets the viewer of the edits. Without one, the field stays a nil
+// interface: a typed nil would pass the nil check of the handler.
+func addEditViewer(config *jobsapi.Config, svc services, cfg *settings) error {
+	viewer, canView, err := newEditViewer(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canView {
+		config.Edits = viewer
+	}
+
+	return nil
+}
+
 // newJobsHandler builds the jobs API, or returns nil when no job store is
 // set. starter is the job service, or nil when the server lacks a port that it needs.
 func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.Starter) (http.Handler, error) {
@@ -77,25 +92,10 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 	}
 
 	// A store that holds no freezes serves no freeze route.
-	var freezes job.FreezeStore
-	if f, ok := cfg.jobStore.(job.FreezeStore); ok {
-		freezes = f
-	}
+	freezes, _ := cfg.jobStore.(job.FreezeStore)
 
-	// A nil viewer must stay a nil interface, as the reader above.
-	var edits jobsapi.EditViewer
-
-	viewer, canView, err := newEditViewer(svc, cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	if canView {
-		edits = viewer
-	}
-
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		Edits:       edits,
+	config := jobsapi.Config{
+		Edits:       nil,
 		AddressGate: routeAddressGate(cfg),
 		Namespaces:  svc.namespaces,
 		Jobs:        cfg.jobStore,
@@ -122,7 +122,13 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Sessions:       cfg.sessionCookies,
 		Logger:         cfg.logger,
 		FreshPolicy:    freshPolicyOf(cfg),
-	})
+	}
+
+	if err = addEditViewer(&config, svc, cfg); err != nil {
+		return nil, err
+	}
+
+	handler, err := jobsapi.NewHandler(config)
 	if err != nil {
 		return nil, fmt.Errorf("jobs api: %w", err)
 	}

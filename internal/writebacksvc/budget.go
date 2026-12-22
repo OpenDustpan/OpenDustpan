@@ -22,10 +22,10 @@ const (
 	// in one window. A later check can refuse such a start, so the limit of open
 	// jobs does not bound the calls.
 	//
-	// Each call that opens a connection of a GitHub App costs two signed requests,
-	// and all namespaces of one App share 80 signed requests in one minute on one
-	// instance. A start opens the connection two times and the delivery one time, a
-	// view one time. So the two budgets of one connection together stay below 80.
+	// All namespaces of one GitHub App share 80 signed requests in one minute on
+	// one instance. A start costs four of them, a view two, and a delivery three or
+	// four. The two budgets of one connection take at most 56, so that they leave
+	// some for the deliveries and for other connections. They give no guarantee.
 	startsPerWindow = 10
 	// viewsPerWindow is the most views of one connection that call the Git host
 	// in one window. A view from memory does not count. The views have a budget of

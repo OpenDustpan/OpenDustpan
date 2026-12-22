@@ -404,7 +404,7 @@ func TestViewMemoryHasALimit(t *testing.T) {
 	}
 
 	w = newView(t)
-	w.files[base][file] = `{"size": "` + strings.Repeat("a", 256<<10) + `"}`
+	w.files = map[string]map[string]string{base: {file: `{"size": "` + strings.Repeat("a", 256<<10) + `"}`}}
 
 	for range 2 {
 		if _, err := w.view(); err != nil {
@@ -462,7 +462,7 @@ func TestViewShowsHiddenCharacters(t *testing.T) {
 	t.Parallel()
 
 	w := newView(t)
-	w.files[base][file] = "{\"size\": \"a\u202eb\"}"
+	w.files = map[string]map[string]string{base: {file: "{\"size\": \"a\u202eb\"}"}}
 	w.job.Spec.Edits[0].Keys["size"] = []byte("\"c\u200bd\"")
 
 	got, err := w.view()

@@ -275,14 +275,25 @@ operator who runs several instances and embeds the server sets a lower
 `PerApp` with `WithGitHostCheckLimits`, so that the sum of the instances
 stays below 5,000 in an hour. The server has no flag for these limits.
 
-A write-back opens its connection two times at the start and one time at the
-delivery. A read of its values opens it one time. Each time costs two signed
-calls. The limits of one connection (10 starts and 8 reads in a minute) keep one
-connection below the budget. Several namespaces together can still use it up.
-A start or a read then answers 503 with the code `git-host.app-budget-spent`. The
-message names the limit and gives the wait, at most 60 seconds. A delivery waits
-and tries again, at most 5 times. A namespace cannot leave the shared budget in
-this release, because the installation has one app.
+A write-back uses this budget too:
+
+| Step | Signed calls |
+| --- | --- |
+| The start of an edit | 4 |
+| The delivery as a direct push | 3 |
+| The delivery as a review request | 4 |
+| A read of the values of an edit | 2 |
+
+A retry and the cleanup of a job need more calls. The server allows 10 starts and
+8 reads in a minute for one connection. These limits do not count the deliveries,
+so one busy connection can use up the budget, and so can several namespaces
+together. A start or a read then answers 503 with the code
+`git-host.app-budget-spent`. The message names the limit and gives a wait of at
+most 60 seconds. After the wait, a start can need one more retry, because it needs
+four calls. A step of a delivery makes at most 5 tries, with a wait between them.
+Then the job fails with the reason "the Git host did not answer after 5 tries". A
+namespace cannot leave the shared budget in this release, because the installation
+has one app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection

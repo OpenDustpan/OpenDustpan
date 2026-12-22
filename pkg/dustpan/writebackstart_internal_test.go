@@ -59,7 +59,14 @@ type editDelivery struct {
 func newEditWorld(t *testing.T, d job.Delivery, opts ...Option) *abandonWorld {
 	t.Helper()
 
-	w := newWriteBackWorld(t, func(*Server) {}, opts...)
+	return newEditWorldOf(t, d, func(*Server) {}, opts...)
+}
+
+// newEditWorldOf is newEditWorld after the changes of set.
+func newEditWorldOf(t *testing.T, d job.Delivery, set func(srv *Server), opts ...Option) *abandonWorld {
+	t.Helper()
+
+	w := newWriteBackWorld(t, set, opts...)
 	w.addPool(t)
 
 	var s unitsettings.Settings
@@ -222,7 +229,8 @@ func TestEditValuesKeepTheAccessLimits(t *testing.T) {
 	}
 
 	_, err := limits.AccessLimits().Put(t.Context(), gate.AccessLimit{
-		Scope: gate.NamespaceScope("acme"), ID: "no-values", Version: 0, Policy: `forbid (principal, action, resource);`,
+		Scope: gate.NamespaceScope("acme"), ID: "no-values", Version: 0,
+		Policy: `forbid (principal, action, resource);`,
 	}, 0, w.fence, abandonEntry("acme", "namespace:manage-gates", "acme"))
 	if err != nil {
 		t.Fatalf("store the access limit: %v", err)
@@ -238,20 +246,24 @@ func TestEditValuesKeepTheAccessLimits(t *testing.T) {
 	}
 }
 
-// TestEditValuesLeaveRoomForAStart uses the sign-in of an app, which has one
-// budget of signed requests for all its namespaces. The reads of the edits and the
-// starts of one connection never use it up, so no answer is 503.
-func TestEditValuesLeaveRoomForAStart(t *testing.T) {
+// TestEditCostsOfTheApp counts the signed calls of the starts and the views of one
+// connection, with no delivery. They fit in 56 calls, and no answer is 503.
+func TestEditCostsOfTheApp(t *testing.T) {
 	t.Parallel()
 
-	w := newEditWorld(t, "")
+	const starts, views = 10, 8
 
-	for i := range 10 {
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = 4*starts + 2*views
+
+	w := newEditWorldOf(t, "", func(srv *Server) { srv.writeBackExecutor = nil }, WithGitHostCheckLimits(limits))
+
+	for i := range starts {
 		started := w.start(t, editBody(fmt.Sprintf("size-%d", i), ""))
 		path := jobsPath + "/" + started.ID + "/edits"
 
 		want := http.StatusOK
-		if i >= 8 {
+		if i >= views {
 			want = http.StatusTooManyRequests
 		}
 
