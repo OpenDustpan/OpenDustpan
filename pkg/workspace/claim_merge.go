@@ -1297,10 +1297,19 @@ func (s *Service) finalizeMergedVersion(
 		}
 		return StateVersion{}, wrapped
 	}
+	if touchErr := s.touchMerged(ctx, in, &sv); touchErr != nil {
+		return StateVersion{}, touchErr
+	}
+	return sv, nil
+}
+
+// touchMerged records the addresses that the committed version sv changed as a touch
+// of the workspace.
+func (s *Service) touchMerged(ctx context.Context, in *finalizeMergedInput, sv *StateVersion) error {
 	if len(in.changed) == 0 && in.claim.StrictCase == StrictNone {
 		// The upload holds what the attempt already stored, and the touch of that
 		// version names the addresses.
-		return sv, nil
+		return nil
 	}
 	touch := ClaimTouch{Version: "", FinalizedAt: time.Time{}, Addresses: nil, All: true}
 	if in.claim.StrictCase == StrictNone {
@@ -1309,7 +1318,7 @@ func (s *Service) finalizeMergedVersion(
 	// The touch runs in its own fenced transaction after the commit. A failed
 	// touch leaves the commit: the per-instance check of each later merge does
 	// not rely on the touch.
-	if touchErr := s.registry.recordTouch(ctx, in.fence, &sv, touch); touchErr != nil {
+	if touchErr := s.registry.recordTouch(ctx, in.fence, sv, touch); touchErr != nil {
 		s.logger.ErrorContext(
 			ctx,
 			"record touched addresses of committed state version",
@@ -1317,9 +1326,9 @@ func (s *Service) finalizeMergedVersion(
 			slog.String("version", sv.ID.String()),
 			slog.String("error", touchErr.Error()),
 		)
-		return StateVersion{}, touchErr
+		return touchErr
 	}
-	return sv, nil
+	return nil
 }
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every

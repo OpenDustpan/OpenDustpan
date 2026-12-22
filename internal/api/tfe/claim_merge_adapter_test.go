@@ -62,6 +62,10 @@ func TestUploadRoute_MergeRefusalAudit(t *testing.T) {
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
 				t.Fatalf("got %d %s", rec.Code, rec.Body)
 			}
+			// A refused state of an apply is in no stored version.
+			if tc.status == http.StatusConflict && !strings.Contains(rec.Body.String(), "keep errored.tfstate") {
+				t.Fatalf("the answer does not tell the person to keep the state: %s", rec.Body)
+			}
 			entries := deniedEntries(store)
 			if len(entries) != 1 || entries[0].Subject != "tester" || entries[0].Namespace != "acme" ||
 				entries[0].Action != string(identity.ActionUnitWrite) ||

@@ -50,20 +50,36 @@ the upload answers 500 and the server stores no state version.
 
 When the server refuses the last upload of an apply, the resources exist and
 the stored state does not name all of them. OpenTofu writes its state to
-`errored.tfstate` in the working directory and shows the status of the answer.
+`errored.tfstate` in the working directory, shows only the status of the
+answer, and keeps the workspace locked. The advice of OpenTofu to push the file
+does not work alone, because of the lock.
 
 1. Keep `errored.tfstate`. Do not apply again. OpenTofu would make each missing
    resource a second time.
-2. Wait until the job of the apply ended and no other run uses the workspace.
+2. Wait until the job of the apply ended.
 3. Save the stored state: `tofu state pull > stored.tfstate`.
-4. Compare the resources: `tofu state list -state=errored.tfstate` and
-   `tofu state list -state=stored.tfstate`. Compare the IDs also, with
-   `tofu state show -state=<file> <address>`.
-5. Look at the state versions of the workspace. If no other run stored a version
-   after the start of the apply, push the file:
-   `tofu state push errored.tfstate`. Do not use `-force`.
-6. If another run stored a version, do not push the file. It does not hold the
-   changes of that run. For an address with an old ID in the stored state, run
+4. Compare the resources and their IDs: `tofu show errored.tfstate` and
+   `tofu show stored.tfstate`. Do not use `tofu state list -state=<file>`. It
+   lists the stored state and not the file.
+5. Unlock the workspace: `tofu force-unlock <namespace>/<workspace>`. The server
+   stores a state version with a new lineage, so that no late upload of the apply
+   can land. From now on, `tofu state push` refuses the file without `-force`.
+6. For an address that has an old ID in the stored state, run
    `tofu state rm <address>`. Then bring in each missing resource with
    `tofu import <address> <id>`.
-7. Run `tofu plan`. The plan must show no resource that already exists as new.
+7. Run `tofu plan` and read it before you apply. An import does not set each
+   attribute, so the plan can show a change or a replacement.
+
+Some resources have no import. If no other run stored a state version after the
+start of the apply, a person with the permission `unit:write-forced` can store
+the whole file instead of step 6:
+
+1. Turn on `allowForcedWrites` of the namespace, with
+   `PUT /api/dustpan/v1/namespaces/{namespace}/override-switches`, and
+   `allow-forced-writes` of the workspace, with
+   `PUT /api/v2/workspaces/{id}/override-switches`.
+2. Run `tofu state push -force errored.tfstate`.
+3. Turn the two switches off again.
+
+If another run stored a version, do not use `-force`. The file does not hold the
+changes of that run, so the push would lose them.

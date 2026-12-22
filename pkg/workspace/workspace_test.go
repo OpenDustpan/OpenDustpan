@@ -149,6 +149,8 @@ func newMemStore() *memStore {
 		afterGetByID:   nil,
 		getByIDCalls:   0,
 		claimSource:    nil,
+		claimOf:        nil,
+		latestOfClaim:  nil,
 	}
 }
 

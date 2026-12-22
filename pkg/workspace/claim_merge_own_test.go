@@ -132,6 +132,10 @@ func TestMergeStateUpload_SnapshotsOfOneApply(t *testing.T) {
 			},
 			want: []string{"a//a1", "b//b1", "c//c2"},
 		},
+		"another job commits before the first snapshot": {
+			uploads: []snapshot{b(abc(a0, b1, ""), nil), a(abc(a1, b0, ""), nil), a(abc(a2, b0, ""), nil)},
+			want:    []string{"a//a2", "b//b1"},
+		},
 		"another attempt of the job made the first snapshot": {
 			uploads: []snapshot{a(abc(a1, b0, ""), nil), {"job-a", second, abc(a2, b0, ""), conflict}},
 			want:    []string{"a//a1", "b//b0"},
@@ -274,21 +278,36 @@ func TestMergeStateUpload_SnapshotMembers(t *testing.T) {
 		}
 	})
 
-	t.Run("a member that another job changed", func(t *testing.T) {
-		t.Parallel()
-
-		f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
-		pushPairBase(t, f, firstOf(abc(objectWith("a0", `"skip_destroy":false`), b0, "")))
-		checkSnapshots(t, f, []snapshot{
-			{"job-a", "op-a/1", abc(objectWith("a1", `"skip_destroy":false`), b0, ""), nil},
-			{"job-b", "op-b/1", abc(objectWith("a0", `"skip_destroy":true`), instanceObject("b1", ""), ""), nil},
-			{"job-a", "op-a/1", abc(objectWith("a2", `"skip_destroy":false`), b0, ""), nil},
-		}, []string{"a//a2", "b//b1"})
-
-		if body := readBody(t, f, currentOf(t, f)); !strings.Contains(body, `"skip_destroy":true`) {
-			t.Fatalf("state = %s, want the skip_destroy of job-b", body)
+	// job-b changes the member of an instance that job-a claims, as a change of only
+	// the configuration does. The uploads of job-a hold the old member.
+	for name, old := range map[string]string{
+		"a member that another job changed": objectWith("a0", `"skip_destroy":false`),
+		"a member that another job added":   instanceObject("a0", ""),
+	} {
+		fromA := func(id string) snapshot {
+			return snapshot{"job-a", "op-a/1", abc(strings.Replace(old, "a0", id, 1), b0, ""), nil}
 		}
-	})
+		fromB := snapshot{
+			"job-b", "op-b/1", abc(objectWith("a0", `"skip_destroy":true`), instanceObject("b1", ""), ""), nil,
+		}
+
+		for order, uploads := range map[string][]snapshot{
+			"before the snapshots":  {fromB, fromA("a1"), fromA("a2")},
+			"between the snapshots": {fromA("a1"), fromB, fromA("a2")},
+		} {
+			t.Run(name+" "+order, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+				pushPairBase(t, f, firstOf(abc(old, b0, "")))
+				checkSnapshots(t, f, uploads, []string{"a//a2", "b//b1"})
+
+				if body := readBody(t, f, currentOf(t, f)); !strings.Contains(body, `"skip_destroy":true`) {
+					t.Fatalf("state = %s, want the skip_destroy of job-b", body)
+				}
+			})
+		}
+	}
 }
 
 // TestMergeStateUpload_LastVersionOfAWrongStore gives the merge a wrong last version

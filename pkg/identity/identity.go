@@ -1509,6 +1509,7 @@ func NewStaticToken(subject, token string) (*StaticToken, error) {
 			Kind:           "",
 			Credential:     "",
 			JobID:          "",
+			attempt:        "",
 		},
 		token: []byte(token),
 	}, nil
@@ -1586,6 +1587,7 @@ func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 				Kind:                   "",
 				Credential:             "",
 				JobID:                  "",
+				attempt:                "",
 			},
 		)
 		hashes = append(hashes, sum)

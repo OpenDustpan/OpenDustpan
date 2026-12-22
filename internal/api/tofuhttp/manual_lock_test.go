@@ -206,7 +206,9 @@ func TestStateWritePassesTheAttemptOfTheToken(t *testing.T) {
 
 			units := newFakeUnits(true)
 
-			rec := do(newTestHandler(t, units), http.MethodPost, unitPath, `{"serial":1,"lineage":"l"}`, bearer(tc.token))
+			h := newTestHandler(t, units)
+
+			rec := do(h, http.MethodPost, unitPath, `{"serial":1,"lineage":"l"}`, bearer(tc.token))
 			if rec.Code != http.StatusOK || !slices.Equal(units.writeAttempts, []string{tc.want}) {
 				t.Fatalf("status %d, attempts %q, want [%q]: %s", rec.Code, units.writeAttempts, tc.want, rec.Body)
 			}

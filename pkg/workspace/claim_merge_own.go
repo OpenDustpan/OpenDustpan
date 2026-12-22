@@ -28,7 +28,7 @@ func (s *Service) ownVersion(ctx context.Context, sv *StateVersion, claim *Claim
 		return none, false, fmt.Errorf("read the last version of claim %s: %w", claim.ID, err)
 	}
 
-	if !madeByAttempt(&own, sv, claim) {
+	if !madeByAttempt(&own, sv) {
 		return none, false, nil
 	}
 
@@ -63,12 +63,11 @@ func (s *Service) ownDocument(ctx context.Context, sv *StateVersion, claim *Clai
 // the job of a claim commits under it. The checks of the workspace, the status and
 // the job do not rely on the store. They stay so that a store that returns another
 // version never hides the change of another writer.
-func madeByAttempt(own, sv *StateVersion, claim *Claim) bool {
+func madeByAttempt(own, sv *StateVersion) bool {
 	attempt := sv.Origin.Attempt()
 
 	return own.Workspace == sv.Workspace && own.Status == StatusFinalized &&
-		own.Origin.Job == sv.Origin.Job && claim.JobID == sv.Origin.Job &&
-		attempt.Known() && own.Origin.Attempt() == attempt
+		own.Origin.Job == sv.Origin.Job && attempt.Known() && own.Origin.Attempt() == attempt
 }
 
 // ownBase returns the resources of base with each claimed instance in the form that
@@ -79,7 +78,8 @@ func madeByAttempt(own, sv *StateVersion, claim *Claim) bool {
 func ownBase(
 	base, own map[string]map[string]any, claimed map[string]struct{},
 ) (map[string]map[string]any, error) {
-	names := maps.Clone(own)
+	names := make(map[string]map[string]any, len(base)+len(own))
+	maps.Copy(names, own)
 	maps.Copy(names, base)
 
 	out := make(map[string]map[string]any, len(names))
