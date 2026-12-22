@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -96,6 +97,50 @@ type failingAudit struct{}
 
 func (failingAudit) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
 	return audit.Entry{}, errDown
+}
+
+// TestRefusalStaysWithNoAuditLog gives the gate steps that it refuses, while the
+// audit log takes no entry. Each step still gives no session and an error.
+func TestRefusalStaysWithNoAuditLog(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		method mfasvc.SecondFactor
+		code   string
+		cookie string
+	}{
+		"wrong code":         {method: mfasvc.SecondFactorTOTP, code: "", cookie: ""},
+		"long recovery code": {method: mfasvc.SecondFactorRecoveryCode, code: strings.Repeat("a", 65), cookie: ""},
+		"wrong cookie":       {method: mfasvc.SecondFactorTOTP, code: "123456", cookie: "not-a-cookie"},
+		"unknown method":     {method: "sms", code: "123456", cookie: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newGateFixture(t)
+
+			cookie, code := tc.cookie, tc.code
+			if cookie == "" {
+				cookie = g.pending(t)
+			}
+
+			if code == "" {
+				code = g.wrongCode()
+			}
+
+			g.cfg.Audit = failingAudit{}
+			g.rebuild(t)
+
+			sess, err := g.answer(t, cookie, tc.method, code)
+			if !errors.Is(err, mfasvc.ErrSecondFactorFailed) || !errors.Is(err, errDown) || sess.ID != "" {
+				t.Errorf("session %q, err = %v; want the refusal, the append error and no session", sess.ID, err)
+			}
+
+			if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), "not-a-cookie"); err == nil {
+				t.Error("passkey options with a wrong cookie and no audit log passed")
+			}
+		})
+	}
 }
 
 // TestPendingSignInHasAnEntry checks the record of a correct password that
