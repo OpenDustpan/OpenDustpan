@@ -11,9 +11,17 @@ When an open runs a block `outputs/opendustpan`, the server SHALL answer the nam
 - **WHEN** a job of a Pulumi stack opens a profile whose block names an output of an OpenTofu workspace, and both checks pass
 - **THEN** the preview gets the value of the output
 
-#### Scenario: Source with no state or no such output
-- **WHEN** the source unit has no state, or its state has no output with the name
-- **THEN** the open fails, names the source unit and the output, and answers no value
+#### Scenario: Source with no state
+- **WHEN** the source unit has no state
+- **THEN** the job start fails and names the source unit
+
+#### Scenario: Missing output
+- **WHEN** the output does not exist, no rule shares it, or it is a secret that no rule names
+- **THEN** the open fails with one message for the three causes, and answers no value
+
+#### Scenario: State that moves
+- **WHEN** a new state comes in during the read, and again during the second read
+- **THEN** the open fails and answers no value
 
 #### Scenario: State that the client encrypted
 - **WHEN** the client encrypted the latest state of the source unit
@@ -34,6 +42,17 @@ The server SHALL store the stable ID of each source unit with the revision, and 
 - **WHEN** a block names a unit of another namespace
 - **THEN** the save fails, and the answer does not tell whether the unit exists
 
+#### Scenario: Rollback after the source was made again
+- **WHEN** a person rolls a profile back to a revision whose source unit was deleted and made again with the same name
+- **THEN** the new revision keeps the old ID, and the next open fails and names the reference
+
+### Requirement: An attach checks the source units
+The server SHALL refuse an attach and a re-authorize when the caller does not hold `unit:read-outputs` on each source unit of the profile and of each profile that it imports.
+
+#### Scenario: Attach with no read of the source
+- **WHEN** a caller with each attach action and no `unit:read-outputs` on a source unit attaches the profile
+- **THEN** the attach answers 403, stores nothing and writes a denied audit entry
+
 ### Requirement: The author can read what the profile names
 The server SHALL refuse a save when the author does not hold `unit:read-outputs` on each source unit.
 
@@ -42,7 +61,7 @@ The server SHALL refuse a save when the author does not hold `unit:read-outputs`
 - **THEN** the save answers 403, stores no revision and writes a denied audit entry
 
 ### Requirement: A job open needs the sharing rule and the authority
-For an open by a job, the server SHALL answer an output only when a sharing rule of the source names the unit of the job and shares the output, and the attachment authority holds `unit:read-outputs` on the source. The server SHALL check both at the job start and at each open.
+For an open by a job, the server SHALL answer an output only when a sharing rule of the source names the unit of the job and shares the output, and the attachment authority holds `unit:read-outputs` on the source. The server SHALL check the rule and the authority at the job start and at each open. A read of the unit of the job itself needs no rule.
 
 #### Scenario: Rule missing
 - **WHEN** the authority holds the action and no sharing rule names the unit of the job
@@ -57,14 +76,14 @@ For an open by a job, the server SHALL answer an output only when a sharing rule
 - **THEN** the open fails and answers no value
 
 #### Scenario: Rule removed after the start
-- **WHEN** somebody removes the rule after the job started and before the open, or during the read of the values
+- **WHEN** somebody removes the rule, or takes the output out of it, after the job started and before the open, or during the read of the values
 - **THEN** the open fails and no value leaves the server
 
 ### Requirement: A secret output is refused
 The server SHALL fail an open that names a secret output, or an output that holds a secret, and MUST NOT answer an empty or masked value in its place.
 
 #### Scenario: Secret output
-- **WHEN** a block names an output that is secret in the state
+- **WHEN** a block names a secret output that a sharing rule names, or a direct open reads a secret output
 - **THEN** the open fails, names the output and says that the provider does not support a secret output yet
 
 #### Scenario: Plain output turns secret
@@ -83,7 +102,7 @@ The server SHALL refuse a block `outputs/opendustpan` for a job whose ref is not
 - **THEN** the open fails and names the block, and the server reads no state
 
 ### Requirement: Each read has an audit entry
-The server SHALL write one audit entry for each source unit of each open, allowed or denied, and MUST NOT answer a value when the write fails.
+The server SHALL write one audit entry for each source unit of each allowed open, and MUST NOT answer a value when the write fails. A denied open SHALL write a denied entry within the limit on denied reads.
 
 #### Scenario: Entry of a read
 - **WHEN** a job reads two source units through one block
@@ -92,3 +111,7 @@ The server SHALL write one audit entry for each source unit of each open, allowe
 #### Scenario: Audit write fails
 - **WHEN** the audit store fails during an open
 - **THEN** the open fails and answers no value
+
+#### Scenario: Many denied opens
+- **WHEN** one job repeats a denied open past the limit
+- **THEN** each open still fails, and the server stops the denied entries until the window ends
