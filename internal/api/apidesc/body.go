@@ -220,7 +220,8 @@ var (
 )
 
 // legacyFieldNames lists the wire names of fields that break the camelCase
-// rule and that a released console reads. The reflector accepts exactly these
+// rule. Some are names that a released console reads. Others are new names
+// that the linter of the Go code demands. The reflector accepts exactly these
 // names and refuses any other name that breaks the rule. A name leaves the
 // list in the change that renames the field.
 //

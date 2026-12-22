@@ -373,6 +373,9 @@ func testWorkerPreBackupNamesUnprovenKey(t *testing.T, newStore RestoreFactory) 
 		t.Fatalf("restore with another key = %q %q, want failed with the ID %s", row.State, row.Error, id.ID())
 	}
 
+	r.key = id
+	r.mustCheckWithoutEvent(t)
+
 	row := r.restoreWithKey(t, id)
 	if row.State != backup.RestoreSucceeded {
 		t.Fatalf("restore of the backup before a restore = %q (%s), want succeeded", row.State, row.Error)
@@ -387,6 +390,33 @@ func testWorkerPreBackupNamesUnprovenKey(t *testing.T, newStore RestoreFactory) 
 	entry := "restore " + row.ID.String() + " did not check the key-encryption key " + strconv.Quote(id.ID())
 	if n := r.restoreEntries(t, entry); n != 1 {
 		t.Errorf("audit entries of the unproven key = %d, want 1", n)
+	}
+}
+
+// mustCheckWithoutEvent runs a check-only restore with the key of the rig. Its
+// report names the unproven key, and it stores no audit event: it changes no
+// live data.
+func (r *workerRig) mustCheckWithoutEvent(t *testing.T) {
+	t.Helper()
+
+	a := r.service(
+		t,
+		workerService{owner: "instance-a", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0, afterApply: nil},
+	)
+
+	row := r.driveToEnd(t, a, r.start(t, a, true, false))
+	if row.State != backup.RestoreSucceeded || row.DevReport == nil || row.DevReport.UnprovenKey == nil {
+		t.Fatalf("check-only restore = %q (%s) with the report %+v, want succeeded with an unproven key",
+			row.State, row.Error, row.DevReport)
+	}
+
+	events, err := r.st.RestoreEvents(t.Context(), row.ID)
+	if err != nil {
+		t.Fatalf("read the audit events of the check-only restore: %v", err)
+	}
+
+	if len(events) != 0 {
+		t.Errorf("audit events of the check-only restore = %q, want none", events)
 	}
 }
 
@@ -665,7 +695,12 @@ func testWorkerItemKeyBlobOfAnotherKey(t *testing.T, newStore RestoreFactory) {
 	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
 
 	// The wrapper has the ID of the key and other key bytes.
-	r.mustRefuseKeys(t, r.restoreWithKey(t, renamedWrapper{Wrapper: randomWrapper(t), id: r.key.ID()}))
+	held := r.key
+	r.mustRefuseKeys(t, r.restoreWithKey(t, renamedWrapper{Wrapper: randomWrapper(t), id: held.ID()}))
+
+	// A manifest that names no ID does not turn the check of the records off.
+	r.editManifest(t, func(m *backup.Manifest) { m.WrapperIDs = []string{} })
+	r.mustRefuseKeys(t, r.restoreWithKey(t, renamedWrapper{Wrapper: randomWrapper(t), id: held.ID()}))
 }
 
 // renamedWrapper is a wrapper that gives the ID of another one.
