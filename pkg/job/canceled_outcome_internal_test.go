@@ -69,6 +69,26 @@ func TestChangeBegan(t *testing.T) {
 	}
 }
 
+// TestADeliveryIsAChange checks that a recorded delivery counts with no step record.
+func TestADeliveryIsAChange(t *testing.T) {
+	t.Parallel()
+
+	var j Job
+
+	j.State, j.Phases = StateCanceling, []Phase{{}}
+	j.Phases[0].Kind = PhaseDeliver
+
+	if ev, _ := j.afterRelease(EventRelease, ""); ev != EventRelease {
+		t.Fatalf("event with no delivery = %s, want %s", ev, EventRelease)
+	}
+
+	j.Delivery = new(DeliveryResult)
+
+	if ev, why := j.afterRelease(EventRelease, ""); ev != EventPhaseFailed || why == "" {
+		t.Fatalf("event with a delivery = %s, %q; want %s with a reason", ev, why, EventPhaseFailed)
+	}
+}
+
 // TestCancelReason checks the text that a canceled job shows, also for a subject and a
 // reason that no check saw before.
 func TestCancelReason(t *testing.T) {

@@ -135,8 +135,12 @@ func (j *Job) ChangeBegan() bool {
 
 // recordedChange returns the first recorded step of j that can have changed something, and
 // false when no record tells of one. A step that changes resources counts, and each step of
-// a deliver phase, and a step that the job does not have.
+// a deliver phase, a step that the job does not have, and a recorded delivery.
 func (j *Job) recordedChange() (string, bool) {
+	if j.Delivery != nil {
+		return WriteBackStepCommit, true
+	}
+
 	for i := range j.Phases[:min(max(j.Current+1, 0), len(j.Phases))] {
 		p := &j.Phases[i]
 
@@ -185,18 +189,14 @@ func stepNamed(steps []Step, name string) (*Step, bool) {
 const ReasonRestored = "restored"
 
 // AfterOperationEnded returns the event that a reconcile schedule applies to
-// the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is dispatched, running or
-// canceling while the durable operation of its current phase ended with no
-// Finish, or does not exist (o.Missing, after a restore). Store.Orphans
+// the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is
+// dispatched, running or canceling while the durable operation of its current phase ended
+// with no Finish, or does not exist (o.Missing, after a restore). Store.Orphans
 // returns such jobs. The rule:
 //   - Dispatched: EventPhaseFailed. No executor saw the phase.
-//   - Running or canceling: the rule of AfterLostClaim with EventRelease,
-//
-// and for a canceling job also the rule of Job.afterRelease. A step that changes resources and began under any claim
-// fails the
-//
-//	phase. Else a canceling job ends canceled (EventRelease), and a
-//	running job fails, because its operation cannot run again.
+//   - Running: EventPhaseFailed, because its operation cannot run again.
+//   - Canceling: EventPhaseFailed when AfterLostClaim or Job.afterRelease finds a change
+//     that began under any claim. Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
 // began. It returns ErrTransition for a job in another state.

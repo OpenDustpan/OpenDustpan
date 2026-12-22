@@ -66,5 +66,9 @@ Decisions 2 to 4 are the rules that carry out decision 1.
   runner that hides the begin of a step can make a job read `canceled` after a
   change. The server cannot see that. A runner that runs the change can hide it in
   other ways too.
+- One path does not follow decision 3 yet. A write-back job whose commit began, and
+  whose executor then gave back its claim, waits for the next claim. A cancel in that
+  time ends it `canceled` at once. The server accepts no write-back job today. This
+  path must follow decision 3 before it does.
 - A phase that succeeds during a cancel does not change: ADR 100 decision 7 decides
   it.
