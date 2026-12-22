@@ -68,8 +68,9 @@ They differ when someone changes the default connection of the namespace. Then a
 person with these actions sends a `PUT` that names the new connection in
 `codeLocation.connection`. A `PUT` with an empty `codeLocation.connection` does
 not approve a new default connection, so a client that sends the same settings
-again cannot approve it by accident. The first repository of a unit is the
-exception: a client with these actions that removes the settings and then writes
+again cannot approve it by accident. The answer then has the text
+`approvalNotice`, which says that the location still waits. The first repository of a unit is the
+exception: a client with these actions that deletes the settings and then writes
 them again approves the default connection of that moment. To prevent this, name
 the connection in the settings of each unit that has a profile.
 
@@ -137,6 +138,7 @@ An answer to a read or a write holds these fields.
 | `settings` | The fields of the record, as the table below shows. An empty field is a field that the record does not set. |
 | `effective` | The effective value of each field, as `{"value": ..., "origin": ...}` |
 | `approvedLocation` | The `connection` and the `repository` that the unit may give its profiles to. Both are empty when no location is approved. |
+| `approvalNotice` | A text that says that the effective code location waits for an approval, and who can approve it. It is empty when nothing waits. |
 
 The answer has the header `ETag` with the version in quotes, for example `"3"`.
 
@@ -279,7 +281,8 @@ code `unit-settings.bulk-size`.
 The call is not atomic. For each unit, the server checks the actions, stores the
 settings and writes the audit entry, as a `PUT` on that unit does. A unit that
 fails does not stop or undo the others. The answer is 200 with one result for each
-unit, in the order of the request:
+unit, in the order of the request. A result has `approvalNotice` too, but only when
+the code location of the unit waits for an approval:
 
 ```json
 {"results": [

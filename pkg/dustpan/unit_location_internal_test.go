@@ -717,6 +717,39 @@ func TestLocationSeenConnection(t *testing.T) {
 		approved(t, r, secondConnection, "acme/infra")
 	})
 
+	t.Run("the answer says that a new default connection waits", func(t *testing.T) {
+		t.Parallel()
+
+		r := newLocationRig(t)
+		r.mustPut(t, locationOwner, "", "acme/infra", "")
+		r.attach(t, "app", r.unit)
+		r.forge.byDefault = secondConnection
+
+		notice := `"approvalNotice":"the code location with connection ` + secondConnection
+
+		if _, body := r.put(t, locationOwner, "", "acme/infra", ""); !strings.Contains(body, notice) {
+			t.Errorf("answer = %s, want the notice", body)
+		}
+
+		bulk := fmt.Sprintf(`{"units":[{"id":%q,"version":%d}],"settings":%s}`,
+			r.unit.UnitID(), r.stored(t).Version, locationBody("", "acme/infra", ""))
+
+		r.key = "bulk-1"
+		for _, call := range []string{"write", "replay"} {
+			_, body := r.call(t, locationOwner, http.MethodPost, "unit-settings/bulk-put", bulk, 0)
+			if !strings.Contains(body, notice) {
+				t.Errorf("the bulk %s = %s, want the notice", call, body)
+			}
+		}
+
+		r.key = ""
+
+		_, body := r.put(t, locationOwner, secondConnection, "acme/infra", "")
+		if !strings.Contains(body, `"approvalNotice":""`) {
+			t.Errorf("answer = %s, want no notice after the approval", body)
+		}
+	})
+
 	t.Run("no approval and no connection", func(t *testing.T) {
 		t.Parallel()
 

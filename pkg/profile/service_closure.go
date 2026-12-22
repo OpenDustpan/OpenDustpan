@@ -15,13 +15,19 @@ import (
 // read, each once, in ID order. It leaves the profile id out. It follows each
 // read to the revision that the document names, as an open does.
 //
-// It checks no action and returns no value: the caller checks profile:open on
-// each profile of the answer. It returns ErrNotFound for a profile or a
+// It calls check for each profile of the answer, once, before it reads a revision
+// of it, and answers the error of check. So a caller that may not open an imported
+// profile learns nothing about its content, also not from an error of the walk. The
+// caller of ReadClosure checks the profile id itself.
+//
+// It returns ErrNotFound for a profile or a
 // revision that does not exist, ErrReference for a read that names no live
 // profile or another profile than at the save, ErrInvalid for a retracted
 // revision, ErrImportCycle, and ErrLimit above MaxOpenDepth levels or
 // MaxOpenRevisions revisions.
-func (s *Service) ReadClosure(ctx context.Context, ns namespace.Name, id ID, at At) ([]Profile, error) {
+func (s *Service) ReadClosure(
+	ctx context.Context, ns namespace.Name, id ID, at At, check func(context.Context, Profile) error,
+) ([]Profile, error) {
 	root, err := s.store.Get(ctx, ns, RefByID(id))
 	if err != nil {
 		return nil, fmt.Errorf("get profile %s: %w", id, err)
@@ -29,7 +35,7 @@ func (s *Service) ReadClosure(ctx context.Context, ns namespace.Name, id ID, at 
 
 	w := closureWalk{
 		svc: s, ns: ns, height: map[revisionKey]int{}, path: nil, found: map[ID]Profile{},
-		named: map[Name]Profile{}, numbers: map[closureRead]int{},
+		named: map[Name]Profile{}, numbers: map[closureRead]int{}, check: check, checked: map[ID]bool{id: true},
 	}
 	if _, err = w.visit(ctx, root, at); err != nil {
 		return nil, err
@@ -78,6 +84,10 @@ type closureWalk struct {
 	// and each revision once, and one name gives one revision in the walk.
 	named   map[Name]Profile
 	numbers map[closureRead]int
+	// check decides whether the caller may open a profile, and checked holds the
+	// profiles that passed it.
+	check   func(context.Context, Profile) error
+	checked map[ID]bool
 }
 
 // visit walks the reads of the revision at of p, and answers the number of
@@ -159,6 +169,14 @@ func (w *closureWalk) reads(ctx context.Context, p Profile, rev Revision) (int, 
 		target, at, readErr := importTarget(rev, ref, func(name Name) (Profile, error) { return w.get(ctx, name) })
 		if readErr != nil {
 			return 0, fmt.Errorf("%s %q of %s: %w", ref.Kind, ref, p.Name, readErr)
+		}
+
+		if !w.checked[target.ID] {
+			if readErr = w.check(ctx, target); readErr != nil {
+				return 0, fmt.Errorf("%s %q of %s: %w", ref.Kind, ref, p.Name, readErr)
+			}
+
+			w.checked[target.ID] = true
 		}
 
 		below, readErr := w.visit(ctx, target, at)
