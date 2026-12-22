@@ -30,7 +30,7 @@ func TestSummaryPutsAttentionFirst(t *testing.T) {
 		newChange("a", changeorder.ChangeCreate), newChange("b", changeorder.ChangeDelete),
 		newChange("c", changeorder.ChangeUpdate), moved, newChange("e", changeorder.ChangeUnknown),
 	} {
-		if err := s.Add(c, planread.Compare(planread.Absent(), planread.Unknown())); err != nil {
+		if err := s.Add(c, planread.Compare(planread.Absent(), planread.Unknown(1))); err != nil {
 			t.Fatalf("Add: %v", err)
 		}
 	}
@@ -96,4 +96,41 @@ func TestSummaryLimits(t *testing.T) {
 	if err := values.Add(newChange("a", changeorder.ChangeCreate), full); !errors.Is(err, changeorder.ErrPlanTooLarge) {
 		t.Errorf("Add above the limit of values = %v; want too large", err)
 	}
+}
+
+// TestSummaryLimitsItsBytes adds changes with long paths until the summary is
+// too large.
+func TestSummaryLimitsItsBytes(t *testing.T) {
+	t.Parallel()
+
+	values := planread.Values{
+		List:    make([]changeorder.ValueChange, planread.MaxValues),
+		Differs: true,
+		Unknown: 0,
+		Omitted: 0,
+	}
+	for i := range values.List {
+		values.List[i] = changeorder.ValueChange{
+			Path: strings.Repeat("p", 1000), Before: changeorder.AbsentValue(), After: changeorder.AbsentValue(),
+		}
+	}
+
+	var summary planread.Summary
+
+	for i := range 1000 {
+		err := summary.Add(newChange("r.a", changeorder.ChangeUpdate), values)
+		if errors.Is(err, changeorder.ErrPlanTooLarge) {
+			if i < 300 {
+				t.Errorf("the limit is at %d changes, want more than 300", i)
+			}
+
+			return
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Error("the summary has no limit on its bytes")
 }

@@ -73,12 +73,12 @@ func TestCompare(t *testing.T) {
 			planread.Object(
 				fields{"a": text("x"), "z": text("x")},
 			),
-			planread.Object(fields{"a": text("y"), "z": planread.Unknown()}),
+			planread.Object(fields{"a": text("y"), "z": planread.Unknown(1)}),
 			"/z: \"x\" -> unknown\n/a: \"x\" -> \"y\"",
 		},
 		{
 			"an equal unknown value is listed",
-			planread.Object(fields{"a": planread.Unknown()}), planread.Object(fields{"a": planread.Unknown()}),
+			planread.Object(fields{"a": planread.Unknown(1)}), planread.Object(fields{"a": planread.Unknown(1)}),
 			"/a: unknown -> unknown",
 		},
 		{
@@ -105,7 +105,7 @@ func TestCompare(t *testing.T) {
 		},
 		{
 			"a sensitive unknown value masks the side before",
-			planread.Object(fields{"a": text(secretText)}), planread.Object(fields{"a": planread.SensitiveUnknown()}),
+			planread.Object(fields{"a": text(secretText)}), planread.Object(fields{"a": planread.SensitiveUnknown(1)}),
 			"/a: masked:sensitive -> unknown",
 		},
 		{
@@ -140,6 +140,25 @@ func TestCompare(t *testing.T) {
 			": absent -> masked:unclassified",
 		},
 		{
+			"a list that gets a null",
+			planread.Object(fields{"a": planread.List(nil)}),
+			planread.Object(fields{"a": planread.List([]*planread.Node{planread.Absent()})}),
+			"/a: [] -> [null]",
+		},
+		{
+			"an object that gets only nulls",
+			planread.Object(fields{"a": planread.Absent()}),
+			planread.Object(fields{"a": planread.Object(fields{"b": planread.Absent()})}),
+			`/a: absent -> {"b":null}`,
+		},
+		{
+			"two sides that the plan should hold", planread.Unreadable(), planread.Unreadable(),
+			": masked:unclassified -> masked:unclassified",
+		},
+		{
+			"characters of HTML", planread.Absent(), text("<a>&"), `: absent -> "<a>&"`,
+		},
+		{
 			"a long value", planread.Absent(), text(strings.Repeat("x", planread.MaxShown)),
 			fmt.Sprintf(": absent -> omitted:%d", planread.MaxShown+2),
 		},
@@ -164,7 +183,7 @@ func TestCompare(t *testing.T) {
 func TestCompareCountsBeforeTheLimit(t *testing.T) {
 	t.Parallel()
 
-	after := fields{"zz": planread.Unknown()}
+	after := fields{"zz": planread.Unknown(1)}
 	for i := range 300 {
 		after[fmt.Sprintf("a%03d", i)] = planread.Scalar(json.Number("1"))
 	}
@@ -189,7 +208,7 @@ func TestCompareCountsUnknownValuesAboveTheLimit(t *testing.T) {
 
 	items := make([]*planread.Node, 250)
 	for i := range items {
-		items[i] = planread.Unknown()
+		items[i] = planread.Unknown(1)
 	}
 
 	got := planread.Compare(planread.Absent(), planread.List(items))
@@ -221,7 +240,7 @@ func TestCompareDeepValue(t *testing.T) {
 		t.Errorf("a deep secret = %s; want one masked value", render(masked))
 	}
 
-	open := planread.Compare(planread.Absent(), nest(planread.Unknown()))
+	open := planread.Compare(planread.Absent(), nest(planread.Unknown(1)))
 	if open.Unknown != 1 || open.List[0].After.State() != changeorder.ValueUnknown {
 		t.Errorf("a deep unknown value = %s; want one unknown value", render(open))
 	}
@@ -238,5 +257,67 @@ func TestCompareLongKey(t *testing.T) {
 	)
 	if len(got.List) != 1 || got.List[0].Path != "/a" {
 		t.Errorf("Compare lists %d values; want one at /a", len(got.List))
+	}
+}
+
+// TestCompareCountsEachUnknownValueOfOnePath checks a value that Compare lists
+// as one, because a key in it is too long for a path.
+func TestCompareCountsEachUnknownValueOfOnePath(t *testing.T) {
+	t.Parallel()
+
+	got := planread.Compare(planread.Absent(), planread.Object(fields{
+		strings.Repeat("k", 2000): planread.Unknown(1), "b": planread.SensitiveUnknown(2),
+	}))
+	if len(got.List) != 1 || got.Unknown != 3 || !got.Differs {
+		t.Errorf("Compare = %d values, %d unknown; want 1 and 3", len(got.List), got.Unknown)
+	}
+}
+
+// TestCompareDiffers checks that a value for which the plan does not tell is no
+// difference.
+func TestCompareDiffers(t *testing.T) {
+	t.Parallel()
+
+	stored := func() *planread.Node {
+		return planread.Object(fields{"a": planread.Masked(changeorder.MaskNotStored, "x"), "b": planread.Scalar("y")})
+	}
+
+	if got := planread.Compare(stored(), stored()); got.Differs || len(got.List) != 1 {
+		t.Errorf("two equal sides = %+v; want one listed value and no difference", got)
+	}
+
+	if got := planread.Compare(planread.Unreadable(), planread.Unreadable()); !got.Differs {
+		t.Error("two sides that the plan does not hold are no difference")
+	}
+}
+
+// TestDigests checks that values that look alike have other digests.
+func TestDigests(t *testing.T) {
+	t.Parallel()
+
+	seen := map[planread.Digest]string{}
+
+	for _, text := range []string{
+		`null`, `true`, `"true"`, `1`, `"1"`, `1.0`, `""`, `[]`, `{}`, `[null]`, `["a","b"]`, `["ab"]`, `[["a"],"b"]`,
+		`{"a":"b"}`, `{"a":null}`, `{"ab":""}`, `{"a":{"b":1}}`, `{"a":1,"b":1}`,
+	} {
+		value, err := planread.Value(json.RawMessage(text), "a value")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		digest := planread.DigestOf(value)
+		if other, ok := seen[digest]; ok {
+			t.Errorf("%s and %s have one digest", text, other)
+		}
+
+		seen[digest] = text
+	}
+
+	nested := planread.Object(fields{"a": planread.List([]*planread.Node{
+		planread.Masked(changeorder.MaskSensitive, "x"), planread.Scalar(json.Number("1")), planread.Absent(),
+	})})
+	if nested.Digest() != planread.DigestOf(map[string]any{"a": []any{"x", json.Number("1"), nil}}) {
+		t.Error("the digest of a node is not the digest of its value")
 	}
 }

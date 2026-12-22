@@ -160,6 +160,12 @@ func (v PlanValue) JSON() json.RawMessage {
 	return bytes.Clone(v.text)
 }
 
+// Len returns the length in bytes of the JSON text of a shown value, or 0 for
+// each other state.
+func (v PlanValue) Len() int {
+	return len(v.text)
+}
+
 // Size returns the length in bytes of an omitted value, or 0 for each other
 // state.
 func (v PlanValue) Size() int {
@@ -169,7 +175,8 @@ func (v PlanValue) Size() int {
 // ValueChange is one value path of a resource change.
 type ValueChange struct {
 	// Path is the JSON pointer (RFC 6901) of the value in the resource. It is
-	// empty for the whole resource.
+	// empty for the whole resource. For Pulumi it starts at the state of the
+	// resource, so an input has a path such as /inputs/length.
 	Path   string
 	Before PlanValue
 	After  PlanValue
@@ -180,6 +187,10 @@ type ResourceChange struct {
 	// Address is the name that the tool gives the resource: the resource
 	// address of OpenTofu, or the URN of Pulumi.
 	Address string
+	// Deposed is the key of an old copy of the resource that a failed
+	// replacement left behind, or empty. The change is then about that copy,
+	// and not about the live resource.
+	Deposed string
 	Type    string
 	Kind    ChangeKind
 	// Order is empty when Kind is not ChangeReplace.
@@ -190,7 +201,8 @@ type ResourceChange struct {
 	// into the state.
 	Importing bool
 	// ToolAction is the action word of the tool. It is set only when Kind is
-	// ChangeUnknown.
+	// ChangeUnknown. The word can say that nothing changes, when the values of
+	// the plan say that something does.
 	ToolAction string
 	// Values holds the values that change, the unknown values first. The
 	// reader limits it.
@@ -207,16 +219,9 @@ type ResourceChange struct {
 // kinds that add or change a resource, or read one, need no attention, so a
 // kind that a later version adds needs attention.
 func (c *ResourceChange) NeedsAttention() bool {
-	if c.MovedFrom != "" || c.Importing {
-		return true
-	}
+	calm := c.Kind == ChangeCreate || c.Kind == ChangeUpdate || c.Kind == ChangeRead
 
-	switch c.Kind { //nolint:exhaustive // each kind that is not in the first case needs attention, also a later one
-	case ChangeCreate, ChangeUpdate, ChangeRead:
-		return false
-	default:
-		return true
-	}
+	return !calm || c.MovedFrom != "" || c.Importing
 }
 
 // UnitSummary is the readable form of one stored plan of one unit.
@@ -224,10 +229,12 @@ type UnitSummary struct {
 	// Changes holds each resource change, the ones that need attention first.
 	// A resource with no change is not in it.
 	Changes []ResourceChange
-	// Outputs counts the outputs that change.
-	Outputs int
-	// Drift counts the resources that changed outside the tool.
-	Drift int
+	// Outputs counts the outputs that change. It is nil when the plan does not
+	// tell.
+	Outputs *int
+	// Drift counts the resources that changed outside the tool. It is nil when
+	// the plan does not tell.
+	Drift *int
 }
 
 // PlanReader reads the readable part of a stored plan of one tool.

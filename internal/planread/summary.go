@@ -12,7 +12,10 @@ const (
 	// MaxListed is the most values that all changes of one summary list. It
 	// bounds the memory of a summary.
 	MaxListed = 500_000
-	// maxAddress is the longest address of a resource, in bytes.
+	// maxSummaryBytes is the most bytes of all names, paths and values of one
+	// summary.
+	maxSummaryBytes = 64 << 20
+	// maxAddress is the longest address, type or other name of a resource, in bytes.
 	maxAddress = 4096
 )
 
@@ -20,6 +23,7 @@ const (
 type Summary struct {
 	changes []changeorder.ResourceChange
 	listed  int
+	bytes   int
 }
 
 // Add adds one change with the values that Compare found.
@@ -27,9 +31,9 @@ func (s *Summary) Add(
 	change changeorder.ResourceChange,
 	values Values,
 ) error {
-	for _, address := range []string{change.Address, change.MovedFrom} {
+	for _, address := range []string{change.Address, change.MovedFrom, change.Type, change.Deposed} {
 		if len(address) > maxAddress {
-			return fmt.Errorf("%w: an address has more than %d bytes", changeorder.ErrPlanFormat, maxAddress)
+			return fmt.Errorf("%w: a name has more than %d bytes", changeorder.ErrPlanFormat, maxAddress)
 		}
 	}
 
@@ -38,6 +42,16 @@ func (s *Summary) Add(
 	}
 
 	s.listed += len(values.List)
+	s.bytes += len(change.Address) + len(change.MovedFrom) + len(change.Type)
+
+	for i := range values.List {
+		v := &values.List[i]
+		s.bytes += len(v.Path) + v.Before.Len() + v.After.Len()
+	}
+
+	if s.bytes > maxSummaryBytes {
+		return fmt.Errorf("%w: its summary has more than %d bytes", changeorder.ErrPlanTooLarge, maxSummaryBytes)
+	}
 
 	if len(s.changes) >= changeorder.MaxSummaryChanges || s.listed > MaxListed {
 		return fmt.Errorf("%w: it has more than %d changes or %d values",
