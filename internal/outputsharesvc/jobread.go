@@ -34,6 +34,7 @@ const (
 	errTriggerStart     triggerDenialError = "the job has no valid trigger start"
 	errTriggerGone      triggerDenialError = "the trigger of the job is gone"
 	errTriggerSaverGone triggerDenialError = "the last saver of the trigger is gone"
+	errTriggerRunAs     triggerDenialError = "the run-as principal of the trigger does not allow the read"
 	errTriggerGrant     triggerDenialError = "a grant for the read is missing"
 	errTriggerStore     triggerDenialError = "the trigger check could not complete"
 )
@@ -43,6 +44,18 @@ func (d triggerDenialError) Error() string { return identity.ErrDenied.Error() +
 // Unwrap returns identity.ErrDenied: each class denies.
 func (triggerDenialError) Unwrap() error { return identity.ErrDenied }
 
+// followsCause returns the class of a refused read by an automatic job. A nil
+// error gives errTriggerStart: current rows alone do not prove the start.
+func followsCause(err error) triggerDenialError {
+	if err == nil {
+		return errTriggerStart
+	}
+	if class, ok := errors.AsType[triggerDenialError](err); ok {
+		return class
+	}
+	return triggerCause(err)
+}
+
 // triggerCause returns the class of a refusal of trigger.OutputReadCheck.
 // An unknown cause is a store error: it still denies.
 func triggerCause(err error) triggerDenialError {
@@ -51,6 +64,8 @@ func triggerCause(err error) triggerDenialError {
 		return errTriggerGone
 	case errors.Is(err, trigger.ErrSaverGone):
 		return errTriggerSaverGone
+	case errors.Is(err, trigger.ErrRunAs):
+		return errTriggerRunAs
 	case errors.Is(err, trigger.ErrReadGrant):
 		return errTriggerGrant
 	default:
@@ -181,13 +196,15 @@ func (r *Reader) JobScope(ctx context.Context, p identity.Principal, pathNamespa
 	}
 	j, err := c.liveJob(ctx, p)
 	if err != nil || j.Spec.Unit.Namespace().String() != pathNamespace {
-		c.writeJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckCaller)
+		c.writeJobRefusal(ctx, p, pathNamespace, unitID, jobRefusal{check: outputshare.CheckCaller, cause: ""})
 		return outputshare.ErrUnknownProducer
 	}
 	// Automatic starts have no verifiable provenance yet. Refuse before
 	// the inventory route resolves a caller-supplied producer ID.
 	if j.Source == job.SourceTrigger {
-		c.writeJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckGrant)
+		c.writeJobRefusal(ctx, p, pathNamespace, unitID, jobRefusal{
+			check: outputshare.CheckGrant, cause: errTriggerStart,
+		})
 		return outputshare.ErrUnknownProducer
 	}
 	return nil
@@ -229,6 +246,9 @@ func (s *JobReads) checkFollowsRule(ctx context.Context, unit, source identity.O
 		return errTriggerStart
 	}
 	p.rule, p.ruleErr = s.rules.Find(ctx, p.producer, p.consumer)
+	if p.ruleErr != nil && !errors.Is(p.ruleErr, outputshare.ErrNoRule) {
+		return errTriggerStore
+	}
 	if !p.allowedByRule() || (p.rule.Producer.IsUnit() && p.rule.Producer.Tool() != source.Tool()) {
 		return errTriggerStart
 	}
@@ -263,10 +283,7 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j 
 		// Neither the trigger reference nor an unexpired job token proves
 		// the original source version and binding or the current operation
 		// claim. Refuse even a matching row before looking up any state.
-		p.followErr = errTriggerStart
-		if errors.Is(err, trigger.ErrReadGrant) {
-			p.followErr = errTriggerGrant
-		}
+		p.followErr = followsCause(err)
 		return p
 	}
 	unit := j.Spec.Unit
@@ -347,7 +364,7 @@ func (c *Checker) checkJob(
 		// that skips the route check reads no rule of another namespace.
 		c.writeJobRefusal(
 			ctx, req.Caller, req.Producer.Unit.Namespace().String(), req.Producer.Unit.UnitID(),
-			outputshare.CheckCaller,
+			jobRefusal{check: outputshare.CheckCaller, cause: ""},
 		)
 		return outputshare.Decision{}, &outputshare.DeniedError{
 			Err:      identity.ErrDenied,
@@ -479,7 +496,13 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 	}
 	current, err := c.jobUnit(ctx, p)
 	if err != nil || current.Namespace() != u.Namespace() {
-		c.writeJobRefusal(ctx, p, u.Namespace().String(), u.UnitID(), outputshare.CheckCaller)
+		c.writeJobRefusal(
+			ctx,
+			p,
+			u.Namespace().String(),
+			u.UnitID(),
+			jobRefusal{check: outputshare.CheckCaller, cause: ""},
+		)
 		return false, outputshare.ErrUnknownProducer
 	}
 	return current.UnitID() != u.UnitID(), nil

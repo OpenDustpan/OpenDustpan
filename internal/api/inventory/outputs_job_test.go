@@ -171,7 +171,8 @@ func TestAutomaticOutputsHiddenBeforeResolution(t *testing.T) {
 			t.Fatalf("different hidden response: %q and %q", body, rec.Body.String())
 		}
 		e := f.audit.entries[0]
-		want := "read of outputs denied by the check " + outputshare.CheckGrant + " for job job-1 on unit " + id + " of namespace acme"
+		want := "read of outputs denied by the check " + outputshare.CheckGrant + " for job job-1 on unit " + id + " of namespace acme" +
+			": the job has no valid trigger start"
 		if e.Namespace != "acme" || e.JobID != "job-1" || e.ObjectID != id || e.Outcome != audit.OutcomeDenied ||
 			e.Version != "" ||
 			e.Reason != want {

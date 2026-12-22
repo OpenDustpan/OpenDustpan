@@ -116,6 +116,15 @@ func TestFollowsAuthority(t *testing.T) {
 		{"caller kind", func(f *followsRead) { f.request.Caller.Kind = identity.KindPerson }},
 		{"operation", func(f *followsRead) { f.jobs.current.Phases[0].Operation = "" }},
 		{"phase", func(f *followsRead) { f.jobs.current.Current = -1 }},
+		{"phase past the end", func(f *followsRead) { f.jobs.current.Current = 1 }},
+		{"apply phase", func(f *followsRead) { f.jobs.current.Phases[0].Kind = job.PhaseApply }},
+		{"apply job", func(f *followsRead) { f.jobs.current.Spec.Operation = job.OperationApply }},
+		{"agent", func(f *followsRead) { f.jobs.current.Agent = "agent-1" }},
+		{"agent mode", func(f *followsRead) { f.jobs.current.AgentMode = "ask" }},
+		{"no reference", func(f *followsRead) { f.jobs.current.Trigger = nil }},
+		{"manual source", func(f *followsRead) { f.jobs.current.Source = job.SourceAPI }},
+		{"schedule trigger", func(f *followsRead) { f.binding.current.Kind = trigger.KindSchedule }},
+		{"rule store", func(f *followsRead) { f.rules.err = errStoreDown }},
 		{"reference", func(f *followsRead) { f.jobs.current.Trigger.ID = "\n" }},
 		{"outputs", func(f *followsRead) { f.deny = identity.ActionUnitReadOutputs }},
 		{"secrets", func(f *followsRead) { f.deny = identity.ActionUnitReadSecrets }},
@@ -188,6 +197,42 @@ func TestFollowsRestoredRead(t *testing.T) {
 					f.actions,
 					len(f.audit.entries),
 				)
+			}
+			f.wantGrantAudit(t, tc.class)
+		})
+	}
+}
+
+// TestFollowsRefusalClass checks that the audit entry tells an operator why the
+// check of an automatic read failed, and that it names no principal.
+func TestFollowsRefusalClass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*followsRead)
+		class  string
+	}{
+		{"current rows", func(*followsRead) {}, classStart},
+		{"job shape", func(f *followsRead) { f.jobs.current.Current = -1 }, classStart},
+		{"no sharing rule", func(f *followsRead) { f.rules.missing = true }, classStart},
+		{"trigger gone", func(f *followsRead) { f.binding.getErr = trigger.ErrNotFound }, classTriggerGone},
+		{"trigger disabled", func(f *followsRead) { f.binding.current.Enabled = false }, classRunAs},
+		{"service suspended", func(f *followsRead) { f.service.DisabledAt = f.clock.Now() }, classRunAs},
+		{"service gone", func(f *followsRead) { f.lookupErr = principal.ErrNotFound }, classRunAs},
+		{"grant", func(f *followsRead) { f.deny = identity.ActionUnitReadOutputs }, classGrant},
+		{"trigger store", func(f *followsRead) { f.binding.getErr = errStoreDown }, classStore},
+		{"record store", func(f *followsRead) { f.lookupErr = errStoreDown }, classStore},
+		{"authorizer", func(f *followsRead) { f.grantErr = errStoreDown }, classStore},
+		{"rule store", func(f *followsRead) { f.rules.err = errStoreDown }, classStore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFollowsRead(t)
+			tc.change(f)
+			_, err := f.checker.CheckRead(t.Context(), f.request)
+			wantHiddenGrant(t, err)
+			if len(f.audit.entries) != 1 {
+				t.Fatalf("entries %d, want 1", len(f.audit.entries))
 			}
 			f.wantGrantAudit(t, tc.class)
 		})

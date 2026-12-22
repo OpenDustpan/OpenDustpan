@@ -82,16 +82,25 @@ func (c *OutputReadCheck) CheckFollowsGrants(
 		return denyRead(in, ErrRunAs)
 	}
 	actor, err := serviceActor(ctx, records, in.Namespace, starterID)
-	if err != nil || actor.Subject != subject {
+	if err != nil {
+		return denyRead(in, err)
+	}
+	if actor.Subject != subject {
 		return denyRead(in, ErrRunAs)
 	}
 	return c.authorize(ctx, actor, in)
 }
 
+// Defense in depth: serviceActor and the comparison of the subject refuse the
+// same values later. This check stays so that a job with a damaged starter
+// reads no trigger row.
 func validStarter(id, subject string) bool {
 	return id != "" && subject != "" && !identity.IsNamespaceServiceSubject(subject)
 }
 
+// Defense in depth: validateTrigger compares the units with the trigger row
+// later. This check stays so that a read of a damaged unit reference reads no
+// trigger row, and so that no read with a caller uses the grants of a service.
 func (in *OutputRead) validFollowsRead() bool {
 	return in.Caller == nil && in.Trigger.Validate() == nil && in.Unit.Validate() == nil &&
 		in.Source.IsUnit() && in.Source.Namespace() == in.Namespace && in.Unit.Namespace == in.Namespace &&

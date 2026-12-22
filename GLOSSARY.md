@@ -1027,7 +1027,7 @@ _Avoid_: Run trigger (except for the TFE-compatible object of that name), webhoo
 _Copy says_: "trigger". On the page of one tool, that tool's own words: "plan" for OpenTofu and "preview" for the Pulumi CLI.
 
 **Last saver**:
-The person who saved a trigger last. The server sets it from the sign-in of the caller at each save, and a client never sends it. Each start that a trigger makes checks that the last saver still holds the actions of a start. The read of an output by a job that a trigger started uses the current grants of the last saver. A last saver whose principal is missing, deleted or disabled gets nothing. A trigger whose last saver lost access needs a new save.
+The person who saved a trigger last. The server sets it from the sign-in of the caller at each save, and a client never sends it. A fire by hand checks that the last saver still holds the actions of a start. The read of an output by a job from such a fire needs the current grants of the last saver and of the caller. An automatic start uses the run-as principal of the trigger, not the last saver. A last saver whose principal is missing, deleted or disabled gets nothing. A trigger whose last saver lost access needs a new save.
 _Avoid_: Owner of the trigger, creator
 _Copy says_: "last saver".
 

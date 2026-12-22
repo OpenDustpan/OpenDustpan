@@ -58,6 +58,7 @@ func (readCollections) GetCollection(_ context.Context, ref collection.Ref) (col
 type storedRules struct {
 	outputshare.Store
 
+	err      error
 	override *outputshare.Rule
 	missing  bool
 	calls    int
@@ -65,6 +66,9 @@ type storedRules struct {
 
 func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
 	s.calls++
+	if s.err != nil {
+		return outputshare.Rule{}, s.err
+	}
 	if s.override != nil {
 		return *s.override, nil
 	}
@@ -138,7 +142,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 	j.State = job.StateRunning
 	j.Spec.Unit = consumer.WithUnitID("stk-2")
 	jobs := &liveJob{Store: nil, current: j}
-	rules := &storedRules{Store: nil, missing: false, calls: 0, override: nil}
+	rules := &storedRules{Store: nil, err: nil, missing: false, calls: 0, override: nil}
 	units := currentUnits{Reader: nil, units: map[string]inventory.Entry{}}
 	for _, u := range []*identity.Object{&req.Producer.Unit, &j.Spec.Unit} {
 		var e inventory.Entry

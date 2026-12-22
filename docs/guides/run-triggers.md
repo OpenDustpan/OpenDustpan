@@ -207,12 +207,15 @@ The subject prefix `system:namespace-service:` is reserved. The server refuses a
 principal, a sign-in and a token with such a subject, and the check of an action
 denies such a subject every action.
 
-When a plan that a trigger starts reads the outputs of the source unit, the
+When a plan that you fire by hand reads the outputs of the source unit, the
 grants of the caller and the grants of the last saver must both allow the read,
 so a caller without access to the source gains none through a trigger. If the
 last saver lost `unit:read` on the source, or if the principal of the last saver
-is missing, deleted or disabled, the read fails. The server does not yet read
-outputs of another unit for a job, so this check has no effect in this version.
+is missing, deleted or disabled, the read fails. A plan that a trigger starts on
+its own never uses the grants of the last saver. The server refuses each read of
+another unit by such a plan. The guide
+[Output sharing](output-sharing.md) says how a job reads an output of another
+unit.
 
 ## Audit
 
