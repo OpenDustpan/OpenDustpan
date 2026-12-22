@@ -661,6 +661,27 @@ func (d *DeliveryResult) CloseAfter() (time.Time, bool) {
 	}
 }
 
+// NewestPlanID returns the ID of the stored plan of the newest plan phase that
+// the job reached: the plan that its apply phase applies. It returns empty for
+// a job that reached no plan phase, and for a newest plan phase that stored no
+// plan. An older plan never stands in for it.
+func (j *Job) NewestPlanID() string {
+	for i := min(j.Current, len(j.Phases)-1); i >= 0; i-- {
+		phase := &j.Phases[i]
+		if phase.Kind != PhasePlan {
+			continue
+		}
+
+		if phase.Plan == nil {
+			return ""
+		}
+
+		return phase.Plan.ID
+	}
+
+	return ""
+}
+
 // ClosedBy reports whether the state version v closes j: j waits in
 // awaiting-state, v is a final version of the unit of j, and v is at or
 // after the time of CloseAfter. The store applies the rule in the

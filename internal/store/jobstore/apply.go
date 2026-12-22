@@ -51,8 +51,8 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 
 // applyIn makes the change c in the transaction tx, and returns the job after
 // it. The job must belong to the namespace ns. readFresh tells whether the
-// installation requires a fresh step. applyIn calls it only for the approval
-// of a destroy, because no other change uses the answer.
+// installation requires a fresh step. applyIn calls it only for a change whose
+// rules use the answer (see rulesFor).
 func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readFresh freshFunc) (job.Job, error) {
 	cur, err := loadJob(ctx, tx, c.Job, ns)
 	if err != nil {
