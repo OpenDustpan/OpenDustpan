@@ -81,7 +81,9 @@ func (p *progress) emitReason(began time.Time) Reason {
 	return p.reason()
 }
 
-// reader returns r, whose bytes count as progress.
+// reader returns r, whose bytes count as progress. A host can send the end of an
+// answer that it cut because the watch ended the request. Such an answer must not
+// look complete, so its end is errStalled and not io.EOF.
 func (p *progress) reader(r io.ReadCloser) io.ReadCloser { return &progressReader{ReadCloser: r, p: p} }
 
 type progressReader struct {
@@ -94,6 +96,10 @@ func (r *progressReader) Read(b []byte) (int, error) {
 	n, err := r.ReadCloser.Read(b[:min(len(b), maxBodyRead)])
 	if n > 0 {
 		r.p.moved()
+	}
+
+	if errors.Is(err, io.EOF) && r.p.stalled() {
+		return n, errStalled
 	}
 
 	return same(n, err)

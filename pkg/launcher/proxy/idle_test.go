@@ -29,7 +29,8 @@ const (
 	// than the idle limit.
 	slowParts = 6
 	// slowPart is the size of a part of a download. The scan for a credential
-	// holds back the last bytes of a response, so a part is larger than those.
+	// holds back the last bytes of a response, so a part is larger than those. Smaller parts can reach
+	// the client too late: Limits.IdleTimeout names this limit.
 	slowPart = 1024
 )
 
@@ -107,6 +108,14 @@ func dialUnbound(t *testing.T, e *env, roots *x509.CertPool) net.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return dialTLSOver(t, e, c, roots)
+}
+
+// dialTLSOver opens a TLS connection to the fake host over c, a connection to the
+// proxy.
+func dialTLSOver(t *testing.T, e *env, c net.Conn, roots *x509.CertPool) *tls.Conn {
+	t.Helper()
 
 	target := testHost + ":" + portOf(e)
 	send(t, c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n")

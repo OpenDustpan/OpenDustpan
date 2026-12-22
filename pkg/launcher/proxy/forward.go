@@ -490,6 +490,17 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 	stripHopByHop(h)
 	maps.Copy(w.Header(), h)
 
+	out := &emitter{w: w, rc: http.NewResponseController(w), rec: rec, moves: moves}
+
+	// The host can answer before it read the whole body of the request. Without full
+	// duplex, the server of an HTTP/1.1 client reads and drops the rest of that body
+	// at the first write of the answer.
+	if !supported(out.rc.EnableFullDuplex()) {
+		rec.Reason = ReasonUpstreamFailed
+
+		panic(http.ErrAbortHandler)
+	}
+
 	w.WriteHeader(resp.StatusCode)
 
 	var src io.Reader = resp.Body
@@ -497,7 +508,6 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 		src = scan.reader(resp.Body)
 	}
 
-	out := &emitter{w: w, rc: http.NewResponseController(w), rec: rec, moves: moves}
 	buf := make([]byte, copyChunk)
 
 	// The headers go to the client at once, and they count as progress. The host can
@@ -514,9 +524,8 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 			continue
 		}
 
-		// A host can send the end of an answer that it cut because the job proxy
-		// ended the request. Such an answer must not look complete.
-		if errors.Is(err, io.EOF) && moves.cause() == nil {
+		// The reader of moves gives no io.EOF for an answer that the watch cut.
+		if errors.Is(err, io.EOF) {
 			return
 		}
 
@@ -567,7 +576,8 @@ func (e *emitter) write(b []byte) bool {
 		}
 	}
 
-	// The next answer on the connection has its own limit.
+	// The limit is for this chunk only. On an HTTP/2 stream, a limit that passes while
+	// no write waits would end the answer.
 	return supported(e.rc.Flush()) && supported(e.rc.SetWriteDeadline(time.Time{}))
 }
 

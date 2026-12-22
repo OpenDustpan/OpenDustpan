@@ -78,6 +78,10 @@ type Limits struct {
 	// 15/16 of this time, so that its record has the reason timeout. The headers of
 	// an answer also count as progress. A client must take each part of an answer, of
 	// 32 KiB at most, in this time: with the default, about 270 bytes each second.
+	// With a credential, the scan of an answer holds back its last bytes, up to the
+	// size of the longest form of the credential (at most a few times its length). A
+	// live stream whose parts are smaller than that can reach the client too late, and
+	// the limit then ends it.
 	IdleTimeout time.Duration
 	// MaxHeaderBytes is the largest request line plus headers.
 	MaxHeaderBytes int
