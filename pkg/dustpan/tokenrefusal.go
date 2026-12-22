@@ -102,6 +102,11 @@ func (a tokenRefusalAudit) writeLost(ctx context.Context, lane refusalLane, coun
 // waits for the work, so nothing else would stop a panic from ending the server.
 // The log names the type of the panic value, because its text can hold data of
 // the entry.
+//
+// Defense in depth: append guards the write to the store with it, so that the
+// counts of the refusal go back to the limiter. The jobs of the queue use it
+// again and do not rely on append: a panic in the limiter, or in the code that
+// builds an entry, must not end the server either.
 func (a tokenRefusalAudit) guarded(ctx context.Context, work func()) (ok bool) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -315,8 +320,15 @@ func (a tokenRefusalAudit) lostEntry(lane refusalLane, count int) audit.Entry {
 }
 
 // append writes e and reports whether the store kept it. A failed write is
-// logged and counted: the refusal stays.
+// logged and counted: the refusal stays. A store that panics is a failed write.
 func (a tokenRefusalAudit) append(ctx context.Context, e audit.Entry) bool {
+	kept := false
+
+	return a.guarded(ctx, func() { kept = a.appendEntry(ctx, e) }) && kept
+}
+
+// appendEntry writes e within its timeout.
+func (a tokenRefusalAudit) appendEntry(ctx context.Context, e audit.Entry) bool {
 	writeCtx, cancel := context.WithTimeout(ctx, tokenRefusalWriteTimeout)
 	defer cancel()
 

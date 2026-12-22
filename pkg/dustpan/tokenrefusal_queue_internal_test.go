@@ -270,32 +270,32 @@ func (s *panickingStore) AppendServer(ctx context.Context, e audit.Entry) (audit
 	return s.recordingServerStore.AppendServer(ctx, e)
 }
 
-// TestPanicInAWriteDoesNotEndTheServer sends refusals to a store that panics. No
-// request waits for the write, so only the queue can stop the panic. The refusal
-// counts as lost, and the log does not hold the text of the panic.
-func TestPanicInAWriteDoesNotEndTheServer(t *testing.T) {
+// TestPanicInAWriteKeepsTheCounts sends ten refusals of one token, and then one in
+// the next window, to a store that panics at that write. No request waits for the
+// write, so only the audit can stop the panic. The entries stand for all eleven
+// refusals, and the log does not hold the text of the panic.
+func TestPanicInAWriteKeepsTheCounts(t *testing.T) {
 	t.Parallel()
 
-	for name, panics := range map[string]int64{"the entry": 1, "the entry and the lost count": 2} {
+	for name, panics := range map[string]int64{"in the queue": 1, "in the queue and in the flush": 2} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			var logs lockedBuffer
 
 			store := &panickingStore{recordingServerStore: newRecordingStore(nil), panics: atomic.Int64{}}
-			store.panics.Store(panics)
-
-			rig := newRefusalRig(nil, store.recordingServerStore)
+			rig := newLimitRig(store.recordingServerStore)
 			rig.decorator.store = store
 			rig.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-			refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-1")
-			rig.decorator.flush(t.Context())
-
-			entries := rig.got()
-			if len(entries) != 1 || !strings.HasPrefix(entries[0].Reason, "1 refusals of stored tokens") {
-				t.Fatalf("entries = %+v, want one with the lost refusal", entries)
+			for range 10 {
+				rig.refuse(t, "192.0.2.1", accesstoken.ReasonRevoked, "tok-1")
 			}
+
+			*rig.now = rig.now.Add(time.Hour)
+			store.panics.Store(panics)
+			rig.refuse(t, "192.0.2.1", accesstoken.ReasonRevoked, "tok-1")
+			rig.decorator.flush(t.Context())
 
 			if *rig.failures != int(panics) {
 				t.Errorf("%d counted failures, want %d", *rig.failures, panics)
@@ -304,7 +304,46 @@ func TestPanicInAWriteDoesNotEndTheServer(t *testing.T) {
 			if strings.Contains(logs.String(), "audit store: ") {
 				t.Errorf("log = %q, want no text of the panic", logs.String())
 			}
+
+			all := fmt.Sprintf("%+v %s", rig.got(), logs.String())
+			if !strings.Contains(all, "10 further refusals") && !strings.Contains(all, "refusals=10") {
+				t.Errorf("entries and log = %s, want the 10 refusals after the first entry", all)
+			}
 		})
+	}
+}
+
+// TestPanicOutsideTheStoreDoesNotEndTheServer panics while the queue builds an
+// entry, first for a count that a window left and then for the lost refusal.
+func TestPanicOutsideTheStoreDoesNotEndTheServer(t *testing.T) {
+	t.Parallel()
+
+	rig := newLimitRig(newRecordingStore(nil))
+	rig.refuse(t, "192.0.2.1", accesstoken.ReasonRevoked, "tok-1")
+	rig.refuse(t, "192.0.2.1", accesstoken.ReasonRevoked, "tok-1")
+
+	*rig.now = rig.now.Add(time.Hour)
+
+	var calls atomic.Int64
+
+	at := rig.decorator.now()
+	rig.decorator.now = func() time.Time {
+		// The first call is the one of the request.
+		if n := calls.Add(1); n == 2 || n == 3 {
+			panic("clock")
+		}
+
+		return at
+	}
+
+	rig.refuse(t, "192.0.2.2", accesstoken.ReasonRevoked, "tok-2")
+
+	if *rig.failures != 2 {
+		t.Errorf("%d counted failures, want 2", *rig.failures)
+	}
+
+	if n := rig.decorator.queue.unwritten(); n != 1 {
+		t.Errorf("%d unwritten refusals, want 1", n)
 	}
 }
 

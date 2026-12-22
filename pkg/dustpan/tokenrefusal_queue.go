@@ -204,7 +204,8 @@ const stopGrace = time.Second
 
 // stop ends the context of the running job and starts no other one: the caller
 // can close the store after the last flush. It waits a short time for the
-// running job, so that the count of that job is complete.
+// running job, so that the count of that job is complete. A stopped queue never
+// starts again: a refusal after it is only counted.
 func (q *refusalQueue) stop(ctx context.Context) {
 	q.mu.Lock()
 
