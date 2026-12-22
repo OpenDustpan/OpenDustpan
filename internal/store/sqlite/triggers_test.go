@@ -214,8 +214,14 @@ func TestFollowerDeleteFailures(t *testing.T) {
 	wrongOwner.Unit.Tool = "pulumi"
 	plantTrigger(t, s, wrongOwner)
 	valid := triggerOf("valid", trigger.KindFollows, b, a)
-	storetest.CheckFollowerDeleteFailures(t, s, valid, triggerEntry(), func() error {
-		return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
+	storetest.CheckFollowerDeleteFailures(t, s, valid, triggerEntry(), storetest.FollowerFaults{
+		// The count does not read this column, so only the list fails.
+		BreakList: func() error {
+			return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME COLUMN cron TO unavailable_cron")
+		},
+		BreakRead: func() error {
+			return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
+		},
 	})
 }
 

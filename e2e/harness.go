@@ -202,6 +202,9 @@ type Env struct {
 	// backendPort is the loopback port the binary backend serves. A restart
 	// reuses it, so the proxy target and the saved CLI logins stay valid.
 	backendPort string
+	// owner is the test that made the environment. A server that a subtest
+	// starts again lives until this test ends.
+	owner testing.TB
 	// backendCmd is the running binary server process, or nil while stopped.
 	backendCmd *exec.Cmd
 	// backendLogs holds the combined output of backendCmd.
@@ -732,6 +735,7 @@ func newInprocessEnvWithAuth(ctx context.Context, in envInput, clientAuth tls.Cl
 	client.Timeout = commandTimeout
 
 	env := &Env{
+		owner:         tb,
 		URL:           srv.URL,
 		Recorder:      in.rec,
 		cli:           in.cli,

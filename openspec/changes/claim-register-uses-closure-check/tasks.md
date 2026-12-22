@@ -6,14 +6,14 @@ SECURITY: this change is security code (ADR 250). A wrong "disjoint" loses state
 
 ## 1. Failing tests first
 
-- [ ] 1.1 SECURITY. Write the adapter hostile table in the NEW file `internal/claimplan/reader_test.go`. Check: NEW test `TestReaderHostile` fails on main (the package does not exist).
+- [ ] 1.1 SECURITY. Write the adapter hostile table in `internal/claimplan/claimplan_test.go`. Check: NEW test `TestReadGraphHostile` fails on main.
 - [ ] 1.2 SECURITY. Write the domain hostile table in the NEW file `pkg/workspace/claim_register_replace_test.go`. Check: NEW test `TestRegisterReplaceHostile` fails on main.
 - [ ] 1.3 SECURITY. Write the handler hostile table in the NEW file `internal/api/runnerapi/claims_replace_test.go`. Check: NEW test `TestRegisterClaimReplaceHostile` fails on main.
 
 ## 2. Build
 
-- [ ] 2.1 SECURITY. Add the NEW port `ClaimPlanReader` and its sentinels in the NEW file `pkg/workspace/claimplan.go`, and its conformance suite in the NEW file `pkg/workspace/workspacetest/claimplan.go`. In `pkg/workspace/workspacetest/claims.go`, change the existing replace case (it expects `ErrClaimReplace`) to the new rule. Check: `go test -race ./pkg/workspace/...` passes.
-- [ ] 2.2 SECURITY. Add the NEW adapter in the NEW file `internal/claimplan/reader.go`. Check: `go test -race ./internal/claimplan/...` passes and runs the conformance suite.
+- [ ] 2.1 SECURITY. Add the NEW method `ReadGraph` to the port for stored plans of `pkg/workspace`, and its cases to the suite in `internal/claimplan/claimplantest`. In `pkg/workspace/workspacetest/claims.go`, change the existing replace case (it expects `ErrClaimReplace`) to the new rule. Check: `go test -race ./pkg/workspace/...` passes.
+- [ ] 2.2 SECURITY. Add the method to the adapter in `internal/claimplan/claimplan.go`. Check: `go test -race ./internal/claimplan/...` passes and runs the conformance suite.
 - [ ] 2.3 SECURITY. In `pkg/workspace/claim_register.go`, call the checker for a claim with a replacement and a runner job, inside the write transaction, in place of the refusal with `ErrClaimReplace`. Check: `TestRegisterReplaceHostile` passes; removing each guard makes it fail (mutation list in the pull request).
 - [ ] 2.4 SECURITY. In `internal/api/runnerapi/claims.go` and `internal/api/runnerapi/errors.go`, map a closure conflict to `claim-overlap` and each other result to `protocol.ErrorClaimClosureUnproven`. Check: `TestRegisterClaimReplaceHostile` passes.
 

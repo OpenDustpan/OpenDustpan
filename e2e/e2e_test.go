@@ -11830,8 +11830,9 @@ func runBackupCheckOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		)
 	}
 
-	if out := broken.Stdout + broken.Stderr; !strings.Contains(out, blobKey) {
-		t.Fatalf("backup check output lacks the key %q:\n%s", blobKey, out)
+	if out := broken.Stdout + broken.Stderr; !strings.Contains(out, blobKey) ||
+		!strings.Contains(out, "run opendustpan backup to make a new backup") {
+		t.Fatalf("backup check output lacks the key %q or the command that helps:\n%s", blobKey, out)
 	}
 }
 

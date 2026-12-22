@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1215.
@@ -104,7 +104,8 @@ Questions considered and answered:
 - Should outputs-changed ship now or stay a later slice? ADR 267 decision 13: default applied, outputs-changed comes in a later slice; this change is that slice.
 - What does the server compare? Issue 1215: a digest of the root outputs stored at final write; it never leaves the server and holds no value.
 - Does an outputs-changed start bypass policy checks? ADR 267 decision 2: gates, approvals, freezes, locks and open-job limits apply as to any job.
-- Which version is prior, and does a secret-only change count? The immediate previous apply-counting final version of the same source (ADR 267 decision 12). Secret plain values become a fixed marker; a secret-only value change stays equal and a secret to plain flip differs.
+- Who adds the field `when`? The files of the trigger belong to the follows start (#1211) until it merges. The digest and the compare come first, and the field after it.
+- Which version is prior, and does a secret-only change count? The immediate previous apply-counting final version of the same source (ADR 267 decision 12). A change of a secret value counts: the digest is a keyed HMAC (RFC 24 question 4), separated by namespace and unit (decision of the project lead, 2026-12-21).
 - Is a migration backfill needed? No backfill and no numbered migration. The baseline holds the new column. A version without a digest counts as changed once.
 - What does a retry or replay compare? The version pair of the triggering apply. A replay gives the same pair, so at most 1 plan starts per follower per source version.
 - Where is the digest written? PM decision: unit state is written only in publishUnitState inside the fenced transaction. The digest is written there. No observer port exists or is added.

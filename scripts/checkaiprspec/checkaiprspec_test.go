@@ -441,6 +441,57 @@ func TestCheckAIPRSpec(t *testing.T) {
 	}
 }
 
+// TestCheckAIPRSpecToolListItem checks the disclosure line as a list item,
+// which is the form of the pull request template. An item that names a tool
+// makes the pull request AI-authored. The item of a person, with no value or
+// with "None", does not.
+func TestCheckAIPRSpecToolListItem(t *testing.T) {
+	t.Parallel()
+
+	const (
+		disclosed = "add a line"
+		person    = "person's pull request"
+	)
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "dash", body: "- Tool: OpenAI Codex\n- Parts it wrote: all.\n", want: disclosed},
+		{name: "star", body: "* Tool: OpenAI Codex\n", want: disclosed},
+		{name: "plus", body: "+ Tool: OpenAI Codex\n", want: disclosed},
+		{name: "indent", body: "  -   Tool: OpenAI Codex\n", want: disclosed},
+		{name: "AI tool", body: "- AI tool: OpenAI Codex\n", want: disclosed},
+		{name: "CRLF line end", body: "Text.\r\n- Tool: OpenAI Codex\r\n", want: disclosed},
+		{name: "no space after the colon", body: "- Tool:Codex\n", want: disclosed},
+		{name: "a name that starts with none", body: "- Tool: Nonesuch\n", want: disclosed},
+		{name: "none and then a tool", body: "- Tool: None\n- Tool: OpenAI Codex\n", want: disclosed},
+		{name: "empty item of the template", body: "- Tool:\n- Parts it wrote:\n", want: person},
+		{name: "empty item with a CRLF line end", body: "- Tool: \r\n- Parts it wrote:\r\n", want: person},
+		{name: "None", body: "- Tool: None\n", want: person},
+		{name: "none with a period and a CRLF line end", body: "- Tool: none.\r\n", want: person},
+		{name: "quoted None", body: "- Tool: \"None\"\n", want: person},
+		{name: "the word in a sentence", body: "- The field Tool: names a program.\n", want: person},
+		{name: "a longer word", body: "- Toolbox: hammer\n", want: person},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runCase(t, aiCase{
+				name:      tt.name,
+				proposals: map[string]string{"demo-ready": readyProposal()},
+				archived:  nil,
+				body:      tt.body,
+				commits:   "someone@example.com\n",
+				wantPass:  tt.want == person,
+				want:      tt.want,
+			})
+		})
+	}
+}
+
 // TestCheckAIPRSpecAgentEmails checks the list of agent emails of the commit
 // signal: each email alone makes the pull request AI-authored, and an email
 // inside a longer address does not.

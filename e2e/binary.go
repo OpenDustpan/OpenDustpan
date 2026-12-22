@@ -618,20 +618,35 @@ func serveArgs(cfg backendConfig, port string) []string {
 // until /health/live answers 204. A port of 0 means serve binds an
 // ephemeral loopback port and the handle reports the bound port from the
 // listening log, so no test closes a listener and binds its port again. A
-// restart passes the bound port again, so the proxy target stays valid. It
-// registers a cleanup that kills a child that still runs, and logs the
-// process output.
-func launchBinaryBackend(ctx context.Context, tb testing.TB, cfg backendConfig, port string) *binaryHandle {
+// restart passes the bound port again, so the proxy target stays valid.
+//
+// The process ends with owner, the test that made the environment, and not
+// with ctx or tb: a cleanup of owner kills a child that still runs and logs the
+// process output. tb is the test that calls, which can be a subtest that ends
+// before owner. ctx and tb bound only the start.
+func launchBinaryBackend(
+	ctx context.Context, tb, owner testing.TB, cfg backendConfig, port string,
+) *binaryHandle {
 	tb.Helper()
 
 	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
-		return spawnBinaryBackend(ctx, cfg, port)
-	})
+		cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
+		if err != nil {
+			return nil, nil, err
+		}
 
-	tb.Cleanup(func() {
-		_ = cmd.Process.Kill() //nolint:errcheck // The serve process ends with the kill signal.
-		_ = cmd.Wait()         //nolint:errcheck // The killed process always reports an error.
-		tb.Logf("server binary output:\n%s", out.String())
+		// Register the cleanup before the wait for the port: that wait can end
+		// the test, and only this cleanup then ends the process.
+		owner.Cleanup(func() {
+			// StopServer and KillServer already waited for a process that they ended.
+			if cmd.ProcessState == nil {
+				reapProcess(owner, cmd)
+			}
+
+			owner.Logf("server binary output:\n%s", out.String())
+		})
+
+		return cmd, out, nil
 	})
 
 	if port == "0" {
@@ -749,7 +764,8 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	// Set before Start: os/exec reads WaitDelay in its context watcher.
+	// Set before Start. Wait stops the copy of the output this long after the
+	// process exits, when a child of the process still holds the pipe.
 	cmd.WaitDelay = stepLogWaitDelay
 
 	if err := cmd.Start(); err != nil {
@@ -765,7 +781,7 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 func startBinaryBackend(ctx context.Context, tb testing.TB, cfg backendConfig) (*binaryHandle, string) {
 	tb.Helper()
 
-	handle := launchBinaryBackend(ctx, tb, cfg, "0")
+	handle := launchBinaryBackend(ctx, tb, tb, cfg, "0")
 
 	return handle, handle.url
 }
@@ -872,7 +888,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 		auditSinks:        nil,
 	}
 
-	handle := launchBinaryBackend(ctx, tb, cfg, "0")
+	handle := launchBinaryBackend(ctx, tb, tb, cfg, "0")
 
 	runBinary(ctx, tb, cfg.bin, []string{
 		namespaceSubcommand, createSubcommand,
@@ -1066,7 +1082,8 @@ func (e *Env) StopServer(ctx context.Context, tb testing.TB) {
 
 // StartServer starts the same binary again on the same database, blob
 // directory, certificate and port, and waits for GET /health/live to answer 204.
-// It needs E2E_SERVER=binary.
+// The server then runs until the test that made the environment ends, also
+// when a subtest calls StartServer. It needs E2E_SERVER=binary.
 func (e *Env) StartServer(ctx context.Context, tb testing.TB) {
 	tb.Helper()
 
@@ -1084,7 +1101,7 @@ func (e *Env) StartServer(ctx context.Context, tb testing.TB) {
 		tb.Fatalf("StartServer: the server still runs")
 	}
 
-	handle := launchBinaryBackend(ctx, tb, e.backendCfg, e.backendPort)
+	handle := launchBinaryBackend(ctx, tb, e.owner, e.backendCfg, e.backendPort)
 	e.backendCmd = handle.cmd
 	e.backendLogs = handle.logs
 }
@@ -1413,6 +1430,7 @@ func newBinaryEnv(ctx context.Context, in envInput) *Env {
 	client.Timeout = commandTimeout
 
 	env := &Env{
+		owner:         tb,
 		URL:           proxy.URL,
 		Recorder:      in.rec,
 		cli:           in.cli,
@@ -1503,6 +1521,7 @@ func newHABinaryEnv(ctx context.Context, in envInput, n int) *Env {
 	client := proxy.Client()
 	client.Timeout = commandTimeout
 	env := &Env{
+		owner:         tb,
 		URL:           proxy.URL,
 		Recorder:      in.rec,
 		cli:           in.cli,

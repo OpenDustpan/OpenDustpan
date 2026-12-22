@@ -24,7 +24,7 @@
 ## 4. Definition of done
 
 - [x] 4.1 The routes, their authorization actions and the worker check are on main. Check: `internal/api/server/restores_test.go` and `internal/api/server/worker_test.go`.
-- [ ] 4.2 The e2e suite kills the holder during a restore and another instance ends the restore. The high availability test covers this task: `haRestartDuringRestore` in `e2e/ha_restore_test.go` restarts a server during a restore on main, and separate work extends it to kill the holder and to read the state with both CLIs. This change does not edit that test. Archive this change only when the extended test is on main.
+- [ ] 4.2 The e2e suite kills the holder during a restore and another instance ends the restore. The high availability test covers this task: `haRestartDuringRestore` in `e2e/ha_restore_test.go` restarts a server during a restore on main, and separate work (#5591) extends it to kill the holder during the stage step and to read the state with both CLIs. Task 2.2 covers a kill during the copy and during the swap. This change does not edit that test. Archive this change only when the extended test is on main.
 - [x] 4.3 The guides describe the behavior. Check: `docs/guides/several-instances.md` and `docs/guides/backup-restore-upgrade.md`, on main.
 - [ ] 4.4 `make check` has zero findings. Confirmed by: CI.
 

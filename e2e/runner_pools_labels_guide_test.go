@@ -234,7 +234,7 @@ func runnerPoolsLabelSteps(ctx context.Context, t *testing.T, env *e2e.Env, pool
 	// A runner that joins with the label claims the job.
 	gpu := env.JoinFakeRunnerAs(ctx, t, e2e.RunnerJoin{
 		Namespace: e2e.Namespace, Pool: poolID, Name: "gpu-runner",
-		Labels: map[string]string{"gpu": "a100", "zone": "eu-1"},
+		Labels: map[string]string{"gpu": "a100", "zone": "eu-1"}, Isolation: "",
 	})
 
 	step("read the job after a runner with the label joins", http.MethodGet, read, "", http.StatusOK,

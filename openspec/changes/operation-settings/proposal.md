@@ -102,7 +102,7 @@ The owner decides questions 2 through 7.
 
 1. **Pinned branch (answered).** The [21 December decision](#what-changes)
    makes protection optional for the settings pin. Task 0.2 remains open.
-2. **Ambient credentials (blocking).** [Operation-job, item 6](../operation-job/proposal.md#risks)
+2. **Ambient credentials (blocking).** [Operation-job, item 6](../archive/2026-12-21-operation-job/proposal.md#risks)
    assigns this risk here. Which steps may use the service account's cloud
    identity, and how must other steps, including hooks, be isolated from
    tokens that the cluster adds (ADR 434)?

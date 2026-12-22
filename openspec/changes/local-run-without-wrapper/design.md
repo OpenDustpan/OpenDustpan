@@ -5,7 +5,7 @@ A plain OpenTofu run has no associated claim record. The server serializes it ag
 ## Decisions
 
 1. **Plain run maps to strict lock.** Treat a TFE-compatible lock request with no associated claim record from the claim model as the strict case whole-unit lock with reason local-without-wrapper stored on the workspace lock record.
-2. **Reuse lock machinery, add reason only.** Reuse the existing workspace lock lifetime, holder check, force-unlock fence, last-release record, and the FIFO whole-unit lock queue of strict-case-takes-turns; add no new queue, no new TTL, and no new renewal rule; add only the reason field plus a REST read of the live holder and the wait record.
+2. **Reuse lock machinery, add reason only.** Reuse the existing workspace lock lifetime, holder check, force-unlock fence, last-release record, and a FIFO whole-unit lock queue. No change builds that queue: strict-case-takes-turns refuses a claim and ends its job as blocked (see "Open questions" of the proposal). Add no new TTL, and no new renewal rule; add only the reason field plus a REST read of the live holder and the wait record.
 
 ## Structure
 

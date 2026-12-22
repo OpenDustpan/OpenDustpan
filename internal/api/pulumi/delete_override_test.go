@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,7 +63,7 @@ func TestForcedDeleteOfAStackWithResourcesNeedsTheOverride(t *testing.T) {
 
 	log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
 	handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
-		deleteErr: nil, audit: log, state: overrideState{deployment: overrideResourced},
+		deleteErr: nil, audit: log, logs: io.Discard, state: overrideState{deployment: overrideResourced},
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}},
 	})
 
@@ -102,7 +103,7 @@ func TestForcedDeleteWithTheOverrideNamesItInTheAuditEntry(t *testing.T) {
 	t.Parallel()
 
 	handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
-		deleteErr: nil, audit: nil, state: overrideState{deployment: overrideResourced},
+		deleteErr: nil, audit: nil, logs: io.Discard, state: overrideState{deployment: overrideResourced},
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
 	})
 
@@ -125,7 +126,7 @@ func TestForcedDeleteOfAnEmptyStackNeedsNoOverride(t *testing.T) {
 	t.Parallel()
 
 	handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
-		deleteErr: nil, audit: nil, state: overrideState{deployment: overrideEmpty},
+		deleteErr: nil, audit: nil, logs: io.Discard, state: overrideState{deployment: overrideEmpty},
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}},
 	})
 
@@ -147,7 +148,8 @@ func TestDeleteWithoutForceKeepsTheResourceGuard(t *testing.T) {
 	t.Parallel()
 
 	handler, _, _ := buildDeleteHandler(t, deleteFixtureOptions{
-		deleteErr: stack.ErrHasResources, audit: nil, state: overrideState{deployment: overrideResourced},
+		deleteErr: stack.ErrHasResources, audit: nil, logs: io.Discard,
+		state: overrideState{deployment: overrideResourced},
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}},
 	})
 
@@ -183,7 +185,7 @@ func TestForcedDeleteFailsClosedWhenTheHandlerCannotCount(t *testing.T) {
 	t.Parallel()
 
 	handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
-		deleteErr: nil, audit: nil, state: onceFailingState{reads: &atomic.Int32{}},
+		deleteErr: nil, audit: nil, logs: io.Discard, state: onceFailingState{reads: &atomic.Int32{}},
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}},
 	})
 
