@@ -17,6 +17,11 @@ import (
 // entry stands for.
 const suppressedChange = "furtherRefusedRequests"
 
+// refusedRequestTimeout bounds the write of the entry of a refused request. The
+// write does not end with the request, so an audit log that does not answer
+// would hold the request for ever without it.
+const refusedRequestTimeout = 5 * time.Second
+
 // breakGlassRequestAudit records the requests of the break-glass sessions in the
 // audit log of the installation. Each request that a break-glass session authenticated
 // writes its own entry, with no bound: the session lives a short time. The
@@ -48,7 +53,8 @@ func wireBreakGlassRequests(cfg *settings, deps installationDeps, serverAudit au
 		onAuditFailure: onAuditFailure,
 	}
 
-	if err := deps.signIn.Sessions.SetRequestRecorder(requests.record, requests.recordRefused); err != nil {
+	err := deps.signIn.Sessions.SetRequestRecorder(requests.record, requests.recordRefused, requests.unnamed)
+	if err != nil {
 		return fmt.Errorf("wire the audit of the break-glass requests: %w", err)
 	}
 
@@ -60,12 +66,23 @@ func (a breakGlassRequestAudit) record(ctx context.Context, e audit.Entry) error
 	return a.append(ctx, e)
 }
 
+// unnamed logs a request that the server refused because its entry names no method
+// or route. The line holds no value of the request.
+func (a breakGlassRequestAudit) unnamed(ctx context.Context) {
+	a.logger.ErrorContext(
+		ctx,
+		"break-glass session: a request was refused because its method or route has no valid name",
+	)
+}
+
 // recordRefused records the entry e of a refused request. The first refused
 // request of an account in a window writes its entry. The limiter counts the
 // others, and the next entry of the account carries the count.
 func (a breakGlassRequestAudit) recordRefused(ctx context.Context, e audit.Entry) {
 	// The record must survive a canceled request: it explains a refusal.
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusedRequestTimeout)
+	defer cancel()
+
 	key := denylimit.Key{
 		Principal: e.Subject,
 		Action:    session.ActionBreakGlassRequest,

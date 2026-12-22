@@ -86,8 +86,8 @@ func newSessionsFixture(t *testing.T) sessionsFixture {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	requests := &requestLog{mu: sync.Mutex{}, err: nil, recorded: nil, refused: nil}
-	if err := svc.SetRequestRecorder(requests.record, requests.refuse); err != nil {
+	requests := &requestLog{mu: sync.Mutex{}, err: nil, recorded: nil, refused: nil, noName: 0}
+	if err := svc.SetRequestRecorder(requests.record, requests.refuse, requests.unnamed); err != nil {
 		t.Fatalf("set the recorder: %v", err)
 	}
 

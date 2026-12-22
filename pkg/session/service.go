@@ -84,6 +84,9 @@ type Sessions struct {
 	recordRequest func(ctx context.Context, e audit.Entry) error
 	// recordRefused records a refused request of a break-glass session.
 	recordRefused func(ctx context.Context, e audit.Entry)
+	// requestUnnamed logs a request of a break-glass session whose entry names no
+	// method or route.
+	requestUnnamed func(ctx context.Context)
 }
 
 // NewSessions returns a Sessions service. It returns ErrMissingDependency
@@ -101,6 +104,7 @@ func NewSessions(cfg SessionsConfig) (*Sessions, error) {
 	return &Sessions{
 		store: cfg.Store, providers: cfg.Providers, inactivity: cfg.Inactivity, now: now,
 		breakGlass: nil, breakGlassFailed: nil, recordRequest: nil, recordRefused: nil,
+		requestUnnamed: nil,
 	}, nil
 }
 

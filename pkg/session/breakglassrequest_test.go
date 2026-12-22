@@ -30,6 +30,7 @@ type requestLog struct {
 	err      error
 	recorded []audit.Entry
 	refused  []audit.Entry
+	noName   int
 }
 
 func (l *requestLog) record(_ context.Context, e audit.Entry) error {
@@ -50,6 +51,14 @@ func (l *requestLog) refuse(_ context.Context, e audit.Entry) {
 	defer l.mu.Unlock()
 
 	l.refused = append(l.refused, e)
+}
+
+// unnamed counts the requests that were refused because they have no name.
+func (l *requestLog) unnamed(context.Context) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.noName++
 }
 
 func (l *requestLog) fail(err error) {
@@ -227,6 +236,13 @@ func TestBreakGlassRequestHostile(t *testing.T) {
 			}
 
 			f.requests.checkRefused(t, tc.refused, "no sign-in reason")
+
+			unnamed := 0
+			if errors.Is(tc.want, session.ErrRequestUnrecorded) && !tc.down {
+				unnamed = 1
+			}
+
+			f.requests.checkUnnamed(t, unnamed)
 		})
 	}
 }
@@ -239,6 +255,18 @@ func checkUnrecorded(t *testing.T, err error) {
 	if errors.Is(err, session.ErrRequestUnrecorded) &&
 		(!errors.Is(err, namespace.ErrUnavailable) || strings.Contains(err.Error(), "driver text")) {
 		t.Fatalf("err = %v, want an unavailable error with no text of the store", err)
+	}
+}
+
+// checkUnnamed checks that l holds want requests that were refused for their name.
+func (l *requestLog) checkUnnamed(t *testing.T, want int) {
+	t.Helper()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.noName != want {
+		t.Fatalf("requests with no name = %d, want %d", l.noName, want)
 	}
 }
 
@@ -381,7 +409,13 @@ func TestBreakGlassRequestNeedsARecorder(t *testing.T) {
 		t.Errorf("another person: err = %v, want nil", err)
 	}
 
-	if svc.SetRequestRecorder(nil, f.requests.refuse) == nil || svc.SetRequestRecorder(f.requests.record, nil) == nil {
+	l := f.requests
+	if svc.SetRequestRecorder(nil, l.refuse, l.unnamed) == nil ||
+		svc.SetRequestRecorder(
+			l.record,
+			nil,
+			l.unnamed,
+		) == nil || svc.SetRequestRecorder(l.record, l.refuse, nil) == nil {
 		t.Error("SetRequestRecorder() with a missing function = nil, want an error")
 	}
 }

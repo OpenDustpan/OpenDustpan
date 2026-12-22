@@ -27,7 +27,7 @@ var (
 	// no valid reason. It comes with ErrUnauthenticated.
 	ErrNoSignInReason = errors.New("the break-glass session has no valid sign-in reason")
 
-	errNoRequestRecorder = errors.New("the recorder of the break-glass requests needs both functions")
+	errNoRequestRecorder = errors.New("the recorder of the break-glass requests needs its three functions")
 )
 
 // Keys of the changes that name the request in the entry of a request. The
@@ -57,16 +57,21 @@ const (
 // is refused whatever refused does. A client can repeat a refused request for
 // ever, so refused bounds the entries and counts the others.
 //
+// unnamed records in the log that a request was refused because its entry does
+// not name the method and the route, for example on a route with no pattern. Only
+// the holder of a valid break-glass session can cause it.
+//
 // Without the functions, each request of a break-glass session except the
 // sign-out is refused with ErrRequestUnrecorded.
 func (s *Sessions) SetRequestRecorder(
 	record func(ctx context.Context, e audit.Entry) error, refused func(ctx context.Context, e audit.Entry),
+	unnamed func(ctx context.Context),
 ) error {
-	if record == nil || refused == nil {
+	if record == nil || refused == nil || unnamed == nil {
 		return errNoRequestRecorder
 	}
 
-	s.recordRequest, s.recordRefused = record, refused
+	s.recordRequest, s.recordRefused, s.requestUnnamed = record, refused, unnamed
 
 	return nil
 }
@@ -106,9 +111,9 @@ func plainText(s string) bool {
 
 // admitRequest is the admission of a request that acts. A session of a
 // break-glass account gets its entry of the request e, and m is marked as
-// recorded. Every other session goes on with no entry. It returns an error that wraps ErrUnauthenticated
-// for a session with no valid reason, and one that wraps ErrRequestUnrecorded
-// when the entry was not written.
+// recorded. Every other session goes on with no entry. It returns an error that
+// wraps ErrUnauthenticated for a session with no valid reason, and one that
+// wraps ErrRequestUnrecorded when the entry was not written.
 func (s *Sessions) admitRequest(ctx context.Context, m *Match, e *audit.Entry, now time.Time) error {
 	if !m.Owner.BreakGlass {
 		return nil
@@ -121,7 +126,13 @@ func (s *Sessions) admitRequest(ctx context.Context, m *Match, e *audit.Entry, n
 		return fmt.Errorf("%w: %w", ErrUnauthenticated, ErrNoSignInReason)
 	}
 
-	if s.recordRequest == nil || !namesRequest(e) {
+	if s.recordRequest == nil {
+		return unrecorded()
+	}
+
+	if !namesRequest(e) {
+		s.requestUnnamed(ctx)
+
 		return unrecorded()
 	}
 

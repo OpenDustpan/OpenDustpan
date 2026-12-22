@@ -3280,7 +3280,7 @@ func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Dura
 func (*pkg/session.Sessions).Now() time.Time
 func (*pkg/session.Sessions).PruneRequests(ctx context.Context) (int64, error)
 func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error
-func (*pkg/session.Sessions).SetRequestRecorder(record func(ctx context.Context, e pkg/audit.Entry) error, refused func(ctx context.Context, e pkg/audit.Entry)) error
+func (*pkg/session.Sessions).SetRequestRecorder(record func(ctx context.Context, e pkg/audit.Entry) error, refused func(ctx context.Context, e pkg/audit.Entry), unnamed func(ctx context.Context)) error
 func (*pkg/session.Sessions).SignOut(ctx context.Context, e pkg/audit.Entry, principalID string, id string) error
 func (*pkg/session.Sessions).Start(ctx context.Context, e pkg/audit.Entry, in pkg/session.Start) (pkg/session.Session, pkg/session.Secret, error)
 func (*pkg/session.Sessions).TakeRequest(ctx context.Context, state pkg/session.Secret) (pkg/session.Request, error)

@@ -2,6 +2,8 @@ package dustpan
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -47,6 +49,59 @@ func TestBreakGlassRequestAppendFails(t *testing.T) {
 
 	if *failed != 1 || !strings.Contains(logs.String(), "level=ERROR") {
 		t.Fatalf("failed appends = %d, log = %q, want 1 and an ERROR line", *failed, logs.String())
+	}
+}
+
+// deadlineAudit is an audit log that keeps the context of the last append.
+type deadlineAudit struct {
+	*limitAudit
+
+	ctx context.Context //nolint:containedctx // The test reads the deadline of the append.
+}
+
+func (d *deadlineAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	d.ctx = ctx
+
+	// A real store refuses the write of a request that is done.
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
+	return d.limitAudit.AppendServer(ctx, e)
+}
+
+// TestRefusedBreakGlassRequestHasADeadline proves that the entry of a refused
+// request is written for a client that left, and that an audit log that does not
+// answer cannot hold the request for ever.
+func TestRefusedBreakGlassRequestHasADeadline(t *testing.T) {
+	t.Parallel()
+
+	entries := &deadlineAudit{limitAudit: &limitAudit{err: nil, entries: nil, mu: sync.Mutex{}}, ctx: nil}
+	a, _, _ := newRequestAudit(entries)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	a.recordRefused(ctx, refusedEntry())
+
+	if len(entries.stored()) != 1 {
+		t.Fatal("no entry for a client that left")
+	}
+
+	if _, bounded := entries.ctx.Deadline(); !bounded {
+		t.Fatal("the append has no deadline")
+	}
+}
+
+// TestUnnamedBreakGlassRequestIsLogged proves that a request that is refused for
+// its name leaves an ERROR line.
+func TestUnnamedBreakGlassRequestIsLogged(t *testing.T) {
+	t.Parallel()
+
+	a, logs, _ := newRequestAudit(&limitAudit{err: nil, entries: nil, mu: sync.Mutex{}})
+	a.unnamed(t.Context())
+
+	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "no valid name") {
+		t.Fatalf("log = %q, want an ERROR line with the cause", logs.String())
 	}
 }
 

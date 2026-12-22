@@ -243,8 +243,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 When the server cannot write the entry, it fails closed. The request answers
 503 with the error code `break-glass.request-unrecorded` and a `Retry-After`
-header, and it does no work. The server writes one ERROR log line and counts the
-failure in `dustpan_audit_append_failures_total`. Send the request again after
+header, and it does no work. The server writes one ERROR log line and, when the
+write failed, counts the failure in `dustpan_audit_append_failures_total`. Send the request again after
 the wait. If it fails again, find the cause in the log of the server.
 
 `POST /api/server/sign-out` does not need this entry, so a person can sign out
