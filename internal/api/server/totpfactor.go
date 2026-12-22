@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -46,7 +47,7 @@ var (
 	}
 	errFactorBreakGlass = &codedError{
 		status: http.StatusBadRequest, code: errcode.MFAFactorInvalid, args: nil,
-		message: "a break-glass account cannot have a TOTP factor: it signs in with its passkey only",
+		message: "a break-glass account cannot enroll a factor here: it signs in with its passkey only",
 	}
 	errFactorMFAOff = &codedError{
 		status: http.StatusConflict, code: errcode.MFAOff, args: nil,
@@ -308,6 +309,8 @@ func (h *Handler) factorError(r *http.Request, err error) error {
 		return errFactorMFAOff
 	case errors.Is(err, mfasvc.ErrBreakGlassFactor):
 		return errFactorBreakGlass
+	case errors.Is(err, localuser.ErrDemoFixed):
+		return localUserError(err)
 	case errors.Is(err, mfa.ErrFreshStep):
 		if fresh := h.requireAlwaysFresh(r); fresh != nil {
 			return fresh

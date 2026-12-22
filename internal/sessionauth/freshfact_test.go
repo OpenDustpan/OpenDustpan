@@ -159,6 +159,21 @@ func TestBindFact(t *testing.T) {
 	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(s), now); !got.IsZero() {
 		t.Fatalf("BindFact with no generation in the claims = %+v, want no fact", got)
 	}
+
+	// Each half of the compare of the generation refuses alone.
+	next := matchOf(s)
+	next.Session.Generation++
+
+	if got := sessionauth.BindFact(bound(s, sessionauth.SignInPasskey), next, now); !got.IsZero() {
+		t.Fatalf("BindFact after a renewal of the session = %+v, want no fact", got)
+	}
+
+	next = matchOf(s)
+	next.Generation++
+
+	if got := sessionauth.BindFact(bound(s, sessionauth.SignInPasskey), next, now); !got.IsZero() {
+		t.Fatalf("BindFact after a new generation of the person = %+v, want no fact", got)
+	}
 }
 
 // TestBindFactHostile sends each mismatch straight to the binding: each one

@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -447,6 +448,9 @@ func TestTOTPEnrollmentIsClosed(t *testing.T) {
 	var glass principal.Principal
 	glass.ID, glass.Kind, glass.BreakGlass = alice, principal.KindPerson, true
 
+	demo := glass
+	demo.BreakGlass, demo.Subject = false, principal.DemoSubject
+
 	off := policyOn(false)
 	off.policy.Enabled = false
 
@@ -465,6 +469,9 @@ func TestTOTPEnrollmentIsClosed(t *testing.T) {
 		{"break-glass account", func(cfg *mfasvc.TOTPEnrollmentConfig) {
 			cfg.Persons = fixedPerson{err: nil, person: glass}
 		}, mfasvc.ErrBreakGlassFactor, audit.OutcomeDenied},
+		{"demo person", func(cfg *mfasvc.TOTPEnrollmentConfig) {
+			cfg.Persons = fixedPerson{err: nil, person: demo}
+		}, localuser.ErrDemoFixed, audit.OutcomeDenied},
 		{"the persons are down", func(cfg *mfasvc.TOTPEnrollmentConfig) {
 			cfg.Persons = fixedPerson{err: errStoreDown, person: glass}
 		}, mfa.ErrUnavailable, audit.OutcomeFailure},

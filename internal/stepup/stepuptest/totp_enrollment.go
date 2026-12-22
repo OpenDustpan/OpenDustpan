@@ -50,11 +50,12 @@ func testEnrollNotEnrollable(t *testing.T, s EnrollmentStore) {
 	glass := totpPrincipalOf("prn-glass", "glass", principal.KindPerson)
 	glass.BreakGlass = true
 	mustTOTPPrincipal(t, s, glass)
+	mustTOTPPrincipal(t, s, totpPrincipalOf("prn-demo", principal.DemoSubject, principal.KindPerson))
 	newPerson(t, s, "prn-off")
 	if err := s.DisablePrincipal(t.Context(), "prn-off", serverSuccessEntry("off", totpAt(0))); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
-	for _, id := range []string{"prn-glass", "prn-off"} {
+	for _, id := range []string{"prn-glass", "prn-demo", "prn-off"} {
 		object := "totp:not-enrollable-" + id
 		err := s.EnrollTOTP(t.Context(), newPending(id, "tot-"+id, []byte{1}),
 			serverSuccessEntry(object, totpAt(entrySecond)), serverEntry(object, totpAt(entrySecond)))

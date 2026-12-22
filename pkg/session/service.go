@@ -183,13 +183,13 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 
 	// A start with no generation takes the stored one. The caller seals the
 	// generation in the access cookie, so read the one that the store wrote.
+	// The session is committed, so an error of this read does not fail the
+	// sign-in. The generation then stays 0, and claims with the generation 0
+	// give no fresh step.
 	if sess.Generation == 0 {
-		stored, err := s.store.GetSession(ctx, sess.ID)
-		if err != nil {
-			return Session{}, Secret{}, fmt.Errorf("read the generation of a session: %w", err)
+		if stored, readErr := s.store.GetSession(ctx, sess.ID); readErr == nil {
+			sess.Generation = stored.Generation
 		}
-
-		sess.Generation = stored.Generation
 	}
 
 	return sess, secret, nil

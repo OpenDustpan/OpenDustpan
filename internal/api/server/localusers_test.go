@@ -134,6 +134,8 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatalf("session after the change = %+v, want the ID, the start and the sign-in time of %+v", after, before)
 	}
 
+	wantRenewalEntry(t, f, before, audit.OutcomeSuccess)
+
 	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, "renewal", changeRec), firstAccess)
 
 	var reset struct {
@@ -587,6 +589,25 @@ func lastRefusalReason(entries []audit.Entry) (string, bool) {
 	}
 
 	return "", false
+}
+
+// wantRenewalEntry fails unless the audit log has one entry of a renewal of
+// sess, with the outcome.
+func wantRenewalEntry(t *testing.T, f accessFixture, sess session.Session, outcome audit.Outcome) {
+	t.Helper()
+
+	n := 0
+
+	for _, e := range serverEntries(t, f.store) {
+		if e.Action == session.ActionRenew && e.Object == session.FullRef(sess.PrincipalID, sess.ID) &&
+			e.Outcome == outcome && (outcome == audit.OutcomeSuccess) == (e.Reason == "") {
+			n++
+		}
+	}
+
+	if n != 1 {
+		t.Fatalf("entries of the renewal with the outcome %s = %d, want 1", outcome, n)
+	}
 }
 
 // storedSession returns the live session of the cookie.

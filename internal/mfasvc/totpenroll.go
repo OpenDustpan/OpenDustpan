@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -31,7 +32,7 @@ const (
 	// ActionTOTPRemoved is a remove of the active factor by its person.
 	ActionTOTPRemoved = "totp.removed"
 	// ActionTOTPRefused is an enroll, a confirm or a remove that changed no
-	// factor.
+	// factor, or a refused read of the factors.
 	ActionTOTPRefused = "totp.refused"
 )
 
@@ -324,6 +325,15 @@ func (s *TOTPEnrollment) checkOpen(ctx context.Context, a *Actor, refused target
 	// on them.
 	if p.BreakGlass {
 		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account", ErrBreakGlassFactor)
+	}
+
+	// Each user of a demo installation knows the password of the demo person.
+	// With a factor, one of them could lock the others out.
+	//
+	// Defense in depth: the store refuses the demo person too. This check does
+	// not rely on it.
+	if p.Subject == principal.DemoSubject {
+		return s.refuse(ctx, a.Entry, refused, "the person is the demo person", localuser.ErrDemoFixed)
 	}
 
 	return nil
