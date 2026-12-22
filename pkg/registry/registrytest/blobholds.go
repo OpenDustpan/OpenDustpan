@@ -709,9 +709,12 @@ func testHoldLength(t *testing.T, h *Harness) {
 	h.mustHold(t, holdOf(t, sumA, sumB), f)
 	h.mustTake(t, h.deleteOf(t, acme, sumD, h.claim(t)), f)
 
+	// Two files of a publish and one of a delete.
+	const holds = 3
+
 	rows := h.HoldRows(t, acme)
-	if len(rows) != 3 {
-		t.Fatalf("holds = %v, want 3", rows)
+	if len(rows) != holds {
+		t.Fatalf("holds = %v, want %d", rows, holds)
 	}
 
 	for _, r := range rows {
@@ -871,18 +874,20 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	d := h.deleteOf(t, acme, sumD, c)
 
 	added := holdRow{Hash: sumD, Holder: "suite-publish", Left: time.Minute, Delete: false}
-	if err := h.WhileLocked(t, acme, &added, func() error {
+	err := h.WhileLocked(t, acme, &added, func() error {
 		return h.Store.TakeBlobDelete(t.Context(), d, f, deleteEntry(acme))
-	}); !errors.Is(err, registry.ErrBlobInUse) {
+	})
+	if !errors.Is(err, registry.ErrBlobInUse) {
 		t.Fatalf("TakeBlobDelete after a publish took a hold = %v, want ErrBlobInUse", err)
 	}
 
 	other := holdOf(t, hashNo(0))
 
 	added = holdRow{Hash: hashNo(0), Holder: "suite-delete", Left: time.Minute, Delete: true}
-	if err := h.WhileLocked(t, acme, &added, func() error {
+	err = h.WhileLocked(t, acme, &added, func() error {
 		return h.Store.HoldBlobs(t.Context(), other, f)
-	}); !errors.Is(err, registry.ErrBlobDeleting) {
+	})
+	if !errors.Is(err, registry.ErrBlobDeleting) {
 		t.Fatalf("HoldBlobs after a delete took a hold = %v, want ErrBlobDeleting", err)
 	}
 
@@ -890,9 +895,10 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	hold := holdOf(t, r.FileHashes()...)
 	h.mustHold(t, hold, f)
 
-	if err := h.WhileLocked(t, acme, nil, func() error {
+	err = h.WhileLocked(t, acme, nil, func() error {
 		return h.Store.Publish(t.Context(), r, hold, f, entry(acme))
-	}); !errors.Is(err, registry.ErrHoldEnded) {
+	})
+	if !errors.Is(err, registry.ErrHoldEnded) {
 		t.Fatalf("Publish after its hold ended = %v, want ErrHoldEnded", err)
 	}
 
@@ -901,9 +907,10 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	// The hold of a delete that ends during the wait keeps no publish back.
 	h.mustTake(t, h.deleteOf(t, acme, hashNo(1), c), f)
 
-	if err := h.WhileLocked(t, acme, nil, func() error {
+	err = h.WhileLocked(t, acme, nil, func() error {
 		return h.Store.HoldBlobs(t.Context(), holdOf(t, hashNo(1)), f)
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("HoldBlobs after the hold of a delete ended = %v, want nil", err)
 	}
 }

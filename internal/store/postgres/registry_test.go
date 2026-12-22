@@ -288,15 +288,10 @@ func whileNamespaceLocked(
 		}
 	}()
 
-	exec := func(query string, args ...any) {
-		t.Helper()
-
-		if _, execErr := tx.Exec(t.Context(), query, args...); execErr != nil {
-			t.Fatalf("%s: %v", query, execErr)
-		}
+	_, err = tx.Exec(t.Context(), `SELECT id FROM namespaces WHERE name = $1 FOR UPDATE`, name.String())
+	if err != nil {
+		t.Fatalf("lock the namespace: %v", err)
 	}
-
-	exec(`SELECT id FROM namespaces WHERE name = $1 FOR UPDATE`, name.String())
 
 	done := make(chan error, 1)
 	go func() { done <- call() }()
@@ -311,31 +306,49 @@ func whileNamespaceLocked(
 		case <-tick.C:
 		}
 
-		if err := tx.QueryRow(
-			t.Context(), `SELECT COUNT(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
-		).Scan(&waiting); err != nil {
+		row := tx.QueryRow(t.Context(),
+			`SELECT COUNT(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+		if err := row.Scan(&waiting); err != nil {
 			t.Fatalf("read the waiting sessions: %v", err)
 		}
 	}
 
-	if add == nil {
-		exec(`UPDATE registry_blob_holds
-			SET expires_at_ms = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`)
-	} else {
-		purpose := "publish"
-		if add.Delete {
-			purpose = "delete"
-		}
-
-		exec(`INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
-			SELECT id, $2, $3, $4, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint + $5
-			FROM namespaces WHERE name = $1`,
-			name.String(), add.Hash, add.Holder, purpose, add.Left.Milliseconds())
-	}
+	changeHolds(t, tx, name, add)
 
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 
 	return <-done
+}
+
+// changeHolds stores the hold add in the namespace name, or ends each hold when
+// add is nil.
+func changeHolds(t *testing.T, tx pgx.Tx, name namespace.Name, add *holdRow) {
+	t.Helper()
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+
+		if _, err := tx.Exec(t.Context(), query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+
+	if add == nil {
+		exec(`UPDATE registry_blob_holds
+			SET expires_at_ms = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`)
+
+		return
+	}
+
+	purpose := "publish"
+	if add.Delete {
+		purpose = "delete"
+	}
+
+	exec(`INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+		SELECT id, $2, $3, $4, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint + $5
+		FROM namespaces WHERE name = $1`,
+		name.String(), add.Hash, add.Holder, purpose, add.Left.Milliseconds())
 }

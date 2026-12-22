@@ -1079,7 +1079,12 @@ func (h *rtHarness) stageRelease(archives int) publishRequest {
 	manifest := []byte(`{"version":1,"metadata":{"protocol_versions":["5.0"]}}`)
 	manifestSum := sha256.Sum256(manifest)
 	sums := []byte(hex.EncodeToString(manifestSum[:]) + "  " + manifestName + "\n")
-	files := []map[string]string{{"role": "manifest", "name": manifestName, "upload": h.stageFile(manifest)}}
+
+	// The manifest, the archives, the checksums and the signature.
+	files := make([]map[string]string, 0, archives+releaseFilesBesideArchives)
+	files = append(files, map[string]string{
+		"role": "manifest", "name": manifestName, "upload": h.stageFile(manifest),
+	})
 
 	for i := range archives {
 		name := "terraform-provider-payments_" + version + "_linux_arch" + strconv.Itoa(i) + ".zip"
@@ -1903,6 +1908,10 @@ const blobSweepAuthorizeTrips = 7
 // manyArchives is the number of archives of the large provider release. With the
 // checksums, the signature and the manifest it has 31 files.
 const manyArchives = 28
+
+// releaseFilesBesideArchives is the number of files of a provider release that
+// are not archives: the manifest, the checksums and the signature.
+const releaseFilesBesideArchives = 3
 
 // publishHoldTrips is the number of round trips of the holds of a registry
 // publish, measured with PostgreSQL. The transaction that takes the holds makes

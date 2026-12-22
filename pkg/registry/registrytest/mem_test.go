@@ -258,12 +258,7 @@ func newMem() registrytest.Harness {
 		DamageReleases: nil,
 		Maintenance:    nil,
 		HoldRows: func(_ *testing.T, name namespace.Name) []memholds.Row {
-			var out []memholds.Row
-			for _, r := range m.Rows(name) {
-				out = append(out, r)
-			}
-
-			return out
+			return m.Rows(name)
 		},
 		KeepStoredFiles: nil,
 		RefuseEntries:   nil,
