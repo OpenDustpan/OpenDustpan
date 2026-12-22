@@ -240,9 +240,9 @@ func (g *Gate) PasskeyOptions(ctx context.Context, base audit.Entry, cookie stri
 		return nil, err
 	}
 
-	err = g.checkLock(ctx, base, o.claims.PrincipalID)
-	if err != nil {
-		return nil, err
+	lockErr = g.checkLock(ctx, base, o.claims.PrincipalID)
+	if lockErr != nil {
+		return nil, lockErr
 	}
 
 	if g.cfg.Assertions == nil {
