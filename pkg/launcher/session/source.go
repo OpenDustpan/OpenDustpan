@@ -52,11 +52,15 @@ func (s *sinkWriter) Write(p []byte) (int, error) {
 		err = io.ErrShortWrite
 	}
 
-	if err != nil && s.err == nil {
+	if err == nil {
+		return n, nil
+	}
+
+	if s.err == nil {
 		s.err = err
 	}
 
-	return n, err //nolint:wrapcheck // GetSource wraps the error that this writer keeps.
+	return n, fmt.Errorf("write the source: %w", err)
 }
 
 // GetSource writes the pack of the source of the job to w. It returns an error
