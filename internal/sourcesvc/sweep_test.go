@@ -954,6 +954,69 @@ func TestSweepBrokenSnapshots(t *testing.T) {
 	}
 }
 
+// TestSweepBrokenRecords proves that the part of the snapshots ends after three records in a
+// row that the database does not delete, also when the blobs of each snapshot go.
+func TestSweepBrokenRecords(t *testing.T) {
+	t.Parallel()
+
+	w := newSweepWorld(t)
+	w.remove = func(string) error { return errBroken }
+
+	for i := range 5 {
+		r := sourcetest.Request(acme)
+		r.Commit = fmt.Sprintf("%040x", i+1)
+		w.put(t, w.begin(t, r).ID, "pack-1")
+	}
+
+	if res := w.must(t); res.Failed != 3 || !strings.Contains(res.Skipped, "snapshots: several deletes in a row") {
+		t.Errorf("the result = %+v, want three failures", res)
+	}
+}
+
+// TestSweepSomeBrokenRecords proves that failures with deleted snapshots between them do not
+// end the part.
+func TestSweepSomeBrokenRecords(t *testing.T) {
+	t.Parallel()
+
+	w := newSweepWorld(t)
+	calls := 0
+	w.remove = func(string) error {
+		calls++
+		if calls%2 != 0 {
+			return errBroken
+		}
+
+		return nil
+	}
+
+	for i := range 5 {
+		r := sourcetest.Request(acme)
+		r.Commit = fmt.Sprintf("%040x", i+1)
+		w.begin(t, r)
+	}
+
+	if res := w.must(t); res.Failed != 3 || res.Snapshots != 3 || res.Skipped != "" {
+		t.Errorf("the result = %+v, want three failures and three deleted snapshots", res)
+	}
+}
+
+// TestSweepRecordGone proves that a record that another run deleted is no failure and has no
+// failure entry.
+func TestSweepRecordGone(t *testing.T) {
+	t.Parallel()
+
+	for _, gone := range []error{source.ErrNotFound, source.ErrConflict} {
+		w := newSweepWorld(t)
+		w.put(t, w.snapshot.ID, "pack-1")
+		w.remove = func(string) error { return gone }
+
+		if res := w.must(t); res.Failed != 0 || res.Skipped != "" || len(w.deletes) != 1 ||
+			w.deletes[0].Outcome != audit.OutcomeSuccess {
+			t.Errorf("%v: the result = %+v with the entries %+v, want no failure", gone, res, w.deletes)
+		}
+	}
+}
+
 // TestSweepHungLease proves that a run whose time ends during the take of a lease does not
 // say that a backup runs.
 func TestSweepHungLease(t *testing.T) {

@@ -303,7 +303,8 @@ type sweepRun struct {
 	// now is the time of the database, and before is what is older than the retention.
 	now, before time.Time
 	res         *SweepResult
-	// broken is the number of deletes in a row that the blob store refused.
+	// broken is the number of snapshots and directories in a row whose delete failed. One
+	// that is deleted as a whole sets it to 0.
 	broken int
 }
 
@@ -467,6 +468,7 @@ func (r *sweepRun) expired(ctx context.Context, ns *namespace.Namespace, id stri
 	case err != nil:
 		return r.failed(ctx, id, err)
 	default:
+		r.broken = 0
 		r.res.Snapshots++
 		r.res.add(id)
 
@@ -533,11 +535,17 @@ func (r *sweepRun) snapshot(ctx context.Context, ns *namespace.Namespace, id str
 		}
 	}
 
-	if err = r.cfg.Store.Delete(ctx, id, fence); err != nil {
+	err = r.cfg.Store.Delete(ctx, id, fence)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, source.ErrConflict), errors.Is(err, source.ErrNotFound):
+		// Another run deleted the record, so nothing is left to do or to report.
+		return fmt.Errorf("delete the record of the snapshot: %w", err)
+	default:
 		return r.incomplete(ctx, fence, id, fmt.Errorf("delete the record of the snapshot: %w", err))
 	}
-
-	return nil
 }
 
 // blobs deletes each blob in the directory of the snapshot id and returns their number.
@@ -563,7 +571,6 @@ func (r *sweepRun) blobs(ctx context.Context, ns *namespace.Namespace, id, reaso
 
 			n++
 			r.res.Blobs++
-			r.broken = 0
 
 			return nil
 		})
@@ -761,6 +768,7 @@ func (r *sweepRun) someOrphans(ctx context.Context, ns *namespace.Namespace, in 
 		}
 
 		if n != 0 {
+			r.broken = 0
 			r.res.Orphans++
 			r.res.add(dir.id)
 		}
