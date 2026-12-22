@@ -2026,13 +2026,17 @@ const attemptClaimTrips = 23
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
 // backups/.
+//
+// The fixed part takes swapLockSavepointTrips off: an attempt of the swap for
+// its lock is the whole transaction, with no savepoint around the lock.
 func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
-			unitStateTrips + swapFirstPassTrips + swapTryCountTrips + liveFailoverVersionTrips +
+			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
+			liveFailoverVersionTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2403,6 +2407,11 @@ const swapFirstPassTrips = 4
 // highest live failover version in the swap: the lock of the namespaces table
 // and the read. The count does not grow with the namespaces.
 const liveFailoverVersionTrips = 2
+
+// swapLockSavepointTrips is the number of round trips of a savepoint around the
+// lock of the swap: its begin and its release. The first form of the model
+// counts them, and the swap does not make them any more.
+const swapLockSavepointTrips = 2
 
 // swapTryCountTrips is the number of round trips of the count of one try of
 // the swap step on the restore row, in its own transaction: begin, the
