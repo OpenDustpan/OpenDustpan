@@ -253,13 +253,13 @@ func RunExpiryInGap(t *testing.T, newHarness Factory) {
 			a, b := h.Open(t, 0), h.Open(t, 0)
 			op := mustStart(t, a, "k", kindA)
 
-			for range durable.DefaultExpiryLimit + 1 {
-				held := mustClaim(t, a, ownerA, shortLease, kindA)
-				waitClockPast(t, a, held.Claim)
+			after, want := func() {}, durable.DefaultExpiryLimit
+			if tc.gap {
+				after, want = func() { mustBeat(t, beats(t, a), ownerA) }, 0
+			}
 
-				if tc.gap {
-					mustBeat(t, beats(t, a), ownerA)
-				}
+			if counted := expireClaimsPastLimit(t, a, after); counted != want {
+				t.Fatalf("expiries that the last claim read = %d, want %d", counted, want)
 			}
 
 			if err := gapRunner(t, b).RunOnce(t.Context()); err != nil {
@@ -272,6 +272,25 @@ func RunExpiryInGap(t *testing.T, newHarness Factory) {
 			}
 		})
 	}
+}
+
+// expireClaimsPastLimit lets one more claim expire than the expiry limit
+// allows, and calls after when each claim expired. It returns the expiries that
+// the last claim of them read.
+func expireClaimsPastLimit(t *testing.T, s durable.Store, after func()) int {
+	t.Helper()
+
+	counted := 0
+
+	for range durable.DefaultExpiryLimit + 1 {
+		held := mustClaim(t, s, ownerA, shortLease, kindA)
+		counted = held.Expiries
+
+		waitClockPast(t, s, held.Claim)
+		after()
+	}
+
+	return counted
 }
 
 // gapRunner returns a runner of kindA with one empty step and the default

@@ -293,11 +293,10 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		return durable.Permanent(cause)
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
-	case errors.Is(finishErr, namespace.ErrUnreachable):
-		// Nothing recorded the end of the restore, so the operation must not
-		// end. The next claim runs the step again.
-		return fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)
 	default:
+		// An end write that could not reach the database recorded no end.
+		// deferredRestoreError matches its error, so the runner gives the
+		// attempt back, and the next claim runs the step again.
 		return durable.Permanent(errors.Join(cause, fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)))
 	}
 }

@@ -18,13 +18,21 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// fullPages lists one full page of expired units for each read, for ever.
+// lastFullPage is the last read that fullPages answers with a page, so a sweep
+// that does not stop still ends.
+const lastFullPage = 3
+
+// fullPages lists one full page of expired units for each read, up to
+// lastFullPage.
 type fullPages struct{ reads int }
 
 func (f *fullPages) ListExpiredDeleted(
 	_ context.Context, _ time.Time, _ *inventory.ExpiredCursor, limit int,
 ) ([]inventory.DeletedEntry, error) {
 	f.reads++
+	if f.reads > lastFullPage {
+		return nil, nil
+	}
 
 	page := make([]inventory.DeletedEntry, 0, limit)
 	for i := range limit {

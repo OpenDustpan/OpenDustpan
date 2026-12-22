@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,6 +18,9 @@ import (
 // errGap is the error of a database that cannot be reached, as a store
 // returns it.
 var errGap = fmt.Errorf("dial the database: %w", namespace.ErrUnreachable)
+
+// errAppend is an error of an audit append that counts as a failure.
+var errAppend = errors.New("append refused")
 
 // gapExporter answers errGap for its first calls, then exports.
 type gapExporter struct {
@@ -68,22 +72,26 @@ func TestBackupWaitsOutADatabaseGap(t *testing.T) {
 func TestRestoreWaitsOutADatabaseGap(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name string
-		set  func(live *restoreServiceLive, gap error)
-		prep func(live *restoreServiceLive)
-		want backup.RestoreState
-	}{
+	cases := []restoreGap{
 		{
 			name: "audit append after the swap",
 			prep: func(*restoreServiceLive) {},
 			set:  func(live *restoreServiceLive, gap error) { live.dev.appendErr = gap },
+			fail: 0,
+			want: backup.RestoreSucceeded,
+		},
+		{
+			name: "audit append on the last attempt",
+			prep: func(live *restoreServiceLive) { live.dev.appendErr = errAppend },
+			set:  func(live *restoreServiceLive, gap error) { live.dev.appendErr = gap },
+			fail: durable.DefaultMaxAttempts - 1,
 			want: backup.RestoreSucceeded,
 		},
 		{
 			name: "end write of a failed restore",
 			prep: func(live *restoreServiceLive) { live.applyErr = backup.ErrCorrupt },
 			set:  func(live *restoreServiceLive, gap error) { live.dev.finishErr = gap },
+			fail: 0,
 			want: backup.RestoreFailed,
 		},
 	}
@@ -92,16 +100,26 @@ func TestRestoreWaitsOutADatabaseGap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			restoreThroughGap(t, tc.prep, tc.set, tc.want)
+			restoreThroughGap(t, tc)
 		})
 	}
 }
 
-// restoreThroughGap runs a restore for more attempts than the runner allows
-// while set makes one write fail with errGap, then one attempt after the gap.
-func restoreThroughGap(
-	t *testing.T, prep func(*restoreServiceLive), set func(*restoreServiceLive, error), want backup.RestoreState,
-) {
+// restoreGap is one case of a restore through a database gap.
+type restoreGap struct {
+	name string
+	// prep changes the live store before the first attempt.
+	prep func(live *restoreServiceLive)
+	// set makes one write return gap.
+	set func(live *restoreServiceLive, gap error)
+	// fail is the number of counted failures before the gap.
+	fail int
+	want backup.RestoreState
+}
+
+// restoreThroughGap runs the restore of tc for more attempts than the runner
+// allows in the gap, then one attempt after the gap.
+func restoreThroughGap(t *testing.T, tc restoreGap) {
 	t.Helper()
 
 	setup := newRestoreServiceSetupAt(t, newLeaseClock())
@@ -111,8 +129,10 @@ func restoreThroughGap(
 		t.Fatalf("start restore: %v", err)
 	}
 
-	prep(setup.live)
-	set(setup.live, errGap)
+	tc.prep(setup.live)
+
+	failRestoreTicks(t, setup, tc.fail)
+	tc.set(setup.live, errGap)
 
 	for attempt := range durable.DefaultMaxAttempts + 1 {
 		if err := runRestoreTick(t.Context(), t, setup); !errors.Is(err, durable.ErrDeferred) {
@@ -121,18 +141,33 @@ func restoreThroughGap(
 	}
 
 	op, err := setup.live.ops.Get(t.Context(), operationIDOf(t.Context(), t, setup, id))
-	if err != nil || op.State.Terminal() || op.Failures != 0 {
-		t.Fatalf("operation in the gap = %+v, %v, want an open operation with no failure", op, err)
+	if err != nil || op.State.Terminal() || op.Failures != tc.fail {
+		t.Fatalf("operation in the gap = %+v, %v, want an open operation with %d failures", op, err, tc.fail)
 	}
 
-	set(setup.live, nil)
+	tc.set(setup.live, nil)
 
 	if err = runRestoreTick(t.Context(), t, setup); err != nil {
 		t.Fatalf("attempt after the gap: %v", err)
 	}
 
 	row, err := setup.live.GetRestore(t.Context(), id)
-	if err != nil || row.State != want {
-		t.Fatalf("restore after the gap = %q (%s), %v, want %q", row.State, row.Error, err, want)
+	if err != nil || row.State != tc.want {
+		t.Fatalf("restore after the gap = %q (%s), %v, want %q", row.State, row.Error, err, tc.want)
+	}
+
+	if row.DevReport != nil && slices.Contains(row.DevReport.Warnings, backup.WarnAuditAppendFailed) {
+		t.Fatalf("report after the gap = %+v, want no lost audit entry", row.DevReport)
+	}
+}
+
+// failRestoreTicks runs n attempts that each count one failure.
+func failRestoreTicks(t *testing.T, setup *restoreServiceSetup, n int) {
+	t.Helper()
+
+	for attempt := range n {
+		if err := runRestoreTick(t.Context(), t, setup); err != nil {
+			t.Fatalf("attempt %d before the gap: %v", attempt+1, err)
+		}
 	}
 }
