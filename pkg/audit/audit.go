@@ -388,6 +388,7 @@ func (o *Origin) DelegationID() string {
 // transaction of the append, and the hash covers it, so a verifier can see
 // where a forced failover forked the chain of a namespace. Reason is the
 // free text that a person gave for the action, for example for a force-unlock,
+// or the text that the server gives, for example the pack that made a gate,
 // at most MaxReasonLen Unicode code points with no control characters; it
 // stays empty when the action had none. PrincipalKind is the kind of the
 // principal record that acted: "person", "service", "workload" or "agent",
