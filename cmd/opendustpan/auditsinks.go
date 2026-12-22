@@ -480,18 +480,20 @@ func otlpHeadersFrom(lookup func(string) (string, bool), env, fileEnv string) (m
 
 		decoded, decodeErr := url.PathUnescape(strings.TrimSpace(value))
 		if decodeErr != nil {
-			// The error of PathUnescape repeats a part of the value.
-			return nil, fmt.Errorf("item %d (%s): %w", i+1, name, errOTLPHeaderItem)
+			// The error of PathUnescape repeats a part of the value. No error
+			// here repeats the name: a token with no name can end with =, and
+			// then the token is the name.
+			return nil, fmt.Errorf("item %d: %w", i+1, errOTLPHeaderItem)
 		}
 
 		// Defense in depth: otlp.New refuses a control character too; this
 		// check stays so that a new caller of the headers cannot skip it.
 		if hasHiddenText([]byte(decoded)) {
-			return nil, fmt.Errorf("item %d (%s): %w", i+1, name, errSecretControlChar)
+			return nil, fmt.Errorf("item %d: %w", i+1, errSecretControlChar)
 		}
 
 		if _, dup := headers[strings.ToLower(name)]; dup {
-			return nil, fmt.Errorf("item %d (%s): %w", i+1, name, errOTLPHeaderTwice)
+			return nil, fmt.Errorf("item %d: %w", i+1, errOTLPHeaderTwice)
 		}
 
 		headers[strings.ToLower(name)] = decoded

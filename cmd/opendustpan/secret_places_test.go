@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,6 +68,10 @@ func malformedSecrets(s *cli.Setting) []string {
 		usageCanary+"\x01",
 		usageCanary+"\r\nX="+usageCanary,
 		"X-Token="+usageCanary+"%zz",
+		usageCanary+"=%zz",
+		usageCanary+"=\x01",
+		usageCanary+" x=y",
+		usageCanary+"=a,"+usageCanary+"=b",
 		"https://%zz"+usageCanary,
 		"https://host.example:"+usageCanary,
 		fakecred.URL("postgres", "app", usageCanary, "db.example:x", "app"),
@@ -80,6 +85,9 @@ func secretContents() []string {
 	return []string{
 		usageCanary + "\n",
 		usageCanary + "\x01\n",
+		usageCanary + "=%zz\n",
+		usageCanary + " x=y\n",
+		usageCanary + "=a\n" + usageCanary + "=b\n",
 		`{"database": "` + usageCanary,
 		`{"log-level": "` + usageCanary + `"}`,
 		"-----BEGIN CERTIFICATE-----\n" + usageCanary + "\n-----END CERTIFICATE-----\n",
@@ -135,6 +143,7 @@ func secretArgs(t *testing.T, r secretRow) []string {
 		"oidc-issuer": "https://id.example", "oidc-provider": "corp-oidc", "oidc-client-id": "app",
 		"public-url": "https://dustpan.example",
 	})
+	good["listen"] = busyAddress(t)
 	delete(good, r.setting.Flag)
 
 	args := append([]string{commandServe}, flagArgs(good)...)
@@ -146,6 +155,27 @@ func secretArgs(t *testing.T, r secretRow) []string {
 	}
 
 	return args
+}
+
+// busyAddress answers an address that another listener uses. The start opens
+// its listener after it reads each secret, and then stops there.
+func busyAddress(t *testing.T) string {
+	t.Helper()
+
+	var config net.ListenConfig
+
+	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Errorf("close the listener: %v", err)
+		}
+	})
+
+	return listener.Addr().String()
 }
 
 // setGoodSecrets sets each secret variable to a good value, and then clears
@@ -166,6 +196,20 @@ func setGoodSecrets(t *testing.T, s *cli.Setting) {
 	if direct, ok := strings.CutSuffix(s.Env, "_FILE"); ok {
 		t.Setenv(direct, "")
 	}
+}
+
+// placeContext answers the context of a run. The start of serve ends at
+// the address in use. Each other command gets a context that has ended, so that
+// it sends no request.
+func placeContext(t *testing.T, r secretRow) (context.Context, context.CancelFunc) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), shutdownWait)
+	if strings.Join(r.command.Path, " ") != commandServe {
+		cancel()
+	}
+
+	return ctx, cancel
 }
 
 // checkPlace fails when output holds the canary.
@@ -222,8 +266,8 @@ func checkSecretValue(t *testing.T, r secretRow, value string) {
 	args := secretArgs(t, r)
 	operands := commandOperands()[strings.Join(r.command.Path, " ")]
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	ctx, cancel := placeContext(t, r)
+	defer cancel()
 
 	if name := r.setting.Flag; name != "" {
 		assigned := "--" + name + "=" + value
@@ -268,8 +312,8 @@ func checkSecretContent(t *testing.T, r secretRow, content string) {
 	args := secretArgs(t, r)
 	operands := commandOperands()[strings.Join(r.command.Path, " ")]
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	ctx, cancel := placeContext(t, r)
+	defer cancel()
 
 	if r.setting.Flag != "" {
 		flagged := slices.Concat(args, []string{"--" + r.setting.Flag + "=" + path}, operands)
@@ -314,7 +358,7 @@ func TestSecretPlacesReachEachSecret(t *testing.T) {
 
 			t.Setenv(s.Env, value)
 
-			ctx, cancel := context.WithTimeout(t.Context(), shutdownWait)
+			ctx, cancel := placeContext(t, r)
 			defer cancel()
 
 			output := placeOutput(ctx, secretArgs(t, r))
