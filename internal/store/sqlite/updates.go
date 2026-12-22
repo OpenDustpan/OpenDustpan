@@ -352,6 +352,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
+			ReadAtMs:         0, // A list decides no lease, and a zero time ends a lease.
 		}, ref)
 		if err != nil {
 			return nil, err

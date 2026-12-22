@@ -38,35 +38,52 @@ func TestLeaseFollowsTheDatabaseClock(t *testing.T) {
 			t.Parallel()
 
 			f, database := newSkewedUpdates(t, skew)
-			ctx := t.Context()
 			s := f.started(t, stack.KindUpdate)
 
-			if want := database().Add(stack.DefaultLease); !s.Update.Lease.ExpiresAt.Equal(want) {
-				t.Fatalf("lease end after the start = %v, want %v", s.Update.Lease.ExpiresAt, want)
-			}
-
-			if !s.Update.StartedAt.Equal(database()) {
-				t.Fatalf("start = %v, want %v", s.Update.StartedAt, database())
-			}
+			checkStartedLease(t, s, database())
 
 			f.clock.Advance(stack.DefaultLease - time.Second)
 
-			u, err := f.svc.Renew(ctx, f.ref, s.Update.ID, s.Token, 2*time.Minute)
-			if err != nil {
-				t.Fatalf("renew a live lease: %v", err)
-			}
-
-			if want := database().Add(2 * time.Minute); !u.Lease.ExpiresAt.Equal(want) {
-				t.Fatalf("lease end after the renewal = %v, want %v", u.Lease.ExpiresAt, want)
-			}
-
-			if err = f.svc.SaveCheckpoint(ctx, f.ref, s.Update.ID, s.Token, checkpoint(1, envelope("{}"))); err != nil {
-				t.Fatalf("save with a live lease: %v", err)
-			}
+			checkLiveLease(t, f, s, database())
 
 			f.clock.Advance(2 * time.Minute)
 			checkExpiredLease(t, f, s)
 		})
+	}
+}
+
+// checkStartedLease checks that the start and the end of the lease of s count
+// from now, the time of the database.
+func checkStartedLease(t *testing.T, s stack.Started, now time.Time) {
+	t.Helper()
+
+	if want := now.Add(stack.DefaultLease); !s.Update.Lease.ExpiresAt.Equal(want) {
+		t.Fatalf("lease end after the start = %v, want %v", s.Update.Lease.ExpiresAt, want)
+	}
+
+	if !s.Update.StartedAt.Equal(now) {
+		t.Fatalf("start = %v, want %v", s.Update.StartedAt, now)
+	}
+}
+
+// checkLiveLease checks that a renewal of s for two minutes counts from now,
+// the time of the database, and that a save with the lease works.
+func checkLiveLease(t *testing.T, f updatesFixture, s stack.Started, now time.Time) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	u, err := f.svc.Renew(ctx, f.ref, s.Update.ID, s.Token, 2*time.Minute)
+	if err != nil {
+		t.Fatalf("renew a live lease: %v", err)
+	}
+
+	if want := now.Add(2 * time.Minute); !u.Lease.ExpiresAt.Equal(want) {
+		t.Fatalf("lease end after the renewal = %v, want %v", u.Lease.ExpiresAt, want)
+	}
+
+	if err = f.svc.SaveCheckpoint(ctx, f.ref, s.Update.ID, s.Token, checkpoint(1, envelope("{}"))); err != nil {
+		t.Fatalf("save with a live lease: %v", err)
 	}
 }
 
