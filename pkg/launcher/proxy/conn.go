@@ -26,7 +26,8 @@ const directions = 2
 // the peer does not take in that time. The bytes that the connection writes keep
 // its read open: during a long upload over HTTP/1.1, or in a tunnel, the peer can
 // send nothing. A blocked write has no such rule, so a peer that does not read
-// cannot hold the connection.
+// cannot hold the connection. The bytes of new requests also keep a shared HTTP/2
+// connection open, so the pings of its transport end it when the host is gone.
 type idleConn struct {
 	net.Conn
 
@@ -35,8 +36,6 @@ type idleConn struct {
 	mu sync.Mutex
 	// written is the time of the last byte that the connection wrote.
 	written time.Time
-	// answers is true when a write does not keep the read open.
-	answers bool
 	// readEnd and writeEnd are the deadlines that the owner set, or the zero
 	// time.
 	readEnd  time.Time
@@ -46,7 +45,7 @@ type idleConn struct {
 // newIdleConn returns c with the idle limit idle.
 func newIdleConn(c net.Conn, idle time.Duration) *idleConn {
 	return &idleConn{
-		Conn: c, idle: idle, mu: sync.Mutex{}, written: time.Time{}, answers: false,
+		Conn: c, idle: idle, mu: sync.Mutex{}, written: time.Time{},
 		readEnd: time.Time{}, writeEnd: time.Time{},
 	}
 }
@@ -121,17 +120,6 @@ func (c *idleConn) CloseWrite() error {
 	return sameErr(c.Close())
 }
 
-// needAnswers makes the limit of a read independent of the writes. It is for
-// HTTP/2 to a host. Many requests share that connection, so the bytes of new
-// requests would keep a dead connection open. A host that takes a large upload
-// over HTTP/2 sends window updates, which are bytes to read.
-func (c *idleConn) needAnswers() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.answers = true
-}
-
 // wrote records that the connection wrote n bytes.
 func (c *idleConn) wrote(n int) {
 	if n <= 0 {
@@ -192,7 +180,7 @@ func (c *idleConn) waitsOn(start time.Time) bool {
 // that is earlier. The caller holds the lock.
 func (c *idleConn) endOfRead(start time.Time) time.Time {
 	last := start
-	if !c.answers && c.written.After(last) {
+	if c.written.After(last) {
 		last = c.written
 	}
 

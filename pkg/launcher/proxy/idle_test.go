@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -288,8 +289,8 @@ func (c *deadConn) Write(b []byte) (int, error) {
 // TestDeadSharedConnection checks that the job proxy leaves a dead HTTP/2
 // connection to a host while new requests keep coming.
 //
-// Guard under test: needAnswers in idleConn. Without it, each new request keeps
-// the dead connection open.
+// Guard under test: the pings of the transport. Without them, each new request
+// keeps the dead connection open.
 func TestDeadSharedConnection(t *testing.T) {
 	t.Parallel()
 
@@ -328,6 +329,86 @@ func TestDeadSharedConnection(t *testing.T) {
 		}
 
 		t.Errorf("the requests after the host died = %v, want a new connection and 200", got)
+	})
+}
+
+// TestSlowUploadToASilentHost checks that an upload over HTTP/2 goes on for
+// longer than the idle limit, also when the host sends nothing until the end.
+//
+// Guard under test: written in idleConn.
+func TestSlowUploadToASilentHost(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		type upload struct {
+			proto string
+			size  int
+			err   error
+		}
+
+		got := make(chan upload, 1)
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			got <- upload{proto: r.Proto, size: len(body), err: err}
+
+			write(w, "ok")
+		}))
+
+		c := dialUnbound(t, e, e.caPool())
+		send(
+			t,
+			c,
+			fmt.Sprintf("POST /v1/items HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\nContent-Length: %d\r\n\r\n",
+				testHost, portOf(e), slowParts),
+		)
+
+		for range slowParts {
+			pause(t, slowPause)
+			send(t, c, "x")
+		}
+
+		resp, err := http.ReadResponse(newReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err = resp.Body.Close(); err != nil || resp.StatusCode != http.StatusOK {
+			t.Errorf("the upload = %d, %v; want 200", resp.StatusCode, err)
+		}
+
+		if u := <-got; u.proto != "HTTP/2.0" || u.size != slowParts || u.err != nil {
+			t.Errorf("the host got %d bytes over %s, %v; want %d over HTTP/2.0", u.size, u.proto, u.err, slowParts)
+		}
+	})
+}
+
+// TestStalledDownloadEnds checks that a host that answers the pings but stops in
+// the middle of an answer does not keep the request open.
+//
+// Guard under test: the idle limit of the connection of the client.
+func TestStalledDownloadEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		ended := make(chan error, 1)
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*slowIdle)
+			defer cancel()
+
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush: %v", err)
+			}
+
+			<-ctx.Done()
+			ended <- ctx.Err()
+		}))
+
+		c := dialUnbound(t, e, e.caPool())
+		send(t, c, "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Errorf("the stalled request = %v after %v, want an end by the job proxy", err, 2*slowIdle)
+		}
 	})
 }
 

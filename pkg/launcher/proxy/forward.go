@@ -23,8 +23,12 @@ const (
 	maxResponseHeaderBytes = 64 << 10
 	maxIdleHostConns       = 4
 	hostIdleTimeout        = 30 * time.Second
-	copyChunk              = 32 << 10
-	defaultTLSPort         = 443
+	// pingsPerIdle is the number of pings in one idle time of an HTTP/2
+	// connection to a host, and pingTimeout is the wait for the answer to one.
+	pingsPerIdle   = 4
+	pingTimeout    = 15 * time.Second
+	copyChunk      = 32 << 10
+	defaultTLSPort = 443
 )
 
 // kind is the way a request reached the proxy.
@@ -545,6 +549,9 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 		IdleConnTimeout:        hostIdleTimeout,
 		ResponseHeaderTimeout:  lim.ResponseHeaderTimeout,
 		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+		// Many requests share an HTTP/2 connection, and their bytes keep it open
+		// when the host is gone. A ping with no answer ends it.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: lim.IdleTimeout / pingsPerIdle, PingTimeout: pingTimeout},
 	}
 
 	if plain {
@@ -606,10 +613,6 @@ func (p *Proxy) dialHostTLS(ctx context.Context, rule jobproxy.RenderedRule, cfg
 		p.shut(raw)
 
 		return nil, upstreamHandshakeError(err, rule)
-	}
-
-	if tc.ConnectionState().NegotiatedProtocol == "h2" {
-		raw.needAnswers()
 	}
 
 	return tc, nil
