@@ -243,8 +243,7 @@ func (f *hostFlags) registerHost(fs *flag.FlagSet, lookup cli.LookupFunc) error 
 	fs.BoolVar(&f.resetLimit, "reset-session-limit", false,
 		"delete the stored temporary administrator session limit, so the default of 1 hour applies; needs --reason")
 
-	mode := cli.ByFlag("recovery-mode")
-	fs.StringVar(&f.mode, mode.Flag, cli.EnvWith(lookup, mode.Env, mode.Default), mode.Help)
+	cli.ByFlag("recovery-mode").StringWith(fs, &f.mode, lookup)
 	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
 	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
 
@@ -372,7 +371,9 @@ func hostAllowed(lookup cli.LookupFunc, mode string) error {
 	case modeNone:
 		return errHostModeNone
 	default:
-		return fmt.Errorf("%w: %q", errHostBadMode, mode)
+		// The value can be a secret that was put in the wrong variable, so the
+		// error does not show it.
+		return errHostBadMode
 	}
 }
 

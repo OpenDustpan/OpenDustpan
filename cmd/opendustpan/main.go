@@ -281,7 +281,9 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 	}
 
 	if fs.NArg() > 0 {
-		return fmt.Errorf("%w: %q", errServeArgument, fs.Arg(0))
+		// The argument can be a database URL after "--database=" and a space, so
+		// the error does not show it.
+		return errServeArgument
 	}
 
 	if err := refuseDevEnvironment(os.LookupEnv); err != nil {

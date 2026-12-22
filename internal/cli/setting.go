@@ -218,24 +218,16 @@ func ByFile(key string) *Setting {
 	return nil
 }
 
-// showDeclaredDefault puts the default of the declaration in the usage text of
-// the flag. The flag package puts the value of the variable there, and that
-// value can hold a password. A usage text goes to the log of a container.
-func showDeclaredDefault(fs *flag.FlagSet, s *Setting) {
-	if f := fs.Lookup(s.Flag); f != nil {
-		f.DefValue = s.Default
-	}
-}
-
 // PrintDefaults prints the flags of fs with their declared defaults.
 //
-// Defense in depth: each registration of a declaration does the same. This
-// function stays, and does not rely on the registration, so that a flag that
-// is registered in another way does not show the value of its variable.
+// Defense in depth: no registration of a declaration gives the value of a
+// variable to the flag package. This function stays, and does not rely on the
+// registration, so that a flag that is registered in another way does not show
+// the value of its variable.
 func PrintDefaults(fs *flag.FlagSet) {
 	for _, s := range Settings {
-		if s.Flag != "" {
-			showDeclaredDefault(fs, s)
+		if f := fs.Lookup(s.Flag); f != nil {
+			f.DefValue = s.Default
 		}
 	}
 
@@ -245,8 +237,18 @@ func PrintDefaults(fs *flag.FlagSet) {
 // String registers the declaration as a string flag with its environment
 // default and help.
 func (s *Setting) String(fs *flag.FlagSet, target *string) {
-	fs.StringVar(target, s.Flag, Env(s.Env, s.Default), s.Help)
-	showDeclaredDefault(fs, s)
+	fs.StringVar(target, s.Flag, s.Default, s.Help)
+	*target = Env(s.Env, s.Default)
+}
+
+// StringWith is String with a lookup for the variable.
+//
+// The flag package gets the declared default only, and the target then gets the
+// value of the variable. So no usage text can show that value, which can hold a
+// password. List, Bool and Int64 do the same.
+func (s *Setting) StringWith(fs *flag.FlagSet, target *string, lookup LookupFunc) {
+	fs.StringVar(target, s.Flag, s.Default, s.Help)
+	*target = EnvWith(lookup, s.Env, s.Default)
 }
 
 // List registers the declaration as a repeatable string flag: each
@@ -254,9 +256,9 @@ func (s *Setting) String(fs *flag.FlagSet, target *string) {
 // holds the items separated by white space, so an item can hold a comma.
 // The first flag occurrence replaces the items of the variable.
 func (s *Setting) List(fs *flag.FlagSet, target *[]string) {
-	*target = strings.Fields(Env(s.Env, s.Default))
+	*target = strings.Fields(s.Default)
 	fs.Var(&listValue{items: target, set: false}, s.Flag, s.Help)
-	showDeclaredDefault(fs, s)
+	*target = strings.Fields(Env(s.Env, s.Default))
 }
 
 // listValue is the flag.Value of a List flag.
@@ -302,8 +304,8 @@ func (v *listValue) setItems(items []string) {
 // must stop: the command does not run with a value that it refused.
 func (s *Setting) Bool(fs *flag.FlagSet, target *bool) error {
 	value, err := s.envBool(os.LookupEnv)
-	fs.BoolVar(target, s.Flag, value, s.Help)
-	showDeclaredDefault(fs, s)
+	fs.BoolVar(target, s.Flag, false, s.Help)
+	*target = value
 
 	return err
 }
@@ -312,8 +314,8 @@ func (s *Setting) Bool(fs *flag.FlagSet, target *bool) error {
 // default and help. An invalid variable answers -1, so the caller rejects
 // it with the flag names.
 func (s *Setting) Int64(fs *flag.FlagSet, target *int64) {
-	fs.Int64Var(target, s.Flag, EnvInt(s.Env, s.Default), s.Help)
-	showDeclaredDefault(fs, s)
+	fs.Int64Var(target, s.Flag, mustParseInt(s.Default), s.Help)
+	*target = EnvInt(s.Env, s.Default)
 }
 
 // Env answers the string variable key, or fallback when it is unset.
