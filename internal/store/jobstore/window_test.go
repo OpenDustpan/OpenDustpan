@@ -191,7 +191,7 @@ func TestStoreCountsTheGatesWithTheSetting(t *testing.T) {
 			j.Phases[0].Approvals = []job.Approval{{
 				Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "",
 				Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA,
-				AuthAt: now.Add(-tc.age),
+				AuthAt: now.Add(-tc.age), Credential: identity.CredentialSession, MachineID: "",
 			}}
 
 			wantApproved, wantDispatch := error(nil), errPastGates

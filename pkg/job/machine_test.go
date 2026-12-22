@@ -263,7 +263,12 @@ func TestGatesStatusMachine(t *testing.T) {
 	two := namedGate("a")
 	two.Approvals, two.MachineIDs = 2, []string{machineID, "prn-other"}
 
+	blank := namedGate("a")
+	blank.MachineIDs = []string{""}
+
 	bot := machine("bot", machineID)
+	unknown := matchApproval("bo", "a")
+	unknown.Credential = identity.CredentialTrustToken
 
 	for _, tc := range []struct {
 		name  string
@@ -276,6 +281,8 @@ func TestGatesStatusMachine(t *testing.T) {
 		{"not named", matchGate("a", 1, false), []job.Approval{bot}, true, job.GateWaiting},
 		{"another ID", namedGate("a"), []job.Approval{machine("bot", "prn-other")}, true, job.GateWaiting},
 		{"no ID", namedGate("a"), []job.Approval{machine("bot", "")}, true, job.GateWaiting},
+		{"no ID, and the gate holds an empty one", blank, []job.Approval{machine("bot", "")}, true, job.GateWaiting},
+		{"a trust token with no ID", matchGate("a", 1, false), []job.Approval{unknown}, true, job.GateWaiting},
 		{"a window", windowed, []job.Approval{bot}, true, job.GateWaiting},
 		{"a window, setting off", windowed, []job.Approval{bot}, false, job.GateWaiting},
 		{"a window of 0, setting off", zero, []job.Approval{bot}, false, job.GateWaiting},

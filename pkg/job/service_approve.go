@@ -313,7 +313,7 @@ func waitingGates(j *Job, policy gate.ApproverPolicy, freshRequired bool) ([]Gat
 // fill.
 func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	if a.Agent != "" {
-		return fmt.Errorf("%w: agent %q cannot approve; only a person can", ErrAgentDenied, clip(string(a.Agent)))
+		return fmt.Errorf("%w: agent %q cannot approve; only a person or a named machine can", ErrAgentDenied, clip(string(a.Agent)))
 	}
 
 	// Defense in depth: the matching does not count such a subject either, and
@@ -326,12 +326,13 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 		}
 	}
 
-	switch ApproverClassOf(a.Principal) {
-	case ApproverPerson:
+	class := ApproverClassOf(a.Principal)
+	if class == ApproverPerson {
 		return s.checkPerson(ctx, j, a, gates, ap)
-	case ApproverMachine:
+	}
+
+	if class == ApproverMachine {
 		return s.checkMachine(ctx, j, a, gates, ap)
-	case ApproverRefused:
 	}
 
 	return refusedCredential(j, a)

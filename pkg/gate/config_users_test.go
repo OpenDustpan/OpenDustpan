@@ -252,6 +252,7 @@ func TestConfigMachines(t *testing.T) {
 		{"two machines", []string{"prn-bot", "prn-bot-2"}, 2, gate.NoFreshAuth(), nil},
 		{"a name", []string{"bot"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
 		{"the ID of no principal", []string{"prn-gone"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"one good ID and one of no principal", []string{"prn-bot", "prn-gone"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
 		{"the ID of a group", []string{"grp-platform"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
 		{"more approvals than machines", []string{"prn-bot"}, 2, gate.NoFreshAuth(), gate.ErrApprovers},
 		{"only a machine with a window", []string{"prn-bot"}, 1, gate.FreshAuth{Set: true, Seconds: 300}, gate.ErrApprovers},
@@ -265,34 +266,42 @@ func TestConfigMachines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			svc, st := newConfigService(t)
-			d := goodDefault(gate.NamespaceScope("acme"))
-			d.Count, d.FreshAuth = tc.count, tc.fresh
-			d.Approvers = gate.Approvers{
-				Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: tc.ids, UnitOwners: false,
-			}
-			r := goodRule(d.Scope)
-			r.Count, r.FreshAuth, r.Approvers = d.Count, d.FreshAuth, d.Approvers
-
-			_, defErr := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
-			_, ruleErr := svc.PutApprovalRule(t.Context(), r, 0, callerEntry())
-
-			if !errors.Is(defErr, tc.want) || !errors.Is(ruleErr, tc.want) {
-				t.Fatalf("save = %v and %v, want %v", defErr, ruleErr, tc.want)
-			}
-
-			if tc.want != nil {
-				if len(st.writes) != 0 {
-					t.Fatalf("writes = %d, want none", len(st.writes))
-				}
-
-				return
-			}
-
-			if !slices.Equal(st.def.Approvers.MachineIDs, tc.ids) ||
-				!slices.Equal(st.rule.Approvers.MachineIDs, tc.ids) {
-				t.Fatalf("stored = %+v and %+v, want the machine IDs", st.def.Approvers, st.rule.Approvers)
-			}
+			saveMachines(t, tc.ids, tc.count, tc.fresh, tc.want)
 		})
+	}
+}
+
+// saveMachines saves a default and a rule that name ids, and checks that both
+// answer want and store the IDs only for nil.
+func saveMachines(t *testing.T, ids []string, count int, fresh gate.FreshAuth, want error) {
+	t.Helper()
+
+	svc, st := newConfigService(t)
+	d := goodDefault(gate.NamespaceScope("acme"))
+	d.Count, d.FreshAuth = count, fresh
+	d.Approvers = gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: ids, UnitOwners: false,
+	}
+	r := goodRule(d.Scope)
+	r.Count, r.FreshAuth, r.Approvers = d.Count, d.FreshAuth, d.Approvers
+
+	_, defErr := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
+	_, ruleErr := svc.PutApprovalRule(t.Context(), r, 0, callerEntry())
+
+	if !errors.Is(defErr, want) || !errors.Is(ruleErr, want) {
+		t.Fatalf("save = %v and %v, want %v", defErr, ruleErr, want)
+	}
+
+	if want != nil {
+		if len(st.writes) != 0 {
+			t.Fatalf("writes = %d, want none", len(st.writes))
+		}
+
+		return
+	}
+
+	if !slices.Equal(st.def.Approvers.MachineIDs, ids) ||
+		!slices.Equal(st.rule.Approvers.MachineIDs, ids) {
+		t.Fatalf("stored = %+v and %+v, want the machine IDs", st.def.Approvers, st.rule.Approvers)
 	}
 }

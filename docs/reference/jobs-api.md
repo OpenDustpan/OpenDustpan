@@ -220,9 +220,10 @@ the request, and the server writes nothing to the job.
 
 One approval keeps the job in `awaiting-approval` until the gate has all the approvals
 that it needs from distinct people. The last approval moves the job to `queued`. A
-rejection moves the job to `rejected` at once. Any caller with `job:approve` on the unit
+rejection moves the job to `rejected` at once. A caller with `job:approve` on the unit
 can reject, including a caller who cannot fill any gate, because a rejection only
-stops the change. Each verdict adds one entry of the kind `change` to the audit log of the namespace. The
+stops the change. A caller who did not start the job also needs `job:cancel` on the unit.
+Without it the answer is 403 with the code `access.denied`, and it names `job:cancel`. Each verdict adds one entry of the kind `change` to the audit log of the namespace. The
 entry has the caller, the verdict, the phase, the comment and the event that followed.
 
 A refusal with the code `access.denied`, `job.no-requirement`, `job.agent-denied`, `job.self-approval`,
