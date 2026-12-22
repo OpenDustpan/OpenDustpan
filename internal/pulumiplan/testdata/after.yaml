@@ -1,0 +1,47 @@
+name: summary
+runtime: yaml
+config:
+  size:
+    type: string
+  password:
+    type: string
+resources:
+  replaced:
+    type: random:RandomPet
+    options:
+      version: 4.18.0
+    properties:
+      length: 2
+      keepers:
+        size: ${size}
+  updated:
+    type: command:local:Command
+    options:
+      version: 1.1.0
+    properties:
+      create: "true"
+      environment:
+        SIZE: ${size}
+        PASSWORD: ${password}
+  new:
+    type: random:RandomPet
+    options:
+      version: 4.18.0
+      aliases:
+        - name: old
+    properties:
+      length: 2
+  created:
+    type: random:RandomPet
+    options:
+      version: 4.18.0
+    properties:
+      length: 2
+      prefix: ${replaced.id}
+  imported:
+    type: random:RandomString
+    options:
+      version: 4.18.0
+      import: abcd
+    properties:
+      length: 4
