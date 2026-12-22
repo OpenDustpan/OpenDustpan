@@ -267,16 +267,13 @@ type Begin struct {
 // its method needs. A plain OAuth 2.0 request sends no nonce, but it keeps a
 // random one, because the store refuses a verifier with no nonce.
 func (in Begin) proofFits() bool {
-	switch in.Method {
-	case MethodOIDC, MethodOAuth:
-		return in.Nonce != "" && in.Verifier != ""
-	case MethodCAS:
+	if in.Method == MethodCAS {
 		return in.Nonce == "" && in.Verifier == ""
-	case MethodSAML, MethodLDAP, MethodPasskey, MethodHeader:
-		return false
-	default:
-		return false
 	}
+
+	hasClient := in.Method == MethodOIDC || in.Method == MethodOAuth
+
+	return hasClient && in.Nonce != "" && in.Verifier != ""
 }
 
 // BeginRequest stores a new sign-in request, keyed by the digest of its
