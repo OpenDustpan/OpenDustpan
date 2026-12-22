@@ -3437,7 +3437,7 @@ func (*pkg/workspace.MemoryClaimStore).ListClaims(_ context.Context, ws pkg/work
 func (*pkg/workspace.MemoryClaimStore).RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error)
 func (*pkg/workspace.MemoryClaimStore).SetCurrentVersions(current func(ctx context.Context, ws pkg/workspace.ID) pkg/workspace.StateVersionID)
 func (*pkg/workspace.MemoryClaimStore).SetManualLocks(covering func(ctx context.Context, ws pkg/workspace.ID) []pkg/manuallock.Lock)
-func (*pkg/workspace.MemoryClaimStore).SetNewestPlans(newest func(jobID string) string)
+func (*pkg/workspace.MemoryClaimStore).SetNewestPlans(newest func(ns pkg/namespace.Name, jobID string) string)
 func (*pkg/workspace.MemoryClaimStore).WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error
 func (*pkg/workspace.NoStateAtError).Error() string
 func (*pkg/workspace.NoStateAtError).Is(target error) bool

@@ -65,6 +65,7 @@ func strictCases() []struct {
 		{"new plan: the claim of the older plan ends", newPlanEndsOldClaim},
 		{"new plan: the old claim ends also when the new one is refused", newPlanRefusedEndsOldClaim},
 		{"a plan that changed keeps the claim of its job", changedPlanKeepsClaim},
+		{"a plan of another namespace keeps the claim", foreignPlanKeepsClaim},
 		{"new plan: only an accepted claim of a job ends", endSupersededHostile},
 	}
 }
@@ -424,8 +425,16 @@ func (w *claimWorld) replan(t *testing.T) {
 func (w *claimWorld) storePlan(t *testing.T, jobID, planID string) {
 	t.Helper()
 
-	j := JobWithPlan(t, w.acme.Namespace, w.wsAcme, jobID, planID)
-	if err := w.backend.CreatePlannedJob(t.Context(), j, w.acme); err != nil {
+	w.storePlanOn(t, w.acme, w.wsAcme, jobID, planID)
+}
+
+// storePlanOn stores the job jobID on the workspace ws of the namespace of
+// fence with the newest plan planID.
+func (w *claimWorld) storePlanOn(t *testing.T, fence namespace.Fence, ws workspace.ID, jobID, planID string) {
+	t.Helper()
+
+	j := JobWithPlan(t, fence.Namespace, ws, jobID, planID)
+	if err := w.backend.CreatePlannedJob(t.Context(), j, fence); err != nil {
 		t.Fatalf("create the job %s: %v", jobID, err)
 	}
 }
@@ -529,6 +538,23 @@ func changedPlanKeepsClaim(t *testing.T, w *claimWorld) {
 	w.storePlan(t, claimJob1, first.PlanID)
 	wantKept("a plan that is not the newest", 1)
 	wantKept("no newest plan", -1)
+}
+
+// foreignPlanKeepsClaim proves that the plan of a job of another namespace ends
+// no claim, although the job has the ID that the claim names.
+func foreignPlanKeepsClaim(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	w.register(t, claimJob1, "aws_instance.a")
+	w.storePlanOn(t, w.other, w.wsOther, claimJob1, claimplantest.PlanID(claimJob1, 1))
+	w.readPlan(t, 1)
+
+	_, err := w.registry.Register(t.Context(), w.request(claimJob1, "aws_instance.a"), w.acme)
+	if !errors.Is(err, workspace.ErrClaimPlanChanged) {
+		t.Fatalf("register = %v, want ErrClaimPlanChanged", err)
+	}
+
+	w.wantAccepted(t, w.wsAcme, 1)
 }
 
 // endSupersededHostile ends claims that the method must not end.
