@@ -65,13 +65,14 @@ func classify(err error) (storeerr.Class, bool) {
 }
 
 // connectionLost reports whether err is a failure of the network connection
-// to the database.
+// to the database. The driver answers ErrConnClosed when the server closes the
+// connection while a statement runs, and for each later use of that connection.
 func connectionLost(err error) bool {
 	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr != nil {
 		return true
 	}
 
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+	return errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNREFUSED)
 }

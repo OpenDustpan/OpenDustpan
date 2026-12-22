@@ -41,6 +41,7 @@ func translateCases(connectErr error) []translateCase {
 		{"connect error", connectErr, storeerr.ConnectionFailed},
 		{"dial error", fmt.Errorf("query: %w", dialErr), storeerr.ConnectionFailed},
 		{"connection reset", fmt.Errorf("query: %w", syscall.ECONNRESET), storeerr.ConnectionFailed},
+		{"conn closed in a statement", fmt.Errorf("commit: %w", pgconn.ErrConnClosed), storeerr.ConnectionFailed},
 		{"unexpected eof", fmt.Errorf("query: %w", io.ErrUnexpectedEOF), storeerr.ConnectionFailed},
 		{"connection exception", pgError("08000"), storeerr.ConnectionFailed},
 		{"unable to establish", pgError("08001"), storeerr.ConnectionFailed},
