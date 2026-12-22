@@ -25,7 +25,10 @@ func (s *streamServer) Download(
 		return nil, fmt.Errorf("copy the body: %w", err)
 	}
 
-	return nil, s.err
+	return &session.Download{
+		Response: session.Response{Status: 200, Body: nil, RetryAfter: 0},
+		Header:   func(string) string { return "" }, Written: 4,
+	}, s.err
 }
 
 // errFull is the error of a writer on a full disk.
