@@ -201,8 +201,13 @@ const versionAlert = "tls: protocol version not supported"
 //
 // tlspolicy finds the failure in a part of the text. The text of a certificate
 // must not make the launcher advise a weaker TLS version, so versionRefusal
-// takes only the whole text of the two errors of crypto/tls for the version.
+// takes only the whole text of the two errors of crypto/tls for the version. A
+// call with no failed handshake has a nil handshake and gets no refusal.
 func versionRefusal(handshake error, dest string) error {
+	if handshake == nil {
+		return nil
+	}
+
 	alert, ok := errors.AsType[*net.OpError](handshake)
 	ok = ok && alert.Op == opAlert && alert.Err != nil && alert.Err.Error() == versionAlert
 
