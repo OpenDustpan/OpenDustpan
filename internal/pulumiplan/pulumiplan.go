@@ -256,7 +256,10 @@ func (l *stepList) place(next *step) {
 	// A step with no old state tells no ID, so it joins no other step.
 	resource := realResource{urn: next.urn, id: string(next.oldState["id"])}
 
-	if first := l.replacing[resource]; next.oldState != nil && first.accepts(op) {
+	// A second step with the same operation is a change of its own, so the
+	// summary never hides a second delete.
+	first, found := l.replacing[resource]
+	if found && first != nil && next.oldState != nil && !first.has(op) {
 		first.join(next)
 
 		return
@@ -310,13 +313,6 @@ func makesReplacement(op string) bool {
 	default:
 		return false
 	}
-}
-
-// accepts reports whether op is another step of the replacement s. A second
-// step with the same operation is a change of its own, so the summary never
-// hides a second delete.
-func (s *step) accepts(op string) bool {
-	return s != nil && !s.has(op)
 }
 
 // has reports whether s holds the operation op.

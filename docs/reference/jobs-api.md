@@ -363,7 +363,8 @@ a job. The answer has the same form for a plan of Pulumi and for a plan of
 OpenTofu. It shows the plan of the newest plan phase, and never an older one.
 
 The query takes `pageSize`, from 1 to 200 changes with 50 as the default, and
-`pageToken`. A page token works for one plan only. When the job has a new plan,
+`pageToken`. A page with large values can have fewer changes, so read pages until
+`nextPageToken` is missing. A page token works for one plan only. When the job has a new plan,
 the server refuses the token of the old plan.
 
 | Field | Contents |
@@ -416,9 +417,9 @@ the values that the list leaves out because it is full.
 | 400 | `request.page-token-invalid` | The page token is not valid, or it belongs to another plan. Start again without it |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
-| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase did not end |
+| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
-| 410 | `job.plan-redacted` | The plan was redacted, or its retention period ended |
+| 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
 | 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing |
 | 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now |

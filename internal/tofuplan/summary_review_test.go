@@ -170,7 +170,7 @@ func TestSummaryNeverHidesAChange(t *testing.T) {
 
 	summary, _ := readPlan(
 		t,
-		`{"format_version":"1.2","output_changes":{"o":{"actions":["no-op"],"before":1,"after":2},`+
+		`{"format_version":"1.2","planned_values":{},"output_changes":{"o":{"actions":["no-op"],"before":1,"after":2},`+
 			`"p":{"actions":["no-op"],"before":1,"after":1}}}`,
 	)
 	if *summary.Outputs != 1 {
@@ -194,7 +194,7 @@ func TestSummaryStopsWithTheContext(t *testing.T) {
 	for _, part := range []string{
 		`"resource_drift":[{}]`, `"output_changes":{"o":{"actions":["create"]}}`, `"resource_changes":[{}]`,
 	} {
-		body := `{"format_version":"1.2",` + part + `}`
+		body := `{"format_version":"1.2","planned_values":{},` + part + `}`
 
 		_, err := tofuplan.SummaryRevealer{}.Reveal(ctx, strings.NewReader(body))
 		if !errors.Is(err, context.Canceled) {
@@ -212,7 +212,7 @@ func TestSummaryLimitsTheSensitiveValues(t *testing.T) {
 
 	var body strings.Builder
 
-	body.WriteString(`{"format_version":"1.2","resource_drift":[{}`)
+	body.WriteString(`{"format_version":"1.2","planned_values":{},"resource_drift":[{}`)
 
 	for i := range 3 {
 		body.WriteString(`,{"change":{"actions":["update"],"after_sensitive":true,"after":[0`)

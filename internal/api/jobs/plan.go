@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -30,13 +31,19 @@ const (
 	// holds the whole readable plan in memory.
 	planReadsPerPrincipal = 2
 	planReadsTotal        = 4
+	// maxPlanPage ends a page early, in bytes of its texts. A page always has
+	// one change, and a change has a limit of its own.
+	maxPlanPage = 4 << 20
+	// planWriteTimeout is the longest time that the write of an answer takes. A
+	// client that does not read must not hold the memory of a plan.
+	planWriteTimeout = 30 * time.Second
 	// noStore is the Cache-Control of each answer of the plan routes.
 	noStore = "no-store"
 )
 
 var (
-	errPlanNotAvailable = errors.New("the job has no stored plan: if its plan phase still runs, " +
-		"send the request again when the phase ends")
+	errPlanNotAvailable = errors.New("the job has no complete plan: if its plan phase still runs, " +
+		"send the request again when the phase ends. If the phase failed, read its log")
 	errPlanRedacted = errors.New("the plan was redacted or has expired: start a new job to get a new plan")
 	errPlanTooLarge = errors.New("the plan is too large to show: read the log of the plan phase")
 	errPlanFormat   = errors.New("the server cannot read the stored plan: read the log of the plan phase")
@@ -166,14 +173,45 @@ func (h *Handler) getPlanSummary(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	answer, err := h.readPlanPage(ctx, p, t, plan, page, reader.Summarize)
+	// The slot covers the write of the answer too, because the answer can be as
+	// large as the plan.
+	release, ok := h.planReads.acquire(p.Subject)
+	if !ok {
+		h.writeError(ctx, w, errPlanBusy)
+
+		return
+	}
+
+	defer release()
+
+	answer, err := h.readPlanPage(ctx, t, plan, page, reader.Summarize)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
+	h.writePlan(ctx, w, answer)
+}
+
+// writePlan writes the answer with a time limit. It then removes the limit,
+// because the connection can serve another request.
+func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer *planSummaryResponse) {
+	rc := http.NewResponseController(w)
+
+	err := rc.SetWriteDeadline(time.Now().Add(planWriteTimeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		h.writeError(ctx, w, fmt.Errorf("set the time limit of the answer: %w", err))
+
+		return
+	}
+
 	h.writeJSON(ctx, w, http.StatusOK, answer)
+
+	err = errors.Join(rc.Flush(), rc.SetWriteDeadline(time.Time{}))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		h.logger.DebugContext(ctx, "end the answer of a plan failed", slog.String("error", err.Error()))
+	}
 }
 
 // planRoutes returns the routes that show a stored plan. Without an artifact
@@ -235,7 +273,9 @@ func parsePlanToken(raw string, size int) (planPage, error) {
 }
 
 // storedPlan returns the plan that the newest plan phase of j stored. It never
-// returns an older plan in its place.
+// returns an older plan in its place. A phase before the current one succeeded.
+// The plan of any other phase can be incomplete: a tool can write a part of its
+// plan and then fail.
 func storedPlan(j *job.Job) (*job.PlanRef, error) {
 	for i := range slices.Backward(j.Phases) {
 		if j.Phases[i].Kind != job.PhasePlan {
@@ -245,6 +285,8 @@ func storedPlan(j *job.Job) (*job.PlanRef, error) {
 		plan := j.Phases[i].Plan
 
 		switch part := plan.Part(job.OutputPlanDisplay); {
+		case i >= j.Current:
+			return nil, errPlanNotAvailable
 		case plan != nil && !plan.RedactedAt.IsZero():
 			return nil, errPlanRedacted
 		case part == nil:
@@ -286,16 +328,9 @@ func (h *Handler) readPlanPage(
 // checks the hash of the part at its end, so an answer always shows the plan of
 // the binding.
 func (h *Handler) readPlan(
-	ctx context.Context, p identity.Principal, t *target, plan *job.PlanRef, read planRead,
+	ctx context.Context, t *target, plan *job.PlanRef, read planRead,
 ) (changeorder.UnitSummary, error) {
 	var none changeorder.UnitSummary
-
-	release, ok := h.planReads.acquire(p.Subject)
-	if !ok {
-		return none, errPlanBusy
-	}
-
-	defer release()
 
 	part, err := h.artifacts.OpenPlanPart(ctx, t.ns.Name, plan.ID, job.OutputPlanDisplay)
 	if err != nil {
@@ -391,9 +426,14 @@ func planAnswer(
 		}
 	}
 
-	end := min(page.from+page.size, len(summary.Changes))
-	for i := page.from; i < end; i++ {
-		out.Changes = append(out.Changes, planChangeOf(&summary.Changes[i]))
+	last := min(page.from+page.size, len(summary.Changes))
+	end := page.from
+
+	for size := 0; end < last && size < maxPlanPage; end++ {
+		change := &summary.Changes[end]
+		size += textSize(change)
+
+		out.Changes = append(out.Changes, planChangeOf(change))
 	}
 
 	if end < len(summary.Changes) {
@@ -406,6 +446,18 @@ func planAnswer(
 	}
 
 	return out, nil
+}
+
+// textSize returns the length in bytes of the texts of c.
+func textSize(c *changeorder.ResourceChange) int {
+	size := len(c.Address) + len(c.Type) + len(c.MovedFrom) + len(c.Deposed)
+
+	for i := range c.Values {
+		v := &c.Values[i]
+		size += len(v.Path) + v.Before.Len() + v.After.Len()
+	}
+
+	return size
 }
 
 // bindingOf returns the wire form of b.
