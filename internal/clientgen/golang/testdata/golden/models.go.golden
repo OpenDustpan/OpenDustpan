@@ -294,7 +294,6 @@ const (
 	ErrorCodeMfaRateLimited                        ErrorCode = "mfa.rate-limited"
 	ErrorCodeMfaSessionRequired                    ErrorCode = "mfa.session-required"
 	ErrorCodeMfaSignInFailed                       ErrorCode = "mfa.sign-in-failed"
-	ErrorCodeMfaSignInSourceLimit                  ErrorCode = "mfa.sign-in-source-limit"
 	ErrorCodeMfaUnavailable                        ErrorCode = "mfa.unavailable"
 	ErrorCodeMtlsAmbiguousRule                     ErrorCode = "mtls.ambiguous-rule"
 	ErrorCodeMtlsBundleDisabled                    ErrorCode = "mtls.bundle-disabled"

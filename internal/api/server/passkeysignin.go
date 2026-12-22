@@ -5,17 +5,24 @@ package server
 // password.
 //
 //   - POST /api/dustpan/v1/sign-in/passkey/begin starts a sign-in ceremony and
-//     answers the request options. The options name no person.
+//     answers the request options. The options name no person. The challenge
+//     goes to the browser in a sealed cookie, and the server stores no row for
+//     it: the start needs no account, so many addresses could fill a table of
+//     open challenges and stop every sign-in.
 //   - POST /api/dustpan/v1/sign-in/passkey/finish ends the ceremony with the
-//     response of the authenticator, checks it, and answers 204 with the
-//     session cookie. A break-glass account also sends a reason.
+//     response of the authenticator, checks it against the challenge of the
+//     cookie, and answers 204 with the session cookie. A break-glass account
+//     also sends a reason.
 //
-// Both routes are public: the person has no session yet. Four layers stop the
+// Both routes are public: the person has no session yet. Five layers stop the
 // abuse of them, and none relies on another:
 //
-//   - the source address has a budget of begins, because each begin writes a
-//     challenge row;
+//   - the source address has a budget of begins, which bounds the work of the
+//     route for one address. No limit counts the begins of all addresses
+//     together, so a flood never stops the sign-in of another address;
 //   - the source address has a budget of failed responses;
+//   - the challenge is in a cookie that only the server can seal, with its own
+//     purpose and expiry, and a response that passed works once;
 //   - the service of the passkeys checks the response against the relying
 //     party ID and the origin of the public URL of the server, never against
 //     a header of the request;
@@ -32,12 +39,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -61,11 +71,13 @@ const (
 // PasskeySignInService is the part of the service of the passkeys that the
 // passkey sign-in uses. *mfasvc.Service meets it.
 type PasskeySignInService interface {
-	// BeginAssertion starts an assertion ceremony and returns the JSON of the
-	// request options.
-	BeginAssertion(ctx context.Context, a mfasvc.Actor, k mfa.Ceremony, b mfasvc.Binding) ([]byte, error)
-	// FinishSignIn ends the sign-in ceremony of the response.
-	FinishSignIn(ctx context.Context, a mfasvc.Actor, response []byte) (mfasvc.SignedIn, error)
+	// BeginSignIn starts a sign-in ceremony and returns the JSON of the request
+	// options with the challenge that the adapter seals into the cookie.
+	BeginSignIn(ctx context.Context, a mfasvc.Actor) (mfasvc.SignInStart, error)
+	// FinishSignIn ends the sign-in ceremony start with the response.
+	FinishSignIn(
+		ctx context.Context, a mfasvc.Actor, start signinchallenge.Claims, response []byte,
+	) (mfasvc.SignedIn, error)
 }
 
 // passkeySignInRequest is the body of the end of a passkey sign-in. Reason is
@@ -94,10 +106,6 @@ var (
 		args:    nil,
 		message: "the sign-in needs a valid reason: type 1 to 500 characters without control or hidden characters, and start the sign-in again",
 	}
-	errPasskeySignInSourceLimit = &codedError{
-		status: http.StatusTooManyRequests, code: errcode.MFASignInSourceLimit, args: nil,
-		message: "this address holds the most open sign-ins: wait 5 minutes and try again",
-	}
 	// errBreakGlassLimitUnavailable is the answer of a break-glass sign-in
 	// when the limit of its session cannot be read: no cookie and no session
 	// that the client can use.
@@ -113,12 +121,12 @@ var (
 )
 
 // passkeySignInRoutes returns the rows of the passkey sign-in. The routes need
-// the service of the passkeys, the console sign-in, and a budget for the begins
-// and a budget for the failures of the source address: with either budget
-// missing, they are not mounted, so that no route serves a ceremony with no
-// limit.
+// the service of the passkeys, the console sign-in, the sealer of the challenge
+// cookie, and a budget for the begins and a budget for the failures of the
+// source address: with one of them missing, they are not mounted, so that no
+// route serves a ceremony with no limit or with a challenge that is not sealed.
 func (h *Handler) passkeySignInRoutes() []Route {
-	if h.passkeys == nil || h.signIn == nil || h.signIn.passkeySignIn == nil ||
+	if h.passkeys == nil || h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.challengeSealer == nil ||
 		h.signIn.passkeyBegins == nil || h.signIn.passkeyFailures == nil {
 		return nil
 	}
@@ -197,28 +205,66 @@ func (h *Handler) refusePasskeySignIn(w http.ResponseWriter, r *http.Request, ca
 	h.writeError(r.Context(), w, err)
 }
 
-// beginPasskeySignIn starts a sign-in ceremony and answers 200 with the
-// request options. Each begin spends one unit of the begin budget of its
-// address, whatever its result: each begin writes a challenge row.
+// challengeCookie returns the cookie of the challenge of a passkey sign-in. It
+// is SameSite=Strict, so the browser never sends it with a request that a page
+// of another site starts. A negative maxAge deletes the cookie.
+func challengeCookie(value string, maxAge time.Duration) *http.Cookie {
+	return browserCookie(signinchallenge.Cookie, value, maxAge, http.SameSiteStrictMode)
+}
+
+// openChallenge opens the challenge cookie of r. The second result is the
+// cause of a refusal for the audit entry, and is empty with a nil error. A
+// cookie that is missing, changed, of another purpose or expired gives the one
+// error of a failed sign-in. A key ring that cannot answer gives
+// the error of a server that cannot answer: nothing is known about the cookie.
+func (h *Handler) openChallenge(r *http.Request) (signinchallenge.Claims, string, error) {
+	var none signinchallenge.Claims
+
+	raw, found := apidesc.Cookie(r, signinchallenge.Cookie)
+	if !found {
+		return none, "no challenge cookie", errPasskeySignInFailed
+	}
+
+	start, err := h.signIn.challengeSealer.OpenChallenge(r.Context(), raw, h.now())
+
+	switch {
+	case err == nil:
+		return start, "", nil
+	case errors.Is(err, session.ErrCookieExpired):
+		return none, "challenge expired", errPasskeySignInFailed
+	case errors.Is(err, session.ErrCookieMalformed), errors.Is(err, session.ErrCookieKeyUnknown),
+		errors.Is(err, session.ErrCookieOpen):
+		return none, "challenge cookie not valid", errPasskeySignInFailed
+	default:
+		h.logger.WarnContext(r.Context(), "open the challenge cookie", slog.String("error", err.Error()))
+
+		return none, "challenge cookie cannot be opened", errPasskeySignInUnavailable
+	}
+}
+
+// beginPasskeySignIn starts a sign-in ceremony, sets the challenge cookie and
+// answers 200 with the request options. Each begin spends one unit of the
+// begin budget of its address, whatever its result: a begin needs no account.
 func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
 	noReferrer(w)
 
-	if h.signIn == nil || h.signIn.passkeySignIn == nil {
+	if h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.challengeSealer == nil {
 		h.writeError(ctx, w, errPasskeySignInUnavailable)
 
 		return
 	}
 
 	// Login CSRF: refuse a start of another site before the budget and before
-	// a challenge row is written. It spends nothing. The start takes no body,
+	// a challenge cookie is set. It spends nothing. The start takes no body,
 	// so the check reads the Origin and Sec-Fetch-Site headers only.
 	//
 	// Defense in depth: the end of the ceremony checks the origin of the
 	// response against the public URL, and the end route runs the full check.
-	// This check stays so that a page of another site cannot fill the
-	// challenge rows of an address of a visitor.
+	// This check stays so that a page of another site cannot spend the budget
+	// of the address of a visitor or replace the challenge cookie of an open
+	// sign-in.
 	if !h.signIn.checker.SignInFromOrigin(r) {
 		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
 		h.writeError(ctx, w, errPasskeySignInFailed)
@@ -243,27 +289,38 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 		Fresh:       false,
 	}
 
-	options, err := h.signIn.passkeySignIn.BeginAssertion(ctx, actor, mfa.CeremonySignIn, mfasvc.Binding{
-		PersonID: "", PendingID: "",
-	})
+	start, err := h.signIn.passkeySignIn.BeginSignIn(ctx, actor)
 	if err != nil {
 		h.writeError(ctx, w, passkeySignInError(err))
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, json.RawMessage(options))
+	value, err := h.signIn.challengeSealer.SealChallenge(ctx, start.Challenge)
+	if err != nil {
+		h.logger.WarnContext(ctx, "seal the challenge cookie", slog.String("error", err.Error()))
+		h.refusePasskeySignIn(w, r, "challenge cannot be sealed", errPasskeySignInUnavailable)
+
+		return
+	}
+
+	// The answer belongs to one browser: no cache keeps the cookie or the
+	// challenge.
+	noStore(w)
+	http.SetCookie(w, challengeCookie(value, mfa.ChallengeLifetime))
+	h.writeJSON(ctx, w, http.StatusOK, json.RawMessage(start.Options))
 }
 
 // finishPasskeySignIn ends a sign-in ceremony. It answers 204 with the session
-// cookie. Each failed response spends one unit of the failure budget of its
+// cookie. Each end that the budget admits deletes the challenge cookie of the
+// browser, whatever its result. Each failed response spends one unit of the failure budget of its
 // address and answers 401 with one text.
 func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
 	noReferrer(w)
 
-	if h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.service == nil {
+	if h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.challengeSealer == nil || h.signIn.service == nil {
 		h.writeError(ctx, w, errPasskeySignInUnavailable)
 
 		return
@@ -273,9 +330,10 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// before the body is read. It spends nothing and leaves the challenge.
 	//
 	// Defense in depth: the service checks the origin in the response of the
-	// authenticator against the public URL, and ends only a challenge that it
-	// stored. This check stays so that a change to the service never lets a
-	// page of another site sign a browser in.
+	// authenticator against the public URL, and the browser does not send the
+	// challenge cookie with a request of another site. This check stays so that
+	// a change to the service never lets a page of another site sign a browser
+	// in.
 	if !h.signIn.checker.SignInFromBody(r) {
 		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
 		h.writeError(ctx, w, errPasskeySignInFailed)
@@ -289,12 +347,51 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 
-	var req passkeySignInRequest
+	http.SetCookie(w, challengeCookie("", -1))
+
+	req, start, ok := h.readPasskeyFinish(w, r)
+	if !ok {
+		return
+	}
+
+	entry := signInEntry(r, signInWebauthnAuditActor, session.ActionSignIn)
+
+	signed, err := h.signIn.passkeySignIn.FinishSignIn(
+		ctx, mfasvc.Actor{
+			Entry: entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
+		}, start, req.Response,
+	)
+	if err != nil {
+		if !errors.Is(err, mfa.ErrUnavailable) {
+			h.signIn.passkeyFailures.Fail(ctx)
+		}
+
+		h.writeError(ctx, w, passkeySignInError(err))
+
+		return
+	}
+
+	h.completePasskey(w, r, &entry, signed, req.Reason)
+}
+
+// readPasskeyFinish reads the body and the challenge cookie of the end of a
+// sign-in. When it refuses one of them, it answers, writes the audit entry and
+// returns false.
+func (h *Handler) readPasskeyFinish(
+	w http.ResponseWriter, r *http.Request,
+) (passkeySignInRequest, signinchallenge.Claims, bool) {
+	var (
+		req  passkeySignInRequest
+		none signinchallenge.Claims
+	)
+
+	ctx := r.Context()
+
 	if err := textbody.Decode(w, r, maxPasskeyBody, &req); err != nil {
 		h.signIn.passkeyFailures.Fail(ctx)
 		h.refusePasskeySignIn(w, r, "request body not valid", passkeyBodyError(err))
 
-		return
+		return req, none, false
 	}
 
 	// Defense in depth: the sign-in service checks the reason of a
@@ -308,27 +405,21 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
 		h.refusePasskeySignIn(w, r, "reason not valid", errBreakGlassReason)
 
-		return
+		return req, none, false
 	}
 
-	entry := signInEntry(r, signInWebauthnAuditActor, session.ActionSignIn)
-
-	signed, err := h.signIn.passkeySignIn.FinishSignIn(
-		ctx, mfasvc.Actor{
-			Entry: entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
-		}, req.Response,
-	)
+	start, cause, err := h.openChallenge(r)
 	if err != nil {
-		if !errors.Is(err, mfa.ErrUnavailable) {
+		if errors.Is(err, errPasskeySignInFailed) {
 			h.signIn.passkeyFailures.Fail(ctx)
 		}
 
-		h.writeError(ctx, w, passkeySignInError(err))
+		h.refusePasskeySignIn(w, r, cause, err)
 
-		return
+		return req, none, false
 	}
 
-	h.completePasskey(w, r, &entry, signed, req.Reason)
+	return req, start, true
 }
 
 // completePasskey gives the passkey sign-in in to the sign-in service and
@@ -393,15 +484,10 @@ func (h *Handler) completePasskey(
 }
 
 // passkeySignInError returns the answer of an error of a step of the passkey
-// sign-in. A source at its count of open challenges is a 429. A store that
-// cannot answer is a 503. Every other error answers the
+// sign-in. A store that cannot answer is a 503. Every other error answers the
 // text of a failed sign-in: the answer tells nothing about a passkey, a
 // person or a ceremony.
 func passkeySignInError(err error) error {
-	if errors.Is(err, mfa.ErrSourceChallengeLimit) {
-		return errPasskeySignInSourceLimit
-	}
-
 	if errors.Is(err, mfa.ErrUnavailable) {
 		return errPasskeySignInUnavailable
 	}
