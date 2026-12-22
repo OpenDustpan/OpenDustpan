@@ -219,6 +219,7 @@ func cases() []testCase {
 		{"head of a branch answers its commit", forge.CapFiles, caseHeadBranch},
 		{"head of a tag answers its commit", forge.CapFiles, caseHeadTag},
 		{"head of a missing ref is not found", forge.CapFiles, caseHeadMissing},
+		{"branch head answers the commit of a branch only", forge.CapFiles, caseBranchHead},
 		{"read a file at a commit answers its content and blob ID", forge.CapFiles, caseReadFile},
 		{"read a missing file is not found", forge.CapFiles, caseReadMissingFile},
 		{"read a file at a missing commit is not found", forge.CapFiles, caseReadMissingCommit},

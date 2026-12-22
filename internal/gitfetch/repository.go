@@ -1,0 +1,28 @@
+package gitfetch
+
+import (
+	"net/url"
+	"strings"
+
+	"opendustpan.org/opendustpan/pkg/forge"
+)
+
+// RepositoryName returns the name of repository on the Git host of conn, and
+// false when repository is not a repository of the connection. It is the rule
+// of the fetch: a path is a repository of the connection, and a URL is one only
+// when it is the git address that conn gives for the repository that its path
+// names. The credential of a connection serves no other URL.
+func RepositoryName(conn forge.Forge, repository string) (string, bool) {
+	if !strings.Contains(repository, urlMark) {
+		return repository, repository != ""
+	}
+
+	u, err := url.Parse(repository)
+	if err != nil || strings.ContainsAny(repository, "?#%") {
+		return "", false
+	}
+
+	name := strings.TrimSuffix(strings.Trim(u.Path, "/"), gitSuffix)
+
+	return name, isGitAddress(conn, name, u)
+}

@@ -96,6 +96,32 @@ func (f *gitHub) Head(ctx context.Context, repo, ref string) (forge.Commit, erro
 	return forge.Commit{ID: c.SHA, Time: c.Commit.Committer.Date.UTC()}, nil
 }
 
+// BranchHead returns the commit ID at the head of the branch with exactly this
+// name. A tag, a commit ID and a revision expression are not branches: they
+// give forge.ErrNotFound, also when Head finds a commit for them.
+func (f *gitHub) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+
+	if refErr := validateRef(branch); refErr != nil {
+		return "", refErr
+	}
+
+	bearer, err := f.readBearer(ctx, r)
+	if err != nil {
+		return "", err
+	}
+
+	head, err := f.branchHead(ctx, r, bearer, branch, f.notFound)
+	if err != nil {
+		return "", f.forget(r, err)
+	}
+
+	return head, nil
+}
+
 // commitAnswer is the part of the commit answer that Head reads.
 type commitAnswer struct {
 	SHA    string         `json:"sha"`
