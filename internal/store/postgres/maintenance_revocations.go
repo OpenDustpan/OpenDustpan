@@ -181,6 +181,22 @@ func (w *swapWait) begin(ctx context.Context) {
 	}
 }
 
+// try runs lock, one attempt for the swap lock. The clock runs from the first
+// attempt until lock returns nil. The work of the swap that follows is no wait,
+// so no warning comes for it.
+func (w *swapWait) try(ctx context.Context, lock func() error) error {
+	w.begin(ctx)
+
+	if err := lock(); err != nil {
+		return err
+	}
+
+	w.locked = true
+	w.end()
+
+	return nil
+}
+
 // end stops the clock when the swap has the lock or ends without it.
 func (w *swapWait) end() {
 	if w.holder != nil {
@@ -223,8 +239,6 @@ func (w *holderWait) stop() {
 // maintenance mode allows, for example a revocation, take that lock too, and
 // would wait until the long snapshot read ends.
 func lockSwap(ctx context.Context, tx pgx.Tx, live string, wait *swapWait) error {
-	wait.begin(ctx)
-
 	var previous string
 	if err := statementOf("SELECT current_setting('lock_timeout')").queryRow(ctx, tx).Scan(&previous); err != nil {
 		return fmt.Errorf("read lock timeout: %w", err)
@@ -239,7 +253,12 @@ func lockSwap(ctx context.Context, tx pgx.Tx, live string, wait *swapWait) error
 
 	lock := statementOf("LOCK TABLE " + swapLockTable(live) + " IN ACCESS EXCLUSIVE MODE")
 
-	if _, err := lock.exec(ctx, tx); err != nil {
+	err := wait.try(ctx, func() error {
+		_, lockErr := lock.exec(ctx, tx)
+
+		return lockErr
+	})
+	if err != nil {
 		if ctx.Err() != nil {
 			return errSwapLockBusy(ctx)
 		}
@@ -250,9 +269,6 @@ func lockSwap(ctx context.Context, tx pgx.Tx, live string, wait *swapWait) error
 
 		return fmt.Errorf("lock restore swap: %w", err)
 	}
-
-	wait.locked = true
-	wait.end()
 
 	// The attempt set the timeout for this transaction. Put the
 	// earlier value back for the rest of the swap.
