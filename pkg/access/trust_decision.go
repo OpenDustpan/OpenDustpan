@@ -173,8 +173,13 @@ func (s *Service) mayDecide(ctx context.Context, granter identity.Principal, aft
 		err = w.coverGroup(ctx, granter, after.grant.Subject.ID, group.reach)
 	}
 
-	if err != nil {
+	if errors.Is(err, identity.ErrDenied) || errors.Is(err, ErrEscalation) {
 		return fmt.Errorf("%w %q: %w", ErrTrustDecisionDenied, after.grant.Subject.ID, err)
+	}
+
+	if err != nil {
+		// A failed read refuses the write, and says nothing about the caller.
+		return fmt.Errorf("check the decision on the trust of the group %q: %w", after.grant.Subject.ID, err)
 	}
 
 	return nil

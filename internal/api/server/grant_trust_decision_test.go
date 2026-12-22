@@ -170,3 +170,60 @@ func TestRefusedTrustDecisionIsInTheAuditLog(t *testing.T) {
 		t.Fatalf("trust = %+v after a refused decision", got.Trust)
 	}
 }
+
+// TestEachCauseOfARefusedDecisionHasItsEntry proves that a refusal for the
+// missing action does not hide the next refusal for the missing reach.
+func TestEachCauseOfARefusedDecisionHasItsEntry(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	id := f.providerGroup(t)
+	f.seed(t, "gm", access.RoleInstallationOperator, identity.ServerObject())
+
+	var granter, signIn roleDoc
+
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/roles", `{"name":"granter","actions":["server:manage-access"]}`,
+		http.StatusCreated,
+	}, &granter)
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/roles", `{"name":"trust","actions":["server:manage-sign-in"]}`,
+		http.StatusCreated,
+	}, &signIn)
+	f.seedReachGrant(t, "grt-gm-granter", "gm", granter.ID, identity.ServerObject())
+
+	refused := apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"group:` + id + `#member","role":"` + access.RoleInstallationOperator +
+			`","trustIdentityProvider":true}`,
+		http.StatusForbidden,
+	}
+	f.as(t, "gm", refused, nil)
+
+	f.seedReachGrant(t, "grt-gm-trust", "gm", signIn.ID, identity.ServerObject())
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"group:` + id + `#member","role":"` + access.RoleSiteAdministrator +
+			`","trustIdentityProvider":false}`,
+		http.StatusCreated,
+	}, nil)
+	f.as(t, "gm", refused, nil)
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	reasons := make(map[string]bool)
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Subject == "gm" && e.Outcome == audit.OutcomeDenied {
+			reasons[e.Reason] = true
+		}
+	}
+
+	if len(reasons) != 2 {
+		t.Fatalf("denied reasons = %v, want the missing action and the missing reach", reasons)
+	}
+}

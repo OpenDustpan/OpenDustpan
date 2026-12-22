@@ -603,7 +603,17 @@ var errReadInWrite = errors.New("access test: read failed: driver detail")
 type brokenReads struct {
 	access.ReachReads
 
-	trustErr, grantsErr error
+	trustErr, grantsErr, callerErr error
+}
+
+func (r brokenReads) GrantsOn(
+	ctx context.Context, subjects []access.Subject, objects []identity.Object,
+) ([]access.Grant, error) {
+	if r.callerErr != nil {
+		return nil, r.callerErr
+	}
+
+	return r.ReachReads.GrantsOn(ctx, subjects, objects)
 }
 
 func (r brokenReads) GroupTrustState(ctx context.Context, groupID string) (principal.GroupTrust, bool, error) {
@@ -622,6 +632,42 @@ func (r brokenReads) GrantsOf(ctx context.Context, subject access.Subject) ([]ac
 	return r.ReachReads.GrantsOf(ctx, subject)
 }
 
+// brokenGrant grants a protecting role to group as granter with decision, in a
+// write whose reads fail as broken says. It returns the error of the write, and
+// fails when the write stored the grant.
+func (f *fixture) brokenGrant(
+	t *testing.T, granter identity.Principal, group access.Subject, broken brokenReads, decision *bool,
+) error {
+	t.Helper()
+
+	at := time.Unix(1, 0)
+	g := access.Grant{
+		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: accesstest.GrantID("new"),
+		Role: access.RoleInstallationOperator, CreatedBy: granter.Subject, Subject: group,
+	}
+	check := f.svc.TrustDecisionCheckForTest(t.Context(), granter, g, decision)
+	fence, e := storetest.GrantWrite(t, f.store, g.Object, at, access.GrantRef(g))
+
+	err := f.store.CreateGrant(t.Context(), g, fence, e, func(ctx context.Context, r access.GrantReads) error {
+		reads, ok := r.(access.ReachReads)
+		if !ok {
+			t.Error("the reads do not implement access.ReachReads")
+
+			return errReadInWrite
+		}
+
+		broken.ReachReads = reads
+
+		return check(ctx, broken)
+	})
+
+	if f.holds(t, group, g.Role) {
+		t.Fatal("a refused grant is stored")
+	}
+
+	return err
+}
+
 // TestAFailedReadRefusesAGrantWithNoDecision proves that the check refuses when
 // it cannot read the trust or the protection of the group, and that it does not
 // say that the caller holds too little.
@@ -629,8 +675,8 @@ func TestAFailedReadRefusesAGrantWithNoDecision(t *testing.T) {
 	t.Parallel()
 
 	for name, broken := range map[string]brokenReads{
-		"the trust":      {ReachReads: nil, trustErr: errReadInWrite, grantsErr: nil},
-		"the protection": {ReachReads: nil, trustErr: nil, grantsErr: errReadInWrite},
+		"the trust":      {ReachReads: nil, trustErr: errReadInWrite, grantsErr: nil, callerErr: nil},
+		"the protection": {ReachReads: nil, trustErr: nil, grantsErr: errReadInWrite, callerErr: nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -639,43 +685,30 @@ func TestAFailedReadRefusesAGrantWithNoDecision(t *testing.T) {
 			group := f.group(t, "ops")
 			f.providerMember(t, group, principal.MembershipStateActive)
 
-			at := time.Unix(1, 0)
-			g := access.Grant{
-				ExpiresAt: nil,
-				CreatedAt: at,
-				Condition: nil,
-				Object:    identity.ServerObject(),
-				ID: accesstest.GrantID(
-					"new",
-				),
-				Role:      access.RoleInstallationOperator,
-				CreatedBy: "admin",
-				Subject:   group,
-			}
-			check := f.svc.TrustDecisionCheckForTest(t.Context(), siteAdmin(), g, nil)
-			fence, e := storetest.GrantWrite(t, f.store, g.Object, at, access.GrantRef(g))
-
-			err := f.store.CreateGrant(t.Context(), g, fence, e, func(ctx context.Context, r access.GrantReads) error {
-				reads, ok := r.(access.ReachReads)
-				if !ok {
-					t.Error("the reads do not implement access.ReachReads")
-
-					return errReadInWrite
-				}
-
-				return check(
-					ctx,
-					brokenReads{ReachReads: reads, trustErr: broken.trustErr, grantsErr: broken.grantsErr},
-				)
-			})
+			err := f.brokenGrant(t, siteAdmin(), group, broken, nil)
 			if !errors.Is(err, access.ErrProtectionUnreadable) || !errors.Is(err, identity.ErrDenied) ||
 				errors.Is(err, access.ErrEscalation) {
 				t.Fatalf("err = %v, want ErrProtectionUnreadable and ErrDenied, and not ErrEscalation", err)
 			}
-
-			if f.holds(t, group, g.Role) {
-				t.Fatal("a refused grant is stored")
-			}
 		})
+	}
+}
+
+// TestAFailedReadOfTheCallerIsNoRefusedDecision proves that a decision is
+// refused when the server cannot read the rights of the caller, and that the
+// error does not say that the caller lacks a right.
+func TestAFailedReadOfTheCallerIsNoRefusedDecision(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	caller, _ := f.signInManager(t)
+	group := f.group(t, "ops")
+	yes := true
+
+	err := f.brokenGrant(
+		t, caller, group, brokenReads{ReachReads: nil, trustErr: nil, grantsErr: nil, callerErr: errReadInWrite}, &yes,
+	)
+	if !errors.Is(err, errReadInWrite) || errors.Is(err, access.ErrTrustDecisionDenied) {
+		t.Fatalf("err = %v, want the failed read and not ErrTrustDecisionDenied", err)
 	}
 }
