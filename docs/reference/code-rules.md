@@ -410,7 +410,8 @@ records `unit:write` with outcome `denied` in the audit log.
 - After a user cancels a job, its job token can only write state under the lock
   that the job took itself, release this lock, and encrypt values for its own
   stack while a step of its apply phase runs. A plan phase can only release the
-  lock. No grant of the person who started the job adds an action. The token ends
+  lock. No grant of the person who started the job adds an action. The reads that a
+  tool makes at its start are refused too. The token ends
   when the job ends, at the latest 12 minutes after the cancel. The reason: a
   tool that stops must save what it already changed, the state of a stack holds
   its secrets encrypted, and a canceled job must start nothing new. The server

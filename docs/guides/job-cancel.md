@@ -91,8 +91,8 @@ directory of the runner. On Kubernetes, this directory goes away with the pod, s
 the file can be lost. Check the resources of the first apply before you retry.
 
 A `pulumi` command writes its state with the lease of its update, not with the
-job token. The lease ends with the job, and shortly after the 12 minutes. In
-this time the command can save its state and complete its update.
+job token. It can complete its update after the cancel. The 12 minutes and the
+end of the job do not end this lease.
 
 The state of a stack holds its secrets encrypted. So the job token can still
 encrypt values for the stack of the job, while a step of the apply phase runs and

@@ -44,6 +44,18 @@ func (allowAllAuthorizer) ListObjects(
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
 }
 
+// AuthorizeStartupRead implements jobcancel.JobAuthorizer.
+func (allowAllAuthorizer) AuthorizeStartupRead(
+	context.Context, identity.Principal, namespace.Name,
+) (string, error) {
+	return "", nil
+}
+
+// JobOrganization implements jobcancel.JobAuthorizer.
+func (allowAllAuthorizer) JobOrganization(context.Context, identity.Principal) (namespace.Name, string, error) {
+	return "acme", "", nil
+}
+
 // denyJobReadAuthorizer allows every action but job:read, for the refusal
 // read test: the caller may read the workspace and may not read its jobs.
 type denyJobReadAuthorizer struct{}

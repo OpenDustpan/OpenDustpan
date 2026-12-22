@@ -13,7 +13,7 @@ When a user cancels a running job, the server SHALL refuse new steps and new cre
 - **THEN** the server accepts the request
 
 #### Scenario: Other requests of a canceled job
-- **WHEN** a canceling job sends a read, a new lock or a request for another unit
+- **WHEN** a canceling job sends a read, a read that a tool makes at its start, a new lock or a request for another unit
 - **THEN** the server refuses the request and writes an audit entry with the outcome denied
 
 #### Scenario: Canceled plan

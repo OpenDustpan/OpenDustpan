@@ -22,7 +22,7 @@ The project owner decided on 22 December 2026 about the encryption for this last
 
 ### Not in this change
 
-- The lease of a Pulumi update that a job started. #5743 ends it with the claim of the job. The server renews no claim after the grace of a cancel, so the lease ends shortly after the grace too.
+- The lease of a Pulumi update that a job started. This change does not end it. The pull request #5743 is the one that ends the lease with the claim of the job.
 - The evidence that the pod ended, the outcome unknown, the late result and the grace of the runner pool. The change `operation-lifecycle` has them.
 - The state that a canceled job ends in. The change `end-canceled-job-canceled` and ADR 464 have it.
 - The read of the first state. A workspace with no state reads it before the first save, and the server refuses this read after the cancel. The guide names this limit.

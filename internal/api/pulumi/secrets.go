@@ -292,7 +292,8 @@ func (h *Handler) encryptFor(
 		if errors.Is(err, stack.ErrJobWrite) {
 			h.guard.Record(ctx, r, p, refusal.Denial{
 				Action: identity.ActionUnitEncrypt, Object: obj,
-				Reason: "the job may not encrypt a value for the stack, or it is canceled and no apply step runs", ReasonWithin: nil, Window: 0,
+				Reason:       "the job may not encrypt a value for the stack, or it is canceled and no apply step runs",
+				ReasonWithin: nil, Window: 0,
 			})
 		}
 
