@@ -40,6 +40,33 @@ func testReleaseRefusalCancel(t *testing.T, h Harness) {
 	}
 }
 
+// testReleaseRefusalAfterChange proves that the third refusal of a phase whose
+// changing step began fails the phase with the reason that tells a person to read
+// the state. The reason of the bound does not hide it.
+//
+// Removal test: let the bound replace the reason of a phase that already failed.
+func testReleaseRefusalAfterChange(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+
+	refuseBelowBound(t, h, &j, job.ReleaseSandboxStartFailed)
+
+	a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+	record(t, h, &a, beginApply(&a))
+
+	if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseSandboxStartFailed); err != nil {
+		t.Fatalf("Release %d after a change = %v", job.MaxRefusals, err)
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateFailed || !strings.Contains(got.Reason, "read the state") {
+		t.Fatalf("job after a refusal at the bound after a change = %s, %q; want failed with the warning", got.State,
+			got.Reason)
+	}
+}
+
 // testRefusalOnOtherEvent sends a change that counts a refusal on the end of a
 // finished phase directly to the store. The store refuses it with ErrInvalid
 // and changes nothing: only a release or a failed phase counts a refusal.
